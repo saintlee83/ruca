@@ -1,0 +1,293 @@
+use std::{
+    ffi::OsStr,
+    fs,
+    io::{self, ErrorKind},
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+
+use crate::{Project, ProjectKind, Workspace, canonical_path, directory, invalid};
+
+pub(super) fn git(path: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(path)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null());
+    // A fork started from a Git hook must operate on the selected checkout.
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_SHALLOW_FILE",
+    ] {
+        command.env_remove(key);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    command
+}
+
+fn checked(output: Output) -> io::Result<Vec<u8>> {
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "Git {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        )));
+    }
+    Ok(output.stdout)
+}
+
+fn utf8(bytes: &[u8]) -> io::Result<&str> {
+    std::str::from_utf8(bytes).map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
+}
+
+fn git_line(bytes: &[u8]) -> io::Result<&str> {
+    let text = utf8(bytes)?;
+    Ok(text.strip_suffix('\n').unwrap_or(text))
+}
+
+pub(crate) fn root(path: &Path) -> io::Result<Option<PathBuf>> {
+    let output = match git(path).args(["rev-parse", "--show-toplevel"]).output() {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            for parent in path.ancestors() {
+                if parent.join(".git").try_exists()? {
+                    return Err(io::Error::new(
+                        ErrorKind::NotFound,
+                        "Git is required to open a checkout",
+                    ));
+                }
+            }
+            return Ok(None);
+        }
+        result => result?,
+    };
+    if !output.status.success()
+        && output
+            .stderr
+            .starts_with(b"fatal: not a git repository (or any")
+    {
+        return Ok(None);
+    }
+    Ok(Some(canonical_path(Path::new(git_line(&checked(
+        output,
+    )?)?))?))
+}
+
+pub(crate) fn primary_root(checkout: PathBuf) -> io::Result<PathBuf> {
+    if !checkout.join(".git").is_file() {
+        return Ok(checkout);
+    }
+    let git_path = |arg| -> io::Result<PathBuf> {
+        let out = checked(git(&checkout).args(["rev-parse", arg]).output()?)?;
+        canonical_path(&checkout.join(git_line(&out)?))
+    };
+    let common = git_path("--git-common-dir")?;
+    if common == git_path("--git-dir")? {
+        return Ok(checkout);
+    }
+    if common.file_name() == Some(OsStr::new(".git"))
+        && let Some(primary) = common.parent()
+        && root(primary)?.as_deref() == Some(primary)
+    {
+        return Ok(primary.to_owned());
+    }
+    Err(invalid(
+        "Register the primary working directory for this linked checkout with a separate Git directory.",
+    ))
+}
+
+fn verify_checkout(project: &Project) -> io::Result<()> {
+    if project.kind != ProjectKind::Git || root(&project.path)?.as_ref() != Some(&project.path) {
+        return Err(invalid(format!(
+            "Expected a Git checkout at {}",
+            project.path.display()
+        )));
+    }
+    Ok(())
+}
+
+pub fn workspaces(project: &Project) -> io::Result<Vec<Workspace>> {
+    if project.kind == ProjectKind::Folder {
+        return Ok(vec![Workspace {
+            path: directory(&project.path)?,
+            branch: None,
+            head: None,
+            is_main: true,
+        }]);
+    }
+    verify_checkout(project)?;
+    let output = git(&project.path)
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .output()?;
+    let legacy = !output.status.success() && utf8(&output.stderr)?.contains("unknown switch `z'");
+    let (bytes, separator) = if legacy {
+        (
+            checked(
+                git(&project.path)
+                    .args(["worktree", "list", "--porcelain"])
+                    .output()?,
+            )?,
+            '\n',
+        )
+    } else {
+        (checked(output)?, '\0')
+    };
+    let mut result = Vec::new();
+    let mut fields = utf8(&bytes)?.split(separator);
+    let mut is_main = true;
+    while let Some(first) = fields.next() {
+        if first.is_empty() {
+            continue;
+        }
+        let path = first
+            .strip_prefix("worktree ")
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Malformed Git worktree path"))?;
+        let mut row = Workspace {
+            path: PathBuf::from(path),
+            branch: None,
+            head: None,
+            is_main,
+        };
+        let mut skip = false;
+        for field in fields.by_ref().take_while(|field| !field.is_empty()) {
+            if let Some(branch) = field.strip_prefix("branch refs/heads/") {
+                row.branch = Some(branch.to_owned());
+            } else if let Some(head) = field.strip_prefix("HEAD ") {
+                if !head.bytes().all(|c| c == b'0') {
+                    row.head = Some(head.to_owned());
+                }
+            } else if field == "bare" || field == "prunable" || field.starts_with("prunable ") {
+                skip = true;
+            } else if legacy
+                && !matches!(field, "locked" | "detached")
+                && !field.starts_with("locked ")
+            {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "Ambiguous pathname in legacy Git worktree listing. Use Git 2.36 or newer.",
+                ));
+            }
+        }
+        is_main = false;
+        if !skip && row.path.try_exists()? {
+            if row.is_main && project.path.join(".git").is_file() {
+                let git_dir = checked(
+                    git(&project.path)
+                        .args(["rev-parse", "--absolute-git-dir"])
+                        .output()?,
+                )?;
+                if canonical_path(&row.path)? == canonical_path(Path::new(git_line(&git_dir)?))? {
+                    row.path.clone_from(&project.path);
+                }
+            }
+            row.path = canonical_path(&row.path)?;
+            result.push(row);
+        }
+    }
+    Ok(result)
+}
+
+pub fn create_worktree(
+    project: &Project,
+    branch: &str,
+    destination: &Path,
+) -> io::Result<Workspace> {
+    add_worktree(project, branch, destination, false)
+}
+
+pub(super) fn add_worktree(
+    project: &Project,
+    branch: &str,
+    destination: &Path,
+    choose_available: bool,
+) -> io::Result<Workspace> {
+    verify_checkout(project)?;
+    if branch.is_empty() || branch.starts_with('-') || branch == "HEAD" {
+        return Err(invalid("Expected a new Git branch name"));
+    }
+    checked(
+        git(&project.path)
+            .args(["check-ref-format", &format!("refs/heads/{branch}")])
+            .output()?,
+    )
+    .map_err(|_| invalid(format!("Invalid Git branch name: {branch}")))?;
+
+    let dest = std::path::absolute(destination)?;
+    let parent = directory(
+        dest.parent()
+            .ok_or_else(|| invalid("Expected a new worktree directory"))?,
+    )?;
+    let dest = parent.join(
+        dest.file_name()
+            .ok_or_else(|| invalid("Expected a new worktree directory"))?,
+    );
+    if dest.to_str().is_none() {
+        return Err(invalid("Worktree paths must be valid UTF-8"));
+    }
+    if dest
+        .components()
+        .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
+    {
+        return Err(invalid("A worktree cannot be placed inside Git metadata"));
+    }
+    let in_git_dir = git(&parent)
+        .args(["rev-parse", "--is-inside-git-dir"])
+        .output()?;
+    if in_git_dir.status.success() && git_line(&in_git_dir.stdout)? == "true" {
+        return Err(invalid("A worktree cannot be placed inside Git metadata"));
+    }
+    let head = checked(
+        git(&project.path)
+            .args(["rev-parse", "--verify", "HEAD^{commit}"])
+            .output()?,
+    )?;
+    let head = git_line(&head)?;
+    let base = dest.file_name().unwrap().to_owned();
+    let mut dest = dest;
+    let mut suffix = 1u64;
+    loop {
+        match fs::create_dir(&dest) {
+            Ok(()) => break,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && choose_available => {
+                suffix += 1;
+                let mut name = base.clone();
+                name.push(format!("-{suffix}"));
+                dest.set_file_name(name);
+            }
+            Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", dest.display()))),
+        }
+    }
+    let result = git(&project.path)
+        .args(["worktree", "add", "-b", branch, "--"])
+        .args([dest.as_os_str(), OsStr::new(head)])
+        .output()
+        .and_then(checked);
+    if let Err(error) = result {
+        // A failing post-checkout hook can leave a fully populated checkout and branch.
+        if let Err(cleanup) = fs::remove_dir(&dest)
+            && cleanup.kind() != ErrorKind::NotFound
+        {
+            return Err(io::Error::other(format!(
+                "{error}. The destination {} remains on disk. Inspect it and branch {branch} before retrying.",
+                dest.display()
+            )));
+        }
+        return Err(error);
+    }
+    Ok(Workspace {
+        path: dest,
+        branch: Some(branch.to_owned()),
+        head: Some(head.to_owned()),
+        is_main: false,
+    })
+}

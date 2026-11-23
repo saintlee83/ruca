@@ -1,0 +1,20 @@
+pub const TITLE_MAX_CHARS: usize = 80;
+pub const BODY_MAX_CHARS: usize = 180;
+pub const MAX_REGISTRATION_IDS_PER_SEND: usize = 20;
+pub const MAX_DEVICES_PER_HOST: usize = 64;
+pub const MAX_HTTP_BODY_BYTES: usize = 16 * 1024;
+pub const HOST_EVENTS_PER_WINDOW: u32 = 300;
+pub const EVENT_QUOTA_WINDOW_MS: u64 = 15 * 60 * 1000;
+pub const CHALLENGE_TTL_MS: u64 = 10_000;
+pub const CLOCK_SKEW_TOLERANCE_MS: u64 = 30_000;
+pub const SESSION_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+pub const NOTIFICATION_TTL_SECONDS: u64 = 5 * 60;
+pub const MAX_BADGE_COUNT: u64 = 99_999;
+pub const REGISTRATION_LEASE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+pub const UNAUTHENTICATED_REQUESTS_PER_MINUTE_PER_IP: u32 = 30;
+pub const AUTHENTICATED_REQUESTS_PER_MINUTE_PER_IP: u32 = 6_000;
+pub const AUTHENTICATED_REQUESTS_PER_MINUTE_PER_HOST: u32 = 600;
+
+pub const APNS_TOPIC: &str = "com.stably.orca.mobile";
+pub const ANDROID_CHANNEL_ID: &str = "orca-desktop";
+pub const PUSH_HOST_FINGERPRINT_LENGTH: usize = 16;

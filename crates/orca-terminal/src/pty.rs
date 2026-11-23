@@ -1,0 +1,328 @@
+use crate::foreground_command;
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use std::ffi::OsString;
+use std::io::{self, Read, Write};
+use std::num::NonZeroU16;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+pub struct PtySession {
+    master: Box<dyn MasterPty + Send>,
+    child: Box<dyn Child + Send + Sync>,
+    input: SyncSender<Vec<u8>>,
+    screen: Arc<Mutex<vt100::Parser<Replies>>>,
+    io_error: Arc<Mutex<Option<String>>>,
+    closing: Arc<AtomicBool>,
+}
+
+struct Replies(SyncSender<Vec<u8>>);
+
+impl vt100::Callbacks for Replies {
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut vt100::Screen,
+        prefix: Option<u8>,
+        _: Option<u8>,
+        params: &[&[u16]],
+        op: char,
+    ) {
+        let param = params.first().and_then(|p| p.first()).copied().unwrap_or(0);
+        let reply = match (prefix, param, op) {
+            (None, 5, 'n') => b"\x1b[0n".to_vec(),
+            (None, 6, 'n') => {
+                let (row, col) = screen.cursor_position();
+                format!("\x1b[{};{}R", row + 1, col + 1).into_bytes()
+            }
+            (None, 0, 'c') => b"\x1b[?1;2c".to_vec(),
+            _ => return,
+        };
+        let _ = self.0.try_send(reply);
+    }
+}
+
+impl PtySession {
+    pub fn open(
+        cwd: &Path,
+        argv: &[OsString],
+        updated: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        let command = foreground_command(cwd, argv)?;
+        let cwd = command.get_current_dir().unwrap_or(cwd);
+        #[cfg(unix)]
+        let mut builder = {
+            // portable-pty falls back to HOME if cwd disappears. Fail closed in the child.
+            let mut builder = CommandBuilder::new("/bin/sh");
+            builder.cwd("/");
+            builder.args(["-c", r#"cd "$1" || exit 1; shift; exec "$@""#, "orca"]);
+            builder.arg(cwd);
+            builder.arg(command.get_program());
+            builder
+        };
+        #[cfg(windows)]
+        let mut builder = {
+            let mut builder = CommandBuilder::new(command.get_program());
+            builder.cwd(cwd);
+            builder
+        };
+        builder.args(command.get_args());
+        for (key, val) in command.get_envs() {
+            if let Some(val) = val {
+                builder.env(key, val);
+            }
+        }
+        builder.env("TERM", "xterm-256color");
+        builder.env("COLORTERM", "truecolor");
+        let size = PtySize::default();
+        let pair = native_pty_system()
+            .openpty(size)
+            .map_err(io::Error::other)?;
+        let closing = Arc::new(AtomicBool::new(false));
+        #[cfg(unix)]
+        let (mut reader, mut writer) = unix::streams(&*pair.master, &closing)?;
+        #[cfg(windows)]
+        let (mut reader, mut writer) = (
+            pair.master.try_clone_reader().map_err(io::Error::other)?,
+            pair.master.take_writer().map_err(io::Error::other)?,
+        );
+        let (input, rx) = mpsc::sync_channel::<Vec<u8>>(16);
+        let parser = vt100::Parser::new_with_callbacks(
+            NonZeroU16::new(size.rows).unwrap(),
+            NonZeroU16::new(size.cols).unwrap(),
+            500,
+            Replies(input.clone()),
+        );
+        let screen = Arc::new(Mutex::new(parser));
+        let io_error = Arc::new(Mutex::new(None));
+        let child = pair
+            .slave
+            .spawn_command(builder)
+            .map_err(io::Error::other)?;
+        drop(pair.slave);
+        let session = Self {
+            master: pair.master,
+            child,
+            input,
+            screen: screen.clone(),
+            io_error: io_error.clone(),
+            closing,
+        };
+        let updated = Arc::new(updated);
+        let writer_updated = updated.clone();
+        let write_error = io_error.clone();
+        thread::Builder::new()
+            .name("orca-pty-input".into())
+            .spawn(move || {
+                for bytes in rx {
+                    if let Err(err) = writer.write_all(&bytes) {
+                        *write_error.lock().unwrap() = Some(err.to_string());
+                        writer_updated();
+                        break;
+                    }
+                }
+            })?;
+        thread::Builder::new()
+            .name("orca-pty-output".into())
+            .spawn(move || {
+                let mut buf = [0; 8192];
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => screen.lock().unwrap().process(&buf[..n]),
+                        Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(err) => {
+                            *io_error.lock().unwrap() = Some(err.to_string());
+                            break;
+                        }
+                    }
+                    updated();
+                }
+                updated();
+            })?;
+        Ok(session)
+    }
+
+    pub fn send(&self, input: &[u8]) -> io::Result<()> {
+        if input.len() > 1024 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "terminal input exceeds 1 MiB",
+            ));
+        }
+        self.input
+            .try_send(input.to_owned())
+            .map_err(|err| match err {
+                TrySendError::Full(_) => {
+                    io::Error::new(io::ErrorKind::WouldBlock, "terminal input buffer is full")
+                }
+                TrySendError::Disconnected(_) => {
+                    io::Error::new(io::ErrorKind::BrokenPipe, "terminal input closed")
+                }
+            })
+    }
+
+    pub fn resize(&mut self, rows: u16, cols: u16) -> io::Result<()> {
+        let rows = NonZeroU16::new(rows.clamp(1, 200)).unwrap();
+        let cols = NonZeroU16::new(cols.clamp(1, 400)).unwrap();
+        if self.with_screen(|screen| screen.size()) != (rows, cols) {
+            self.master
+                .resize(PtySize {
+                    rows: rows.get(),
+                    cols: cols.get(),
+                    ..PtySize::default()
+                })
+                .map_err(io::Error::other)?;
+            self.screen.lock().unwrap().set_size(rows, cols);
+        }
+        Ok(())
+    }
+
+    pub fn with_screen<T>(&self, f: impl FnOnce(&vt100::Screen) -> T) -> T {
+        f(self.screen.lock().unwrap().screen())
+    }
+
+    pub fn scroll(&self, delta: isize) {
+        let mut parser = self.screen.lock().unwrap();
+        let screen = parser.screen_mut();
+        screen.set_scrollback(screen.scrollback().saturating_add_signed(delta));
+    }
+
+    pub fn status(&mut self) -> io::Result<Option<portable_pty::ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    pub fn take_io_error(&self) -> Option<String> {
+        self.io_error.lock().unwrap().take()
+    }
+}
+
+impl Drop for PtySession {
+    fn drop(&mut self) {
+        self.closing.store(true, Ordering::Release);
+        if matches!(self.child.try_wait(), Ok(None)) {
+            #[cfg(unix)]
+            if let Some(group) = self.master.process_group_leader().filter(|id| *id > 1) {
+                // A foreground job can own a different process group from its shell.
+                unsafe { libc::kill(-group, libc::SIGHUP) };
+            }
+            if self.child.kill().is_ok() {
+                let _ = self.child.wait();
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use std::fs::File;
+    use std::os::fd::{AsRawFd, BorrowedFd};
+
+    pub(super) struct Stream {
+        file: File,
+        closing: Arc<AtomicBool>,
+    }
+
+    pub(super) fn streams(
+        master: &dyn MasterPty,
+        closing: &Arc<AtomicBool>,
+    ) -> io::Result<(Stream, Stream)> {
+        let fd = master
+            .as_raw_fd()
+            .ok_or_else(|| io::Error::other("PTY master file descriptor unavailable"))?;
+        // A subprocess may keep the slave open after its shell exits. Cancellable
+        // workers release their own master handles when this pane closes.
+        let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+        let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+        if flags < 0
+            || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let stream = || -> io::Result<Stream> {
+            Ok(Stream {
+                file: fd.try_clone_to_owned()?.into(),
+                closing: closing.clone(),
+            })
+        };
+        Ok((stream()?, stream()?))
+    }
+
+    impl Stream {
+        fn transfer(
+            &mut self,
+            events: i16,
+            mut transfer: impl FnMut(&mut File) -> io::Result<usize>,
+        ) -> io::Result<usize> {
+            while !self.closing.load(Ordering::Acquire) {
+                match transfer(&mut self.file) {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        let mut poll = libc::pollfd {
+                            fd: self.file.as_raw_fd(),
+                            events,
+                            revents: 0,
+                        };
+                        if unsafe { libc::poll(&mut poll, 1, 250) } < 0 {
+                            let err = io::Error::last_os_error();
+                            if err.kind() != io::ErrorKind::Interrupted {
+                                return Err(err);
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    result => return result,
+                }
+            }
+            Ok(0)
+        }
+    }
+
+    impl Read for Stream {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.transfer(libc::POLLIN, |f| f.read(buf)) {
+                Err(e) if e.raw_os_error() == Some(libc::EIO) => Ok(0),
+                result => result,
+            }
+        }
+    }
+
+    impl Write for Stream {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.transfer(libc::POLLOUT, |f| f.write(buf))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn interactive_child_sees_tty_resize_and_input() {
+        let (updates, updated) = mpsc::channel();
+        let mut session = PtySession::open(Path::new("/"), &[
+            "/bin/sh".into(), "-c".into(),
+            r#"test -t 0 && test -t 1 && stty -echo && echo READY && IFS= read -r input && stty size && printf 'reply=%s' "$input" && exit 17"#.into(),
+        ], move || { let _ = updates.send(()); }).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let wait = |session: &PtySession, text: &str| {
+            while !session.with_screen(|s| s.contents().contains(text)) {
+                updated
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("PTY output");
+            }
+        };
+        wait(&session, "READY");
+        session.resize(32, 96).unwrap();
+        session.send(b"hello world\r").unwrap();
+        wait(&session, "reply=hello world");
+        assert!(session.with_screen(|s| s.contents().contains("32 96")));
+        assert_eq!(session.child.wait().unwrap().exit_code(), 17);
+    }
+}

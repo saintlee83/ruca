@@ -1,0 +1,161 @@
+use std::{fs::File, io};
+
+pub fn preserve(source: &File, destination: &cap_std::fs::File) -> io::Result<()> {
+    let destination = destination.try_clone()?.into_std();
+    let source_meta = source.metadata()?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+        let dest_meta = destination.metadata()?;
+        if source_meta.nlink() != 1 || source_meta.mode() & 0o6000 != 0 {
+            return Err(io::Error::other(
+                "An atomic save cannot preserve this file's special permissions or hard links.",
+            ));
+        }
+        if (source_meta.uid() != dest_meta.uid() || source_meta.gid() != dest_meta.gid())
+            && unsafe {
+                libc::fchown(
+                    destination.as_raw_fd(),
+                    source_meta.uid(),
+                    source_meta.gid(),
+                )
+            } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    destination.set_permissions(source_meta.permissions())?;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // Both descriptors stay open throughout this metadata-only copy.
+        if unsafe {
+            libc::fcopyfile(
+                source.as_raw_fd(),
+                destination.as_raw_fd(),
+                std::ptr::null_mut(),
+                libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use xattr::FileExt;
+        let names = match source.list_xattr() {
+            Ok(names) => names,
+            Err(err) if err.raw_os_error() == Some(libc::ENOTSUP) => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        for name in names {
+            if name == "security.capability" {
+                return Err(io::Error::other(
+                    "Cannot save a file with elevated capabilities.",
+                ));
+            }
+            let value = source
+                .get_xattr(&name)?
+                .ok_or_else(|| io::Error::other("File attributes changed during save."))?;
+            if destination.get_xattr(&name)?.as_deref() != Some(&value) {
+                destination.set_xattr(&name, &value)?;
+            }
+        }
+        for name in destination.list_xattr()? {
+            if source.get_xattr(&name)?.is_none() {
+                destination.remove_xattr(name)?;
+            }
+        }
+    }
+    #[cfg(windows)]
+    windows::verify(source, &destination)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{ERROR_HANDLE_EOF, ERROR_INSUFFICIENT_BUFFER};
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
+        OWNER_SECURITY_INFORMATION,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_NORMAL, FileStreamInfo,
+        GetFileInformationByHandle, GetFileInformationByHandleEx,
+    };
+
+    fn security_descriptor(file: &File) -> io::Result<Vec<u32>> {
+        let flags =
+            DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION;
+        let mut length = 0;
+        // First ask Windows for the required self-relative descriptor length.
+        unsafe {
+            GetKernelObjectSecurity(
+                file.as_raw_handle(),
+                flags,
+                std::ptr::null_mut(),
+                0,
+                &mut length,
+            )
+        };
+        if io::Error::last_os_error().raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32)
+            || length == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let mut bytes = vec![0u32; length.div_ceil(4) as usize];
+        if unsafe {
+            GetKernelObjectSecurity(
+                file.as_raw_handle(),
+                flags,
+                bytes.as_mut_ptr().cast(),
+                length,
+                &mut length,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(bytes)
+    }
+
+    pub fn verify(source: &File, destination: &File) -> io::Result<()> {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        if unsafe { GetFileInformationByHandle(source.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if info.nNumberOfLinks != 1
+            || info.dwFileAttributes & !(FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NORMAL) != 0
+            || security_descriptor(source)? != security_descriptor(destination)?
+        {
+            return Err(io::Error::other(
+                "An atomic save cannot preserve this file's access rules, attributes or hard links.",
+            ));
+        }
+        // A single default stream fits in this buffer. A nonzero next offset denotes another stream.
+        let mut streams = [0u64; 64];
+        if unsafe {
+            GetFileInformationByHandleEx(
+                source.as_raw_handle(),
+                FileStreamInfo,
+                streams.as_mut_ptr().cast(),
+                std::mem::size_of_val(&streams) as u32,
+            )
+        } == 0
+        {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(ERROR_HANDLE_EOF as i32) {
+                return Err(err);
+            }
+        } else if streams[0] as u32 != 0 {
+            return Err(io::Error::other(
+                "Cannot replace a file with additional data streams.",
+            ));
+        }
+        Ok(())
+    }
+}

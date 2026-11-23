@@ -1,0 +1,203 @@
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::fs::{Dir, File, OpenOptions};
+use same_file::Handle;
+use std::borrow::Cow;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+const MAX_BYTES: usize = 128 * 1024;
+
+pub struct Document {
+    pub path: PathBuf,
+    pub text: String,
+    saved: String,
+    crlf: bool,
+    identity: Handle,
+}
+
+fn regular_file(dir: &Dir, path: &Path, writable: bool) -> io::Result<File> {
+    if !dir.symlink_metadata(path)?.is_file() {
+        return Err(io::Error::other("Select a regular file to edit."));
+    }
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .write(writable)
+        .follow(FollowSymlinks::No);
+    // A FIFO substituted during open must never block the UI.
+    #[cfg(unix)]
+    cap_std::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = dir.open_with(path, &options)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other(
+            "This path no longer refers to a regular file.",
+        ));
+    }
+    Ok(file)
+}
+
+fn read_text(file: impl Read) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_BYTES {
+        return Err(io::Error::other(
+            "This file exceeds the 128 KiB editor limit.",
+        ));
+    }
+    if bytes.contains(&0) {
+        return Err(io::Error::other("This file contains binary data."));
+    }
+    String::from_utf8(bytes).map_err(|_| io::Error::other("This file is not UTF-8 text."))
+}
+
+impl Document {
+    pub fn open(root: &Dir, path: PathBuf) -> io::Result<Self> {
+        let file = regular_file(root, &path, false)?;
+        let raw = read_text(&file)?;
+        let crlf = raw.contains("\r\n") && !raw.replace("\r\n", "").contains('\n');
+        let text = if crlf { raw.replace("\r\n", "\n") } else { raw };
+        let identity = Handle::from_file(file.into_std())?;
+        Ok(Self {
+            path,
+            saved: text.clone(),
+            text,
+            crlf,
+            identity,
+        })
+    }
+
+    pub fn discard(&mut self) {
+        self.text.clone_from(&self.saved);
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.text != self.saved
+    }
+
+    fn encoded<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        if self.crlf {
+            Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r\n"))
+        } else {
+            Cow::Borrowed(text)
+        }
+    }
+
+    pub fn save(&mut self, root: &Dir) -> io::Result<()> {
+        if !self.dirty() {
+            return Ok(());
+        }
+        let bytes = self.encoded(&self.text);
+        if bytes.len() > MAX_BYTES || bytes.as_bytes().contains(&0) {
+            return Err(io::Error::other(
+                "Save requires UTF-8 text up to 128 KiB without NUL bytes.",
+            ));
+        }
+
+        let parent = match self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            Some(path) => root.open_dir(path)?,
+            None => root.try_clone()?,
+        };
+        let name = self
+            .path
+            .file_name()
+            .ok_or_else(|| io::Error::other("Missing filename."))?;
+        let file = regular_file(&parent, Path::new(name), true)?;
+        let permissions = file.metadata()?.permissions();
+        if permissions.readonly() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "This file is read-only.",
+            ));
+        }
+        let current = Handle::from_file(file.into_std())?;
+        let conflict = || {
+            io::Error::other(
+                "The file changed on disk. Your edits are still open; reload the file to use the disk version.",
+            )
+        };
+        if current != self.identity {
+            return Err(conflict());
+        }
+        current.as_file().try_lock().map_err(io::Error::from)?;
+        let mut replacement = cap_tempfile::TempFile::new(&parent)?;
+        crate::file_metadata::preserve(current.as_file(), replacement.as_file())?;
+        replacement.write_all(bytes.as_bytes())?;
+        replacement.as_file().sync_all()?;
+        let identity = Handle::from_file(replacement.as_file().try_clone()?.into_std())?;
+        if read_text(current.as_file())? != self.encoded(&self.saved) {
+            return Err(conflict());
+        }
+        let final_path = regular_file(&parent, Path::new(name), false)?;
+        if Handle::from_file(final_path.into_std())? != current {
+            return Err(conflict());
+        }
+        replacement.replace(name)?;
+        self.identity = identity;
+        self.saved.clone_from(&self.text);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn save_preserves_crlf_mode_and_detects_stale_snapshots() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
+        let path = tmp.path().join("file");
+        fs::write(&path, "one\r\n")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o750))?;
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        xattr::set(&path, "user.orca-editor-test", b"preserve-me")?;
+        let mut doc = Document::open(&root, "file".into())?;
+        let mut second = Document::open(&root, "file".into())?;
+        doc.text.push_str("둘\n");
+        doc.save(&root)?;
+        assert_eq!(fs::read(&path)?, "one\r\n둘\r\n".as_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o750);
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        assert_eq!(
+            xattr::get(&path, "user.orca-editor-test")?.as_deref(),
+            Some(b"preserve-me".as_slice())
+        );
+        second.text.push('!');
+        assert!(second.save(&root).is_err());
+        assert!(second.dirty());
+        doc.text.push('!');
+        fs::write(&path, "external edit")?;
+        assert!(doc.save(&root).is_err());
+        assert_eq!(fs::read_to_string(&path)?, "external edit");
+        fs::write(&path, vec![b'x'; MAX_BYTES + 1])?;
+        assert!(Document::open(&root, "file".into()).is_err());
+        fs::write(&path, [0])?;
+        assert!(Document::open(&root, "file".into()).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_keeps_substituted_symlink_and_its_target_intact() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
+        root.write("file", "original")?;
+        let mut doc = Document::open(&root, "file".into())?;
+        doc.text.push('!');
+        root.rename("file", &root, "other")?;
+        std::os::unix::fs::symlink("other", tmp.path().join("file"))?;
+        assert!(doc.save(&root).is_err());
+        assert!(root.symlink_metadata("file")?.is_symlink());
+        assert_eq!(root.read_to_string("other")?, "original");
+        Ok(())
+    }
+}
