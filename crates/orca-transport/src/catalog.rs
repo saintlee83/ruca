@@ -1,5 +1,55 @@
-use super::Query;
+//! Read-only runtime catalog methods and display projections.
+#[derive(Clone, Copy)]
+pub enum Query {
+    Status,
+    Repositories,
+    Worktrees,
+    Activity,
+}
+
+impl Query {
+    pub fn method(self) -> &'static str {
+        match self {
+            Self::Status => "status.get",
+            Self::Repositories => "repo.list",
+            Self::Worktrees => "worktree.list",
+            Self::Activity => "activity.list",
+        }
+    }
+}
+
 use serde_json::Value;
+
+pub fn rpc_request(id: &str, method: &str, token: &str, params: Option<Value>) -> Value {
+    let mut rpc = serde_json::json!({"id":id,"method":method,"deviceToken":token});
+    if let Some(params) = params {
+        rpc["params"] = params;
+    }
+    rpc
+}
+
+pub fn check_reply(reply: &Value, id: &str) -> Result<(), &'static str> {
+    if reply["id"] != id {
+        return Err("Response did not match the request");
+    }
+    let valid = match reply["ok"].as_bool() {
+        Some(true) => reply.get("result").is_some() && reply["_meta"]["runtimeId"].is_string(),
+        Some(false) => {
+            reply["error"]["code"].is_string()
+                && reply["error"]["message"].is_string()
+                && reply.get("_meta").is_none_or(|meta| {
+                    meta.get("runtimeId")
+                        .is_some_and(|id| id.is_null() || id.is_string())
+                })
+        }
+        None => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err("Invalid Orca RPC response")
+    }
+}
 
 const ROW_LIMIT: usize = 512;
 

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; connect-src 'self' ws: wss:; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Orca — Remote runtime</title>
+    <link rel="stylesheet" href="app.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <span class="wordmark">Orca</span><span>Remote runtime</span>
+    </header>
+    <main>
+      <section id="pair">
+        <h1>Connect to a host</h1>
+        <form id="connect" autocomplete="off">
+          <label for="link">Runtime access link</label>
+          <input
+            type="password"
+            id="link"
+            name="link"
+            maxlength="132096"
+            required
+            spellcheck="false"
+            autocomplete="off"
+            placeholder="Paste the host’s access link"
+          />
+          <div class="actions">
+            <button id="submit" type="submit" disabled>Connect</button
+            ><label class="pick"
+              >Choose link file<input id="file" type="file"
+            /></label>
+          </div>
+        </form>
+      </section>
+      <section id="host" hidden>
+        <div class="bar">
+          <h1>Remote host</h1>
+          <button type="button" id="disconnect">Disconnect</button>
+        </div>
+        <nav aria-label="Runtime catalogs">
+          <button data-query="status">Status</button
+          ><button data-query="projects">Projects</button
+          ><button data-query="worktrees">Worktrees</button
+          ><button data-query="activity">Activity</button>
+        </nav>
+        <section id="result" aria-live="polite"></section>
+      </section>
+      <p id="notice" role="status" aria-live="polite">Loading client…</p>
+      <noscript
+        >JavaScript and WebAssembly are required to connect to your
+        host.</noscript
+      >
+    </main>
+  </body>
+</html>

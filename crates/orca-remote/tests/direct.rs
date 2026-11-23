@@ -76,3 +76,24 @@ fn rejects_mobile_and_relay_offers_and_invalid_pinned_endpoints_before_dialing()
         assert!(Offer::read(link(&wire).as_bytes()).is_err());
     }
 }
+
+#[test]
+fn mobile_relay_parser_rejects_duplicate_route_and_credential_fields() {
+    let key = [1; 32];
+    let wire = json!({
+        "v":2, "scope":"mobile", "endpoint":"ws://localhost:4070",
+        "publicKeyB64":STANDARD.encode(key), "deviceToken":"test-only",
+        "relay": {
+          "v":1, "directorUrl":"https://director.example", "cellUrl":"https://cell.example",
+          "assignmentEpoch":1, "relayHostId":&orca_relay_client::hash(&key)[..16],
+          "inviteToken":URL_SAFE_NO_PAD.encode([2;32]), "inviteExpiresAt":orca_relay_client::now()+60000, "e2eeFraming":2
+        }
+    }).to_string();
+    let prepare = |wire: &str| orca_remote::MobileProfile::prepare(&URL_SAFE_NO_PAD.encode(wire));
+    assert!(prepare(&wire).is_ok());
+    for key in ["cellUrl", "inviteToken", "deviceToken"] {
+        let field = format!("\"{key}\":");
+        let duplicate = wire.replacen(&field, &format!("{field}\"ignored\",{field}"), 1);
+        assert!(prepare(&duplicate).is_err(), "accepted duplicate {key}");
+    }
+}

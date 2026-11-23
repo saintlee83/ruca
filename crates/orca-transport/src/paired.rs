@@ -298,6 +298,24 @@ impl Session {
         STANDARD.encode(self.transcript_hash)
     }
 
+    pub fn seal_token_auth(&mut self, token: &str, cli: bool) -> io::Result<String> {
+        let mut auth = json!({"type":"e2ee_auth","v":2,"transcriptHashB64":self.transcript_hash_base64(),"deviceToken":token});
+        if cli {
+            auth["clientCapabilities"] = json!(["caller.orca-cli.v1"]);
+        }
+        self.seal_text(&Zeroizing::new(auth.to_string()))
+    }
+
+    pub fn accept_token_auth(&mut self, encrypted: &str) -> io::Result<()> {
+        let response: Value = serde_json::from_str(&self.open_text(encrypted)?)?;
+        if response
+            != json!({"type":"e2ee_authenticated","v":2,"transcriptHashB64":self.transcript_hash_base64()})
+        {
+            return Err(invalid("Host refused the runtime credential or capability"));
+        }
+        Ok(())
+    }
+
     pub fn seal_text(&mut self, payload: &str) -> io::Result<String> {
         Ok(STANDARD.encode(self.seal(Kind::Text, payload.as_bytes())?))
     }

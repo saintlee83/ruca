@@ -1,4 +1,6 @@
 //! Compression used inside Orca's paired runtime frames and mobile bundle windows.
+pub mod catalog;
+pub mod offer;
 pub mod paired;
 use brotli_decompressor::{BrotliDecoderParameter, Decompressor};
 use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};

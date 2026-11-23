@@ -1,0 +1,33 @@
+name: Web
+on:
+  push:
+    paths: ['crates/orca-web/**', 'crates/orca-transport/**', 'crates/orca-remote/**', 'crates/orca-host/**', 'Cargo.lock', 'Cargo.toml', '.github/workflows/web.yml']
+  pull_request:
+    paths: ['crates/orca-web/**', 'crates/orca-transport/**', 'crates/orca-remote/**', 'crates/orca-host/**', 'Cargo.lock', 'Cargo.toml', '.github/workflows/web.yml']
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install toolchains and build static client
+        shell: bash
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --target wasm32-unknown-emscripten
+          git clone --branch 4.0.22 --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 4.0.22
+          "$RUNNER_TEMP/emsdk/emsdk" activate 4.0.22
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          crates/orca-web/build.sh
+      - name: Drive the real paired host from headless Chromium
+        run: |
+          cargo build --locked -p orca-host -p orca-cli -p orca-sessions --bins
+          node crates/orca-web/tests/browser.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orca-web
+          path: target/dist/orca-web-*.zip

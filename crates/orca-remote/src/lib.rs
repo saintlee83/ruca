@@ -2,16 +2,16 @@
 mod mobile;
 mod offer;
 pub mod relay;
-mod report;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod ssh;
 use anyhow::{Context, Result, anyhow, ensure};
 use futures_util::{SinkExt, StreamExt};
 pub use mobile::MobileProfile;
 pub use offer::Offer;
+pub use orca_transport::catalog::{Query, Report, display_reply};
+use orca_transport::catalog::{check_reply, rpc_request};
 use orca_transport::paired::{ClientHandshake, Session, Transport};
-pub use report::{Report, display_reply};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::time::Duration;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -21,14 +21,6 @@ use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async_with_config,
     tungstenite::{Message, protocol::WebSocketConfig},
 };
-
-#[derive(Clone, Copy)]
-pub enum Query {
-    Status,
-    Repositories,
-    Worktrees,
-    Activity,
-}
 
 fn config() -> WebSocketConfig {
     WebSocketConfig::default()
@@ -62,17 +54,6 @@ pub async fn inspect(offer: Offer, query: Query) -> Result<Value> {
 async fn inspect_on_socket(offer: Offer, query: Query) -> Result<Value> {
     let mut conn = Connection::open(offer, true).await?;
     conn.call(query.method(), None).await
-}
-
-impl Query {
-    fn method(self) -> &'static str {
-        match self {
-            Self::Status => "status.get",
-            Self::Repositories => "repo.list",
-            Self::Worktrees => "worktree.list",
-            Self::Activity => "activity.list",
-        }
-    }
 }
 
 struct Connection<S = MaybeTlsStream<TcpStream>> {
@@ -109,19 +90,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         let ready = text(&mut socket).await?;
         ensure!(ready.len() <= 16 * 1024, "Unexpected handshake frame");
         let mut channel = client.accept_ready(&serde_json::from_str(&ready)?)?;
-        let transcript = channel.transcript_hash_base64();
-        let mut auth = json!({"type":"e2ee_auth","v":2,"transcriptHashB64":transcript,"deviceToken":offer.token});
-        if cli {
-            auth["clientCapabilities"] = json!(["caller.orca-cli.v1"]);
-        }
         socket
-            .send(Message::text(channel.seal_text(&auth.to_string())?))
+            .send(Message::text(channel.seal_token_auth(&offer.token, cli)?))
             .await?;
-        let response: Value = serde_json::from_str(&channel.open_text(&text(&mut socket).await?)?)?;
-        ensure!(
-            response == json!({"type":"e2ee_authenticated","v":2,"transcriptHashB64":transcript}),
-            "Host refused this runtime credential or CLI capability"
-        );
+        channel.accept_token_auth(&text(&mut socket).await?)?;
 
         Ok(Self {
             socket,
@@ -134,10 +106,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         let socket = &mut self.socket;
         let channel = &mut self.channel;
         let id = uuid::Uuid::new_v4().to_string();
-        let mut rpc = json!({"id":id,"method":method,"deviceToken":self.token});
-        if let Some(params) = params {
-            rpc["params"] = params;
-        }
+        let rpc = rpc_request(&id, method, &self.token, params);
         socket
             .send(Message::text(channel.seal_text(&rpc.to_string())?))
             .await?;
@@ -146,25 +115,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             if reply["_keepalive"] == true {
                 continue;
             }
-            ensure!(reply["id"] == id, "Response did not match the request");
-            match reply["ok"].as_bool() {
-                Some(true)
-                    if reply.get("result").is_some() && reply["_meta"]["runtimeId"].is_string() =>
-                {
-                    return Ok(reply);
-                }
-                Some(false)
-                    if reply["error"]["code"].is_string()
-                        && reply["error"]["message"].is_string()
-                        && reply.get("_meta").is_none_or(|meta| {
-                            meta.get("runtimeId")
-                                .is_some_and(|id| id.is_null() || id.is_string())
-                        }) =>
-                {
-                    return Ok(reply);
-                }
-                _ => return Err(anyhow!("Invalid Orca RPC response")),
-            }
+            check_reply(&reply, &id).map_err(anyhow::Error::msg)?;
+            return Ok(reply);
         }
     }
 }

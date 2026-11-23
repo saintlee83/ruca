@@ -1,0 +1,183 @@
+:root {
+  color-scheme: light dark;
+  --page: #fafafa;
+  --panel: white;
+  --ink: #161616;
+  --muted: #636363;
+  --border: #d9d9d9;
+  --active: #161616;
+  --on: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #101010;
+    --panel: #181818;
+    --ink: #eee;
+    --muted: #a7a7a7;
+    --border: #393939;
+    --active: #eee;
+    --on: #181818;
+  }
+}
+@font-face {
+  font-family: Geist;
+  src: url("Geist.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font:
+    16px/1.5 Geist,
+    system-ui,
+    sans-serif;
+}
+header {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  padding: 14px clamp(20px, 4vw, 56px);
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 14px;
+}
+.wordmark {
+  color: var(--ink);
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -0.05em;
+}
+main {
+  width: min(100% - 40px, 780px);
+  margin: clamp(28px, 6vh, 80px) auto;
+}
+h1 {
+  font-size: clamp(28px, 4vw, 40px);
+  letter-spacing: -0.045em;
+  line-height: 1.15;
+  margin: 0 0 24px;
+}
+h2 {
+  margin: 28px 0 12px;
+  font-size: 19px;
+  letter-spacing: -0.02em;
+}
+#pair {
+  max-width: 540px;
+}
+label {
+  display: block;
+  font-size: 14px;
+  font-weight: 550;
+}
+input,
+button,
+.pick {
+  font: inherit;
+  color: var(--ink);
+}
+#link {
+  width: 100%;
+  padding: 12px 14px;
+  margin: 8px 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel);
+}
+.actions,
+.bar,
+nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.bar {
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+.bar h1 {
+  margin: 0;
+}
+button,
+.pick {
+  position: relative;
+  cursor: pointer;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: 14px;
+  font-weight: 550;
+  padding: 8px 14px;
+  min-height: 40px;
+}
+.pick input {
+  opacity: 0;
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+  width: 100%;
+}
+#submit,
+button[aria-current] {
+  background: var(--active);
+  color: var(--on);
+  border-color: var(--active);
+}
+:focus-visible,
+.pick:focus-within {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+#notice,
+small,
+dt {
+  color: var(--muted);
+}
+dl,
+ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+dl > div,
+li {
+  background: var(--panel);
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  margin-top: -1px;
+}
+dl > div {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) 2fr;
+  gap: 10px;
+}
+dd {
+  margin: 0;
+}
+li strong,
+li small,
+li code {
+  display: block;
+}
+dd,
+li {
+  overflow-wrap: anywhere;
+}
+code {
+  font-size: 13px;
+}

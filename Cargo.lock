@@ -3784,6 +3784,7 @@ dependencies = [
 name = "orca-transport"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "base64 0.22.1",
  "brotli-decompressor",
  "flate2",
@@ -3791,6 +3792,7 @@ dependencies = [
  "libsodium-rs",
  "serde",
  "serde_json",
+ "url",
  "zeroize",
 ]
 
@@ -3810,6 +3812,15 @@ dependencies = [
  "serde_json",
  "tempfile",
  "url",
+]
+
+[[package]]
+name = "orca-web"
+version = "0.1.0"
+dependencies = [
+ "orca-transport",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]
