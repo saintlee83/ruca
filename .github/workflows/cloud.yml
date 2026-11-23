@@ -15,13 +15,19 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Build and exercise the packaged services
+        shell: bash
         run: |
           git archive HEAD Cargo.toml Cargo.lock crates | docker build -f crates/orca-relay-edge/Dockerfile -t orca-rust-cloud:local -
           ./packaging/smoke-cloud.sh orca-rust-cloud:local
       - name: Save the local image
+        shell: bash
         run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
+          arch=$(docker image inspect orca-rust-cloud:local --format '{{.Architecture}}')
+          image="orca-rust-cloud:$version-$arch"
+          docker tag orca-rust-cloud:local "$image"
           mkdir -p target/dist
-          docker save orca-rust-cloud:local | gzip -1 > "target/dist/orca-cloud-linux-$(uname -m).tar.gz"
+          docker save "$image" | gzip -1 > "target/dist/orca-cloud-$version-linux-$arch.tar.gz"
           ./packaging/checksums.sh
       - uses: actions/upload-artifact@v4
         with:

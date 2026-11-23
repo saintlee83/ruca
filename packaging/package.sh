@@ -41,6 +41,7 @@ Darwin)
 PLIST
     ;;
 Linux)
+    payload="$stage/debian/orca-rust"
     bindir="$payload/usr/lib/orca-rust"
     mkdir -p "$bindir" "$payload/usr/bin" "$payload/usr/share/applications" \
         "$payload/usr/share/icons/hicolor/256x256/apps" "$payload/usr/share/doc/orca-rust" "$payload/DEBIAN"
@@ -48,15 +49,6 @@ Linux)
     install -m 644 LICENSE "$payload/usr/share/doc/orca-rust/copyright"
     install -m 644 crates/orca-desktop/assets/Geist-OFL.txt "$payload/usr/share/doc/orca-rust/"
     install -m 644 packaging/orca-rust.desktop "$payload/usr/share/applications/"
-    arch=$(dpkg --print-architecture)
-    cat > "$payload/DEBIAN/control" <<CONTROL
-Package: orca-rust
-Version: $version
-Architecture: $arch
-Maintainer: Orca Rust contributors
-Depends: git, libc6, libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libgl1, libegl1, libx11-6, libwayland-client0, libwebkit2gtk-4.1-0, ca-certificates
-Description: Orca Rust workspace IDE, CLI, sessions and direct runtime host
-CONTROL
     ;;
 *) echo 'Expected macOS or a Debian-compatible builder' >&2; exit 1;;
 esac
@@ -86,6 +78,29 @@ if [ "$(uname -s)" = Darwin ]; then
         echo "$dest/$name.$format"
     done
 else
+    arch=$(dpkg --print-architecture)
+    printf 'Source: orca-rust\n\nPackage: orca-rust\nArchitecture: any\n' > "$stage/debian/control"
+    shlibs=$(cd "$stage" && dpkg-shlibdeps -O debian/orca-rust/usr/lib/orca-rust/*)
+    depends=${shlibs#shlibs:Depends=}
+    if [ "$shlibs" = "$depends" ] || ! printf '%s\n' "$depends" | grep -Eq '(^|, )libc6 \(>= [0-9][^() ,]*\)(,|$)'; then
+        echo 'dpkg-shlibdeps did not report a minimum libc6 version' >&2
+        exit 1
+    fi
+    # Keep tools and libraries loaded at runtime alongside the ELF dependencies.
+    for package in git libxkbcommon0 libxkbcommon-x11-0 libgl1 libegl1 libx11-6 libwayland-client0 libwebkit2gtk-4.1-0 ca-certificates; do
+        case ", $depends, " in
+            *", $package ("*|*", $package,"*) ;;
+            *) depends="${depends:+$depends, }$package" ;;
+        esac
+    done
+    cat > "$payload/DEBIAN/control" <<CONTROL
+Package: orca-rust
+Version: $version
+Architecture: $arch
+Maintainer: Orca Rust contributors
+Depends: $depends
+Description: Orca Rust workspace IDE, CLI, sessions and direct runtime host
+CONTROL
     ln -s ../lib/orca-rust/orca "$payload/usr/bin/orca-rust"
     for binary in orca-desktop orca-remote orca-host orca-session orca-update; do
         ln -s "../lib/orca-rust/$binary" "$payload/usr/bin/$binary"

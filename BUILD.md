@@ -88,7 +88,7 @@ rustup target add x86_64-pc-windows-gnu
 
 릴리스 파일을 모두 모은 뒤 macOS·Linux에서 `./packaging/checksums.sh`를 실행하면 같은 디렉터리에 `SHA256SUMS`가 생성됩니다. 받은 폴더에서 `shasum -a 256 -c SHA256SUMS` 또는 `sha256sum -c SHA256SUMS`로 전송된 파일의 바이트를 확인합니다.
 
-RPM·AppImage 빌더는 `rpm`, `squashfs-tools`, `curl`을 사용합니다. AppImage도 실행할 시스템의 GTK 3, WebKitGTK 4.1, 그래픽 라이브러리를 사용합니다. Debian 12 ARM64에서 만든 이번 RPM의 실행 파일은 glibc 2.34 심벌을 요구합니다. 원본 배포 기준은 데스크톱 glibc 2.31과 서버 glibc 2.28입니다. [Linux 패키지 의존성과 실행](packaging/linux-extra.md) · [원본 glibc 검사](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/config/scripts/native-build/linux/verify-linux-glibc-floor.cjs)
+Debian 패키징은 `dpkg-dev`의 `dpkg-shlibdeps`로 실행 파일 6개에 필요한 공유 라이브러리와 최소 버전을 계산합니다. DEB의 실제 요구 사항은 `dpkg-deb -f <패키지.deb> Depends`로 확인합니다. RPM·AppImage 빌더는 `rpm`, `squashfs-tools`, `curl`을 사용합니다. AppImage도 호스트의 GTK 3, WebKitGTK 4.1, 그래픽 라이브러리를 사용합니다. Debian 12 ARM64 산출물에서 확인한 최소 glibc 버전은 데스크톱이 2.35, 헤드리스 도구가 2.34입니다. 원본 배포 기준은 데스크톱 glibc 2.31과 서버 glibc 2.28입니다. [Linux 패키지 의존성과 실행](packaging/linux-extra.md) · [원본 glibc 검사](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/config/scripts/native-build/linux/verify-linux-glibc-floor.cjs)
 
 ## 웹·모바일·클라우드
 
@@ -104,7 +104,7 @@ xcrun --sdk iphonesimulator --show-sdk-path
 xcrun simctl list devices available
 ```
 
-클라우드 이미지는 인그레스·릴레이·푸시 서비스 3개를 담습니다. 서비스마다 같은 이미지에서 해당 명령을 실행합니다. CI는 Linux x64와 ARM64에서 이미지를 빌드하고 격리된 컨테이너로 검사합니다. 저장한 아카이브는 `docker load -i <이미지.tar.gz>`로 읽습니다. [릴레이 컨테이너와 설정](crates/orca-relay-edge/README.md) · [푸시 공급자 설정](crates/orca-push-gateway/README.md) · [클라우드 이미지 CI](.github/workflows/cloud.yml)
+클라우드 이미지는 인그레스·릴레이·푸시 서비스 3개를 담습니다. 서비스마다 같은 이미지에서 해당 명령을 실행합니다. CI는 Linux amd64와 arm64에서 이미지를 빌드하고 격리된 컨테이너로 검사합니다. `docker load -i orca-cloud-<버전>-linux-<아키텍처>.tar.gz`로 읽으면 `orca-rust-cloud:<버전>-<아키텍처>` 태그가 복원됩니다. [릴레이 컨테이너와 설정](crates/orca-relay-edge/README.md) · [푸시 공급자 설정](crates/orca-push-gateway/README.md) · [클라우드 이미지 CI](.github/workflows/cloud.yml)
 
 ```sh
 git archive HEAD Cargo.toml Cargo.lock crates |
