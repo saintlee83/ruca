@@ -70,7 +70,7 @@ Android와 iOS 앱은 같은 Rust 페어링·조회 코드를 사용합니다. �
 
 릴레이 진입 서비스는 TLS 종료와 서명된 요청 전달을 맡습니다. 단일 셀 릴레이 서비스는 호스트 제어 연결과 모바일 데이터 연결을 중계합니다. 푸시 게이트웨이는 기기 등록과 요청 검증, SQLite 전송 큐, APNs·FCM 전달을 처리합니다. [릴레이 인그레스](crates/orca-relay-ingress/README.md) · [릴레이 엣지](crates/orca-relay-edge/README.md) · [푸시 게이트웨이](crates/orca-push-gateway/README.md)
 
-macOS 또는 Debian 계열에서는 `./packaging/package.sh`로 패키지를 만듭니다. 결과물은 `target/dist/`에 저장됩니다. macOS 패키지는 별도 이름의 `Orca Rust.app`을 설치하고 도구는 앱의 `Contents/MacOS/`에 둡니다. Debian 패키지의 CLI 명령은 `orca-rust`입니다. Windows CI는 네이티브 x64 실행 파일을 빌드하고 현재 사용자용 MSI로 묶습니다.
+macOS 또는 Debian 계열에서는 `./packaging/package.sh`로 패키지를 만듭니다. 설치 파일과 헤드리스 도구 아카이브는 `target/dist/`에 저장됩니다. Mac 앱의 CLI는 `Orca Rust.app/Contents/MacOS/orca`이고, Debian·RPM 패키지의 CLI 명령은 `orca-rust`입니다. Windows CI는 같은 네이티브 x64 실행 파일을 MSI와 NSIS 설치 프로그램으로 묶습니다. [플랫폼별 패키지와 검증 명령](BUILD.md)
 
 관리자가 배포 피드와 공개 키를 설정하면 데스크톱과 `orca-update`에서 서명된 새 버전을 확인하고 설치 파일을 내려받을 수 있습니다. 키 설정, 서명, 검증 방법은 배포 문서에 있습니다. [배포 서명과 업데이트](crates/orca-update/README.md)
 

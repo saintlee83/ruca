@@ -5,12 +5,17 @@ on: [push, pull_request]
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
 jobs:
   verify:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -20,9 +25,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev pkg-config xvfb xdotool xauth
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev pkg-config xvfb xdotool xauth rpm rpm2cpio cpio squashfs-tools curl
       - name: Check formatting
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-24.04'
         run: cargo fmt --all -- --check
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -30,15 +35,35 @@ jobs:
         run: cargo test --locked --workspace
       - name: Build binaries
         run: cargo build --locked --workspace
+      - name: Build Rust API documentation and the offline guide
+        if: matrix.os == 'ubuntu-24.04'
+        env:
+          RUSTDOCFLAGS: '-D warnings'
+        run: |
+          cargo doc --locked --workspace --no-deps
+          python3 docs/build.py
       - name: Package macOS or Linux
         if: runner.os != 'Windows'
         run: ./packaging/package.sh
+      - name: Verify the macOS disk image, package and archive
+        if: runner.os == 'macOS'
+        run: ./packaging/smoke-macos.sh target/dist/*.dmg
+      - name: Archive the headless host tools
+        if: runner.os != 'Windows'
+        run: python3 packaging/headless.py target/release
       - name: Smoke test Linux desktop and browser
         if: runner.os == 'Linux'
-        run: ./packaging/smoke-linux.sh target/release
+        run: |
+          sudo dpkg -i target/dist/*.deb
+          ./packaging/smoke-linux.sh /usr/lib/orca-rust
+          ./packaging/linux-extra.sh target/dist/*.deb
+          ./packaging/smoke-linux-extra.sh target/dist/*.deb target/dist/*.rpm target/dist/*.AppImage
       - name: Build desktop executables for Windows
         if: runner.os == 'Windows'
         run: cargo desktop-release
+      - name: Hash release files
+        if: runner.os != 'Windows'
+        run: ./packaging/checksums.sh
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
@@ -67,10 +92,49 @@ jobs:
         with:
           name: windows-desktop-binaries
           path: target/windows
-      - run: sudo apt-get update && sudo apt-get install -y wixl msitools
+      - run: sudo apt-get update && sudo apt-get install -y wixl msitools nsis
       - run: ./packaging/windows.sh target/windows
+      - run: ./packaging/nsis.sh target/windows
+      - run: python3 packaging/headless.py target/windows --target x86_64-pc-windows-msvc
+      - run: ./packaging/checksums.sh
       - uses: actions/upload-artifact@v4
         with:
           name: orca-rust-Windows-X64
-          path: target/dist/*.msi
+          path: target/dist/*
           if-no-files-found: error
+
+  windows-install-test:
+    needs: windows-installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: orca-rust-Windows-X64
+      - name: Install, run and uninstall each package
+        shell: pwsh
+        run: |
+          $msi = (Get-Item *.msi).FullName
+          $setup = (Get-Item *-setup.exe).FullName
+          $env:ORCA_RUST_HOME = Join-Path $env:RUNNER_TEMP 'orca-test-profile'
+          function RunInstaller($file, $arguments) {
+            $proc = Start-Process -FilePath $file -ArgumentList $arguments -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "$file exited with $($proc.ExitCode)" }
+          }
+          foreach ($format in 'MSI','NSIS') {
+            if ($format -eq 'MSI') {
+              RunInstaller msiexec.exe "/i `"$msi`" /qn /norestart"
+              $folder = Join-Path $env:LOCALAPPDATA 'Programs\Orca Rust'
+            } else {
+              RunInstaller $setup '/S'
+              $folder = Join-Path $env:LOCALAPPDATA 'Programs\Orca Rust (NSIS)'
+            }
+            $cli = Join-Path $folder 'orca.exe'
+            & $cli repo add --kind folder --path $env:RUNNER_TEMP
+            if ($LASTEXITCODE -ne 0) { throw 'Packaged CLI registration failed' }
+            $catalog = & $cli repo list --json | ConvertFrom-Json
+            if (-not $catalog.ok -or $catalog.result.repos.Count -ne 1) { throw 'Packaged catalog failed' }
+            if ($format -eq 'MSI') { RunInstaller msiexec.exe "/x `"$msi`" /qn /norestart" }
+            else { RunInstaller (Join-Path $folder 'Uninstall.exe') '/S' }
+            for ($i = 0; $i -lt 40 -and (Test-Path $cli); $i++) { Start-Sleep -Milliseconds 250 }
+            if (Test-Path $cli) { throw "$format left the packaged executable installed" }
+          }

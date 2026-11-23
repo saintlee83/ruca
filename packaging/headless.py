@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Archive the Rust host and its CLI tools for machines without a desktop."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS = ("orca", "orca-host", "orca-remote", "orca-session")
+
+
+def main():
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("bin_dir", type=Path, help="Cargo release directory")
+    args.add_argument("--target", help="Rust target triple of the binaries")
+    args = args.parse_args()
+    host = subprocess.check_output(["rustc", "-vV"], text=True)
+    target = args.target or next(line[6:] for line in host.splitlines() if line.startswith("host: "))
+    platforms = {
+        "x86_64-apple-darwin": "macos-x64",
+        "aarch64-apple-darwin": "macos-arm64",
+        "x86_64-unknown-linux-gnu": "linux-x64",
+        "aarch64-unknown-linux-gnu": "linux-arm64",
+        "x86_64-pc-windows-msvc": "windows-x64",
+        "x86_64-pc-windows-gnu": "windows-x64",
+    }
+    if target not in platforms:
+        raise SystemExit(f"Unsupported packaging target {target}")
+    windows = platforms[target].startswith("windows")
+    metadata = subprocess.check_output(
+        ["cargo", "metadata", "--no-deps", "--format-version=1", "--locked"], cwd=ROOT
+    )
+    workspace = json.loads(metadata)
+    version = next(p["version"] for p in workspace["packages"] if p["name"] == "orca-host")
+    name = f"orca-headless-{version}-{platforms[target]}"
+    dist = Path(workspace["target_directory"]) / "dist"
+    dist.mkdir(parents=True, exist_ok=True)
+    files = [args.bin_dir / (tool + (".exe" if windows else "")) for tool in TOOLS]
+    files.append(ROOT / "LICENSE")
+    archive = dist / (name + (".zip" if windows else ".tar.gz"))
+    with tempfile.TemporaryDirectory(dir=dist) as stage:
+        output = Path(stage) / archive.name
+        if windows:
+            with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as package:
+                for path in files:
+                    package.write(path, f"{name}/{path.name}")
+        else:
+            with tarfile.open(output, "w:gz") as package:
+                for path in files:
+                    info = package.gettarinfo(str(path), f"{name}/{path.name}")
+                    info.uid = info.gid = 0
+                    info.uname = info.gname = ""
+                    with path.open("rb") as stream:
+                        package.addfile(info, stream)
+        os.replace(output, archive)
+    print(archive)
+
+
+if __name__ == "__main__":
+    main()

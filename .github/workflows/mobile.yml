@@ -37,6 +37,31 @@ jobs:
         with:
           name: orca-mobile-debug-apk
           path: crates/orca-mobile/android/app/build/outputs/apk/debug/app-debug.apk
+  android-emulator:
+    runs-on: ubuntu-24.04
+    needs: android
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: orca-mobile-debug-apk
+      - name: Launch the packaged app and verify its pairing screen
+        shell: bash
+        run: |
+          image="system-images;android-35;google_apis;x86_64"
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
+          "$sdk/sdkmanager" emulator "$image" < /dev/null
+          echo no | "$sdk/avdmanager" create avd --name orca --package "$image" --force
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -avd orca -no-window -no-audio -no-snapshot -gpu software > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" || true' EXIT
+          timeout 300 adb wait-for-device
+          timeout 240 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
+          adb shell wm dismiss-keyguard
+          adb install app-debug.apk
+          adb shell am start -W -n dev.orca.rustmobile/.MainActivity
+          timeout 90 bash -c 'until adb shell uiautomator dump /data/local/tmp/orca-window.xml > /dev/null && adb shell cat /data/local/tmp/orca-window.xml | grep -Fq "Pair with a host"; do sleep 2; done'
   ios:
     runs-on: macos-15
     steps:

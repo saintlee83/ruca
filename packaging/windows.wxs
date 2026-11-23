@@ -16,6 +16,8 @@
             <Component Id="Remote" Guid="8D533097-D72F-5F22-AD9A-C6347ACCDE66"><File Id="RemoteFile" Source="bin/orca-remote.exe" KeyPath="yes"/></Component>
             <Component Id="Session" Guid="34384CC3-CCD9-565B-95FD-2F10B98FD065"><File Id="SessionFile" Source="bin/orca-session.exe" KeyPath="yes"/></Component>
             <Component Id="Update" Guid="173AF44C-26B6-595B-830F-B5AFD0ACF39B"><File Id="UpdateFile" Source="bin/orca-update.exe" KeyPath="yes"/></Component>
+            <Component Id="WebViewLoader" Guid="715A92D9-7D28-59D5-BE77-7C9541D46695"><File Id="WebViewLoaderFile" Source="bin/WebView2Loader.dll" KeyPath="yes"/></Component>
+            <Component Id="WebViewLicense" Guid="76B3D3B9-3E68-5503-B877-E1890F670524"><File Id="WebViewLicenseFile" Source="WebView2-LICENSE.txt" KeyPath="yes"/></Component>
             <Component Id="License" Guid="381A01C0-E230-5E9C-8BDE-EB2D91E2AA49"><File Id="LicenseFile" Source="LICENSE" KeyPath="yes"/></Component>
             <Component Id="FontLicense" Guid="8B19414F-F442-5515-A351-9131AB73BE79"><File Id="FontLicenseFile" Source="Geist-OFL.txt" KeyPath="yes"/></Component>
           </Directory>
@@ -38,6 +40,8 @@
       <ComponentRef Id="Remote"/>
       <ComponentRef Id="Session"/>
       <ComponentRef Id="Update"/>
+      <ComponentRef Id="WebViewLoader"/>
+      <ComponentRef Id="WebViewLicense"/>
       <ComponentRef Id="License"/>
       <ComponentRef Id="FontLicense"/>
       <ComponentRef Id="Launcher"/>

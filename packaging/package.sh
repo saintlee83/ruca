@@ -3,9 +3,17 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
-cargo desktop-release
 case "$CARGO_TARGET_DIR" in /*) ;; *) CARGO_TARGET_DIR="$root/$CARGO_TARGET_DIR";; esac
-version=$("$CARGO_TARGET_DIR/release/orca" --version | awk '{print $NF}')
+host=$(rustc -vV | sed -n 's/^host: //p')
+target=${CARGO_BUILD_TARGET:-$host}
+case "$(uname -s)/$target" in
+    Darwin/aarch64-apple-darwin|Darwin/x86_64-apple-darwin|Linux/"$host") ;;
+    *) echo "Unsupported desktop packaging target: $target" >&2; exit 1;;
+esac
+cargo desktop-release
+release="$CARGO_TARGET_DIR/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release"
+version=$(cargo metadata --locked --no-deps --format-version=1 | python3 -c \
+    'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "orca-desktop"))')
 dest="$CARGO_TARGET_DIR/dist"
 mkdir -p "$dest"
 stage=$(mktemp -d "$dest/staging.XXXXXXXX")
@@ -54,19 +62,29 @@ CONTROL
 esac
 
 for binary in orca orca-desktop orca-remote orca-host orca-session orca-update; do
-    install -m 755 "$CARGO_TARGET_DIR/release/$binary" "$bindir/$binary"
+    install -m 755 "$release/$binary" "$bindir/$binary"
+    if [ "$(uname -s)" = Darwin ]; then
+        codesign --force --sign - "$bindir/$binary"
+    fi
 done
 
 if [ "$(uname -s)" = Darwin ]; then
     plutil -lint "$app/Contents/Info.plist"
     codesign --force --sign - "$app"
-    codesign --verify --strict "$app"
+    codesign --verify --deep --strict "$app"
     pkgbuild --analyze --root "$payload" "$stage/components.plist"
     plutil -replace 0.BundleIsRelocatable -bool false "$stage/components.plist"
-    out="$dest/orca-rust-$version-$(uname -m).pkg"
+    name="orca-rust-$version-$(lipo -archs "$bindir/orca-desktop")"
     pkgbuild --root "$payload" --component-plist "$stage/components.plist" --identifier app.orca-rust.desktop.pkg \
         --version "$version" --install-location / "$stage/release.pkg"
-    mv -f "$stage/release.pkg" "$out"
+    ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/release.zip"
+    ln -s /Applications "$payload/Applications/Applications"
+    hdiutil create -srcfolder "$payload/Applications" -volname 'Orca Rust' -fs HFS+ \
+        -format UDZO "$stage/release.dmg"
+    for format in pkg zip dmg; do
+        mv -f "$stage/release.$format" "$dest/$name.$format"
+        echo "$dest/$name.$format"
+    done
 else
     ln -s ../lib/orca-rust/orca "$payload/usr/bin/orca-rust"
     for binary in orca-desktop orca-remote orca-host orca-session orca-update; do
@@ -75,5 +93,5 @@ else
     out="$dest/orca-rust_${version}_$arch.deb"
     dpkg-deb --root-owner-group --build "$payload" "$stage/release.deb"
     mv -f "$stage/release.deb" "$out"
+    echo "$out"
 fi
-echo "$out"

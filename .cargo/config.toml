@@ -1,5 +1,9 @@
 [alias]
 app = ["run", "--locked", "-p", "orca-desktop"]
+headless-release = [
+    "build", "--locked", "--release", "--bins",
+    "-p", "orca-cli", "-p", "orca-host", "-p", "orca-remote", "-p", "orca-sessions",
+]
 desktop-release = [
     "build", "--locked", "--release", "--bins",
     "-p", "orca-cli", "-p", "orca-desktop", "-p", "orca-host",

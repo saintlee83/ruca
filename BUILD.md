@@ -8,13 +8,16 @@
 | --- | --- | --- |
 | 기본 CLI 개발 빌드 | `cargo build --locked` | `target/debug/orca` |
 | 데스크톱 개발 실행 | `cargo app` | 네이티브 IDE 실행 |
+| GUI 없는 호스트 빌드 | `cargo headless-release` | `target/release/`의 CLI·호스트·원격 조회·세션 도구 4개 |
 | 데스크톱 배포 빌드 | `cargo desktop-release` | `target/release/`의 데스크톱 도구 6개 |
 | 클라우드 서비스 빌드 | `cargo cloud-release` | `target/release/`의 서비스 3개 |
 | 워크스페이스 전체 빌드 | `cargo build --locked --workspace` | 호스트 OS에서 지원하는 바이너리·라이브러리 |
+| Rust API 문서 | `cargo doc --locked --workspace --no-deps` | `target/doc/<크레이트>/index.html` |
+| 오프라인 사용·빌드 가이드 | `python3 docs/build.py` | `target/guide/index.html`, `target/dist/orca-guide-<버전>.zip` |
 | Android APK | `cd crates/orca-mobile/android && ./gradlew :app:assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk` |
 | iOS 앱 | Xcode에서 `crates/orca-mobile/ios/OrcaMobile.xcodeproj`의 OrcaMobile 대상 빌드 | 선택한 SDK용 `OrcaMobile.app` |
 
-Windows 실행 파일에는 `.exe`가 붙습니다. `cargo app`, `cargo desktop-release`, `cargo cloud-release`의 대상은 저장소의 Cargo 별칭에 정의돼 있습니다. 특정 기능만 검사할 때는 `cargo test --locked -p orca-workspace`처럼 패키지를 선택하면 됩니다. [Cargo 별칭](.cargo/config.toml) · [워크스페이스 정의](Cargo.toml)
+Windows 실행 파일에는 `.exe`가 붙습니다. 각 빌드 명령이 선택하는 패키지는 저장소의 Cargo 별칭에 정의돼 있습니다. 특정 기능만 검사할 때는 `cargo test --locked -p orca-workspace`처럼 패키지를 선택하면 됩니다. [Cargo 별칭](.cargo/config.toml) · [워크스페이스 정의](Cargo.toml)
 
 | Cargo 패키지 | 산출물 또는 역할 |
 | --- | --- |
@@ -41,6 +44,8 @@ sudo apt-get install -y build-essential git pkg-config libwebkit2gtk-4.1-dev \
 
 Rustup의 `rustup target add`는 해당 타깃의 Rust 표준 라이브러리를 설치합니다. 다른 OS로 교차 빌드할 때는 타깃용 C 링커·SDK도 필요합니다. 패키지를 배포할 운영체제에서 네이티브로 빌드하는 경로를 CI에서 제공합니다. [데스크톱 CI](.github/workflows/rust.yml)
 
+헤드리스 서버에서는 Rust와 C/C++ 빌드 도구로 `cargo headless-release`를 실행합니다. 아카이브를 푼 뒤 `orca`로 프로젝트를 등록하고 `orca-host`로 페어링 링크를 발급합니다. Git 작업에는 서버의 Git 실행 파일을 사용합니다. [호스트 구동 방법](crates/orca-host/README.md)
+
 ## 검사
 
 ```sh
@@ -60,15 +65,32 @@ cargo desktop-release
 
 | 대상 | 패키징 방법 | 결과 |
 | --- | --- | --- |
-| macOS | `./packaging/package.sh` | `target/dist/orca-rust-<버전>-<아키텍처>.pkg` |
+| macOS | `./packaging/package.sh` | `target/dist/orca-rust-<버전>-<아키텍처>.{pkg,dmg,zip}` |
 | Debian·Ubuntu | `./packaging/package.sh` | `target/dist/orca-rust_<버전>_<아키텍처>.deb` |
-| Windows x64 | Windows 빌더에서 `cargo desktop-release` 후 6개 EXE를 한 폴더에 모아 Linux에서 `./packaging/windows.sh <EXE 폴더>` | `target/dist/orca-rust-<버전>-windows-x64.msi` |
+| Linux RPM·AppImage | 같은 아키텍처의 Linux에서 `./packaging/linux-extra.sh target/dist/*.deb` | DEB와 같은 폴더에 `.rpm`, `.AppImage` |
+| Windows x64 | Windows에서 `cargo desktop-release`로 만든 6개 EXE를 Linux로 복사한 뒤 `./packaging/windows.sh <EXE 폴더>`, `./packaging/nsis.sh <EXE 폴더>` 실행 | `target/dist/orca-rust-<버전>-windows-x64.msi`, `*-windows-x64-setup.exe` |
+| 헤드리스 도구 | `cargo headless-release` 후 `python3 packaging/headless.py target/release` | `target/dist/orca-headless-<버전>-<플랫폼>.tar.gz`, Windows는 ZIP |
 
-`package.sh`는 빌드와 패키지 생성을 함께 실행합니다. macOS에서는 시스템의 codesign과 pkgbuild, Linux에서는 dpkg-deb를 사용합니다. Windows MSI를 조립하는 Linux 빌더에는 `wixl`, `msitools`, Python 3.11 이상이 필요합니다. macOS 개발 빌드에는 ad-hoc 앱 서명을 적용합니다. 공용 배포를 위한 Apple Developer ID·공증, Windows Authenticode 및 모바일 스토어 서명에는 배포자의 자격 증명이 필요합니다. 업데이트 피드 발행 절차는 별도 문서에 있습니다. [서명된 업데이트](crates/orca-update/README.md)
+`package.sh`는 빌드와 패키지 생성을 함께 실행합니다. macOS에서는 codesign, pkgbuild, ditto, hdiutil을, Linux에서는 dpkg-deb를 사용합니다. 두 스크립트 환경 모두 Python 3이 필요합니다. macOS에서 Intel용 패키지를 만들려면 `rustup target add x86_64-apple-darwin` 후 `CARGO_BUILD_TARGET=x86_64-apple-darwin ./packaging/package.sh`를 실행합니다. Mac 앱과 포함된 도구에는 ad-hoc 서명을 적용합니다.
+
+Windows 설치 파일을 조립하는 Linux 빌더에는 Cargo, `wixl`, `msitools`, `nsis`, Python 3.11 이상이 필요합니다. 두 설치 프로그램은 Cargo에 고정된 Microsoft WebView2 로더 DLL과 라이선스를 포함합니다. 브라우저 창은 PC에 설치된 Edge WebView2 Runtime을 사용합니다. CI는 Windows의 MSVC 빌드를 패키징합니다. Linux에서 Windows용 실행 파일까지 만들려면 MinGW-w64 C/C++ 컴파일러·binutils·make를 설치한 뒤 아래 명령을 사용합니다. 이 경로는 Cargo에 고정된 libsodium 소스를 대상 Windows 런타임에 맞춰 컴파일합니다.
+
+```sh
+rustup target add x86_64-pc-windows-gnu
+./packaging/cross-windows.sh
+./packaging/windows.sh target/x86_64-pc-windows-gnu/release
+./packaging/nsis.sh target/x86_64-pc-windows-gnu/release
+```
+
+공용 배포를 위한 Apple Developer ID·공증, Windows Authenticode 및 모바일 스토어 서명에는 배포자의 자격 증명이 필요합니다. 업데이트 피드 발행 절차는 별도 문서에 있습니다. [서명된 업데이트](crates/orca-update/README.md)
+
+릴리스 파일을 모두 모은 뒤 macOS·Linux에서 `./packaging/checksums.sh`를 실행하면 같은 디렉터리에 `SHA256SUMS`가 생성됩니다. 받은 폴더에서 `shasum -a 256 -c SHA256SUMS` 또는 `sha256sum -c SHA256SUMS`로 전송된 파일의 바이트를 확인합니다.
+
+RPM·AppImage 빌더는 `rpm`, `squashfs-tools`, `curl`을 사용합니다. AppImage도 실행할 시스템의 GTK 3, WebKitGTK 4.1, 그래픽 라이브러리를 사용합니다. [Linux 패키지 의존성과 실행](packaging/linux-extra.md)
 
 ## 모바일과 클라우드
 
-Android 프로젝트는 Gradle Wrapper와 Android SDK 35, 지정된 NDK, JDK 17+, cargo-ndk로 `arm64-v8a`와 `x86_64`를 빌드합니다. iOS 프로젝트의 Xcode 빌드 단계는 대상 SDK에 맞는 Rust 라이브러리를 링크합니다. macOS에서 iOS SDK 선택 상태는 아래 명령으로 확인할 수 있습니다. 전체 앱 검증은 iOS 시뮬레이터나 기기에서 수행합니다. [모바일 도구와 명령](crates/orca-mobile/README.md) · [모바일 CI](.github/workflows/mobile.yml)
+Android 프로젝트는 Gradle Wrapper, JDK 17 또는 21, Android SDK 35, Build Tools 35.0.0, NDK 27.2.12479018, cargo-ndk 4.1.2로 `arm64-v8a`와 `x86_64`를 빌드합니다. iOS 프로젝트의 Xcode 빌드 단계는 대상 SDK에 맞는 Rust 라이브러리를 링크합니다. macOS에서 iOS SDK 선택 상태는 아래 명령으로 확인할 수 있습니다. 전체 앱 검증은 iOS 시뮬레이터나 기기에서 수행합니다. [모바일 도구와 명령](crates/orca-mobile/README.md) · [모바일 CI](.github/workflows/mobile.yml)
 
 ```sh
 xcode-select -p
@@ -78,6 +100,17 @@ xcrun simctl list devices available
 
 클라우드 바이너리 빌드에는 운영 자격 증명이 필요하지 않습니다. 컨테이너 레시피는 데스크톱 UI를 제외한 서비스만 빌드합니다. 테스트 실행과 실제 배포는 별도 명령입니다. [릴레이 컨테이너와 설정](crates/orca-relay-edge/README.md) · [푸시 공급자 설정](crates/orca-push-gateway/README.md)
 
+## 원본 배포 대상과 남은 차이
+
+| 원본 배포 대상 | Rust 포크의 현재 범위 |
+| --- | --- |
+| 데스크톱 설치 파일과 `orcad` 서버 배포본 | macOS·Linux·Windows 데스크톱 패키지와 헤드리스 호스트 도구. 원본 서버 템플릿, WSL 게스트 도구, 운영체제별 입력·알림 헬퍼의 호환 이식은 남아 있습니다. |
+| 브라우저 IDE, 모바일 웹 번들, 문서 사이트 | 포크의 사용·빌드 문서는 rustdoc으로 정적 HTML·ZIP을 생성합니다. 원본의 브라우저 IDE와 모바일 웹, 전체 원본 문서 사이트 이식은 남아 있습니다. |
+| 클라우드 작업자·저장소 | Rust 이미지로 빌드하는 서비스는 인그레스·단일 셀 릴레이·푸시 게이트웨이입니다. 원본 커넥터 깨우기, 다중 셀 조정·경보 작업자와 PostgreSQL 배포본은 남아 있습니다. |
+| 공개 릴리스 채널 | 로컬 설치 파일과 업데이트 피드 서명 도구를 제공합니다. 원본 Homebrew 채널, 모바일 스토어 발행과 운영 클라우드 배포는 별도 운영 작업입니다. |
+
+원본 기준은 Orca 1.4.214입니다. [데스크톱 패키징](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/config/electron-builder.config.cjs) · [웹 빌드](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/vite.web.config.ts) · [원본 클라우드 앱](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015/cloud/apps)
+
 ## 산출물과 사용자 데이터
 
-`target/`은 Cargo 빌드 결과와 로컬 패키지 디렉터리입니다. `CARGO_TARGET_DIR`를 설정하면 빌드 캐시와 데스크톱 패키지의 `dist/` 경로가 함께 이동합니다. Rust 프로필 데이터 경로는 `ORCA_RUST_HOME`으로 별도 지정합니다. Gradle과 Xcode는 각자 빌드 디렉터리를 관리합니다. 설치 파일만 다시 만들 때 이미 빌드한 Cargo 결과가 재사용됩니다.
+`target/`은 Cargo 빌드 결과와 로컬 패키지 디렉터리입니다. `CARGO_TARGET_DIR`를 설정하면 빌드 캐시와 데스크톱 패키지의 `dist/` 경로가 함께 이동합니다. Rust 프로필 데이터 경로는 `ORCA_RUST_HOME`으로 별도 지정합니다. Gradle과 Xcode는 각자 빌드 디렉터리를 관리합니다. 네이티브 CI는 일회성 러너에서 `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`으로 캐시 공간을 줄입니다. [CI 러너 사양](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
