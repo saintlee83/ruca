@@ -1,0 +1,8 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Orca Rust
+Exec=orca-desktop
+Icon=orca-rust
+Terminal=false
+Categories=Development;IDE;

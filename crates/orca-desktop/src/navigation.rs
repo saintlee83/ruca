@@ -8,6 +8,8 @@ pub enum Navigation {
     Workspace(PathBuf),
     Directory(PathBuf),
     File(PathBuf),
+    Reload,
+    CloseTab,
     Close,
 }
 
@@ -15,8 +17,7 @@ impl Desktop {
     pub fn has_edits(&self) -> bool {
         self.explorer
             .as_ref()
-            .and_then(|e| e.preview.as_ref())
-            .is_some_and(|d| d.dirty())
+            .is_some_and(|e| e.documents.iter().any(|d| d.dirty()))
     }
 
     pub fn save_file(&mut self) -> bool {
@@ -34,12 +35,22 @@ impl Desktop {
             self.form = None;
             self.next = Some(Navigation::Close);
         }
-        if self.next.is_none() {
+        let Some(nav) = self.next.as_ref() else {
             return;
-        }
-        if self.has_edits() {
+        };
+        let discard_index = self.explorer.as_ref().and_then(|e| match nav {
+            Navigation::File(_) | Navigation::Directory(_) => None,
+            Navigation::Reload | Navigation::CloseTab => e
+                .documents
+                .get(e.active)
+                .filter(|d| d.dirty())
+                .map(|_| e.active),
+            _ => e.documents.iter().position(|d| d.dirty()),
+        });
+        if let Some(i) = discard_index {
+            self.explorer.as_mut().unwrap().active = i;
             let modal = egui::Modal::new("unsaved-changes".into()).show(ctx, |ui| {
-                let doc = self.explorer.as_ref().unwrap().preview.as_ref().unwrap();
+                let doc = &self.explorer.as_ref().unwrap().documents[i];
                 ui.heading("Save your changes?");
                 ui.monospace(doc.path.display().to_string());
                 if let Some(error) = &self.error {
@@ -50,13 +61,7 @@ impl Desktop {
                         self.save_file();
                     }
                     if ui.button("Discard edits").clicked() {
-                        self.explorer
-                            .as_mut()
-                            .unwrap()
-                            .preview
-                            .as_mut()
-                            .unwrap()
-                            .discard();
+                        self.explorer.as_mut().unwrap().documents[i].discard();
                     }
                     if ui.button("Keep editing").clicked() {
                         ui.close();
@@ -67,9 +72,8 @@ impl Desktop {
                 self.next = None;
                 return;
             }
-            if self.has_edits() {
-                return;
-            }
+            ctx.request_repaint();
+            return;
         }
         match self.next.take().unwrap() {
             Navigation::AddProject(path) => self.add_project(&path),
@@ -84,6 +88,16 @@ impl Desktop {
             Navigation::File(path) => {
                 if let Some(e) = &mut self.explorer {
                     self.error = e.preview(path).err().map(|e| e.to_string());
+                }
+            }
+            Navigation::Reload => {
+                if let Some(e) = &mut self.explorer {
+                    self.error = e.reload().err().map(|e| e.to_string());
+                }
+            }
+            Navigation::CloseTab => {
+                if let Some(e) = &mut self.explorer {
+                    e.close_active();
                 }
             }
             Navigation::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),

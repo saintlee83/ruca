@@ -1,49 +1,278 @@
+//! Direct executable modes from Orca's shared/agent-launch/catalog/tui-agent-config.ts.
 use serde::Serialize;
-use std::{env, ffi::OsString, path::PathBuf};
+use std::{
+    env,
+    ffi::{OsStr, OsString},
+    io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy)]
+enum Prompt {
+    Positional,
+    Flag(&'static str),
+    Hermes,
+    InTerminal,
+}
+use Prompt::{Flag, Hermes, InTerminal, Positional};
+
+struct Spec {
+    id: &'static str,
+    commands: &'static [&'static str],
+    args: &'static [&'static str],
+    prompt: Prompt,
+}
+const fn agent(
+    id: &'static str,
+    commands: &'static [&'static str],
+    args: &'static [&'static str],
+    prompt: Prompt,
+) -> Spec {
+    Spec {
+        id,
+        commands,
+        args,
+        prompt,
+    }
+}
+// An empty command list means the executable has the same name as the agent.
+const CATALOG: &[Spec] = &[
+    agent("claude", &[], &[], Flag("--")),
+    agent("codebuddy", &["codebuddy", "cbc"], &[], Positional),
+    agent("openclaude", &[], &[], Positional),
+    agent("codex", &[], &[], Flag("--")),
+    agent("autohand", &[], &[], InTerminal),
+    agent("ante", &[], &[], InTerminal),
+    agent("trae", &["traecli"], &[], Flag("--")),
+    agent("opencode", &[], &[], Flag("--prompt")),
+    agent("opencode2", &[], &["--standalone"], Flag("--prompt")),
+    agent("mimo-code", &["mimo"], &[], Flag("--prompt")),
+    agent("pi", &[], &[], Positional),
+    agent("omp", &[], &[], Positional),
+    agent("prime-agent", &[], &[], Flag("--")),
+    agent(
+        "qoder",
+        &["qodercli", "qoder"],
+        &[],
+        Flag("--prompt-interactive"),
+    ),
+    agent(
+        "qoder-cn",
+        &["qoderclicn", "qodercn"],
+        &[],
+        Flag("--prompt-interactive"),
+    ),
+    agent("gemini", &[], &[], Flag("--prompt-interactive")),
+    agent("antigravity", &["agy"], &[], Flag("--prompt-interactive")),
+    agent("aider", &[], &[], InTerminal),
+    agent("goose", &[], &[], InTerminal),
+    agent("amp", &[], &[], InTerminal),
+    agent("kilo", &[], &[], InTerminal),
+    agent("kiro", &["kiro-cli"], &["chat", "--tui"], InTerminal),
+    agent("crush", &[], &[], InTerminal),
+    agent("aug", &["auggie"], &[], InTerminal),
+    agent("cline", &[], &[], InTerminal),
+    agent("freebuff", &[], &[], InTerminal),
+    agent("codebuff", &[], &[], InTerminal),
+    // Keep the provider's workspace-trust dialog when the user launches a local terminal.
+    agent("command-code", &[], &[], Positional),
+    agent("continue", &["cn"], &[], InTerminal),
+    agent("cursor", &["cursor-agent"], &[], Positional),
+    agent("droid", &[], &[], Positional),
+    agent("kimi", &["kimi", "kimi-code"], &[], InTerminal),
+    agent("mistral-vibe", &["vibe", "mistral-vibe"], &[], InTerminal),
+    agent("qwen-code", &["qwen"], &[], InTerminal),
+    agent("rovo", &["acli"], &["rovodev", "run"], InTerminal),
+    agent("hermes", &[], &["--tui"], Hermes),
+    agent("openclaw", &[], &[], InTerminal),
+    agent("copilot", &[], &[], Flag("-i")),
+    agent("grok", &[], &[], Flag("--")),
+    agent("muse", &[], &[], InTerminal),
+    agent("dsh", &["dsh-tui", "dst"], &["."], InTerminal),
+    agent("zcode", &[], &[], InTerminal),
+    agent("devin", &[], &[], Flag("--")),
+    agent("jcode", &[], &[], InTerminal),
+];
 
 #[derive(Clone, Serialize)]
 pub struct Agent {
     pub id: &'static str,
     pub executable: PathBuf,
+    pub accepts_prompt_argument: bool,
     #[serde(skip)]
-    prompt_flag: &'static str,
+    args: Vec<OsString>,
+    #[serde(skip)]
+    prompt: Prompt,
 }
-
 impl Agent {
-    pub fn argv(&self, prompt: Option<&str>) -> Vec<OsString> {
-        let mut argv = vec![self.executable.clone().into_os_string()];
-        if let Some(text) = prompt {
-            argv.push(self.prompt_flag.into());
-            argv.push(text.into());
-        }
+    pub fn command(&self) -> Vec<OsString> {
+        let mut argv = vec![self.executable.as_os_str().into()];
+        argv.extend(self.args.iter().cloned());
         argv
+    }
+    pub fn argv(&self, prompt: Option<&str>) -> io::Result<Vec<OsString>> {
+        let mut argv = self.command();
+        let Some(text) = prompt.filter(|s| !s.trim().is_empty()) else {
+            return Ok(argv);
+        };
+        match self.prompt {
+            InTerminal => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!(
+                        "{} takes its prompt inside the terminal. Launch it without --prompt, then enter your message.",
+                        self.id
+                    ),
+                ));
+            }
+            Hermes => {
+                // The provider receives a single --query= argument after 'chat', including multiline input.
+                argv.truncate(1);
+                argv.extend([
+                    OsString::from("chat"),
+                    format!("--query={text}").into(),
+                    "--tui".into(),
+                ]);
+            }
+            Flag(flag) => argv.extend([OsString::from(flag), text.into()]),
+            Positional => {
+                if text.starts_with('-') {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "This agent can interpret leading '-' as a CLI option. Enter this prompt inside its terminal.",
+                    ));
+                }
+                argv.push(text.into());
+            }
+        }
+        Ok(argv)
     }
 }
 
-/// Discover launchable TUI agents once, with the same resolved executable used at launch.
-pub fn installed() -> Vec<Agent> {
-    let Some(path) = env::var_os("PATH") else {
-        return Vec::new();
+fn discover(path: &OsStr, omp_config: Option<&Path>) -> Vec<Agent> {
+    let dirs = env::split_paths(path).filter(|dir| dir.is_absolute());
+    let Ok(search) = env::join_paths(dirs) else {
+        return vec![];
     };
-    let directories = env::split_paths(&path).filter(|dir| dir.is_absolute());
-    let Ok(search) = env::join_paths(directories) else {
+    if search.is_empty() {
         return Vec::new();
+    }
+    let find = |cmd: &str| {
+        let bin = format!("{cmd}{}", env::consts::EXE_SUFFIX);
+        which::which_in_global(bin, Some(&search)).ok()?.next()
     };
-    [
-        ("claude", "--"),
-        ("codex", "--"),
-        ("gemini", "--prompt-interactive"),
-        ("opencode", "--prompt"),
-    ]
-    .into_iter()
-    .filter_map(|(id, prompt_flag)| {
-        let binary = format!("{id}{}", env::consts::EXE_SUFFIX);
-        let executable = which::which_in_global(binary, Some(&search)).ok()?.next()?;
-        Some(Agent {
-            id,
-            executable,
-            prompt_flag,
+    CATALOG
+        .iter()
+        .filter_map(|s| {
+            if s.id == "dsh" && find("dsh").is_none() {
+                return None;
+            }
+            let exe = if s.commands.is_empty() {
+                find(s.id)
+            } else {
+                s.commands.iter().find_map(|cmd| find(cmd))
+            }?;
+            let mut args: Vec<OsString> = s.args.iter().map(OsString::from).collect();
+            if s.id == "omp" {
+                let path = omp_config.filter(|p| p.is_absolute() && p.is_file())?;
+                args.extend([OsString::from("--config"), path.into()]);
+            }
+            Some(Agent {
+                id: s.id,
+                executable: exe,
+                accepts_prompt_argument: !matches!(s.prompt, InTerminal),
+                args,
+                prompt: s.prompt,
+            })
         })
-    })
-    .collect()
+        .collect()
+}
+
+/// List actual native launchers on absolute PATH directories without executing a discovery probe.
+pub fn installed() -> Vec<Agent> {
+    env::var_os("PATH")
+        .map(|path| {
+            discover(
+                &path,
+                env::var_os("ORCA_OMP_FRESH_CONFIG")
+                    .as_deref()
+                    .map(Path::new),
+            )
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink, process::Command};
+
+    #[test]
+    fn resolved_aliases_fixed_arguments_and_prompt_modes_are_kept_separate() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path();
+        for cmd in [
+            "cbc",
+            "opencode2",
+            "acli",
+            "dst",
+            "kiro-cli",
+            "qoder",
+            "hermes",
+            "grok",
+            "omp",
+        ] {
+            symlink("/usr/bin/printf", path.join(cmd)).unwrap();
+        }
+        assert!(
+            !discover(path.as_os_str(), None)
+                .iter()
+                .any(|a| matches!(a.id, "dsh" | "omp"))
+        );
+        symlink("/usr/bin/printf", path.join("dsh")).unwrap();
+        let config = path.join("fresh-session.yml");
+        fs::write(&config, "autoResume: false\n").unwrap();
+        let agents = discover(path.as_os_str(), Some(&config));
+        let get = |id: &str| {
+            agents
+                .iter()
+                .find(|a| a.id == id)
+                .unwrap_or_else(|| panic!("agent {id} missing"))
+        };
+        let prompt = "hello \"$HOME\";\nagain";
+        for (id, args) in [
+            ("codebuddy", vec![prompt]),
+            ("grok", vec!["--", prompt]),
+            ("opencode2", vec!["--standalone", "--prompt", prompt]),
+            ("qoder", vec!["--prompt-interactive", prompt]),
+        ] {
+            assert_eq!(&get(id).argv(Some(prompt)).unwrap()[1..], args.as_slice());
+        }
+        assert_eq!(&get("kiro").command()[1..], ["chat", "--tui"]);
+        assert_eq!(&get("rovo").command()[1..], ["rovodev", "run"]);
+        assert_eq!(&get("dsh").command()[1..], ["."]);
+        assert_eq!(
+            &get("omp").command()[1..],
+            [OsString::from("--config"), config.into_os_string()]
+        );
+        assert_eq!(
+            &get("hermes").argv(Some(prompt)).unwrap()[1..],
+            [
+                OsString::from("chat"),
+                format!("--query={prompt}").into(),
+                "--tui".into()
+            ]
+        );
+        assert_eq!(get("codebuddy").executable, path.join("cbc"));
+        assert!(get("codebuddy").argv(Some("--unexpected")).is_err());
+        assert!(
+            get("kiro")
+                .argv(Some("do not silently discard this"))
+                .is_err()
+        );
+        let argv = get("codebuddy").argv(Some(prompt)).unwrap();
+        let actual = Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
+        assert!(actual.status.success());
+        assert_eq!(actual.stdout, prompt.as_bytes());
+    }
 }

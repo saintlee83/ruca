@@ -1,0 +1,32 @@
+[package]
+name = "orca-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+orca-sessions = { path = "../orca-sessions" }
+orca-relay-client = { path = "../orca-relay-client" }
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+futures-util = { version = "0.3", features = ["sink"] }
+libsodium-rs = "0.3.1"
+orca-transport = { path = "../orca-transport" }
+orca-workspace.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { version = "1", features = ["macros", "rt", "net", "time", "sync"] }
+tokio-tungstenite = "0.29"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+ring = "0.17"
+zeroize = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+orca-remote = { path = "../orca-remote" }
+orca-relay-edge = { path = "../orca-relay-edge" }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

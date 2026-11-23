@@ -1,0 +1,173 @@
+use crate::terminal::Terminal;
+use eframe::egui;
+use orca_sessions::{Info, Session, State, Store, Uuid};
+use orca_terminal::{Parser, Screen};
+use std::{
+    io,
+    num::NonZeroU16,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+pub(super) struct Attachment {
+    pub session: Session,
+    parser: Parser,
+    position: u64,
+    revision: u64,
+    requested_size: Option<(u16, u16)>,
+}
+
+impl Attachment {
+    pub(super) fn new(session: Session) -> io::Result<Self> {
+        let mut view = Self {
+            session,
+            parser: Parser::new(
+                NonZeroU16::new(24).unwrap(),
+                NonZeroU16::new(80).unwrap(),
+                500,
+            ),
+            position: 0,
+            revision: u64::MAX,
+            requested_size: None,
+        };
+        view.update()?;
+        Ok(view)
+    }
+    fn update(&mut self) -> io::Result<()> {
+        let Some(s) = self.session.screen_since(self.revision)? else {
+            return Ok(());
+        };
+        let size = (
+            NonZeroU16::new(s.rows).ok_or_else(|| io::Error::other("invalid saved rows"))?,
+            NonZeroU16::new(s.cols).ok_or_else(|| io::Error::other("invalid saved columns"))?,
+        );
+        let changed = self.parser.screen().size() != size;
+        let scroll = self.parser.screen().scrollback();
+        self.parser.screen_mut().set_scrollback(0);
+        if changed {
+            self.parser.set_size(size.0, size.1);
+        }
+        let (first, bytes) = self.session.output_between(self.position, s.position)?;
+        self.parser.process(&bytes);
+        // Recover exact cursor, colors and screen when reattaching or missing journal bytes.
+        if self.revision == u64::MAX
+            || changed
+            || first != self.position
+            || first + bytes.len() as u64 != s.position
+        {
+            self.parser.process(&s.bytes);
+        }
+        self.parser.screen_mut().set_scrollback(scroll);
+        self.revision = s.revision;
+        self.position = s.position;
+        Ok(())
+    }
+    pub(super) fn status(&mut self) -> io::Result<Option<String>> {
+        self.update()?;
+        let info = self.session.info()?;
+        Ok(match info.state {
+            State::Running | State::Starting => None,
+            _ => Some(info.error.unwrap_or_else(|| match info.exit_code {
+                Some(c) => format!("exit {c}"),
+                None => format!("{:?}", info.state),
+            })),
+        })
+    }
+    pub(super) fn resize(&mut self, rows: u16, cols: u16) -> io::Result<()> {
+        if self.requested_size != Some((rows, cols)) {
+            self.session.resize(rows, cols)?;
+            self.requested_size = Some((rows, cols));
+        }
+        Ok(())
+    }
+    pub(super) fn with_screen<T>(&self, f: impl FnOnce(&Screen) -> T) -> T {
+        f(self.parser.screen())
+    }
+    pub(super) fn scroll(&mut self, lines: isize) {
+        let s = self.parser.screen_mut();
+        s.set_scrollback(s.scrollback().saturating_add_signed(lines));
+    }
+    pub(super) fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.session.send(bytes)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    path: Option<PathBuf>,
+    last: Option<Instant>,
+    entries: Vec<Info>,
+    transcript: Option<(Uuid, String)>,
+}
+impl History {
+    pub(super) fn refresh(&mut self) {
+        self.last = None;
+    }
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, path: &Path) -> io::Result<Option<Terminal>> {
+        if self.path.as_deref() != Some(path) {
+            self.path = Some(path.into());
+            self.last = None;
+            self.transcript = None;
+        }
+        if self
+            .last
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+        {
+            let canonical = path.canonicalize()?;
+            self.entries = Store::open_default()?
+                .list()?
+                .into_iter()
+                .filter(|i| i.cwd == canonical)
+                .collect();
+            self.last = Some(Instant::now());
+        }
+        if self.entries.is_empty() {
+            return Ok(None);
+        }
+        ui.separator();
+        ui.heading("Sessions");
+        let mut attach = None;
+        let mut read = None;
+        for info in &self.entries {
+            ui.push_id(info.id, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!(
+                        "{} · {} · {:?}",
+                        info.title,
+                        &info.id.to_string()[..8],
+                        info.state
+                    ));
+                    if info.state == State::Running && ui.button("Attach").clicked() {
+                        attach = Some(info.id);
+                    }
+                    if ui.button("Transcript").clicked() {
+                        read = Some(info.id);
+                    }
+                })
+            });
+        }
+        if let Some(id) = read {
+            self.transcript = Some((
+                id,
+                orca_sessions::plain_transcript(&Store::open_default()?.open(id)?.transcript()?),
+            ));
+        }
+        if let Some((id, text)) = &self.transcript {
+            ui.separator();
+            ui.label(format!("Transcript · {}", &id.to_string()[..8]));
+            egui::ScrollArea::both()
+                .id_salt(id)
+                .auto_shrink([false, false])
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(text).monospace()).selectable(true),
+                    );
+                });
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs(2));
+        attach
+            .map(|id| Terminal::attach(Store::open_default()?.open(id)?))
+            .transpose()
+    }
+}

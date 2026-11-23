@@ -1,0 +1,20 @@
+[package]
+name = "orca-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+hex = "0.4"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+semver = { version = "1", features = ["serde"] }
+serde.workspace = true
+serde_json.workspace=true
+tempfile.workspace = true
+url = "2"

@@ -28,6 +28,21 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Import existing projects, folders, and on-disk worktree archive flags.
+    #[command(subcommand)]
+    Profile(ProfileAction),
+    /// Save named direct or SSH-backed remote runtimes.
+    #[command(subcommand)]
+    Environment(EnvironmentAction),
+    /// Read GitHub pull requests for the registered workspace's origin.
+    #[command(subcommand)]
+    Pr(Pull),
+    /// Install and manage local Orca v2 theme packs.
+    #[command(subcommand)]
+    Plugin(Plugin),
+    /// List and select desktop color themes.
+    #[command(subcommand)]
+    Theme(ThemeAction),
     /// Inspect Git status or a bounded patch for a local workspace.
     Changes {
         #[arg(long, default_value = "active")]
@@ -62,6 +77,76 @@ enum Command {
         #[arg(last = true, value_name = "COMMAND")]
         argv: Vec<OsString>,
     },
+}
+
+#[derive(Subcommand)]
+enum ProfileAction {
+    Import {
+        #[arg(long)]
+        file: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum EnvironmentAction {
+    List,
+    Add {
+        name: String,
+        #[arg(long)]
+        pairing_file: PathBuf,
+        #[arg(long)]
+        ssh: Option<String>,
+    },
+    Remove {
+        name: String,
+    },
+    Inspect {
+        name: String,
+        #[arg(value_enum)]
+        query: RemoteQuery,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum RemoteQuery {
+    Activity,
+    Status,
+    Repositories,
+    Worktrees,
+}
+
+#[derive(Subcommand)]
+enum Pull {
+    List {
+        #[arg(long, default_value = "active")]
+        worktree: PathBuf,
+    },
+    Diff {
+        number: u64,
+        #[arg(long, default_value = "active")]
+        worktree: PathBuf,
+    },
+}
+#[derive(Subcommand)]
+enum Plugin {
+    List,
+    Install {
+        #[arg(long)]
+        path: PathBuf,
+    },
+    Remove {
+        #[arg(long)]
+        plugin: String,
+    },
+}
+#[derive(Subcommand)]
+enum ThemeAction {
+    List,
+    Use {
+        #[arg(long)]
+        id: String,
+    },
+    Reset,
 }
 
 #[derive(Subcommand)]
@@ -123,6 +208,19 @@ enum Worktree {
     List {
         #[arg(long)]
         repo: Option<PathBuf>,
+        /// Show archived workspaces.
+        #[arg(long)]
+        archived: bool,
+    },
+    /// Hide a linked worktree from active lists, preserving all files.
+    Archive {
+        #[arg(long)]
+        worktree: PathBuf,
+    },
+    /// Return a linked worktree to active lists.
+    Restore {
+        #[arg(long)]
+        worktree: PathBuf,
     },
     /// Print the workspace enclosing the current directory.
     Current,
@@ -178,10 +276,17 @@ fn scan(project: &Project) -> io::Result<Vec<Workspace>> {
         .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", project.path.display())))
 }
 
-fn catalog(projects: Vec<Project>) -> io::Result<Vec<(Project, Workspace)>> {
+fn catalog(
+    store: &Store,
+    projects: Vec<Project>,
+    archived: bool,
+) -> io::Result<Vec<(Project, Workspace)>> {
     let mut entries = Vec::new();
     for project in projects {
-        for workspace in scan(&project)? {
+        if !project.path.try_exists()? {
+            continue;
+        }
+        for workspace in store.workspaces(&project, archived)? {
             entries.push((project.clone(), workspace));
         }
     }
@@ -263,6 +368,158 @@ fn run(cli: Cli) -> io::Result<i32> {
         orca_terminal::run_foreground(&resolve_workspace(&store, worktree)?.1.path, argv)
     };
     match cli.command {
+        Command::Profile(ProfileAction::Import { file }) => {
+            let data = store.import_profile(io::BufReader::new(std::fs::File::open(file)?))?;
+            let summary = format!(
+                "{} added, {} already present, {} remote, {} missing, {} worktrees archived, {} archived folders skipped",
+                data.projects.added,
+                data.projects.existing,
+                data.projects.remote,
+                data.missing_paths,
+                data.archived_worktrees,
+                data.skipped_archived_folders
+            );
+            print(cli.json, "import", &data, [summary])?;
+        }
+        Command::Environment(action) => match action {
+            EnvironmentAction::List => {
+                let envs = store.environments()?;
+                print(cli.json, "environments", &envs, envs.keys())?;
+            }
+            EnvironmentAction::Add {
+                name,
+                pairing_file,
+                ssh,
+            } => {
+                if ssh
+                    .as_deref()
+                    .is_some_and(|s| !orca_remote::ssh::valid_alias(s))
+                {
+                    return Err(io::Error::other("Invalid SSH host alias"));
+                }
+                let host_key = orca_remote::Offer::read_file(&pairing_file)
+                    .map_err(io::Error::other)?
+                    .pinned_host_key();
+                store.add_environment(
+                    &name,
+                    orca_workspace::Environment {
+                        pairing_file,
+                        host_key,
+                        ssh,
+                    },
+                )?;
+                print(cli.json, "added", &name, [&name])?;
+            }
+            EnvironmentAction::Remove { name } => {
+                store.remove_environment(&name)?;
+                print(cli.json, "removed", &name, [&name])?;
+            }
+            EnvironmentAction::Inspect { name, query } => {
+                let env = store
+                    .environments()?
+                    .remove(&name)
+                    .ok_or_else(|| io::Error::other("Unknown environment"))?;
+                let offer =
+                    orca_remote::Offer::read_file(&env.pairing_file).map_err(io::Error::other)?;
+                if offer.pinned_host_key() != env.host_key {
+                    return Err(io::Error::other(
+                        "Saved host key does not match the access link",
+                    ));
+                }
+                let q = match query {
+                    RemoteQuery::Status => orca_remote::Query::Status,
+                    RemoteQuery::Repositories => orca_remote::Query::Repositories,
+                    RemoteQuery::Worktrees => orca_remote::Query::Worktrees,
+                    RemoteQuery::Activity => orca_remote::Query::Activity,
+                };
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                let reply = rt
+                    .block_on(async {
+                        if let Some(alias) = env.ssh {
+                            orca_remote::ssh::inspect_via_ssh(&alias, offer, q).await
+                        } else {
+                            orca_remote::inspect(offer, q).await
+                        }
+                    })
+                    .map_err(io::Error::other)?;
+                serde_json::to_writer_pretty(io::stdout().lock(), &reply)?;
+                println!();
+                return Ok(if reply["ok"] == true { 0 } else { 1 });
+            }
+        },
+        Command::Pr(action) => {
+            let worktree = match &action {
+                Pull::List { worktree } | Pull::Diff { worktree, .. } => worktree,
+            };
+            let (project, ws) = resolve_workspace(&store, worktree)?;
+            if project.kind != ProjectKind::Git {
+                return Err(io::Error::other("Pull requests require a Git project"));
+            }
+            match action {
+                Pull::List { .. } => {
+                    let rows = orca_workspace::github::pulls(&ws.path)?;
+                    print(
+                        cli.json,
+                        "pullRequests",
+                        &rows,
+                        rows.iter().map(|r| format!("#{} {}", r.number, r.title)),
+                    )?;
+                }
+                Pull::Diff { number, .. } => {
+                    let changes = orca_workspace::github::pull_diff(&ws.path, number)?;
+                    if !cli.json && changes.truncated {
+                        eprintln!("orca: showing the first 256 KiB");
+                    }
+                    print(cli.json, "diff", &changes, [&changes.text])?;
+                }
+            }
+        }
+        Command::Plugin(Plugin::Install { path }) => {
+            let key = store.install_theme_pack(&path)?;
+            print(cli.json, "plugin", &key, [&key])?;
+        }
+        Command::Plugin(Plugin::Remove { plugin }) => {
+            store.remove_theme_pack(&plugin)?;
+            print(cli.json, "removed", &plugin, [&plugin])?;
+        }
+        Command::Plugin(Plugin::List) => {
+            let appearance = store.appearance()?;
+            print(
+                cli.json,
+                "plugins",
+                &appearance.packs,
+                appearance.packs.keys(),
+            )?;
+        }
+        Command::Theme(action) => {
+            let appearance = match action {
+                ThemeAction::Use { id } => store.select_theme(Some(&id))?,
+                ThemeAction::Reset => store.select_theme(None)?,
+                ThemeAction::List => store.appearance()?,
+            };
+            let mut rows = Vec::new();
+            for (pack, data) in &appearance.packs {
+                for (key, theme) in &data.themes {
+                    let id = format!("{pack}/{key}");
+                    let active = appearance.selected.as_deref() == Some(&id);
+                    rows.push(json!({"id":id,"title":theme.title,"selected":active}));
+                }
+            }
+            print(
+                cli.json,
+                "themes",
+                &rows,
+                rows.iter().map(|r| {
+                    format!(
+                        "{} {}",
+                        if r["selected"] == true { "*" } else { " " },
+                        r["id"].as_str().unwrap()
+                    )
+                }),
+            )?;
+        }
         Command::Changes {
             worktree,
             diff,
@@ -313,7 +570,7 @@ fn run(cli: Cli) -> io::Result<i32> {
                         format!("Agent '{agent}' unavailable. See 'orca agent installed'."),
                     )
                 })?;
-            return launch(&worktree, &available.argv(prompt.as_deref()));
+            return launch(&worktree, &available.argv(prompt.as_deref())?);
         }
         Command::Exec { worktree, argv } => return launch(&worktree, &argv),
         Command::Repo(Repo::List)
@@ -357,10 +614,10 @@ fn run(cli: Cli) -> io::Result<i32> {
             };
             print(cli.json, "repo", &project, [project.path.display()])?;
         }
-        Command::Worktree(Worktree::List { repo }) => {
+        Command::Worktree(Worktree::List { repo, archived }) => {
             let rows = match repo {
-                Some(path) => workspaces(&repo_at(&store, &path)?)?,
-                None => catalog(store.list()?)?
+                Some(path) => store.workspaces(&repo_at(&store, &path)?, archived)?,
+                None => catalog(&store, store.list()?, archived)?
                     .into_iter()
                     .map(|(_, w)| w)
                     .collect(),
@@ -371,6 +628,14 @@ fn run(cli: Cli) -> io::Result<i32> {
                 &rows,
                 rows.iter().map(|w| w.path.display()),
             )?;
+        }
+        Command::Worktree(
+            Worktree::Archive { ref worktree } | Worktree::Restore { ref worktree },
+        ) => {
+            let archive = matches!(cli.command, Command::Worktree(Worktree::Archive { .. }));
+            let (project, w) = resolve_workspace(&store, worktree)?;
+            let w = store.set_archived(&project, &w.path, archive)?;
+            print(cli.json, "worktree", &w, [w.path.display()])?;
         }
         Command::Worktree(action) => {
             let workspace = match action {
@@ -383,7 +648,9 @@ fn run(cli: Cli) -> io::Result<i32> {
                     };
                     store.create_worktree(&project, &name, path.as_deref())?
                 }
-                Worktree::List { .. } => unreachable!(),
+                Worktree::List { .. } | Worktree::Archive { .. } | Worktree::Restore { .. } => {
+                    unreachable!()
+                }
             };
             print(cli.json, "worktree", &workspace, [workspace.path.display()])?;
         }

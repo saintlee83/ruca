@@ -1,0 +1,11 @@
+[alias]
+app = ["run", "--locked", "-p", "orca-desktop"]
+desktop-release = [
+    "build", "--locked", "--release", "--bins",
+    "-p", "orca-cli", "-p", "orca-desktop", "-p", "orca-host",
+    "-p", "orca-remote", "-p", "orca-sessions", "-p", "orca-update",
+]
+cloud-release = [
+    "build", "--locked", "--release", "--bins",
+    "-p", "orca-relay-ingress", "-p", "orca-relay-edge", "-p", "orca-push-gateway",
+]

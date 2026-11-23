@@ -1,12 +1,13 @@
+use crate::terminal_session::Attachment;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
-use orca_terminal::{Color, PtySession, Screen};
+use orca_terminal::{Color, Screen};
 use std::io;
 use std::path::Path;
 use std::time::Duration;
 
 type CellPos = (u16, u16);
 pub struct Terminal {
-    session: PtySession,
+    session: Attachment,
     focus: bool,
     selection: Option<(CellPos, CellPos)>,
     preedit: String,
@@ -14,15 +15,24 @@ pub struct Terminal {
 }
 
 impl Terminal {
-    pub fn open(ctx: &egui::Context, cwd: &Path, argv: &[std::ffi::OsString]) -> io::Result<Self> {
-        let ctx = ctx.clone();
+    pub fn open(cwd: &Path, argv: &[std::ffi::OsString]) -> io::Result<Self> {
+        Self::attach(orca_sessions::Store::open_default()?.start(
+            cwd,
+            argv,
+            &std::env::current_exe()?,
+        )?)
+    }
+    pub(super) fn attach(session: orca_sessions::Session) -> io::Result<Self> {
         Ok(Self {
-            session: PtySession::open(cwd, argv, move || ctx.request_repaint())?,
+            session: Attachment::new(session)?,
             focus: true,
             selection: None,
             preedit: String::new(),
             error: None,
         })
+    }
+    pub(super) fn stop(&self) -> io::Result<()> {
+        self.session.session.stop()
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
@@ -37,9 +47,6 @@ impl Terminal {
                 false
             }
         };
-        if let Some(err) = self.session.take_io_error() {
-            self.error = Some(err);
-        }
         if let Some(err) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, err);
         }
@@ -183,7 +190,7 @@ impl Terminal {
             node.set_description("Control-Shift-Tab releases keyboard focus.");
         });
         if running {
-            ui.ctx().request_repaint_after(Duration::from_millis(500));
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
     }
 }

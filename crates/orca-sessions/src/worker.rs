@@ -1,0 +1,182 @@
+use super::*;
+use orca_terminal::PtySession;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
+
+pub(super) fn run(mut session: Session, boot: &Bootstrap) -> io::Result<()> {
+    let owner = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(session.directory.join("owner.lock"))?;
+    owner.try_lock().map_err(io::Error::other)?;
+    let info = session.info()?;
+    if info.state != State::Starting || info.cwd != Path::new(&boot.cwd) {
+        return Err(invalid("session is already owned or cwd changed"));
+    }
+    let result = host(&mut session, boot);
+    if let Err(e) = &result {
+        session
+            .db
+            .execute("UPDATE session SET state='failed',error=?", [e.to_string()])
+            .map_err(db_err)?;
+    }
+    result
+}
+
+fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
+    #[cfg(windows)]
+    bind_process_tree()?;
+    let mut journal = connect(&session.directory.join("session.sqlite3"), false)?;
+    let dirty = Arc::new(AtomicBool::new(true));
+    let notify = dirty.clone();
+    let position = Arc::new(AtomicU64::new(0));
+    let logged = position.clone();
+    let mut pty = PtySession::open_recording(
+        Path::new(&boot.cwd),
+        &boot.argv,
+        move |bytes| {
+            let tx = journal
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db_err)?;
+            tx.execute("INSERT INTO output(end,data) SELECT coalesce(max(end),0)+length(?1),?1 FROM output",[bytes]).map_err(db_err)?;
+            tx.execute(
+                "DELETE FROM output WHERE end <= (SELECT max(end) FROM output)-?",
+                [JOURNAL_LIMIT],
+            )
+            .map_err(db_err)?;
+            tx.commit().map_err(db_err)?;
+            logged.fetch_add(bytes.len() as u64, Ordering::Release);
+            Ok(())
+        },
+        move || {
+            notify.store(true, Ordering::Release);
+        },
+    )?;
+    let db = &mut session.db;
+    if db
+        .execute(
+            "UPDATE session SET state='running' WHERE state='starting' AND stop=0",
+            [],
+        )
+        .map_err(db_err)?
+        != 1
+    {
+        return Err(io::Error::other("session startup cancelled"));
+    }
+    let mut exit = None;
+    let mut size = (24, 80);
+    let (state, code) = loop {
+        let stop: bool = db
+            .query_row("SELECT stop FROM session", [], |r| r.get(0))
+            .map_err(db_err)?;
+        if stop {
+            break ("stopped", None);
+        }
+        if let Some(error) = pty.take_io_error() {
+            return Err(io::Error::other(error));
+        }
+        if let Some((rows, cols)) = db
+            .query_row(
+                "SELECT rows,cols FROM size WHERE (rows,cols)<>(?,?)",
+                params![size.0, size.1],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?
+        {
+            pty.resize(rows, cols)?;
+            size = (rows, cols);
+            dirty.store(true, Ordering::Release);
+        }
+        for _ in 0..16 {
+            let input: Option<(u64, Vec<u8>)> = db
+                .query_row("SELECT id,data FROM input ORDER BY id LIMIT 1", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()
+                .map_err(db_err)?;
+            let Some((id, bytes)) = input else { break };
+            match pty.send(&bytes) {
+                Ok(()) => {
+                    db.execute("DELETE FROM input WHERE id=?", [id])
+                        .map_err(db_err)?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e),
+            }
+        }
+        if exit.is_none()
+            && let Some(status) = pty.status()?
+        {
+            exit = Some((status.exit_code(), Instant::now()));
+        }
+        if let Some((code, when)) = exit
+            && (pty.output_finished() || when.elapsed() > Duration::from_secs(2))
+        {
+            break ("exited", Some(code));
+        }
+        if dirty.swap(false, Ordering::AcqRel) {
+            snapshot(db, &pty, &position)?;
+        }
+        thread::sleep(Duration::from_millis(35));
+    };
+    snapshot(db, &pty, &position)?;
+    drop(pty);
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_err)?;
+    tx.execute("DELETE FROM input", []).map_err(db_err)?;
+    tx.execute("UPDATE session SET state=?,code=?", params![state, code])
+        .map_err(db_err)?;
+    tx.commit().map_err(db_err)
+}
+
+fn snapshot(db: &Connection, pty: &PtySession, position: &AtomicU64) -> io::Result<()> {
+    let (rows, cols, bytes, position) = pty.with_screen(|s| {
+        let (rows, cols) = s.size();
+        (
+            rows.get(),
+            cols.get(),
+            s.state_formatted().into_bytes(),
+            position.load(Ordering::Acquire),
+        )
+    });
+    db.execute(
+        "UPDATE session SET rows=?,cols=?,screen=?,position=?,revision=revision+1",
+        params![rows, cols, bytes, position],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// A per-session job keeps a stopped or crashed Windows owner from orphaning its provider.
+#[cfg(windows)]
+fn bind_process_tree() -> io::Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::{JobObjects::*, Threading::GetCurrentProcess};
+    unsafe {
+        let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = OwnedHandle::from_raw_handle(raw);
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            size_of_val(&limits) as u32,
+        ) == 0
+            || AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // The handle is not inheritable. Keep it until the detached worker's OS process exits,
+        // after publishing final state and closing its journal. Closing it earlier would kill us.
+        let _ = job.into_raw_handle();
+    }
+    Ok(())
+}

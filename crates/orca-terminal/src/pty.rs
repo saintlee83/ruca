@@ -16,6 +16,7 @@ pub struct PtySession {
     screen: Arc<Mutex<vt100::Parser<Replies>>>,
     io_error: Arc<Mutex<Option<String>>>,
     closing: Arc<AtomicBool>,
+    output_finished: Arc<AtomicBool>,
 }
 
 struct Replies(SyncSender<Vec<u8>>);
@@ -47,6 +48,15 @@ impl PtySession {
     pub fn open(
         cwd: &Path,
         argv: &[OsString],
+        updated: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Self::open_recording(cwd, argv, |_| Ok(()), updated)
+    }
+
+    pub fn open_recording(
+        cwd: &Path,
+        argv: &[OsString],
+        mut record: impl FnMut(&[u8]) -> io::Result<()> + Send + 'static,
         updated: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
         let command = foreground_command(cwd, argv)?;
@@ -101,6 +111,7 @@ impl PtySession {
             .spawn_command(builder)
             .map_err(io::Error::other)?;
         drop(pair.slave);
+        let output_finished = Arc::new(AtomicBool::new(false));
         let session = Self {
             master: pair.master,
             child,
@@ -108,6 +119,7 @@ impl PtySession {
             screen: screen.clone(),
             io_error: io_error.clone(),
             closing,
+            output_finished: output_finished.clone(),
         };
         let updated = Arc::new(updated);
         let writer_updated = updated.clone();
@@ -130,7 +142,14 @@ impl PtySession {
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
-                        Ok(n) => screen.lock().unwrap().process(&buf[..n]),
+                        Ok(n) => {
+                            let mut parser = screen.lock().unwrap();
+                            parser.process(&buf[..n]);
+                            if let Err(err) = record(&buf[..n]) {
+                                *io_error.lock().unwrap() = Some(err.to_string());
+                                break;
+                            }
+                        }
                         Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                         Err(err) => {
                             *io_error.lock().unwrap() = Some(err.to_string());
@@ -139,6 +158,7 @@ impl PtySession {
                     }
                     updated();
                 }
+                output_finished.store(true, Ordering::Release);
                 updated();
             })?;
         Ok(session)
@@ -196,6 +216,10 @@ impl PtySession {
     pub fn take_io_error(&self) -> Option<String> {
         self.io_error.lock().unwrap().take()
     }
+
+    pub fn output_finished(&self) -> bool {
+        self.output_finished.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for PtySession {
@@ -203,9 +227,23 @@ impl Drop for PtySession {
         self.closing.store(true, Ordering::Release);
         if matches!(self.child.try_wait(), Ok(None)) {
             #[cfg(unix)]
-            if let Some(group) = self.master.process_group_leader().filter(|id| *id > 1) {
+            if let Some(group) = self
+                .master
+                .process_group_leader()
+                .filter(|id| *id > 1 && *id != unsafe { libc::getpgrp() })
+            {
                 // A foreground job can own a different process group from its shell.
-                unsafe { libc::kill(-group, libc::SIGHUP) };
+                // Give it a chance to save, then stop programs that ignore the hangup.
+                if unsafe { libc::kill(-group, libc::SIGHUP) } == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    // The unreaped child reserves its PID. For other groups recheck foreground
+                    // ownership before sending another signal to this numeric group ID.
+                    if self.child.process_id() == Some(group as u32)
+                        || self.master.process_group_leader() == Some(group)
+                    {
+                        unsafe { libc::kill(-group, libc::SIGKILL) };
+                    }
+                }
             }
             if self.child.kill().is_ok() {
                 let _ = self.child.wait();

@@ -107,6 +107,12 @@ fn repository_and_its_linked_worktrees_share_one_project() -> io::Result<()> {
     assert!(create_worktree(&project, "@{-1}", &parent.join("invalid")).is_err());
     assert!(create_worktree(&project, "metadata", &repo.join(".git/danger")).is_err());
     assert!(!repo.join(".git/danger").exists());
+    store.set_archived(&project, &worktree.path, true)?;
+    assert_eq!(store.workspaces(&project, true)?, vec![worktree.clone()]);
+    assert_eq!(store.workspaces(&project, false)?, rows[..1]);
+    assert!(store.set_archived(&project, &repo, true).is_err());
+    store.set_archived(&project, &worktree.path, false)?;
+    assert_eq!(store.workspaces(&project, false)?, rows);
     assert_eq!(fs::read(sentinel)?, b"keep");
     assert_eq!(workspaces(&project)?, rows);
     Ok(())
@@ -245,6 +251,88 @@ fn failing_git_hook_reports_and_preserves_the_populated_checkout() -> io::Result
         workspaces(&project)?
             .iter()
             .any(|row| row.path == destination && row.branch.as_deref() == Some("topic"))
+    );
+    Ok(())
+}
+
+#[test]
+fn theme_install_is_confined_atomic_and_survives_restart() -> io::Result<()> {
+    let temp = tempdir()?;
+    let dir = temp.path().join("pack");
+    fs::create_dir(&dir)?;
+    let store = Store::new(temp.path().join("profile"));
+    let artifact =
+        serde_json::json!({"schemaVersion":1,"base":"dark","tokens":{"--foreground":"#1aEF43"}});
+    fs::write(dir.join("theme.json"), artifact.to_string())?;
+    let manifest = |path: &str| serde_json::json!({"manifestVersion":2,"id":"pack","publisher":"vendor","name":"Pack","version":"1.0.0","execution":"data","contributes":{"themes":[{"id":"dark","title":"Dark","path":path}]}});
+    let write = |path| fs::write(dir.join("orca-plugin.json"), manifest(path).to_string());
+    write("theme.json")?;
+    assert_eq!(store.install_theme_pack(&dir)?, "vendor.pack");
+    store.select_theme(Some("vendor.pack/dark"))?;
+    assert!(store.select_theme(Some("foo/unknown")).is_err());
+    write("../outside.json")?;
+    fs::write(temp.path().join("outside.json"), artifact.to_string())?;
+    assert!(store.install_theme_pack(&dir).is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(temp.path().join("outside.json"), dir.join("link.json"))?;
+        write("link.json")?;
+        assert!(store.install_theme_pack(&dir).is_err());
+    }
+    let reopened = Store::new(temp.path().join("profile"));
+    assert_eq!(
+        reopened.appearance()?.selected_theme().unwrap().colors["--foreground"],
+        [0x1a, 0xef, 0x43]
+    );
+    reopened.remove_theme_pack("vendor.pack")?;
+    assert!(store.appearance()?.selected.is_none());
+    Ok(())
+}
+
+#[test]
+fn original_profile_import_preserves_local_data_and_omits_private_fields() -> io::Result<()> {
+    let root = tempdir()?;
+    let dir = canonical_path(root.path())?;
+    let repo = dir.join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["commit", "-qm", "initial", "--allow-empty"]);
+    let folder = dir.join("folder");
+    fs::create_dir(&folder)?;
+    let checkout = dir.join("linked");
+    let store = Store::new(dir.join("profile"));
+    let registered = store.add(&repo)?;
+    create_worktree(&registered, "test", &checkout)?;
+    let export = serde_json::json!({
+        "schemaVersion":1,
+        "repos":[{"id":"one","displayName":"Repo","path":repo,"kind":"git"},
+            {"id":"two","displayName":"Elsewhere","path":folder,"kind":"git","connectionId":"remote"}],
+        "folderWorkspaces":[{"name":"Folder name","folderPath":folder},{"name":"Missing","folderPath":dir.join("missing")}],
+        "worktreeMeta":{format!("local|one::{}",checkout.display()):{"isArchived":true}},
+        "settings":{"credential":"fake-private-test-value"}
+    });
+    let report = store.import_profile(export.to_string().as_bytes())?;
+    assert_eq!(
+        (
+            report.projects.added,
+            report.projects.existing,
+            report.projects.remote,
+            report.missing_paths,
+            report.archived_worktrees
+        ),
+        (1, 1, 1, 1, 1)
+    );
+    assert_eq!(store.get(&folder)?.name, "Folder name");
+    assert_eq!(store.workspaces(&registered, true)?[0].path, checkout);
+    assert_eq!(
+        store
+            .import_profile(export.to_string().as_bytes())?
+            .projects
+            .added,
+        0
+    );
+    assert!(
+        !fs::read_to_string(dir.join("profile/projects.json"))?.contains("fake-private-test-value")
     );
     Ok(())
 }

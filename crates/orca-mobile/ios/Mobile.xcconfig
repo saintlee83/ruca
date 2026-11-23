@@ -1,0 +1,12 @@
+PRODUCT_BUNDLE_IDENTIFIER = dev.orca.rustmobile
+PRODUCT_NAME = OrcaMobile
+SWIFT_VERSION = 5.0
+SWIFT_OBJC_BRIDGING_HEADER = OrcaMobile/Rust.h
+INFOPLIST_FILE = OrcaMobile/Info.plist
+ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
+TARGETED_DEVICE_FAMILY = 1,2
+SUPPORTED_PLATFORMS = iphoneos iphonesimulator
+ENABLE_USER_SCRIPT_SANDBOXING = NO
+CODE_SIGN_STYLE = Automatic
+LIBRARY_SEARCH_PATHS = $(inherited) "$(BUILT_PRODUCTS_DIR)"
+OTHER_LDFLAGS = $(inherited) -lorca_mobile -framework Security -framework SystemConfiguration -framework CoreFoundation -liconv -lresolv

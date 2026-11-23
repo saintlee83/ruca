@@ -1,0 +1,333 @@
+use std::{fs, io, path::Path};
+
+#[cfg(unix)]
+pub fn directory(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let result = fs::DirBuilder::new().mode(0o700).create(path);
+    if let Err(e) = result
+        && e.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(e);
+    }
+    let meta = path.symlink_metadata()?;
+    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "session directory must be private and owned by the current user",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+pub fn profile(path: &Path) -> io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)?;
+    let uid = unsafe { libc::geteuid() };
+    // A writable ancestor could substitute the session database while a client reconnects.
+    let path = path.canonicalize()?;
+    for (depth, ancestor) in path.ancestors().enumerate() {
+        let m = ancestor.metadata()?;
+        let owner_is_trusted = m.uid() == uid || (depth > 0 && m.uid() == 0);
+        let sticky_ancestor = depth > 0 && m.mode() & 0o1000 != 0;
+        if !owner_is_trusted || (m.mode() & 0o022 != 0 && !sticky_ancestor) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("insecure session profile ancestor {}", ancestor.display()),
+            ));
+        }
+    }
+    Ok(path)
+}
+
+#[cfg(windows)]
+pub fn profile(path: &Path) -> io::Result<std::path::PathBuf> {
+    // Persistent control files belong inside the user's profile security boundary.
+    let home = dirs::home_dir()
+        .ok_or_else(|| io::Error::other("Windows user profile unavailable"))?
+        .canonicalize()?;
+    if path
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "session profile path contains '..'",
+        ));
+    }
+    let verify = |p: &Path| -> io::Result<()> {
+        if !p.starts_with(&home) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "session storage requires a private directory inside the Windows user profile",
+            ));
+        }
+        win::verify_ancestors(p, &home)
+    };
+    for parent in path.ancestors() {
+        if parent.try_exists()? {
+            verify(&parent.canonicalize()?)?;
+            break;
+        }
+    }
+    fs::create_dir_all(path)?;
+    let path = path.canonicalize()?;
+    verify(&path)?;
+    Ok(path)
+}
+
+#[cfg(windows)]
+pub use win::directory;
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::ffi::c_void;
+    use std::os::windows::{
+        ffi::OsStrExt,
+        fs::MetadataExt,
+        io::{FromRawHandle, OwnedHandle},
+    };
+    use std::ptr::null_mut;
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{Authorization::*, *},
+        Storage::FileSystem::{CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT},
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+
+    struct Local(*mut c_void);
+    impl Drop for Local {
+        fn drop(&mut self) {
+            unsafe {
+                LocalFree(self.0);
+            }
+        }
+    }
+
+    fn check(result: i32) -> io::Result<()> {
+        if result == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+    fn sid_string(sid: PSID) -> io::Result<String> {
+        let mut p = null_mut();
+        unsafe {
+            check(ConvertSidToStringSidW(sid, &mut p))?;
+        }
+        let _allocation = Local(p.cast());
+        let mut n = 0;
+        unsafe {
+            while *p.add(n) != 0 {
+                n += 1;
+            }
+            Ok(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)))
+        }
+    }
+    fn current_sid() -> io::Result<String> {
+        unsafe {
+            let mut token = null_mut();
+            check(OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_QUERY,
+                &mut token,
+            ))?;
+            let _token = OwnedHandle::from_raw_handle(token);
+            let mut bytes = 0;
+            GetTokenInformation(token, TokenUser, null_mut(), 0, &mut bytes);
+            let mut buf = vec![0usize; (bytes as usize).div_ceil(size_of::<usize>())];
+            check(GetTokenInformation(
+                token,
+                TokenUser,
+                buf.as_mut_ptr().cast(),
+                bytes,
+                &mut bytes,
+            ))?;
+            sid_string((*(buf.as_ptr().cast::<TOKEN_USER>())).User.Sid)
+        }
+    }
+
+    /// Even a protected child can be renamed by a user with DELETE_CHILD on its parent.
+    pub(super) fn verify_ancestors(path: &Path, home: &Path) -> io::Result<()> {
+        use windows_sys::Win32::{
+            Foundation::{GENERIC_ALL, GENERIC_WRITE},
+            Storage::FileSystem::{
+                DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES,
+                FILE_WRITE_DATA, FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
+            },
+            System::SystemServices::{
+                ACCESS_ALLOWED_ACE_TYPE, ACCESS_ALLOWED_CALLBACK_ACE_TYPE, ACCESS_DENIED_ACE_TYPE,
+                ACCESS_DENIED_CALLBACK_ACE_TYPE, ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE,
+                ACCESS_DENIED_OBJECT_ACE_TYPE,
+            },
+        };
+        let user = current_sid()?;
+        let trusted =
+            |sid: &str| sid == user || matches!(sid, "S-1-5-18" | "S-1-5-32-544" | "S-1-3-4");
+        let denied = |p: &Path| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "session profile ancestor is writable by another identity: {}",
+                    p.display()
+                ),
+            )
+        };
+        let write = GENERIC_ALL
+            | GENERIC_WRITE
+            | DELETE
+            | FILE_APPEND_DATA
+            | FILE_DELETE_CHILD
+            | FILE_WRITE_DATA
+            | FILE_WRITE_ATTRIBUTES
+            | FILE_WRITE_EA
+            | WRITE_DAC
+            | WRITE_OWNER;
+        for p in path.ancestors().take_while(|p| p.starts_with(home)) {
+            let name: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+            unsafe {
+                let (mut owner, mut acl, mut sd) = (null_mut(), null_mut(), null_mut());
+                let rc = GetNamedSecurityInfoW(
+                    name.as_ptr(),
+                    SE_FILE_OBJECT,
+                    OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                    &mut owner,
+                    null_mut(),
+                    &mut acl,
+                    null_mut(),
+                    &mut sd,
+                );
+                if rc != 0 {
+                    return Err(io::Error::from_raw_os_error(rc as i32));
+                }
+                let _sd = Local(sd);
+                if acl.is_null() || !trusted(&sid_string(owner)?) {
+                    return Err(denied(p));
+                }
+                for index in 0..u32::from((*acl).AceCount) {
+                    let mut raw = null_mut();
+                    check(GetAce(acl, index, &mut raw))?;
+                    let ace = &*raw.cast::<ACCESS_ALLOWED_ACE>();
+                    let kind = u32::from(ace.Header.AceType);
+                    if u32::from(ace.Header.AceFlags) & INHERIT_ONLY_ACE != 0
+                        || ace.Mask & write == 0
+                        || matches!(
+                            kind,
+                            ACCESS_DENIED_ACE_TYPE
+                                | ACCESS_DENIED_OBJECT_ACE_TYPE
+                                | ACCESS_DENIED_CALLBACK_ACE_TYPE
+                                | ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE
+                        )
+                    {
+                        continue;
+                    }
+                    if !matches!(
+                        kind,
+                        ACCESS_ALLOWED_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_ACE_TYPE
+                    ) {
+                        return Err(denied(p));
+                    }
+                    let sid = std::ptr::addr_of!(ace.SidStart).cast_mut().cast();
+                    if !trusted(&sid_string(sid)?) {
+                        return Err(denied(p));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn directory(path: &Path) -> io::Result<()> {
+        let sid = current_sid()?;
+        let sddl: Vec<u16> = format!("O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)\0")
+            .encode_utf16()
+            .collect();
+        let wide = path
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
+        unsafe {
+            let mut descriptor = null_mut();
+            check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                null_mut(),
+            ))?;
+            let _desired = Local(descriptor);
+            let attrs = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            if CreateDirectoryW(wide.as_ptr(), &attrs) == 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(err);
+                }
+            }
+            let meta = path.symlink_metadata()?;
+            if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(io::Error::other("invalid session directory"));
+            }
+            let (mut owner, mut actual_acl, mut actual_sd) = (null_mut(), null_mut(), null_mut());
+            let code = GetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner,
+                null_mut(),
+                &mut actual_acl,
+                null_mut(),
+                &mut actual_sd,
+            );
+            if code != 0 {
+                return Err(io::Error::from_raw_os_error(code as i32));
+            }
+            let _actual = Local(actual_sd);
+            let (mut present, mut desired_acl, mut defaulted) = (0, null_mut(), 0);
+            check(GetSecurityDescriptorDacl(
+                descriptor,
+                &mut present,
+                &mut desired_acl,
+                &mut defaulted,
+            ))?;
+            if sid_string(owner)? != sid
+                || actual_acl.is_null()
+                || desired_acl.is_null()
+                || (*actual_acl).AceCount != (*desired_acl).AceCount
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "session directory has unexpected owner or permissions",
+                ));
+            }
+            for i in 0..u32::from((*actual_acl).AceCount) {
+                let (mut a, mut d) = (null_mut(), null_mut());
+                check(GetAce(actual_acl, i, &mut a))?;
+                check(GetAce(desired_acl, i, &mut d))?;
+                let ab = std::slice::from_raw_parts(
+                    a.cast::<u8>(),
+                    usize::from((*a.cast::<ACE_HEADER>()).AceSize),
+                );
+                let db = std::slice::from_raw_parts(
+                    d.cast::<u8>(),
+                    usize::from((*d.cast::<ACE_HEADER>()).AceSize),
+                );
+                if ab != db {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "session directory is accessible by another identity",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}

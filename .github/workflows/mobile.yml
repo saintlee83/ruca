@@ -1,0 +1,57 @@
+name: Mobile
+on:
+  push:
+    paths: ['crates/orca-mobile/**', 'crates/orca-remote/**', 'crates/orca-relay-client/**', 'crates/orca-transport/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/mobile.yml']
+  pull_request:
+    paths: ['crates/orca-mobile/**', 'crates/orca-remote/**', 'crates/orca-relay-client/**', 'crates/orca-transport/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/mobile.yml']
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    container: ghcr.io/cirruslabs/android-sdk:35-ndk@sha256:8581101477eae4b3bcde520e4ed99fb1beca9af2a44a9a84e9c3fd022cdb2f1d
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Rust Android build tools
+        shell: bash
+        run: |
+          curl -fsS https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.95.0
+          source "$HOME/.cargo/env"
+          rustup target add aarch64-linux-android x86_64-linux-android
+          cargo install --locked cargo-ndk --version 4.1.2
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Assemble and verify APK
+        working-directory: crates/orca-mobile/android
+        run: |
+          ./gradlew --no-daemon -PorcaNdkVersion="$ANDROID_NDK_VERSION" :app:assembleDebug
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
+          readelf="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for abi in arm64-v8a x86_64; do
+            lib="$RUNNER_TEMP/$abi.so"
+            unzip -p "$apk" "lib/$abi/liborca_mobile.so" > "$lib"
+            "$readelf" -lW "$lib" | awk '$1 == "LOAD" { n++; if ($NF != "0x4000" && $NF != "0x10000") bad=1 } END { exit bad || n == 0 }'
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orca-mobile-debug-apk
+          path: crates/orca-mobile/android/app/build/outputs/apk/debug/app-debug.apk
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build and launch in the iOS simulator
+        working-directory: crates/orca-mobile/ios
+        env:
+          RUSTUP_TOOLCHAIN: 1.95.0
+        run: |
+          arch=$(uname -m)
+          case "$arch" in arm64) target=aarch64-apple-ios-sim;; x86_64) target=x86_64-apple-ios;; esac
+          rustup toolchain install 1.95.0 --profile minimal --target "$target"
+          xcodebuild -project OrcaMobile.xcodeproj -target OrcaMobile -configuration Debug -sdk iphonesimulator ARCHS="$arch" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/orca-ios" build
+          udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for runtime, devices in json.load(sys.stdin)["devices"].items() if ".iOS-" in runtime for d in devices if d["name"].startswith("iPhone")))')
+          xcrun simctl boot "$udid" || xcrun simctl bootstatus "$udid" -b
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$RUNNER_TEMP/orca-ios/OrcaMobile.app"
+          xcrun simctl launch "$udid" dev.orca.rustmobile

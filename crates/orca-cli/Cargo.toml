@@ -10,6 +10,8 @@ name = "orca"
 path = "src/main.rs"
 
 [dependencies]
+orca-remote = { path = "../orca-remote" }
+tokio = { version = "1", features = ["rt", "net", "time"] }
 clap = { version = "4", features = ["derive"] }
 orca-workspace.workspace = true
 orca-terminal.workspace = true

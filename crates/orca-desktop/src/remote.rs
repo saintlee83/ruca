@@ -1,118 +1,21 @@
 use eframe::egui::{self, RichText};
-use orca_remote::{Offer, Query, inspect};
-use serde_json::Value;
-use std::{
-    fs::OpenOptions,
-    path::{Path, PathBuf},
-};
+use orca_remote::{Offer, Query, Report, display_reply, inspect};
+use std::path::{Path, PathBuf};
 use tokio::sync::oneshot;
 
 type Reply = Result<Report, &'static str>;
-const ROW_LIMIT: usize = 512;
-
-enum Report {
-    Status(Vec<(&'static str, String)>),
-    Rows {
-        title: &'static str,
-        rows: Vec<(String, String, String)>,
-        total: usize,
-        partial: bool,
-    },
-}
-
-fn field(value: &Value, key: &str) -> Option<String> {
-    value[key]
-        .as_str()
-        .map(|s| s.chars().filter(|c| !c.is_control()).take(1024).collect())
-}
-
-fn display_reply(query: Query, reply: &Value) -> Reply {
-    if reply["ok"] != true {
-        return Err(
-            "The host rejected this read request. Check the access link and its permissions.",
-        );
-    }
-    let result = &reply["result"];
-    if !result.is_object() {
-        return Err("The host returned an invalid result.");
-    }
-    if matches!(query, Query::Status) {
-        let runtime = field(result, "runtimeId")
-            .or_else(|| field(&reply["_meta"], "runtimeId"))
-            .ok_or("Missing runtime identity.")?;
-        let mut rows = vec![("Runtime", runtime)];
-        for (key, label) in [
-            ("machineName", "Machine"),
-            ("hostPlatform", "Platform"),
-            ("appVersion", "Orca version"),
-            ("graphStatus", "Graph status"),
-            ("deviceScope", "Access scope"),
-        ] {
-            if let Some(value) = field(result, key) {
-                rows.push((label, value));
-            }
-        }
-        for (key, label) in [
-            ("runtimeProtocolVersion", "Runtime protocol"),
-            ("liveTabCount", "Live tabs"),
-            ("liveLeafCount", "Live panes"),
-        ] {
-            if let Some(value) = result[key].as_u64() {
-                rows.push((label, value.to_string()));
-            }
-        }
-        return Ok(Report::Status(rows));
-    }
-    let (key, title, detail) = match query {
-        Query::Repositories => ("repos", "Projects", "kind"),
-        Query::Worktrees => ("worktrees", "Worktrees", "branch"),
-        Query::Status => unreachable!(),
-    };
-    let items = result[key]
-        .as_array()
-        .ok_or("The host returned an invalid project or worktree list.")?;
-    let mut rows = Vec::with_capacity(items.len().min(ROW_LIMIT));
-    for item in items.iter().take(ROW_LIMIT) {
-        let path = field(item, "path").ok_or("The host returned a row without a directory.")?;
-        let name = field(item, "displayName")
-            .filter(|s| !s.is_empty())
-            .or_else(|| field(item, "id"))
-            .unwrap_or_default();
-        rows.push((name, field(item, detail).unwrap_or_default(), path));
-    }
-    let total = result["totalCount"]
-        .as_u64()
-        .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(items.len())
-        .max(items.len());
-    let partial = total > rows.len() || result["truncated"] == true;
-    Ok(Report::Rows {
-        title,
-        rows,
-        total,
-        partial,
-    })
-}
-
 fn read_link(path: &Path) -> Result<Offer, &'static str> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-    let file = options
-        .open(path)
-        .map_err(|_| "Could not open the selected access-link file.")?;
-    if !file.metadata().is_ok_and(|m| m.is_file()) {
-        return Err("Select a regular access-link file.");
-    }
-    Offer::read(file)
-        .map_err(|_| "The file must contain a valid direct v2 runtime access link or pairing code.")
+    Offer::read_file(path)
+        .map_err(|_| "Select a regular file containing a valid direct runtime link.")
 }
 
 #[derive(Default)]
 pub struct Remote {
     pub open: bool,
     file: Option<PathBuf>,
+    ssh: String,
+    host_key: Option<String>,
+    environments: Vec<(String, orca_workspace::Environment)>,
     pending: Option<oneshot::Receiver<Reply>>,
     reply: Option<Reply>,
 }
@@ -122,6 +25,8 @@ impl Remote {
         let Some(path) = self.file.clone() else {
             return;
         };
+        let ssh = self.ssh.trim().to_owned();
+        let pinned = self.host_key.clone();
         let (mut tx, receiver) = oneshot::channel();
         self.pending = Some(receiver);
         self.reply = None;
@@ -129,6 +34,12 @@ impl Remote {
         std::thread::spawn(move || {
             let mut run = || -> Reply {
                 let offer = read_link(&path)?;
+                if pinned
+                    .as_ref()
+                    .is_some_and(|k| k != &offer.pinned_host_key())
+                {
+                    return Err("The access link no longer matches the saved host key.");
+                }
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -137,7 +48,10 @@ impl Remote {
                     tokio::select! {
                         biased;
                         _ = tx.closed() => Err("Request cancelled."),
-                        response = inspect(offer, query) => {
+                        response = async {
+                            if ssh.is_empty() {inspect(offer,query).await}
+                            else {orca_remote::ssh::inspect_via_ssh(&ssh,offer,query).await}
+                        } => {
                             let response = response.map_err(|_| "The authenticated request failed. Check host availability and the access link.")?;
                             display_reply(query, &response)
                         }
@@ -152,6 +66,13 @@ impl Remote {
         });
     }
 
+    pub fn open(&mut self, store: &orca_workspace::Store) {
+        match store.environments() {
+            Ok(envs) => self.environments = envs.into_iter().collect(),
+            Err(_) => self.reply = Some(Err("Could not read saved environments.")),
+        }
+        self.open = true;
+    }
     pub fn show(&mut self, ctx: &egui::Context) {
         if !self.open {
             return;
@@ -174,6 +95,20 @@ impl Remote {
             .open(&mut open)
             .default_size([580.0, 380.0])
             .show(ctx, |ui| {
+                if !self.environments.is_empty() {
+                    ui.menu_button("Saved environments", |ui| {
+                        for (name, env) in &self.environments {
+                            if ui.button(name).clicked() {
+                                self.file = Some(env.pairing_file.clone());
+                                self.ssh = env.ssh.clone().unwrap_or_default();
+                                self.host_key = Some(env.host_key.clone());
+                                self.pending = None;
+                                self.reply = None;
+                                ui.close();
+                            }
+                        }
+                    });
+                }
                 let label = if self.file.is_some() {
                     "Change access-link file…"
                 } else {
@@ -183,6 +118,16 @@ impl Remote {
                     && let Some(path) = rfd::FileDialog::new().pick_file()
                 {
                     self.file = Some(path);
+                    self.host_key = None;
+                    self.pending = None;
+                    self.reply = None;
+                }
+                let label = ui.label("SSH host (optional)");
+                if ui
+                    .text_edit_singleline(&mut self.ssh)
+                    .labelled_by(label.id)
+                    .changed()
+                {
                     self.pending = None;
                     self.reply = None;
                 }
@@ -195,6 +140,7 @@ impl Remote {
                             (Query::Status, "Status"),
                             (Query::Repositories, "Projects"),
                             (Query::Worktrees, "Worktrees"),
+                            (Query::Activity, "Activity"),
                         ] {
                             if ui.button(label).clicked() {
                                 self.request(query, ctx);
@@ -261,61 +207,5 @@ impl Remote {
         if !open {
             *self = Self::default();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn remote_projects_only_display_project_fields_and_rpc_errors_stay_private() {
-        let reply = json!({"ok":true,"result":{"repos":[{"displayName":"프로젝트","path":"/work","kind":"folder","hookSettings":{"deviceToken":"private"}}]}});
-        let Ok(Report::Rows {
-            rows,
-            total,
-            partial,
-            ..
-        }) = display_reply(Query::Repositories, &reply)
-        else {
-            panic!("expected project rows");
-        };
-        assert_eq!(
-            rows,
-            vec![("프로젝트".into(), "folder".into(), "/work".into())]
-        );
-        assert_eq!((total, partial), (1, false));
-        let error = display_reply(
-            Query::Status,
-            &json!({"ok":false,"error":{"message":"raw credential"}}),
-        )
-        .err()
-        .unwrap();
-        assert!(!error.contains("raw credential"));
-    }
-
-    #[test]
-    fn status_and_truncated_worktree_results_use_the_runtime_contract() {
-        let status = json!({"ok":true,"_meta":{"runtimeId":"host"},"result":{"liveTabCount":3,"remoteControl":{"deviceToken":"secret"}}});
-        let Ok(Report::Status(fields)) = display_reply(Query::Status, &status) else {
-            panic!("expected status");
-        };
-        assert_eq!(
-            fields,
-            [("Runtime", "host".into()), ("Live tabs", "3".into())]
-        );
-        let trees = json!({"ok":true,"result":{"truncated":true,"totalCount":2,"worktrees":[{"displayName":"Docs","branch":"docs","path":"/home/docs"}]}});
-        let Ok(Report::Rows {
-            rows,
-            total,
-            partial,
-            ..
-        }) = display_reply(Query::Worktrees, &trees)
-        else {
-            panic!("expected worktrees");
-        };
-        assert_eq!(rows, [("Docs".into(), "docs".into(), "/home/docs".into())]);
-        assert_eq!((total, partial), (2, true));
     }
 }

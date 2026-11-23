@@ -1,3 +1,4 @@
+use crate::pulls::Pulls;
 use eframe::egui::{self, Ui};
 use orca_workspace::{ChangeView, Changes, read_changes};
 use std::{
@@ -9,6 +10,7 @@ use std::{
 
 #[derive(Default)]
 pub struct Review {
+    github: Option<Pulls>,
     view: ChangeView,
     requested: Option<(PathBuf, ChangeView)>,
     pending: Option<mpsc::Receiver<io::Result<Changes>>>,
@@ -17,6 +19,21 @@ pub struct Review {
 
 impl Review {
     pub fn show(&mut self, ui: &mut Ui, worktree: &Path) {
+        if self.github.as_ref().is_some_and(|p| p.path != worktree) {
+            self.github = None;
+        }
+        if let Some(pulls) = &mut self.github {
+            if ui.button("Back to local changes").clicked() {
+                self.github = None;
+            } else {
+                pulls.show(ui);
+            }
+            return;
+        }
+        if ui.button("GitHub pull requests").clicked() {
+            self.github = Some(Pulls::open(worktree, ui.ctx()));
+            return;
+        }
         let refresh = ui
             .horizontal(|ui| {
                 ui.selectable_value(&mut self.view, ChangeView::Summary, "Summary");

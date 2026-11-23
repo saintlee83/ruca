@@ -1,8 +1,14 @@
 mod changes;
+mod environments;
+pub use environments::Environment;
 mod git;
+pub mod github;
 mod import;
+mod themes;
+pub use themes::{Appearance, Theme, ThemePack};
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     env,
     fs::{self, File},
     io::{self, ErrorKind},
@@ -14,7 +20,7 @@ use tempfile::NamedTempFile;
 
 pub use changes::{ChangeView, Changes, read_changes};
 pub use git::{create_worktree, workspaces};
-pub use import::ImportReport;
+pub use import::{ImportReport, ProfileReport};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -48,6 +54,12 @@ pub struct Store {
 struct Catalog {
     version: u32,
     projects: Vec<Project>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    archived: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
+    #[serde(default, skip_serializing_if = "Appearance::is_empty")]
+    appearance: Appearance,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    environments: BTreeMap<String, Environment>,
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -85,9 +97,21 @@ impl Store {
     }
 
     pub fn list(&self) -> io::Result<Vec<Project>> {
+        Ok(self.catalog()?.projects)
+    }
+
+    fn catalog(&self) -> io::Result<Catalog> {
         let file = match File::open(self.directory.join("projects.json")) {
             Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Ok(Catalog {
+                    version: 1,
+                    projects: vec![],
+                    archived: BTreeMap::new(),
+                    appearance: Appearance::default(),
+                    environments: BTreeMap::new(),
+                });
+            }
             Err(e) => return Err(e),
         };
         let catalog: Catalog = serde_json::from_reader(file)?;
@@ -97,7 +121,7 @@ impl Store {
                 "Unsupported project catalog version",
             ));
         }
-        Ok(catalog.projects)
+        Ok(catalog)
     }
 
     pub fn add(&self, path: &Path) -> io::Result<Project> {
@@ -149,13 +173,71 @@ impl Store {
     }
 
     pub fn remove(&self, path: &Path) -> io::Result<Project> {
-        self.update(|projects| {
-            let index = project_index(projects, path)?;
-            Ok(projects.remove(index))
+        self.change_catalog(|catalog| {
+            let index = project_index(&catalog.projects, path)?;
+            let project = catalog.projects.remove(index);
+            catalog.archived.remove(&project.path);
+            Ok(project)
         })
     }
 
     fn update<T>(&self, change: impl FnOnce(&mut Vec<Project>) -> io::Result<T>) -> io::Result<T> {
+        self.change_catalog(|catalog| change(&mut catalog.projects))
+    }
+
+    /// Logical archive, preserving the checkout, branch and working files.
+    pub fn set_archived(
+        &self,
+        project: &Project,
+        path: &Path,
+        archived: bool,
+    ) -> io::Result<Workspace> {
+        let path = canonical_path(path)?;
+        let row = workspaces(project)?
+            .into_iter()
+            .find(|w| w.path == path)
+            .ok_or_else(|| invalid("Workspace does not belong to this project"))?;
+        if row.is_main {
+            return Err(invalid("The primary workspace must remain available"));
+        }
+        self.change_catalog(|catalog| {
+            project_index(&catalog.projects, &project.path)?;
+            if archived {
+                catalog
+                    .archived
+                    .entry(project.path.clone())
+                    .or_default()
+                    .insert(path);
+            } else if let Some(paths) = catalog.archived.get_mut(&project.path) {
+                paths.remove(&path);
+                if paths.is_empty() {
+                    catalog.archived.remove(&project.path);
+                }
+            }
+            Ok(row)
+        })
+    }
+
+    pub fn workspaces(&self, project: &Project, archived: bool) -> io::Result<Vec<Workspace>> {
+        let (active, hidden) = self.partition_workspaces(project)?;
+        Ok(if archived { hidden } else { active })
+    }
+
+    pub fn partition_workspaces(
+        &self,
+        project: &Project,
+    ) -> io::Result<(Vec<Workspace>, Vec<Workspace>)> {
+        let catalog = self.catalog()?;
+        let hidden = catalog.archived.get(&project.path);
+        Ok(workspaces(project)?
+            .into_iter()
+            .partition(|w| !hidden.is_some_and(|paths| paths.contains(&w.path))))
+    }
+
+    fn change_catalog<T>(
+        &self,
+        change: impl FnOnce(&mut Catalog) -> io::Result<T>,
+    ) -> io::Result<T> {
         fs::create_dir_all(&self.directory)?;
         // Lock a stable inode, since each commit replaces the catalog file.
         let lock = File::options()
@@ -165,16 +247,10 @@ impl Store {
             .truncate(false)
             .open(self.directory.join("projects.lock"))?;
         lock.lock()?;
-        let mut projects = self.list()?;
-        let result = change(&mut projects)?;
+        let mut catalog = self.catalog()?;
+        let result = change(&mut catalog)?;
         let mut temp = NamedTempFile::new_in(&self.directory)?;
-        serde_json::to_writer_pretty(
-            &mut temp,
-            &Catalog {
-                version: 1,
-                projects,
-            },
-        )?;
+        serde_json::to_writer_pretty(&mut temp, &catalog)?;
         temp.as_file().sync_all()?;
         temp.persist(self.directory.join("projects.json"))?;
         #[cfg(unix)]

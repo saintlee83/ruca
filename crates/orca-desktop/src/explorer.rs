@@ -17,7 +17,8 @@ pub struct Explorer {
     pub directory: PathBuf,
     pub entries: Vec<Entry>,
     pub truncated: bool,
-    pub preview: Option<Document>,
+    pub documents: Vec<Document>,
+    pub active: usize,
 }
 
 impl Explorer {
@@ -27,7 +28,8 @@ impl Explorer {
             directory: PathBuf::new(),
             entries: Vec::new(),
             truncated: false,
-            preview: None,
+            documents: vec![],
+            active: 0,
         };
         explorer.list(PathBuf::new())?;
         Ok(explorer)
@@ -54,18 +56,41 @@ impl Explorer {
         self.directory = directory;
         self.entries = entries;
         self.truncated = truncated;
-        self.preview = None;
         Ok(())
     }
 
     pub fn preview(&mut self, path: PathBuf) -> io::Result<()> {
+        if let Some(i) = self.documents.iter().position(|d| d.path == path) {
+            self.active = i;
+            return Ok(());
+        }
+        if self.documents.len() >= 64 {
+            return Err(io::Error::other(
+                "Close an editor tab before opening another file.",
+            ));
+        }
         let doc = Document::open(&self.root, path)?;
-        self.preview = Some(doc);
+        self.documents.push(doc);
+        self.active = self.documents.len() - 1;
+        Ok(())
+    }
+
+    pub fn close_active(&mut self) {
+        if !self.documents.is_empty() {
+            self.documents.remove(self.active);
+            self.active = self.active.min(self.documents.len().saturating_sub(1));
+        }
+    }
+
+    pub fn reload(&mut self) -> io::Result<()> {
+        if let Some(doc) = self.documents.get_mut(self.active) {
+            *doc = Document::open(&self.root, doc.path.clone())?;
+        }
         Ok(())
     }
 
     pub fn save(&mut self) -> io::Result<()> {
-        if let Some(doc) = &mut self.preview {
+        if let Some(doc) = self.documents.get_mut(self.active) {
             doc.save(&self.root)?;
         }
         Ok(())
@@ -86,7 +111,7 @@ mod tests {
         fs::write(base.path().join("outside"), "private")?;
         let mut explorer = Explorer::open(&root)?;
         explorer.preview("readme".into())?;
-        assert_eq!(explorer.preview.as_ref().unwrap().text, "Hi\n");
+        assert_eq!(explorer.documents[explorer.active].text, "Hi\n");
         assert!(explorer.preview("../outside".into()).is_err());
         assert!(explorer.list("..".into()).is_err());
         #[cfg(unix)]
@@ -95,6 +120,27 @@ mod tests {
             assert!(explorer.list("outside-link".into()).is_err());
             assert!(explorer.preview("outside-link/outside".into()).is_err());
         }
+        Ok(())
+    }
+    #[test]
+    fn file_tabs_retain_each_buffer_while_browsing_and_reopening() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(root.path().join("one"), "first")?;
+        fs::create_dir(root.path().join("sub"))?;
+        fs::write(root.path().join("sub/two"), "second")?;
+        let mut e = Explorer::open(root.path())?;
+        e.preview("one".into())?;
+        e.documents[e.active].text.push('!');
+        e.list("sub".into())?;
+        e.preview("sub/two".into())?;
+        e.documents[e.active].text.push('?');
+        e.preview("one".into())?;
+        assert_eq!(e.documents.len(), 2);
+        assert_eq!(e.documents[e.active].text, "first!");
+        e.save()?;
+        e.close_active();
+        assert_eq!(e.documents[e.active].text, "second?");
+        assert_eq!(fs::read_to_string(root.path().join("sub/two"))?, "second");
         Ok(())
     }
 }

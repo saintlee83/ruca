@@ -1,0 +1,497 @@
+//! User-initiated local provider turns. A resumed turn uses the provider's own native thread ID.
+pub mod bots;
+pub mod schedule;
+use super::*;
+use orca_terminal::agents::installed;
+use std::io::{BufRead, BufReader, Write};
+
+const TURN_WORKER: &str = "__orca_chat_turn_v1";
+const PROMPT_LIMIT: usize = 128 * 1024;
+const RESULT_LIMIT: usize = 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    Codex,
+    Claude,
+}
+impl Provider {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        }
+    }
+    pub(super) fn parse(value: &str) -> io::Result<Self> {
+        match value {
+            "codex" => Ok(Self::Codex),
+            "claude" => Ok(Self::Claude),
+            _ => Err(invalid("unsupported chat provider")),
+        }
+    }
+    pub fn executable(self) -> io::Result<PathBuf> {
+        installed()
+            .into_iter()
+            .find(|a| a.id == self.name())
+            .map(|a| a.executable)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("{} is unavailable on PATH", self.name()),
+                )
+            })
+    }
+}
+#[derive(Debug, Serialize, Clone)]
+pub struct Conversation {
+    pub id: Uuid,
+    pub title: Option<String>,
+    pub provider: Provider,
+    #[serde(serialize_with = "crate::serialize_path")]
+    pub cwd: PathBuf,
+    pub created_ms: u64,
+}
+#[derive(Debug, Serialize, Clone)]
+pub struct Turn {
+    pub number: u64,
+    pub session: Uuid,
+    pub state: String,
+    pub prompt: String,
+    pub answer: String,
+    pub error: Option<String>,
+    pub created_ms: u64,
+}
+pub struct Chats {
+    store: Store,
+    db: Connection,
+}
+
+impl Store {
+    pub fn chats(&self) -> io::Result<Chats> {
+        let db = connect(&self.root.join("chats.sqlite3"), true)?;
+        db.execute_batch("PRAGMA journal_mode=WAL;
+          CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, cwd BLOB NOT NULL, provider TEXT NOT NULL, thread TEXT, created INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS turns(number INTEGER PRIMARY KEY, chat TEXT NOT NULL, session TEXT NOT NULL UNIQUE, prompt TEXT NOT NULL,
+          state TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', error TEXT, created INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY, cwd BLOB NOT NULL, provider TEXT NOT NULL, role TEXT NOT NULL, created INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS bot_prompts(bot TEXT NOT NULL,name TEXT NOT NULL,prompt TEXT NOT NULL,PRIMARY KEY(bot,name));
+          CREATE TABLE IF NOT EXISTS bot_work(chat TEXT PRIMARY KEY,bot TEXT NOT NULL,title TEXT NOT NULL,created INTEGER NOT NULL,error TEXT);
+          CREATE TABLE IF NOT EXISTS bot_schedules(id TEXT PRIMARY KEY,bot TEXT NOT NULL,name TEXT NOT NULL,prompt TEXT NOT NULL,interval_ms INTEGER NOT NULL CHECK(interval_ms>=1000),next_ms INTEGER NOT NULL,enabled INTEGER NOT NULL,created INTEGER NOT NULL);
+          CREATE INDEX IF NOT EXISTS schedules_due ON bot_schedules(enabled,next_ms);
+          CREATE TABLE IF NOT EXISTS scheduled_work(schedule TEXT NOT NULL,slot INTEGER NOT NULL,chat TEXT NOT NULL UNIQUE,PRIMARY KEY(schedule,slot));
+          CREATE INDEX IF NOT EXISTS bot_tasks ON bot_work(bot,created);
+          CREATE INDEX IF NOT EXISTS chat_turns ON turns(chat,number);
+          CREATE UNIQUE INDEX IF NOT EXISTS single_turn ON turns(chat) WHERE state IN ('queued','running');").map_err(db_err)?;
+        Ok(Chats {
+            db,
+            store: self.clone(),
+        })
+    }
+}
+impl Chats {
+    pub fn create(&self, cwd: &Path, provider: Provider) -> io::Result<Uuid> {
+        let cwd = cwd.canonicalize()?;
+        if !cwd.is_dir() {
+            return Err(invalid("chat workspace must be a directory"));
+        }
+        self.insert_chat(&cwd, provider)
+    }
+    fn insert_chat(&self, cwd: &Path, provider: Provider) -> io::Result<Uuid> {
+        let id = Uuid::new_v4();
+        self.db
+            .execute(
+                "INSERT INTO chats(id,cwd,provider,created) VALUES(?,?,?,?)",
+                params![
+                    id.to_string(),
+                    serde_json::to_vec(cwd.as_os_str())?,
+                    provider.name(),
+                    now()
+                ],
+            )
+            .map_err(db_err)?;
+        Ok(id)
+    }
+    fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
+        let decode = |field: usize, e: Box<dyn std::error::Error + Send + Sync>| {
+            rusqlite::Error::FromSqlConversionFailure(field, rusqlite::types::Type::Text, e)
+        };
+        let id: String = r.get(0)?;
+        let cwd: Vec<u8> = r.get(1)?;
+        let provider: String = r.get(2)?;
+        Ok(Conversation {
+            id: id.parse().map_err(|e| decode(0, Box::new(e)))?,
+            cwd: PathBuf::from(
+                serde_json::from_slice::<OsString>(&cwd).map_err(|e| decode(1, Box::new(e)))?,
+            ),
+            provider: Provider::parse(&provider).map_err(|e| decode(2, Box::new(e)))?,
+            created_ms: r.get(3)?,
+            title: r.get(4)?,
+        })
+    }
+    pub fn list(&self) -> io::Result<Vec<Conversation>> {
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT id,cwd,provider,created,coalesce(
+                (SELECT title FROM bot_work WHERE chat=chats.id),
+                (SELECT substr(prompt,1,60) FROM turns WHERE chat=chats.id ORDER BY number LIMIT 1))
+              FROM chats ORDER BY created DESC,id",
+            )
+            .map_err(db_err)?;
+        q.query_map([], Self::row)
+            .map_err(db_err)?
+            .map(|r| r.map_err(db_err))
+            .collect()
+    }
+    fn info(&self, id: Uuid) -> io::Result<Conversation> {
+        self.db
+            .query_row(
+                "SELECT id,cwd,provider,created,NULL FROM chats WHERE id=?",
+                [id.to_string()],
+                Self::row,
+            )
+            .map_err(db_err)
+    }
+    fn reconcile(&self, id: Uuid) -> io::Result<()> {
+        let active: Option<(String, u64)> = self
+            .db
+            .query_row(
+                "SELECT session,created FROM turns WHERE chat=? AND state IN ('queued','running')",
+                [id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        if let Some((sid, created)) = active {
+            let ended = match self.store.open(sid.parse().map_err(io::Error::other)?) {
+                Ok(s) => !matches!(s.info()?.state, State::Starting | State::Running),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    now().saturating_sub(created) > START_WAIT.as_millis() as u64
+                }
+                Err(e) => return Err(e),
+            };
+            if ended {
+                self.db.execute("UPDATE turns SET state='interrupted',error='Session ended before the provider completed' WHERE session=? AND state IN ('queued','running')",[sid]).map_err(db_err)?;
+            }
+        }
+        Ok(())
+    }
+    pub fn history(&self, id: Uuid, before: Option<u64>, limit: u16) -> io::Result<Vec<Turn>> {
+        self.info(id)?;
+        self.reconcile(id)?;
+        let mut q=self.db.prepare("SELECT number,session,state,prompt,answer,error,created FROM turns WHERE chat=? AND number<? ORDER BY number DESC LIMIT ?").map_err(db_err)?;
+        let mut rows = q
+            .query(params![
+                id.to_string(),
+                before.unwrap_or(i64::MAX as u64).min(i64::MAX as u64),
+                limit.clamp(1, 100)
+            ])
+            .map_err(db_err)?;
+        let mut turns = Vec::new();
+        while let Some(row) = rows.next().map_err(db_err)? {
+            turns.push(Turn {
+                number: row.get(0).map_err(db_err)?,
+                session: row
+                    .get::<_, String>(1)
+                    .map_err(db_err)?
+                    .parse()
+                    .map_err(io::Error::other)?,
+                state: row.get(2).map_err(db_err)?,
+                prompt: row.get(3).map_err(db_err)?,
+                answer: row.get(4).map_err(db_err)?,
+                error: row.get(5).map_err(db_err)?,
+                created_ms: row.get(6).map_err(db_err)?,
+            });
+        }
+        turns.reverse();
+        Ok(turns)
+    }
+    pub fn cancel(&self, id: Uuid) -> io::Result<()> {
+        let turn = self
+            .history(id, None, 1)?
+            .into_iter()
+            .next()
+            .filter(|t| matches!(t.state.as_str(), "queued" | "running"))
+            .ok_or_else(|| invalid("no active chat turn"))?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match self.store.open(turn.session) {
+                Ok(session) => return session.stop(),
+                Err(e) if e.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(20))
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    pub fn send(&self, id: Uuid, prompt: &str, worker_exe: &Path) -> io::Result<u64> {
+        self.send_turn(id, prompt, worker_exe, None)
+    }
+    fn send_turn(
+        &self,
+        id: Uuid,
+        prompt: &str,
+        worker_exe: &Path,
+        schedule: Option<Uuid>,
+    ) -> io::Result<u64> {
+        if prompt.trim().is_empty() || prompt.len() > PROMPT_LIMIT {
+            return Err(invalid("send a nonempty prompt up to 128 KiB"));
+        }
+        let info = self.info(id)?;
+        info.provider.executable()?;
+        self.reconcile(id)?;
+        let worker = worker_exe.canonicalize()?;
+        let sid = Uuid::new_v4();
+        // A suspended scheduler must not submit a stale reservation after a later slot has started.
+        let changed=self.db.execute("INSERT INTO turns(chat,session,prompt,state,created)
+            SELECT ?1,?2,?3,'queued',?4 WHERE NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running'))
+            AND (?5 IS NULL OR EXISTS(SELECT 1 FROM scheduled_work sw JOIN bot_schedules s ON s.id=sw.schedule
+                 WHERE sw.chat=?1 AND s.id=?5 AND s.enabled=1 AND sw.slot=(SELECT max(slot) FROM scheduled_work WHERE schedule=?5)))",
+            params![id.to_string(),sid.to_string(),prompt,now(),schedule.map(|s|s.to_string())]).map_err(db_err)?;
+        if changed == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                if schedule.is_some() {
+                    "scheduled slot is no longer eligible"
+                } else {
+                    "conversation already has a running turn"
+                },
+            ));
+        }
+        let n = self.db.last_insert_rowid() as u64;
+        let args = [
+            worker.as_os_str().to_owned(),
+            TURN_WORKER.into(),
+            sid.to_string().into(),
+        ];
+        if let Err(err) =
+            self.store
+                .start_as(sid, &info.cwd, &args, &worker, Some(info.provider.name()))
+        {
+            self.db
+                .execute(
+                    "UPDATE turns SET state='failed', error=? WHERE session=? AND state='queued'",
+                    params![err.to_string(), sid.to_string()],
+                )
+                .map_err(db_err)?;
+            return Err(err);
+        }
+        Ok(n)
+    }
+}
+
+pub(super) fn run_turn_if_requested() -> bool {
+    let mut args = env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new(TURN_WORKER)) {
+        return false;
+    }
+    let result = (|| -> io::Result<()> {
+        let sid = args
+            .next()
+            .and_then(|s| s.to_str().and_then(|s| s.parse::<Uuid>().ok()))
+            .ok_or_else(|| invalid("missing turn id"))?;
+        let chats = Store::open_default()?.chats()?;
+        let changed = chats
+            .db
+            .execute(
+                "UPDATE turns SET state='running' WHERE session=? AND state='queued'",
+                [sid.to_string()],
+            )
+            .map_err(db_err)?;
+        if changed != 1 {
+            return Err(invalid("turn already started"));
+        }
+        let result = chats.run_provider(sid);
+        match &result {
+            Ok(()) => {
+                chats
+                    .db
+                    .execute(
+                        "UPDATE turns SET state='completed' WHERE session=?",
+                        [sid.to_string()],
+                    )
+                    .map_err(db_err)?;
+            }
+            Err(e) => {
+                chats
+                    .db
+                    .execute(
+                        "UPDATE turns SET state='failed',error=? WHERE session=?",
+                        params![e.to_string(), sid.to_string()],
+                    )
+                    .map_err(db_err)?;
+            }
+        }
+        result
+    })();
+    if let Err(e) = result {
+        eprintln!("orca-chat: {e}");
+        std::process::exit(1)
+    }
+    true
+}
+
+impl Chats {
+    fn run_provider(&self, sid: Uuid) -> io::Result<()> {
+        let (id,prompt,previous):(String,String,Option<String>)=self.db.query_row("SELECT chat,prompt,thread FROM turns JOIN chats ON chats.id=turns.chat WHERE session=?",[sid.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(db_err)?;
+        let info = self.info(id.parse().map_err(io::Error::other)?)?;
+        let prompt = if previous.is_none() {
+            self.bot_context(&id, prompt)?
+        } else {
+            prompt
+        };
+        let provider = info.provider;
+        let mut cmd = Command::new(provider.executable()?);
+        cmd.current_dir(&info.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(t) = &previous {
+            t.parse::<Uuid>()
+                .map_err(|_| invalid("invalid saved provider session ID"))?;
+        }
+        match provider {
+            Provider::Codex => {
+                cmd.arg("exec");
+                if previous.is_some() {
+                    cmd.arg("resume");
+                }
+                cmd.args(["--json", "--skip-git-repo-check"]);
+                if let Some(id) = &previous {
+                    cmd.arg(id);
+                }
+                cmd.arg("-");
+            }
+            Provider::Claude => {
+                cmd.args(["--print", "--output-format", "json"]);
+                if let Some(id) = &previous {
+                    cmd.args(["--resume", id]);
+                }
+            }
+        }
+        let mut child = cmd.spawn()?;
+        let mut input = child.stdin.take().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let writing = thread::spawn(move || input.write_all(prompt.as_bytes()));
+        let diagnostics = thread::spawn(move || {
+            let mut tail = Vec::new();
+            let mut tmp = [0u8; 4096];
+            loop {
+                match stderr.read(&mut tmp) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        tail.extend_from_slice(&tmp[..n]);
+                        if tail.len() > 8192 {
+                            tail.drain(..tail.len() - 8192);
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            plain_transcript(&tail)
+        });
+        let mut events = BufReader::new(child.stdout.take().unwrap());
+        let mut completed = false;
+        let mut thread_id = previous.clone();
+        let mut answer = String::new();
+        let parsed = (|| -> io::Result<()> {
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                events
+                    .by_ref()
+                    .take((4 * RESULT_LIMIT + 1) as u64)
+                    .read_until(b'\n', &mut line)?;
+                if line.is_empty() {
+                    break;
+                }
+                if line.len() > 4 * RESULT_LIMIT {
+                    return Err(invalid("provider event exceeds 4 MiB"));
+                }
+                if line.iter().all(|b| b.is_ascii_whitespace()) {
+                    continue;
+                }
+                let e: serde_json::Value = serde_json::from_slice(&line)?;
+                let ty = e["type"].as_str().unwrap_or("");
+                let (new_id, text) = match (provider, ty) {
+                    (Provider::Codex, "thread.started") => (e["thread_id"].as_str(), None),
+                    (Provider::Codex, "item.completed") if e["item"]["type"] == "agent_message" => {
+                        (None, e["item"]["text"].as_str())
+                    }
+                    (Provider::Codex, "turn.completed") => {
+                        completed = true;
+                        (None, None)
+                    }
+                    (Provider::Codex, "turn.failed") => {
+                        return Err(io::Error::other(
+                            e["error"]["message"]
+                                .as_str()
+                                .unwrap_or("Codex turn failed"),
+                        ));
+                    }
+                    (Provider::Claude, "result") => {
+                        if e["is_error"] != false || e["subtype"] != "success" {
+                            return Err(io::Error::other(
+                                e["result"].as_str().unwrap_or("Claude turn failed"),
+                            ));
+                        }
+                        completed = true;
+                        (e["session_id"].as_str(), e["result"].as_str())
+                    }
+                    _ => (None, None),
+                };
+                if let Some(t) = new_id {
+                    t.parse::<Uuid>()
+                        .map_err(|_| invalid("invalid provider session ID"))?;
+                    if thread_id.as_deref().is_some_and(|s| s != t) {
+                        return Err(invalid("provider resumed a different conversation"));
+                    }
+                    self.db
+                        .execute("UPDATE chats SET thread=? WHERE id=?", params![t, id])
+                        .map_err(db_err)?;
+                    thread_id = Some(t.into());
+                }
+                if let Some(text) = text {
+                    if answer.len() + text.len() + 2 > RESULT_LIMIT {
+                        return Err(invalid("assistant response exceeds 1 MiB"));
+                    }
+                    if !answer.is_empty() {
+                        answer.push_str("\n\n");
+                    }
+                    answer.push_str(text);
+                    self.db
+                        .execute(
+                            "UPDATE turns SET answer=? WHERE session=?",
+                            params![answer, sid.to_string()],
+                        )
+                        .map_err(db_err)?;
+                }
+            }
+            Ok(())
+        })();
+        if parsed.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        let stderr = diagnostics.join().unwrap_or_default();
+        let wrote = writing
+            .join()
+            .map_err(|_| io::Error::other("prompt sender ended"))?;
+        parsed?;
+        if !status.success() {
+            return Err(io::Error::other(format!(
+                "{} exited with {status}: {}",
+                provider.name(),
+                stderr.trim()
+            )));
+        }
+        wrote?;
+        if !completed || thread_id.is_none() {
+            return Err(io::Error::other(
+                "provider ended before confirming the turn and session ID",
+            ));
+        }
+        Ok(())
+    }
+}

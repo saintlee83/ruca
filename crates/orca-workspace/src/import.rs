@@ -16,11 +16,33 @@ struct RepoList {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Repo {
+    id: Option<String>,
     path: PathBuf,
     display_name: String,
     kind: Option<ProjectKind>,
     connection_id: Option<String>,
     execution_host_id: Option<String>,
+}
+
+impl Repo {
+    fn remote(&self) -> bool {
+        self.connection_id.is_some()
+            || self
+                .execution_host_id
+                .as_deref()
+                .is_some_and(|id| id != "local")
+    }
+    fn local(self) -> io::Result<Project> {
+        if !self.path.is_absolute() {
+            return Err(invalid("Exported paths must be absolute"));
+        }
+        let mut project = Project::from_path(&self.path, self.kind.unwrap_or(ProjectKind::Git))
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", self.path.display())))?;
+        if !self.display_name.trim().is_empty() {
+            project.name = self.display_name;
+        }
+        Ok(project)
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -40,24 +62,11 @@ impl Store {
         let mut local = Vec::new();
         let mut report = ImportReport::default();
         for repo in export.result.repos {
-            if repo.connection_id.is_some()
-                || repo
-                    .execution_host_id
-                    .as_deref()
-                    .is_some_and(|id| id != "local")
-            {
+            if repo.remote() {
                 report.remote += 1;
                 continue;
             }
-            if !repo.path.is_absolute() {
-                return Err(invalid("Exported paths must be absolute"));
-            }
-            let mut project = Project::from_path(&repo.path, repo.kind.unwrap_or(ProjectKind::Git))
-                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", repo.path.display())))?;
-            if !repo.display_name.trim().is_empty() {
-                project.name = repo.display_name;
-            }
-            local.push(project);
+            local.push(repo.local()?);
         }
         self.update(|catalog| {
             let before = catalog.len();
@@ -67,6 +76,143 @@ impl Store {
             }
             report.added = catalog.len() - before;
             report.existing = total - report.added;
+            Ok(report)
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Profile {
+    schema_version: u32,
+    repos: Vec<Repo>,
+    #[serde(default)]
+    folder_workspaces: Vec<Folder>,
+    #[serde(default)]
+    worktree_meta: std::collections::BTreeMap<String, Meta>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Meta {
+    #[serde(default)]
+    is_archived: bool,
+    host_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Folder {
+    name: String,
+    folder_path: PathBuf,
+    connection_id: Option<String>,
+    execution_host_id: Option<String>,
+    #[serde(default)]
+    is_archived: bool,
+}
+
+#[derive(Default, Serialize)]
+pub struct ProfileReport {
+    pub projects: ImportReport,
+    pub missing_paths: usize,
+    pub archived_worktrees: usize,
+    pub skipped_archived_folders: usize,
+}
+
+impl Store {
+    pub fn import_profile(&self, input: impl io::Read) -> io::Result<ProfileReport> {
+        use std::{collections::BTreeMap, io::Read};
+        let mut data = Vec::new();
+        const MAX: usize = 128 * 1024 * 1024;
+        input.take(MAX as u64 + 1).read_to_end(&mut data)?;
+        if data.len() > MAX {
+            return Err(invalid("Profile exceeds the 128 MiB import limit"));
+        }
+        let profile: Profile = serde_json::from_slice(&data)?;
+        if profile.schema_version == 0 {
+            return Err(invalid("Expected an upstream Orca profile"));
+        }
+        let mut report = ProfileReport::default();
+        let mut rows = profile.repos;
+        for f in profile.folder_workspaces {
+            if f.is_archived {
+                report.skipped_archived_folders += 1;
+                continue;
+            }
+            rows.push(Repo {
+                id: None,
+                path: f.folder_path,
+                display_name: f.name,
+                kind: Some(ProjectKind::Folder),
+                connection_id: f.connection_id,
+                execution_host_id: f.execution_host_id,
+            });
+        }
+        let mut projects = Vec::new();
+        let mut repo_ids = BTreeMap::new();
+        for row in rows {
+            if row.remote() {
+                report.projects.remote += 1;
+                continue;
+            }
+            if !row.path.is_absolute() {
+                return Err(invalid("Profile contains a relative local path"));
+            }
+            if !row.path.try_exists()? {
+                report.missing_paths += 1;
+                continue;
+            }
+            let id = row.id.clone();
+            let p = row.local()?;
+            if let Some(id) = id
+                && repo_ids
+                    .insert(id, p.clone())
+                    .as_ref()
+                    .is_some_and(|prior| prior != &p)
+            {
+                return Err(invalid("Conflicting project IDs in the upstream profile"));
+            }
+            projects.push(p);
+        }
+        let mut archived = Vec::new();
+        let mut scans = BTreeMap::new();
+        for (key, meta) in profile.worktree_meta {
+            if !meta.is_archived || meta.host_id.as_deref().is_some_and(|id| id != "local") {
+                continue;
+            }
+            let Some((repo, path)) = key.strip_prefix("local|").unwrap_or(&key).split_once("::")
+            else {
+                continue;
+            };
+            let Some(p) = repo_ids.get(repo) else {
+                continue;
+            };
+            if p.kind != ProjectKind::Git {
+                continue;
+            }
+            let paths = match scans.entry(p.path.clone()) {
+                std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::btree_map::Entry::Vacant(e) => e.insert(crate::workspaces(p)?),
+            };
+            if let Some(w) = paths
+                .iter()
+                .find(|w| !w.is_main && w.path == std::path::Path::new(path))
+            {
+                archived.push((p.path.clone(), w.path.clone()));
+            }
+        }
+        self.change_catalog(|c| {
+            let before = c.projects.len();
+            let total = projects.len();
+            for p in projects {
+                register(&mut c.projects, p)?;
+            }
+            report.projects.added = c.projects.len() - before;
+            report.projects.existing = total - report.projects.added;
+            for (p, w) in archived {
+                report.archived_worktrees +=
+                    usize::from(c.archived.entry(p).or_default().insert(w));
+            }
             Ok(report)
         })
     }

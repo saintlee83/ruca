@@ -1,0 +1,413 @@
+mod activity;
+mod catalog;
+mod devices;
+mod relay;
+use devices::{Devices, random_token};
+
+use anyhow::{Context, Result, bail, ensure};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use clap::{Parser, Subcommand};
+use futures_util::{SinkExt, StreamExt};
+use libsodium_rs::utils;
+use orca_transport::paired::{KeyPair, Session, Transport, accept_hello};
+use orca_workspace::Store;
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tempfile::NamedTempFile;
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::Semaphore,
+    time::timeout,
+};
+use tokio_tungstenite::{
+    MaybeTlsStream, accept_async_with_config,
+    tungstenite::{Message, protocol::WebSocketConfig},
+};
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Serve a local Orca project's catalog to directly paired v2 clients"
+)]
+struct Args {
+    /// IP address and port to advertise. Choose a specific LAN IP for another device.
+    #[arg(long, default_value = "127.0.0.1:0")]
+    listen: SocketAddr,
+    /// Share terminal state and chat provider names in active registered workspaces.
+    #[arg(long)]
+    share_activity: bool,
+    /// New access-link file in a private directory. Restarting the host invalidates the link.
+    #[arg(long)]
+    pairing_file: Option<PathBuf>,
+    /// New direct mobile pairing link, with a single-use ticket.
+    #[arg(long)]
+    mobile_pairing_file: Option<PathBuf>,
+    /// Private SQLite file for a stable host key and mobile devices across restarts.
+    #[arg(long, global = true)]
+    identity_file: Option<PathBuf>,
+    /// Public HTTPS origin of the Orca relay director.
+    #[arg(long, requires = "relay_token_file")]
+    relay_director: Option<String>,
+    /// File containing the short-lived host-control JWT issued for this host identity.
+    #[arg(long, requires = "relay_director")]
+    relay_token_file: Option<PathBuf>,
+    #[command(subcommand)]
+    action: Option<Action>,
+}
+
+#[derive(Subcommand)]
+enum Action {
+    /// Initialize or inspect the stable public host identity used by the relay issuer.
+    RelayIdentity,
+    /// List mobile device IDs in the identity file.
+    Devices,
+    /// Invalidate this mobile device, including requests on open connections.
+    Revoke { device_id: String },
+}
+
+struct Host {
+    key: KeyPair,
+    token: String,
+    id: String,
+    store: Store,
+    share_activity: bool,
+    devices: Mutex<Devices>,
+}
+
+impl Host {
+    fn write_offer(
+        &self,
+        addr: SocketAddr,
+        path: &Path,
+        mobile: Option<(&str, &str)>,
+        relay: Option<Value>,
+    ) -> Result<()> {
+        let (scope, token) = mobile
+            .map(|(_, token)| ("mobile", token))
+            .unwrap_or(("runtime", self.token.as_str()));
+        let mut offer = json!({"v":2,"scope":scope,"endpoint":format!("ws://{addr}"),
+            "publicKeyB64":STANDARD.encode(self.key.public_key.as_bytes()),"deviceToken":token});
+        if let Some((id, _)) = mobile {
+            offer["pairedDeviceId"] = json!(id);
+        }
+        if let Some(relay) = relay {
+            offer["relay"] = relay;
+        }
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut tmp = NamedTempFile::new_in(parent)?;
+        writeln!(
+            tmp,
+            "orca://pair?code={}",
+            URL_SAFE_NO_PAD.encode(offer.to_string())
+        )?;
+        tmp.as_file().sync_all()?;
+        tmp.persist_noclobber(path)
+            .context("Choose a new path for the access link")?;
+        Ok(())
+    }
+}
+
+type Socket = orca_relay_client::Socket;
+
+async fn receive(ws: &mut Socket) -> Result<String> {
+    loop {
+        match ws.next().await.context("Disconnected")?? {
+            Message::Text(text) => return Ok(text.to_string()),
+            Message::Ping(_) => ws.flush().await?,
+            Message::Pong(_) => (),
+            _ => bail!("Expected text"),
+        }
+    }
+}
+
+async fn send(ws: &mut Socket, channel: &mut Session, value: Value) -> Result<()> {
+    ws.send(Message::text(channel.seal_text(&value.to_string())?))
+        .await?;
+    Ok(())
+}
+
+async fn authenticate(
+    mut ws: Socket,
+    host: &Host,
+    basis: Option<&relay::Basis>,
+) -> Result<(Socket, Session, String, Option<String>)> {
+    let transport = match basis {
+        Some(b) => Transport::Relay(
+            b.control.endpoint["relayHostId"]
+                .as_str()
+                .context("Missing host ID")?,
+        ),
+        None => Transport::Direct,
+    };
+    let hello: Value = serde_json::from_str(&receive(&mut ws).await?)?;
+    let (ready, mut channel) = accept_hello(&hello, &host.key, transport)?;
+    ws.send(Message::text(ready.to_string())).await?;
+    let auth: Value = serde_json::from_str(&channel.open_text(&receive(&mut ws).await?)?)?;
+    let hash = channel.transcript_hash_base64();
+    ensure!(
+        auth["type"] == "e2ee_auth" && auth["v"] == 2 && auth["transcriptHashB64"] == hash,
+        "Authentication failed"
+    );
+    let token = auth["deviceToken"]
+        .as_str()
+        .filter(|s| (1..=256).contains(&s.len()))
+        .context("Missing credential")?
+        .to_owned();
+    let device = if utils::memcmp(token.as_bytes(), host.token.as_bytes()) {
+        None
+    } else {
+        Some(
+            host.devices
+                .lock()
+                .unwrap()
+                .authenticate(&token)?
+                .context("Unknown credential")?,
+        )
+    };
+    if let Some(b) = basis {
+        ensure!(
+            device.as_deref() == Some(b.device.as_str()),
+            "Relay outer credential belongs to another device"
+        )
+    }
+    send(
+        &mut ws,
+        &mut channel,
+        json!({"type":"e2ee_authenticated","v":2,"transcriptHashB64":hash}),
+    )
+    .await?;
+    Ok((ws, channel, token, device))
+}
+
+async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(64 * 1024))
+        .max_frame_size(Some(64 * 1024));
+    let ws = timeout(
+        Duration::from_secs(5),
+        accept_async_with_config(MaybeTlsStream::Plain(stream), Some(config)),
+    )
+    .await??;
+    serve_socket(ws, host, None).await
+}
+async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) -> Result<()> {
+    let (mut ws, mut channel, token, device) = timeout(
+        Duration::from_secs(10),
+        authenticate(ws, &host, basis.as_ref()),
+    )
+    .await??;
+    loop {
+        let request: Value = serde_json::from_str(
+            &channel.open_text(&timeout(Duration::from_secs(60), receive(&mut ws)).await??)?,
+        )?;
+        ensure!(
+            request["deviceToken"]
+                .as_str()
+                .is_some_and(|t| utils::memcmp(t.as_bytes(), token.as_bytes())),
+            "Invalid request credential"
+        );
+        if let Some(device) = &device {
+            ensure!(
+                host.devices
+                    .lock()
+                    .unwrap()
+                    .still_authorized(device, &token)?,
+                "Credential has been retired"
+            );
+        }
+        let id = request["id"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 256)
+            .context("Invalid request id")?;
+        let method = request["method"]
+            .as_str()
+            .context("Missing RPC method")?
+            .to_owned();
+        let params = request.get("params").cloned().unwrap_or(json!({}));
+        let worker = Arc::clone(&host);
+        let caller = device.clone();
+        let answer = if matches!(
+            method.as_str(),
+            "pairing.provisionRelay" | "pairing.getEndpoints"
+        ) && let Some(b) = &basis
+        {
+            b.mobile_rpc(&method, &params)
+                .await
+                .map_err(|_| ("relay_unavailable", "Relay credential operation failed"))
+        } else {
+            tokio::task::spawn_blocking(move || {
+                if method == "pairing.exchangeTicket" {
+                    let id = caller
+                        .as_deref()
+                        .ok_or(("permission_denied", "Mobile invite required"))?;
+                    return worker
+                        .devices
+                        .lock()
+                        .unwrap()
+                        .exchange(id, &params)
+                        .map_err(|e| match e.to_string().as_str() {
+                            "invalid_params" => ("invalid_params", "Expected a device token"),
+                            "ticket_exchange_pending" => {
+                                ("ticket_exchange_pending", "Another exchange is in progress")
+                            }
+                            "ticket_window_closed" => {
+                                ("ticket_window_closed", "Invite exchange window has closed")
+                            }
+                            "device_token_in_use" => {
+                                ("device_token_in_use", "Device token already in use")
+                            }
+                            "not_a_ticket" => ("not_a_ticket", "Credential is not an invite"),
+                            _ => ("internal_error", "Could not exchange the ticket"),
+                        });
+                }
+                let probe = params["probe"] == true;
+                if method == "activity.list" {
+                    if !params.as_object().is_some_and(|p| p.is_empty()) {
+                        return Err(("invalid_params", "Unexpected activity parameters"));
+                    }
+                    if !worker.share_activity {
+                        return Err((
+                            "permission_denied",
+                            "Activity sharing is disabled on this host",
+                        ));
+                    }
+                    return activity::list(&worker.store)
+                        .map_err(|_| ("internal_error", "Could not read local activity"));
+                }
+                let mut result = catalog::query(&worker.store, &worker.id, &method, params)?;
+                if method == "status.get" && !probe {
+                    result["deviceScope"] = json!(if caller.is_some() {
+                        "mobile"
+                    } else {
+                        "runtime"
+                    });
+                    if let Some(id) = caller {
+                        result["pairedDeviceId"] = json!(id);
+                        result["capabilities"] = json!(["pairing.ticket-exchange.v1"]);
+                    }
+                    if worker.share_activity {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("activity.catalog.v1"));
+                    }
+                }
+                Ok(result)
+            })
+            .await?
+        };
+        let meta = json!({"runtimeId":host.id});
+        let reply = match answer {
+            Ok(result) => json!({"id":id,"ok":true,"_meta":meta,"result":result}),
+            Err((code, message)) => {
+                json!({"id":id,"ok":false,"_meta":meta,"error":{"code":code,"message":message}})
+            }
+        };
+        timeout(Duration::from_secs(15), send(&mut ws, &mut channel, reply)).await??;
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    ensure!(
+        !args.listen.ip().is_unspecified(),
+        "Choose the specific IP address that clients should connect to"
+    );
+    libsodium_rs::ensure_init()?;
+    if matches!(&args.action, Some(Action::RelayIdentity)) {
+        ensure!(
+            args.identity_file.is_some(),
+            "Choose --identity-file for a stable relay host"
+        )
+    } else if args.action.is_some() {
+        ensure!(
+            args.identity_file.as_deref().is_some_and(Path::is_file),
+            "Choose an existing --identity-file"
+        );
+    }
+    let devices = Devices::open(args.identity_file.as_deref())?;
+    if let Some(action) = args.action {
+        match action {
+            Action::RelayIdentity => {
+                let (_, key) = devices.identity()?;
+                let public = key.public_key.as_bytes();
+                println!(
+                    "{}",
+                    json!({"relayHostId":&orca_relay_client::hash(public)[..16],"publicKeyB64":STANDARD.encode(public)})
+                );
+            }
+            Action::Devices => println!("{}", serde_json::to_string_pretty(&devices.list()?)?),
+            Action::Revoke { device_id } => devices.revoke(&device_id)?,
+        }
+        return Ok(());
+    }
+    ensure!(
+        args.pairing_file.is_some()
+            || args.mobile_pairing_file.is_some()
+            || args.identity_file.is_some(),
+        "Choose --pairing-file, --mobile-pairing-file or an existing identity with paired devices"
+    );
+    ensure!(
+        args.mobile_pairing_file.is_none() || args.mobile_pairing_file != args.pairing_file,
+        "Choose different paths for the two access links"
+    );
+    let listener = TcpListener::bind(args.listen).await?;
+    let addr = listener.local_addr()?;
+    let (id, key) = devices.identity()?;
+    let host = Arc::new(Host {
+        key,
+        token: random_token(),
+        id,
+        store: Store::open_default()?,
+        share_activity: args.share_activity,
+        devices: Mutex::new(devices),
+    });
+    if let Some(path) = args.pairing_file {
+        host.write_offer(addr, &path, None, None)?;
+        eprintln!("Runtime access link saved to {}.", path.display());
+    }
+    let relay = match (args.relay_director, args.relay_token_file) {
+        (Some(d), Some(t)) => Some(relay::start(host.clone(), d, t).await?),
+        _ => None,
+    };
+    if let Some(path) = args.mobile_pairing_file {
+        let (id, token) = host.devices.lock().unwrap().issue()?;
+        let publish=async{
+            let relay_offer=if let Some(control)=&relay {
+                let invite=control.request(json!({"type":"invite-create","reqId":uuid::Uuid::new_v4().to_string(),"relayDeviceId":id})).await?;
+                let mut endpoint=control.endpoint.clone();
+                endpoint["inviteToken"]=invite["inviteToken"].clone();endpoint["inviteExpiresAt"]=invite["expiresAt"].clone();Some(endpoint)
+            }else{None};
+            host.write_offer(addr,&path,Some((&id,&token)),relay_offer)
+        }.await;
+        if let Err(err) = publish {
+            host.devices.lock().unwrap().revoke(&id)?;
+            return Err(err);
+        }
+        eprintln!("Mobile invite saved to {}.", path.display());
+    }
+    eprintln!("Listening on {addr}.");
+    let capacity = Arc::new(Semaphore::new(32));
+    loop {
+        let permit = capacity.clone().acquire_owned().await?;
+        let (socket, _) = listener.accept().await?;
+        let host = host.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = serve(socket, host).await;
+        });
+    }
+}

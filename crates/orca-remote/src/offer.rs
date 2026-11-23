@@ -3,7 +3,7 @@ use base64::{
     Engine, alphabet,
     engine::{
         GeneralPurpose,
-        general_purpose::{NO_PAD, STANDARD},
+        general_purpose::{NO_PAD, STANDARD, URL_SAFE_NO_PAD},
     },
 };
 use serde::Deserialize;
@@ -13,6 +13,8 @@ use url::{Host, Url};
 pub struct Offer {
     pub(crate) endpoint: Url,
     pub(crate) key: [u8; 32],
+    pub(crate) relay: Option<crate::relay::RelayOffer>,
+    pub(crate) paired_device_id: Option<String>,
     pub(crate) token: String,
 }
 
@@ -26,7 +28,7 @@ struct WireOffer {
     #[serde(default, deserialize_with = "present")]
     scope: Option<String>,
     #[serde(default, deserialize_with = "present")]
-    relay: Option<serde_json::Value>,
+    relay: Option<crate::relay::RelayOffer>,
     #[serde(default, deserialize_with = "present")]
     paired_device_id: Option<String>,
 }
@@ -38,7 +40,39 @@ fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
 }
 
 impl Offer {
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    pub fn read_file(path: &std::path::Path) -> Result<Self> {
+        let mut options = std::fs::File::options();
+        options.read(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+        let file = options.open(path)?;
+        ensure!(
+            file.metadata()?.is_file(),
+            "Expected a regular access-link file"
+        );
+        Self::read(file)
+    }
+    pub fn pinned_host_key(&self) -> String {
+        STANDARD.encode(self.key)
+    }
+
     pub fn read(input: impl Read) -> Result<Self> {
+        Self::read_for(input, "runtime")
+    }
+
+    pub(crate) fn as_mobile_code(&self, token: &str) -> String {
+        let mut v = serde_json::json!({"v":2,"scope":"mobile","endpoint":self.endpoint.as_str(),"publicKeyB64":STANDARD.encode(self.key),"deviceToken":token});
+        if let Some(id) = &self.paired_device_id {
+            v["pairedDeviceId"] = serde_json::json!(id)
+        }
+        if let Some(relay) = &self.relay {
+            v["relay"] = serde_json::json!(relay)
+        }
+        URL_SAFE_NO_PAD.encode(v.to_string())
+    }
+
+    pub(crate) fn read_for(input: impl Read, scope: &str) -> Result<Self> {
         const MAX_CODE: usize = 128 * 1024;
         const MAX_INPUT: usize = MAX_CODE + 1024;
         let mut text = String::new();
@@ -82,9 +116,9 @@ impl Offer {
             serde_json::from_slice(&wire).map_err(|_| anyhow!("Invalid Orca pairing offer"))?;
         ensure!(
             offer.v == 2
-                && offer.relay.is_none()
-                && matches!(offer.scope.as_deref(), Some("runtime") | None),
-            "A direct runtime pairing link is required"
+                && (offer.relay.is_none() || scope == "mobile")
+                && offer.scope.as_deref().is_none_or(|value| value == scope),
+            "A direct {scope} pairing link is required"
         );
         ensure!(
             offer
@@ -125,11 +159,20 @@ impl Offer {
             "Invalid runtime WebSocket endpoint"
         );
         let key = STANDARD
-            .decode(offer.public_key_b64)
+            .decode(&offer.public_key_b64)
             .ok()
             .and_then(|b| b.try_into().ok())
             .ok_or_else(|| anyhow!("Invalid pinned host public key"))?;
+        if let Some(relay) = &offer.relay {
+            ensure!(
+                STANDARD.encode(key) == offer.public_key_b64,
+                "Noncanonical relay host key"
+            );
+            relay.validate(&key)?;
+        }
         Ok(Self {
+            relay: offer.relay,
+            paired_device_id: offer.paired_device_id,
             endpoint,
             key,
             token: offer.device_token,

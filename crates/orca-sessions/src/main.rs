@@ -1,0 +1,377 @@
+mod bot_cli;
+use clap::{Parser, Subcommand};
+#[cfg(windows)]
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::{cursor, execute, terminal};
+use orca_sessions::{Session, State, Store, Uuid};
+use std::{
+    env,
+    ffi::OsString,
+    io::{self, IsTerminal, Read, Write},
+    path::PathBuf,
+    time::Duration,
+};
+
+#[derive(Parser)]
+#[command(version, about = "Local restart-surviving Orca terminal sessions")]
+struct Cli {
+    #[command(subcommand)]
+    action: Action,
+}
+#[derive(Subcommand)]
+enum Action {
+    /// Run the local interval scheduler in this terminal. --once processes one batch and exits.
+    Scheduler {
+        #[arg(long)]
+        once: bool,
+    },
+    /// Manage workspace bots and launch user-requested tasks.
+    Bot {
+        #[command(subcommand)]
+        command: bot_cli::BotAction,
+    },
+    /// Create local Codex/Claude conversations, submit turns and read saved answers.
+    Chat {
+        #[command(subcommand)]
+        command: ChatAction,
+    },
+    /// Launch a shell or program in its own detached PTY.
+    Start {
+        #[arg(long, default_value = ".")]
+        cwd: PathBuf,
+        #[arg(last = true, allow_hyphen_values = true)]
+        command: Vec<OsString>,
+    },
+    /// List running and historical sessions as JSON.
+    List,
+    /// Show session state, owner loss and exit code.
+    Status { id: Uuid },
+    /// Attach the current terminal. Control-] detaches and leaves the process running.
+    Attach { id: Uuid },
+    /// Print retained output. Raw mode includes original terminal control codes.
+    Read {
+        id: Uuid,
+        #[arg(long)]
+        raw: bool,
+    },
+    /// Queue text or bytes from stdin. --enter appends a carriage return.
+    Send {
+        id: Uuid,
+        text: Option<String>,
+        #[arg(long)]
+        enter: bool,
+    },
+    /// Stop the owner and its shell, keeping the transcript.
+    Stop { id: Uuid },
+}
+
+#[derive(Subcommand)]
+enum ChatAction {
+    /// Create a conversation and print its ID.
+    New {
+        #[arg(long, default_value = ".")]
+        cwd: PathBuf,
+        #[arg(long, value_enum)]
+        provider: orca_sessions::chat::Provider,
+    },
+    List,
+    /// Send a prompt, or read it from stdin. --wait prints the finished turn.
+    Send {
+        id: Uuid,
+        #[arg(long)]
+        prompt: Option<String>,
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Print recent turns in chronological order. Use --before to page back.
+    History {
+        id: Uuid,
+        #[arg(long)]
+        before: Option<u64>,
+        #[arg(long, default_value_t = 25)]
+        limit: u16,
+    },
+    /// Stop the active local provider process.
+    Cancel {
+        id: Uuid,
+    },
+}
+
+fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
+    let chats = store.chats()?;
+    match action {
+        ChatAction::New { cwd, provider } => println!("{}", chats.create(&cwd, provider)?),
+        ChatAction::List => println!("{}", serde_json::to_string_pretty(&chats.list()?)?),
+        ChatAction::History { id, before, limit } => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.history(id, before, limit)?)?
+        ),
+        ChatAction::Cancel { id } => {
+            chats.cancel(id)?;
+        }
+        ChatAction::Send { id, prompt, wait } => {
+            let prompt = read_prompt(prompt)?;
+            let number = chats.send(id, &prompt, &env::current_exe()?)?;
+            if wait {
+                let turn = wait_turn(&chats, id, number)?;
+                println!("{}", serde_json::to_string_pretty(&turn)?);
+                check_turn(&turn)?;
+            } else {
+                println!("{number}");
+            }
+        }
+    }
+    Ok(())
+}
+fn read_prompt(prompt: Option<String>) -> io::Result<String> {
+    if let Some(prompt) = prompt {
+        return Ok(prompt);
+    }
+    let mut text = String::new();
+    io::stdin()
+        .lock()
+        .take(128 * 1024 + 1)
+        .read_to_string(&mut text)?;
+    Ok(text)
+}
+fn wait_turn(
+    chats: &orca_sessions::chat::Chats,
+    id: Uuid,
+    number: u64,
+) -> io::Result<orca_sessions::chat::Turn> {
+    loop {
+        let turn = chats
+            .history(id, Some(number + 1), 1)?
+            .pop()
+            .filter(|t| t.number == number)
+            .ok_or_else(|| io::Error::other("turn disappeared"))?;
+        if !matches!(turn.state.as_str(), "running" | "queued") {
+            return Ok(turn);
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+fn check_turn(turn: &orca_sessions::chat::Turn) -> io::Result<()> {
+    if turn.state == "completed" {
+        Ok(())
+    } else {
+        Err(io::Error::other("provider turn did not complete"))
+    }
+}
+fn main() {
+    if orca_sessions::run_worker_if_requested() {
+        return;
+    }
+    if let Err(err) = run(Cli::parse()) {
+        eprintln!("orca-session: {err}");
+        std::process::exit(1)
+    }
+}
+fn run(cli: Cli) -> io::Result<()> {
+    let store = Store::open_default()?;
+    match cli.action {
+        Action::Scheduler { once } => {
+            let chats = store.chats()?;
+            let exe = env::current_exe()?;
+            loop {
+                match chats.dispatch_due(&exe) {
+                    Ok(events) => {
+                        if once || !events.is_empty() {
+                            println!("{}", serde_json::to_string(&events)?);
+                        }
+                        if once {
+                            if events.iter().any(|e| e.error.is_some()) {
+                                return Err(io::Error::other("one or more tasks could not start"));
+                            }
+                            break;
+                        }
+                    }
+                    Err(e) if once => return Err(e),
+                    Err(e) => {
+                        eprintln!("orca-session scheduler: {e}");
+                        std::thread::sleep(Duration::from_secs(4));
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+        Action::Bot { command } => bot_cli::run(&store, command)?,
+        Action::Chat { command } => chat(&store, command)?,
+        Action::Start { cwd, command } => println!(
+            "{}",
+            store.start(&cwd, &command, &env::current_exe()?)?.id()
+        ),
+        Action::List => println!("{}", serde_json::to_string_pretty(&store.list()?)?),
+        Action::Status { id } => println!(
+            "{}",
+            serde_json::to_string_pretty(&store.open(id)?.info()?)?
+        ),
+        Action::Read { id, raw } => {
+            let data = store.open(id)?.transcript()?;
+            let mut out = io::stdout().lock();
+            if raw {
+                out.write_all(&data)?
+            } else {
+                out.write_all(orca_sessions::plain_transcript(&data).as_bytes())?
+            }
+        }
+        Action::Send { id, text, enter } => {
+            let mut data = match text {
+                Some(s) => s.into_bytes(),
+                None => {
+                    let mut buf = vec![];
+                    io::stdin()
+                        .lock()
+                        .take(1024 * 1024 + 1)
+                        .read_to_end(&mut buf)?;
+                    buf
+                }
+            };
+            if enter {
+                data.push(b'\r')
+            }
+            store.open(id)?.send(&data)?;
+        }
+        Action::Stop { id } => {
+            let session = store.open(id)?;
+            session.stop()?;
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            while matches!(session.info()?.state, State::Starting | State::Running) {
+                if std::time::Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "session owner has not stopped yet",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
+        Action::Attach { id } => attach(store.open(id)?)?,
+    }
+    Ok(())
+}
+
+struct Restore;
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let _ = execute!(io::stdout(), terminal::LeaveAlternateScreen, cursor::Show);
+        let _ = terminal::disable_raw_mode();
+    }
+}
+fn attach(mut session: Session) -> io::Result<()> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(io::Error::other("attach requires an interactive terminal"));
+    }
+    if session.info()?.state != State::Running {
+        return Err(io::Error::other(
+            "session has ended; use read for the retained transcript",
+        ));
+    }
+    terminal::enable_raw_mode()?;
+    let _restore = Restore;
+    let mut stdout = io::stdout();
+    execute!(stdout, terminal::EnterAlternateScreen)?;
+    let (cols, rows) = terminal::size()?;
+    session.resize(rows, cols)?;
+    #[cfg(unix)]
+    let mut size = (cols, rows);
+    let mut revision = u64::MAX;
+    loop {
+        if let Some(s) = session.screen_since(revision)? {
+            revision = s.revision;
+            stdout.write_all(b"\x1b[0m\x1b[2J\x1b[H")?;
+            stdout.write_all(&s.bytes)?;
+            stdout.flush()?;
+        }
+        if session.info()?.state != State::Running {
+            return Ok(());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let stdin = io::stdin();
+            let mut poll = libc::pollfd {
+                fd: stdin.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut poll, 1, 45) };
+            if ready < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() != io::ErrorKind::Interrupted {
+                    return Err(e);
+                }
+            } else if ready > 0 {
+                let mut buf = [0; 4096];
+                let n = stdin.lock().read(&mut buf)?;
+                let detach = buf[..n].iter().position(|b| *b == 0x1d);
+                let bytes = &buf[..detach.unwrap_or(n)];
+                if !bytes.is_empty() {
+                    session.send(bytes)?;
+                }
+                if n == 0 || detach.is_some() {
+                    return Ok(());
+                }
+            }
+            let new = terminal::size()?;
+            if new != size {
+                session.resize(new.1, new.0)?;
+                size = new;
+            }
+        }
+        #[cfg(windows)]
+        {
+            if !event::poll(Duration::from_millis(45))? {
+                continue;
+            }
+            match event::read()? {
+                Event::Resize(cols, rows) => session.resize(rows, cols)?,
+                Event::Key(key) if key.kind != KeyEventKind::Release => {
+                    if key.modifiers.contains(KeyModifiers::CONTROL)
+                        && key.code == KeyCode::Char(']')
+                    {
+                        return Ok(());
+                    }
+                    let bytes = key_bytes(key);
+                    if !bytes.is_empty() {
+                        session.send(&bytes)?
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn key_bytes(key: KeyEvent) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if key.modifiers.contains(KeyModifiers::ALT) {
+        bytes.push(0x1b)
+    }
+    match key.code {
+        KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) && c.is_ascii() => {
+            bytes.push(c.to_ascii_uppercase() as u8 & 0x1f)
+        }
+        KeyCode::Char(c) => bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+        code => bytes.extend_from_slice(match code {
+            KeyCode::Enter => b"\r",
+            KeyCode::Esc => b"\x1b",
+            KeyCode::Backspace => b"\x7f",
+            KeyCode::Tab => b"\t",
+            KeyCode::BackTab => b"\x1b[Z",
+            KeyCode::Up => b"\x1b[A",
+            KeyCode::Down => b"\x1b[B",
+            KeyCode::Left => b"\x1b[D",
+            KeyCode::Right => b"\x1b[C",
+            KeyCode::Home => b"\x1b[H",
+            KeyCode::End => b"\x1b[F",
+            KeyCode::Delete => b"\x1b[3~",
+            KeyCode::Insert => b"\x1b[2~",
+            KeyCode::PageUp => b"\x1b[5~",
+            KeyCode::PageDown => b"\x1b[6~",
+            _ => b"",
+        }),
+    }
+    bytes
+}

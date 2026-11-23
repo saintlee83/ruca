@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-orca'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<meta name="color-scheme" content="light dark"><title>Orca Mobile</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#0a0a0a;--sub:#696969;--line:#e5e5e5;--active:#171717;--on:#fafafa;--soft:#f5f5f5;--error:#a32929}
+@media(prefers-color-scheme:dark){:root{--bg:#0a0a0a;--fg:#f0f0f0;--sub:#acacac;--line:#343434;--active:#f0f0f0;--on:#171717;--soft:#262626;--error:#ffaaaa}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}main{width:min(100%,44rem);margin:auto;padding:26px 20px 40px}header{font-size:15px;font-weight:650;padding-bottom:16px;border-bottom:1px solid var(--line)}h1{font-size:25px;line-height:1.2;margin:26px 0 16px}h2{font-size:17px;margin:20px 0 8px}p{color:var(--sub)}button,input{font:inherit}button{color:var(--fg);background:var(--soft);border:1px solid var(--line);padding:9px 14px;min-height:44px;border-radius:8px}button:active{opacity:.7}button.primary,button[aria-current]{background:var(--active);color:var(--on);border-color:var(--active)}input{display:block;width:100%;padding:11px;margin:6px 0 14px;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px}button:focus-visible,input:focus-visible{outline:2px solid var(--fg);outline-offset:2px}nav,footer,.actions{display:flex;gap:8px;flex-wrap:wrap}footer{margin-top:28px}.quiet{border:0;background:transparent;color:var(--sub)}.error{color:var(--error)}dl{margin:0}dl div,li{padding:9px 0;border-bottom:1px solid var(--line)}dt,small{color:var(--sub);font-size:13px}dd{margin:0}ul{list-style:none;padding:0}small,code{display:block}code{font-size:13px;word-break:break-word}dd,strong{overflow-wrap:anywhere}
+</style></head><body><main><header>Orca Mobile</header><div id="view" aria-live="polite"></div></main>
+<script nonce="orca">
+(()=>{let busy=false;const view=document.getElementById('view');
+const send=(action,value='')=>{if(busy)return;busy=true;view.setAttribute('aria-busy','true');
+view.querySelectorAll('button,input').forEach(e=>e.disabled=true);
+const bridge=window.OrcaNative;
+if(bridge){bridge.send(action,value)}else{window.webkit.messageHandlers.orca.postMessage({action,value})}};
+window.orcaOffer=(link)=>{const field=document.getElementById('link');if(!field){if(!view.querySelector('.incoming')){const p=document.createElement('p');p.className='incoming';p.textContent='A new pairing link is waiting. Forget the current host to switch.';view.append(p)}return false}field.value=link;field.focus();return true};
+window.orcaView=(html)=>{busy=false;view.removeAttribute('aria-busy');view.innerHTML=html};
+view.addEventListener('submit',e=>{e.preventDefault();const field=document.getElementById('link');const link=field.value;field.value='';send('pair',link)});
+view.addEventListener('click',e=>{const b=e.target.closest('button[data-action]');if(b)send(b.dataset.action)});
+send('home')})();
+</script></body></html>

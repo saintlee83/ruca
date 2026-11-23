@@ -15,18 +15,62 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Install Rust
-        run: rustup toolchain install 1.95.0 --profile minimal --component clippy,rustfmt
+        run: rustup show active-toolchain
       - name: Install Linux desktop build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwayland-dev libxkbcommon-dev libgl1-mesa-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev pkg-config
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev pkg-config xvfb xdotool xauth
       - name: Check formatting
         if: runner.os == 'Linux'
-        run: cargo +1.95.0 fmt --all -- --check
+        run: cargo fmt --all -- --check
       - name: Lint
-        run: cargo +1.95.0 clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
-        run: cargo +1.95.0 test --locked --workspace
+        run: cargo test --locked --workspace
       - name: Build binaries
-        run: cargo +1.95.0 build --locked --workspace
+        run: cargo build --locked --workspace
+      - name: Package macOS or Linux
+        if: runner.os != 'Windows'
+        run: ./packaging/package.sh
+      - name: Smoke test Linux desktop and browser
+        if: runner.os == 'Linux'
+        run: ./packaging/smoke-linux.sh target/release
+      - name: Build desktop executables for Windows
+        if: runner.os == 'Windows'
+        run: cargo desktop-release
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: windows-desktop-binaries
+          path: |
+            target/release/orca.exe
+            target/release/orca-desktop.exe
+            target/release/orca-host.exe
+            target/release/orca-remote.exe
+            target/release/orca-session.exe
+            target/release/orca-update.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: runner.os != 'Windows'
+        with:
+          name: orca-rust-${{ runner.os }}-${{ runner.arch }}
+          path: target/dist/*
+          if-no-files-found: error
+
+  windows-installer:
+    needs: verify
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-desktop-binaries
+          path: target/windows
+      - run: sudo apt-get update && sudo apt-get install -y wixl msitools
+      - run: ./packaging/windows.sh target/windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orca-rust-Windows-X64
+          path: target/dist/*.msi
+          if-no-files-found: error
