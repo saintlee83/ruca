@@ -35,11 +35,11 @@ This deployment runs one cell and one assignment epoch. Multi-cell migration, Cl
 
 `cargo test --locked -p orca-relay-edge` uses an ephemeral issuer and loopback sockets. It checks the original host-proof and signed-ingress vectors, director assignment and invite redirect, E2EE catalog transport frames, credential rotation, revocation, control rebinds and storage reopening.
 
-Build the three cloud service binaries in one non-root image. The archive includes only workspace manifests and Rust crates. Set `repo_root` to the path to the Rust fork from any directory.
+Build the three cloud service binaries in one non-root image. The build context uses the workspace manifests and crate files from the selected Git revision. Set `repo_root` to the path to the Rust fork from any directory.
 
 ```sh
 repo_root=/path/to/r-orca
-tar -C "$repo_root" -cf - Cargo.toml Cargo.lock crates | \
+git -C "$repo_root" archive HEAD Cargo.toml Cargo.lock crates | \
   docker build -f crates/orca-relay-edge/Dockerfile -t orca-cloud:local -
 docker run --rm -p 127.0.0.1:8080:8080 \
   --mount type=volume,src=orca-relay-data,dst=/data \

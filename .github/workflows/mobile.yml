@@ -1,9 +1,9 @@
 name: Mobile
 on:
   push:
-    paths: ['crates/orca-mobile/**', 'crates/orca-remote/**', 'crates/orca-relay-client/**', 'crates/orca-transport/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/mobile.yml']
+    paths: ['crates/orca-mobile/**', 'crates/orca-remote/**', 'crates/orca-relay-client/**', 'crates/orca-transport/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'packaging/mobile.sh', '.github/workflows/mobile.yml']
   pull_request:
-    paths: ['crates/orca-mobile/**', 'crates/orca-remote/**', 'crates/orca-relay-client/**', 'crates/orca-transport/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/mobile.yml']
+    paths: ['crates/orca-mobile/**', 'crates/orca-remote/**', 'crates/orca-relay-client/**', 'crates/orca-transport/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'packaging/mobile.sh', '.github/workflows/mobile.yml']
 permissions:
   contents: read
 jobs:
@@ -21,10 +21,9 @@ jobs:
           cargo install --locked cargo-ndk --version 4.1.2
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Assemble and verify APK
-        working-directory: crates/orca-mobile/android
         run: |
-          ./gradlew --no-daemon -PorcaNdkVersion="$ANDROID_NDK_VERSION" :app:assembleDebug
-          apk=app/build/outputs/apk/debug/app-debug.apk
+          ./packaging/mobile.sh android --no-daemon -PorcaNdkVersion="$ANDROID_NDK_VERSION"
+          apk=$(find target/dist -name '*.apk' -print -quit)
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
           readelf="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
@@ -36,7 +35,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: orca-mobile-debug-apk
-          path: crates/orca-mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          path: target/dist/*.apk
   android-emulator:
     runs-on: ubuntu-24.04
     needs: android
@@ -59,7 +58,7 @@ jobs:
           timeout 300 adb wait-for-device
           timeout 240 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
           adb shell wm dismiss-keyguard
-          adb install app-debug.apk
+          adb install ./*.apk
           adb shell am start -W -n dev.orca.rustmobile/.MainActivity
           timeout 90 bash -c 'until adb shell uiautomator dump /data/local/tmp/orca-window.xml > /dev/null && adb shell cat /data/local/tmp/orca-window.xml | grep -Fq "Pair with a host"; do sleep 2; done'
   ios:
@@ -67,16 +66,20 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Build and launch in the iOS simulator
-        working-directory: crates/orca-mobile/ios
         env:
           RUSTUP_TOOLCHAIN: 1.95.0
         run: |
           arch=$(uname -m)
           case "$arch" in arm64) target=aarch64-apple-ios-sim;; x86_64) target=x86_64-apple-ios;; esac
           rustup toolchain install 1.95.0 --profile minimal --target "$target"
-          xcodebuild -project OrcaMobile.xcodeproj -target OrcaMobile -configuration Debug -sdk iphonesimulator ARCHS="$arch" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/orca-ios" build
+          ./packaging/mobile.sh ios-simulator
           udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for runtime, devices in json.load(sys.stdin)["devices"].items() if ".iOS-" in runtime for d in devices if d["name"].startswith("iPhone")))')
           xcrun simctl boot "$udid" || xcrun simctl bootstatus "$udid" -b
           xcrun simctl bootstatus "$udid" -b
-          xcrun simctl install "$udid" "$RUNNER_TEMP/orca-ios/OrcaMobile.app"
+          xcrun simctl install "$udid" "target/ios-simulator/$arch/OrcaMobile.app"
           xcrun simctl launch "$udid" dev.orca.rustmobile
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orca-mobile-ios-simulator
+          path: target/dist/*-ios-simulator-*.zip
+          if-no-files-found: error

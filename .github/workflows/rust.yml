@@ -107,6 +107,7 @@ jobs:
     needs: windows-installer
     runs-on: windows-latest
     steps:
+      - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
         with:
           name: orca-rust-Windows-X64
@@ -133,6 +134,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Packaged CLI registration failed' }
             $catalog = & $cli repo list --json | ConvertFrom-Json
             if (-not $catalog.ok -or $catalog.result.repos.Count -ne 1) { throw 'Packaged catalog failed' }
+            ./packaging/smoke-windows.ps1 -DesktopPath (Join-Path $folder 'orca-desktop.exe')
             if ($format -eq 'MSI') { RunInstaller msiexec.exe "/x `"$msi`" /qn /norestart" }
             else { RunInstaller (Join-Path $folder 'Uninstall.exe') '/S' }
             for ($i = 0; $i -lt 40 -and (Test-Path $cli); $i++) { Start-Sleep -Milliseconds 250 }

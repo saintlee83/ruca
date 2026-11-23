@@ -5,3 +5,10 @@
 !crates/**
 **/target
 **/.git
+**/.gradle
+**/.idea
+**/build
+**/local.properties
+**/xcuserdata
+**/*.keystore
+**/*.jks

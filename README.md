@@ -66,6 +66,8 @@ orca-remote worktrees --ssh my-work-host --pairing-file /private/work.link
 
 Android와 iOS 앱은 같은 Rust 페어링·조회 코드를 사용합니다. 초대 링크로 호스트에 직접 연결하거나 지정된 릴레이 셀을 거쳐 연결합니다. 호스트에서 `--share-activity`를 켜면 휴대폰에서도 등록된 작업공간의 터미널 상태와 채팅 공급자를 볼 수 있습니다. Android는 Android Keystore, iOS는 Keychain에 자격 증명을 저장합니다. [모바일 빌드와 사용법](crates/orca-mobile/README.md)
 
+브라우저에서는 **Orca Web**에 런타임 링크를 입력해 호스트 상태, 프로젝트, 워크트리와 공유된 활동을 조회합니다. 자격 증명은 연결한 탭의 메모리에 둡니다. [웹 클라이언트 빌드와 실행](crates/orca-web/README.md)
+
 ## 클라우드와 패키지
 
 릴레이 진입 서비스는 TLS 종료와 서명된 요청 전달을 맡습니다. 단일 셀 릴레이 서비스는 호스트 제어 연결과 모바일 데이터 연결을 중계합니다. 푸시 게이트웨이는 기기 등록과 요청 검증, SQLite 전송 큐, APNs·FCM 전달을 처리합니다. [릴레이 인그레스](crates/orca-relay-ingress/README.md) · [릴레이 엣지](crates/orca-relay-edge/README.md) · [푸시 게이트웨이](crates/orca-push-gateway/README.md)
@@ -75,6 +77,8 @@ macOS 또는 Debian 계열에서는 `./packaging/package.sh`로 패키지를 만
 관리자가 배포 피드와 공개 키를 설정하면 데스크톱과 `orca-update`에서 서명된 새 버전을 확인하고 설치 파일을 내려받을 수 있습니다. 키 설정, 서명, 검증 방법은 배포 문서에 있습니다. [배포 서명과 업데이트](crates/orca-update/README.md)
 
 ## 호환 범위
+
+기준 버전의 런타임에는 이름을 직접 선언한 RPC 메서드가 1,000개 이상 있습니다. 현재 Rust 호스트가 처리하는 범위는 상태·프로젝트·워크트리 조회와 페어링·릴레이 자격 증명 교환입니다. 활동 조회는 포크에서 추가한 선택 기능입니다. [원본 RPC 정의](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/rpc/methods) · [Rust 호스트](crates/orca-host/README.md)
 
 | 영역 | 구현한 범위 | 남은 원본 기능 |
 | --- | --- | --- |

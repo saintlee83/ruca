@@ -1,0 +1,30 @@
+name: Cloud image
+on:
+  push:
+    paths: ['crates/orca-relay-*/**', 'crates/orca-push-*/**', 'Cargo.toml', 'Cargo.lock', 'packaging/smoke-cloud.sh', '.github/workflows/cloud.yml']
+  pull_request:
+    paths: ['crates/orca-relay-*/**', 'crates/orca-push-*/**', 'Cargo.toml', 'Cargo.lock', 'packaging/smoke-cloud.sh', '.github/workflows/cloud.yml']
+permissions:
+  contents: read
+jobs:
+  image:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build and exercise the packaged services
+        run: |
+          git archive HEAD Cargo.toml Cargo.lock crates | docker build -f crates/orca-relay-edge/Dockerfile -t orca-rust-cloud:local -
+          ./packaging/smoke-cloud.sh orca-rust-cloud:local
+      - name: Save the local image
+        run: |
+          mkdir -p target/dist
+          docker save orca-rust-cloud:local | gzip -1 > "target/dist/orca-cloud-linux-$(uname -m).tar.gz"
+          ./packaging/checksums.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orca-cloud-Linux-${{ runner.arch }}
+          path: target/dist/*
+          if-no-files-found: error
