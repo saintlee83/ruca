@@ -125,7 +125,10 @@ impl Grant {
         }
         let relative = if raw == "~" {
             Path::new("")
-        } else if let Some(path) = raw.strip_prefix("~/") {
+        } else if let Some(path) = raw
+            .strip_prefix('~')
+            .and_then(|suffix| suffix.strip_prefix(std::path::is_separator))
+        {
             let path = Path::new(path);
             if path
                 .components()
@@ -224,6 +227,25 @@ mod tests {
             {"name":".settings","isDirectory":false},
             {"name":"README","isDirectory":false}
         ],"resolvedPath":project,"pathFlavor":flavor});
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                grant.read(&json!({"dirPath":r"~\project"})).unwrap(),
+                expected
+            );
+            assert_eq!(
+                grant.read(&json!({"dirPath":r"~\project\자료"})).unwrap()["entries"],
+                json!([])
+            );
+            for escaped in [r"~\Z:\other", r"~\\\server\share"] {
+                assert_eq!(grant.read(&json!({"dirPath":escaped})), Err(INVALID));
+            }
+            for foreign in [r"Y:\foreign", r"\\unselected\share"] {
+                assert_eq!(grant.read(&json!({"dirPath":foreign})), Err(DENIED));
+            }
+        }
+        #[cfg(not(windows))]
+        assert_eq!(grant.read(&json!({"dirPath":r"~\project"})), Err(INVALID));
         for path in [json!("~/project"), json!(project)] {
             assert_eq!(grant.read(&json!({"dirPath":path})).unwrap(), expected);
         }
