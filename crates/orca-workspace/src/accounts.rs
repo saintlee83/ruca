@@ -292,6 +292,12 @@ pub(crate) fn github_primary_binding(
 }
 
 pub(crate) fn selected(service: Service, path: &Path) -> io::Result<Option<References>> {
+    Ok(selected_with_name(service, path)?.map(|(_, refs)| refs))
+}
+pub(crate) fn selected_with_name(
+    service: Service,
+    path: &Path,
+) -> io::Result<Option<(String, References)>> {
     let catalog = Store::open_default()?.catalog()?;
     let Some(accounts) = catalog.accounts.get(&service) else {
         return Ok(None);
@@ -305,7 +311,7 @@ pub(crate) fn selected(service: Service, path: &Path) -> io::Result<Option<Refer
         .get(name)
         .ok_or_else(|| invalid("Selected account no longer exists"))?;
     refs.validate(service)?;
-    Ok(Some(refs.clone()))
+    Ok(Some((name.clone(), refs.clone())))
 }
 
 pub(crate) fn required(key: &str) -> io::Result<String> {

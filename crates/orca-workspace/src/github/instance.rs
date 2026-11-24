@@ -10,6 +10,12 @@ use std::{io, path::Path};
 pub(super) const PUBLIC: &str = "https://github.com";
 
 #[derive(PartialEq, Eq)]
+pub(super) struct Selection {
+    pub target: Target,
+    pub token: Option<String>,
+    account: Option<(String, String)>,
+}
+#[derive(PartialEq, Eq)]
 pub(super) struct Target {
     pub base: String,
     pub web: String,
@@ -51,7 +57,12 @@ impl Target {
         })
     }
     pub fn select(path: &Path) -> io::Result<(Self, Option<String>)> {
-        let account = crate::accounts::selected(Service::Github, path)?;
+        let selected = Self::selection(path)?;
+        Ok((selected.target, selected.token))
+    }
+    pub fn selection(path: &Path) -> io::Result<Selection> {
+        let named = crate::accounts::selected_with_name(Service::Github, path)?;
+        let account = named.as_ref().map(|(_, refs)| refs);
         let path = canonical_path(path)?;
         let args: &[&str] = if account
             .as_ref()
@@ -73,9 +84,13 @@ impl Target {
             .ok()
             .filter(|_| output.status.success())
             .ok_or_else(|| invalid("Choose a checkout with a GitHub origin"))?;
-        let target = Self::from_origin(remote.trim_end_matches(['\r', '\n']), account.as_ref())?;
+        let target = Self::from_origin(remote.trim_end_matches(['\r', '\n']), account)?;
         let token = token(account.as_ref().map(|a| a.token_env.as_str()))?;
-        Ok((target, token))
+        Ok(Selection {
+            target,
+            token,
+            account: named.map(|(name, refs)| (name, refs.token_env)),
+        })
     }
 }
 pub(super) fn token(key: Option<&str>) -> io::Result<Option<String>> {

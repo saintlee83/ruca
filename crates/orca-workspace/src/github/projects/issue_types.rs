@@ -89,8 +89,9 @@ pub enum Edit<'a> {
     Set { number: u32, kind: Option<&'a str> },
 }
 pub fn run(path: &Path, owner: Option<&str>, edit: Edit<'_>) -> io::Result<Value> {
-    let pinned = Target::select(path)?;
-    let (target, token) = &pinned;
+    let pinned = Target::selection(path)?;
+    let target = &pinned.target;
+    let token = &pinned.token;
     let slug = &target.slug;
     if owner.is_some_and(|o| {
         !slug
@@ -102,7 +103,7 @@ pub fn run(path: &Path, owner: Option<&str>, edit: Edit<'_>) -> io::Result<Value
         ));
     }
     let verify = || {
-        if Target::select(path)? == pinned {
+        if Target::selection(path)? == pinned {
             Ok(())
         } else {
             Err(io::Error::new(
@@ -111,14 +112,16 @@ pub fn run(path: &Path, owner: Option<&str>, edit: Edit<'_>) -> io::Result<Value
             ))
         }
     };
-    let result = match edit {
-        Edit::List => list_at(&target.base, slug, token.as_deref())?,
-        Edit::Set { number, kind } => {
-            update_at(&target.base, slug, token.as_deref(), number, kind, verify)?
+    match edit {
+        Edit::List => {
+            let result = list_at(&target.base, slug, token.as_deref())?;
+            verify()?;
+            Ok(result)
         }
-    };
-    verify()?;
-    Ok(result)
+        Edit::Set { number, kind } => {
+            update_at(&target.base, slug, token.as_deref(), number, kind, verify)
+        }
+    }
 }
 fn update_at(
     base: &str,
