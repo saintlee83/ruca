@@ -89,14 +89,26 @@ impl Target {
     }
 
     async fn connect(&self) -> Result<(), Fault> {
-        let mut connection = self.connection.lock().await;
+        let mut connection = timeout(Duration::from_secs(10), self.connection.lock())
+            .await
+            .map_err(|_| {
+                (
+                    "ssh_connection_busy",
+                    "An SSH connection check is already in progress",
+                )
+            })?;
         if !self.active().await {
             *connection = None;
             *self.status.lock().unwrap() = Status::Disconnected;
             return Err(DENIED);
         }
         if self.refresh(&mut connection).await {
-            return Ok(());
+            if self.active().await {
+                return Ok(());
+            }
+            *connection = None;
+            *self.status.lock().unwrap() = Status::Disconnected;
+            return Err(DENIED);
         }
         *self.status.lock().unwrap() = Status::Connecting;
         let saved = self.saved.1.clone();
@@ -128,31 +140,30 @@ impl Targets {
     pub fn open(store: &Store, names: Vec<String>) -> Result<Self> {
         ensure!(names.len() <= 8, "Choose at most eight SSH targets");
         let mut targets = BTreeMap::new();
-        if !names.is_empty() {
-            for name in names {
-                ensure!(
-                    !targets.contains_key(&name),
-                    "Choose each SSH target only once"
-                );
-                let (id, env) = store.pin_ssh_environment(&name)?;
-                ensure!(
-                    env.ssh
-                        .as_deref()
-                        .is_some_and(orca_remote::ssh::valid_alias),
-                    "Choose a registered SSH environment"
-                );
-                Offer::read_environment(&env).context("Check the saved pinned runtime pairing")?;
-                let target = Arc::new(Target {
-                    name: name.clone(),
-                    saved: (id, env),
-                    store: store.clone(),
-                    status: Mutex::new(Status::Disconnected),
-                    connection: Default::default(),
-                });
-                targets.insert(name, target);
-            }
+        for name in names {
+            ensure!(
+                !targets.contains_key(&name),
+                "Choose each SSH target only once"
+            );
+            let (id, env) = store.pin_ssh_environment(&name)?;
+            ensure!(
+                env.ssh
+                    .as_deref()
+                    .is_some_and(orca_remote::ssh::valid_alias),
+                "Choose a registered SSH environment"
+            );
+            Offer::read_environment(&env).context("Check the saved pinned runtime pairing")?;
+            let target = Arc::new(Target {
+                name: name.clone(),
+                saved: (id, env),
+                store: store.clone(),
+                status: Mutex::new(Status::Disconnected),
+                connection: Default::default(),
+            });
+            targets.insert(name, target);
         }
-        for target in targets.values().cloned() {
+        for target in targets.values() {
+            let target = Arc::clone(target);
             tokio::spawn(async move {
                 target.maintain().await;
             });
@@ -178,11 +189,10 @@ impl Targets {
             .filter(|s| !s.is_empty())
             .ok_or(INVALID)?;
         let target = self.0.get(id).ok_or(DENIED)?;
-        if !target.active().await {
-            return Err(DENIED);
-        }
         if connect {
             target.connect().await?;
+        } else if !target.active().await {
+            return Err(DENIED);
         }
         Ok(json!({"state":target.snapshot()}))
     }
