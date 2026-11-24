@@ -4077,6 +4077,7 @@ dependencies = [
  "same-file",
  "serde",
  "serde_json",
+ "sysinfo",
  "tempfile",
  "tokio",
  "tokio-rustls",

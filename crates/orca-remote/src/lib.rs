@@ -120,6 +120,7 @@ pub enum RuntimeRequest {
     AutomaticWorkStatus,
     AutomaticWorkResume,
     HostPlatform,
+    HostMemory,
     EnvironmentDoctor {
         path: String,
     },
@@ -675,6 +676,7 @@ impl RuntimeRequest {
             }
             Self::AutomaticWorkStatus => ("runtime.automaticWork.status", None),
             Self::AutomaticWorkResume => ("runtime.automaticWork.resume", None),
+            Self::HostMemory => ("diagnostics.memory", None),
             Self::HostPlatform => ("host.platform", None),
             Self::DetectAgents { refresh: true } => (
                 "preflight.refreshAgents",

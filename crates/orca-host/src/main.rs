@@ -9,6 +9,7 @@ mod git_inspection;
 mod hosted_account;
 mod introductions;
 mod jira;
+mod memory;
 mod peer_box;
 mod peer_mail;
 mod relay;
@@ -110,6 +111,9 @@ struct Args {
     /// Share local agent IDs and Windows shell availability with paired runtime clients.
     #[arg(long)]
     share_host_diagnostics: bool,
+    /// Share physical memory, CPU load and this headless host's resident memory history.
+    #[arg(long)]
+    share_runtime_memory: bool,
     /// Permit runtime credentials to inspect setup suggestions, default Git base and sparse presets for this registered primary project.
     #[arg(long, value_name = "PROJECT")]
     share_repo_settings: Vec<PathBuf>,
@@ -279,6 +283,7 @@ struct Host {
     sparse_edits: repo_settings::Grants,
     base_edits: repo_settings::Grants,
     diagnostics: shares::Shares,
+    memory: Option<Mutex<memory::Memory>>,
     share_host_targets: bool,
     share_host_diagnostics: bool,
     key: KeyPair,
@@ -813,6 +818,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return chat_upload::read(&worker, &method, &params);
+                }
+                if method == "diagnostics.memory" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return memory::Memory::read(worker.memory.as_ref(), &params);
                 }
                 if method == "repo.issueCommandWrite" {
                     if caller.is_some() {
@@ -1486,6 +1497,10 @@ async fn serve_host(
         share_host_targets: args.share_host_targets,
         ssh_targets,
         share_host_diagnostics: args.share_host_diagnostics,
+        memory: args
+            .share_runtime_memory
+            .then(memory::Memory::new)
+            .transpose()?,
         diagnostics,
         share_references: args.share_references,
         share_reference_origins: args.share_reference_origins,

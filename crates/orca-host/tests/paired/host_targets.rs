@@ -597,3 +597,36 @@ async fn opening_an_ssh_target_requires_the_current_grant_and_redacts_transport_
     assert_eq!(fs::read_to_string(&marker)?, "attempted\n");
     Ok(())
 }
+
+#[tokio::test]
+async fn paired_memory_requires_its_own_runtime_grant_and_returns_only_aggregate_measurements()
+-> Result<()> {
+    let profile = tempdir()?;
+    let home = profile.path();
+    let public = home.join("default.link");
+    let _default = start(home, "127.0.0.1:0", &public, None, false, &[])?;
+    assert_eq!(
+        inspect(Offer::read_file(&public)?, RuntimeRequest::HostMemory).await?["error"]["code"],
+        "permission_denied"
+    );
+    let link = home.join("memory.link");
+    let mobile = home.join("memory-mobile.link");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    command.arg("--share-runtime-memory");
+    let _host = start_command(command, home, "127.0.0.1:0", &link, Some(&mobile), &[])?;
+    let reply = inspect(Offer::read_file(&link)?, RuntimeRequest::HostMemory).await?;
+    assert_eq!(reply["result"]["rucaScope"], "host-process", "{reply}");
+    assert!(
+        reply["result"]["host"]["totalMemory"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+    );
+    assert!(reply["result"]["worktrees"].as_array().unwrap().is_empty());
+    let offer = orca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?;
+    let mut phone = super::peer::Peer::authenticate(offer, false).await?;
+    assert_eq!(
+        phone.call("diagnostics.memory", json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}

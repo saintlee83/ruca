@@ -116,6 +116,9 @@ enum Action {
     ProjectSetups,
     /// Show the operating system of this authenticated runtime.
     HostPlatform,
+    /// Read aggregate OS resources and the headless process's memory history.
+    #[command(visible_alias = "diagnostics-memory")]
+    HostMemory,
     /// Inspect the paired host's scheduled and event work pause.
     AutomaticWorkStatus,
     /// Resume the scheduler on a host that grants this runtime permission.
@@ -1097,6 +1100,7 @@ async fn run(cli: Cli) -> Result<bool> {
         },
         Action::AutomaticWorkStatus => RuntimeRequest::AutomaticWorkStatus,
         Action::AutomaticWorkResume => RuntimeRequest::AutomaticWorkResume,
+        Action::HostMemory => RuntimeRequest::HostMemory,
         Action::HostPlatform => RuntimeRequest::HostPlatform,
         Action::EnvironmentDoctor { path } => RuntimeRequest::EnvironmentDoctor { path },
         Action::HostAgents { refresh } => RuntimeRequest::DetectAgents { refresh },

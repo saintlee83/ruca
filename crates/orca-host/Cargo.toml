@@ -10,6 +10,7 @@ name = "ruca-host"
 path = "src/main.rs"
 
 [dependencies]
+sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 orca-artifacts = { path = "../orca-artifacts" }
 ignore = "0.4"
 globset = "0.4"
