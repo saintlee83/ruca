@@ -166,16 +166,8 @@ fn guard(
             Err(_) => return Err(DENIED),
         }
     }
-    let live = orca_sessions::activity::workspaces(
-        store.profile_dir(),
-        &[(&pin.share.session_cwd, pin.share.directory())],
-    )
-    .map_err(|_| BUSY)?
-    .pop()
-    .ok_or(BUSY)?;
-    if live.live_terminals > 0
-        || live.unverifiable_terminals > 0
-        || live.agents.iter().any(|a| a.working)
+    if orca_sessions::activity::checkout_busy(store.profile_dir(), &pin.share.session_cwd)
+        .map_err(|_| BUSY)?
     {
         return Err(BUSY);
     }
@@ -304,7 +296,7 @@ impl BranchWrites {
                 .map_err(|_| LOCAL)?;
         let scoped = crate::files::IndexFiles::open(store, &pin.share, &self.protected)?;
         let mut spellings = HashMap::new();
-        for relative in &objects.paths {
+        for (relative, [was_tracked, will_be_tracked]) in &objects.paths {
             path(relative)?;
             if relative
                 .split('/')
@@ -323,9 +315,11 @@ impl BranchWrites {
                     return Err(LOCAL);
                 }
             }
-            if scoped
-                .file(relative)?
-                .is_some_and(|f| f.metadata().map_or(true, |m| m.len() > 32 * 1024 * 1024))
+            let existing = scoped.file(relative)?;
+            if existing.is_some() && !was_tracked && *will_be_tracked {
+                return Err(DIRTY);
+            }
+            if existing.is_some_and(|f| f.metadata().map_or(true, |m| m.len() > 32 * 1024 * 1024))
                 || super::index_edit::custom_filter(&repo, Path::new(relative))?
             {
                 return Err(LOCAL);
@@ -390,10 +384,12 @@ impl BranchWrites {
             return Err(DIRTY);
         }
         let existing_logs = refs::subdir(&admin, "logs").map_err(|_| DENIED)?;
-        let record = logs_enabled(&repo)?
-            || existing_logs
-                .as_ref()
-                .is_some_and(|d| d.symlink_metadata("HEAD").is_ok());
+        let log_exists = match existing_logs.as_ref().map(|d| d.symlink_metadata("HEAD")) {
+            Some(Ok(_)) => true,
+            Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => return Err(DENIED),
+            _ => false,
+        };
+        let record = logs_enabled(&repo)? || log_exists;
         let logs = record
             .then(|| directory(&admin, &["logs"], true, &self.protected))
             .transpose()?;
@@ -433,12 +429,11 @@ impl BranchWrites {
                 || log
                     .as_ref()
                     .is_some_and(|l| !l.owns_name().unwrap_or(false))
-                || logs.as_ref().is_some_and(|d| {
-                    dir_id(d).ok()
-                        != directory(&admin, &["logs"], false, &self.protected)
-                            .and_then(|other| dir_id(&other))
-                            .ok()
-                })
+            {
+                return Err(BUSY);
+            }
+            if let Some(logs) = &logs
+                && dir_id(logs)? != dir_id(&directory(&admin, &["logs"], false, &self.protected)?)?
             {
                 return Err(BUSY);
             }
@@ -478,9 +473,19 @@ impl BranchWrites {
             return Err(CHECK);
         }
         let mut response = result();
-        if !matches!(completed, Ok((true, _))) {
-            response["warning"] =
-                "Git moved HEAD with a checkout warning. Inspect the working files.".into();
+        let clean = run(
+            git(),
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=normal",
+                "--ignore-submodules=none",
+            ],
+            true,
+        );
+        if !matches!(completed, Ok((true, _))) || !matches!(clean, Ok((true, false))) {
+            response["warning"]="Git moved HEAD. Inspect the working files because a clean checkout could not be confirmed.".into();
         }
         Ok(response)
     }

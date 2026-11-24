@@ -1,10 +1,10 @@
 //! Supply native Git with only the two verified local snapshots needed for an approved checkout.
 use super::{LocalGit, ObjectType, Oid, Path, io, objects::Objects, unsafe_storage};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 pub struct CheckoutObjects {
     objects: Objects,
-    pub paths: BTreeSet<String>,
+    pub paths: BTreeMap<String, [bool; 2]>,
 }
 
 impl CheckoutObjects {
@@ -14,11 +14,11 @@ impl CheckoutObjects {
 
     pub fn open(git: LocalGit, profile: &Path, commits: [Oid; 2]) -> io::Result<Self> {
         let mut objects = Objects::open(git.objects, git.format, profile)?;
-        let mut paths = BTreeSet::new();
+        let mut paths = BTreeMap::new();
         let mut verified = HashSet::new();
         let mut budget = 128 * 1024 * 1024usize;
         let mut visits = 0;
-        for id in commits {
+        for (side, id) in commits.into_iter().enumerate() {
             if verified.insert((id, ObjectType::Commit as i32)) {
                 objects.verify(id, ObjectType::Commit, 4 * 1024 * 1024)?;
             }
@@ -83,7 +83,7 @@ impl CheckoutObjects {
                             return Err(unsafe_storage());
                         }
                     }
-                    paths.insert(path);
+                    paths.entry(path).or_insert([false; 2])[side] = true;
                 }
             }
         }

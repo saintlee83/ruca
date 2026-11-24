@@ -1,5 +1,7 @@
 //! Read PTY and structured turn liveness without exposing transcript content or control.
+mod checkout;
 use super::*;
+pub use checkout::checkout_busy;
 use std::fs::File;
 
 #[derive(Default)]

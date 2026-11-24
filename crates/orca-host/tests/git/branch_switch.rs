@@ -99,7 +99,10 @@ async fn only_the_approved_clean_checkout_switches_existing_local_branches() -> 
         fs::remove_file(wt.join("unlisted"))?;
         fs::write(root.join(".git/info/exclude"), "new\n")?;
         fs::write(wt.join("new"), "ignored personal data")?;
-        assert_eq!(invoke(&link, &wt, "feature").await?["ok"], false);
+        assert_eq!(
+            invoke(&link, &wt, "feature").await?["error"]["code"],
+            "git_switch_dirty"
+        );
         assert_eq!(fs::read_to_string(wt.join("new"))?, "ignored personal data");
         assert_eq!(git(&wt, &["symbolic-ref", "--short", "HEAD"])?, "work");
         fs::remove_file(wt.join("new"))?;
@@ -112,6 +115,26 @@ async fn only_the_approved_clean_checkout_switches_existing_local_branches() -> 
         );
         store.remove(&nested)?;
         fs::remove_dir(nested)?;
+        #[cfg(unix)]
+        {
+            let subdir = wt.join("nested-terminal");
+            fs::create_dir(&subdir)?;
+            let session = orca_sessions::Store::at(&profile)?.start(
+                &subdir,
+                &["/bin/sleep".into(), "40".into()],
+                Path::new(env!("CARGO_BIN_EXE_ruca-host")),
+            )?;
+            let answer = invoke(&link, &wt, "feature").await?;
+            session.stop()?;
+            for _ in 0..100 {
+                if !orca_sessions::activity::checkout_busy(&profile, &fs::canonicalize(&wt)?)? {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            assert_eq!(answer["error"]["code"], "git_switch_busy", "{answer}");
+            fs::remove_dir(subdir)?;
+        }
         let activity = orca_workspace::index::activity::begin_in(&profile, &wt)?;
         assert_eq!(
             invoke(&link, &wt, "feature").await?["error"]["code"],

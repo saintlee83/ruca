@@ -217,11 +217,7 @@ impl BranchWrites {
 
     pub(crate) fn create_branch(&self, store: &Store, params: &Value) -> Answer {
         let sel = params["worktree"].as_str().ok_or(INVALID)?;
-        let (pin, project, epoch) = self
-            .grants
-            .iter()
-            .find(|(g, _, _)| g.share.matches(sel))
-            .ok_or(DENIED)?;
+        let (pin, project, epoch) = self.get(store, sel)?;
         let registered = || {
             if store
                 .repo_settings_grant_active(project, epoch)

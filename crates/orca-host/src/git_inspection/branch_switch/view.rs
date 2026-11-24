@@ -9,7 +9,6 @@ use std::{
 pub(super) struct View {
     common: tempfile::TempDir,
     git: PathBuf,
-
     work: StableDir,
 }
 
