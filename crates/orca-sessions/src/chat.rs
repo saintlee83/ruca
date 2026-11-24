@@ -1,5 +1,6 @@
 //! User-initiated local provider turns. A resumed turn uses the provider's own native thread ID.
 pub mod attachments;
+pub mod accounts;
 pub mod bots;
 pub mod config;
 pub mod delegation;
@@ -77,6 +78,8 @@ impl Provider {
 pub struct Conversation {
     pub id: Uuid,
     pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<accounts::Binding>,
     pub provider: Provider,
     #[serde(serialize_with = "crate::serialize_path")]
     pub cwd: PathBuf,
@@ -150,6 +153,7 @@ impl Store {
           CREATE INDEX IF NOT EXISTS bot_tasks ON bot_work(bot,created);
           CREATE INDEX IF NOT EXISTS chat_turns ON turns(chat,number);
           CREATE UNIQUE INDEX IF NOT EXISTS single_turn ON turns(chat) WHERE state IN ('queued','running');").map_err(db_err)?;
+        accounts::initialize(&db).map_err(db_err)?;
         schedule::initialize(&db).map_err(db_err)?;
         config::initialize(&db).map_err(db_err)?;
         groups::initialize(&db).map_err(db_err)?;
@@ -166,11 +170,22 @@ impl Store {
 }
 impl Chats {
     pub fn create(&self, cwd: &Path, provider: Provider) -> io::Result<Uuid> {
+        self.create_with_account(cwd, provider, None)
+    }
+    pub fn create_with_account(
+        &self,
+        cwd: &Path,
+        provider: Provider,
+        account: Option<&str>,
+    ) -> io::Result<Uuid> {
         let cwd = cwd.canonicalize()?;
         if !cwd.is_dir() {
             return Err(invalid("chat workspace must be a directory"));
         }
-        self.insert_chat(&cwd, provider)
+        match account {
+            Some(name) => self.create_bound_chat(&cwd, provider, name),
+            None => self.insert_chat(&cwd, provider),
+        }
     }
     fn insert_chat(&self, cwd: &Path, provider: Provider) -> io::Result<Uuid> {
         let id = Uuid::new_v4();
@@ -202,6 +217,13 @@ impl Chats {
             provider: Provider::parse(&provider).map_err(|e| decode(2, Box::new(e)))?,
             created_ms: r.get(3)?,
             title: r.get(4)?,
+            account: match r.get(9)? {
+                Some(name) => Some(accounts::Binding {
+                    name,
+                    active: r.get(10)?,
+                }),
+                None => None,
+            },
             imported: match r.get(5)? {
                 Some(format) => Some(import::Source {
                     format,
@@ -222,11 +244,13 @@ impl Chats {
         let mut q = self
             .db
             .prepare(
-                "SELECT id,cwd,provider,created,coalesce(chat_imports.title,
+                "SELECT id,cwd,chats.provider,created,coalesce(chat_imports.title,
                 (SELECT title FROM bot_work WHERE chat=chats.id),
                 (SELECT name FROM bot_threads WHERE chat=chats.id),
                 (SELECT substr(prompt,1,60) FROM turns WHERE chat=chats.id ORDER BY number LIMIT 1)),
-                format,source_id,provider_id,(SELECT lineage FROM chat_import_lineage WHERE chat=chats.id) FROM chats LEFT JOIN chat_imports ON chat_imports.chat=chats.id ORDER BY created DESC,id",
+                format,source_id,provider_id,(SELECT lineage FROM chat_import_lineage WHERE chat=chats.id),
+                account.name,account.active FROM chats LEFT JOIN chat_imports ON chat_imports.chat=chats.id
+                LEFT JOIN chat_account_homes account ON account.chat=chats.id ORDER BY created DESC,id",
             )
             .map_err(db_err)?;
         q.query_map([], Self::row)
@@ -237,7 +261,9 @@ impl Chats {
     fn info(&self, id: Uuid) -> io::Result<Conversation> {
         self.db
             .query_row(
-                "SELECT id,cwd,provider,created,title,format,source_id,provider_id,(SELECT lineage FROM chat_import_lineage WHERE chat=chats.id) FROM chats LEFT JOIN chat_imports ON chat_imports.chat=chats.id WHERE id=?",
+                "SELECT id,cwd,chats.provider,created,title,format,source_id,provider_id,(SELECT lineage FROM chat_import_lineage WHERE chat=chats.id),
+                account.name,account.active FROM chats LEFT JOIN chat_imports ON chat_imports.chat=chats.id
+                LEFT JOIN chat_account_homes account ON account.chat=chats.id WHERE id=?",
                 [id.to_string()],
                 Self::row,
             )
@@ -376,6 +402,9 @@ impl Chats {
         let info = self.info(id)?;
         if info.imported.is_some() {
             return Err(invalid("imported chat history is read-only"));
+        }
+        if info.account.as_ref().is_some_and(|a| !a.active) {
+            return Err(accounts::revoked());
         }
         info.provider.executable()?;
         self.reconcile(id)?;
@@ -550,7 +579,11 @@ impl Chats {
                 }
             }
         }
-        let mut child = cmd.spawn()?;
+        let mut child = if info.account.is_some() {
+            self.spawn_with_account(info.id, provider, &mut cmd)?
+        } else {
+            cmd.spawn()?
+        };
         let mut input = child.stdin.take().unwrap();
         let mut stderr = child.stderr.take().unwrap();
         let writing = thread::spawn(move || input.write_all(prompt.as_bytes()));

@@ -1,4 +1,5 @@
 mod attachment_cli;
+mod account_cli;
 mod bot_cli;
 mod config_cli;
 mod gate_cli;
@@ -31,6 +32,11 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Register and revoke private Codex and Claude homes for explicitly selected local chats.
+    Account {
+        #[command(subcommand)]
+        command: account_cli::AccountAction,
+    },
     /// Report running, starting and lost workers, or change the durable admission limit.
     Capacity {
         #[arg(long,conflicts_with="clear",value_parser=clap::value_parser!(u16).range(1..=4096))]
@@ -125,6 +131,9 @@ enum ChatAction {
         cwd: PathBuf,
         #[arg(long, value_enum)]
         provider: orca_sessions::chat::Provider,
+        /// Pin this named account for every turn in this new conversation.
+        #[arg(long)]
+        account: Option<String>,
     },
     List,
     /// Send a prompt, or read it from stdin. --wait prints the finished turn.
@@ -200,7 +209,14 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
                 )?
             )
         }
-        ChatAction::New { cwd, provider } => println!("{}", chats.create(&cwd, provider)?),
+        ChatAction::New {
+            cwd,
+            provider,
+            account,
+        } => println!(
+            "{}",
+            chats.create_with_account(&cwd, provider, account.as_deref())?
+        ),
         ChatAction::List => println!("{}", serde_json::to_string_pretty(&chats.list()?)?),
         ChatAction::History { id, before, limit } => println!(
             "{}",
@@ -340,6 +356,7 @@ fn run(cli: Cli) -> io::Result<()> {
             }
         }
         Action::Bot { command } => bot_cli::run(&store, command)?,
+        Action::Account { command } => account_cli::run(&store.chats()?, command)?,
         Action::Chat { command } => chat(&store, command)?,
         Action::Start { cwd, command } => println!(
             "{}",

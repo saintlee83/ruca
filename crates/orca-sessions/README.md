@@ -24,6 +24,23 @@ cargo run -p orca-sessions -- chat cancel CHAT_UUID
 
 프롬프트에 줄바꿈이나 셸 특수 문자가 있으면 `--prompt`를 생략하고 표준 입력으로 전달할 수 있습니다. `history`는 최근 25개 턴을 시간순으로 반환합니다. `--before TURN_NUMBER`로 이전 턴을 조회합니다.
 
+**Codex·Claude 계정별 대화**. 로컬 소유자는 공급자 설정 디렉터리에 이름을 붙이고, 새 대화를 만들 때 사용할 계정을 선택할 수 있습니다. 같은 이름을 Codex와 Claude에 각각 등록할 수 있습니다.
+
+```sh
+ruca-session account add --provider codex work
+ruca-session account add --provider claude review --home "$HOME/private-claude-review"
+ruca-session account list
+ruca-session chat new --provider codex --cwd . --account work
+ruca-session chat send CHAT_UUID --prompt '테스트 결과를 설명해 줘' --wait
+ruca-session account remove --provider codex work
+```
+
+`add`는 기본적으로 이 ruca 프로필 안에 전용 디렉터리를 만들고 JSON의 `home`에 실제 경로를 반환합니다. `--home`에는 이미 만들어 둔 전용 디렉터리를 지정합니다. Unix에서는 현재 사용자 소유의 0700 디렉터리를 사용합니다. Windows에서는 ruca가 새로 만든 경로가 세션 저장소와 같은 사용자 전용 ACL을 갖습니다. 같은 디렉터리나 그 하위 디렉터리를 둘 이상의 활성 계정으로 등록할 수 없습니다.
+
+로그인은 소유자가 공급자 CLI에서 수행합니다. 예를 들어 macOS·Linux에서 `CODEX_HOME="/등록한/경로" codex login` 또는 `CLAUDE_CONFIG_DIR="/등록한/경로" claude auth login`을 실행합니다. ruca는 이름과 디렉터리 경로를 등록하며, 인증 정보·로그인 프로세스는 공급자 CLI가 관리합니다. 명시적으로 계정을 선택한 대화에서는 실행 경로·시스템·사용자 홈·로케일·임시 디렉터리 같은 기본 환경과 해당 공급자 홈 변수만 전달합니다. 부모 환경의 API 키와 OAuth 토큰은 제외합니다.
+
+`chat list`에서 선택한 계정 이름과 활성 상태를 확인할 수 있습니다. 다른 계정을 사용하려면 새 대화를 만듭니다. 재개 시에는 원래 계정과 공급자 세션 ID가 함께 사용됩니다. 계정을 제거하면 새 프로세스 실행이 차단됩니다. 진행 중인 턴은 `chat cancel`로 중지할 수 있으며 기존 기록과 공급자 홈 파일은 보존됩니다. 같은 이름을 다시 등록하면 새 계정으로 취급합니다. 계정을 지정하지 않은 대화, 봇과 일반 터미널은 기존 공급자 환경을 사용합니다. 관리 계정의 자동 로그인 갱신·쿼터 감시·계정 자동 전환은 미구현입니다.
+
 CLI의 `chat new`와 `bot register`는 `--provider gemini`도 지원합니다. 설치 및 인증한 Gemini CLI의 기본 승인 모드를 사용하며 저장된 Gemini 세션 ID로 다음 턴을 재개합니다. Gemini CLI 0.68.0으로 확인했습니다.
 
 OpenCode 2.x는 `--provider opencode`로 선택합니다. Rust 채팅과 봇은 설치된 `opencode2` 또는 `opencode`의 독립 실행 모드에서 입력을 표준 입력으로 전달합니다. 이어지는 턴은 OpenCode의 저장된 세션 ID를 확인한 뒤 재개합니다. `chat cancel`로 실행 중인 턴을 중단할 수 있습니다. OpenCode CLI 2.2.7에서 로컬 모델로 첫 응답·대화 재개·취소를 검증했습니다.
