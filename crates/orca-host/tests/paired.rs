@@ -1449,6 +1449,8 @@ mod session_titles;
 
 #[path = "paired/chat_attachments.rs"]
 mod chat_attachments;
+#[path = "paired/nested_projects.rs"]
+mod nested_projects;
 #[path = "paired/peer.rs"]
 mod peer;
 #[path = "paired/project_groups.rs"]

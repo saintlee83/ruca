@@ -11,6 +11,7 @@ mod edit;
 mod git_diff;
 mod link_dirs;
 mod linked_reads;
+pub(crate) mod nested_projects;
 pub(crate) use linked_reads::LinkReads;
 pub(crate) mod pages;
 mod read_baseline;

@@ -131,6 +131,22 @@ enum Action {
     ProjectGroupDelete {
         id: String,
     },
+    /// Scan one absolute project root on the paired destination.
+    ProjectGroupScanNested {
+        #[arg(long)]
+        path: String,
+    },
+    /// Register selected absolute paths from the destination's current nested checkout scan.
+    ProjectGroupImportNested {
+        #[arg(long)]
+        parent_path: String,
+        #[arg(long, default_value = "")]
+        group_name: String,
+        #[arg(long = "project-path", required = true)]
+        project_paths: Vec<String>,
+        #[arg(long,value_parser=["group","separate"])]
+        mode: String,
+    },
     /// Inspect the effective setup configuration of a shared project group.
     ProjectGroupHooks {
         id: String,
@@ -1967,6 +1983,18 @@ async fn run(cli: Cli) -> Result<bool> {
             created_from,
         },
         Action::ProjectGroupDelete { id } => RuntimeRequest::ProjectGroupDelete { id },
+        Action::ProjectGroupScanNested { path } => RuntimeRequest::ProjectGroupScanNested { path },
+        Action::ProjectGroupImportNested {
+            parent_path,
+            group_name,
+            project_paths,
+            mode,
+        } => RuntimeRequest::ProjectGroupImportNested {
+            parent_path,
+            group_name,
+            project_paths,
+            mode,
+        },
         Action::ProjectGroupHooks { id, background } => {
             RuntimeRequest::ProjectGroupHooks { id, background }
         }

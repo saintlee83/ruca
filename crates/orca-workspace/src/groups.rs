@@ -1,6 +1,7 @@
 mod import_request;
 mod movement;
 pub use movement::Placement;
+pub mod paired_import;
 pub mod policy;
 use super::{Catalog, Project, ProjectKind, Store, directory, git, invalid};
 pub use import_request::{ImportMode, ImportRequest, MAX_IMPORT_REQUEST};

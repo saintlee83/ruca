@@ -142,6 +142,15 @@ pub enum RuntimeRequest {
     ProjectGroupDelete {
         id: String,
     },
+    ProjectGroupScanNested {
+        path: String,
+    },
+    ProjectGroupImportNested {
+        parent_path: String,
+        group_name: String,
+        project_paths: Vec<String>,
+        mode: String,
+    },
     ProjectGroupHooks {
         id: String,
         background: bool,
@@ -1218,6 +1227,21 @@ impl RuntimeRequest {
             Self::PreviewNestedRemoval { worktree } => (
                 "worktree.previewNestedRemoval",
                 Some(serde_json::json!({"worktree":worktree})),
+            ),
+            Self::ProjectGroupScanNested { path } => (
+                "projectGroup.scanNested",
+                Some(serde_json::json!({"path":path})),
+            ),
+            Self::ProjectGroupImportNested {
+                parent_path,
+                group_name,
+                project_paths,
+                mode,
+            } => (
+                "projectGroup.importNested",
+                Some(
+                    serde_json::json!({"parentPath":parent_path,"groupName":group_name,"projectPaths":project_paths,"mode":mode}),
+                ),
             ),
             Self::ProjectGroups => ("projectGroup.list", None),
             Self::ProjectGroupMove {

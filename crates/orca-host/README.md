@@ -1225,3 +1225,16 @@ To move a project between editable groups or back to the root, select its regist
 ruca-remote --ssh HOST --pairing-file LINK project-group-move PROJECT --group-id GROUP_ID --order 1.5
 ruca-remote --ssh HOST --pairing-file LINK project-group-move PROJECT --ungroup
 ```
+
+### Finding and registering nested Git checkouts over pairing or SSH
+
+Grant `--scan-project-root /srv/projects` to expose checkout names. Grant `--import-project-root /srv/projects` to allow registration and grouping there. A runtime pairing can use either the direct connection or the destination's pinned OpenSSH connection.
+
+```sh
+ruca-remote --pairing-file ./destination.link --ssh ssh://builder project-group-scan-nested --path /srv/projects
+ruca-remote --pairing-file ./destination.link --ssh ssh://builder project-group-import-nested --parent-path /srv/projects --mode group --group-name "Tools" --project-path /srv/projects/tools/editor --project-path /srv/projects/tools/parser
+```
+
+`projectGroup.scanNested` accepts `{path}` and reports `selectedPath`, `selectedPathKind`, candidates in `repos` with `path`, `displayName`, and `depth`, plus timing and truncation. The scan follows the original breadth-first depth-three traversal and 100-repository, 15-second limits. It reads directory-local `.gitignore` files, skips dependency/build and private credential directories, and stops at checkouts. A 20,000-entry and 512-pending-directory budget bounds wide trees. An unreadable, linked, or oversized ignore file excludes its subtree. A root accepts one scan or import at a time.
+
+`projectGroup.importNested` accepts `{parentPath, groupName, projectPaths, mode}`. Use absolute paths from the current scan. The destination re-scans, validates each checkout through its directory handles, and records the accepted candidates in one catalog transaction. Results contain the original per-project statuses and counts. Repeating an import returns `already-known`. Group mode reuses folder-backed groups and groups siblings under their shared folder. Separate mode preserves existing memberships. Choosing a checkout whose primary working tree is within the same grant resolves its primary project. External Git metadata, bare administrative stores, private profiles, and credential roots cannot authorize a registration. Existing memberships outside the granted hierarchy stay protected. Mobile credentials have no access.

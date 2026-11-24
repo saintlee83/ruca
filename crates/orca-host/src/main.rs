@@ -181,6 +181,12 @@ struct Args {
     /// Allow paired desktops to move this registered project between editable groups and the root.
     #[arg(long, value_name = "PROJECT")]
     move_group_project: Vec<PathBuf>,
+    /// Share nested checkout names below this exact directory.
+    #[arg(long, value_name = "DIRECTORY")]
+    scan_project_root: Vec<PathBuf>,
+    /// Allow paired runtime clients to scan and register selected checkouts below this directory.
+    #[arg(long, value_name = "DIRECTORY")]
+    import_project_root: Vec<PathBuf>,
     /// Allow runtime credentials to inspect only the shared setup/archive configuration in this primary checkout.
     #[arg(long, value_name = "PROJECT")]
     share_repo_hooks: Vec<PathBuf>,
@@ -460,6 +466,7 @@ struct Host {
     ssh_additions: ssh_targets::add::Additions,
     ssh_moves: ssh_targets::move_address::Moves,
     project_groups: project_groups::Groups,
+    nested_projects: files::nested_projects::Grants,
     repo_settings: repo_settings::Grants,
     repo_hooks: repo_settings::Grants,
     hook_sources: repo_settings::Grants,
@@ -1483,6 +1490,17 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.project_groups.query(&worker.store, &method, params);
                 }
+                if matches!(
+                    method.as_str(),
+                    "projectGroup.scanNested" | "projectGroup.importNested"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .nested_projects
+                        .query(&worker.store, &method, &params);
+                }
                 if method == "worktree.detectedList" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -1914,6 +1932,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .as_array_mut()
                             .unwrap()
                             .push(json!("github.prCheckDetails.v1"));
+                    }
+                    if worker.nested_projects.enabled() && result["deviceScope"] == "runtime" {
+                        let caps = result["capabilities"].as_array_mut().unwrap();
+                        caps.push(json!("projectGroup.scanNested.v1"));
+                        if worker.nested_projects.imports() {
+                            caps.push(json!("projectGroup.importNested.v1"));
+                        }
                     }
                     if worker.project_groups.enabled() && result["deviceScope"] == "runtime" {
                         let caps = result["capabilities"].as_array_mut().unwrap();
@@ -2422,6 +2447,12 @@ async fn serve_host(
         &args.manage_project_group_tree,
         &args.move_group_project,
     )?;
+    let nested_projects = files::nested_projects::Grants::open(
+        &store,
+        &args.scan_project_root,
+        &args.import_project_root,
+        credentials,
+    )?;
     let repo_settings =
         repo_settings::Grants::open(&store, &args.share_repo_settings, credentials)?;
     let base_edits = repo_settings::Grants::open(&store, &args.edit_repo_base, credentials)?;
@@ -2565,6 +2596,7 @@ async fn serve_host(
         folders,
         repo_settings,
         project_groups,
+        nested_projects,
         repo_hooks,
         hook_sources,
         repo_refs,
