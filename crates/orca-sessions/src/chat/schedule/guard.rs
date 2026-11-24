@@ -1,11 +1,11 @@
 //! A live scheduler keeps its OS lock from its first admitted automatic turn until orderly exit.
-//! SQLite owns the registration and pause. Slot lock files are empty and reusable.
+//! SQLite owns the registration and pause. Slot lock files are reusable. A clean-exit token can outlive a busy SQLite writer.
 use crate::{chat::Chats, db_err, invalid, now, private};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use std::{
     fs::{self, File},
-    io,
+    io::{self, Read, Seek, Write},
     path::Path,
     sync::OnceLock,
 };
@@ -26,7 +26,7 @@ pub struct Pause {
 pub(crate) struct Lease {
     slot: u32,
     token: Uuid,
-    _lock: File,
+    lock: File,
 }
 
 fn os_boot() -> Option<Uuid> {
@@ -108,15 +108,21 @@ fn lock_slot(root: &Path, slot: u32, create: bool) -> io::Result<Option<File>> {
 // Caller holds the profile SQLite writer lock. A live competitor can never be retired.
 fn recover(db: &Connection, root: &Path, boot: Option<Uuid>) -> io::Result<()> {
     let mut statement = db
-        .prepare("SELECT slot,boot FROM scheduler_runs ORDER BY slot")
+        .prepare("SELECT slot,boot,token FROM scheduler_runs ORDER BY slot")
         .map_err(db_err)?;
     let markers = statement
-        .query_map([], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?)))
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, u32>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
         .map_err(db_err)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(db_err)?;
     drop(statement);
-    for (slot, recorded) in markers {
+    for (slot, recorded, token) in markers {
         let lock = match lock_slot(root, slot, false) {
             Ok(None) => continue,
             Ok(lock) => lock,
@@ -124,13 +130,25 @@ fn recover(db: &Connection, root: &Path, boot: Option<Uuid>) -> io::Result<()> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
-        if lock.is_some() && boot.is_some_and(|b| Uuid::parse_str(&recorded).ok() == Some(b)) {
+        if let Some(mut file) = lock
+            && boot.is_some_and(|b| Uuid::parse_str(&recorded).ok() == Some(b))
+            && !has_clean_token(&mut file, &token)?
+        {
             db.execute("INSERT INTO scheduler_pause(id,since_ms,reason) VALUES(1,?,'unclean_host_death') ON CONFLICT(id) DO NOTHING",[now()]).map_err(db_err)?;
         }
         db.execute("DELETE FROM scheduler_runs WHERE slot=?", [slot])
             .map_err(db_err)?;
     }
     Ok(())
+}
+
+fn has_clean_token(file: &mut File, token: &str) -> io::Result<bool> {
+    let mut bytes = [0; 16];
+    if file.metadata()?.len() != bytes.len() as u64 {
+        return Ok(false);
+    }
+    file.read_exact(&mut bytes)?;
+    Ok(Uuid::parse_str(token).ok() == Some(Uuid::from_bytes(bytes)))
 }
 
 fn read(db: &Connection) -> io::Result<Option<Pause>> {
@@ -213,11 +231,7 @@ impl Chats {
                     params![slot, token.to_string(), boot.to_string()],
                 )
                 .map_err(db_err)?;
-                return Ok(Some(Lease {
-                    slot,
-                    token,
-                    _lock: lock,
-                }));
+                return Ok(Some(Lease { slot, token, lock }));
             }
             slot = slot
                 .checked_add(1)
@@ -228,12 +242,24 @@ impl Chats {
 impl Drop for Chats {
     fn drop(&mut self) {
         if !std::thread::panicking()
-            && let Some(lease) = self.scheduler_run.get_mut().as_ref()
+            && let Some(lease) = self.scheduler_run.get_mut().as_mut()
+            && self
+                .db
+                .execute(
+                    "DELETE FROM scheduler_runs WHERE slot=? AND token=?",
+                    params![lease.slot, lease.token.to_string()],
+                )
+                .is_err()
         {
-            let _ = self.db.execute(
-                "DELETE FROM scheduler_runs WHERE slot=? AND token=?",
-                params![lease.slot, lease.token.to_string()],
-            );
+            // A different writer may outlast the SQLite busy timeout during orderly shutdown.
+            // Still holding the OS lock, sign off this exact incarnation before releasing it.
+            let token = lease.token.as_bytes();
+            let _ = lease
+                .lock
+                .rewind()
+                .and_then(|()| lease.lock.write_all(token))
+                .and_then(|()| lease.lock.set_len(token.len() as u64))
+                .and_then(|()| lease.lock.sync_data());
         }
     }
 }
@@ -315,6 +341,38 @@ mod tests {
             );
             tx.commit().unwrap();
         }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn automatic_run_clean_exit_under_writer_contention_cannot_mask_a_later_death() {
+        let (_dir, store) = profile();
+        let first = store.chats().unwrap();
+        let observer = store.chats().unwrap();
+        let lease = arm(&first);
+        let slot = lease.slot;
+        *first.scheduler_run.borrow_mut() = Some(lease);
+        first.db.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let writer =
+            Transaction::new_unchecked(&observer.db, TransactionBehavior::Immediate).unwrap();
+        drop(first);
+        assert_eq!(
+            writer
+                .query_row("SELECT count(*) FROM scheduler_runs", [], |r| r
+                    .get::<_, u32>(0))
+                .unwrap(),
+            1
+        );
+        writer.commit().unwrap();
+        assert_eq!(observer.scheduler_status().unwrap(), None);
+        let other = store.chats().unwrap();
+        let next = arm(&other);
+        assert_eq!(next.slot, slot);
+        drop(next);
+        assert_eq!(
+            observer.scheduler_status().unwrap().unwrap().reason,
+            PauseReason::UncleanHostDeath
+        );
     }
 
     #[test]
