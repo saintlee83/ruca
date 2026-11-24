@@ -3,7 +3,10 @@ mod excerpt;
 #[cfg(test)]
 mod tests;
 
-use super::{invalid, read_json, repository_url, require_head, token};
+use super::{
+    instance::{self, Target},
+    invalid, read_json, require_head,
+};
 use crate::github::api_request;
 use reqwest::{
     Method, StatusCode, Url,
@@ -51,6 +54,8 @@ fn deadline_error() -> io::Error {
 }
 pub(super) struct Api<'a> {
     base: &'a str,
+    pub(super) web: &'a str,
+    blob: Option<&'a str>,
     token: Option<&'a str>,
     client: Client,
     deadline: Instant,
@@ -63,9 +68,22 @@ impl<'a> Api<'a> {
     ) -> io::Result<Self> {
         Ok(Self {
             base,
+            web: instance::PUBLIC,
+            blob: None,
             token,
             client: crate::api::client()?,
             deadline: Instant::now() + timeout,
+        })
+    }
+    pub(super) fn for_target(
+        target: &'a Target,
+        token: Option<&'a str>,
+        timeout: Duration,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            web: &target.web,
+            blob: target.blob.as_deref(),
+            ..Self::open(&target.base, token, timeout)?
         })
     }
     pub(super) fn slug(&self) -> io::Result<&str> {
@@ -119,7 +137,7 @@ impl<'a> Api<'a> {
                 .headers()
                 .get(LOCATION)
                 .and_then(|v| v.to_str().ok())
-                .and_then(signed_url)
+                .and_then(|raw| signed_url(self.web, self.blob, raw))
                 .ok_or_else(|| invalid("Unsupported GitHub log download location"))?;
             // A signed blob URL is its own credential. Never forward the GitHub request or its headers.
             fetch_signed_log(&self.client, location, self.remaining()?)?
@@ -166,16 +184,29 @@ fn json_response(response: Response) -> io::Result<Value> {
     }
     read_json(response)
 }
-fn signed_url(raw: &str) -> Option<Url> {
-    let url = Url::parse(raw).ok()?;
+fn signed_url(web: &str, blob: Option<&str>, raw: &str) -> Option<Url> {
+    if raw.bytes().any(|b| b.is_ascii_control() || b == b'\\') {
+        return None;
+    }
+    let url = if web != instance::PUBLIC && raw.starts_with('/') && !raw.starts_with("//") {
+        Url::parse(web).ok()?.join(raw).ok()?
+    } else {
+        Url::parse(raw).ok()?
+    };
     let host = url.host_str()?;
-    (url.scheme() == "https"
-        && url.port_or_known_default() == Some(443)
+    let origin = url.origin().ascii_serialization();
+    let allowed = if web == instance::PUBLIC {
+        url.port_or_known_default() == Some(443)
+            && (host.ends_with(".actions.githubusercontent.com")
+                || host.ends_with(".blob.core.windows.net"))
+    } else {
+        origin == web || blob == Some(origin.as_str())
+    };
+    (allowed
+        && url.scheme() == "https"
         && url.username().is_empty()
         && url.password().is_none()
-        && url.fragment().is_none()
-        && (host.ends_with(".actions.githubusercontent.com")
-            || host.ends_with(".blob.core.windows.net")))
+        && url.fragment().is_none())
     .then_some(url)
 }
 fn fetch_signed_log(client: &Client, url: Url, timeout: Duration) -> io::Result<Response> {
@@ -186,13 +217,9 @@ fn fetch_signed_log(client: &Client, url: Url, timeout: Duration) -> io::Result<
         .map_err(|_| io::Error::other("Could not download the signed GitHub job log"))
 }
 pub fn read(path: &Path, selection: Selection<'_>) -> io::Result<Value> {
-    let deadline = Instant::now() + Duration::from_secs(25);
-    read_at(
-        &repository_url(path)?,
-        token(path)?.as_deref(),
-        selection,
-        deadline,
-    )
+    let (target, token) = Target::select(path)?;
+    let api = Api::for_target(&target, token.as_deref(), Duration::from_secs(25))?;
+    read_at(&api, selection)
 }
 fn check_head(row: &Value, sha: &str) -> io::Result<()> {
     if !text(&row["head_sha"]).is_some_and(|s| s.eq_ignore_ascii_case(sha)) {
@@ -217,11 +244,9 @@ fn ready_at(api: &Api<'_>, run: u64) -> io::Result<(Value, bool)> {
     }
     Ok((json_response(response)?, false))
 }
-pub(super) fn actions_run_url(repo: &str, raw: &str) -> Option<u64> {
+pub(super) fn actions_run_url(web: &str, repo: &str, raw: &str) -> Option<u64> {
     let u = Url::parse(raw).ok()?;
-    if u.origin().ascii_serialization() != "https://github.com"
-        || !u.username().is_empty()
-        || u.password().is_some()
+    if u.origin().ascii_serialization() != web || !u.username().is_empty() || u.password().is_some()
     {
         return None;
     }
@@ -234,12 +259,7 @@ pub(super) fn actions_run_url(repo: &str, raw: &str) -> Option<u64> {
     }
     p.next()?.parse().ok().filter(|n| (1..=MAX_ID).contains(n))
 }
-fn read_at(
-    base: &str,
-    token: Option<&str>,
-    s: Selection<'_>,
-    deadline: Instant,
-) -> io::Result<Value> {
+fn read_at(api: &Api<'_>, s: Selection<'_>) -> io::Result<Value> {
     if s.number == 0
         || s.number > MAX_ID
         || s.check_run.is_none() && s.workflow_run.is_none()
@@ -255,18 +275,12 @@ fn read_at(
     if let Some(commit) = s.commit {
         require_head(commit)?
     }
-    let api = Api {
-        base,
-        token,
-        client: crate::api::client()?,
-        deadline,
-    };
     let sha = api.head(s.number)?;
     if s.commit.is_some_and(|v| !v.eq_ignore_ascii_case(&sha)) {
         return Err(invalid("The pull request head changed"));
     }
     let row = run_details(
-        &api,
+        api,
         RunSelection {
             check_run: s.check_run,
             workflow_run: s.workflow_run,
@@ -288,7 +302,7 @@ fn read_at(
 /// Only the caller's fixed numeric run IDs enter API paths; no Git subprocess is used to select the destination.
 #[derive(PartialEq, Eq)]
 pub struct RuntimeBinding {
-    slug: String,
+    target: Target,
     account: Option<(String, String)>,
 }
 impl RuntimeBinding {
@@ -297,25 +311,24 @@ impl RuntimeBinding {
         project: &crate::Project,
         raw_origin: &str,
     ) -> io::Result<Self> {
-        let slug = super::super::slug(raw_origin)
-            .ok_or_else(|| invalid("Expected one GitHub.com origin URL for the shared project"))?
-            .to_ascii_lowercase();
         let account = crate::accounts::github_primary_binding(store, project)?;
-        Ok(Self { slug, account })
+        let target = Target::from_origin(raw_origin, account.as_ref().map(|(_, refs)| refs))?;
+        Ok(Self {
+            target,
+            account: account.map(|(name, refs)| (name, refs.token_env)),
+        })
     }
     pub fn slug(&self) -> &str {
-        &self.slug
+        &self.target.slug
+    }
+    pub fn matches_host(&self, host: &str) -> bool {
+        crate::api::https_authority(host)
+            .is_ok_and(|url| url.origin().ascii_serialization() == self.target.web)
     }
     fn with_api(&self, read: impl FnOnce(&Api<'_>) -> io::Result<Value>) -> io::Result<Value> {
-        let token = match &self.account {
-            Some((_, key)) => Some(crate::accounts::required(key)?),
-            None => ["GH_TOKEN", "GITHUB_TOKEN"]
-                .iter()
-                .find_map(|key| std::env::var(key).ok().filter(|v| !v.is_empty())),
-        };
-        let base = format!("https://api.github.com/repos/{}", self.slug);
-        read(&Api::open(
-            &base,
+        let token = instance::token(self.account.as_ref().map(|(_, key)| key.as_str()))?;
+        read(&Api::for_target(
+            &self.target,
             token.as_deref(),
             Duration::from_secs(25),
         )?)
@@ -325,7 +338,8 @@ impl RuntimeBinding {
     }
     pub fn list(&self, number: u64, head: Option<&str>) -> io::Result<Value> {
         self.with_api(|api| {
-            Ok(super::observe_with(api, number, head, super::View::Paired)?.runtime(api.slug()?))
+            Ok(super::observe_with(api, number, head, super::View::Paired)?
+                .runtime(api.web, api.slug()?))
         })
     }
 }
@@ -370,7 +384,7 @@ fn run_details(api: &Api<'_>, s: RunSelection<'_>, mut sha: Option<String>) -> i
             id(&check["check_suite"]["workflow_run"]["id"])
         };
         if inferred.is_none() && text(&check["app"]["slug"]) == Some("github-actions") {
-            inferred = text(&check["details_url"]).and_then(|u| actions_run_url(repo, u));
+            inferred = text(&check["details_url"]).and_then(|u| actions_run_url(api.web, repo, u));
         }
         if !job
             && (check["status"] != "completed"

@@ -147,6 +147,8 @@ async fn paired_github_details_require_the_same_registration_origin_and_account(
         "changed",
         References {
             token_env: "RUCA_FIXTURE_DUMMY".into(),
+            github_host: None,
+            github_log_host: None,
             gitlab_host: None,
             site_env: None,
             email_env: None,

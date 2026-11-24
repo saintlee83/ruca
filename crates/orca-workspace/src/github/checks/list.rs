@@ -142,7 +142,7 @@ pub(super) fn suites(
     }
 }
 impl Report {
-    pub(super) fn runtime(&self, slug: &str) -> Value {
+    pub(super) fn runtime(&self, web: &str, slug: &str) -> Value {
         let mut names = HashSet::new();
         let mut out = Vec::new();
         for check in &self.checks {
@@ -158,7 +158,7 @@ impl Report {
             }
             if check.kind == "check_suite" {
                 row["url"] = format!(
-                    "https://github.com/{slug}/commits/{}/checks#check-suite-{}",
+                    "{web}/{slug}/commits/{}/checks#check-suite-{}",
                     self.head_sha, check.id
                 )
                 .into();
@@ -199,7 +199,7 @@ mod tests {
     fn call(base: &str) -> io::Result<Value> {
         let base = format!("{base}/repos/acme/project");
         let api = Api::open(&base, Some("fixture"), Duration::from_secs(25))?;
-        Ok(observe_with(&api, 9, Some(SHA), View::Paired)?.runtime(api.slug()?))
+        Ok(observe_with(&api, 9, Some(SHA), View::Paired)?.runtime(api.web, api.slug()?))
     }
     fn check() -> Value {
         json!({"id":81,"name":"build","status":"in_progress","head_sha":SHA,"started_at":"2026-01-02T03:04:05Z","completed_at":"0001-01-01T00:00:00Z","details_url":"https://github.com/acme/project/actions/runs/55/job/81","check_suite":{"id":17}})

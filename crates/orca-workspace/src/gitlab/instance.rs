@@ -1,34 +1,7 @@
 //! Select one HTTPS authority from owner configuration before reading its token.
 use super::*;
 
-pub fn instance_origin(host: &str) -> io::Result<Url> {
-    if host.is_empty()
-        || host.len() > 260
-        || host
-            .bytes()
-            .any(|c| !c.is_ascii_graphic() || matches!(c, b'/' | b'\\' | b'@' | b'?' | b'#' | b'%'))
-    {
-        return Err(invalid("Expected a GitLab HTTPS hostname or host:port"));
-    }
-    let url = Url::parse(&format!("https://{host}/"))
-        .map_err(|_| invalid("Invalid GitLab instance host"))?;
-    if url.host_str().is_none() || host.ends_with(':') || url.port() == Some(0) {
-        return Err(invalid("Invalid GitLab instance host or port"));
-    }
-    let dns = url.host_str().unwrap();
-    if !dns.starts_with('[')
-        && dns.split('.').any(|part| {
-            part.is_empty()
-                || part.len() > 63
-                || part.starts_with('-')
-                || part.ends_with('-')
-                || !part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-        })
-    {
-        return Err(invalid("Invalid GitLab hostname"));
-    }
-    Ok(url)
-}
+pub use crate::api::https_authority as instance_origin;
 
 pub(super) fn credentials(
     path: &Path,

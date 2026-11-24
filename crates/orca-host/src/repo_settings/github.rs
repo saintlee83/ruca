@@ -54,7 +54,7 @@ impl CheckGrants {
         let projects = Grants::open(store, paths, credentials)?;
         let mut bindings = BTreeMap::new();
         for project in &projects.0 {
-            let pinned=binding(project,store).map_err(|_|anyhow::anyhow!("Choose a registered primary Git checkout with one direct GitHub.com origin and a valid account selection"))?;
+            let pinned=binding(project,store).map_err(|_|anyhow::anyhow!("Choose a registered primary Git checkout with one direct GitHub origin matching the selected account"))?;
             bindings.insert(project.project.path.clone(), (pinned, Mutex::new(())));
         }
         Ok(Self { projects, bindings })
@@ -87,7 +87,7 @@ impl CheckGrants {
                 || target["host"]
                     .as_str()
                     .filter(|h| !h.is_empty())
-                    .is_some_and(|h| !h.eq_ignore_ascii_case("github.com"))
+                    .is_some_and(|h| !pinned.matches_host(h))
             {
                 return Err(DENIED);
             }

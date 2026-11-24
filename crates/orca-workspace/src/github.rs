@@ -36,8 +36,11 @@ fn slug(remote: &str) -> Option<&str> {
         "git://github.com/",
     ]
     .into_iter()
-    .find_map(|prefix| remote.strip_prefix(prefix))?
-    .trim_end_matches('/');
+    .find_map(|prefix| remote.strip_prefix(prefix))?;
+    remote_slug(name)
+}
+fn remote_slug(name: &str) -> Option<&str> {
+    let name = name.trim_end_matches('/');
     let name = name.strip_suffix(".git").unwrap_or(name);
     let (owner, repo) = name.split_once('/')?;
     [owner, repo]

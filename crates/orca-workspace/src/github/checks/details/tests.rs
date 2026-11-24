@@ -12,11 +12,10 @@ fn selection() -> Selection<'static> {
     }
 }
 fn read_fixture(base: &str, selection: Selection<'_>) -> io::Result<Value> {
+    let base = format!("{base}/repos/acme/test");
     read_at(
-        &format!("{base}/repos/acme/test"),
-        Some("fixture-only"),
+        &Api::open(&base, Some("fixture-only"), Duration::from_secs(25))?,
         selection,
-        Instant::now() + Duration::from_secs(25),
     )
 }
 fn pr() -> Value {
@@ -200,9 +199,19 @@ fn log_download_uses_an_independent_credential_free_request_and_rejects_redirect
         "https://token@job.actions.githubusercontent.com/log",
         "https://job.actions.githubusercontent.com:88/log",
     ] {
-        assert!(signed_url(invalid).is_none(), "{invalid}");
+        assert!(
+            signed_url(instance::PUBLIC, None, invalid).is_none(),
+            "{invalid}"
+        );
     }
-    assert!(signed_url("https://logs.blob.core.windows.net/job?sig=fixture").is_some());
+    assert!(
+        signed_url(
+            instance::PUBLIC,
+            None,
+            "https://logs.blob.core.windows.net/job?sig=fixture"
+        )
+        .is_some()
+    );
     let (status, calls) = serve_raw(
         vec![(
             302,
@@ -224,7 +233,12 @@ fn log_download_uses_an_independent_credential_free_request_and_rejects_redirect
     assert!(!calls[0].headers.contains("authorization"));
     assert!(!calls[0].headers.contains("x-github-api-version"));
     assert!(
-        actions_run_url("acme/test", "https://github.com/other/test/actions/runs/81").is_none()
+        actions_run_url(
+            instance::PUBLIC,
+            "acme/test",
+            "https://github.com/other/test/actions/runs/81"
+        )
+        .is_none()
     );
 }
 #[test]

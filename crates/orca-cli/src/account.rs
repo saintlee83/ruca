@@ -13,6 +13,12 @@ pub enum Action {
         name: String,
         #[arg(long)]
         token_env: String,
+        /// Bind GitHub checks to this HTTPS instance (host or host:port).
+        #[arg(long)]
+        github_host: Option<String>,
+        /// Exact HTTPS storage host allowed to serve signed Enterprise Actions logs.
+        #[arg(long)]
+        github_log_host: Option<String>,
         /// Bind this GitLab token to an HTTPS host (optionally host:port).
         #[arg(long)]
         gitlab_host: Option<String>,
@@ -45,6 +51,8 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
             service,
             name,
             token_env,
+            github_host,
+            github_log_host,
             gitlab_host,
             site_env,
             email_env,
@@ -55,6 +63,8 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
                 &name,
                 References {
                     token_env,
+                    github_host,
+                    github_log_host,
                     gitlab_host,
                     site_env,
                     email_env,

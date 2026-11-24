@@ -33,6 +33,12 @@ impl FromStr for Service {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct References {
+    /// Exact HTTPS authority for GitHub checks. An absent host selects GitHub.com.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_host: Option<String>,
+    /// One optional HTTPS authority allowed for signed Enterprise Actions log downloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_log_host: Option<String>,
     /// HTTPS authority for a GitLab account. Legacy or omitted values select GitLab.com.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gitlab_host: Option<String>,
@@ -46,6 +52,21 @@ pub struct References {
 }
 impl References {
     fn validate(&self, service: Service) -> io::Result<()> {
+        if self.github_host.is_some() || self.github_log_host.is_some() {
+            if service != Service::Github {
+                return Err(invalid("GitHub hosts are only valid for a GitHub account"));
+            }
+            let host =
+                crate::api::https_authority(self.github_host.as_deref().unwrap_or("github.com"))?;
+            if let Some(log) = &self.github_log_host {
+                if host.as_str() == "https://github.com/" {
+                    return Err(invalid(
+                        "Set an Enterprise GitHub host before selecting its log storage",
+                    ));
+                }
+                crate::api::https_authority(log)?;
+            }
+        }
         if let Some(host) = &self.gitlab_host {
             if service != Service::Gitlab {
                 return Err(invalid("A GitLab host can only be set on a GitLab account"));
@@ -243,7 +264,7 @@ impl Accounts {
 pub(crate) fn github_primary_binding(
     store: &Store,
     project: &Project,
-) -> io::Result<Option<(String, String)>> {
+) -> io::Result<Option<(String, References)>> {
     let catalog = store.catalog()?;
     if !catalog
         .projects
@@ -267,7 +288,7 @@ pub(crate) fn github_primary_binding(
         .get(name)
         .ok_or_else(|| invalid("Selected account no longer exists"))?;
     refs.validate(Service::Github)?;
-    Ok(Some((name.clone(), refs.token_env.clone())))
+    Ok(Some((name.clone(), refs.clone())))
 }
 
 pub(crate) fn selected(service: Service, path: &Path) -> io::Result<Option<References>> {
@@ -302,6 +323,19 @@ pub(crate) fn token(
     default_keys: &[&str],
 ) -> io::Result<Option<String>> {
     if let Some(refs) = selected(service, path)? {
+        // Every caller of this generic GitHub path uses a fixed GitHub.com endpoint.
+        if service == Service::Github
+            && refs
+                .github_host
+                .as_deref()
+                .map(crate::api::https_authority)
+                .transpose()?
+                .is_some_and(|host| host.as_str() != "https://github.com/")
+        {
+            return Err(invalid(
+                "This GitHub.com operation cannot use an Enterprise account",
+            ));
+        }
         return required(&refs.token_env).map(Some);
     }
     Ok(default_keys

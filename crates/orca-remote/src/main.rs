@@ -702,13 +702,17 @@ enum Action {
 fn github_target(pr_repo: Option<&str>) -> anyhow::Result<Option<serde_json::Value>> {
     pr_repo
         .map(|s| {
-            let (owner, repository) = s
-                .split_once('/')
-                .filter(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('/'))
-                .ok_or_else(|| anyhow::anyhow!("Expected OWNER/REPO"))?;
-            Ok::<_, anyhow::Error>(
-                serde_json::json!({"owner":owner,"repo":repository,"host":"github.com"}),
-            )
+            let parts: Vec<_> = s.split('/').collect();
+            let (host, owner, repo) = match parts.as_slice() {
+                [owner, repo] => (None, owner, repo),
+                [host, owner, repo] if !host.is_empty() => (Some(host), owner, repo),
+                _ => anyhow::bail!("Expected [HOST[:PORT]/]OWNER/REPO"),
+            };
+            anyhow::ensure!(
+                !owner.is_empty() && !repo.is_empty(),
+                "Expected [HOST[:PORT]/]OWNER/REPO"
+            );
+            Ok::<_, anyhow::Error>(serde_json::json!({"owner":owner,"repo":repo,"host":host}))
         })
         .transpose()
 }

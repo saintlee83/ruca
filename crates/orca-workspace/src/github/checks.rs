@@ -1,5 +1,6 @@
 //! Observe checks for a selected pull request head and request reruns for its completed checks.
 pub mod details;
+mod instance;
 mod list;
 mod rerun;
 use super::{PullAction, check_commit, invalid, read_json, repository_url, request, token};
@@ -119,10 +120,9 @@ fn require_head(sha: &str) -> io::Result<()> {
 }
 
 pub fn read(path: &Path, number: u64, expected: Option<&str>) -> io::Result<Report> {
-    let base = repository_url(path)?;
-    let token = token(path)?;
-    let api = details::Api::open(
-        &base,
+    let (target, token) = instance::Target::select(path)?;
+    let api = details::Api::for_target(
+        &target,
         token.as_deref(),
         std::time::Duration::from_secs(30 * 34),
     )?;
@@ -271,7 +271,7 @@ fn observe_with(
         let url = r.details_url.filter(|s| !s.is_empty()).or(r.html_url);
         let workflow_run_id = r.run_id.or_else(|| {
             url.as_deref()
-                .and_then(|u| details::actions_run_url(slug, u))
+                .and_then(|u| details::actions_run_url(api.web, slug, u))
         });
         checks.push(Check {
             runner,
@@ -329,7 +329,7 @@ fn observe_with(
         let workflow_run_id = s
             .target_url
             .as_deref()
-            .and_then(|u| details::actions_run_url(slug, u));
+            .and_then(|u| details::actions_run_url(api.web, slug, u));
         checks.push(Check {
             runner: Runner::Other,
             kind: "commit_status",
