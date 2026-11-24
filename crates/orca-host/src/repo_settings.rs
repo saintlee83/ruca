@@ -163,10 +163,11 @@ impl Grants {
         let projects = store.list().map_err(|_| DENIED)?;
         let mut matched = None;
         for grant in &self.0 {
-            if !projects
-                .iter()
-                .any(|p| p.path == grant.project.path && repo_matches(p, selector))
-            {
+            let path = selector.strip_prefix("path:").unwrap_or(selector);
+            if !projects.iter().any(|p| {
+                p.path == grant.project.path
+                    && (repo_matches(p, selector) || grant.share().supplied_path == Path::new(path))
+            }) {
                 continue;
             }
             if !store
