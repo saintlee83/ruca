@@ -122,6 +122,26 @@ impl Store {
             Ok(())
         })
     }
+    /// Remove only this approved registration, even if another client reuses the name.
+    pub fn remove_pinned_ssh_environment(
+        &self,
+        name: &str,
+        expected: &(String, Environment),
+    ) -> io::Result<bool> {
+        self.change_catalog(|c| {
+            if !c.environments.contains_key(name) {
+                return Ok(true);
+            }
+            if c.ssh_grant_ids.get(name) != Some(&expected.0)
+                || c.environments.get(name) != Some(&expected.1)
+            {
+                return Ok(false);
+            }
+            c.forget_environment(name)?;
+            Ok(true)
+        })
+    }
+
     pub fn remove_environment(&self, name: &str) -> io::Result<()> {
         self.change_catalog(|c| c.forget_environment(name))
     }

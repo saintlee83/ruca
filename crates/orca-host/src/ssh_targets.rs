@@ -14,7 +14,10 @@ use std::{
 };
 use tokio::time::timeout;
 
-pub struct Targets(BTreeMap<String, Arc<Target>>);
+pub struct Targets {
+    connections: BTreeMap<String, Arc<Target>>,
+    removals: BTreeMap<String, (String, Environment)>,
+}
 
 #[derive(Clone, Copy)]
 enum Status {
@@ -140,7 +143,20 @@ impl Target {
 }
 
 impl Targets {
-    pub fn open(store: &Store, names: Vec<String>) -> Result<Self> {
+    pub fn open(store: &Store, names: Vec<String>, remove: Vec<String>) -> Result<Self> {
+        ensure!(
+            remove.len() <= 8,
+            "Choose at most eight SSH targets for removal"
+        );
+        let mut removals = BTreeMap::new();
+        for name in remove {
+            ensure!(
+                !removals.contains_key(&name),
+                "Choose each removal target only once"
+            );
+            let registration = store.pin_ssh_environment(&name)?;
+            removals.insert(name, registration);
+        }
         ensure!(names.len() <= 8, "Choose at most eight SSH targets");
         let mut targets = BTreeMap::new();
         for name in names {
@@ -171,11 +187,48 @@ impl Targets {
                 target.maintain().await;
             });
         }
-        Ok(Self(targets))
+        Ok(Self {
+            connections: targets,
+            removals,
+        })
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+    pub fn can_connect(&self) -> bool {
+        !self.connections.is_empty()
+    }
+
+    pub fn can_remove(&self) -> bool {
+        !self.removals.is_empty()
+    }
+
+    pub async fn remove(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+        if params.as_object().is_none_or(|p| p.len() != 1) {
+            return Err(INVALID);
+        }
+        let name = params["targetId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or(INVALID)?;
+        let (name, registration) = self.removals.get_key_value(name).ok_or(DENIED)?;
+        let store = store.clone();
+        let removed = {
+            let name = name.clone();
+            let registration = registration.clone();
+            tokio::task::spawn_blocking(move || {
+                store.remove_pinned_ssh_environment(&name, &registration)
+            })
+            .await
+            .map_err(|_| DENIED)?
+            .map_err(|_| DENIED)?
+        };
+        if !removed {
+            return Err(DENIED);
+        }
+        if let Some(target) = self.connections.get(name) {
+            *target.connection.lock().await = None;
+            *target.status.lock().unwrap() = Status::Disconnected;
+        }
+        Ok(json!({"removed":true}))
     }
 
     pub async fn query(&self, method: &str, params: &Value) -> Result<Value, Fault> {
@@ -191,7 +244,7 @@ impl Targets {
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or(INVALID)?;
-        let target = self.0.get(id).ok_or(DENIED)?;
+        let target = self.connections.get(id).ok_or(DENIED)?;
         if connect {
             target.connect().await?;
         } else if !target.active().await {
@@ -208,7 +261,7 @@ impl Targets {
         if params.as_object().is_none_or(|p| p.len() != 1) {
             return Err(INVALID);
         }
-        let target = self.0.get(id).ok_or(DENIED)?;
+        let target = self.connections.get(id).ok_or(DENIED)?;
         let unavailable = (
             "ssh_connection_unavailable",
             "Connect the approved SSH runtime first",
@@ -252,12 +305,12 @@ impl Targets {
     }
 
     pub fn annotate(&self, store: &Store, rows: &mut Value) -> Result<(), Fault> {
-        if self.is_empty() {
+        if !self.can_connect() {
             return Ok(());
         }
         let current = store.pinned_ssh_environments().map_err(|_| DENIED)?;
         for row in rows["targets"].as_array_mut().ok_or(INVALID)? {
-            let Some(target) = row["id"].as_str().and_then(|id| self.0.get(id)) else {
+            let Some(target) = row["id"].as_str().and_then(|id| self.connections.get(id)) else {
                 continue;
             };
             if current.get(&target.name) != Some(&target.saved) {

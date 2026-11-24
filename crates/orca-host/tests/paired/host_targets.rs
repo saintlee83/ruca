@@ -172,6 +172,78 @@ async fn runtime_can_detect_and_refresh_installed_agent_ids_without_starting_any
 }
 
 #[tokio::test]
+async fn removing_approved_ssh_registration_preserves_offline_credentials_and_replacements()
+-> Result<()> {
+    let tmp = tempdir()?;
+    let home = tmp.path();
+    let store = Store::new(home.to_owned());
+    let credential = home.join("offline.link");
+    fs::write(&credential, "offline credential")?;
+    let saved = orca_workspace::Environment {
+        host_key: "saved key".into(),
+        pairing_file: credential.clone(),
+        ssh: Some("build.example.invalid".into()),
+    };
+    for name in ["release", "keep"] {
+        store.add_environment(name, saved.clone())?;
+    }
+    let link = home.join("hub.link");
+    let mobile = home.join("mobile.link");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.args(["--allow-remove-ssh-target", "release"]);
+    let _host = start_command(cmd, home, "127.0.0.1:0", &link, Some(&mobile), &[])?;
+    let remove = |name: &str| {
+        inspect(
+            Offer::read_file(&link).unwrap(),
+            RuntimeRequest::SshRemove {
+                target: name.into(),
+            },
+        )
+    };
+    let mut peer = super::peer::Peer::open(&link).await?;
+    let phone = orca_transport::offer::ParsedOffer::read_for(fs::File::open(&mobile)?, "mobile")?;
+    let mut phone = super::peer::Peer::authenticate(phone, false).await?;
+    assert_eq!(
+        phone
+            .call("ssh.removeTarget", json!({"targetId":"release"}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(
+            "ssh.removeTarget",
+            json!({"targetId":"release","extra":true})
+        )
+        .await?["error"]["code"],
+        "invalid_params"
+    );
+    assert_eq!(remove("keep").await?["error"]["code"], "permission_denied");
+    assert_eq!(
+        peer.call("ssh.connect", json!({"targetId":"release"}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(remove("release").await?["result"], json!({"removed":true}));
+    assert_eq!(remove("release").await?["result"], json!({"removed":true}));
+    assert_eq!(
+        store
+            .removed_ssh_labels()?
+            .get("release")
+            .map(String::as_str),
+        Some("release")
+    );
+    assert!(store.environments()?.contains_key("keep"));
+    assert_eq!(fs::read_to_string(&credential)?, "offline credential");
+    store.add_environment("release", saved)?;
+    assert_eq!(
+        remove("release").await?["error"]["code"],
+        "permission_denied"
+    );
+    assert!(store.environments()?.contains_key("release"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn terminal_capabilities_require_both_destination_grants() -> Result<()> {
     let tmp = tempdir()?;
     for (i, grants) in [

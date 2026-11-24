@@ -79,6 +79,9 @@ struct Args {
     /// Allow runtime clients to connect this saved, pinned SSH environment. May be repeated.
     #[arg(long, value_name = "NAME")]
     connect_ssh_target: Vec<String>,
+    /// Allow runtime clients to remove only this exact saved SSH registration. May be repeated.
+    #[arg(long, value_name = "NAME")]
+    allow_remove_ssh_target: Vec<String>,
     /// Allow runtime clients to list this host's registered SSH targets and WSL distributions.
     #[arg(long)]
     share_host_targets: bool,
@@ -444,7 +447,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         ) {
             if caller.is_some()
                 || !host.share_host_diagnostics
-                || host.ssh_targets.is_empty()
+                || !host.ssh_targets.can_connect()
                 || (method == "preflight.detectRemoteWindowsTerminalCapabilities"
                     && !host.share_host_targets)
             {
@@ -452,8 +455,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             } else {
                 host.ssh_targets.diagnostics(&method, &params).await
             }
+        } else if method == "ssh.removeTarget" {
+            if caller.is_some() || !host.ssh_targets.can_remove() {
+                Err(shares::DENIED)
+            } else {
+                host.ssh_targets.remove(&host.store, &params).await
+            }
         } else if matches!(method.as_str(), "ssh.connect" | "ssh.getState") {
-            if caller.is_some() || host.ssh_targets.is_empty() {
+            if caller.is_some() || !host.ssh_targets.can_connect() {
                 Err(shares::DENIED)
             } else {
                 host.ssh_targets.query(&method, &params).await
@@ -948,11 +957,17 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("jira.issueReadStream.v1"));
                     }
-                    if !worker.ssh_targets.is_empty() && result["deviceScope"] == "runtime" {
+                    if worker.ssh_targets.can_connect() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
                             .unwrap()
                             .push(json!(orca_transport::catalog::APPROVED_SSH_CONNECT));
+                    }
+                    if worker.ssh_targets.can_remove() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::APPROVED_SSH_REMOVE));
                     }
                     if worker.terminal_start.is_some() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
@@ -1071,7 +1086,11 @@ async fn serve_host(
     let listener = TcpListener::bind(args.listen).await?;
     let addr = listener.local_addr()?;
     let (id, key) = devices.identity()?;
-    let ssh_targets = ssh_targets::Targets::open(&store, args.connect_ssh_target)?;
+    let ssh_targets = ssh_targets::Targets::open(
+        &store,
+        args.connect_ssh_target,
+        args.allow_remove_ssh_target,
+    )?;
     let folders = folders::Grants::open(&store, args.share_folder, args.edit_folder)?;
     let files = shares::Shares::open(&store, &args.share_files)?;
     let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;

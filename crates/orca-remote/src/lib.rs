@@ -133,6 +133,9 @@ pub enum RuntimeRequest {
     SshState {
         target: String,
     },
+    SshRemove {
+        target: String,
+    },
     SshConnect {
         target: String,
     },
@@ -587,6 +590,10 @@ impl RuntimeRequest {
             Self::SshState { target } => {
                 ("ssh.getState", Some(serde_json::json!({"targetId":target})))
             }
+            Self::SshRemove { target } => (
+                "ssh.removeTarget",
+                Some(serde_json::json!({"targetId":target})),
+            ),
             Self::SshConnect { target } => {
                 ("ssh.connect", Some(serde_json::json!({"targetId":target})))
             }
@@ -891,6 +898,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::TerminalCreate { .. } => Some((
                 orca_transport::catalog::APPROVED_TERMINAL_CREATE,
                 "Host did not advertise an operator-approved PTY launch",
+            )),
+            RuntimeRequest::SshRemove { .. } => Some((
+                orca_transport::catalog::APPROVED_SSH_REMOVE,
+                "Host did not advertise an operator-approved SSH registration removal",
             )),
             RuntimeRequest::SshConnect { .. } => Some((
                 orca_transport::catalog::APPROVED_SSH_CONNECT,
