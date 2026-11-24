@@ -155,7 +155,7 @@ pub(crate) fn introduce(host: &Host, params: Value) -> Result<Value, Fault> {
     if root.is_nil() {
         return Err(INVALID);
     }
-    let validate = || {
+    let validate = || -> Result<(), Fault> {
         grant.current(&host.store)?;
         orca_sessions::Store::at(host.store.profile_dir())
             .and_then(|s| s.chats()?.bot(p.bot_id))
