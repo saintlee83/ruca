@@ -78,13 +78,21 @@ mod unix {
         let profile = tmp.path().join("profile");
         let store = Store::at(&profile).unwrap();
         let binary = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
+        let gate = tmp.path().join("allow-child-output");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&gate)
+                .status()
+                .unwrap()
+                .success()
+        );
         let s = store
             .start(
                 tmp.path(),
                 &[
                     "/bin/sh".into(),
                     "-c".into(),
-                    r#"(trap '' HUP; echo ready > child-ready; sleep 1; echo orphaned > unexpected-output) & echo $$; read ignored"#.into(),
+                    r#"(trap '' HUP; exec 3<>allow-child-output; echo ready > child-ready; read -r go <&3 && echo orphaned > unexpected-output) & echo $$; read ignored"#.into(),
                 ],
                 binary,
             )
@@ -110,7 +118,24 @@ mod unix {
             std::io::Error::last_os_error().raw_os_error(),
             Some(libc::ESRCH)
         );
-        thread::sleep(Duration::from_millis(1200));
+        // The child cannot produce output before the stop, even on a heavily loaded runner.
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&gate)
+            {
+                Err(e) if e.raw_os_error() == Some(libc::ENXIO) => break,
+                Ok(mut pipe) if Instant::now() >= deadline => {
+                    let _ = pipe.write_all(b"release\n");
+                    panic!("stopped terminal left its child holding the FIFO");
+                }
+                Ok(_) => thread::sleep(Duration::from_millis(20)),
+                Err(e) => panic!("failed to inspect the stopped child's FIFO: {e}"),
+            }
+        }
         assert!(!tmp.path().join("unexpected-output").exists());
         assert!(!s.transcript().unwrap().is_empty());
     }
