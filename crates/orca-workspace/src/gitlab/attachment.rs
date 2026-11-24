@@ -115,6 +115,7 @@ mod tests {
     const REF: &str = "/uploads/0123456789abcdef0123456789abcdef/report.txt";
     fn local(origin: &str) -> GitLab {
         GitLab {
+            instance: crate::gitlab::instance_origin("gitlab.com").unwrap(),
             base: reqwest::Url::parse(&format!("{origin}/api/v4/projects/org%2Ftest")).unwrap(),
             project: "org/test".into(),
             token: Some(reqwest::header::HeaderValue::from_static("local")),

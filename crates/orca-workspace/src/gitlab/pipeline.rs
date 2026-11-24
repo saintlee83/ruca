@@ -55,7 +55,7 @@ impl Pipeline {
     }
 }
 
-fn pin(mr: &Value, project: &str, iid: u64) -> io::Result<Pin> {
+fn pin(mr: &Value, instance: &Url, project: &str, iid: u64) -> io::Result<Pin> {
     let target = number(mr, "target_project_id")?;
     let source = if mr["source_project_id"].is_null() {
         None
@@ -64,9 +64,8 @@ fn pin(mr: &Value, project: &str, iid: u64) -> io::Result<Pin> {
     };
     if number(mr, "project_id")? != target
         || number(mr, "iid")? != iid
-        || !string(mr, "web_url")?.eq_ignore_ascii_case(&format!(
-            "https://gitlab.com/{project}/-/merge_requests/{iid}"
-        ))
+        || !string(mr, "web_url")?
+            .eq_ignore_ascii_case(&format!("{instance}{project}/-/merge_requests/{iid}"))
     {
         return Err(invalid(
             "GitLab returned a different target project or merge request",
@@ -109,7 +108,7 @@ impl GitLab {
         }
         let iid = self.iid(Resource::MergeRequest, selector)?;
         let read_mr = || self.show(Resource::MergeRequest, &iid.to_string());
-        let first = pin(&read_mr()?, &self.project, iid)?;
+        let first = pin(&read_mr()?, &self.instance, &self.project, iid)?;
         if expected.is_some_and(|v| !v.eq_ignore_ascii_case(&first.head)) {
             return Err(invalid("MR head differs from the expected commit"));
         }
@@ -141,7 +140,7 @@ impl GitLab {
             report["bridges"] = Value::Array(self.pipeline_rows(&base, p, true)?);
         }
         let final_mr = read_mr()?;
-        if pin(&final_mr, &self.project, iid)? != first {
+        if pin(&final_mr, &self.instance, &self.project, iid)? != first {
             return Err(invalid(
                 "MR head or selected pipeline changed during observation",
             ));

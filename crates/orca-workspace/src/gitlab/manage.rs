@@ -320,6 +320,23 @@ impl GitLab {
     }
     pub fn rate_limit(&self) -> io::Result<Value> {
         let response = self.request(Method::GET, self.account_url("user"), None)?;
+        Self::quota_snapshot(&self.instance, response)
+    }
+
+    /// The quota belongs to the selected account's instance and can be read outside a Git repository.
+    pub fn account_rate_limit(path: &Path, host: Option<&str>) -> io::Result<Value> {
+        let (instance, token) = super::instance::credentials(path, host)?;
+        let mut request = api::client()?
+            .get(instance.join("api/v4/user").map_err(io::Error::other)?)
+            .header(ACCEPT, "application/json");
+        if let Some(token) = token {
+            request = request.header("PRIVATE-TOKEN", token);
+        }
+        let response = request.send().map_err(io::Error::other)?;
+        Self::quota_snapshot(&instance, response)
+    }
+
+    fn quota_snapshot(instance: &Url, response: Response) -> io::Result<Value> {
         if !response.status().is_success()
             && response.status() != reqwest::StatusCode::TOO_MANY_REQUESTS
         {
@@ -356,7 +373,7 @@ impl GitLab {
             .map_err(io::Error::other)?
             .as_millis() as u64;
         Ok(
-            json!({"host":"gitlab.com","fetchedAt":fetched_at,"rest":rest,"limit":limit,"remaining":remaining,"resetEpochSeconds":reset}),
+            json!({"host":instance.as_str().trim_start_matches("https://").trim_end_matches('/'),"fetchedAt":fetched_at,"rest":rest,"limit":limit,"remaining":remaining,"resetEpochSeconds":reset}),
         )
     }
     /// Read at most 8 MiB of UTF-8 job output from the project's trace endpoint.
@@ -428,6 +445,7 @@ mod tests {
     use crate::github::service_test::serve;
     fn local(base: &str) -> GitLab {
         GitLab {
+            instance: crate::gitlab::instance_origin("gitlab.com").unwrap(),
             client: api::client().unwrap(),
             base: Url::parse(&format!("{base}/api/v4/projects/group%2Fproject")).unwrap(),
             project: "group/project".into(),

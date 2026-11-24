@@ -84,7 +84,7 @@ enum Command {
     Issue(issue::Issues),
     /// Inspect and update the index of a registered local Git worktree.
     Git(git::Git),
-    /// Work with issues and merge requests of a registered GitLab.com worktree.
+    /// Work with issues and merge requests on the selected GitLab instance.
     Gitlab(gitlab::Gitlab),
     /// Read and update issues on the configured Jira Cloud site.
     Jira(jira::Options),

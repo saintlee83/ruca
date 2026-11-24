@@ -33,6 +33,9 @@ impl FromStr for Service {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct References {
+    /// HTTPS authority for a GitLab account. Legacy or omitted values select GitLab.com.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gitlab_host: Option<String>,
     pub token_env: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site_env: Option<String>,
@@ -43,6 +46,12 @@ pub struct References {
 }
 impl References {
     fn validate(&self, service: Service) -> io::Result<()> {
+        if let Some(host) = &self.gitlab_host {
+            if service != Service::Gitlab {
+                return Err(invalid("A GitLab host can only be set on a GitLab account"));
+            }
+            crate::gitlab::instance_origin(host)?;
+        }
         if service == Service::Jira {
             if self.site_env.is_none() || self.email_env.is_none() {
                 return Err(invalid(

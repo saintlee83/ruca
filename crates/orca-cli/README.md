@@ -96,6 +96,7 @@ ruca account set github work --token-env WORK_GITHUB_TOKEN
 ruca account select github work
 ruca pr list
 ruca account set gitlab personal --token-env PERSONAL_GITLAB_TOKEN
+ruca account set gitlab company --gitlab-host git.example.org:8443 --token-env COMPANY_GITLAB_TOKEN
 ruca account set linear work --token-env WORK_LINEAR_KEY
 ruca account set jira work --token-env WORK_JIRA_TOKEN --email-env WORK_JIRA_EMAIL --site-env WORK_JIRA_SITE
 ruca account list --json
@@ -376,7 +377,7 @@ ruca jira attachment image ENG-123 10021 --output ./screenshot.png
 
 ## GitLab 이슈와 병합 요청
 
-`ruca gitlab`은 선택한 등록 Git 작업 트리의 `origin`에서 GitLab.com 그룹/하위 그룹과 프로젝트를 읽습니다. 기본 작업 트리는 현재 디렉터리이며 `--worktree PATH`로 선택할 수 있습니다. 공개 API는 익명으로 조회할 수 있습니다. 비공개 프로젝트 조회와 쓰기에는 해당 작업 권한이 있는 `GITLAB_TOKEN` 환경 변수를 사용합니다.
+`ruca gitlab`은 선택한 등록 Git 작업 트리의 `origin`에서 GitLab 그룹/하위 그룹과 프로젝트를 읽습니다. 기본 인스턴스는 GitLab.com입니다. 기본 작업 트리는 현재 디렉터리이며 `--worktree PATH`로 선택할 수 있습니다. 공개 API는 익명으로 조회할 수 있습니다. 비공개 프로젝트 조회와 쓰기에는 해당 작업 권한이 있는 `GITLAB_TOKEN` 환경 변수를 사용합니다.
 
 ```sh
 ruca gitlab issue list --state opened --page 1 --limit 20 --json
@@ -432,7 +433,7 @@ ruca gitlab issue attach '#42' ./build.log
 
 `labels --names`는 전체 라벨 이름을, `assignable-users --all`은 프로젝트 사용자의 ID·사용자명·표시 이름·아바타·상태를 배열로 반환합니다. 전체 조회는 100개씩 최대 100페이지까지 읽습니다. 더 큰 프로젝트에서는 `labels`와 `assignable-users`의 `--page`·`--limit`으로 개별 페이지를 읽을 수 있습니다. `rate-limit`은 현재 워크트리 계정에서 매번 새로 조회합니다. `rest`에는 한도·잔여량·초기화 시각(Unix 밀리초), `fetchedAt`에는 조회 시각(Unix 밀리초)이 들어갑니다. 한도 헤더가 없으면 `rest`는 `null`입니다. 기존 `resetEpochSeconds`는 초 단위를 유지합니다. [프로젝트 사용자 API](https://docs.gitlab.com/api/projects/#list-all-users-of-a-project) · [GitLab 할당량 응답 헤더](https://docs.gitlab.com/administration/settings/user_and_ip_rate_limits/)
 
-원본의 여섯 RPC에 해당하는 CLI 명령은 아래 표와 같습니다. Ruca는 할당량 조회를 포함해 등록된 체크아웃의 GitLab.com 원격과 계정을 사용합니다. Ruca의 `--json` 출력은 결과를 `result.labels`, `result.assignableUsers`, `result.rateLimit`처럼 명령별 키에 담습니다. 원본의 임의 호스트 선택과 별도의 `projectRef` 재지정은 지원 범위 밖입니다. [원본 RPC 입력 계약](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/source-control/gitlab-params.ts) · [원본 공개 클라이언트 형식](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/preload/api/gitlab/gitlab-api.ts)
+원본의 여섯 RPC에 해당하는 CLI 명령은 아래 표와 같습니다. 프로젝트 작업은 등록된 체크아웃과 선택된 인스턴스를 사용합니다. `rate-limit`은 체크아웃 밖에서도 프로필에서 선택한 GitLab 계정으로 조회할 수 있습니다. Ruca의 `--json` 출력은 결과를 `result.labels`, `result.assignableUsers`, `result.rateLimit`처럼 명령별 키에 담습니다. 원본 `projectRef.host`와 `projectRef.path`는 각각 `--host`, `--project-ref`에 대응합니다. [원본 RPC 입력 계약](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/source-control/gitlab-params.ts) · [원본 공개 클라이언트 형식](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/preload/api/gitlab/gitlab-api.ts)
 
 | 원본 메서드 | Ruca 명령 |
 | --- | --- |
@@ -441,7 +442,18 @@ ruca gitlab issue attach '#42' ./build.log
 | `gitlab.updateMRState` | `gitlab mr edit --state opened\|closed` |
 | `gitlab.listAssignableUsers` | `gitlab assignable-users --all` |
 | `gitlab.listLabels` | `gitlab labels --names` |
-| `gitlab.rateLimit` | `gitlab rate-limit [--force] [--host gitlab.com]` |
+| `gitlab.rateLimit` | `gitlab rate-limit [--force] [--host HOST]` |
+
+자체 호스팅 GitLab은 이름 있는 계정에 HTTPS 호스트와 전용 토큰의 환경변수 이름을 등록한 뒤 선택합니다. 운영자가 등록한 호스트와 HTTPS 포트가 API 대상입니다. Git SSH 원격의 SSH 포트는 별도로 사용할 수 있습니다. 기존 계정 설정과 기본 환경변수 `GITLAB_TOKEN`은 GitLab.com을 선택합니다. HTTPS 인스턴스 루트에서 제공되는 `/api/v4`와 `/api/graphql`을 사용합니다.
+
+```sh
+ruca account set gitlab company --gitlab-host git.example.org:8443 --token-env COMPANY_GITLAB_TOKEN
+ruca account select gitlab company --repo /work/source
+ruca gitlab --worktree /work/source --host git.example.org:8443 --project-ref group/fork issue show '#7'
+ruca gitlab --worktree /work/source --host git.example.org:8443 --project-ref 89 mr edit '!3' --ready-for-review
+```
+
+`--project-ref`는 같은 인스턴스의 프로젝트 ID, 그룹/프로젝트 경로, URL 인코딩된 경로, HTTPS 프로젝트 URL을 받습니다. Ruca는 GitLab의 프로젝트 조회 결과에서 ID·전체 경로·공개 URL을 확인하고, 이후 REST 요청에 숫자 ID, GraphQL에 확인한 전체 경로를 사용합니다. 다른 호스트 또는 포트, 경로 순회가 있는 입력, 외부 리디렉션은 거부합니다. [GitLab 프로젝트 API](https://docs.gitlab.com/api/projects/#retrieve-a-project) · [GitLab REST 경로 인코딩](https://docs.gitlab.com/api/rest/#namespaced-paths)
 
 `work-item`은 이슈와 MR마다 페이지·건수를 유지합니다. GitLab에서 전체 건수를 보내지 않고 페이지로 확인할 수도 없으면 `countsComplete`는 `false`입니다. 첨부는 8 MiB 이하의 파일을 프로젝트에 올린 뒤 해당 이슈에 링크 댓글을 게시합니다. 업로드 후 댓글을 확인할 수 없으면 오류에 업로드 ID와 다시 사용할 마크다운이 표시됩니다. [GitLab Markdown uploads API](https://docs.gitlab.com/api/project_markdown_uploads/)
 

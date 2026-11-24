@@ -10,6 +10,12 @@ use std::{io, path::PathBuf};
 pub struct Gitlab {
     #[arg(long, global = true, default_value = "active")]
     worktree: PathBuf,
+    /// Require the HTTPS host (optionally host:port) bound to this worktree's selected account.
+    #[arg(long,global=true,value_parser=host_name)]
+    host: Option<String>,
+    /// Select a project on that same instance by namespace/path, numeric ID or HTTPS project URL.
+    #[arg(long, global = true)]
+    project_ref: Option<String>,
     #[command(subcommand)]
     action: Action,
 }
@@ -53,9 +59,6 @@ enum Action {
         /// Request a fresh snapshot. This CLI always queries GitLab directly.
         #[arg(long)]
         force: bool,
-        /// Match the configured GitLab.com instance.
-        #[arg(long,value_parser=["gitlab.com"],ignore_case=true)]
-        host: Option<String>,
     },
     #[command(subcommand)]
     Job(Job),
@@ -305,15 +308,39 @@ enum Mr {
         squash: bool,
     },
 }
+fn host_name(s: &str) -> Result<String, String> {
+    orca_workspace::gitlab::instance_origin(s)
+        .map(|_| s.to_owned())
+        .map_err(|e| e.to_string())
+}
 impl Gitlab {
     pub fn run(self, store: &Store, as_json: bool) -> io::Result<()> {
+        if matches!(self.action, Action::RateLimit { .. }) {
+            if self.project_ref.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "The GitLab rate limit has no project selector",
+                ));
+            }
+            if matches!(self.worktree.to_str(), Some("active" | "current")) {
+                let data =
+                    GitLab::account_rate_limit(&std::env::current_dir()?, self.host.as_deref())?;
+                return super::print(
+                    as_json,
+                    "rateLimit",
+                    &data,
+                    [serde_json::to_string_pretty(&data)?],
+                );
+            }
+        }
         let (project, ws) = resolve_workspace(store, &self.worktree)?;
         if project.kind != ProjectKind::Git {
             return Err(io::Error::other(
                 "GitLab requires a registered Git worktree",
             ));
         }
-        let api = GitLab::for_worktree(&ws.path)?;
+        let api =
+            GitLab::for_selection(&ws.path, self.host.as_deref(), self.project_ref.as_deref())?;
         let issue = Resource::Issue;
         let mr = Resource::MergeRequest;
         let (name, data) = match self.action {
@@ -508,7 +535,7 @@ mod tests {
             vec!["mr", "edit", "!8", "--add-assignee", "alice"],
             vec!["issue", "edit", "#7", "--ready-for-review"],
             vec!["labels", "--names", "--page", "2"],
-            vec!["rate-limit", "--host", "example.invalid"],
+            vec!["rate-limit", "--host", "user@example.invalid"],
         ] {
             assert!(Cli::try_parse_from(["ruca", "gitlab"].into_iter().chain(args)).is_err());
         }

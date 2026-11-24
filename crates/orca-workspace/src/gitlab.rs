@@ -1,7 +1,9 @@
-//! GitLab.com REST API v4 for the selected worktree's origin project.
+//! GitLab API client bound to the selected account instance and worktree.
 mod attachment;
 mod field_updates;
+mod instance;
 mod manage;
+pub use instance::instance_origin;
 mod pipeline;
 mod work_items;
 use crate::{api, canonical_path, git, invalid};
@@ -17,6 +19,7 @@ use std::{io, path::Path};
 const BODY_LIMIT: usize = crate::github::MAX_REVIEW_BODY;
 pub struct GitLab {
     client: Client,
+    instance: Url,
     base: Url,
     project: String,
     token: Option<HeaderValue>,
@@ -49,34 +52,6 @@ pub struct Position {
     pub new_line: u32,
 }
 
-fn project_slug(remote: &str) -> Option<&str> {
-    let path = [
-        "https://gitlab.com/",
-        "https://gitlab.com:443/",
-        "git@gitlab.com:",
-        "ssh://git@gitlab.com/",
-        "ssh://git@gitlab.com:22/",
-    ]
-    .into_iter()
-    .find_map(|p| {
-        remote
-            .get(..p.len())
-            .filter(|v| v.eq_ignore_ascii_case(p))
-            .and_then(|_| remote.get(p.len()..))
-    })?
-    .trim_end_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
-    (path.len() <= 1024
-        && path.contains('/')
-        && path.split('/').all(|s| {
-            !s.is_empty()
-                && s.len() <= 255
-                && !s.starts_with(['.', '-'])
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        }))
-    .then_some(path)
-}
 fn body(s: &str, empty: bool) -> io::Result<()> {
     if s.len() > BODY_LIMIT || s.contains('\0') || (!empty && s.trim().is_empty()) {
         return Err(invalid(
@@ -104,41 +79,50 @@ fn discussion_id(s: &str) -> io::Result<()> {
 }
 impl GitLab {
     pub fn for_worktree(path: &Path) -> io::Result<Self> {
+        Self::for_selection(path, None, None)
+    }
+
+    pub fn for_selection(
+        path: &Path,
+        host: Option<&str>,
+        project_ref: Option<&str>,
+    ) -> io::Result<Self> {
+        let (instance, token) = instance::credentials(path, host)?;
         let output = git::git(&canonical_path(path)?)
             .args(["remote", "get-url", "origin"])
             .output()?;
         let project = std::str::from_utf8(&output.stdout)
             .ok()
             .filter(|_| output.status.success())
-            .and_then(|s| project_slug(s.trim_end_matches(['\r', '\n'])))
-            .ok_or_else(|| invalid("This worktree needs a GitLab.com origin remote"))?;
-        let mut base = Url::parse("https://gitlab.com/api/v4/projects/").unwrap();
+            .and_then(|s| instance::remote_project(&instance, s.trim_end_matches(['\r', '\n'])))
+            .ok_or_else(|| {
+                invalid("Git origin does not identify a project on the selected GitLab instance")
+            })?;
+        let mut base = instance
+            .join("api/v4/projects/")
+            .map_err(io::Error::other)?;
         base.path_segments_mut()
             .unwrap()
             .pop_if_empty()
-            .push(project);
-        let token =
-            crate::accounts::token(crate::accounts::Service::Gitlab, path, &["GITLAB_TOKEN"])?
-                .map(|s| {
-                    let mut v = HeaderValue::from_str(&s)
-                        .map_err(|_| invalid("Invalid GITLAB_TOKEN header"))?;
-                    v.set_sensitive(true);
-                    Ok::<_, io::Error>(v)
-                })
-                .transpose()?;
-        Ok(Self {
+            .push(&project);
+        let mut api = Self {
             client: api::client()?,
+            instance,
             base,
-            project: project.into(),
+            project,
             token,
-        })
+        };
+        if let Some(reference) = project_ref {
+            api.select_project(reference)?;
+        }
+        Ok(api)
     }
 
     /// Resolve a project-local IID independently of the global API record id.
     pub fn iid(&self, resource: Resource, selector: &str) -> io::Result<u64> {
         let invalid_iid = || {
             invalid(
-                "Expected a positive project IID or a matching GitLab.com issue/merge request URL",
+                "Expected a positive project IID or an issue/merge request URL for the selected GitLab project",
             )
         };
         let selector = selector.trim();
@@ -158,9 +142,7 @@ impl GitLab {
             return Ok(n);
         }
         let url = Url::parse(selector).map_err(|_| invalid_iid())?;
-        if url.scheme() != "https"
-            || url.host_str() != Some("gitlab.com")
-            || url.port().is_some()
+        if url.origin() != self.instance.origin()
             || !url.username().is_empty()
             || url.password().is_some()
         {
@@ -189,6 +171,12 @@ impl GitLab {
         url
     }
     fn request(&self, method: Method, url: Url, payload: Option<Value>) -> io::Result<Response> {
+        if url.origin() != self.base.origin()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(invalid("GitLab request would leave the selected instance"));
+        }
         if method != Method::GET && self.token.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -229,6 +217,20 @@ impl GitLab {
         let data: Value = api::read_json(self.send(method, self.url(segments), payload)?)?;
         if !data.is_object() {
             return Err(invalid("Expected a GitLab API object"));
+        }
+        // An explicit project reference was resolved once and pinned to a numeric REST project.
+        if let [resource, _iid] = segments
+            && matches!(*resource, "issues" | "merge_requests")
+            && let Some(expected) = self
+                .base
+                .path_segments()
+                .and_then(|mut path| path.next_back())
+                .and_then(|s| s.parse::<u64>().ok())
+            && data["project_id"].as_u64() != Some(expected)
+        {
+            return Err(invalid(
+                "GitLab returned an issue or merge request from a different project",
+            ));
         }
         Ok(data)
     }
@@ -480,6 +482,7 @@ mod tests {
         ))
         .unwrap();
         let api = GitLab {
+            instance: instance_origin("gitlab.com").unwrap(),
             client: api::client().unwrap(),
             base,
             project: "team/sub/project".into(),
@@ -600,7 +603,7 @@ mod tests {
             "https://gitlab.com/a/%2f",
             "https://gitlab.com/group/../z",
         ] {
-            assert!(project_slug(s).is_none());
+            assert!(instance::remote_project(&instance_origin("gitlab.com").unwrap(), s).is_none());
         }
         git(&[
             "remote",

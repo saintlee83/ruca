@@ -27,6 +27,7 @@ fn fixture(steps: Vec<Step>, expected: Option<&str>) -> io::Result<Value> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
     let api = GitLab {
+        instance: crate::gitlab::instance_origin("gitlab.com").unwrap(),
         client: api::client()?,
         base: Url::parse(&format!("http://{addr}/api/v4/projects/local%2Ftarget")).unwrap(),
         project: "local/target".into(),

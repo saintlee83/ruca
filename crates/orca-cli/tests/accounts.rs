@@ -351,3 +351,146 @@ fn registered_repository_accounts_follow_linked_checkouts_and_are_revoked_on_rem
     run(dir, &["account", "select", "jira", "--default"], true);
     assert_eq!(site(&repo, &[]), "https://ambient.atlassian.net");
 }
+
+#[test]
+fn gitlab_credentials_stay_with_the_selected_named_host_and_repository() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let profile = tmp.path().join("ruca-profile");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        )
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "fixture",
+    ]);
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        "git@code.corp.invalid:source/project.git",
+    ]);
+    let run = |dir: &std::path::Path, args: &[&str], token: bool, ok: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca"));
+        cmd.current_dir(dir)
+            .env("RUCA_HOME", &profile)
+            .env("GITLAB_TOKEN", "ambient-canary")
+            .env_remove("SCOPED_GITLAB_FIXTURE_TOKEN");
+        if token {
+            cmd.env("SCOPED_GITLAB_FIXTURE_TOKEN", "selected-canary");
+        }
+        let out = cmd.args(args).arg("--json").output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.success(), ok, "{text} {err}");
+        assert!(
+            ![text.as_str(), err.as_str()]
+                .iter()
+                .any(|s| s.contains("ambient-canary") || s.contains("selected-canary"))
+        );
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let path = repo.to_str().unwrap();
+    run(&repo, &["repo", "add", "--path", path], false, true);
+    run(
+        &repo,
+        &[
+            "account",
+            "set",
+            "gitlab",
+            "corporate",
+            "--token-env",
+            "SCOPED_GITLAB_FIXTURE_TOKEN",
+            "--gitlab-host",
+            "code.corp.invalid:8443",
+        ],
+        false,
+        true,
+    );
+    run(
+        &repo,
+        &["account", "select", "gitlab", "corporate", "--repo", path],
+        false,
+        true,
+    );
+    let error = |v: Value| v["error"]["message"].as_str().unwrap().to_owned();
+    assert!(
+        error(run(
+            &repo,
+            &["gitlab", "--host", "gitlab.com", "labels"],
+            true,
+            false
+        ))
+        .contains("does not match")
+    );
+    assert!(
+        error(run(&repo, &["gitlab", "issue", "list"], false, false))
+            .contains("SCOPED_GITLAB_FIXTURE_TOKEN")
+    );
+    assert!(
+        error(run(
+            &repo,
+            &[
+                "gitlab",
+                "--project-ref",
+                "https://elsewhere.invalid/fork/project",
+                "labels"
+            ],
+            true,
+            false
+        ))
+        .contains("selected GitLab instance")
+    );
+    git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://gitlab.com/fork/project.git",
+    ]);
+    assert!(error(run(&repo, &["gitlab", "labels"], true, false)).contains("Git origin"));
+    // A repository binding is local to that registered project. An outside process remains on GitLab.com.
+    assert!(
+        error(run(
+            tmp.path(),
+            &["gitlab", "rate-limit", "--host", "code.corp.invalid:8443"],
+            true,
+            false
+        ))
+        .contains("does not match")
+    );
+    run(
+        tmp.path(),
+        &["account", "select", "gitlab", "corporate"],
+        false,
+        true,
+    );
+    assert!(
+        error(run(
+            tmp.path(),
+            &["gitlab", "rate-limit", "--host", "code.corp.invalid:8443"],
+            false,
+            false
+        ))
+        .contains("SCOPED_GITLAB_FIXTURE_TOKEN")
+    );
+    let catalog = fs::read_to_string(profile.join("projects.json")).unwrap();
+    assert!(catalog.contains("code.corp.invalid:8443"));
+    assert!(!catalog.contains("canary"));
+}

@@ -13,6 +13,9 @@ pub enum Action {
         name: String,
         #[arg(long)]
         token_env: String,
+        /// Bind this GitLab token to an HTTPS host (optionally host:port).
+        #[arg(long)]
+        gitlab_host: Option<String>,
         #[arg(long)]
         site_env: Option<String>,
         #[arg(long)]
@@ -42,6 +45,7 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
             service,
             name,
             token_env,
+            gitlab_host,
             site_env,
             email_env,
             cloud_id_env,
@@ -51,6 +55,7 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
                 &name,
                 References {
                     token_env,
+                    gitlab_host,
                     site_env,
                     email_env,
                     cloud_id_env,
