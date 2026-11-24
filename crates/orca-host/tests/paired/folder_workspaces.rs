@@ -684,6 +684,8 @@ async fn folder_creation_registers_only_the_approved_group_directory_and_replays
     store.update_groups(vec![orca_workspace::groups::Update {
         group_id: group.id.clone(),
         name: Some("Changed group".into()),
+        hook_settings: None,
+        root_project_order: None,
         is_collapsed: None,
         tab_order: None,
         color: None,

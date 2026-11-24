@@ -104,15 +104,18 @@ impl Groups {
         self.0.values().any(|g| g.edit)
     }
     fn project(&self, row: &Group) -> Value {
-        let mut view = json!(row);
-        let fields = view.as_object_mut().unwrap();
-        fields.remove("projects");
-        if row
-            .parent_group_id
-            .as_ref()
-            .is_some_and(|id| !self.0.contains_key(id))
-        {
-            fields.insert("parentGroupId".into(), Value::Null);
+        let mut view = json!({
+            "id": row.id, "name": row.name, "createdFrom": row.created_from,
+            "createdAt": row.created_at, "updatedAt": row.updated_at,
+            "tabOrder": row.tab_order, "isCollapsed": row.is_collapsed, "color": row.color,
+            "parentPath": row.parent_path,
+            "parentGroupId": row.parent_group_id.as_ref().filter(|id| self.0.contains_key(*id))
+        });
+        if let Some(order) = row.root_project_order {
+            view["rootProjectOrder"] = order.into();
+        }
+        if let Some(settings) = &row.hook_settings {
+            view["hookSettings"] = json!(settings);
         }
         view
     }
