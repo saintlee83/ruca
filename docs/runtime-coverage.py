@@ -19,6 +19,7 @@ DISPATCHERS = (
     "crates/orca-host/src/catalog.rs",
     "crates/orca-host/src/files/create.rs",
     "crates/orca-host/src/files/inspect.rs",
+    "crates/orca-host/src/files/inspect/preview.rs",
     "crates/orca-host/src/artifacts.rs",
 )
 SCOPES = {"H": "비앱", "S": "공용", "A": "앱", "U": "미판정"}

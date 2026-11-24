@@ -187,6 +187,11 @@ async fn paired_worktrees_show_owner_metadata_and_only_active_lineage() -> Resul
             .len(),
         2
     );
+    {
+        let _creating = orca_workspace::index::activity::begin_in(&home, &project.path)?;
+        assert_eq!(detect().await?["result"]["authoritative"], false);
+    }
+    assert_eq!(detect().await?["result"]["authoritative"], true);
     store.remove(&repo_dir)?;
     store.add(&repo_dir)?;
     assert_eq!(detect().await?["error"]["code"], "permission_denied");

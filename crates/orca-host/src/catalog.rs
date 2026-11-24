@@ -111,6 +111,11 @@ impl ActiveWorktrees {
 
 pub(super) fn detected(store: &Store, project: &Project) -> Result<Value, Fault> {
     let repo = repo_id(project);
+    let busy = || {
+        orca_workspace::index::activity::mutation_in_flight(store.profile_dir(), &project.path)
+            .map_err(|_| IO)
+    };
+    let in_flight = busy()?;
     let observed = store
         .listed_workspace_metadata(project, true)
         .map_err(|_| {
@@ -156,7 +161,8 @@ pub(super) fn detected(store: &Store, project: &Project) -> Result<Value, Fault>
         }
         rows.push(row);
     }
-    Ok(json!({"repoId":repo, "source":"git", "authoritative":true, "worktrees":rows}))
+    let authoritative = !in_flight && !busy()?;
+    Ok(json!({"repoId":repo, "source":"git", "authoritative":authoritative, "worktrees":rows}))
 }
 
 fn worktree_matches(
