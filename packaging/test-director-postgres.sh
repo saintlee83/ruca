@@ -29,7 +29,8 @@ until docker exec "$container" pg_isready -q -h 127.0.0.1 -U postgres; do
 done
 
 sql() { docker exec -i "$container" psql -X -Atq -v ON_ERROR_STOP=1 -U postgres -d postgres; }
-cluster=$(sql < crates/orca-relay-edge/sql/director.sql)
+sql < crates/orca-relay-edge/sql/director.sql > /dev/null
+cluster=$(printf '%s\n' 'SELECT id FROM ruca_relay.cluster WHERE singleton' | sql)
 password=$(openssl rand -hex 32)
 sql <<SQL
 CREATE ROLE director LOGIN PASSWORD '$password';
