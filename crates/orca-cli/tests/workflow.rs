@@ -341,7 +341,9 @@ fn local_branch_changes_protect_unrelated_work_and_recover_conflicted_picks() {
     action(&["fast-forward", &topic], false);
     action(&["cherry-pick", &topic], false);
     assert_eq!(git(&["rev-parse", "CHERRY_PICK_HEAD"]), topic);
+    git(&["branch", "REVERT_HEAD", &main]);
     action(&["sequencer", "revert", "abort"], false);
+    assert_eq!(git(&["rev-parse", "CHERRY_PICK_HEAD"]), topic);
     assert_eq!(action(&["sequencer", "cherry-pick", "abort"], true), main);
     action(&["cherry-pick", &topic], false);
     fs::write(work.join("value"), "resolved\n").unwrap();
@@ -381,4 +383,81 @@ fn local_branch_changes_protect_unrelated_work_and_recover_conflicted_picks() {
     assert_eq!(git(&["rev-parse", "HEAD^"]), main);
     assert_eq!(git(&["branch", "--show-current"]), "replay");
     assert_eq!(git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn sha256_branches_and_prefixes_cannot_replace_pinned_commit_ids() {
+    let tmp = tempdir().unwrap();
+    let work = tmp.path().join("repo");
+    fs::create_dir(&work).unwrap();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(&work)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let init = git(&["init", "-q", "--object-format=sha256", "-b", "main"]);
+    if !init.status.success() {
+        let message = String::from_utf8_lossy(&init.stderr);
+        assert!(
+            message.contains("unknown option")
+                || message.contains("unsupported")
+                || message.contains("not supported"),
+            "{message}"
+        );
+        return;
+    }
+    assert!(
+        git(&[
+            "-c",
+            "user.name=Owner",
+            "-c",
+            "user.email=owner@example.invalid",
+            "commit",
+            "-qm",
+            "base",
+            "--allow-empty"
+        ])
+        .status
+        .success()
+    );
+    let fixture = git(&["rev-parse", "HEAD"]);
+    assert!(fixture.status.success());
+    let oid = std::str::from_utf8(&fixture.stdout).unwrap().trim();
+    assert_eq!(oid.len(), 64);
+    let numeric_branch = "f".repeat(40);
+    assert!(git(&["branch", &numeric_branch]).status.success());
+    json(orca(
+        tmp.path(),
+        &work,
+        &["repo", "add", "--path", ".", "--json"],
+    ));
+    for alias in [&oid[..40], &numeric_branch] {
+        assert!(
+            !orca(
+                tmp.path(),
+                &work,
+                &["git", "branch-create", "copy", "--start", alias]
+            )
+            .status
+            .success()
+        );
+        assert!(
+            !orca(tmp.path(), &work, &["git", "commit-diff", alias])
+                .status
+                .success()
+        );
+        assert!(
+            !git(&["show-ref", "--verify", "refs/heads/copy"])
+                .status
+                .success()
+        );
+    }
+    let reply = json(orca(
+        tmp.path(),
+        &work,
+        &["git", "branch-create", "pinned", "--start", oid, "--json"],
+    ));
+    assert_eq!(reply["result"]["git"]["commit"], oid);
 }

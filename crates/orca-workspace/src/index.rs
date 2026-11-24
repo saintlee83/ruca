@@ -57,7 +57,7 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
             path
         }
         GitInspect::CommitDiff { commit, path } => {
-            check_oid(commit)?;
+            let commit = pinned_commit(worktree, commit)?;
             cmd.args([
                 "show",
                 "--no-ext-diff",
@@ -131,6 +131,27 @@ fn check_oid(id: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn pinned_commit(worktree: &Path, input: &str) -> io::Result<String> {
+    check_oid(input)?;
+    let output = git::checked(
+        git::git(worktree)
+            .args([
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{input}^{{commit}}"),
+            ])
+            .output()?,
+    )?;
+    let resolved = git::git_line(&output)?;
+    if !resolved.eq_ignore_ascii_case(input) {
+        return Err(invalid(
+            "Supply the complete object ID of a commit in this repository",
+        ));
+    }
+    Ok(resolved.to_owned())
+}
+
 #[derive(Clone, Copy)]
 pub enum SequenceOperation {
     CherryPick,
@@ -159,8 +180,8 @@ pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<St
     match action {
         BranchAction::Create { name, start } => {
             git::check_branch(worktree, name)?;
-            check_oid(start)?;
-            cmd.args(["branch", "--", name, start]);
+            let start = pinned_commit(worktree, start)?;
+            cmd.args(["branch", "--", name, &start]);
             result_ref = format!("refs/heads/{name}");
         }
         BranchAction::Switch { name } => {
@@ -173,28 +194,28 @@ pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<St
             cmd.args(["switch", "--no-guess", "--", name]);
         }
         BranchAction::Detach { commit } => {
-            check_oid(commit)?;
-            cmd.args(["switch", "--detach", commit]);
+            let commit = pinned_commit(worktree, commit)?;
+            cmd.args(["switch", "--detach", &commit]);
         }
         BranchAction::FastForward { commit } => {
-            check_oid(commit)?;
-            cmd.args(["merge", "--ff-only", "--no-edit", commit]);
+            let commit = pinned_commit(worktree, commit)?;
+            cmd.args(["merge", "--ff-only", "--no-edit", &commit]);
         }
         BranchAction::CherryPick { commit } => {
-            check_oid(commit)?;
-            cmd.args(["cherry-pick", commit]);
+            let commit = pinned_commit(worktree, commit)?;
+            cmd.args(["cherry-pick", &commit]);
         }
         BranchAction::Revert { commit } => {
-            check_oid(commit)?;
-            cmd.args(["revert", "--no-edit", commit]);
+            let commit = pinned_commit(worktree, commit)?;
+            cmd.args(["revert", "--no-edit", &commit]);
         }
         BranchAction::Merge { commit } => {
-            check_oid(commit)?;
-            cmd.args(["merge", "--no-edit", commit]);
+            let commit = pinned_commit(worktree, commit)?;
+            cmd.args(["merge", "--no-edit", &commit]);
         }
         BranchAction::Rebase { base } => {
-            check_oid(base)?;
-            cmd.args(["rebase", base]);
+            let base = pinned_commit(worktree, base)?;
+            cmd.args(["rebase", &base]);
         }
         BranchAction::Continue(kind) | BranchAction::Abort(kind) => {
             let (operation, expected) = match kind {
@@ -203,16 +224,19 @@ pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<St
                 SequenceOperation::Merge => ("merge", Some("MERGE_HEAD")),
                 SequenceOperation::Rebase => ("rebase", None),
             };
-            if let Some(expected) = expected
-                && !git::git(worktree)
-                    .args(["rev-parse", "--verify", "--quiet", expected])
-                    .output()?
-                    .status
-                    .success()
-            {
-                return Err(invalid(format!(
-                    "No conflicted {operation} to resume or abort"
-                )));
+            if let Some(marker) = expected {
+                // Resolve the worktree's state file; a user branch may have the same name.
+                let output = git::checked(
+                    git::git(worktree)
+                        .args(["rev-parse", "--git-path", marker])
+                        .output()?,
+                )?;
+                let path = worktree.join(git::git_line(&output)?);
+                if !path.is_file() {
+                    return Err(invalid(format!(
+                        "No conflicted {operation} to resume or abort"
+                    )));
+                }
             }
             let step = if matches!(action, BranchAction::Continue(_)) {
                 "--continue"

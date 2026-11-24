@@ -51,7 +51,7 @@ fn utf8(bytes: &[u8]) -> io::Result<&str> {
     std::str::from_utf8(bytes).map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
 }
 
-fn git_line(bytes: &[u8]) -> io::Result<&str> {
+pub(super) fn git_line(bytes: &[u8]) -> io::Result<&str> {
     let text = utf8(bytes)?;
     Ok(text.strip_suffix('\n').unwrap_or(text))
 }
