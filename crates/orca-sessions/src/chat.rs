@@ -7,6 +7,7 @@ pub mod delegation;
 pub mod events;
 pub mod external;
 pub mod gates;
+mod gemini_acp;
 pub mod groups;
 pub(crate) mod images;
 pub mod import;
@@ -490,7 +491,7 @@ impl Chats {
         if info.account.as_ref().is_some_and(|a| !a.active) {
             return Err(accounts::revoked());
         }
-        images::validate(&self.db, id, info.provider, images)?;
+        images::validate(&self.db, id, images)?;
         let image_ids = serde_json::to_string(images)?;
         info.provider.executable()?;
         self.reconcile(id)?;
@@ -707,14 +708,19 @@ impl Chats {
                 }
             }
             Provider::Gemini => {
-                cmd.env("NO_BROWSER", "true").args([
-                    "--output-format",
-                    "stream-json",
-                    "--approval-mode",
-                    "default",
-                ]);
-                if let Some(id) = &previous {
-                    cmd.args(["--resume", id]);
+                cmd.env("NO_BROWSER", "true");
+                if matches!(prompt, images::Message::Gemini(_)) {
+                    cmd.args(["--acp", "--approval-mode", "default"]);
+                } else {
+                    cmd.args([
+                        "--output-format",
+                        "stream-json",
+                        "--approval-mode",
+                        "default",
+                    ]);
+                    if let Some(id) = &previous {
+                        cmd.args(["--resume", id]);
+                    }
                 }
             }
         }
@@ -725,7 +731,6 @@ impl Chats {
         };
         let mut input = child.stdin.take().unwrap();
         let mut stderr = child.stderr.take().unwrap();
-        let writing = thread::spawn(move || input.write_all(prompt.as_bytes()));
         let diagnostics = thread::spawn(move || {
             let mut tail = Vec::new();
             let mut tmp = [0u8; 4096];
@@ -745,6 +750,43 @@ impl Chats {
             plain_transcript(&tail)
         });
         let mut events = BufReader::new(child.stdout.take().unwrap());
+        let prompt = match prompt {
+            images::Message::Stdin(text) => text,
+            images::Message::Gemini(blocks) => {
+                let result = self.gemini_image_turn(
+                    &info,
+                    sid,
+                    previous.as_deref(),
+                    blocks,
+                    input,
+                    &mut events,
+                );
+                if result.is_err() {
+                    let _ = child.kill();
+                }
+                let status = child.wait()?;
+                let stderr = diagnostics.join().unwrap_or_default();
+                if let Err(error) = result {
+                    return if stderr.trim().is_empty() {
+                        Err(error)
+                    } else {
+                        Err(io::Error::other(format!(
+                            "Gemini ACP: {error} ({})",
+                            stderr.trim()
+                        )))
+                    };
+                }
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(io::Error::other(format!(
+                        "Gemini ACP exited with {status}: {}",
+                        stderr.trim()
+                    )))
+                };
+            }
+        };
+        let writing = thread::spawn(move || input.write_all(prompt.as_bytes()));
         let mut completed = false;
         let mut thread_id = previous.clone();
         let mut answer = String::new();

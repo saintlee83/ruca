@@ -3,7 +3,7 @@ use super::{Provider, Uuid, attachments, db_err, invalid};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader, Limits};
 use rusqlite::Connection;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     fs,
@@ -71,20 +71,7 @@ impl super::Chats {
     }
 }
 
-pub(super) fn validate(
-    db: &Connection,
-    chat: Uuid,
-    provider: Provider,
-    ids: &[Uuid],
-) -> io::Result<()> {
-    if ids.is_empty() {
-        return Ok(());
-    }
-    if provider == Provider::Gemini {
-        return Err(invalid(
-            "The Gemini text-stdin adapter does not accept image attachments",
-        ));
-    }
+pub(super) fn validate(db: &Connection, chat: Uuid, ids: &[Uuid]) -> io::Result<()> {
     if ids.len() > 4 || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
         return Err(invalid("Choose up to four different image attachments"));
     }
@@ -122,6 +109,11 @@ pub(crate) fn cleanup(session_dir: &Path) -> io::Result<()> {
     }
 }
 
+pub(super) enum Message {
+    Stdin(String),
+    Gemini(Vec<Value>),
+}
+
 pub(super) fn input(
     db: &Connection,
     chat: Uuid,
@@ -129,9 +121,9 @@ pub(super) fn input(
     ids: &[Uuid],
     prompt: String,
     session_dir: &Path,
-) -> io::Result<(String, Option<ImageFiles>)> {
+) -> io::Result<(Message, Option<ImageFiles>)> {
     if ids.is_empty() {
-        return Ok((prompt, None));
+        return Ok((Message::Stdin(prompt), None));
     }
     let mut files = match provider {
         Provider::Codex | Provider::OpenCode => {
@@ -142,8 +134,7 @@ pub(super) fn input(
                 paths: vec![],
             })
         }
-        Provider::Claude => None,
-        Provider::Gemini => return Err(invalid("Gemini image input is unavailable")),
+        Provider::Claude | Provider::Gemini => None,
     };
     let mut blocks = Vec::new();
     let mut remaining = attachments::MAX_BYTES;
@@ -166,16 +157,24 @@ pub(super) fn input(
             }
             options.open(&path)?.write_all(&image.bytes)?;
             files.paths.push(path);
+        } else if provider == Provider::Gemini {
+            blocks.push(
+                json!({"type":"image","mimeType":image.format.to_mime_type(),
+                "data":STANDARD.encode(image.bytes)}),
+            );
         } else {
             blocks.push(json!({"type":"image", "source":{"type":"base64",
                 "media_type":image.format.to_mime_type(), "data":STANDARD.encode(image.bytes)}}));
         }
     }
     if files.is_some() {
-        Ok((prompt, files))
+        Ok((Message::Stdin(prompt), files))
     } else {
         blocks.push(json!({"type":"text","text":prompt}));
+        if provider == Provider::Gemini {
+            return Ok((Message::Gemini(blocks), None));
+        }
         let message = json!({"type":"user","message":{"role":"user","content":blocks},"parent_tool_use_id":null});
-        Ok((format!("{message}\n"), None))
+        Ok((Message::Stdin(format!("{message}\n")), None))
     }
 }

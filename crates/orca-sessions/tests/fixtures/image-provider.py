@@ -15,7 +15,44 @@ opencode = "ses_imagefixture"
 if provider == "opencode2" and args[:3] == ["api", "--standalone", "session.get"]:
     print(json.dumps({"data":{"id":opencode}}))
     sys.exit(0)
-payload = sys.stdin.read()
+if provider == "gemini":
+    assert args == ["--acp", "--approval-mode", "default"]
+    def receive():
+        line = sys.stdin.readline()
+        if not line: sys.exit(0)
+        return json.loads(line)
+    def emit(**message):
+        print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
+    init = receive()
+    assert init["method"] == "initialize" and init["params"]["clientCapabilities"] == {}
+    emit(id=init["id"], result={"protocolVersion":1, "agentCapabilities":{
+        "promptCapabilities":{"image":not Path("gemini-no-images").exists()},
+        "loadSession":not Path("gemini-no-load").exists()}})
+    session = receive()
+    assert session["params"]["mcpServers"] == [] and Path(session["params"]["cwd"]).resolve() == Path.cwd()
+    resumed = session["method"] == "session/load"
+    def update(thread, text):
+        emit(method="session/update",params={"sessionId":thread,"update":{
+            "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}})
+    if resumed:
+        assert session["params"]["sessionId"] == native
+        update(native, "replayed previous answer")
+        emit(id=session["id"], result={})
+    else:
+        assert session["method"] == "session/new"
+        emit(id=session["id"], result={"sessionId":native})
+    request = receive()
+    assert request["method"] == "session/prompt" and request["params"]["sessionId"] == native
+    blocks = request["params"]["prompt"]
+    assert blocks[-1]["type"] == "text" and all(b["type"] == "image" for b in blocks[:-1])
+    prompt = blocks[-1]["text"]
+    inputs = [base64.b64decode(b["data"], validate=True) for b in blocks[:-1]]
+    mime = [b["mimeType"] for b in blocks[:-1]]
+    paths = []
+    emit(id=99, method="session/request_permission",params={"sessionId":native,"options":[]})
+    assert receive()["result"]["outcome"]["outcome"] == "cancelled"
+else:
+    payload = sys.stdin.read()
 if provider == "claude":
     assert "--input-format" in args and args[args.index("--input-format")+1] == "stream-json"
     assert args[args.index("--output-format")+1] == "stream-json" and "--verbose" in args
@@ -30,7 +67,7 @@ if provider == "claude":
     mime = [s["media_type"] for s in sources]
     paths = []
     resumed = "--resume" in args and args[args.index("--resume")+1] == native
-else:
+elif provider != "gemini":
     flag = {"codex":"--image", "opencode2":"--file"}[provider]
     paths = [Path(args[i+1]) for i,a in enumerate(args) if a == flag]
     assert paths and all(p.is_absolute() and (p.stat().st_mode&0o077)==0 for p in paths)
@@ -48,6 +85,10 @@ with Path("image-records.jsonl").open("a") as record:
     print(json.dumps({"provider":provider,"prompt":prompt,"resumed":resumed,"mime":mime,
                       "sha":[hashlib.sha256(b).hexdigest() for b in inputs],
                       "paths":list(map(str,paths))}), file=record)
+if provider == "gemini":
+    update("different" if Path("gemini-wrong-session").exists() else native, "fixture reply")
+    emit(id=request["id"], result={"stopReason":"end_turn"})
+    sys.exit(0)
 if prompt == "hold":
     deadline=time.monotonic()+30
     while not Path("release-provider").is_file() and time.monotonic()<deadline:

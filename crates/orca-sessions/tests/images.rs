@@ -79,7 +79,6 @@ fn older_chat_schema_accepts_images_and_invalid_selections_never_create_a_turn()
             vec![selected, selected],
             "four different image attachments",
         ),
-        (gemini, vec![other], "Gemini text-stdin"),
     ] {
         let error = chats
             .send_with_images(target, "describe", Path::new("unavailable-worker"), &ids)
@@ -91,7 +90,7 @@ fn older_chat_schema_accepts_images_and_invalid_selections_never_create_a_turn()
 }
 #[cfg(unix)]
 #[test]
-fn explicit_initial_and_resumed_image_turns_reach_three_offline_cli_adapters() {
+fn explicit_initial_and_resumed_image_turns_reach_four_offline_cli_adapters() {
     use serde_json::{Value, json};
     use std::{
         os::unix::fs::PermissionsExt,
@@ -104,7 +103,7 @@ fn explicit_initial_and_resumed_image_turns_reach_three_offline_cli_adapters() {
     let repo = root.path().join("workspace");
     fs::create_dir(&bin).unwrap();
     fs::create_dir(&repo).unwrap();
-    for tool in ["claude", "codex", "opencode2"] {
+    for tool in ["claude", "codex", "opencode2", "gemini"] {
         let file = bin.join(tool);
         fs::write(&file, include_bytes!("fixtures/image-provider.py")).unwrap();
         fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
@@ -135,6 +134,7 @@ fn explicit_initial_and_resumed_image_turns_reach_three_offline_cli_adapters() {
         ("codex", "codex"),
         ("claude", "claude"),
         ("opencode", "opencode2"),
+        ("gemini", "gemini"),
     ] {
         let chat = call(
             &[
@@ -213,7 +213,35 @@ fn explicit_initial_and_resumed_image_turns_reach_three_offline_cli_adapters() {
         )
         .unwrap();
         assert_eq!(record["resumed"], true);
+        assert_eq!(turn["answer"], "fixture reply");
         assert_eq!(record["sha"], json!([digest(&jpeg)]));
+        if provider == "gemini" {
+            for (marker, expected) in [
+                ("gemini-no-images", "does not support ACP image input"),
+                ("gemini-no-load", "cannot load the saved"),
+                ("gemini-wrong-session", "different session ID"),
+            ] {
+                fs::write(repo.join(marker), "").unwrap();
+                call(
+                    &[
+                        "send",
+                        &chat,
+                        "--prompt",
+                        "fixture failure",
+                        "--attach-image",
+                        &first,
+                        "--wait",
+                    ],
+                    false,
+                );
+                fs::remove_file(repo.join(marker)).unwrap();
+                let history: Value =
+                    serde_json::from_str(&call(&["history", &chat], true)).unwrap();
+                let last = history.as_array().unwrap().last().unwrap();
+                assert_eq!(last["state"], "failed");
+                assert!(last["error"].as_str().unwrap().contains(expected), "{last}");
+            }
+        }
         if provider == "codex" {
             send("hold", &[&first], false);
             let until = Instant::now() + Duration::from_secs(15);

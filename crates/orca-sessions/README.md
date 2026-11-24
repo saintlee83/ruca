@@ -415,7 +415,9 @@ Opening an existing chat database upgrades it to schema 2. Existing turns start 
 | Codex CLI | Private files supplied to `codex exec --image` or `codex exec resume --image`. |
 | Claude Code | Structured user message on stdin with ordered base64 image blocks and prompt text. [Claude streaming input](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode) |
 | OpenCode | Private files supplied with repeated `opencode run --file` arguments. [OpenCode attachment support](https://opencode.ai/docs/attachments) |
-| Gemini CLI | This adapter accepts plain text on stdin. Selecting an image returns an unsupported-input error before launch. |
+| Gemini CLI | Ordered inline image blocks and prompt text via the CLI’s Agent Client Protocol. The CLI must advertise image support and session loading for resumed turns. |
+
+Gemini image turns use `gemini --acp` with the conversation’s existing working directory. Ruca passes the selected bytes directly and cancels requests for interactive permissions. The CLI receives ordinary text, including literal `@file` strings in the prompt. When resuming, Ruca loads the saved native session ID. A CLI missing the required capabilities records a failed turn before Ruca sends its images. Text-only Gemini turns continue using the headless CLI. [Gemini CLI ACP mode](https://geminicli.com/docs/cli/acp-mode/)
 
 Choose a vision-capable provider model. For file-based adapters, Ruca creates UUID-named files inside the private turn directory and removes them when the provider exits. If the worker is interrupted, the session supervisor or subsequent chat reconciliation also attempts cleanup.
 
