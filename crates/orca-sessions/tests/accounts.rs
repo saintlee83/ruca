@@ -245,3 +245,80 @@ fn homes_are_private_disjoint_and_account_changes_are_atomic() {
     f.fail(&["chat", "send", &id, "--prompt", "fixture", "--wait"]);
     assert!(!f.path("ambient/thread").exists());
 }
+
+#[test]
+fn composio_tool_selections_persist_atomically_per_registered_bot_and_named_user() {
+    let f = Fixture::new();
+    let register = |name| {
+        f.ok(&[
+            "bot",
+            "register",
+            "--name",
+            name,
+            "--purpose",
+            "testing",
+            "--provider",
+            "codex",
+            "--cwd",
+            "work",
+        ])
+    };
+    let a = register("one");
+    let b = register("two");
+    let run = |bot: &str, user_id: &str, command: &[&str], success: bool| {
+        let mut args = vec!["bot", "composio-tools", "--bot", bot, "--user-id", user_id];
+        args.extend(command);
+        if success {
+            f.json(&args)
+        } else {
+            f.fail(&args);
+            Value::Null
+        }
+    };
+    let empty = serde_json::json!([]);
+    let expected = serde_json::json!(["MAIL_LIST", "MAIL_READ"]);
+    assert_eq!(run(&a, "user+one", &["list"], true), empty);
+    assert_eq!(
+        run(
+            &a,
+            "user+one",
+            &["set", "MAIL_READ", "MAIL_LIST", "MAIL_READ"],
+            true
+        ),
+        expected
+    );
+    assert_eq!(run(&a, "user+two", &["list"], true), empty);
+    assert_eq!(run(&b, "user+one", &["list"], true), empty);
+    run(&a, "user+two", &["set", "OTHER"], true);
+    run(&b, "user+one", &["set", "SECOND"], true);
+    run(&a, "user+one", &["set", "GOOD", "invalid/slug"], false);
+    run(&a, "user+one", &["set"], false);
+    run(
+        &a,
+        "user+one",
+        &[vec!["set"], vec!["MAIL_READ"; 101]].concat(),
+        false,
+    );
+    run(&a, "user+one,user+two", &["clear"], false);
+    run(
+        "88888888-8888-4888-a888-888888888888",
+        "user+one",
+        &["set", "MAIL_READ"],
+        false,
+    );
+    assert_eq!(run(&a, "user+one", &["list"], true), expected);
+    assert_eq!(
+        run(&a, "user+one", &["set", "CALENDAR_READ"], true),
+        serde_json::json!(["CALENDAR_READ"])
+    );
+    assert_eq!(run(&a, "user+one", &["clear"], true), empty);
+    assert_eq!(run(&a, "user+one", &["clear"], true), empty);
+    assert_eq!(
+        run(&b, "user+one", &["list"], true),
+        serde_json::json!(["SECOND"])
+    );
+    assert_eq!(
+        run(&a, "user+two", &["list"], true),
+        serde_json::json!(["OTHER"])
+    );
+}

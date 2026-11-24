@@ -152,6 +152,59 @@ impl Chats {
             .collect()
     }
 
+    pub fn composio_tools(&self, bot: Uuid, user_id: &str) -> io::Result<Vec<String>> {
+        self.bot(bot)?;
+        let user_id = orca_workspace::composio::named_user(user_id)?;
+        let stored: Option<String> = self
+            .db
+            .query_row(
+                "SELECT tools FROM bot_composio_tools WHERE bot=? AND user_id=?",
+                params![bot.to_string(), user_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        match stored {
+            Some(tools) => Ok(serde_json::from_str(&tools)?),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    pub fn set_composio_tools(
+        &self,
+        bot: Uuid,
+        user_id: &str,
+        mut tools: Vec<String>,
+    ) -> io::Result<Vec<String>> {
+        self.bot(bot)?;
+        let user_id = orca_workspace::composio::named_user(user_id)?;
+        if tools.len() > 100 {
+            return Err(invalid("Choose up to 100 Composio tool slugs"));
+        }
+        for slug in &tools {
+            orca_workspace::composio::tool_slug(slug)?;
+        }
+        tools.sort_unstable();
+        tools.dedup();
+        if tools.is_empty() {
+            self.db
+                .execute(
+                    "DELETE FROM bot_composio_tools WHERE bot=? AND user_id=?",
+                    params![bot.to_string(), user_id],
+                )
+                .map_err(db_err)?;
+        } else {
+            self.db
+                .execute(
+                    "INSERT INTO bot_composio_tools(bot,user_id,tools) VALUES(?,?,?)
+                     ON CONFLICT(bot,user_id) DO UPDATE SET tools=excluded.tools",
+                    params![bot.to_string(), user_id, serde_json::to_string(&tools)?],
+                )
+                .map_err(db_err)?;
+        }
+        Ok(tools)
+    }
+
     pub fn save_prompt(&self, bot: Uuid, name: &str, prompt: &str) -> io::Result<()> {
         self.bot(bot)?;
         let name = validate_prompt(name, prompt)?;

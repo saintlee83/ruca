@@ -1,4 +1,4 @@
-//! Discovery and hosted connection requests using the local operator's Composio project key.
+//! Tool discovery and private connected-account management using the local operator's Composio project key.
 use crate::{api, invalid};
 use reqwest::{
     Url,
@@ -68,7 +68,8 @@ fn text(value: &str, max: usize) -> io::Result<&str> {
     Ok(value)
 }
 
-fn slug(value: &str) -> io::Result<&str> {
+/// Validate an exact tool or toolkit slug for lookup or local selection.
+pub fn tool_slug(value: &str) -> io::Result<&str> {
     if !is_id(value) {
         return Err(invalid("Expected a Composio tool or toolkit slug"));
     }
@@ -83,7 +84,8 @@ fn is_id(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
-fn named_user(value: &str) -> io::Result<&str> {
+/// Validate one named Composio user as used in private account filters.
+pub fn named_user(value: &str) -> io::Result<&str> {
     let value = text(value, 256)?;
     if value.trim() != value || value.contains(',') {
         return Err(invalid("Choose a single Composio user ID"));
@@ -213,13 +215,16 @@ impl Composio {
             filters.push(("query", text(s, 512)?));
         }
         if let Some(s) = toolkit {
-            filters.push(("toolkit_slug", slug(s)?));
+            filters.push(("toolkit_slug", tool_slug(s)?));
         }
         self.list("tools", &filters, page)
     }
 
     pub fn tool(&self, name: &str) -> io::Result<Value> {
-        let data: Value = self.get(&["tools", slug(name)?], &[("toolkit_versions", "latest")])?;
+        let data: Value = self.get(
+            &["tools", tool_slug(name)?],
+            &[("toolkit_versions", "latest")],
+        )?;
         if data["slug"].as_str() != Some(name) {
             return Err(invalid("Unexpected tool in Composio response"));
         }
@@ -252,14 +257,29 @@ impl Composio {
     }
 
     pub fn connections(&self, user_id: &str, page: Page<'_>) -> io::Result<Listing<Connection>> {
+        self.private_connections(user_id, None, page)
+    }
+
+    fn private_connections(
+        &self,
+        user_id: &str,
+        account_id: Option<&str>,
+        page: Page<'_>,
+    ) -> io::Result<Listing<Connection>> {
         let user_id = named_user(user_id)?;
-        let result: Listing<Connection> = self.list(
-            "connected_accounts",
-            &[("user_ids", user_id), ("account_type", "PRIVATE")],
-            page,
-        )?;
+        let mut filters = vec![("user_ids", user_id), ("account_type", "PRIVATE")];
+        if let Some(id) = account_id {
+            if !is_id(id) {
+                return Err(invalid("Invalid Composio connected account ID"));
+            }
+            filters.push(("connected_account_ids", id));
+        }
+        let result: Listing<Connection> = self.list("connected_accounts", &filters, page)?;
         for item in &result.items {
-            if item.user_id != user_id || !is_private(&item.experimental) {
+            if item.user_id != user_id
+                || !is_private(&item.experimental)
+                || account_id.is_some_and(|id| id != item.id)
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "Composio returned a connection outside the requested user scope",
@@ -267,6 +287,45 @@ impl Composio {
             }
         }
         Ok(result)
+    }
+
+    /// Check the exact account in the user's private listing before calling the ID-only endpoint.
+    pub fn disconnect(&self, user_id: &str, account_id: &str) -> io::Result<()> {
+        let matches = self.private_connections(
+            user_id,
+            Some(account_id),
+            Page {
+                limit: 2,
+                cursor: None,
+            },
+        )?;
+        if matches.items.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Private Composio connection not found for this user",
+            ));
+        }
+        if matches.items.len() != 1 || matches.next_cursor.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Ambiguous Composio connection response",
+            ));
+        }
+        #[derive(Deserialize)]
+        struct Deleted {
+            success: bool,
+        }
+        let result: Deleted = self.send(
+            self.client
+                .delete(self.endpoint(&["connected_accounts", account_id])),
+        )?;
+        if !result.success {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Composio did not confirm connection removal",
+            ));
+        }
+        Ok(())
     }
 }
 

@@ -83,6 +83,18 @@ ruca-session chat history CHAT_UUID
 
 `bot list`는 등록된 봇을, `bot prompts BOT_UUID`는 저장된 작업을 조회합니다. 저장된 작업은 `run`으로 실행합니다. 시간에 따른 실행은 로컬 일정을, 정규화된 이벤트로 시작하는 작업은 이벤트 트리거를 사용합니다.
 
+**봇별 Composio 도구 선택**
+
+`ruca composio tools`에서 찾은 도구 식별자를 등록된 봇과 Composio 사용자별로 저장할 수 있습니다. 선택 목록은 로컬 프로필에서 유지되며 API 키 없이 읽고 변경할 수 있습니다.
+
+```sh
+ruca-session bot composio-tools --bot BOT_UUID --user-id user_123 set GMAIL_LIST_DRAFTS GMAIL_GET_DRAFT
+ruca-session bot composio-tools --bot BOT_UUID --user-id user_123 list
+ruca-session bot composio-tools --bot BOT_UUID --user-id user_123 clear
+```
+
+`set`은 식별자 형식을 검증하고 전체 목록을 한 번에 교체합니다. 최대 100개를 지정할 수 있으며 중복된 이름은 한 번만 저장합니다. 카탈로그의 현재 제공 여부는 `ruca composio tool SLUG`로 확인합니다. 목록은 선호 설정이며 연결 권한과 실제 도구 실행은 별개입니다.
+
 **봇 간 작업 위임**
 
 같은 프로필의 소유자는 발신 봇에서 수신 봇으로 가는 권한을 명시적으로 등록합니다. `bot send --type handoff`에는 발신 봇이 소유한 작업의 대화 ID와 수신 봇에 저장된 프롬프트 이름이 필요합니다. 수신 봇은 자신의 작업공간·역할과 해당 시점의 저장 프롬프트로 새 대화를 시작합니다.

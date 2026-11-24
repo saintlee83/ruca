@@ -49,6 +49,12 @@ enum Action {
         #[arg(long)]
         auth_config_id: String,
     },
+    /// Remove a private connected account belonging to the named user.
+    Disconnect {
+        account_id: String,
+        #[arg(long)]
+        user_id: String,
+    },
     /// Show private connection metadata belonging to one Composio user.
     Connections {
         #[arg(long)]
@@ -78,6 +84,13 @@ impl Options {
                 user_id,
                 auth_config_id,
             } => serde_json::to_value(client.connect_link(&user_id, &auth_config_id)?)?,
+            Action::Disconnect {
+                user_id,
+                account_id,
+            } => {
+                client.disconnect(&user_id, &account_id)?;
+                serde_json::json!({"removed": true, "user_id": user_id, "id": account_id})
+            }
             Action::Connections { user_id, paging } => {
                 serde_json::to_value(client.connections(&user_id, paging.page())?)?
             }

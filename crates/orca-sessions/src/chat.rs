@@ -136,6 +136,7 @@ impl Store {
               UNIQUE(format,source_id));
           CREATE TABLE IF NOT EXISTS chat_import_lineage(chat TEXT PRIMARY KEY,lineage TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY, cwd BLOB NOT NULL, provider TEXT NOT NULL, role TEXT NOT NULL, created INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS bot_composio_tools(bot TEXT NOT NULL,user_id TEXT NOT NULL,tools TEXT NOT NULL,PRIMARY KEY(bot,user_id));
           CREATE TABLE IF NOT EXISTS bot_prompts(bot TEXT NOT NULL,name TEXT NOT NULL,prompt TEXT NOT NULL,PRIMARY KEY(bot,name));
           CREATE TABLE IF NOT EXISTS bot_work(chat TEXT PRIMARY KEY,bot TEXT NOT NULL,title TEXT NOT NULL,created INTEGER NOT NULL,error TEXT);
           CREATE TABLE IF NOT EXISTS bot_handoff_grants(sender TEXT NOT NULL,target TEXT NOT NULL,generation TEXT NOT NULL,

@@ -199,3 +199,67 @@ fn connect_links_require_the_hosted_https_link_path() {
         assert!(!hosted_url(url));
     }
 }
+
+#[test]
+fn disconnect_checks_owner_visibility_and_exact_id_before_removing_once() {
+    let account = json!({"id":"ca_one","user_id":"user+one","status":"ACTIVE","toolkit":{"slug":"mail"},"experimental":{"account_type":"PRIVATE"}});
+    let listing = |account: &Value| ok(json!({"items":[account],"next_cursor":null}));
+    let mut replies = vec![listing(&account), ok(json!({"success":true}))];
+    for (field, value) in [
+        ("user_id", json!("other")),
+        ("experimental", json!({"account_type":"SHARED"})),
+        ("id", json!("ca_other")),
+    ] {
+        let mut other = account.clone();
+        other[field] = value;
+        replies.push(listing(&other));
+    }
+    replies.push(ok(json!({"items":[]})));
+    replies.push(ok(json!({"items":[account,account]})));
+    replies.push(ok(json!({"items":[account],"next_cursor":"more"})));
+    for result in [
+        ok(json!({"success":false})),
+        ok(json!({"account_token":"fixture-secret"})),
+        (403, "fixture-secret".into()),
+    ] {
+        replies.extend([listing(&account), result]);
+    }
+    let (_, requests) = serve(replies, |origin| {
+        let c = client(origin);
+        assert!(c.disconnect("invalid,user", "ca_one").is_err());
+        assert!(c.disconnect("user+one", "../ca_one").is_err());
+        let disconnect = || c.disconnect("user+one", "ca_one");
+        disconnect().unwrap();
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::NotFound,
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::PermissionDenied,
+        ] {
+            let error = disconnect().unwrap_err();
+            assert_eq!(error.kind(), kind);
+            assert!(!error.to_string().contains("fixture-secret"));
+        }
+    });
+    let deletes = [1, 9, 11, 13];
+    assert_eq!(requests.len(), 14);
+    for (i, request) in requests.iter().enumerate() {
+        assert!(request.headers.contains("x-api-key: local-project-key"));
+        assert!(request.bytes.is_empty());
+        if deletes.contains(&i) {
+            assert_eq!(request.method, "DELETE");
+            assert_eq!(request.target, "/api/v3/connected_accounts/ca_one");
+        } else {
+            assert_eq!(request.method, "GET");
+            assert_eq!(
+                request.target,
+                "/api/v3/connected_accounts?user_ids=user%2Bone&account_type=PRIVATE&connected_account_ids=ca_one&limit=2"
+            );
+        }
+    }
+}

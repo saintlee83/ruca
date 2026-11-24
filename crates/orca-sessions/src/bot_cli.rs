@@ -25,6 +25,15 @@ pub enum BotAction {
         #[command(subcommand)]
         command: super::group_cli::GroupCommand,
     },
+    /// Manage a named user's local Composio tool selection for this bot.
+    ComposioTools {
+        #[arg(long)]
+        bot: Uuid,
+        #[arg(long)]
+        user_id: String,
+        #[command(subcommand)]
+        command: ComposioTools,
+    },
     /// Manage facts supplied at the start of this bot’s local conversations.
     Memory {
         #[arg(long)]
@@ -248,12 +257,37 @@ fn calendar_expression(raw: String, time: Option<String>, day: Option<u8>) -> io
     Ok(format!("{frequency};BYHOUR={hour};BYMINUTE={minute}"))
 }
 
+#[derive(Subcommand)]
+pub enum ComposioTools {
+    /// Show the saved tool slugs.
+    List,
+    /// Replace the selection atomically with the given catalog slugs.
+    Set {
+        #[arg(required = true, num_args = 1..)]
+        tools: Vec<String>,
+    },
+    /// Remove this bot and user's selection.
+    Clear,
+}
+
 pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
     let chats = store.chats()?;
     match action {
         BotAction::Config { command } => super::config_cli::run(&chats, command)?,
         BotAction::Gate { bot, command } => super::gate_cli::run(&chats, bot, command)?,
         BotAction::Group { command } => super::group_cli::run(&chats, command)?,
+        BotAction::ComposioTools {
+            bot,
+            user_id,
+            command,
+        } => {
+            let tools = match command {
+                ComposioTools::List => chats.composio_tools(bot, &user_id)?,
+                ComposioTools::Set { tools } => chats.set_composio_tools(bot, &user_id, tools)?,
+                ComposioTools::Clear => chats.set_composio_tools(bot, &user_id, Vec::new())?,
+            };
+            println!("{}", serde_json::to_string_pretty(&tools)?);
+        }
         BotAction::Memory { bot, command } => super::memory_cli::run(&chats, bot, command)?,
         BotAction::Thread { bot, command } => super::item_cli::thread(&chats, bot, command)?,
         BotAction::Item { bot, command } => super::item_cli::item(&chats, bot, command)?,

@@ -440,4 +440,12 @@ ruca composio connections --user-id user_123
 ruca composio connect-link --user-id user_123 --auth-config-id ac_example
 ```
 
-`redirect_url`은 지정한 사용자에게만 전달할 만료성 링크입니다. 사용자가 직접 브라우저에서 열고 로그인을 마치면, 같은 사용자로 `connections`를 다시 조회해 출력의 `connected_account_id`와 일치하는 계정이 `ACTIVE`인지 확인합니다. 로그인과 동의는 Composio와 제공자가 처리합니다. Ruca는 브라우저 열기, 콜백 수신, 도구 실행, 연결 해제를 제공하지 않습니다. [Composio v3 로그인 링크 발급](https://docs.composio.dev/reference/v3/api-reference/connected-accounts/postConnectedAccountsLink) · [호스팅 로그인 절차](https://docs.composio.dev/docs/authentication/manually-authenticating)
+`redirect_url`은 지정한 사용자에게만 전달할 만료성 링크입니다. 사용자가 직접 브라우저에서 열고 로그인을 마치면, 같은 사용자로 `connections`를 다시 조회해 출력의 `connected_account_id`와 일치하는 계정이 `ACTIVE`인지 확인합니다. 로그인과 동의는 Composio와 제공자가 처리합니다. [Composio v3 로그인 링크 발급](https://docs.composio.dev/reference/v3/api-reference/connected-accounts/postConnectedAccountsLink) · [호스팅 로그인 절차](https://docs.composio.dev/docs/authentication/manually-authenticating)
+
+연결을 해제하려면 `connections`에서 확인한 사용자와 연결 ID를 함께 지정합니다.
+
+```sh
+ruca composio disconnect ca_example --user-id user_123
+```
+
+Ruca는 사용자, 연결 ID, 비공유 조건으로 조회한 뒤 하나의 계정이 일치하면 해당 ID를 삭제합니다. 조회와 삭제는 별도 API 요청입니다. 이 명령은 Composio에서 연결을 제거하며 제공자 측 토큰 폐기는 요청하지 않습니다. [Composio v3 연결 삭제](https://docs.composio.dev/reference/v3/api-reference/connected-accounts/deleteConnectedAccountsByNanoid)
