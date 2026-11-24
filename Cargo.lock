@@ -4331,6 +4331,7 @@ dependencies = [
  "ignore",
  "libc",
  "percent-encoding",
+ "regex-automata",
  "reqwest",
  "rustix 1.1.6",
  "rustls",

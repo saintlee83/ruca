@@ -1,0 +1,357 @@
+//! Owner-selected GitHub check details. All authenticated requests stay at the selected API repository.
+mod excerpt;
+#[cfg(test)]
+mod tests;
+
+use super::{check_commit, invalid, read_json, repository_url, token};
+use crate::github::api_request;
+use reqwest::{
+    Method, StatusCode, Url,
+    blocking::{Client, Response},
+    header::LOCATION,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    io::{self, Read},
+    path::Path,
+    time::{Duration, Instant},
+};
+
+pub struct Selection<'a> {
+    pub number: u64,
+    pub commit: Option<&'a str>,
+    pub check_run: Option<u64>,
+    pub workflow_run: Option<u64>,
+    pub name: Option<&'a str>,
+    pub url: Option<&'a str>,
+}
+
+const MAX_ID: u64 = 9_007_199_254_740_991;
+const LOG_LIMIT: u64 = 64 * 1024 * 1024;
+fn id(v: &Value) -> Option<u64> {
+    v.as_u64().filter(|n| (1..=MAX_ID).contains(n))
+}
+fn text(v: &Value) -> Option<&str> {
+    v.as_str().filter(|s| !s.is_empty())
+}
+fn deadline_error() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "Timed out loading GitHub check details",
+    )
+}
+struct Api<'a> {
+    base: &'a str,
+    token: Option<&'a str>,
+    client: Client,
+    deadline: Instant,
+}
+impl Api<'_> {
+    fn remaining(&self) -> io::Result<Duration> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(deadline_error)
+    }
+    fn response(&self, path: &str) -> io::Result<Response> {
+        api_request(
+            &self.client,
+            Method::GET,
+            &format!("{}{path}", self.base),
+            "application/vnd.github+json",
+            self.token,
+        )
+        .timeout(self.remaining()?)
+        .send()
+        .map_err(|e| {
+            if e.is_timeout() {
+                deadline_error()
+            } else {
+                io::Error::other("Could not read GitHub check details")
+            }
+        })
+    }
+    fn json(&self, path: &str) -> io::Result<Value> {
+        json_response(self.response(path)?)
+    }
+    fn head(&self, number: u64) -> io::Result<String> {
+        let pr = self.json(&format!("/pulls/{number}"))?;
+        if id(&pr["number"]) != Some(number) {
+            return Err(invalid("GitHub returned a different pull request"));
+        }
+        let sha = text(&pr["head"]["sha"])
+            .ok_or_else(|| invalid("GitHub returned no pull request head"))?;
+        check_commit(sha)?;
+        Ok(sha.to_ascii_lowercase())
+    }
+    fn log(&self, job: u64) -> io::Result<String> {
+        let response = self.response(&format!("/actions/jobs/{job}/logs"))?;
+        let response = if response.status() == StatusCode::FOUND {
+            let location = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(signed_url)
+                .ok_or_else(|| invalid("Unsupported GitHub log download location"))?;
+            // A signed blob URL is its own credential. Never forward the GitHub request or its headers.
+            fetch_signed_log(&self.client, location, self.remaining()?)?
+        } else {
+            response
+        };
+        if !response.status().is_success()
+            || response.content_length().is_some_and(|n| n > LOG_LIMIT)
+        {
+            return Err(invalid("GitHub job log is unavailable or too large"));
+        }
+        let mut bytes = Vec::new();
+        response
+            .take(LOG_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| io::Error::other("Could not read GitHub job log"))?;
+        if bytes.len() as u64 > LOG_LIMIT {
+            return Err(invalid("GitHub job log exceeds 64 MiB"));
+        }
+        Ok(excerpt::tail(&String::from_utf8_lossy(&bytes)))
+    }
+}
+fn json_response(response: Response) -> io::Result<Value> {
+    if !response.status().is_success() {
+        return Err(io::Error::other(format!(
+            "GitHub returned HTTP {}",
+            response.status().as_u16()
+        )));
+    }
+    read_json(response)
+}
+fn signed_url(raw: &str) -> Option<Url> {
+    let url = Url::parse(raw).ok()?;
+    let host = url.host_str()?;
+    (url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+        && (host.ends_with(".actions.githubusercontent.com")
+            || host.ends_with(".blob.core.windows.net")))
+    .then_some(url)
+}
+fn fetch_signed_log(client: &Client, url: Url, timeout: Duration) -> io::Result<Response> {
+    client
+        .get(url)
+        .timeout(timeout)
+        .send()
+        .map_err(|_| io::Error::other("Could not download the signed GitHub job log"))
+}
+pub fn read(path: &Path, selection: Selection<'_>) -> io::Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    read_at(
+        &repository_url(path)?,
+        token(path)?.as_deref(),
+        selection,
+        deadline,
+    )
+}
+fn check_head(row: &Value, sha: &str) -> io::Result<()> {
+    if !text(&row["head_sha"]).is_some_and(|s| s.eq_ignore_ascii_case(sha)) {
+        return Err(invalid("GitHub returned data for a different head commit"));
+    }
+    Ok(())
+}
+fn ready_at(api: &Api<'_>, run: u64) -> io::Result<(Value, bool)> {
+    let response = api.response(&format!("/check-runs/{run}"))?;
+    if response.status() == StatusCode::FORBIDDEN {
+        let body: Value = read_json(response)?;
+        if text(&body["message"]).is_some_and(|m| {
+            m.to_ascii_lowercase()
+                .contains("resource not accessible by personal access token")
+        }) {
+            return Ok((api.json(&format!("/actions/jobs/{run}"))?, true));
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "GitHub refused access to the selected check run",
+        ));
+    }
+    Ok((json_response(response)?, false))
+}
+fn actions_run_url(repo: &str, raw: &str) -> Option<u64> {
+    let u = Url::parse(raw).ok()?;
+    if u.origin().ascii_serialization() != "https://github.com"
+        || !u.username().is_empty()
+        || u.password().is_some()
+    {
+        return None;
+    }
+    let mut p = u.path_segments()?;
+    if !format!("{}/{}", p.next()?, p.next()?).eq_ignore_ascii_case(repo)
+        || p.next() != Some("actions")
+        || p.next() != Some("runs")
+    {
+        return None;
+    }
+    p.next()?.parse().ok().filter(|n| (1..=MAX_ID).contains(n))
+}
+fn read_at(
+    base: &str,
+    token: Option<&str>,
+    s: Selection<'_>,
+    deadline: Instant,
+) -> io::Result<Value> {
+    if s.number == 0
+        || s.number > MAX_ID
+        || s.check_run.is_none() && s.workflow_run.is_none()
+        || [s.check_run, s.workflow_run]
+            .into_iter()
+            .flatten()
+            .any(|v| !(1..=MAX_ID).contains(&v))
+    {
+        return Err(invalid(
+            "Select a positive PR number and a check-run or workflow-run ID",
+        ));
+    }
+    if let Some(commit) = s.commit {
+        check_commit(commit)?
+    }
+    let repo = base
+        .rsplit_once("/repos/")
+        .ok_or_else(|| invalid("Invalid GitHub repository URL"))?
+        .1;
+    let api = Api {
+        base,
+        token,
+        client: crate::api::client()?,
+        deadline,
+    };
+    let sha = api.head(s.number)?;
+    if s.commit.is_some_and(|v| !v.eq_ignore_ascii_case(&sha)) {
+        return Err(invalid("The pull request head changed"));
+    }
+    let mut check = Value::Null;
+    let mut annotations = Vec::new();
+    let mut inferred = None;
+    let mut suite = None;
+    if let Some(check_id) = s.check_run {
+        let (metadata, job) = ready_at(&api, check_id)?;
+        check = metadata;
+        if id(&check["id"]) != Some(check_id) {
+            return Err(invalid("GitHub returned a different check run"));
+        }
+        check_head(&check, &sha)?;
+        suite = id(&check["check_suite"]["id"]);
+        inferred = if job {
+            id(&check["run_id"])
+        } else {
+            id(&check["check_suite"]["workflow_run"]["id"])
+        };
+        if inferred.is_none() && text(&check["app"]["slug"]) == Some("github-actions") {
+            inferred = text(&check["details_url"]).and_then(|u| actions_run_url(repo, u));
+        }
+        if !job
+            && (check["status"] != "completed"
+                || check["output"]["annotations_count"].as_u64() != Some(0))
+            && let Ok(rows) = api.json(&format!("/check-runs/{check_id}/annotations?per_page=20"))
+            && let Some(rows) = rows.as_array()
+        {
+            annotations=rows.iter().filter(|v|v.is_object()).take(20).map(|v|json!({
+                "path":text(&v["path"]),"startLine":v["start_line"].as_i64(),"endLine":v["end_line"].as_i64(),"annotationLevel":text(&v["annotation_level"]),"title":text(&v["title"]),"message":text(&v["message"]).unwrap_or(""),"rawDetails":text(&v["raw_details"])
+            })).collect();
+        }
+    }
+    let mut jobs = Vec::new();
+    if let Some(run) = s.workflow_run.or(inferred) {
+        if inferred.is_some_and(|r| r != run) {
+            return Err(invalid("Workflow does not match the selected check run"));
+        }
+        // A forbidden/inaccessible optional jobs section is empty. Never attach a mismatched run.
+        if let Ok(workflow) = api.json(&format!("/actions/runs/{run}")) {
+            if id(&workflow["id"]) != Some(run)
+                || !text(&workflow["repository"]["full_name"])
+                    .is_some_and(|r| r.eq_ignore_ascii_case(repo))
+            {
+                return Err(invalid(
+                    "GitHub returned a different workflow or repository",
+                ));
+            }
+            check_head(&workflow, &sha)?;
+            if s.check_run.is_some()
+                && match suite {
+                    Some(suite) => id(&workflow["check_suite_id"]) != Some(suite),
+                    None => inferred != Some(run),
+                }
+            {
+                return Err(invalid("Workflow does not belong to the selected check"));
+            }
+            if let Ok(page) = api.json(&format!("/actions/runs/{run}/jobs?per_page=100")) {
+                jobs = workflow_jobs(&api, &page, run, &sha, s.name)?;
+            }
+        }
+    }
+    if api.head(s.number)? != sha {
+        return Err(invalid(
+            "The pull request head changed during check inspection",
+        ));
+    }
+    api.remaining()?;
+    let output = &check["output"];
+    Ok(
+        json!({"name":text(&check["name"]).or(s.name).unwrap_or("Check"),"status":text(&check["status"]),"conclusion":text(&check["conclusion"]),
+        "url":text(&check["html_url"]).or(s.url),"detailsUrl":text(&check["details_url"]).or(s.url),"startedAt":text(&check["started_at"]),
+        "completedAt":text(&check["completed_at"]),"title":text(&output["title"]),"summary":text(&output["summary"]),"text":text(&output["text"]),"annotations":annotations,"jobs":jobs}),
+    )
+}
+fn workflow_jobs(
+    api: &Api<'_>,
+    page: &Value,
+    run: u64,
+    sha: &str,
+    name: Option<&str>,
+) -> io::Result<Vec<Value>> {
+    let Some(rows) = page["jobs"].as_array() else {
+        return Ok(Vec::new());
+    };
+    if rows.len() > 100 {
+        return Err(invalid("Unexpected GitHub jobs page length"));
+    }
+    let exact = name.filter(|n| !n.is_empty() && rows.iter().any(|r| text(&r["name"]) == Some(*n)));
+    let mut seen = HashSet::new();
+    let mut logs = 0;
+    let mut jobs = Vec::new();
+    for row in rows
+        .iter()
+        .filter(|r| exact.is_none() || text(&r["name"]) == exact)
+    {
+        let job = id(&row["id"]).ok_or_else(|| invalid("Invalid GitHub workflow job ID"))?;
+        if !seen.insert(job) || id(&row["run_id"]) != Some(run) {
+            return Err(invalid(
+                "GitHub returned duplicate or unrelated workflow jobs",
+            ));
+        }
+        check_head(row, sha)?;
+        let steps=row["steps"].as_array().into_iter().flatten().filter(|s|s.is_object()).map(|s|json!({"name":text(&s["name"]).unwrap_or("Unnamed step"),"status":text(&s["status"]),"conclusion":text(&s["conclusion"]),"startedAt":text(&s["started_at"]),"completedAt":text(&s["completed_at"])})).collect::<Vec<_>>();
+        let failure = matches!(
+            text(&row["conclusion"]).or(text(&row["status"])),
+            Some(
+                "failure"
+                    | "failed"
+                    | "action_required"
+                    | "cancelled"
+                    | "stale"
+                    | "startup_failure"
+                    | "timed_out"
+            )
+        );
+        let (state, tail) = if failure && logs < 5 {
+            logs += 1;
+            match api.log(job) {
+                Ok(s) if s.is_empty() => ("empty", None),
+                Ok(s) => ("available", Some(s)),
+                Err(_) => ("error", None),
+            }
+        } else {
+            ("not_requested", None)
+        };
+        jobs.push(json!({"id":job,"name":text(&row["name"]).unwrap_or("Unnamed job"),"status":text(&row["status"]),"conclusion":text(&row["conclusion"]),"startedAt":text(&row["started_at"]),"completedAt":text(&row["completed_at"]),"url":text(&row["html_url"]),"steps":steps,"logState":state,"logTail":tail}));
+    }
+    Ok(jobs)
+}

@@ -81,6 +81,23 @@ fn token(path: &Path) -> io::Result<Option<String>> {
     )
 }
 
+fn api_request(
+    client: &reqwest::blocking::Client,
+    method: Method,
+    url: &str,
+    accept: &str,
+    token: Option<&str>,
+) -> reqwest::blocking::RequestBuilder {
+    let request = client
+        .request(method, url)
+        .header(ACCEPT, accept)
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    match token {
+        Some(token) => request.bearer_auth(token),
+        None => request,
+    }
+}
+
 fn request(
     method: Method,
     base: &str,
@@ -97,17 +114,11 @@ fn request(
     }
     let client = crate::api::client()?;
     let url = format!("{base}{suffix}");
-    let mut request = client
-        .request(method, url)
-        .header(ACCEPT, accept)
-        .header("X-GitHub-Api-Version", "2022-11-28");
+    let mut request = api_request(&client, method, &url, accept, token);
     if let Some(data) = body {
         request = request
             .header("Content-Type", "application/json")
             .body(serde_json::to_vec(&data)?);
-    }
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
     }
     let response = request.send().map_err(io::Error::other)?;
     if !response.status().is_success() {

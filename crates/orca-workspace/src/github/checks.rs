@@ -1,4 +1,5 @@
 //! Observe checks for a selected pull request head and request reruns for its completed checks.
+pub mod details;
 mod rerun;
 use super::{PullAction, check_commit, invalid, read_json, repository_url, request, token};
 use reqwest::Method;

@@ -36,6 +36,21 @@ enum Action {
         #[arg(long)]
         commit: Option<String>,
     },
+    /// Inspect one check or workflow on this PR head, including annotations and failed job excerpts.
+    CheckDetails {
+        number: u64,
+        #[arg(long)]
+        commit: Option<String>,
+        #[arg(long, required_unless_present = "workflow_run")]
+        check_run: Option<u64>,
+        #[arg(long, required_unless_present = "check_run")]
+        workflow_run: Option<u64>,
+        #[arg(long)]
+        check_name: Option<String>,
+        /// Display fallback URL returned by the check listing.
+        #[arg(long)]
+        url: Option<String>,
+    },
     /// Rerun completed checks for this exact head. GitHub Actions jobs share one workflow request.
     RerunChecks {
         number: u64,
@@ -424,6 +439,29 @@ impl Pull {
                             number,
                             path: &file,
                             commit: commit.as_deref(),
+                        },
+                    )?,
+                );
+            }
+            Action::CheckDetails {
+                number,
+                commit,
+                check_run,
+                workflow_run,
+                check_name,
+                url,
+            } => {
+                return display(
+                    "checkDetails",
+                    github::checks::details::read(
+                        path,
+                        github::checks::details::Selection {
+                            number,
+                            commit: commit.as_deref(),
+                            check_run,
+                            workflow_run,
+                            name: check_name.as_deref(),
+                            url: url.as_deref(),
                         },
                     )?,
                 );
