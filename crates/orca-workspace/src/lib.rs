@@ -117,6 +117,8 @@ struct Catalog {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     folder_removal_ids: BTreeMap<PathBuf, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    folder_ids: BTreeMap<PathBuf, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     folder_creations: BTreeMap<PathBuf, folders::Creation>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     accounts: BTreeMap<accounts::Service, accounts::Accounts>,
@@ -126,6 +128,7 @@ impl Catalog {
     fn remove_project(&mut self, index: usize) -> Project {
         let project = self.projects.remove(index);
         self.folder_removal_ids.remove(&project.path);
+        self.folder_ids.remove(&project.path);
         self.folder_creations.remove(&project.path);
         self.archived.remove(&project.path);
         self.repo_settings.remove(&project.path);
@@ -265,12 +268,12 @@ impl Store {
             Some(root) => Project::local(git::primary_root(root)?, ProjectKind::Git)?,
             None => Project::local(path, ProjectKind::Folder)?,
         };
-        self.update(|projects| register(projects, project))
+        self.change_catalog(|c| c.register(project))
     }
 
     pub fn add_as(&self, path: &Path, kind: ProjectKind) -> io::Result<Project> {
         let project = Project::from_path(path, kind)?;
-        self.update(|projects| register(projects, project))
+        self.change_catalog(|c| c.register(project))
     }
 
     /// An omitted destination uses a project-named directory in this fork's own profile.
@@ -478,10 +481,20 @@ impl Store {
         &self,
         change: impl FnOnce(&mut Catalog) -> io::Result<T>,
     ) -> io::Result<T> {
+        self.change_catalog_if(|catalog| Ok((change(catalog)?, true)))
+    }
+
+    fn change_catalog_if<T>(
+        &self,
+        change: impl FnOnce(&mut Catalog) -> io::Result<(T, bool)>,
+    ) -> io::Result<T> {
         let lock = self.catalog_lock()?;
         lock.lock()?;
         let mut catalog = self.catalog()?;
-        let result = change(&mut catalog)?;
+        let (result, changed) = change(&mut catalog)?;
+        if !changed {
+            return Ok(result);
+        }
         // Catalog writes can replace an account or repository registration, including away and back.
         if let Some(policy) = &mut catalog.github_check_policy {
             policy.generation = policy
@@ -561,13 +574,23 @@ fn project_index(projects: &[Project], selector: &Path) -> io::Result<usize> {
     ))
 }
 
-fn register(projects: &mut Vec<Project>, project: Project) -> io::Result<Project> {
-    if let Some(old) = projects.iter().find(|p| p.path == project.path) {
-        if old.kind != project.kind {
-            return Err(invalid("Path already registered with another project kind"));
+impl Catalog {
+    fn register(&mut self, project: Project) -> io::Result<Project> {
+        if let Some(old) = self.projects.iter().find(|p| p.path == project.path) {
+            if old.kind != project.kind {
+                return Err(invalid("Path already registered with another project kind"));
+            }
+            return Ok(old.clone());
         }
-        return Ok(old.clone());
+        // A moved record may still own the ID originally derived from this path.
+        if project.kind == ProjectKind::Folder && !self.folder_ids.is_empty() {
+            let id = folders::Folder::default_id(&project);
+            if self.folder_ids.values().any(|owned| owned == &id) {
+                self.folder_ids
+                    .insert(project.path.clone(), uuid::Uuid::new_v4().to_string());
+            }
+        }
+        self.projects.push(project.clone());
+        Ok(project)
     }
-    projects.push(project.clone());
-    Ok(project)
 }

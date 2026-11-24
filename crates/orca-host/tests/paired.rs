@@ -1562,6 +1562,9 @@ async fn exact_stop_only_terminates_the_expected_shared_pty_and_keeps_history() 
     assert_eq!(other.info()?.state, State::Running);
     Ok(())
 }
+#[path = "paired/folder_relink.rs"]
+mod folder_relink;
+
 #[path = "paired/folder_workspaces.rs"]
 mod folder_workspaces;
 

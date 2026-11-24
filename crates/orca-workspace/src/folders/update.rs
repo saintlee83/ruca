@@ -4,7 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Number, Value};
 use std::{
     io,
-    path::Path,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -75,6 +75,8 @@ fn optional_number<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Number>, D:
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Changes {
     #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub folder_path: Option<PathBuf>,
+    #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     linked_task: Option<Option<Box<LinkedTask>>>,
     #[serde(
         deserialize_with = "optional_string",
@@ -111,13 +113,70 @@ pub struct Changes {
     last_activity_at: Option<Number>,
 }
 
+impl Changes {
+    pub fn relink(path: PathBuf) -> Self {
+        Self {
+            folder_path: Some(path),
+            ..Self::default()
+        }
+    }
+}
+impl Update {
+    pub fn relink_path(&self) -> io::Result<Option<&Path>> {
+        if let Some(path) = &self.updates.folder_path
+            && self.updates
+                != (Changes {
+                    folder_path: Some(path.clone()),
+                    ..Default::default()
+                })
+        {
+            return Err(invalid(
+                "Submit the new folder path separately from metadata changes",
+            ));
+        }
+        Ok(self.updates.folder_path.as_deref())
+    }
+}
+
 impl Store {
+    pub fn update_folder_as_owner(&self, req: Update) -> io::Result<Folder> {
+        if let Some(path) = req.relink_path()? {
+            let grant = super::RelinkGrant::open(self, &req.folder_workspace_id, path, &[])?;
+            return grant.apply(self, &req);
+        }
+        self.update_folder(req, |_| true)
+    }
+
     /// Match the current registration and its write grant inside the same transaction as the patch.
     pub fn update_folder(
         &self,
         req: Update,
         permitted: impl FnOnce(&Path) -> bool,
     ) -> io::Result<Folder> {
+        self.update_folder_if(req, |_, p| permitted(&p.path))
+    }
+
+    pub fn update_folder_with_grant(
+        &self,
+        req: Update,
+        grant: &super::RemovalGrant,
+    ) -> io::Result<Folder> {
+        self.update_folder_if(req, |c, p| {
+            grant.current(&c.folder_id(p), &p.path, &c.folder_removal_ids)
+        })
+    }
+
+    fn update_folder_if(
+        &self,
+        req: Update,
+        permitted: impl FnOnce(&crate::Catalog, &crate::Project) -> bool,
+    ) -> io::Result<Folder> {
+        if req.relink_path()?.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Folder path requires a separate relocation grant",
+            ));
+        }
         if req.folder_workspace_id.is_empty() {
             return Err(invalid("Missing folder workspace ID"));
         }
@@ -137,7 +196,7 @@ impl Store {
         patch.validate()?;
         self.change_catalog(|c| {
             let mut matching = c.projects.iter().filter(|p| {
-                p.kind == ProjectKind::Folder && Folder::id(p) == req.folder_workspace_id
+                p.kind == ProjectKind::Folder && c.folder_id(p) == req.folder_workspace_id
             });
             let denied = || {
                 io::Error::new(
@@ -146,7 +205,7 @@ impl Store {
                 )
             };
             let p = matching.next().cloned().ok_or_else(denied)?;
-            if matching.next().is_some() || !permitted(&p.path) {
+            if matching.next().is_some() || !permitted(c, &p) {
                 return Err(denied());
             }
             if let Some(archived) = changes.is_archived {
@@ -166,7 +225,13 @@ impl Store {
                     .and_then(|rows| rows.get(&p.path))
                     .cloned()
                     .unwrap_or_default();
-                return Ok(Folder::from_record(&p, &m, group, archived));
+                return Ok(Folder::from_record(
+                    &p,
+                    req.folder_workspace_id,
+                    &m,
+                    group,
+                    archived,
+                ));
             }
             let m = c
                 .metadata
@@ -191,7 +256,13 @@ impl Store {
                 m.folder.last_activity_at = changes.last_activity_at;
             }
             m.folder.touch()?;
-            Ok(Folder::from_record(&p, m, group, archived))
+            Ok(Folder::from_record(
+                &p,
+                req.folder_workspace_id,
+                m,
+                group,
+                archived,
+            ))
         })
     }
 }

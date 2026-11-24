@@ -83,6 +83,9 @@ struct Args {
     /// Allow runtime pairings to update saved metadata of this registered plain folder. May be repeated.
     #[arg(long, value_name = "FOLDER")]
     edit_folder: Vec<PathBuf>,
+    /// Reconnect this exact missing folder ID to the owner-selected existing local directory.
+    #[arg(long, num_args = 2, value_names = ["FOLDER_ID","DESTINATION"], action = clap::ArgAction::Append)]
+    allow_relink_folder: Vec<String>,
     /// Permit runtime pairings to forget this exact plain-folder registration. May be repeated.
     #[arg(long, value_name = "PATH")]
     allow_remove_folder: Vec<PathBuf>,
@@ -1575,6 +1578,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("ruca.folderRemoval.v1"));
                     }
+                    if worker.folders.can_relink() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("ruca.folderRelink.v1"));
+                    }
                     if worker.folders.can_edit() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -1774,13 +1783,6 @@ async fn serve_host(
         args.allow_browse_ssh_target,
         args.allow_label_ssh_target,
     )?;
-    let folders = folders::Grants::open(
-        &store,
-        args.share_folder,
-        args.edit_folder,
-        args.allow_remove_folder,
-        args.allow_create_folder,
-    )?;
     let files = shares::Shares::open(&store, &args.share_files)?;
     let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;
     let mut git = git_inspection::Grants::open(&store, &args.share_git)?;
@@ -1793,6 +1795,15 @@ async fn serve_host(
     credentials.extend(pending_ssh.credentials().map(Some));
     credentials.extend(ssh_moves.credentials().map(Some));
     let credentials = credentials.as_slice();
+    let folders = folders::Grants::open(
+        &store,
+        args.share_folder,
+        args.edit_folder,
+        args.allow_remove_folder,
+        args.allow_create_folder,
+        args.allow_relink_folder,
+        credentials,
+    )?;
     git.allow_submodules(&store, &args.share_git_submodule, credentials)?;
     let watches = files::watch::Grants::open(&store, &args.watch_files, credentials)?;
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]

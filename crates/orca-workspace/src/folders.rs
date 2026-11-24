@@ -1,7 +1,9 @@
 //! Saved plain-folder metadata and bounded, local path-status reads.
 use crate::{Project, ProjectKind, Store, invalid, workspace_meta::Metadata};
 mod creation;
+mod relink;
 mod removal;
+pub use relink::RelinkGrant;
 mod task;
 mod update;
 use cap_fs_ext::DirExt;
@@ -19,7 +21,7 @@ use std::{
 pub(crate) use update::Fields;
 pub use update::{Changes, Update};
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Folder {
     pub id: String,
@@ -42,19 +44,20 @@ pub struct Folder {
 }
 
 impl Folder {
-    fn id(project: &Project) -> String {
+    pub(crate) fn default_id(project: &Project) -> String {
         format!("{}::{}", project.runtime_id(), project.path.display())
     }
 
     fn from_record(
         p: &Project,
+        id: String,
         m: &Metadata,
         group: Option<(String, i64)>,
         archived: bool,
     ) -> Self {
         let (project_group_id, position) = group.unzip();
         Self {
-            id: Self::id(p),
+            id,
             project_group_id,
             name: m.name.clone().unwrap_or_else(|| p.name.clone()),
             folder_path: p.path.clone(),
@@ -84,6 +87,7 @@ impl Folder {
 pub struct Folders {
     pub rows: Vec<Folder>,
     groups: BTreeMap<String, PathBuf>,
+    generations: BTreeMap<PathBuf, String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -137,18 +141,34 @@ impl Store {
                 .unwrap_or_default();
             let archived = c.archived.get(&p.path).is_some_and(|s| s.contains(&p.path));
             let entry = membership.remove(&p.path);
-            rows.push(Folder::from_record(&p, &m, entry, archived));
+            let id = c
+                .folder_ids
+                .remove(&p.path)
+                .unwrap_or_else(|| Folder::default_id(&p));
+            rows.push(Folder::from_record(&p, id, &m, entry, archived));
         }
         let groups = c
             .groups
             .into_iter()
             .filter_map(|(id, g)| g.parent_path.map(|p| (id, p)))
             .collect();
-        Ok(Folders { rows, groups })
+        Ok(Folders {
+            rows,
+            groups,
+            generations: c.folder_removal_ids,
+        })
     }
 }
 
 impl Folders {
+    pub fn restrict_to_registrations(&mut self, grants: &BTreeMap<String, RemovalGrant>) {
+        self.rows.retain(|f| {
+            grants
+                .get(&f.id)
+                .is_some_and(|g| g.current(&f.id, &f.folder_path, &self.generations))
+        });
+    }
+
     /// Resolve saved identifiers without touching the target filesystem.
     pub fn path_for<'a>(&'a self, selector: &'a Selector) -> Option<&'a Path> {
         match selector {
@@ -242,4 +262,13 @@ fn probe(path: &Path) -> io::Result<Option<&'static str>> {
         }
     }
     Ok(None)
+}
+
+impl crate::Catalog {
+    fn folder_id(&self, p: &Project) -> String {
+        self.folder_ids
+            .get(&p.path)
+            .cloned()
+            .unwrap_or_else(|| Folder::default_id(p))
+    }
 }

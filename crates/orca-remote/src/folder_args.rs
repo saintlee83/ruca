@@ -40,8 +40,11 @@ pub struct FolderUpdateArgs {
     #[arg(long, allow_hyphen_values = true)]
     id: String,
     /// Object containing the folder metadata fields to change.
-    #[arg(long,value_parser=parse_changes)]
-    updates: orca_workspace::folders::Changes,
+    #[arg(long,value_parser=parse_changes, required_unless_present="folder_path", conflicts_with="folder_path")]
+    updates: Option<orca_workspace::folders::Changes>,
+    /// Reconnect a missing folder to this existing canonical host directory.
+    #[arg(long, required_unless_present = "updates")]
+    folder_path: Option<PathBuf>,
 }
 fn parse_changes(s: &str) -> Result<orca_workspace::folders::Changes, String> {
     serde_json::from_str(s).map_err(|e| e.to_string())
@@ -51,7 +54,12 @@ impl FolderUpdateArgs {
         orca_workspace::folders::Update {
             folder_workspace_id: self.id,
             require_unique_id: Some(true),
-            updates: self.updates,
+            updates: self.updates.unwrap_or_else(|| {
+                orca_workspace::folders::Changes::relink(
+                    self.folder_path
+                        .expect("clap requires updates or folder-path"),
+                )
+            }),
         }
     }
 }

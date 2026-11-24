@@ -62,7 +62,15 @@ fn present(dir: &Dir, name: &str) -> io::Result<bool> {
     }
 }
 
-fn directory(path: &Path, plain: bool) -> io::Result<Dir> {
+pub(super) fn directory(path: &Path, plain: bool) -> io::Result<Dir> {
+    checked_directory(path, plain, false)
+}
+
+pub(super) fn relocation_directory(path: &Path) -> io::Result<Dir> {
+    checked_directory(path, true, true)
+}
+
+fn checked_directory(path: &Path, plain: bool, exclude_git_ancestors: bool) -> io::Result<Dir> {
     if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
         return Err(invalid(
             "Choose an existing absolute directory without parent traversal",
@@ -87,7 +95,8 @@ fn directory(path: &Path, plain: bool) -> io::Result<Dir> {
         if cap_std::fs::MetadataExt::file_attributes(&dir.dir_metadata()?) & 0x400 != 0 {
             return Err(denied());
         }
-        if present(&dir, ".orca-create-stage-payload")?
+        if (exclude_git_ancestors && present(&dir, ".git")?)
+            || present(&dir, ".orca-create-stage-payload")?
             || (present(&dir, "HEAD")?
                 && (present(&dir, "objects")? || present(&dir, "commondir")?))
         {
@@ -100,7 +109,7 @@ fn directory(path: &Path, plain: bool) -> io::Result<Dir> {
     Ok(dir)
 }
 
-fn id(dir: &Dir) -> io::Result<(u64, u64)> {
+pub(super) fn id(dir: &Dir) -> io::Result<(u64, u64)> {
     let m = dir.dir_metadata()?;
     Ok((m.dev(), m.ino()))
 }
@@ -265,7 +274,7 @@ impl CreationGrant {
                 catalog
                     .folder_creations
                     .insert(self.path.clone(), mark.clone());
-                catalog.projects.push(p.clone());
+                catalog.register(p.clone())?;
                 catalog
                     .groups
                     .get_mut(&self.group_id)
@@ -285,6 +294,7 @@ impl CreationGrant {
             Ok((
                 Folder::from_record(
                     &project,
+                    catalog.folder_id(&project),
                     &metadata,
                     Some((self.group_id.clone(), mark.position)),
                     false,

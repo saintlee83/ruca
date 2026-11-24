@@ -23,7 +23,20 @@ ruca folder update --id "$FOLDER_ID" --updates '{"isArchived":true}'
 
 The wire request `folderWorkspace.update` takes `folderWorkspaceId`, optional `requireUniqueId`, and an `updates` object. Valid updates cover `name`, `comment`, `workspaceStatus`, `isArchived`, `isUnread`, `isPinned`, `sortOrder`, `manualOrder` and `lastActivityAt`. An empty comment clears the note. Set `linkedTask` to a primary issue or review, or pass `null` to clear it. A primary item stores its provider (GitHub, GitLab, Linear or Jira in lowercase), type (`issue`, `pr` or `mr`), number, title, HTTP(S) URL and optional `repoId`, `linearIdentifier` and `jiraIdentifier`. These fields are catalog metadata. Ordering and activity fields accept finite numbers, including fractions. Each call checks one unique saved folder ID and commits the supplied fields together. Archiving clears the active selection if it names this folder. Updates work while a registered directory is missing. The reply contains the committed `folderWorkspace`; the peer also reads it through `folderWorkspace.list` after restart.
 
-Each runtime pairing inherits the host's explicit edit list. Mobile credentials cannot change folder metadata. This grant changes the catalog only. Requests to relocate a folder or change agent, attachment, linked-task or diff-review state are rejected in full. Supported runtime hosts advertise `ruca.folderMetadataUpdate.v1`.
+Each runtime pairing inherits the host's explicit edit list. Mobile credentials cannot change folder metadata. This grant changes the catalog only. Folder relocation has a separate grant. Requests to change agent, attachment or diff-review state are rejected in full. Supported runtime hosts advertise `ruca.folderMetadataUpdate.v1`.
+
+After moving a registered plain folder on disk, reconnect its saved ID to the new directory. The owner selects the destination explicitly. For a direct or OpenSSH runtime connection, start the host after the move and approve the exact ID and canonical destination. The host advertises `ruca.folderRelink.v1` to runtime credentials with this grant.
+
+```sh
+ruca folder update --id "$FOLDER_ID" --folder-path "$NEW_FOLDER"
+# Or grant a paired runtime the operation after moving the folder.
+ruca-host --pairing-file ./runtime.link --allow-relink-folder "$FOLDER_ID" "$NEW_FOLDER"
+ruca-remote --pairing-file ./runtime.link folder-update --id "$FOLDER_ID" --folder-path "$NEW_FOLDER"
+```
+
+Send `folderWorkspace.update` with `updates.folderPath` on its own. The original registration must be missing and the destination must be an existing local plain directory. A group with a parent directory keeps its scope. Existing project roots, the host profile, credential-containing directories, links, Git checkouts and private staging directories are protected. Windows destinations require a local drive. The operator identifies the moved folder for older catalogs that recorded only its path. The host pins the selected destination and rejects replacement or re-registration.
+
+The catalog commits the original folder ID, saved name, group position, selection, archived state, issue links and annotations together at the new path. Re-registering a new folder at the former path gives it a separate folder ID. Retrying a paired request returns its original receipt. File and terminal permissions remain scoped to their approved locations. Existing terminal sessions keep their original working directories. [Pinned Orca folder update contract](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/repositories/runtime-project-group-controller.ts)
 
 To let a runtime register an existing directory, pass `--allow-create-folder GROUP_ID EXISTING_PATH`. Each pair selects one directory and its project group. Supply the saved absolute path, with no symbolic links or junctions. A group with a saved parent directory restricts registration to that parent or its descendants. A group without a parent requires an explicit folder path. The runtime advertises `ruca.folderCreation.v1`.
 

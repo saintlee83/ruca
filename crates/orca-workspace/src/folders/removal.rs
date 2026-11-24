@@ -1,5 +1,4 @@
 //! Forget a catalog registration without touching the directory or session storage.
-use super::Folder;
 use crate::{ProjectKind, Store, invalid, project_index};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -19,6 +18,7 @@ pub struct Delete {
     pub allow_failed_archive_hook: bool,
 }
 
+#[derive(Clone)]
 pub struct RemovalGrant {
     pub folder_workspace_id: String,
     path: PathBuf,
@@ -26,6 +26,16 @@ pub struct RemovalGrant {
 }
 
 impl RemovalGrant {
+    pub(super) fn current(
+        &self,
+        id: &str,
+        path: &Path,
+        generations: &std::collections::BTreeMap<PathBuf, String>,
+    ) -> bool {
+        self.folder_workspace_id == id
+            && self.path == path
+            && generations.get(path) == Some(&self.generation)
+    }
     pub fn delete(&self, store: &Store, request: &Delete) -> io::Result<bool> {
         store.delete_folder_record(request, Some(self))
     }
@@ -41,22 +51,26 @@ fn denied() -> io::Error {
 impl Store {
     /// Allocate a generation on first approval, including for a legacy, archived or missing folder.
     pub fn pin_folder_removal(&self, path: &Path) -> io::Result<RemovalGrant> {
-        self.change_catalog(|catalog| {
+        self.change_catalog_if(|catalog| {
             let project = &catalog.projects[project_index(&catalog.projects, path)?];
             if project.kind != ProjectKind::Folder {
                 return Err(invalid("Choose a registered plain folder"));
             }
-            let id = Folder::id(project);
+            let id = catalog.folder_id(project);
+            let fresh = !catalog.folder_removal_ids.contains_key(&project.path);
             let generation = catalog
                 .folder_removal_ids
                 .entry(project.path.clone())
                 .or_insert_with(|| uuid::Uuid::new_v4().to_string())
                 .clone();
-            Ok(RemovalGrant {
-                folder_workspace_id: id,
-                path: project.path.clone(),
-                generation,
-            })
+            Ok((
+                RemovalGrant {
+                    folder_workspace_id: id,
+                    path: project.path.clone(),
+                    generation,
+                },
+                fresh,
+            ))
         })
     }
 
@@ -86,7 +100,7 @@ impl Store {
         }
         self.change_catalog(|catalog| {
             let mut rows = catalog.projects.iter().enumerate().filter(|(_, p)| {
-                p.kind == ProjectKind::Folder && Folder::id(p) == request.folder_workspace_id
+                p.kind == ProjectKind::Folder && catalog.folder_id(p) == request.folder_workspace_id
             });
             let Some((index, project)) = rows.next() else {
                 return Ok(false);

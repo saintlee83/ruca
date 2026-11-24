@@ -1,4 +1,4 @@
-use crate::{Project, ProjectKind, Store, invalid, register};
+use crate::{Project, ProjectKind, Store, invalid};
 use serde::{Deserialize, Serialize};
 use std::{io, path::PathBuf};
 
@@ -54,7 +54,7 @@ pub(super) fn register_import(
 ) -> io::Result<Project> {
     let new = project.kind == ProjectKind::Git
         && !catalog.projects.iter().any(|p| p.path == project.path);
-    let project = register(&mut catalog.projects, project)?;
+    let project = catalog.register(project)?;
     if new && !links.is_empty() {
         let names: std::collections::BTreeSet<_> = links
             .iter()

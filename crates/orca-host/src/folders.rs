@@ -1,20 +1,21 @@
 use crate::shares::{DENIED, Fault, INVALID};
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use orca_workspace::{
     Store,
-    folders::{Create, CreationGrant, Delete, RemovalGrant, Selector, Update},
+    folders::{Create, CreationGrant, Delete, RelinkGrant, RemovalGrant, Selector, Update},
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
 };
 
 pub(super) struct Grants {
-    readable: BTreeSet<PathBuf>,
-    writable: BTreeSet<PathBuf>,
+    readable: BTreeMap<String, RemovalGrant>,
+    writable: BTreeMap<String, RemovalGrant>,
     removals: BTreeMap<String, RemovalGrant>,
     creates: Vec<CreationGrant>,
+    relinks: Vec<RelinkGrant>,
 }
 
 impl Grants {
@@ -24,13 +25,24 @@ impl Grants {
         writes: Vec<PathBuf>,
         removes: Vec<PathBuf>,
         creates: Vec<String>,
+        relocations: Vec<String>,
+        credentials: &[Option<&Path>],
     ) -> Result<Self> {
         let mut grants = Self {
-            readable: BTreeSet::new(),
-            writable: BTreeSet::new(),
+            readable: BTreeMap::new(),
+            writable: BTreeMap::new(),
             removals: BTreeMap::new(),
             creates: Vec::new(),
+            relinks: Vec::new(),
         };
+        for pair in relocations.chunks_exact(2) {
+            grants.relinks.push(RelinkGrant::open(
+                store,
+                &pair[0],
+                Path::new(&pair[1]),
+                credentials,
+            )?);
+        }
         for pair in creates.chunks_exact(2) {
             grants.creates.push(CreationGrant::open(
                 store,
@@ -45,27 +57,18 @@ impl Grants {
         if reads.is_empty() && writes.is_empty() {
             return Ok(grants);
         }
-        let folders = store.folders()?;
         for (path, write) in reads
             .into_iter()
             .map(|p| (p, false))
             .chain(writes.into_iter().map(|p| (p, true)))
         {
-            let path = std::path::absolute(path)?;
-            let path = if folders.rows.iter().any(|f| f.folder_path == path) {
-                path
-            } else {
-                orca_workspace::canonical_path(&path).unwrap_or(path)
-            };
-            ensure!(
-                folders.rows.iter().any(|f| f.folder_path == path),
-                "Choose the saved path of a registered plain folder: {}",
-                path.display()
-            );
+            let pin = store.pin_folder_removal(&path)?;
             if write {
-                grants.writable.insert(path.clone());
+                grants
+                    .writable
+                    .insert(pin.folder_workspace_id.clone(), pin.clone());
             }
-            grants.readable.insert(path);
+            grants.readable.insert(pin.folder_workspace_id.clone(), pin);
         }
         Ok(grants)
     }
@@ -80,6 +83,10 @@ impl Grants {
 
     pub fn can_edit(&self) -> bool {
         !self.writable.is_empty()
+    }
+
+    pub fn can_relink(&self) -> bool {
+        !self.relinks.is_empty()
     }
 
     pub fn query(&self, store: &Store, method: &str, params: Value) -> Result<Value, Fault> {
@@ -129,17 +136,39 @@ impl Grants {
             return Ok(json!({"deleted":deleted}));
         }
         if method == "folderWorkspace.update" {
-            if !self.can_edit() {
+            if !self.can_edit() && !self.can_relink() {
                 return Err(DENIED);
             }
             let patch: Update = serde_json::from_value(params).map_err(|_| INVALID)?;
-            let folder = store
-                .update_folder(patch, |path| self.writable.contains(path))
-                .map_err(|e| match e.kind() {
+            if let Some(to) = patch.relink_path().map_err(|_| INVALID)? {
+                let grant = self
+                    .relinks
+                    .iter()
+                    .find(|g| g.matches(&patch.folder_workspace_id, to))
+                    .ok_or(DENIED)?;
+                let folder = grant.apply(store, &patch).map_err(|e| match e.kind() {
                     std::io::ErrorKind::PermissionDenied => DENIED,
+                    std::io::ErrorKind::AlreadyExists => (
+                        "folder_conflict",
+                        "Original path or destination conflicts with the folder registration",
+                    ),
                     std::io::ErrorKind::InvalidInput => INVALID,
-                    _ => ("internal_error", "Could not update folder catalog"),
+                    _ => ("internal_error", "Could not reconnect folder registration"),
                 })?;
+                return Ok(json!({"folderWorkspace":folder}));
+            }
+            let grant = self
+                .writable
+                .get(&patch.folder_workspace_id)
+                .ok_or(DENIED)?;
+            let folder =
+                store
+                    .update_folder_with_grant(patch, grant)
+                    .map_err(|e| match e.kind() {
+                        std::io::ErrorKind::PermissionDenied => DENIED,
+                        std::io::ErrorKind::InvalidInput => INVALID,
+                        _ => ("internal_error", "Could not update folder catalog"),
+                    })?;
             return Ok(json!({"folderWorkspace":folder}));
         }
         if self.readable.is_empty() {
@@ -148,9 +177,7 @@ impl Grants {
         let mut folders = store
             .folders()
             .map_err(|_| ("internal_error", "Could not read folder catalog"))?;
-        folders
-            .rows
-            .retain(|f| self.readable.contains(&f.folder_path));
+        folders.restrict_to_registrations(&self.readable);
         if method == "folderWorkspace.list" {
             if !params.as_object().is_some_and(|p| p.is_empty()) {
                 return Err(INVALID);

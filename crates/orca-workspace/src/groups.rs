@@ -1,6 +1,4 @@
-use super::{
-    Catalog, Project, ProjectKind, Store, directory, git, invalid, project_index, register,
-};
+use super::{Catalog, Project, ProjectKind, Store, directory, git, invalid, project_index};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -214,7 +212,7 @@ impl Store {
             };
             let mut imported = Vec::new();
             for p in selected {
-                let p = register(&mut c.projects, p)?;
+                let p = c.register(p)?;
                 if let Some(id) = &group
                     && !c.groups.values().any(|g| g.projects.contains(&p.path))
                 {

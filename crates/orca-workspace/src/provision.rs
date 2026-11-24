@@ -102,7 +102,7 @@ impl Store {
             publish(temp.path(), &target)?;
             let _ = temp.keep();
             published = true;
-            catalog.projects.push(project.clone());
+            catalog.register(project.clone())?;
             Ok(project)
         })
         .map_err(|e| {

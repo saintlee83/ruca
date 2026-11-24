@@ -19,7 +19,7 @@ pub enum Action {
 pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
     match action {
         Action::Update(args) => {
-            let folder = store.update_folder(args.request(), |_| true)?;
+            let folder = store.update_folder_as_owner(args.request())?;
             super::print(json, "folderWorkspace", &folder, [&folder.id])
         }
         Action::Create(args) => {
