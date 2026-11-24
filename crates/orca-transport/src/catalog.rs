@@ -161,6 +161,7 @@ pub fn disk_signature(text: &str) -> String {
 }
 
 /// Connection-scoped creation of a new binary file with an end-to-end digest.
+pub const CHAT_ATTACHMENT_READ: &str = "ruca.chatAttachmentRead.v1";
 pub const CHAT_UPLOAD: &str = "ruca.chatAttachmentUpload.v1";
 pub const CHAT_UPLOAD_CHUNK: usize = 64 * 1024;
 pub const CHAT_UPLOAD_MAX: u64 = 8 * 1024 * 1024;

@@ -552,6 +552,20 @@ enum Action {
         #[arg(long)]
         path: String,
     },
+    /// Read a PNG or JPEG by the opaque path from its upload receipt.
+    ChatAttachmentPreview {
+        path: String,
+    },
+    /// Read bytes by the opaque attachment path. Supply a previous snapshot to pin the body.
+    ChatAttachmentRange {
+        path: String,
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        #[arg(long,default_value_t=65536,value_parser=clap::value_parser!(u32).range(1..=65536))]
+        length: u32,
+        #[arg(long)]
+        snapshot: Option<String>,
+    },
     /// Upload a local file to one approved chat. The receipt includes its attachment ID.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     ChatUpload {
@@ -992,6 +1006,18 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             archived: include_archived,
             limit,
+        },
+        Action::ChatAttachmentPreview { path } => RuntimeRequest::ChatAttachmentPreview { path },
+        Action::ChatAttachmentRange {
+            path,
+            offset,
+            length,
+            snapshot,
+        } => RuntimeRequest::ChatAttachmentRange {
+            path,
+            offset,
+            length,
+            snapshot,
         },
         Action::AutomaticWorkStatus => RuntimeRequest::AutomaticWorkStatus,
         Action::AutomaticWorkResume => RuntimeRequest::AutomaticWorkResume,

@@ -110,5 +110,54 @@ async fn chat_upload_is_bound_to_the_conversation_connection_and_committed_diges
     assert!(chats.read_attachment(private, id, 0, 1).is_err());
     assert!(chats.history(chat, None, 20)?.is_empty());
     assert_eq!(chats.attachments(chat)?.len(), 1);
+    let reference = r["result"]["path"].as_str().unwrap();
+    let read = "agentSessionAttachment.readTextChunk";
+    let preview = "agentSessionAttachment.read";
+    let range = |path: &str, offset, length| json!({"path":path,"offset":offset,"length":length});
+    assert_eq!(
+        b.call(read, range(reference, 1, 2)).await?["error"]["code"],
+        "permission_denied"
+    );
+    let reader = home.path().join("reader.link");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.arg("--share-chat-attachments").arg(chat.to_string());
+    let _reader = start_command(cmd, home.path(), "127.0.0.1:0", &reader, None, &[])?;
+    let mut client = Peer::open(&reader).await?;
+    assert_eq!(
+        client.call(begin, start(chat, 1)).await?["error"]["code"],
+        "permission_denied"
+    );
+    let reply = client.call(read, range(reference, 65536, 13)).await?;
+    assert_eq!(
+        reply["result"],
+        json!({"snapshot":hash,"size":data.len(),"bytesRead":13,"eof":true,"contentBase64":STANDARD.encode(&data[65536..])})
+    );
+    let mut wrong = range(reference, 0, 100);
+    wrong["expectedSnapshot"] = "0".repeat(64).into();
+    assert_eq!(
+        client.call(read, wrong).await?["error"]["code"],
+        "attachment_changed"
+    );
+    for path in ["/etc/passwd", &format!("ruca-attachment:{private}/{id}")] {
+        assert_eq!(
+            client.call(read, range(path, 0, 10)).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    assert_eq!(
+        client.call(preview, json!({"path":reference})).await?["error"]["code"],
+        "attachment_preview_unavailable"
+    );
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQcGj4DwADRAHgMqq/hAAAAABJRU5ErkJggg==";
+    let bytes = STANDARD.decode(png)?;
+    let file = chats.attachment_start(chat, "preview.png", bytes.len() as u64, None)?;
+    chats.attachment_append(chat, file.id, 0, &bytes)?;
+    chats.attachment_commit(chat, file.id)?;
+    let p = format!("ruca-attachment:{chat}/{}", file.id);
+    let r = client.call(preview, json!({"path":p})).await?;
+    assert_eq!(
+        r["result"],
+        json!({"content":png,"isBinary":true,"isImage":true,"mimeType":"image/png"})
+    );
     Ok(())
 }

@@ -106,6 +106,15 @@ pub enum RuntimeRequest {
     FolderUpdate(orca_workspace::folders::Update),
     Projects,
     ProjectSetups,
+    ChatAttachmentPreview {
+        path: String,
+    },
+    ChatAttachmentRange {
+        path: String,
+        offset: u64,
+        length: u32,
+        snapshot: Option<String>,
+    },
     AutomaticWorkStatus,
     AutomaticWorkResume,
     HostPlatform,
@@ -600,6 +609,22 @@ impl RuntimeRequest {
             }
             Self::EnvironmentDoctor { path } => {
                 ("environment.doctor", Some(serde_json::json!({"path":path})))
+            }
+            Self::ChatAttachmentPreview { path } => (
+                "agentSessionAttachment.read",
+                Some(serde_json::json!({"path":path})),
+            ),
+            Self::ChatAttachmentRange {
+                path,
+                offset,
+                length,
+                snapshot,
+            } => {
+                let mut p = serde_json::json!({"path":path,"offset":offset,"length":length});
+                if let Some(v) = snapshot {
+                    p["expectedSnapshot"] = v.into();
+                }
+                ("agentSessionAttachment.readTextChunk", Some(p))
             }
             Self::AutomaticWorkStatus => ("runtime.automaticWork.status", None),
             Self::AutomaticWorkResume => ("runtime.automaticWork.resume", None),

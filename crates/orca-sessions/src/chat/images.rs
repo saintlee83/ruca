@@ -46,6 +46,31 @@ fn load(db: &Connection, chat: Uuid, id: Uuid, remaining: u64) -> io::Result<Ima
     Ok(Image { format, bytes })
 }
 
+fn verify_pixels(image: &Image) -> io::Result<()> {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    let mut reader = ImageReader::with_format(Cursor::new(&image.bytes), image.format);
+    reader.limits(limits);
+    reader
+        .decode()
+        .map_err(|_| invalid("Invalid image or image dimensions exceed the decoder limits"))?;
+    Ok(())
+}
+impl super::Chats {
+    pub fn attachment_preview(
+        &self,
+        chat: Uuid,
+        id: Uuid,
+        limit: u64,
+    ) -> io::Result<(&'static str, Vec<u8>)> {
+        let image = load(&self.db, chat, id, limit.min(attachments::MAX_BYTES))?;
+        verify_pixels(&image)?;
+        Ok((image.format.to_mime_type(), image.bytes))
+    }
+}
+
 pub(super) fn validate(
     db: &Connection,
     chat: Uuid,
@@ -67,15 +92,7 @@ pub(super) fn validate(
     for &id in ids {
         let image = load(db, chat, id, remaining)?;
         remaining -= image.bytes.len() as u64;
-        let mut limits = Limits::default();
-        limits.max_image_width = Some(8192);
-        limits.max_image_height = Some(8192);
-        limits.max_alloc = Some(64 * 1024 * 1024);
-        let mut reader = ImageReader::with_format(Cursor::new(image.bytes), image.format);
-        reader.limits(limits);
-        reader
-            .decode()
-            .map_err(|_| invalid("Invalid image or image dimensions exceed the decoder limits"))?;
+        verify_pixels(&image)?;
     }
     Ok(())
 }

@@ -156,3 +156,66 @@ impl Session {
         }
     }
 }
+
+pub(super) fn read(host: &Host, method: &str, p: &Value) -> Result<Value, Fault> {
+    let range = method == "agentSessionAttachment.readTextChunk";
+    if range {
+        fields(p, &["path", "offset", "length", "expectedSnapshot"])?;
+    } else {
+        fields(p, &["path"])?;
+    }
+    let (chat, attachment) = p["path"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("ruca-attachment:"))
+        .and_then(|s| s.split_once('/'))
+        .and_then(|(a, b)| Some((Uuid::parse_str(a).ok()?, Uuid::parse_str(b).ok()?)))
+        .ok_or(DENIED)?;
+    if !host.share_chat_attachments.contains(&chat) {
+        return Err(DENIED);
+    }
+    let chats = Store::at(host.store.profile_dir())
+        .and_then(|s| s.chats())
+        .map_err(|_| IO)?;
+    if range {
+        let offset = p["offset"].as_u64().ok_or(INVALID)?;
+        let length = p["length"]
+            .as_u64()
+            .and_then(|v| usize::try_from(v).ok())
+            .filter(|v| (1..=attachments::CHUNK).contains(v))
+            .ok_or(INVALID)?;
+        let expected = p
+            .get("expectedSnapshot")
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| {
+                        s.len() == 64
+                            && s.bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+                    .ok_or(INVALID)
+            })
+            .transpose()?;
+        let (item, data) = chats
+            .read_attachment(chat, attachment, offset, length)
+            .map_err(fault)?;
+        let sha = item.sha256.ok_or(IO)?;
+        if expected.is_some_and(|v| v != sha) {
+            return Err((
+                "attachment_changed",
+                "The attachment snapshot does not match",
+            ));
+        }
+        return Ok(
+            json!({"snapshot":sha,"size":item.size,"contentBase64":STANDARD.encode(&data),"bytesRead":data.len(),"eof":offset+data.len() as u64==item.size}),
+        );
+    }
+    let (mime, bytes) = chats
+        .attachment_preview(chat, attachment, 256 * 1024)
+        .map_err(|_| {
+            (
+                "attachment_preview_unavailable",
+                "Choose a committed PNG or JPEG attachment up to 256 KiB",
+            )
+        })?;
+    Ok(json!({"content":STANDARD.encode(bytes),"isBinary":true,"isImage":true,"mimeType":mime}))
+}

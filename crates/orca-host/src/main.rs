@@ -110,6 +110,9 @@ struct Args {
     /// Receive runtime attachment uploads into this local chat without starting a turn.
     #[arg(long, value_name = "CHAT_ID")]
     receive_chat_attachments: Vec<uuid::Uuid>,
+    /// Share committed attachment previews and byte ranges in this exact chat.
+    #[arg(long, value_name = "CHAT_ID")]
+    share_chat_attachments: Vec<uuid::Uuid>,
     /// Permit paired runtime clients to save and remove sparse presets on this Git project.
     #[arg(long, value_name = "PROJECT")]
     edit_sparse_presets: Vec<PathBuf>,
@@ -243,6 +246,7 @@ struct Host {
     repo_refs: repo_settings::Grants,
     issue_commands: repo_settings::Grants,
     receive_chat_attachments: Vec<uuid::Uuid>,
+    share_chat_attachments: Vec<uuid::Uuid>,
     sparse_edits: repo_settings::Grants,
     base_edits: repo_settings::Grants,
     diagnostics: shares::Shares,
@@ -742,6 +746,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .repo_refs
                         .search_refs(&worker.store, &params, ref_selectors);
                 }
+                if matches!(
+                    method.as_str(),
+                    "agentSessionAttachment.read" | "agentSessionAttachment.readTextChunk"
+                ) {
+                    if caller.is_some() || worker.share_chat_attachments.is_empty() {
+                        return Err(shares::DENIED);
+                    }
+                    return chat_upload::read(&worker, &method, &params);
+                }
                 if method == "repo.issueCommandRead" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -1043,6 +1056,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("files.search.v1"));
                     }
+                    if !worker.share_chat_attachments.is_empty()
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::CHAT_ATTACHMENT_READ));
+                    }
                     if !worker.receive_chat_attachments.is_empty()
                         && result["deviceScope"] == "runtime"
                     {
@@ -1281,8 +1302,11 @@ async fn serve_host(
         credentials,
     )?;
     let terminal_stops = shares::Shares::open(&store, &args.stop_terminals)?;
-    if !args.receive_chat_attachments.is_empty() {
+    if !args.receive_chat_attachments.is_empty() || !args.share_chat_attachments.is_empty() {
         let chats = orca_sessions::Store::at(store.profile_dir())?.chats()?;
+        for &id in &args.share_chat_attachments {
+            chats.info(id)?;
+        }
         for &id in &args.receive_chat_attachments {
             anyhow::ensure!(
                 chats.info(id)?.imported.is_none(),
@@ -1297,6 +1321,7 @@ async fn serve_host(
         repo_refs,
         issue_commands,
         receive_chat_attachments: args.receive_chat_attachments,
+        share_chat_attachments: args.share_chat_attachments,
         sparse_edits,
         base_edits,
         key,

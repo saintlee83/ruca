@@ -211,6 +211,15 @@ The owner can grant a runtime credential access to the issue command for one reg
 
 Start the host with `--receive-chat-attachments CHAT_ID` for each local conversation that may receive uploads. Send a file with `ruca-remote --environment build chat-upload --chat "$chat_id" --input photo.png`. The returned attachment ID can be selected by the owner in a later message. The host keeps each upload on one authenticated connection, verifies the digest before commit and discards incomplete bytes after disconnect. The limit is 8 MiB per file in 64 KiB chunks. No message is sent by uploading a file.
 
+To read committed attachments, grant `--share-chat-attachments CHAT_ID` and use the `path` returned in the receipt:
+
+```sh
+ruca-remote --environment build chat-attachment-range "$path" --offset 0 --length 4096
+ruca-remote --environment build chat-attachment-preview "$path"
+```
+
+A range contains the base64 bytes, file size, EOF flag, and SHA-256 snapshot. Add `--snapshot SHA256` to pin later reads. Preview accepts PNG and JPEG up to 256 KiB and verifies the image before returning it. The host resolves the reference inside the granted chat's attachment store.
+
 ## Inspect or resume automatic dispatch
 
 The owner can pause new schedule and event claims with `ruca-session scheduler pause`. A host started with `--share-automatic-work` reports that profile's pause timestamp to `ruca-remote automatic-work-status`. Grant `--allow-resume-automatic-work` to also permit `ruca-remote automatic-work-resume`. Resume clears the pause in SQLite and returns the timestamp it cleared. Pending work remains available to the owner's scheduler. The response identifies the scope as `schedules-and-events`.
