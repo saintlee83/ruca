@@ -1148,3 +1148,16 @@ ruca-remote --pairing-file /private/runtime.link cleanup-preview --rules review-
 The local owner can inspect the full rules JSON with `ruca --json cleanup rules`, set a complete rules object with `--file FILE`, or use `--repo PROJECT --file FILE` for a project override. `--repo PROJECT --off` disables that project. `--repo PROJECT --reset` restores inheritance. A preview's `--rules` overrides the global policy for that request only. Project overrides retain precedence.
 
 `workspaceCleanup.reportUnsavedEditors` replaces the reporter's set of worktree IDs on its authenticated connection. Other reporters and sockets retain their own sets. An empty list clears that reporter, and disconnecting clears everything submitted on that socket. Pass `cleanup-preview --unsaved-worktree ID` to exercise this protection from the CLI. Mobile credentials cannot inspect or report cleanup state. Removing and re-registering the project invalidates its grant. The owner command checks the original catalog snapshot without modifying it.
+
+### Resuming an interrupted binary upload
+
+Grant resumable creation on each active checkout that may receive a new file. The parent directory must already exist. The peer names a regular destination with visible path components. A separate virtual temporary name identifies the incoming bytes.
+
+```sh
+ruca-host --listen 127.0.0.1:7700 --pairing-file /private/runtime.link --resumable-upload-files /work/demo
+ruca-remote --pairing-file /private/runtime.link upload-file --resumable --worktree /work/demo --path builds/report.bin --input ./report.bin
+```
+
+Repeat the same command after disconnecting. The CLI hashes the local input, authenticates the accepted prefix and continues at its verified offset. Its receipt includes the starting offset, final byte count and SHA-256. Use `--stage-bytes 65536` to send through that absolute offset and disconnect before publication. Remove that option to finish. An optional `--sha256` checks a known source digest. The usual `--ssh ssh://HOST` transport works with the destination's runtime offer.
+
+The host implements `files.writeBase64Chunk` and `files.commitUpload`. Original calls identify a hidden sibling using the form `builds/.report.bin.orca-upload-NONCE`; the host allocates a private unnamed spool. A legacy stage belongs to its encrypted socket. The Ruca CLI uses `ruca.files.uploadProgress` and a separate proof derived locally from the pairing and exact source/destination. The host keeps a private stage or completed receipt for ten minutes after last use. Restarting the host discards these records. There are at most eight incoming files, 128 total records and 50 MiB per file; chunks carry up to 384 KiB of decoded bytes. An active checkout registration, its original directory and its parent must still match when the full verified payload is published exclusively. An existing destination is preserved. The replay of a prior commit checks the same published file identity and bytes. Mobile credentials cannot use this grant. Socket-only text edits and their disk-signature checks keep their own upload protocol.

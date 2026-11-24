@@ -303,6 +303,9 @@ struct Args {
     /// Permit a paired runtime to upload new binary files into this registered worktree.
     #[arg(long, value_name = "WORKTREE")]
     upload_files: Vec<PathBuf>,
+    /// Allow create-only chunked imports and verified resumption in this active worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    resumable_upload_files: Vec<PathBuf>,
     /// Share read-only terminal output for this active worktree. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_terminals: Vec<PathBuf>,
@@ -495,6 +498,7 @@ struct Host {
     uploads: shares::Shares,
     upload_protected: Vec<same_file::Handle>,
     upload_slots: Arc<Semaphore>,
+    resumable_uploads: files::resume::Service,
     transfers: shares::Shares,
     transfer_protected: Vec<same_file::Handle>,
     create_protected: Vec<same_file::Handle>,
@@ -670,6 +674,7 @@ async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
         LARGE_RPC_FRAME
     } else if host.edits.is_empty()
         && host.uploads.is_empty()
+        && !host.resumable_uploads.enabled()
         && !host.issue_edits.is_enabled()
         && host.receive_chat_attachments.is_empty()
         && !host.folders.can_edit()
@@ -700,6 +705,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             || host.issue_edits.is_enabled()
             || !host.receive_chat_attachments.is_empty()
             || !host.uploads.is_empty()
+            || host.resumable_uploads.enabled()
             || host.folders.can_edit())
     {
         EDIT_FRAME
@@ -712,6 +718,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         ordinary_limit
     };
     let mut upload = files::upload::Session::default();
+    let resume = files::resume::Connection::new(&host.resumable_uploads);
     let mut chat_upload = chat_upload::Session::default();
     let directory = host.directory_pages.connection();
     let mut presence = host.peer_desktops.as_ref().map(|r| r.session());
@@ -1000,6 +1007,18 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 .await?;
                 chat_upload = state;
                 result
+            }
+        } else if files::resume::is_method(&method) {
+            if caller.is_some() || !worker.resumable_uploads.enabled() {
+                Err(shares::DENIED)
+            } else {
+                let socket = resume.id;
+                tokio::task::spawn_blocking(move || {
+                    worker
+                        .resumable_uploads
+                        .request(&worker.store, socket, &method, &params)
+                })
+                .await?
             }
         } else if matches!(
             method.as_str(),
@@ -1896,6 +1915,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!(orca_transport::catalog::CHAT_UPLOAD));
                     }
+                    if worker.resumable_uploads.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::RESUMABLE_UPLOAD));
+                    }
                     if !worker.uploads.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -2315,6 +2340,11 @@ async fn serve_host(
     let git_index = git_inspection::Grants::from_shares(&store, index_shares)?;
     let edit_permissions = files::EditPermissions::open(&store, &edits, &creates, credentials)?;
     let upload_protected = files::validate_edits(&uploads.0, &store, credentials)?;
+    let resumable_uploads = files::resume::Service::open(
+        &store,
+        shares::Shares::open(&store, &args.resumable_upload_files)?,
+        credentials,
+    )?;
     let transfer_protected = files::validate_edits(&transfers.0, &store, credentials)?;
     let create_protected = files::validate_edits(&creates.0, &store, credentials)?;
     let binary_protected = files::validate_edits(&binary_files.0, &store, credentials)?;
@@ -2480,6 +2510,7 @@ async fn serve_host(
         creates,
         uploads,
         upload_protected,
+        resumable_uploads,
         upload_slots: Arc::new(Semaphore::new(8)),
         transfers,
         transfer_protected,
@@ -2514,6 +2545,16 @@ async fn serve_host(
         persistent_identity: args.identity_file.is_some(),
         devices: Mutex::new(devices),
     });
+    if host.resumable_uploads.enabled() {
+        let weak = Arc::downgrade(&host);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                let Some(host) = weak.upgrade() else { break };
+                host.resumable_uploads.expire();
+            }
+        });
+    }
     if let Some(path) = args.pairing_file {
         host.write_offer(addr, &path, None, None)?;
         eprintln!("Runtime access link saved to {}.", path.display());

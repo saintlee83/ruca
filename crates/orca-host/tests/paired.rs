@@ -1452,6 +1452,9 @@ mod chat_attachments;
 #[path = "paired/peer.rs"]
 mod peer;
 
+#[path = "paired/resumable_upload.rs"]
+mod resumable_upload;
+
 #[path = "paired/upload.rs"]
 mod upload;
 

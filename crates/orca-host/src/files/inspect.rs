@@ -21,6 +21,7 @@ mod preview;
 pub(crate) use preview::is_preview;
 mod index;
 pub(crate) use index::IndexFiles;
+pub(crate) mod resume;
 mod search;
 mod transfer;
 pub(crate) mod upload;

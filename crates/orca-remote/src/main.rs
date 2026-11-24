@@ -1033,6 +1033,12 @@ enum Action {
         /// Abort if the submitted bytes differ from this lowercase SHA-256.
         #[arg(long)]
         sha256: Option<String>,
+        /// Verify and reuse accepted bytes from an earlier connection.
+        #[arg(long)]
+        resumable: bool,
+        /// Stage through this absolute byte count and leave the destination unpublished.
+        #[arg(long, requires = "resumable")]
+        stage_bytes: Option<u64>,
     },
     /// Copy a regular file into an absent destination in the same shared worktree.
     CopyFile(TransferFile),
@@ -1262,20 +1268,35 @@ async fn run(cli: Cli) -> Result<bool> {
             path,
             input,
             sha256,
+            resumable,
+            stage_bytes,
         } => {
             anyhow::ensure!(
                 !cli.relay_mobile,
                 "Uploading a file requires a runtime pairing"
             );
-            let reply = orca_remote::upload::create(
-                runtime_offer()?,
-                route(),
-                &worktree,
-                &path,
-                &input,
-                sha256.as_deref(),
-            )
-            .await?;
+            let reply = if resumable {
+                orca_remote::upload::resume::create(
+                    runtime_offer()?,
+                    route(),
+                    &worktree,
+                    &path,
+                    &input,
+                    sha256.as_deref(),
+                    stage_bytes,
+                )
+                .await?
+            } else {
+                orca_remote::upload::create(
+                    runtime_offer()?,
+                    route(),
+                    &worktree,
+                    &path,
+                    &input,
+                    sha256.as_deref(),
+                )
+                .await?
+            };
             serde_json::to_writer_pretty(io::stdout().lock(), &reply)?;
             println!();
             return Ok(true);
