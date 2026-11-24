@@ -318,3 +318,9 @@ ruca-session bot config apply reviewer.json --cwd . --name '문서 검토 봇' -
 ### Local PTY capacity
 
 `ruca-session capacity` reports starting and running PTYs, lost worker IDs and the number of available slots when a limit is configured. `ruca-session capacity --limit 4` sets a persistent limit for new PTYs in this profile. Starts from the CLI, desktop and local bot tasks share admission. Lowering the limit preserves running workers. `--clear` restores unrestricted local admission.
+
+### Conversation attachments
+
+`ruca-session chat attachment upload CHAT ./notes.txt` imports a file into one local conversation and prints its attachment ID and SHA-256. `list CHAT` shows saved and pending files. `read CHAT ID --offset 0 --length 4096 --text` returns UTF-8 text and the next byte offset. The default read returns hex for arbitrary bytes. `ruca-session chat send CHAT --prompt "Review the changes" --attach-text ID --wait` includes the selected document's text in the provider prompt.
+
+For resumable transfer use `attachment start CHAT --name notes.txt --size BYTES [--sha256 HASH]`, `append CHAT ID --offset BYTES FILE`, then `commit CHAT ID`. The same chunk at the same offset can be retried. `abort` releases a pending upload, and `remove` deletes one saved attachment. Each file is limited to 8 MiB, each chunk to 64 KiB, and each profile to 128 MiB of reserved payload. Incomplete uploads expire after 24 hours when another upload starts.

@@ -50,6 +50,7 @@ EVIDENCE = {
     "web-ui": "crates/orca-web/tests/browser.mjs",
     "projects": "crates/orca-cli/tests/projects.rs", "refs": "crates/orca-workspace/src/references.rs",
     "google": "crates/orca-workspace/src/google/tests.rs", "skills": "crates/orca-cli/tests/skills.rs",
+    "attachments": "crates/orca-sessions/tests/attachments.rs",
     "artifacts": "crates/orca-artifacts/README.md", "capacity": "crates/orca-sessions/src/capacity.rs",
     "run-tests": "crates/orca-sessions/tests/groups.rs", "bot-import": "crates/orca-sessions/src/chat/config.rs",
     "git-remote": "crates/orca-cli/tests/git_remote.rs", "gh-projects": "crates/orca-workspace/src/github/projects.rs",
@@ -114,7 +115,7 @@ SN|호스트에서 여러 터미널의 바이너리 출력·흐름 제어와 뷰
 HP|터미널 데몬 수용량·유실된 프로세스 인수·복구|terminalDaemon:* terminal:adoptOrphans,recoverPane|capacity,pty|프로필별 PTY 한도를 저장하며 CLI·데스크톱·봇의 동시 시작에 적용한다. 시작·실행·유실 상태를 확인한다. 다른 데몬의 프로세스 인수·복구는 남아 있다.
 HP|구조화된 대화 생성·전송·중단·기록 확인과 공급자 세션 재개|agentSession:create,ensure,send,cancel,history,restartContinue,restartResume,close|session,import|Codex·Claude·Gemini·OpenCode 텍스트 턴을 다룬다. 각 공급자의 전체 이벤트·도구 상태를 복원하지 않는다.
 HN|에이전트 승인·질문 응답과 대기 메시지 편집|agentSession:approveAutoReviewDenial,respondToApproval,respondToQuestion,skipAsyncQuestions,queuedMessage*,hold,release|session,usage|실행 중 턴 취소가 가능하다. 원본 승인 답변과 대기열 편집·재정렬 인터페이스는 없다.
-HN|에이전트 첨부 파일 청크 업로드와 읽기|agentSessionAttachment:*|session,usage|텍스트 프롬프트·히스토리 외에 첨부 업로드 트랜잭션이 없다.
+HP|에이전트 첨부 파일 청크 업로드와 읽기|agentSessionAttachment:*|session,attachments|채팅별 청크 업로드·재시도·해시 검증·확정·취소, 바이트·텍스트 읽기와 선택한 텍스트 첨부를 실제 프롬프트에 추가한다. 이미지 입력 어댑터와 페어링 업로드는 남아 있다.
 HP|기존 대화 가져오기·출처와 분기 계보 확인|@src/main/native-chat/agent-session-journal/database/journal-database-schema.ts @src/main/opencode/transcripts/opencode-session-history.ts|import,session|Orca 저널과 지원 공급자 기록을 읽는다. 가져온 기록은 조회 전용이며 원본 도구·첨부와 모든 공급자 기록 형식은 남아 있다.
 HP|호스트 전체 대화 전문 검색과 세션 인계 준비|aiVault:*|session,vault|SQLite 전문 검색으로 저장된 채팅을 찾고 특정 시점의 세션 인계본을 내보낸다. 모든 공급자 실행 상태의 이전은 미검증이다.
 HP|활성 봇 등록과 저장 작업 실행·상태 조회|bots:create,list,update,delete,activity,session.start,work.list|session,events|로컬 봇 등록과 명명된 작업을 제공한다. 원본 봇 설정 전체·원격 관리 형태는 남아 있다.

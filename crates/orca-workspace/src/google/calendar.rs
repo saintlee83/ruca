@@ -129,7 +129,14 @@ impl Google {
         );
         match r {
             Ok(v) if matches(&v) => return Ok(v),
-            Err(e) if !matches!(e.kind(), io::ErrorKind::Other | io::ErrorKind::AlreadyExists) => return Err(e),
+            Err(e)
+                if !matches!(
+                    e.kind(),
+                    io::ErrorKind::Other | io::ErrorKind::AlreadyExists
+                ) =>
+            {
+                return Err(e);
+            }
             _ => {}
         }
         if let Ok(v) = self.event(cal, &id)

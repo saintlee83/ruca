@@ -201,7 +201,9 @@ impl Google {
             }
             req = req.header(CONTENT_TYPE, "application/json").body(bytes);
         }
-        let res = req.send().map_err(|e| outcome(io::Error::other(e.without_url())))?;
+        let res = req
+            .send()
+            .map_err(|e| outcome(io::Error::other(e.without_url())))?;
         if !res.status().is_success() {
             let code = res.status().as_u16();
             let detail = match code {

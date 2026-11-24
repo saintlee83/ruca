@@ -1,4 +1,5 @@
 //! User-initiated local provider turns. A resumed turn uses the provider's own native thread ID.
+pub mod attachments;
 pub mod bots;
 pub mod config;
 pub mod delegation;
@@ -156,6 +157,7 @@ impl Store {
         runs::initialize(&db).map_err(db_err)?;
         items::initialize(&db).map_err(db_err)?;
         memory::initialize(&db).map_err(db_err)?;
+        attachments::schema(&db)?;
         Ok(Chats {
             db,
             store: self.clone(),

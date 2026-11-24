@@ -1,0 +1,268 @@
+use super::{Chats, Uuid, db_err, invalid, now};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::Serialize;
+use std::io;
+
+pub const CHUNK: usize = 64 * 1024;
+pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    pub id: Uuid,
+    pub name: String,
+    pub size: u64,
+    pub received: u64,
+    pub ready: bool,
+    pub sha256: Option<String>,
+}
+const FIELDS: &str = "id,name,size,received,ready,sha";
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Attachment> {
+    let id: String = r.get(0)?;
+    Ok(Attachment {
+        id: Uuid::parse_str(&id).map_err(|_| rusqlite::Error::InvalidQuery)?,
+        name: r.get(1)?,
+        size: r.get(2)?,
+        received: r.get(3)?,
+        ready: r.get(4)?,
+        sha256: r.get(5)?,
+    })
+}
+fn get(db: &Connection, chat: Uuid, id: Uuid) -> io::Result<Attachment> {
+    db.query_row(
+        &format!("SELECT {FIELDS} FROM chat_attachments WHERE chat=?1 AND id=?2"),
+        params![chat.to_string(), id.to_string()],
+        row,
+    )
+    .optional()
+    .map_err(db_err)?
+    .ok_or_else(|| invalid("Unknown attachment in this chat"))
+}
+pub(super) fn schema(db: &Connection) -> io::Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS chat_attachments(id TEXT PRIMARY KEY,chat TEXT NOT NULL,name TEXT NOT NULL,size INTEGER NOT NULL,received INTEGER NOT NULL DEFAULT 0,ready INTEGER NOT NULL DEFAULT 0,sha TEXT,updated INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS attachments_by_chat ON chat_attachments(chat,id);
+        CREATE TABLE IF NOT EXISTS chat_attachment_chunks(id TEXT NOT NULL,pos INTEGER NOT NULL,data BLOB NOT NULL,PRIMARY KEY(id,pos));").map_err(db_err)
+}
+impl Chats {
+    pub fn attachment_start(
+        &self,
+        chat: Uuid,
+        name: &str,
+        size: u64,
+        expected: Option<&str>,
+    ) -> io::Result<Attachment> {
+        if self.info(chat)?.imported.is_some() {
+            return Err(invalid("Imported conversations are read-only"));
+        }
+        if size > MAX_BYTES
+            || name.trim() != name
+            || name.is_empty()
+            || matches!(name, "." | "..")
+            || name.len() > 255
+            || name.contains(['/', '\\'])
+            || name.chars().any(char::is_control)
+            || expected.is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(invalid(
+                "Choose a filename up to 255 bytes and an attachment up to 8 MiB; optional SHA-256 must have 64 hex digits",
+            ));
+        }
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let stale = now().saturating_sub(24 * 3600 * 1000);
+        tx.execute("DELETE FROM chat_attachment_chunks WHERE id IN (SELECT id FROM chat_attachments WHERE ready=0 AND updated<?1)",[stale]).map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM chat_attachments WHERE ready=0 AND updated<?1",
+            [stale],
+        )
+        .map_err(db_err)?;
+        let (bytes, count): (u64, u64) = tx
+            .query_row(
+                "SELECT coalesce(sum(size),0),count(*) FROM chat_attachments",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(db_err)?;
+        if bytes + size > 128 * 1024 * 1024 || count >= 4096 {
+            return Err(invalid(
+                "Attachment storage is full. Remove an attachment or abort an upload.",
+            ));
+        }
+        let id = Uuid::new_v4();
+        tx.execute(
+            "INSERT INTO chat_attachments(id,chat,name,size,sha,updated) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![
+                id.to_string(),
+                chat.to_string(),
+                name,
+                size,
+                expected.map(str::to_ascii_lowercase),
+                now()
+            ],
+        )
+        .map_err(db_err)?;
+        let item = get(&tx, chat, id)?;
+        tx.commit().map_err(db_err)?;
+        Ok(item)
+    }
+    pub fn attachment_append(
+        &self,
+        chat: Uuid,
+        id: Uuid,
+        offset: u64,
+        bytes: &[u8],
+    ) -> io::Result<Attachment> {
+        if bytes.is_empty() || bytes.len() > CHUNK {
+            return Err(invalid("Choose a chunk of 1 to 65536 bytes"));
+        }
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let old = get(&tx, chat, id)?;
+        if offset < old.received {
+            let prior: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT data FROM chat_attachment_chunks WHERE id=?1 AND pos=?2",
+                    params![id.to_string(), offset],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(db_err)?;
+            if prior.as_deref() == Some(bytes) {
+                return Ok(old);
+            }
+            return Err(invalid("Upload offset already contains different bytes"));
+        }
+        if old.ready || offset != old.received || offset + bytes.len() as u64 > old.size {
+            return Err(invalid("Unexpected chunk offset or size"));
+        }
+        let count: u32 = tx
+            .query_row(
+                "SELECT count(*) FROM chat_attachment_chunks WHERE id=?",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if count >= 2048 {
+            return Err(invalid("Upload exceeds 2048 chunks"));
+        }
+        tx.execute(
+            "INSERT INTO chat_attachment_chunks(id,pos,data) VALUES(?1,?2,?3)",
+            params![id.to_string(), offset, bytes],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "UPDATE chat_attachments SET received=received+?1,updated=?2 WHERE id=?3",
+            params![bytes.len(), now(), id.to_string()],
+        )
+        .map_err(db_err)?;
+        let item = get(&tx, chat, id)?;
+        tx.commit().map_err(db_err)?;
+        Ok(item)
+    }
+    pub fn attachment_commit(&self, chat: Uuid, id: Uuid) -> io::Result<Attachment> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let old = get(&tx, chat, id)?;
+        if old.ready {
+            return Ok(old);
+        }
+        if old.size != old.received {
+            return Err(invalid("Upload is incomplete"));
+        }
+        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+        {
+            let mut s = tx
+                .prepare("SELECT data FROM chat_attachment_chunks WHERE id=?1 ORDER BY pos")
+                .map_err(db_err)?;
+            let mut rows = s.query([id.to_string()]).map_err(db_err)?;
+            while let Some(r) = rows.next().map_err(db_err)? {
+                digest.update(
+                    r.get_ref(0)
+                        .map_err(db_err)?
+                        .as_blob()
+                        .map_err(io::Error::other)?,
+                );
+            }
+        }
+        let sha = hex::encode(digest.finish());
+        if old.sha256.is_some_and(|v| v != sha) {
+            return Err(invalid("Attachment SHA-256 does not match"));
+        }
+        tx.execute(
+            "UPDATE chat_attachments SET ready=1,sha=?1,updated=?2 WHERE id=?3",
+            params![sha, now(), id.to_string()],
+        )
+        .map_err(db_err)?;
+        let item = get(&tx, chat, id)?;
+        tx.commit().map_err(db_err)?;
+        Ok(item)
+    }
+    pub fn attachments(&self, chat: Uuid) -> io::Result<Vec<Attachment>> {
+        self.info(chat)?;
+        let mut s = self
+            .db
+            .prepare(&format!(
+                "SELECT {FIELDS} FROM chat_attachments WHERE chat=?1 ORDER BY updated,id"
+            ))
+            .map_err(db_err)?;
+        s.query_map([chat.to_string()], row)
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_err)
+    }
+    pub fn remove_attachment(&self, chat: Uuid, id: Uuid, abort: bool) -> io::Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let old = get(&tx, chat, id)?;
+        if old.ready && abort {
+            return Err(invalid("Completed attachments must be explicitly removed"));
+        }
+        tx.execute(
+            "DELETE FROM chat_attachment_chunks WHERE id=?",
+            [id.to_string()],
+        )
+        .map_err(db_err)?;
+        tx.execute("DELETE FROM chat_attachments WHERE id=?", [id.to_string()])
+            .map_err(db_err)?;
+        tx.commit().map_err(db_err)
+    }
+    pub fn read_attachment(
+        &self,
+        chat: Uuid,
+        id: Uuid,
+        offset: u64,
+        length: usize,
+    ) -> io::Result<(Attachment, Vec<u8>)> {
+        if length == 0 || length > CHUNK {
+            return Err(invalid("Read length must be 1 to 65536 bytes"));
+        }
+        let tx = self.db.unchecked_transaction().map_err(db_err)?;
+        let item = get(&tx, chat, id)?;
+        if !item.ready || offset > item.size {
+            return Err(invalid("Attachment is pending or offset exceeds its size"));
+        }
+        let end = item.size.min(offset + length as u64);
+        let mut data = Vec::new();
+        {
+            let mut s=tx.prepare("SELECT pos,data FROM chat_attachment_chunks WHERE id=?1 AND pos<?2 AND pos+length(data)>?3 ORDER BY pos").map_err(db_err)?;
+            let mut rows = s
+                .query(params![id.to_string(), end, offset])
+                .map_err(db_err)?;
+            while let Some(r) = rows.next().map_err(db_err)? {
+                let pos: u64 = r.get(0).map_err(db_err)?;
+                let part = r
+                    .get_ref(1)
+                    .map_err(db_err)?
+                    .as_blob()
+                    .map_err(io::Error::other)?;
+                data.extend_from_slice(
+                    &part
+                        [offset.saturating_sub(pos) as usize..part.len().min((end - pos) as usize)],
+                );
+            }
+        }
+        if data.len() as u64 != end - offset {
+            return Err(io::Error::other("Incomplete attachment storage"));
+        }
+        Ok((item, data))
+    }
+}

@@ -1,3 +1,4 @@
+mod attachment_cli;
 mod bot_cli;
 mod config_cli;
 mod gate_cli;
@@ -97,6 +98,9 @@ enum Action {
 
 #[derive(Subcommand)]
 enum ChatAction {
+    /// Upload and read attachments in one private local chat.
+    #[command(subcommand)]
+    Attachment(attachment_cli::Action),
     /// Import a provider transcript or an Orca journal session as read-only history.
     Import {
         file: PathBuf,
@@ -126,6 +130,9 @@ enum ChatAction {
     /// Send a prompt, or read it from stdin. --wait prints the finished turn.
     Send {
         id: Uuid,
+        /// Append this conversation's selected UTF-8 attachment to the provider prompt.
+        #[arg(long = "attach-text")]
+        attachments: Vec<Uuid>,
         #[arg(long)]
         prompt: Option<String>,
         #[arg(long)]
@@ -236,8 +243,14 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
         ChatAction::Cancel { id } => {
             chats.cancel(id)?;
         }
-        ChatAction::Send { id, prompt, wait } => {
-            let prompt = read_prompt(prompt)?;
+        ChatAction::Attachment(action) => attachment_cli::run(&chats, action)?,
+        ChatAction::Send {
+            id,
+            prompt,
+            wait,
+            attachments,
+        } => {
+            let prompt = attachment_cli::with_text(&chats, id, read_prompt(prompt)?, &attachments)?;
             let number = chats.send(id, &prompt, &env::current_exe()?)?;
             if wait {
                 let turn = wait_turn(&chats, id, number)?;

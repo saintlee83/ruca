@@ -376,3 +376,65 @@ fn inputs_fail_before_network_and_redirects_or_private_errors_never_forward_toke
         io::ErrorKind::WouldBlock
     );
 }
+
+#[test]
+fn rejected_mutations_remain_distinct_from_ambiguous_or_conflicting_receipts() {
+    let ((), requests) = serve(
+        vec![
+            (403, "{}".into()),
+            reply(json!({"ids":["folder1"]})),
+            (400, "{}".into()),
+            (409, "{}".into()),
+            reply(
+                json!({"id":"abc123","summary":"Existing","start":{"date":"2028-02-29"},"end":{"date":"2028-03-01"}}),
+            ),
+            (503, "{}".into()),
+        ],
+        |origin| {
+            let g = client(origin);
+            assert_eq!(
+                g.create_event(
+                    "primary",
+                    Some("abc123"),
+                    "Requested",
+                    "2028-02-29",
+                    "2028-03-01"
+                )
+                .unwrap_err()
+                .kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            assert_eq!(
+                g.create_folder("QA", None).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            let conflict = g
+                .create_event(
+                    "primary",
+                    Some("abc123"),
+                    "Requested",
+                    "2028-02-29",
+                    "2028-03-01",
+                )
+                .unwrap_err();
+            assert!(
+                conflict
+                    .to_string()
+                    .contains("abc123 could not be confirmed")
+            );
+            assert!(
+                g.create_document("QA")
+                    .unwrap_err()
+                    .to_string()
+                    .contains("unverified")
+            );
+        },
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| r.method.as_str())
+            .collect::<Vec<_>>(),
+        ["POST", "GET", "POST", "POST", "GET", "POST"]
+    );
+}
