@@ -27,11 +27,17 @@ pub fn existing_directory(path: &Path) -> io::Result<()> {
 
 #[cfg(unix)]
 pub fn profile(path: &Path) -> io::Result<std::path::PathBuf> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(path)?;
+    existing_profile(path)
+}
+
+#[cfg(unix)]
+pub fn existing_profile(path: &Path) -> io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
     let uid = unsafe { libc::geteuid() };
     // A writable ancestor could substitute the session database while a client reconnects.
     let path = path.canonicalize()?;

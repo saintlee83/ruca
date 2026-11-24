@@ -69,6 +69,10 @@ pub fn workspaces(profile: &Path, dirs: &[(&Path, &File)]) -> io::Result<Vec<Act
     if dirs.is_empty() || !profile.join("sessions").try_exists()? {
         return Ok(rows);
     }
+    // SQLite NOFOLLOW also rejects system aliases such as macOS /var. Resolve the owner-selected
+    // profile with the same ancestor checks as the worker; session storage still opens no-follow.
+    #[cfg(unix)]
+    let profile = private::existing_profile(profile)?;
     let root = profile.join("sessions");
     private::existing_directory(&root)?;
     let chat_path = root.join("chats.sqlite3");
@@ -143,6 +147,27 @@ pub fn workspaces(profile: &Path, dirs: &[(&Path, &File)]) -> io::Result<Vec<Act
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn activity_accepts_a_trusted_profile_alias_but_refuses_a_linked_database() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir()?;
+        let profile = tmp.path().join("profile");
+        let alias = tmp.path().join("alias");
+        let _store = Store::at(&profile)?;
+        symlink(&profile, &alias)?;
+        let dir = control::open_directory(tmp.path())?;
+        let targets = [(tmp.path(), &dir)];
+        let chat = profile.join("sessions/chats.sqlite3");
+        drop(Connection::open(&chat).map_err(db_err)?);
+        assert_eq!(workspaces(&alias, &targets)?[0].live_terminals, 0);
+        let moved = tmp.path().join("unshared.sqlite3");
+        fs::rename(&chat, &moved)?;
+        symlink(moved, chat)?;
+        assert!(workspaces(&alias, &targets).is_err());
+        Ok(())
+    }
 
     #[test]
     fn read_only_worktree_binding_never_authorizes_terminal_input() -> io::Result<()> {

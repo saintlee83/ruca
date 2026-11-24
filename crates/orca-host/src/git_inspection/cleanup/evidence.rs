@@ -46,6 +46,23 @@ fn base(repo: &Repository, store: &Store, p: &Project) -> Option<git2::Oid> {
         .or_else(|| exact("refs/heads/main"))
         .or_else(|| exact("refs/heads/master"))
 }
+fn reflog_stamp(line: &[u8]) -> Option<u64> {
+    let prefix = line.split(|b| *b == b'\t').next()?;
+    let mut fields = prefix.rsplit(|b| *b == b' ');
+    let zone = fields.next()?;
+    if zone.len() != 5
+        || !matches!(zone[0], b'+' | b'-')
+        || !zone[1..].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    std::str::from_utf8(fields.next()?)
+        .ok()?
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(1000)
+}
+
 // Only the first and last complete reflog record are needed. History and identities stay private.
 pub(super) fn lifetime(pin: &Pinned) -> Option<(u64, u64)> {
     use cap_fs_ext::DirExt;
@@ -62,23 +79,7 @@ pub(super) fn lifetime(pin: &Pinned) -> Option<(u64, u64)> {
     let size = file.metadata().ok()?.len();
     let mut first = Vec::new();
     file.by_ref().take(16384).read_to_end(&mut first).ok()?;
-    let stamp = |line: &[u8]| {
-        let prefix = &line[..line.iter().position(|b| *b == b'\t')?];
-        let mut fields = prefix.rsplit(|b| *b == b' ');
-        let zone = fields.next()?;
-        if zone.len() != 5
-            || !matches!(zone[0], b'+' | b'-')
-            || !zone[1..].iter().all(u8::is_ascii_digit)
-        {
-            return None;
-        }
-        std::str::from_utf8(fields.next()?)
-            .ok()?
-            .parse::<u64>()
-            .ok()?
-            .checked_mul(1000)
-    };
-    let oldest = stamp(&first[..first.iter().position(|b| *b == b'\n')?])?;
+    let oldest = reflog_stamp(&first[..first.iter().position(|b| *b == b'\n')?])?;
     let mut tail = Vec::new();
     file.seek(SeekFrom::Start(size.saturating_sub(16384)))
         .ok()?;
@@ -90,7 +91,7 @@ pub(super) fn lifetime(pin: &Pinned) -> Option<(u64, u64)> {
         None => return None,
     };
     let latest = &complete[start..];
-    Some((oldest, stamp(latest)?))
+    Some((oldest, reflog_stamp(latest)?))
 }
 
 // Compare the present contents of every changed path. A previously applied and later reverted
@@ -264,6 +265,16 @@ pub(super) fn git(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reflog_timestamps_allow_records_without_a_message() {
+        for record in [
+            &b"old new A <a@localhost> 42 +0000"[..],
+            b"old new A <a@localhost> 42 +0000\treset: moving to HEAD",
+        ] {
+            assert_eq!(reflog_stamp(record), Some(42000));
+        }
+        assert_eq!(reflog_stamp(b"old new A <a@localhost> bad +0000"), None);
+    }
     #[test]
     fn landed_compares_current_contents_after_rewrites_and_reverts() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
