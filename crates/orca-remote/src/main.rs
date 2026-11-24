@@ -216,8 +216,8 @@ enum Action {
     ServerIntroduceChat {
         #[arg(long)]
         bot: uuid::Uuid,
-        #[arg(long = "peer")]
-        environment: String,
+        #[arg(long)]
+        peer: String,
         #[arg(long)]
         root_session: uuid::Uuid,
     },
@@ -230,8 +230,8 @@ enum Action {
     ServerAllow {
         #[arg(long)]
         bot: uuid::Uuid,
-        #[arg(long = "peer")]
-        environment: String,
+        #[arg(long)]
+        peer: String,
     },
     /// Revoke a host-selected server key for this local bot.
     ServerDisallow {
@@ -1372,7 +1372,7 @@ async fn run(cli: Cli) -> Result<bool> {
         },
         Action::ServerIntroduceChat {
             bot,
-            environment,
+            peer: environment,
             root_session,
         } => RuntimeRequest::IntroduceChat {
             bot,
@@ -1380,9 +1380,10 @@ async fn run(cli: Cli) -> Result<bool> {
             root: root_session,
         },
         Action::ServerAllowances { bot } => RuntimeRequest::ServerAllowances { bot },
-        Action::ServerAllow { bot, environment } => {
-            RuntimeRequest::ServerAllow { bot, environment }
-        }
+        Action::ServerAllow {
+            bot,
+            peer: environment,
+        } => RuntimeRequest::ServerAllow { bot, environment },
         Action::ServerDisallow { bot, server_key } => {
             RuntimeRequest::ServerDisallow { bot, server_key }
         }
@@ -1886,5 +1887,42 @@ mod port_arguments {
         let cli =
             Cli::try_parse_from(["ruca-remote", "workspace-ports", "--repo", "-zExample"]).unwrap();
         assert!(matches!(cli.query,Action::WorkspacePorts{repo:Some(id)} if id=="-zExample"));
+    }
+}
+
+#[cfg(all(test, not(any(target_os = "ios", target_os = "android"))))]
+mod peer_options_tests {
+    use super::*;
+    #[test]
+    fn a_server_peer_is_independent_of_the_outer_connection_selector() {
+        let id = "00000000-0000-0000-0000-000000000001";
+        let selected = Cli::try_parse_from([
+            "ruca-remote",
+            "--environment",
+            "gateway",
+            "server-introduce-chat",
+            "--bot",
+            id,
+            "--root-session",
+            id,
+            "--peer",
+            "origin",
+        ])
+        .unwrap();
+        assert_eq!(selected.environment.as_deref(), Some("gateway"));
+        assert!(matches!(selected.query,Action::ServerIntroduceChat {peer,..} if peer=="origin"));
+        let explicit = Cli::try_parse_from([
+            "ruca-remote",
+            "--pairing-file",
+            "local.link",
+            "server-allow",
+            "--bot",
+            id,
+            "--peer",
+            "origin",
+        ])
+        .unwrap();
+        assert!(explicit.environment.is_none());
+        assert!(matches!(explicit.query,Action::ServerAllow {peer,..} if peer=="origin"));
     }
 }
