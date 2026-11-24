@@ -182,3 +182,123 @@ async fn registered_runtime_grant_reads_snapshots_and_observes_revocation() -> R
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn publishing_raw_contract_requires_current_source_grant_and_condition() -> Result<()> {
+    use orca_transport::offer::ParsedOffer;
+    use serde_json::json;
+    let home = tempdir()?;
+    let root = tempdir()?;
+    let project = Store::new(home.path().into());
+    project.add_as(root.path(), ProjectKind::Folder)?;
+    let runtime = home.path().join("link");
+    let mobile = home.path().join("mobile");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    command.arg("--manage-artifact").arg(root.path()).args([
+        "release",
+        "http://127.0.0.1:8129",
+        "600",
+    ]);
+    let _host = start_command(
+        command,
+        home.path(),
+        "127.0.0.1:0",
+        &runtime,
+        Some(&mobile),
+        &[],
+    )?;
+    let offer = || ParsedOffer::read_for(fs::File::open(&runtime)?, "runtime");
+    let request = json!({"sourceKey":"release"});
+    let initial = rpc(
+        offer()?,
+        true,
+        "artifacts.getPublishedLink",
+        request.clone(),
+    )
+    .await?;
+    assert_eq!(initial["result"]["status"], "ok");
+    assert!(initial["result"]["value"].is_null());
+    let data = json!({"sourceKey":"release","content":"# First","contentType":"text/markdown","fileName":"file.md"});
+    let first = rpc(offer()?, true, "artifacts.publish", data.clone()).await?;
+    assert_eq!(first["result"]["value"]["change"], "created", "{first}");
+    let item = &first["result"]["value"]["item"];
+    assert_eq!(item["artifact"]["byteSize"], 7);
+    assert_eq!(item["artifact"]["renderedContentType"], "text/html");
+    assert_eq!(item["artifact"]["version"], 1);
+    assert_eq!(item["artifact"]["originalFileName"], "file.md");
+    let again = rpc(
+        offer()?,
+        true,
+        "artifacts.getPublishedLink",
+        request.clone(),
+    )
+    .await?;
+    assert_eq!(
+        again["result"]["value"],
+        json!({"shareUrl":item["shareUrl"]})
+    );
+    assert_eq!(
+        rpc(offer()?, true, "artifacts.unshare", request.clone()).await?["error"]["code"],
+        "conflict"
+    );
+    assert_eq!(
+        rpc(
+            offer()?,
+            true,
+            "artifacts.getPublishedLink",
+            json!({"sourceKey":"other"})
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        rpc(
+            offer()?,
+            true,
+            "artifacts.list",
+            json!({"worktree":root.path()})
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    for field in ["apiUrl", "authToken", "path"] {
+        let mut req = data.clone();
+        req[field] = "fixture".into();
+        assert_eq!(
+            rpc(offer()?, true, "artifacts.share", req).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    let mut invalid = data;
+    invalid["fileName"] = "../private.md".into();
+    invalid["ifMatch"] = again["result"]["rucaPublication"]["ifMatch"].clone();
+    assert_eq!(
+        rpc(offer()?, true, "artifacts.update", invalid).await?["error"]["code"],
+        "invalid_params"
+    );
+    let paired = MobileProfile::prepare(&fs::read_to_string(&mobile)?)?
+        .finish()
+        .await?;
+    let mobile_code = serde_json::to_value(&paired)?;
+    for method in [
+        "artifacts.getPublishedLink",
+        "artifacts.publish",
+        "artifacts.share",
+        "artifacts.update",
+        "artifacts.unshare",
+        "artifacts.delete",
+    ] {
+        let m = ParsedOffer::read_for(mobile_code["code"].as_str().unwrap().as_bytes(), "mobile")?;
+        assert_eq!(
+            rpc(m, false, method, request.clone()).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    project.remove(root.path())?;
+    project.add_as(root.path(), ProjectKind::Folder)?;
+    assert_eq!(
+        rpc(offer()?, true, "artifacts.getPublishedLink", request).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}
