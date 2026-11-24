@@ -1,5 +1,6 @@
 //! Scoped document entry and asset reads. All pins are rechecked before any bytes are returned.
 use super::{Fault, INVALID, Scope, UNREADABLE, dir_id, parts, single_file};
+use crate::files::stat::millis;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use same_file::Handle;
 use serde_json::{Value, json};
@@ -48,27 +49,7 @@ fn version(file: &File) -> Result<Version, Fault> {
         )
     };
     #[cfg(windows)]
-    let (mtime_ns, ctime_ns) = {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
-        };
-        let mut basic = FILE_BASIC_INFO::default();
-        // Query change time on the opened object. Windows creation time is a different timestamp.
-        if unsafe {
-            GetFileInformationByHandleEx(
-                file.as_raw_handle(),
-                FileBasicInfo,
-                (&mut basic as *mut FILE_BASIC_INFO).cast(),
-                std::mem::size_of::<FILE_BASIC_INFO>() as u32,
-            )
-        } == 0
-        {
-            return Err(UNREADABLE);
-        }
-        let ns = |ticks: i64| (i128::from(ticks) - 116_444_736_000_000_000) * 100;
-        (ns(basic.LastWriteTime), ns(basic.ChangeTime))
-    };
+    let (mtime_ns, ctime_ns) = crate::files::stat::windows_times(file)?;
     Ok(Version {
         size: metadata.len(),
         mtime_ns,
@@ -306,10 +287,6 @@ fn whole(doc: &Pin<'_>, size: u64, name: &str, request_id: &str) -> Result<Value
     } else {
         json!({"content":String::from_utf8_lossy(&bytes),"isBinary":false})
     })
-}
-
-fn millis(ns: i128) -> f64 {
-    ns.div_euclid(1_000_000_000) as f64 * 1000.0 + ns.rem_euclid(1_000_000_000) as f64 / 1_000_000.0
 }
 
 fn chunk(doc: &Pin<'_>, v: &Version, name: &str, p: &Value) -> Result<Value, Fault> {

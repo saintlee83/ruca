@@ -8,6 +8,7 @@ pub(crate) use inspect::{
 };
 mod edit;
 mod git_diff;
+mod stat;
 pub(crate) use create::{check_root, is_create};
 pub(crate) use edit::validate_edits;
 use edit::{disk_signature, git_admin, replace, valid_edit_name};
@@ -22,7 +23,7 @@ use orca_workspace::Store;
 use same_file::Handle;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{cmp::Ordering, io::Read, time::UNIX_EPOCH};
+use std::{cmp::Ordering, io::Read};
 
 const UNREADABLE: Fault = (
     "file_unavailable",
@@ -141,19 +142,12 @@ impl Shares {
             return Err(UNREADABLE);
         }
         if method == "files.stat" {
-            let meta = if meta.is_dir() && !leaf.is_empty() {
-                enter(&dir, leaf, &blocked)?
-                    .dir_metadata()
-                    .map_err(|_| UNREADABLE)?
-            } else {
-                meta
-            };
-            let modified = meta.modified().map_err(|_| UNREADABLE)?.into_std();
-            let mtime = modified
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or_else(|e| -(e.duration().as_millis() as i64));
-            return Ok(json!({"size":meta.len(),"isDirectory":meta.is_dir(),"mtime":mtime}));
+            if meta.is_dir() && !leaf.is_empty() {
+                dir = enter(&dir, leaf, &blocked)?;
+                let metadata = dir.dir_metadata().map_err(|_| UNREADABLE)?;
+                return stat::stat(&dir, "", &metadata);
+            }
+            return stat::stat(&dir, leaf, &meta);
         }
         if !meta.is_file() || method != "files.read" {
             return Err(INVALID);

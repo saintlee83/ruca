@@ -305,6 +305,17 @@ async fn runtime_file_grants_are_bounded_scoped_and_rechecked() -> Result<()> {
     let stat = request(FileOperation::Stat, "a2.txt").await?;
     assert_eq!(stat["result"]["size"], text.len());
     assert!(stat["result"]["mtime"].is_number());
+    assert!(stat["result"]["ctime"].is_number());
+    let directory = request(FileOperation::Stat, "folder").await?;
+    assert_eq!(directory["result"]["isDirectory"], true);
+    assert!(directory["result"]["ctime"].is_number());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(worktree.path.join("a2.txt"))?;
+        let expected = meta.ctime() as f64 * 1000.0 + meta.ctime_nsec() as f64 / 1_000_000.0;
+        assert_eq!(stat["result"]["ctime"].as_f64(), Some(expected));
+    }
     let big = request(FileOperation::Read, "large").await?;
     assert_eq!(big["result"]["truncated"], true);
     assert_eq!(
