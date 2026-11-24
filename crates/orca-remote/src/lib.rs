@@ -123,6 +123,10 @@ pub enum RuntimeRequest {
     HostWslDistros,
     /// Read explicitly registered SSH destinations on the paired host.
     SshTargets,
+    HostTerminalCapabilities,
+    RemoteTerminalCapabilities {
+        target: String,
+    },
     RemoteAgents {
         target: String,
     },
@@ -571,6 +575,11 @@ impl RuntimeRequest {
             Self::HostGitBashAvailable => ("host.gitBash.isAvailable", None),
             Self::HostWslAvailable => ("host.wsl.isAvailable", None),
             Self::HostWslDistros => ("host.wsl.listDistros", None),
+            Self::HostTerminalCapabilities => ("ruca.host.terminalCapabilities", None),
+            Self::RemoteTerminalCapabilities { target } => (
+                "preflight.detectRemoteWindowsTerminalCapabilities",
+                Some(serde_json::json!({"connectionId":target})),
+            ),
             Self::RemoteAgents { target } => (
                 "preflight.detectRemoteAgents",
                 Some(serde_json::json!({"connectionId":target})),

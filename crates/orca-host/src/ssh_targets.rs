@@ -3,7 +3,7 @@ use crate::shares::{DENIED, Fault, INVALID};
 use anyhow::{Context, Result, ensure};
 use orca_remote::{
     Offer,
-    ssh::{AgentInventory, RuntimeSession},
+    ssh::{Inventory, RuntimeSession},
 };
 use orca_workspace::{Environment, Store};
 use serde_json::{Value, json};
@@ -200,7 +200,7 @@ impl Targets {
         Ok(json!({"state":target.snapshot()}))
     }
 
-    pub async fn agents(&self, params: &Value) -> Result<Value, Fault> {
+    pub async fn diagnostics(&self, method: &str, params: &Value) -> Result<Value, Fault> {
         let id = params["connectionId"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -220,13 +220,23 @@ impl Targets {
             return Err(DENIED);
         }
         let link = connection.as_mut().ok_or(unavailable)?;
-        let ids = match timeout(Duration::from_secs(5), link.agents()).await {
-            Ok(Ok(AgentInventory::Available(ids))) => ids,
-            Ok(Ok(AgentInventory::Denied)) => return Err(DENIED),
-            Ok(Ok(AgentInventory::Unsupported)) => {
+        let probe = async {
+            if method == "preflight.detectRemoteWindowsTerminalCapabilities" {
+                return link.terminal_capabilities().await;
+            }
+            Ok(match link.agents().await? {
+                Inventory::Available(ids) => Inventory::Available(json!(ids)),
+                Inventory::Denied => Inventory::Denied,
+                Inventory::Unsupported => Inventory::Unsupported,
+            })
+        };
+        let result = match timeout(Duration::from_secs(14), probe).await {
+            Ok(Ok(Inventory::Available(result))) => result,
+            Ok(Ok(Inventory::Denied)) => return Err(DENIED),
+            Ok(Ok(Inventory::Unsupported)) => {
                 return Err((
                     "inventory_unavailable",
-                    "The destination could not provide its agent inventory",
+                    "The destination could not provide the requested diagnostics",
                 ));
             }
             _ => {
@@ -238,7 +248,7 @@ impl Targets {
         if !target.active().await {
             return Err(DENIED);
         }
-        Ok(json!(ids))
+        Ok(result)
     }
 
     pub fn annotate(&self, store: &Store, rows: &mut Value) -> Result<(), Fault> {

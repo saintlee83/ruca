@@ -110,8 +110,7 @@ pub fn is_available() -> Result<bool> {
     }
 }
 
-#[cfg(any(windows, test))]
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 255
         && name.trim() == name

@@ -138,6 +138,10 @@ enum Action {
     SshAgents {
         target: String,
     },
+    /// Inspect Windows terminal and WSL capabilities over the approved live SSH connection.
+    SshTerminalCapabilities {
+        target: String,
+    },
     /// Read the current connection state for an owner-approved SSH destination.
     SshState {
         target: String,
@@ -900,6 +904,9 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::HostGitBashAvailable => RuntimeRequest::HostGitBashAvailable,
         Action::HostWslAvailable => RuntimeRequest::HostWslAvailable,
         Action::HostWslDistros => RuntimeRequest::HostWslDistros,
+        Action::SshTerminalCapabilities { target } => {
+            RuntimeRequest::RemoteTerminalCapabilities { target }
+        }
         Action::SshAgents { target } => RuntimeRequest::RemoteAgents { target },
         Action::SshState { target } => RuntimeRequest::SshState { target },
         Action::SshConnect { target } => RuntimeRequest::SshConnect { target },

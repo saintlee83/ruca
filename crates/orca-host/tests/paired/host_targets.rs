@@ -172,6 +172,40 @@ async fn runtime_can_detect_and_refresh_installed_agent_ids_without_starting_any
 }
 
 #[tokio::test]
+async fn terminal_capabilities_require_both_destination_grants() -> Result<()> {
+    let tmp = tempdir()?;
+    for (i, grants) in [
+        &[][..],
+        &["--share-host-targets"][..],
+        &["--share-host-diagnostics"][..],
+        &["--share-host-targets", "--share-host-diagnostics"][..],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+        cmd.args(grants);
+        let link = tmp.path().join(format!("terminal-{i}.link"));
+        let _host = start_command(cmd, tmp.path(), "127.0.0.1:0", &link, None, &[])?;
+        let read = |request| inspect(Offer::read_file(&link).unwrap(), request);
+        let reply = read(RuntimeRequest::HostTerminalCapabilities).await?;
+        if grants.len() < 2 {
+            assert_eq!(reply["error"]["code"], "permission_denied");
+            continue;
+        }
+        let expected = json!({
+            "hostPlatform":read(RuntimeRequest::HostPlatform).await?["result"]["platform"],
+            "wslAvailable":read(RuntimeRequest::HostWslAvailable).await?["result"],
+            "wslDistros":read(RuntimeRequest::HostWslDistros).await?["result"],
+            "pwshAvailable":read(RuntimeRequest::HostPwshAvailable).await?["result"],
+            "gitBashAvailable":read(RuntimeRequest::HostGitBashAvailable).await?["result"],
+        });
+        assert_eq!(reply["result"], expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn windows_shell_probes_require_the_runtime_diagnostics_grant() -> Result<()> {
     let tmp = tempdir()?;
     let home = tmp.path();

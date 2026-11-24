@@ -195,6 +195,19 @@ pub(super) fn query(
                 .collect();
             Ok(json!(ids))
         }
+        "ruca.host.terminalCapabilities" if p.is_empty() => {
+            let unavailable = (
+                "inventory_unavailable",
+                "Could not read terminal capabilities",
+            );
+            Ok(json!({
+                "hostPlatform":platform(),
+                "pwshAvailable":crate::shells::Shell::Pwsh.available(),
+                "gitBashAvailable":crate::shells::Shell::GitBash.available(),
+                "wslAvailable":orca_remote::wsl::is_available().map_err(|_| unavailable)?,
+                "wslDistros":orca_remote::wsl::registered_names().map_err(|_| unavailable)?,
+            }))
+        }
         "host.pwsh.isAvailable" if p.is_empty() => {
             Ok(Value::Bool(crate::shells::Shell::Pwsh.available()))
         }

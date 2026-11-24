@@ -185,8 +185,10 @@ pub(crate) async fn connect(alias: &str, offer: Offer) -> Result<Connection<Tunn
 /// A live, authenticated OpenSSH forwarding session for an owner-registered runtime.
 pub struct RuntimeSession(Connection<Tunnel>);
 
-pub enum AgentInventory {
-    Available(Vec<String>),
+pub type AgentInventory = Inventory<Vec<String>>;
+
+pub enum Inventory<T> {
+    Available(T),
     Denied,
     Unsupported,
 }
@@ -196,18 +198,25 @@ impl RuntimeSession {
         Ok(Self(connect(address, offer).await?))
     }
 
+    pub async fn terminal_capabilities(&mut self) -> Result<Inventory<Value>> {
+        let reply = self
+            .0
+            .request(RuntimeRequest::HostTerminalCapabilities)
+            .await?;
+        if let Some(failure) = inventory_error(&reply) {
+            return Ok(failure);
+        }
+        Ok(Inventory::Available(terminal_report(&reply["result"])?))
+    }
+
     /// Read fixed, nonsecret agent IDs from the already authenticated destination.
     pub async fn agents(&mut self) -> Result<AgentInventory> {
         let reply = self
             .0
             .request(RuntimeRequest::DetectAgents { refresh: false })
             .await?;
-        if reply["ok"] == false {
-            return Ok(if reply["error"]["code"] == "permission_denied" {
-                AgentInventory::Denied
-            } else {
-                AgentInventory::Unsupported
-            });
+        if let Some(failure) = inventory_error(&reply) {
+            return Ok(failure);
         }
         let agents: Vec<String> =
             serde_json::from_value(reply["result"].clone()).context("Invalid agent inventory")?;
@@ -233,6 +242,36 @@ impl RuntimeSession {
     }
 }
 
+fn inventory_error<T>(reply: &Value) -> Option<Inventory<T>> {
+    (reply["ok"] == false).then(|| {
+        if reply["error"]["code"] == "permission_denied" {
+            Inventory::Denied
+        } else {
+            Inventory::Unsupported
+        }
+    })
+}
+
+fn terminal_report(value: &Value) -> Result<Value> {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Report {
+        host_platform: String,
+        pwsh_available: bool,
+        git_bash_available: bool,
+        wsl_available: bool,
+        wsl_distros: Vec<String>,
+    }
+    let report: Report = serde_json::from_value(value.clone())?;
+    anyhow::ensure!(
+        matches!(report.host_platform.as_str(), "darwin" | "linux" | "win32")
+            && report.wsl_distros.len() <= 256
+            && report.wsl_distros.iter().all(|s| crate::wsl::valid_name(s)),
+        "Invalid terminal capabilities"
+    );
+    Ok(serde_json::to_value(report)?)
+}
+
 pub async fn inspect_via_ssh(
     alias: &str,
     offer: Offer,
@@ -248,6 +287,20 @@ pub async fn inspect_via_ssh(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ssh_terminal_report_keeps_only_public_valid_fields() {
+        let value = serde_json::json!({"hostPlatform":"win32","pwshAvailable":true,
+            "gitBashAvailable":false,"wslAvailable":true,"wslDistros":["Ubuntu 24.04"]});
+        let mut reply = value.clone();
+        reply["privatePath"] = "private".into();
+        assert_eq!(terminal_report(&reply).unwrap(), value);
+        reply["wslDistros"] = serde_json::json!(["private/root"]);
+        assert!(terminal_report(&reply).is_err());
+        reply["wslDistros"] = serde_json::json!([]);
+        reply["pwshAvailable"] = "true".into();
+        assert!(terminal_report(&reply).is_err());
+    }
+
     #[test]
     fn accepts_aliases_and_explicit_ports_without_embedded_options() {
         assert_eq!(destination("lab"), Some(("lab".into(), None)));

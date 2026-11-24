@@ -476,6 +476,8 @@ The host authenticates OpenSSH and the pinned runtime and reports its OS. Concur
 
 To inspect installed launchers over the retained connection, enable `--share-host-diagnostics` on both hosts and run `ruca-remote --pairing-file /private/hub.link ssh-agents build`. The destination checks its own search path and returns agent IDs. An inventory request requires a live connection and never initiates an SSH login.
 
+With both `--share-host-targets` and `--share-host-diagnostics` on each host, `ruca-remote --pairing-file /private/hub.link ssh-terminal-capabilities build` reports the connected runtime OS, PowerShell and Git Bash availability, WSL availability and registered distribution names. The destination uses its local probes. Reading registrations does not launch a distribution.
+
 ### Check the agent tools on a paired host
 
 Start the host with `--diagnose-workspace /absolute/path` to share tool and disk checks for that active worktree. Run `ruca-remote --environment lab environment-doctor --path /absolute/path`. The report lists required commands, their availability and free space on the workspace volume. It only inspects fixed manifest files and the host’s executable search path. Removing the worktree from the catalog withdraws access.

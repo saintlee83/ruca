@@ -438,11 +438,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         let operation_id = id.to_owned();
         let worker = Arc::clone(&host);
         let caller = device.clone();
-        let answer = if method == "preflight.detectRemoteAgents" {
-            if caller.is_some() || !host.share_host_diagnostics || host.ssh_targets.is_empty() {
+        let answer = if matches!(
+            method.as_str(),
+            "preflight.detectRemoteAgents" | "preflight.detectRemoteWindowsTerminalCapabilities"
+        ) {
+            if caller.is_some()
+                || !host.share_host_diagnostics
+                || host.ssh_targets.is_empty()
+                || (method == "preflight.detectRemoteWindowsTerminalCapabilities"
+                    && !host.share_host_targets)
+            {
                 Err(shares::DENIED)
             } else {
-                host.ssh_targets.agents(&params).await
+                host.ssh_targets.diagnostics(&method, &params).await
             }
         } else if matches!(method.as_str(), "ssh.connect" | "ssh.getState") {
             if caller.is_some() || host.ssh_targets.is_empty() {
@@ -807,6 +815,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 if matches!(
                     method.as_str(),
                     "host.wsl.isAvailable"
+                        | "ruca.host.terminalCapabilities"
                         | "host.wsl.listDistros"
                         | "ssh.listEditableTargets"
                         | "ssh.listRemovedTargetLabels"
@@ -830,6 +839,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 if matches!(
                     method.as_str(),
                     "preflight.detectAgents"
+                        | "ruca.host.terminalCapabilities"
                         | "preflight.refreshAgents"
                         | "host.pwsh.isAvailable"
                         | "host.gitBash.isAvailable"
