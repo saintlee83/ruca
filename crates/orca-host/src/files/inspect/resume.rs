@@ -8,6 +8,7 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
 };
+use cap_fs_ext::MetadataExt;
 use cap_std::fs::Dir;
 use orca_transport::catalog::{UPLOAD_CHUNK_BYTES, UPLOAD_MAX_BYTES};
 use orca_workspace::Store;
@@ -316,6 +317,11 @@ impl Service {
                 json!({"ok":true})
             });
         }
+        // Publication can succeed immediately before revocation or a local directory replacement.
+        // Keep that outcome closed even when the final name could not be pinned for later receipts.
+        if s.file.is_none() {
+            return Err(DENIED);
+        }
         if status {
             return Ok(
                 json!({"state":"receiving","bytesReceived":s.received,"sha256":hex(s.hash.clone().finish().as_ref())}),
@@ -349,20 +355,28 @@ impl Service {
             return Err(DIGEST);
         }
         file.rewind().map_err(|_| UNREADABLE)?;
-        let mut identity = None;
+        // Leave the exclusive Windows publication handle with its short-lived staging owner.
+        // A clone held past publication can keep the temporary link alive and block normal opens.
+        let mut published = None;
         create::publish(
             &parent,
             name,
             |to| {
                 copy_checked(&mut *file, to, s.received, digest.as_ref())?;
-                identity = Some(same_file::Handle::from_file(to.try_clone()?)?);
+                let meta = cap_std::fs::File::from_std(to.try_clone()?).metadata()?;
+                published = Some((meta.dev(), meta.ino(), meta.created().ok()));
                 Ok(())
             },
             check,
         )?;
-        s.identity = identity;
         s.file = None;
         check()?;
+        let file = super::single_file(&parent, name)?;
+        let meta = file.metadata().map_err(|_| UNREADABLE)?;
+        if published != Some((meta.dev(), meta.ino(), meta.created().ok())) {
+            return Err(DENIED);
+        }
+        s.identity = Some(crate::files::read_baseline::pin(&parent, name, &file)?);
         Ok(json!({"ok":true}))
     }
 }
