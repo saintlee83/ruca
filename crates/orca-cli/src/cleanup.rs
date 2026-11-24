@@ -18,6 +18,9 @@ pub enum Action {
     HistoryUsage {
         #[arg(long)]
         codex_home: Option<PathBuf>,
+        /// Report disk usage of distinct rollout files across live, archived and retained history.
+        #[arg(long)]
+        rollouts_only: bool,
     },
 }
 #[derive(Default, Serialize)]
@@ -61,7 +64,10 @@ fn size(root: &Path) -> io::Result<Size> {
 }
 pub fn run(action: Action, store: &Store, json_output: bool) -> io::Result<()> {
     match action {
-        Action::HistoryUsage { codex_home } => {
+        Action::HistoryUsage {
+            codex_home,
+            rollouts_only,
+        } => {
             let root = codex_home
                 .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
                 .or_else(|| dirs::home_dir().map(|p| p.join(".codex")))
@@ -69,6 +75,19 @@ pub fn run(action: Action, store: &Store, json_output: bool) -> io::Result<()> {
             let root = canonical_path(&root)?;
             if !root.is_dir() {
                 return Err(io::Error::other("Choose a Codex home directory"));
+            }
+            if rollouts_only {
+                let home = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+                let usage = orca_workspace::history_usage::measure(
+                    &home,
+                    &std::sync::atomic::AtomicBool::new(false),
+                );
+                return print(
+                    json_output,
+                    "usage",
+                    &usage,
+                    [serde_json::to_string_pretty(&usage)?],
+                );
             }
             let data = serde_json::json!({"root":root,"sessions":size(&root.join("sessions"))?,"archivedSessions":size(&root.join("archived_sessions"))?});
             print(

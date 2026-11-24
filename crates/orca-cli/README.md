@@ -508,6 +508,8 @@ ruca gitlab --worktree /work/source --host git.example.org:8443 --project-ref 89
 
 `ruca cleanup scan`은 보관한 Git 워크트리의 크기·변경·의존 작업공간을 보여 줍니다. `ruca cleanup history-usage`는 Codex 홈의 일반 세션과 보관 세션을 별도로 집계합니다. 크기는 파일 길이의 합이며 각 디렉터리 트리당 100,000개 항목을 넘으면 `truncated`로 표시합니다.
 
+`ruca cleanup history-usage --rollouts-only --codex-home PATH`는 선택한 홈에서 세션·보관·프로필 병합 디렉터리의 rollout만 집계합니다. 같은 파일을 가리키는 하드링크는 한 번 셉니다. `bytes`는 Unix에서 실제 할당 블록, Windows에서 파일 길이입니다. `rollouts`는 파일 수입니다. 400만 항목 또는 60초에 도달하거나 일부 폴더를 읽지 못하면 `complete: false`와 그때까지 확인한 크기를 반환합니다. 홈 바깥으로 연결된 이력 폴더를 포함하려면 해당 홈을 직접 선택하세요.
+
 `ruca ports list --worktree <경로>`는 Unix에서 lsof를 사용해 작업공간 안에서 실행 중인 사용자 소유 TCP 리스너를 찾습니다. `ruca ports check --worktree <경로> --pid <PID> --port <포트>`는 조회 시점에 해당 작업공간에 속한 루프백 서버에 HTTP HEAD 요청을 보냅니다. macOS·Linux에서 개발 서버를 종료하려면 같은 PID·포트에 `ruca ports stop --worktree <경로> --pid <PID> --port <포트>`를 사용합니다. 명령은 운영체제의 프로세스 식별자를 확보하고 소유자·작업공간·리스너를 다시 확인한 뒤 SIGTERM을 보냅니다. 실제 종료 시점은 서버가 신호를 처리하는 방식에 따릅니다.
 
 Windows에서도 `ruca ports list --worktree <경로>`와 `ruca ports check --worktree <경로> --pid <PID> --port <포트>`를 사용할 수 있습니다. 목록은 Windows의 IPv4·IPv6 TCP 테이블에서 현재 사용자 SID에 속한 프로세스의 작업 디렉터리를 확인합니다. 읽을 수 없는 프로세스, 네트워크 드라이브, 재분석 지점 및 하위의 별도 등록 폴더·Git 체크아웃은 건너뜁니다. HTTP 확인은 루프백 연결을 연 뒤 서버 측 주소 쌍과 소유 PID, 작업 디렉터리를 다시 확인하고 `HEAD /`를 보냅니다. 서버 종료는 macOS·Linux의 `stop` 명령에서 지원합니다.
