@@ -27,14 +27,27 @@ fn bounded(s: &str, max: usize) -> bool {
 
 impl Devices {
     pub fn desktop_accounts(&self) -> Result<Value> {
-        let mut q=self.0.prepare("SELECT installation,account,name,computer,declared_at FROM desktop_account_claims ORDER BY installation")?;
-        let rows=q.query_map([],|r|{
-            let installation:String=r.get(0)?;
-            let mut account=json!({"id":r.get::<_,String>(1)?,"name":r.get::<_,String>(2)?});
-            if let Some(computer)=r.get::<_,Option<String>>(3)?{account["computer"]=computer.into();}
-            Ok(json!({"clientInstanceId":if installation.is_empty(){None}else{Some(installation)},"account":account,
-                "declaredAt":r.get::<_,i64>(4)?}))
-        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut statement = self.0.prepare(
+            "SELECT installation, account, name, computer, declared_at
+             FROM desktop_account_claims ORDER BY installation",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                let installation: String = row.get(0)?;
+                let mut account = json!({
+                    "id": row.get::<_, String>(1)?,
+                    "name": row.get::<_, String>(2)?,
+                });
+                if let Some(computer) = row.get::<_, Option<String>>(3)? {
+                    account["computer"] = computer.into();
+                }
+                Ok(json!({
+                    "clientInstanceId": (!installation.is_empty()).then_some(installation),
+                    "account": account,
+                    "declaredAt": row.get::<_, i64>(4)?,
+                }))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(json!(rows))
     }
 

@@ -21,7 +21,7 @@ mod tests {
     use super::*;
     #[test]
     fn canonical_values_win_even_if_empty_and_unbranded_keys_have_no_alias() {
-        let env = |name| match name {
+        let env = |name: &str| match name {
             "RUCA_EMPTY" => Some(OsString::new()),
             "ORCA_EMPTY" | "ORCA_OLD" | "ORCA_PORT" => Some("legacy".into()),
             _ => None,
