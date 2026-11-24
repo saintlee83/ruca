@@ -200,7 +200,8 @@ impl Publication {
             return Err(conflict());
         }
         let created = prior.link.is_none();
-        let create_new = matches!(action, PublicationAction::Share(_)) && prior.link.is_some();
+        let create_new = matches!(action, PublicationAction::Share(_))
+            || (created && matches!(action, PublicationAction::Publish(_)));
         match action {
             PublicationAction::Unshare | PublicationAction::Delete(_) => {
                 let m = prior.metadata.as_ref().ok_or_else(missing)?;

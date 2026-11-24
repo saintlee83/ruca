@@ -132,3 +132,45 @@ fn lost_grant_before_commit_and_foreign_origin_leave_owner_document_intact() {
     );
     assert_eq!(owner().show(&meta.slug).unwrap().revision, 1);
 }
+
+#[test]
+fn an_expired_link_cannot_authorize_an_update_or_reuse_its_slug_on_publish() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let db = Artifacts::at(home.path(), root.path()).unwrap();
+    let g = Publication::open(
+        db,
+        "notes",
+        &uuid::Uuid::new_v4().to_string(),
+        PublicOrigin::parse("http://127.0.0.1").unwrap(),
+        1,
+    )
+    .unwrap();
+    let (_, first) = g.apply(A::Publish(doc("first")), None, || Ok(())).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let expired = loop {
+        let view = g.status(None).unwrap();
+        if view.link.is_none() {
+            break view;
+        }
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_ne!(expired.condition, first.condition);
+    assert!(
+        g.apply(A::Update(doc("expired")), Some(&expired.condition), || Ok(
+            ()
+        ))
+        .is_err()
+    );
+    assert!(
+        g.apply(A::Publish(doc("stale")), Some(&first.condition), || Ok(()))
+            .is_err()
+    );
+    let (created, fresh) = g
+        .apply(A::Publish(doc("new")), Some(&expired.condition), || Ok(()))
+        .unwrap();
+    assert!(created);
+    assert_ne!(fresh.metadata.unwrap().slug, first.metadata.unwrap().slug);
+    assert_ne!(fresh.link.unwrap().share_url, first.link.unwrap().share_url);
+}
