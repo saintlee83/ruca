@@ -30,8 +30,57 @@ const INPUT_UNITS: usize = 2 * 1024 * 1024;
 struct Program {
     config: Formatter,
     include: Include,
-    executable: PathBuf,
-    _private: TempDir,
+    executable: Executable,
+}
+enum Executable {
+    Snapshot {
+        path: PathBuf,
+        _private: TempDir,
+    },
+    #[cfg(target_os = "macos")]
+    System {
+        path: PathBuf,
+        identity: Handle,
+    },
+}
+#[cfg(target_os = "macos")]
+fn readonly_system_program(path: &Path, file: &fs::File) -> io::Result<bool> {
+    use rustix::fs::{StatVfsMountFlags, fstatvfs};
+    if !matches!(
+        path.parent().and_then(Path::to_str),
+        Some("/usr/bin" | "/bin")
+    ) {
+        return Ok(false);
+    }
+    if !fstatvfs(file)?.f_flag.contains(StatVfsMountFlags::RDONLY) {
+        return Ok(false);
+    }
+    for parent in path.ancestors().skip(1) {
+        if !fstatvfs(&fs::File::open(parent)?)?
+            .f_flag
+            .contains(StatVfsMountFlags::RDONLY)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+impl Executable {
+    fn path(&self) -> Result<&Path, Fault> {
+        match self {
+            Self::Snapshot { path, .. } => Ok(path),
+            #[cfg(target_os = "macos")]
+            Self::System { path, identity } => {
+                let current = Handle::from_path(path).map_err(|_| DENIED)?;
+                if &current != identity
+                    || !readonly_system_program(path, current.as_file()).map_err(|_| DENIED)?
+                {
+                    return Err(DENIED);
+                }
+                Ok(path)
+            }
+        }
+    }
 }
 impl Program {
     fn open(config: Formatter, profile: &Path, worktrees: &[&Share]) -> Result<Self> {
@@ -51,6 +100,23 @@ impl Program {
             source.metadata()?.is_file(),
             "Choose a regular formatter executable"
         );
+        // Some macOS platform-signed programs can only execute in their sealed system location.
+        #[cfg(target_os = "macos")]
+        if readonly_system_program(&original, &source)? {
+            ensure!(
+                Formatter::hash(&source)? == config.sha256,
+                "Formatter changed since selection. Select its installed version again"
+            );
+            let executable = Executable::System {
+                path: original,
+                identity: Handle::from_file(source)?,
+            };
+            return Ok(Self {
+                config,
+                include,
+                executable,
+            });
+        }
         let private = tempfile::Builder::new()
             .prefix("formatter-program-")
             .tempdir_in(profile)?;
@@ -77,8 +143,10 @@ impl Program {
         Ok(Self {
             config,
             include,
-            executable,
-            _private: private,
+            executable: Executable::Snapshot {
+                path: executable,
+                _private: private,
+            },
         })
     }
 }
@@ -240,7 +308,9 @@ impl Grants {
             .iter()
             .map(|arg| arguments(arg, absolute, &relative))
             .collect();
-        let text = process::run(&program.executable, &input_dir, &home, &args, input).await?;
+        let text =
+            process::run(program.executable.path()?, &input_dir, &home, &args, input).await?;
+        program.executable.path()?;
         verify()?;
         Ok(json!({"kind":"formatted","text":text}))
     }
