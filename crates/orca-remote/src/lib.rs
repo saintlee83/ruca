@@ -566,6 +566,12 @@ pub enum FileTransfer {
 }
 
 pub enum FileOperation {
+    DocPreview {
+        entry: String,
+        implicit_root: Option<String>,
+        authorized_roots: Vec<String>,
+        range: Option<(u64, u32, bool)>,
+    },
     ReadChunk {
         offset: u64,
         length: u32,
@@ -1040,6 +1046,24 @@ impl RuntimeRequest {
                         params["offset"] = offset.into();
                         params["length"] = length.into();
                         "files.readChunk"
+                    }
+                    FileOperation::DocPreview {
+                        entry,
+                        implicit_root,
+                        authorized_roots,
+                        range,
+                    } => {
+                        params["entryRelativePath"] = entry.into();
+                        params["implicitRootRelativePath"] = implicit_root.into();
+                        params["authorizedRootRelativePaths"] = authorized_roots.into();
+                        if let Some((offset, length, media)) = range {
+                            params["offset"] = offset.into();
+                            params["length"] = length.into();
+                            params["media"] = media.into();
+                            "files.readDocPreviewChunk"
+                        } else {
+                            "files.readDocPreview"
+                        }
                     }
                     FileOperation::Search(options) => {
                         params["query"] = options.query.into();

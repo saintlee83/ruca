@@ -16,6 +16,8 @@ use std::{
     io::{ErrorKind, Read, Seek, SeekFrom},
     path::Path,
 };
+mod preview;
+pub(crate) use preview::is_preview;
 mod index;
 pub(crate) use index::IndexFiles;
 mod search;
@@ -202,6 +204,7 @@ pub(crate) fn inspect(
     protected: &[Handle],
     method: &str,
     params: &Value,
+    request_id: &str,
 ) -> Result<Value, Fault> {
     if params.get("followSymlinks").is_some_and(|v| v != false) {
         return Err(INVALID);
@@ -215,6 +218,7 @@ pub(crate) fn inspect(
     let result = match method {
         "files.copy" | "files.rename" => return transfer::apply(&scope, store, method, params),
         "files.readChunk" => chunk(&scope, params)?,
+        _ if is_preview(method) => preview::read(&scope, method, params, request_id)?,
         "files.pathsExist" => {
             let paths = params["relativePaths"]
                 .as_array()

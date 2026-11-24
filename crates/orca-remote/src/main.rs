@@ -61,6 +61,39 @@ impl TransferFile {
     }
 }
 
+#[derive(clap::Args)]
+struct DocPreview {
+    #[arg(long)]
+    worktree: String,
+    /// Relative path of the document entry.
+    #[arg(long)]
+    entry: String,
+    /// Relative path of the requested entry or asset.
+    #[arg(long)]
+    path: String,
+    /// Document asset root below the worktree.
+    #[arg(long)]
+    implicit_root: Option<String>,
+    /// Additional authorized file or directory. Repeat for multiple roots.
+    #[arg(long = "authorized-root")]
+    authorized_roots: Vec<String>,
+}
+
+impl DocPreview {
+    fn request(self, range: Option<(u64, u32, bool)>) -> RuntimeRequest {
+        RuntimeRequest::File {
+            worktree: self.worktree,
+            relative_path: self.path,
+            operation: FileOperation::DocPreview {
+                entry: self.entry,
+                implicit_root: self.implicit_root,
+                authorized_roots: self.authorized_roots,
+                range,
+            },
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Action {
     /// Follow changed file names in an owner-selected directory. Ctrl-C unsubscribes.
@@ -580,6 +613,20 @@ enum Action {
         offset: u64,
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=524288))]
         length: u32,
+    },
+    /// Read a document entry or authorized asset for preview.
+    ReadDocPreview(DocPreview),
+    /// Read a bounded page of a document entry or authorized asset.
+    ReadDocPreviewChunk {
+        #[command(flatten)]
+        document: DocPreview,
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=524288))]
+        length: u32,
+        /// Enable streaming for recognized audio and video extensions.
+        #[arg(long)]
+        media: bool,
     },
     /// Search UTF-8 project files, returning one-based UTF-16 match positions.
     SearchFiles {
@@ -1384,6 +1431,13 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             relative_path: path,
         },
+        Action::ReadDocPreview(document) => document.request(None),
+        Action::ReadDocPreviewChunk {
+            document,
+            offset,
+            length,
+            media,
+        } => document.request(Some((offset, length, media))),
         Action::SearchFiles {
             worktree,
             query,

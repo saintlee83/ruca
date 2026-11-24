@@ -1379,6 +1379,8 @@ async fn exclusive_creation_requires_its_own_active_grant_and_preserves_existing
     Ok(())
 }
 
+#[path = "paired/doc_preview.rs"]
+mod doc_preview;
 #[path = "paired/file_inspection.rs"]
 mod file_inspection;
 

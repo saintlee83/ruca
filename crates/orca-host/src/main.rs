@@ -959,12 +959,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return artifacts::dispatch(&worker.store, &worker.artifacts, &method, &params);
                 }
-                if method == "files.readChunk" || files::is_search(&method) {
+                let binary = method == "files.readChunk" || files::is_preview(&method);
+                if binary || files::is_search(&method) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
                     }
                     let selector = params["worktree"].as_str().ok_or(shares::INVALID)?;
-                    let (grants, protected) = if method == "files.readChunk" {
+                    let (grants, protected) = if binary {
                         (&worker.binary_files, &worker.binary_protected)
                     } else {
                         let grants = [&worker.files, &worker.edits]
@@ -978,12 +979,17 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .iter()
                         .find(|s| s.matches(selector))
                         .ok_or(shares::DENIED)?;
-                    if method != "files.readChunk"
-                        && !worker.search_grants.allowed.contains(&share.id)
-                    {
+                    if !binary && !worker.search_grants.allowed.contains(&share.id) {
                         return Err(shares::DENIED);
                     }
-                    return files::inspect(&worker.store, share, protected, &method, &params);
+                    return files::inspect(
+                        &worker.store,
+                        share,
+                        protected,
+                        &method,
+                        &params,
+                        &operation_id,
+                    );
                 }
                 if matches!(method.as_str(), "files.copy" | "files.rename") {
                     if caller.is_some() {
@@ -1002,6 +1008,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         &worker.transfer_protected,
                         &method,
                         &params,
+                        &operation_id,
                     );
                 }
                 if files::is_create(&method) {
@@ -1219,7 +1226,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         result["capabilities"]
                             .as_array_mut()
                             .unwrap()
-                            .push(json!("files.readChunk.v1"));
+                            .extend([json!("files.readChunk.v1"), json!("files.readDocPreview")]);
                     }
                     if !worker.search_grants.allowed.is_empty()
                         && result["deviceScope"] == "runtime"
