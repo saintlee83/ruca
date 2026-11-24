@@ -410,4 +410,22 @@ fn store_restart_preserves_ownership_resume_family_and_control_fence() -> Result
     Ok(())
 }
 
+#[test]
+#[cfg(unix)]
+fn store_lock_ends_with_owner_even_when_a_descriptor_is_still_open() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("relay.lock");
+    let file = std::fs::File::create(&path)?;
+    let inherited = file.try_clone()?;
+    let owner = store::StoreLock::acquire(file)?;
+    assert!(store::Store::open(dir.path()).is_err());
+    drop(owner);
+    let restarted = store::Store::open(dir.path())?;
+    drop(inherited);
+    assert!(store::Store::open(dir.path()).is_err());
+    drop(restarted);
+    store::Store::open(dir.path())?;
+    Ok(())
+}
+
 mod cluster;

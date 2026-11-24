@@ -196,11 +196,11 @@ impl Broker {
             .read(true)
             .write(true)
             .open(self.dir.join("relay.lock"))?;
-        match file.try_lock() {
-            Ok(()) => {}
+        let _store_lock = match crate::store::StoreLock::acquire(file) {
+            Ok(guard) => guard,
             Err(fs::TryLockError::WouldBlock) => return Ok(error(409, "source_in_use")),
             Err(fs::TryLockError::Error(e)) => return Err(e.into()),
-        }
+        };
         let mut db = Connection::open_with_flags(
             self.dir.join("relay.sqlite3"),
             OpenFlags::SQLITE_OPEN_READ_WRITE,

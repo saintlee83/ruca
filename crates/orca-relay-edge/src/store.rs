@@ -9,7 +9,23 @@ use std::{
 const DAY: i64 = 86_400_000;
 pub struct Store {
     db: Connection,
-    _lock: File,
+    _lock: StoreLock,
+}
+
+pub(crate) struct StoreLock(File);
+
+impl StoreLock {
+    pub(crate) fn acquire(file: File) -> Result<Self, fs::TryLockError> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        // A concurrently spawning child can briefly share this file description after close.
+        let _ = self.0.unlock();
+    }
 }
 #[derive(Clone)]
 pub struct Reservation {
@@ -53,7 +69,7 @@ impl Store {
             .create(true)
             .truncate(false)
             .open(dir.join("relay.lock"))?;
-        lock.try_lock()?;
+        let lock = StoreLock::acquire(lock)?;
         let db = Connection::open(dir.join("relay.sqlite3"))?;
         db.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS hosts(id TEXT PRIMARY KEY,user TEXT NOT NULL,generation INTEGER NOT NULL DEFAULT 0);
@@ -147,7 +163,7 @@ impl Store {
         );
         // Releasing a single-cell installation requires an offline snapshot of all owners.
         let lock = File::open(source.join("relay.lock"))?;
-        lock.try_lock()?;
+        let _source_lock = StoreLock::acquire(lock)?;
         let source = Connection::open_with_flags(
             source.join("relay.sqlite3"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,

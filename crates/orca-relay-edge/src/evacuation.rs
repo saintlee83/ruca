@@ -2,6 +2,7 @@
 use crate::{
     director::{Director, Role},
     fence, required,
+    store::StoreLock,
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -44,13 +45,13 @@ pub(super) struct Evacuation<'a> {
     pub director_origin: &'a str,
     pub config: &'a Director,
 }
-fn lock(dir: &Path) -> Result<(File, PathBuf)> {
+fn lock(dir: &Path) -> Result<(StoreLock, PathBuf)> {
     let dir = fs::canonicalize(dir)?;
     let lock = File::options()
         .read(true)
         .write(true)
         .open(dir.join("relay.lock"))?;
-    lock.try_lock()
+    let lock = StoreLock::acquire(lock)
         .with_context(|| format!("relay store {} is in use", dir.display()))?;
     let db = fs::canonicalize(dir.join("relay.sqlite3"))?;
     ensure!(
