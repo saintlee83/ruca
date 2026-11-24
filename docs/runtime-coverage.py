@@ -40,6 +40,7 @@ EVIDENCE = {
     "fence": "crates/orca-relay-edge/FENCE.md", "ingress": "crates/orca-relay-ingress/README.md",
     "wake": "crates/orca-connector-wake/tests/protocol.rs", "push": "crates/orca-push-gateway/README.md",
     "update": "crates/orca-update/tests/releases.rs", "build": "BUILD.md",
+    "file-transfer": "crates/orca-host/tests/paired/file_transfer.rs",
     "peer-mail": "crates/orca-host/src/peer_mail.rs", "gce-cell": "deploy/gcp/relay-cell/README.md",
     "managed": "crates/orca-update/tests/managed.rs", "catalog-migration": "docs/legacy-migration.md",
     "git-activity": "crates/orca-cli/tests/git_remote.rs", "targets": "crates/orca-host/tests/paired/host_targets.rs", "gh-attachment": "crates/orca-workspace/src/github/attachments.rs",
@@ -79,7 +80,7 @@ HP|리뷰·이슈 URL을 작업공간에 연결하고 역조회|reference:*|proj
 HP|작업공간 포트 검색·HTTP 확인·프로세스 종료|workspacePorts:*|projects,cli|Unix에서 작업공간의 사용자 소유 TCP 리스너를 찾아 루프백 HTTP 상태를 확인한다. macOS·Linux는 프로세스 식별자를 고정하고 작업공간·포트를 재검사한 뒤 SIGTERM을 보낸다. Windows와 원격 포트 관리는 남아 있다.
 HP|공유 파일과 폴더 탐색·읽기|files:read,readDir,stat|host,paired|허용한 루트의 목록, 메타데이터, 크기 제한이 있는 UTF-8 미리보기를 지원한다.
 HP|새 파일·디렉터리 생성과 조건부 텍스트 저장|files:createDir,createDirNoClobber,createFile,write,writeIfUnchanged|host,paired|별도 권한, 충돌 없는 생성, 서명 선행조건을 지원한다. 기존 파일의 대용량·바이너리 편집은 별도 작업이다.
-HP|공유 파일 복사·이름 변경·삭제와 내용 검색·감시|files:copy,delete,rename,search,searchPaths,watch,unwatch|host,paired|허가된 루트에서 문자열·경로를 검색한다. 파일 복사·삭제·이름 변경 및 변경 구독이 남아 있다.
+HP|공유 파일 복사·이름 변경·삭제와 내용 검색·감시|files:copy,delete,rename,search,searchPaths,watch,unwatch|host,file-transfer|허가된 루트에서 문자열·경로를 검색한다. 별도 쓰기 권한으로 같은 루트의 일반 파일을 서명 확인 후 복사·이름 변경하며 기존 목적지를 보존한다. 재귀 디렉터리 작업·삭제·변경 구독은 남아 있다.
 HP|파일 업로드·청크 저장·바이너리 전송|files:commitUpload,readChunk,replaceWithUpload,saveAbort,saveBegin,saveChunk,saveCommit,writeBase64,writeBase64Chunk|host,paired|별도 바이너리 읽기 권한으로 파일을 청크 단위로 조회한다. 청크 쓰기·업로드 확정·취소가 남아 있다.
 SN|터미널 산출물·채팅 이미지·문서 미리보기 전송|files:readChatImage,readDocPreview*,*TerminalArtifact*,resolveTerminalPath|host,paired|일반 파일 읽기와 별개인 산출물 경로·권한·미리보기 계약이 없다.
 SP|프로젝트·워크트리 정렬·표시·활성 상태 설정|project:update repo:reorder,setHidden,update worktree:activate,persistSortOrder,set|projects,desktop|로컬 프로젝트 정렬, 워크트리별 순서·이름·메모·고정·읽음·상태 저장과 활성 작업공간 선택을 지원한다. 원본 전체 표시 속성과 원격 동기화가 남아 있다.

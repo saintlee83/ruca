@@ -2,7 +2,7 @@
 
 **앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 0종은 전용 진입점을 찾지 못했고, 81종은 추가 구현이 필요하며, 9종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 81종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
-원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 55개, 동일 이름의 분기가 없는 것은 1,104개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
+원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 57개, 동일 이름의 분기가 없는 것은 1,102개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
 ## 계산 기준
 
@@ -52,7 +52,7 @@
 | 작업공간 포트 검색·HTTP 확인·프로세스 종료 | 비앱 | 일부 | Unix에서 작업공간의 사용자 소유 TCP 리스너를 찾아 루프백 HTTP 상태를 확인한다. macOS·Linux는 프로세스 식별자를 고정하고 작업공간·포트를 재검사한 뒤 SIGTERM을 보낸다. Windows와 원격 포트 관리는 남아 있다. | [원본 RPC 5](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2221) · `crates/orca-cli/tests/projects.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 공유 파일과 폴더 탐색·읽기 | 비앱 | 일부 | 허용한 루트의 목록, 메타데이터, 크기 제한이 있는 UTF-8 미리보기를 지원한다. | [원본 RPC 3](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1564) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` |
 | 새 파일·디렉터리 생성과 조건부 텍스트 저장 | 비앱 | 일부 | 별도 권한, 충돌 없는 생성, 서명 선행조건을 지원한다. 기존 파일의 대용량·바이너리 편집은 별도 작업이다. | [원본 RPC 5](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1553) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` |
-| 공유 파일 복사·이름 변경·삭제와 내용 검색·감시 | 비앱 | 일부 | 허가된 루트에서 문자열·경로를 검색한다. 파일 복사·삭제·이름 변경 및 변경 구독이 남아 있다. | [원본 RPC 7](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1552) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` |
+| 공유 파일 복사·이름 변경·삭제와 내용 검색·감시 | 비앱 | 일부 | 허가된 루트에서 문자열·경로를 검색한다. 별도 쓰기 권한으로 같은 루트의 일반 파일을 서명 확인 후 복사·이름 변경하며 기존 목적지를 보존한다. 재귀 디렉터리 작업·삭제·변경 구독은 남아 있다. | [원본 RPC 7](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1552) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired/file_transfer.rs` |
 | 파일 업로드·청크 저장·바이너리 전송 | 비앱 | 일부 | 별도 바이너리 읽기 권한으로 파일을 청크 단위로 조회한다. 청크 쓰기·업로드 확정·취소가 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1551) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` |
 | 터미널 산출물·채팅 이미지·문서 미리보기 전송 | 공용 | 미제공 | 일반 파일 읽기와 별개인 산출물 경로·권한·미리보기 계약이 없다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1565) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` |
 | 프로젝트·워크트리 정렬·표시·활성 상태 설정 | 공용 | 일부 | 로컬 프로젝트 정렬, 워크트리별 순서·이름·메모·고정·읽음·상태 저장과 활성 작업공간 선택을 지원한다. 원본 전체 표시 속성과 원격 동기화가 남아 있다. | [원본 RPC 7](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2014) · `crates/orca-cli/tests/projects.rs` · `crates/orca-desktop/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
@@ -228,7 +228,7 @@
 | `diagnostics` | 1 | 0 | 1 | 0 |
 | `emulator` | 20 | 0 | 20 | 0 |
 | `environment` | 1 | 0 | 1 | 0 |
-| `files` | 42 | 15 | 27 | 0 |
+| `files` | 42 | 17 | 25 | 0 |
 | `folderWorkspace` | 5 | 0 | 5 | 0 |
 | `git` | 47 | 14 | 33 | 0 |
 | `github` | 54 | 0 | 54 | 0 |
@@ -280,7 +280,7 @@
 | `workspaceCleanup` | 7 | 0 | 7 | 1 |
 | `workspacePorts` | 5 | 0 | 5 | 0 |
 | `worktree` | 24 | 2 | 22 | 0 |
-| 합계 | 1159 | 55 | 1104 | 77 |
+| 합계 | 1159 | 57 | 1102 | 77 |
 
 ## 재현
 
