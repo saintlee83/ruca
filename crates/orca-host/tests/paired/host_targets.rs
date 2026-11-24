@@ -418,6 +418,14 @@ async fn opening_an_ssh_target_requires_the_current_grant_and_redacts_transport_
     let mut peer = super::peer::Peer::open(&link).await?;
     assert_eq!(
         peer.call(
+            "preflight.detectRemoteAgents",
+            json!({"connectionId":"My Build"})
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(
             "ssh.connect",
             json!({"targetId":"My Build","host":"unexpected"})
         )

@@ -134,6 +134,10 @@ enum Action {
     /// Read explicitly registered SSH destinations on the paired host.
     #[command(visible_alias = "ssh-editable-targets")]
     SshTargets,
+    /// List agent IDs reported by an already connected and approved SSH runtime.
+    SshAgents {
+        target: String,
+    },
     /// Read the current connection state for an owner-approved SSH destination.
     SshState {
         target: String,
@@ -881,6 +885,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::HostGitBashAvailable => RuntimeRequest::HostGitBashAvailable,
         Action::HostWslAvailable => RuntimeRequest::HostWslAvailable,
         Action::HostWslDistros => RuntimeRequest::HostWslDistros,
+        Action::SshAgents { target } => RuntimeRequest::RemoteAgents { target },
         Action::SshState { target } => RuntimeRequest::SshState { target },
         Action::SshConnect { target } => RuntimeRequest::SshConnect { target },
         Action::SshTargets => RuntimeRequest::SshTargets,

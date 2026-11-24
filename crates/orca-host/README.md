@@ -451,6 +451,8 @@ ruca-remote --pairing-file /private/hub.link ssh-state build
 
 The host authenticates OpenSSH and the pinned runtime and reports its OS. Concurrent calls for one target reuse its tunnel. The host checks a connected target every 20 seconds. After a broken connection, a new `ssh-connect` request retries. Editing, renaming or removing the registration revokes the grant, including when the same name is added again. Restart the host to approve its replacement. Each grant accepts runtime credentials and up to eight names per host. Add `--share-host-targets` to expose the saved target list with its last observed connection status. Other CLI operations continue to use their selected transport. The remote runtime must already be running.
 
+To inspect installed launchers over the retained connection, enable `--share-host-diagnostics` on both hosts and run `ruca-remote --pairing-file /private/hub.link ssh-agents build`. The destination checks its own search path and returns agent IDs. An inventory request requires a live connection and never initiates an SSH login.
+
 ### Check the agent tools on a paired host
 
 Start the host with `--diagnose-workspace /absolute/path` to share tool and disk checks for that active worktree. Run `ruca-remote --environment lab environment-doctor --path /absolute/path`. The report lists required commands, their availability and free space on the workspace volume. It only inspects fixed manifest files and the host’s executable search path. Removing the worktree from the catalog withdraws access.

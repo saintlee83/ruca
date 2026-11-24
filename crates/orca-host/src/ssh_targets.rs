@@ -1,7 +1,10 @@
 //! Reuse pinned runtime tunnels only for SSH destinations chosen by the host owner.
 use crate::shares::{DENIED, Fault, INVALID};
 use anyhow::{Context, Result, ensure};
-use orca_remote::{Offer, ssh::RuntimeSession};
+use orca_remote::{
+    Offer,
+    ssh::{AgentInventory, RuntimeSession},
+};
 use orca_workspace::{Environment, Store};
 use serde_json::{Value, json};
 use std::{
@@ -195,6 +198,47 @@ impl Targets {
             return Err(DENIED);
         }
         Ok(json!({"state":target.snapshot()}))
+    }
+
+    pub async fn agents(&self, params: &Value) -> Result<Value, Fault> {
+        let id = params["connectionId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or(INVALID)?;
+        if params.as_object().is_none_or(|p| p.len() != 1) {
+            return Err(INVALID);
+        }
+        let target = self.0.get(id).ok_or(DENIED)?;
+        let unavailable = (
+            "ssh_connection_unavailable",
+            "Connect the approved SSH runtime first",
+        );
+        let mut connection = timeout(Duration::from_secs(5), target.connection.lock())
+            .await
+            .map_err(|_| unavailable)?;
+        if !target.active().await {
+            return Err(DENIED);
+        }
+        let link = connection.as_mut().ok_or(unavailable)?;
+        let ids = match timeout(Duration::from_secs(5), link.agents()).await {
+            Ok(Ok(AgentInventory::Available(ids))) => ids,
+            Ok(Ok(AgentInventory::Denied)) => return Err(DENIED),
+            Ok(Ok(AgentInventory::Unsupported)) => {
+                return Err((
+                    "inventory_unavailable",
+                    "The destination could not provide its agent inventory",
+                ));
+            }
+            _ => {
+                *connection = None;
+                *target.status.lock().unwrap() = Status::Disconnected;
+                return Err(unavailable);
+            }
+        };
+        if !target.active().await {
+            return Err(DENIED);
+        }
+        Ok(json!(ids))
     }
 
     pub fn annotate(&self, store: &Store, rows: &mut Value) -> Result<(), Fault> {

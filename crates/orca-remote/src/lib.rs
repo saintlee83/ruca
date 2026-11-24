@@ -123,6 +123,9 @@ pub enum RuntimeRequest {
     HostWslDistros,
     /// Read explicitly registered SSH destinations on the paired host.
     SshTargets,
+    RemoteAgents {
+        target: String,
+    },
     SshState {
         target: String,
     },
@@ -559,6 +562,10 @@ impl RuntimeRequest {
             Self::HostGitBashAvailable => ("host.gitBash.isAvailable", None),
             Self::HostWslAvailable => ("host.wsl.isAvailable", None),
             Self::HostWslDistros => ("host.wsl.listDistros", None),
+            Self::RemoteAgents { target } => (
+                "preflight.detectRemoteAgents",
+                Some(serde_json::json!({"connectionId":target})),
+            ),
             Self::SshState { target } => {
                 ("ssh.getState", Some(serde_json::json!({"targetId":target})))
             }

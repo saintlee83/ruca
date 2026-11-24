@@ -185,9 +185,41 @@ pub(crate) async fn connect(alias: &str, offer: Offer) -> Result<Connection<Tunn
 /// A live, authenticated OpenSSH forwarding session for an owner-registered runtime.
 pub struct RuntimeSession(Connection<Tunnel>);
 
+pub enum AgentInventory {
+    Available(Vec<String>),
+    Denied,
+    Unsupported,
+}
+
 impl RuntimeSession {
     pub async fn open(address: &str, offer: Offer) -> Result<Self> {
         Ok(Self(connect(address, offer).await?))
+    }
+
+    /// Read fixed, nonsecret agent IDs from the already authenticated destination.
+    pub async fn agents(&mut self) -> Result<AgentInventory> {
+        let reply = self
+            .0
+            .request(RuntimeRequest::DetectAgents { refresh: false })
+            .await?;
+        if reply["ok"] == false {
+            return Ok(if reply["error"]["code"] == "permission_denied" {
+                AgentInventory::Denied
+            } else {
+                AgentInventory::Unsupported
+            });
+        }
+        let agents: Vec<String> =
+            serde_json::from_value(reply["result"].clone()).context("Invalid agent inventory")?;
+        anyhow::ensure!(
+            agents.len() <= 256
+                && agents.iter().all(|id| (1..=64).contains(&id.len())
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')),
+            "Invalid agent ID"
+        );
+        Ok(AgentInventory::Available(agents))
     }
 
     pub async fn platform(&mut self) -> Result<&'static str> {
