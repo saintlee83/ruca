@@ -41,10 +41,7 @@ fn sweep(dir: &Path, current: Uuid) -> io::Result<()> {
                 if matches!(
                     e.kind(),
                     io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
-                ) =>
-            {
-                ()
-            }
+                ) => {}
             Err(e) => return Err(e),
         }
     }
