@@ -16,11 +16,7 @@ pub(super) fn executable() -> Result<PathBuf> {
 }
 
 pub(super) fn is_available() -> Result<bool> {
-    use std::{
-        process::{Command, Stdio},
-        thread,
-        time::{Duration, Instant},
-    };
+    use std::process::{Command, Stdio};
     let mut child = match Command::new(executable()?)
         .arg("--status")
         .stdin(Stdio::null())
@@ -31,6 +27,39 @@ pub(super) fn is_available() -> Result<bool> {
         Ok(child) => child,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e).context("Could not query system WSL status"),
+    };
+    wait(&mut child)
+}
+
+pub(super) fn running(distro: &str) -> Result<bool> {
+    use std::{
+        io::Read,
+        process::{Command, Stdio},
+    };
+    let mut child = Command::new(executable()?)
+        .args(["--list", "--running", "--quiet"])
+        .env("WSL_UTF8", "1")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    if !wait(&mut child)? {
+        return Ok(false);
+    }
+    let mut bytes = Vec::new();
+    child
+        .stdout
+        .take()
+        .context("Missing system WSL output")?
+        .take(128 * 1024 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes.len() <= 128 * 1024 && super::running_list_contains(&bytes, distro))
+}
+
+fn wait(child: &mut std::process::Child) -> Result<bool> {
+    use std::{
+        thread,
+        time::{Duration, Instant},
     };
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {

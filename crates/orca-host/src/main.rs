@@ -11,6 +11,7 @@ mod jira;
 mod peer_box;
 mod peer_mail;
 mod relay;
+mod repo_settings;
 mod shares;
 mod shells;
 mod ssh_targets;
@@ -87,6 +88,9 @@ struct Args {
     /// Share local agent IDs and Windows shell availability with paired runtime clients.
     #[arg(long)]
     share_host_diagnostics: bool,
+    /// Permit runtime credentials to inspect setup suggestions, default Git base and sparse presets for this registered primary project.
+    #[arg(long, value_name = "PROJECT")]
+    share_repo_settings: Vec<PathBuf>,
     /// Share locally published artifact snapshots in this active, registered worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_artifacts: Vec<PathBuf>,
@@ -186,6 +190,7 @@ struct Host {
     jira: Option<jira::Grant>,
     folders: folders::Grants,
     ssh_targets: ssh_targets::Targets,
+    repo_settings: repo_settings::Grants,
     diagnostics: shares::Shares,
     share_host_targets: bool,
     share_host_diagnostics: bool,
@@ -595,6 +600,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             "not_a_ticket" => ("not_a_ticket", "Credential is not an invite"),
                             _ => ("internal_error", "Could not exchange the ticket"),
                         });
+                }
+                if matches!(
+                    method.as_str(),
+                    "repo.setupScriptImports" | "repo.baseRefDefault" | "repo.sparsePresets"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.repo_settings.query(&worker.store, &method, &params);
                 }
                 if matches!(
                     method.as_str(),
@@ -1066,6 +1080,8 @@ async fn serve_host(
     let watches = files::watch::Grants::open(&store, &args.watch_files, credentials)?;
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
     files::validate_edits(&diagnostics.0, &store, credentials)?;
+    let repo_settings =
+        repo_settings::Grants::open(&store, &args.share_repo_settings, credentials)?;
     let index_shares = shares::Shares::open(&store, &args.edit_git_index)?;
     let git_index_protected = files::validate_edits(&index_shares.0, &store, credentials)?;
     let git_index = git_inspection::Grants::from_shares(&store, index_shares)?;
@@ -1089,6 +1105,7 @@ async fn serve_host(
     let host = Arc::new(Host {
         jira,
         folders,
+        repo_settings,
         key,
         token: random_token(),
         id,

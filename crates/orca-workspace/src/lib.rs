@@ -87,7 +87,7 @@ struct Catalog {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     groups: BTreeMap<String, groups::Group>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    repo_settings: BTreeMap<PathBuf, repo_settings::Settings>,
+    repo_settings: BTreeMap<PathBuf, repo_settings::StoredSettings>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     references: BTreeMap<PathBuf, BTreeMap<PathBuf, Vec<references::Reference>>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -131,6 +131,24 @@ impl Catalog {
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, message.into())
+}
+
+/// Extract the distribution from a WSL UNC prefix without touching its filesystem.
+#[cfg(windows)]
+pub fn wsl_unc_distro(path: &Path) -> Option<&std::ffi::OsStr> {
+    use std::path::{Component, Prefix};
+    let Component::Prefix(prefix) = path.components().next()? else {
+        return None;
+    };
+    match prefix.kind() {
+        Prefix::UNC(host, distro) | Prefix::VerbatimUNC(host, distro)
+            if host.eq_ignore_ascii_case(std::ffi::OsStr::new("wsl.localhost"))
+                || host.eq_ignore_ascii_case(std::ffi::OsStr::new("wsl$")) =>
+        {
+            Some(distro)
+        }
+        _ => None,
+    }
 }
 
 pub fn canonical_path(path: &Path) -> io::Result<PathBuf> {

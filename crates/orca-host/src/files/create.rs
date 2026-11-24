@@ -49,7 +49,7 @@ pub(super) fn reject_reparse(dir: &Dir) -> Result<(), Fault> {
     Ok(())
 }
 
-pub(super) fn check_root(share: &Share) -> Result<(), Fault> {
+pub(crate) fn check_root(share: &Share) -> Result<(), Fault> {
     if orca_workspace::canonical_path(&share.supplied_path).map_err(|_| DENIED)? != share.path {
         return Err(DENIED);
     }

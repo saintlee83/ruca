@@ -181,6 +181,7 @@ impl Store {
             c.repo_settings
                 .entry(p.path.clone())
                 .or_default()
+                .settings
                 .issue_command = value;
             Ok(())
         })

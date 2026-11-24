@@ -5,7 +5,7 @@ mod inspect;
 pub(crate) use inspect::{SearchGrants, index_file, inspect, is_search, upload, watch};
 mod edit;
 mod git_diff;
-pub(crate) use create::is_create;
+pub(crate) use create::{check_root, is_create};
 pub(crate) use edit::validate_edits;
 use edit::{disk_signature, git_admin, replace, valid_edit_name};
 pub(crate) use git_diff::read_diff_file;

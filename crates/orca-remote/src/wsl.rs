@@ -42,6 +42,62 @@ pub fn registered_names() -> Result<Vec<String>> {
     }
 }
 
+/// A filesystem probe of this UNC path would start, or could start, the named distribution.
+pub fn blocked_distro_for_path(path: &std::path::Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let distro = orca_workspace::wsl_unc_distro(path)?;
+        if let Some(name) = distro.to_str()
+            && valid_name(name)
+            && windows::running(name).unwrap_or(false)
+        {
+            return None;
+        }
+        Some(distro.to_string_lossy().into_owned())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+#[cfg(any(windows, test))]
+fn running_list_contains(bytes: &[u8], distro: &str) -> bool {
+    // Inbox wsl.exe writes UTF-16LE when redirected. Newer installations honor WSL_UTF8=1.
+    let decoded = if bytes.starts_with(&[0xff, 0xfe]) || bytes.contains(&0) {
+        if !bytes.len().is_multiple_of(2) {
+            return false;
+        }
+        let units: Vec<_> = bytes
+            .chunks_exact(2)
+            .map(|v| u16::from_le_bytes([v[0], v[1]]))
+            .collect();
+        String::from_utf16(&units).ok()
+    } else {
+        std::str::from_utf8(bytes).ok().map(str::to_owned)
+    };
+    decoded.is_some_and(|text| {
+        text.trim_start_matches('\u{feff}')
+            .lines()
+            .any(|line| line.trim().eq_ignore_ascii_case(distro))
+    })
+}
+
+#[test]
+fn exact_wsl_running_name_in_either_encoding() {
+    let names = "Ubuntu-Dev\r\nDebian\r\n";
+    let wide: Vec<_> = format!("\u{feff}{names}")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    for bytes in [names.as_bytes(), &wide] {
+        assert!(running_list_contains(bytes, "ubuntu-dev"));
+        assert!(!running_list_contains(bytes, "Ubuntu"));
+    }
+    assert!(!running_list_contains(&[0xd8, 0xff, 0], "Debian"));
+}
+
 /// Whether the system WSL installation answers its status command.
 pub fn is_available() -> Result<bool> {
     #[cfg(windows)]

@@ -74,7 +74,21 @@ impl Store {
                 return Err(crate::invalid("Repository root contains a reparse point"));
             }
         }
-        let protected = Protected::load(&root, self)?;
+        self.setup_imports_at(root, &project.path)
+    }
+
+    /// Inspect using the directory handle already pinned and authorized by the paired host.
+    pub fn setup_imports_at(&self, root: Dir, root_path: &Path) -> io::Result<Vec<Value>> {
+        // Looking up an unrelated WSL UNC root for identity could start a stopped distribution.
+        let protected = Protected::load_matching(&root, self, |path| {
+            #[cfg(windows)]
+            if let Some(other) = crate::wsl_unc_distro(path) {
+                return crate::wsl_unc_distro(root_path)
+                    .is_some_and(|own| own.eq_ignore_ascii_case(other));
+            }
+            let _ = (path, root_path);
+            true
+        })?;
         let source = Source { root, protected };
         // A malformed package.json is one unavailable suggestion; independent tools still apply.
         let manager = manifest_tools::package_manager(&source.root)

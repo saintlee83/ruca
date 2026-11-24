@@ -301,6 +301,21 @@ enum Action {
         #[arg(long)]
         known_head: Option<String>,
     },
+    /// Read setup and archive candidates from an explicitly shared project.
+    RepoSetupScriptImports {
+        #[arg(long)]
+        repo: String,
+    },
+    /// Inspect the inferred Git base and number of configured remotes.
+    RepoBaseRefDefault {
+        #[arg(long)]
+        repo: String,
+    },
+    /// List saved sparse checkout directory presets for an explicitly shared project.
+    RepoSparsePresets {
+        #[arg(long)]
+        repo: String,
+    },
     Repository {
         selector: String,
     },
@@ -892,6 +907,13 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::SshTargetSummaries => RuntimeRequest::SshTargetSummaries,
         Action::SshRemovedTargetLabels => RuntimeRequest::SshRemovedTargetLabels,
         Action::GitAvailable => RuntimeRequest::GitAvailable,
+        Action::RepoSetupScriptImports { repo } => {
+            RuntimeRequest::RepoSetupScriptImports { selector: repo }
+        }
+        Action::RepoBaseRefDefault { repo } => {
+            RuntimeRequest::RepoBaseRefDefault { selector: repo }
+        }
+        Action::RepoSparsePresets { repo } => RuntimeRequest::RepoSparsePresets { selector: repo },
         Action::Repository { selector } => RuntimeRequest::Repository { selector },
         Action::Worktree { selector } => RuntimeRequest::Worktree { selector },
         Action::Terminals {

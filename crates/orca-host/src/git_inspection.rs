@@ -32,8 +32,8 @@ const MAX_BLOB: usize = 256 * 1024;
 const MAX_ROWS: usize = 2000;
 const MAX_REFS: usize = 1000;
 type Answer = Result<Value, Fault>;
-struct Pinned {
-    share: Share,
+pub(super) struct Pinned {
+    pub(super) share: Share,
     admin: Handle,
     common: Handle,
     objects: Handle,
@@ -93,7 +93,30 @@ fn local_odb(objects: &Path) -> Result<(), Fault> {
     Ok(())
 }
 impl Pinned {
-    fn repository(&self) -> Result<Repository, Fault> {
+    pub(super) fn open(share: Share) -> Result<Self> {
+        let r =
+            open(&share.path).map_err(|_| anyhow::anyhow!("Could not open shared Git worktree"))?;
+        let admin = r.path().to_owned();
+        let common = canonical_path(r.commondir())?;
+        ensure!(
+            canonical_path(&admin)?.starts_with(&common),
+            "Git worktree administration is outside its repository"
+        );
+        let pin = Pinned {
+            admin: Handle::from_path(admin)?,
+            common: Handle::from_path(&common)?,
+            objects: Handle::from_path(common.join("objects"))?,
+            snapshots: Default::default(),
+            share,
+        };
+        pin.repository().map_err(|_| {
+            anyhow::anyhow!(
+                "Select a local Git repository with its own object database and .git directory"
+            )
+        })?;
+        Ok(pin)
+    }
+    pub(super) fn repository(&self) -> Result<Repository, Fault> {
         let r = open(&self.share.path)?;
         let work = r.workdir().ok_or(DENIED)?;
         let objects = r.commondir().join("objects");
@@ -129,27 +152,7 @@ impl Grants {
                 store.get(&share.project)?.kind == ProjectKind::Git,
                 "Choose a registered Git worktree"
             );
-            let r = open(&share.path)
-                .map_err(|_| anyhow::anyhow!("Could not open shared Git worktree"))?;
-            let admin = r.path().to_owned();
-            let common = canonical_path(r.commondir())?;
-            ensure!(
-                canonical_path(&admin)?.starts_with(&common),
-                "Git worktree administration is outside its repository"
-            );
-            let pin = Pinned {
-                admin: Handle::from_path(admin)?,
-                common: Handle::from_path(&common)?,
-                objects: Handle::from_path(common.join("objects"))?,
-                snapshots: Default::default(),
-                share,
-            };
-            pin.repository().map_err(|_| {
-                anyhow::anyhow!(
-                    "Select a local Git repository with its own object database and .git directory"
-                )
-            })?;
-            grants.push(pin);
+            grants.push(Pinned::open(share)?);
         }
         Ok(Self(grants))
     }

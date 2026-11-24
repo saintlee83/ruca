@@ -151,6 +151,15 @@ pub enum RuntimeRequest {
         worktree: String,
         operation: GitOperation,
     },
+    RepoSetupScriptImports {
+        selector: String,
+    },
+    RepoBaseRefDefault {
+        selector: String,
+    },
+    RepoSparsePresets {
+        selector: String,
+    },
     Repository {
         selector: String,
     },
@@ -576,6 +585,18 @@ impl RuntimeRequest {
             Self::SshRemovedTargetLabels => ("ssh.listRemovedTargetLabels", None),
             Self::SshTargetSummaries => ("ssh.listTargetSummaries", None),
             Self::GitAvailable => ("repo.gitAvailable", None),
+            Self::RepoSetupScriptImports { selector } => (
+                "repo.setupScriptImports",
+                Some(serde_json::json!({"repo":selector})),
+            ),
+            Self::RepoBaseRefDefault { selector } => (
+                "repo.baseRefDefault",
+                Some(serde_json::json!({"repo":selector})),
+            ),
+            Self::RepoSparsePresets { selector } => (
+                "repo.sparsePresets",
+                Some(serde_json::json!({"repo":selector})),
+            ),
             Self::Repository { selector } => {
                 ("repo.show", Some(serde_json::json!({"repo":selector})))
             }

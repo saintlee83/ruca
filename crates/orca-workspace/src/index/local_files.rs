@@ -103,6 +103,13 @@ pub(crate) struct Protected {
 }
 impl Protected {
     pub(crate) fn load(root: &Dir, store: &Store) -> io::Result<Self> {
+        Self::load_matching(root, store, |_| true)
+    }
+    pub(crate) fn load_matching(
+        root: &Dir,
+        store: &Store,
+        include: impl Fn(&Path) -> bool,
+    ) -> io::Result<Self> {
         let root = id(root)?;
         let mut protected = Self::default();
         for path in store
@@ -110,6 +117,7 @@ impl Protected {
             .into_iter()
             .map(|p| p.path)
             .chain(std::iter::once(store.profile_dir().to_owned()))
+            .filter(|path| include(path))
         {
             let mut ancestry = Vec::new();
             for p in path.ancestors() {

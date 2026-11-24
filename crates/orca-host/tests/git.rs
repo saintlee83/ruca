@@ -869,3 +869,6 @@ async fn path_diff_compares_head_index_and_constrained_worktree_under_separate_g
 
 #[path = "git/index_edit.rs"]
 mod index_edit;
+
+#[path = "git/repo_settings.rs"]
+mod repo_settings;

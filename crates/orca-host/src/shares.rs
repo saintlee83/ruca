@@ -2,7 +2,7 @@ use crate::catalog::repo_id;
 use anyhow::{Context, Result};
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
-use orca_workspace::{Store, Workspace, canonical_path};
+use orca_workspace::{Project, Store, Workspace, canonical_path};
 use same_file::Handle;
 use std::path::{Path, PathBuf};
 
@@ -78,28 +78,39 @@ impl Shares {
                         path.display()
                     )
                 })?;
-            // The capability is fixed at startup, even if a parent directory is replaced later.
-            let volume = path.ancestors().last().context("Missing filesystem root")?;
-            let mut root = Dir::open_ambient_dir(volume, cap_std::ambient_authority())?;
-            for part in path.strip_prefix(volume)?.iter() {
-                root = root.open_dir_nofollow(part)?;
-            }
-            let identity = Handle::from_file(root.try_clone()?.into_std_file())?;
-            shares.push(Share {
-                session_cwd: std::fs::canonicalize(&path)?,
-                supplied_path,
-                id: format!("{}::{}", repo_id(&project), path.display()),
-                project: project.path,
-                path,
-                root,
-                identity,
-            });
+            shares.push(Share::open(supplied_path, path, project)?);
         }
         Ok(Self(shares))
     }
 }
 
 impl Share {
+    pub fn primary(store: &Store, input: &Path) -> Result<Self> {
+        let supplied_path = std::path::absolute(input)?;
+        let project = store.get(&supplied_path)?;
+        let path = canonical_path(&supplied_path)?;
+        anyhow::ensure!(path == project.path, "Choose the registered project root");
+        Self::open(supplied_path, path, project)
+    }
+
+    fn open(supplied_path: PathBuf, path: PathBuf, project: Project) -> Result<Self> {
+        // The capability is fixed at startup, even if a parent directory is replaced later.
+        let volume = path.ancestors().last().context("Missing filesystem root")?;
+        let mut root = Dir::open_ambient_dir(volume, cap_std::ambient_authority())?;
+        for part in path.strip_prefix(volume)?.iter() {
+            root = root.open_dir_nofollow(part)?;
+        }
+        let identity = Handle::from_file(root.try_clone()?.into_std_file())?;
+        Ok(Self {
+            session_cwd: std::fs::canonicalize(&path)?,
+            supplied_path,
+            id: format!("{}::{}", repo_id(&project), path.display()),
+            project: project.path,
+            path,
+            root,
+            identity,
+        })
+    }
     pub fn directory(&self) -> &std::fs::File {
         self.identity.as_file()
     }

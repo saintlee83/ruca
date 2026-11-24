@@ -24,7 +24,7 @@ fn repository(project: &Project) -> Value {
            "kind":project.kind,"addedAt":0,"badgeColor":"#4285f4"})
 }
 
-fn repo_matches(project: &Project, selector: &str) -> bool {
+pub(super) fn repo_matches(project: &Project, selector: &str) -> bool {
     match selector.split_once(':') {
         Some(("id", id)) => id == repo_id(project),
         Some(("path", path)) => Path::new(path) == project.path,

@@ -203,6 +203,29 @@ Use `id:` or `path:` to distinguish entries with the same name. The worktree com
 
 Paired worktree lists and detail reads include the owner’s saved display name, comment, workspace status, pinned and unread flags, sort order, and IDs of active parents and children in the same project. The list follows the local sort order. Use `name:DISPLAY_NAME` to select a renamed checkout or `branch:BRANCH` to select it by branch.
 
+## Read settings for a paired project
+
+Pass `--share-repo-settings PROJECT` for each registered primary project a desktop runtime credential may inspect. The same commands work with direct pairing, a registered SSH environment or a local WSL runtime connection.
+
+```sh
+ruca-host --pairing-file /private/settings.link --share-repo-settings /projects/example
+ruca-remote --pairing-file /private/settings.link repo-setup-script-imports --repo name:example
+ruca-remote --pairing-file /private/settings.link repo-base-ref-default --repo path:/projects/example
+ruca-remote --pairing-file /private/settings.link repo-sparse-presets --repo name:example
+```
+
+All three RPCs take `{"repo":"SELECTOR"}`. Choose the registered name, path or ID. Explicit `name:`, `path:` and `id:` prefixes are supported.
+
+| RPC | Result |
+| --- | --- |
+| `repo.setupScriptImports` | Ordered array of setup suggestions, including source paths, proposed setup/archive command text and unsupported fields. The host reads the same fixed-size, link-checked input files as the owner CLI. Commands and hooks stay inert. |
+| `repo.baseRefDefault` | `{"defaultBaseRef":"origin/main","remoteCount":1}`. Reads local Git references in order of symbolic `origin/HEAD`, then `origin/main`, `origin/master`, `main`, `master`. Returns null when all are absent. The owner’s saved base override is independent of this inference. |
+| `repo.sparsePresets` | `{"presets":[...]}` containing entries sorted by name, each with `id`, `repoId`, `name`, `directories`, `createdAt` and `updatedAt` (milliseconds since Unix epoch). Old profiles have stable derived IDs and zero for unknown timestamps. |
+
+Plain folders return empty lists, a null base and zero remotes. On Windows, share a WSL UNC project while its distribution is running. If it later stops or Windows cannot verify its running state, setup inspection returns an empty list and the Git base result includes `refusedWslDistro`. Preset reads require successful root identity verification.
+
+The host records a private identifier for the current registration when the owner starts it with this flag. Reading settings leaves the profile untouched. Archiving a project or replacing its directory blocks access. Removing and re-registering the same path requires a new host grant. Linked checkouts, unshared projects and mobile devices have no access through this grant. File reads, Git history and changes to owner settings have separate permissions.
+
 ## Inspect a Git worktree
 
 Start the host with `--share-git WORKTREE` for each registered active Git worktree that a runtime client may inspect. This grants access to **the repository’s entire local object database**, including history from other branches, plus the selected worktree’s index and status. To read working file contents through `git.diff`, also grant `--share-files WORKTREE` or `--edit-files WORKTREE` on the same worktree. A separate worktree requires its own grant to inspect its status. Direct and OpenSSH runtime clients share the same RPCs.

@@ -14,6 +14,47 @@ pub struct Settings {
     pub base_ref: Option<String>,
     pub sparse_presets: BTreeMap<String, Vec<String>>,
 }
+/// Disk-only additions keep the original owner settings output and pre-existing profiles compatible.
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub(super) struct StoredSettings {
+    #[serde(flatten)]
+    pub(super) settings: Settings,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    preset_metadata: BTreeMap<String, PresetMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sharing_registration: Option<String>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct PresetMetadata {
+    id: String,
+    #[serde(rename = "createdAt")]
+    created: u64,
+    #[serde(rename = "updatedAt")]
+    updated: u64,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SparsePreset {
+    #[serde(flatten)]
+    metadata: PresetMetadata,
+    repo_id: String,
+    pub name: String,
+    directories: Vec<String>,
+}
+
+fn legacy_metadata(project: &Project, name: &str) -> PresetMetadata {
+    use sha2::{Digest, Sha256};
+    let digest =
+        Sha256::digest(format!("ruca-sparse-preset\0{}\0{name}", project.runtime_id()).as_bytes());
+    let id = uuid::Builder::from_custom_bytes(digest[..16].try_into().expect("SHA-256 digest"))
+        .into_uuid();
+    PresetMetadata {
+        id: id.to_string(),
+        created: 0,
+        updated: 0,
+    }
+}
+
 pub(super) fn resolve_base(project: &Project, name: &str) -> io::Result<String> {
     if project.kind != ProjectKind::Git
         || name.is_empty()
@@ -48,7 +89,73 @@ impl Store {
         if p.kind != ProjectKind::Git {
             return Err(invalid("Select a registered Git project"));
         }
-        Ok(c.repo_settings.get(&p.path).cloned().unwrap_or_default())
+        Ok(c.repo_settings
+            .get(&p.path)
+            .map(|s| s.settings.clone())
+            .unwrap_or_default())
+    }
+
+    /// Bind a host grant to this registration; removing the project also removes this marker.
+    pub fn grant_repo_settings(&self, project: &Project) -> io::Result<String> {
+        self.change_catalog(|c| {
+            let current = c
+                .projects
+                .iter()
+                .find(|p| p.path == project.path && p.kind == project.kind)
+                .ok_or_else(|| invalid("Project is no longer registered"))?;
+            if c.archived
+                .get(&current.path)
+                .is_some_and(|paths| paths.contains(&current.path))
+            {
+                return Err(invalid("Inactive project"));
+            }
+            Ok(c.repo_settings
+                .entry(current.path.clone())
+                .or_default()
+                .sharing_registration
+                .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
+                .clone())
+        })
+    }
+    pub fn repo_settings_grant_active(
+        &self,
+        project: &Project,
+        registration: &str,
+    ) -> io::Result<bool> {
+        let c = self.catalog()?;
+        Ok(c.projects
+            .iter()
+            .any(|p| p.path == project.path && p.kind == project.kind)
+            && !c
+                .archived
+                .get(&project.path)
+                .is_some_and(|paths| paths.contains(&project.path))
+            && c.repo_settings
+                .get(&project.path)
+                .and_then(|s| s.sharing_registration.as_deref())
+                == Some(registration))
+    }
+    pub fn sparse_preset_records(&self, project: &Project) -> io::Result<Vec<SparsePreset>> {
+        let c = self.catalog()?;
+        let current = &c.projects[project_index(&c.projects, &project.path)?];
+        let Some(stored) = c.repo_settings.get(&current.path) else {
+            return Ok(Vec::new());
+        };
+        Ok(stored
+            .settings
+            .sparse_presets
+            .iter()
+            .map(|(name, dirs)| SparsePreset {
+                metadata: stored
+                    .preset_metadata
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| legacy_metadata(current, name)),
+                repo_id: current.runtime_id(),
+                name: name.clone(),
+                directories: dirs.clone(),
+            })
+            .collect())
     }
 
     pub fn prepare_worktree_base(
@@ -80,8 +187,8 @@ impl Store {
                 resolve_base(p, name)?;
             }
             let settings = c.repo_settings.entry(p.path.clone()).or_default();
-            settings.base_ref = name.map(String::from);
-            Ok(settings.clone())
+            settings.settings.base_ref = name.map(String::from);
+            Ok(settings.settings.clone())
         })
     }
     pub fn sparse_preset(
@@ -133,16 +240,42 @@ impl Store {
             let settings = c.repo_settings.entry(p.path.clone()).or_default();
             match dirs {
                 Some(list) => {
-                    settings.sparse_presets.insert(name.to_owned(), list);
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_err(io::Error::other)?
+                        .as_millis() as u64;
+                    let existed = settings
+                        .settings
+                        .sparse_presets
+                        .insert(name.to_owned(), list)
+                        .is_some();
+                    let metadata =
+                        settings
+                            .preset_metadata
+                            .entry(name.into())
+                            .or_insert_with(|| {
+                                if existed {
+                                    legacy_metadata(p, name)
+                                } else {
+                                    PresetMetadata {
+                                        id: uuid::Uuid::new_v4().to_string(),
+                                        created: now,
+                                        updated: now,
+                                    }
+                                }
+                            });
+                    metadata.updated = now.max(metadata.updated);
                 }
                 None => {
                     settings
+                        .settings
                         .sparse_presets
                         .remove(name)
                         .ok_or_else(|| invalid("Unknown preset"))?;
+                    settings.preset_metadata.remove(name);
                 }
             }
-            Ok(settings.clone())
+            Ok(settings.settings.clone())
         })
     }
     pub fn reorder_projects(&self, paths: &[PathBuf]) -> io::Result<Vec<Project>> {
