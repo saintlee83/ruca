@@ -17,6 +17,7 @@ PAGES = [
     Path("README.md"),
     Path("BUILD.md"),
     Path("docs/remaining-features.md"),
+    Path("docs/legacy-migration.md"),
     Path("packaging/linux-extra.md"),
     Path("crates/orca-relay-edge/FENCE.md"),
     *sorted(p.relative_to(ROOT) for p in (ROOT / "crates").glob("*/README.md")),
