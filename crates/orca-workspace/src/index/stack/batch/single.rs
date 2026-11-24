@@ -109,6 +109,9 @@ impl Grant {
         if self.repository_id()? != id {
             return Err(invalid("Approved repository identity changed"));
         }
+        if let Forge::Bitbucket(a) = &self.0 {
+            return a.existing(p, id, hints);
+        }
         let open = self.0.list(p, false)?;
         match open.as_array().map(Vec::as_slice) {
             Some([v]) => {

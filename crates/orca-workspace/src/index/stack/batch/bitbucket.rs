@@ -143,6 +143,12 @@ impl Api {
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query.iter().copied());
         }
+        let auth = self.auth.as_ref().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Select a Bitbucket account for hosted reviews",
+            )
+        })?;
         let mut req = api::client()?
             .request(
                 if body.is_some() {
@@ -153,9 +159,7 @@ impl Api {
                 url,
             )
             .header("Accept", "application/json");
-        if let Some(h) = &self.auth {
-            req = req.header(AUTHORIZATION, h)
-        }
+        req = req.header(AUTHORIZATION, auth);
         if let Some(body) = body {
             req = req.json(&body)
         }
@@ -226,7 +230,11 @@ impl Api {
     }
     pub fn check_tip(&self, name: &str, oid: &str) -> io::Result<()> {
         let row = self.request(&["refs", "branches", name], &[], None)?;
-        if row["name"] != name || self.hash(&row["target"]["hash"])? != oid {
+        if row["name"] != name
+            || row["target"].get("repository").is_some()
+                && row["target"]["repository"]["uuid"] != self.current_id()?
+            || self.hash(&row["target"]["hash"])? != oid
+        {
             return Err(invalid("Published Bitbucket branch tip changed"));
         }
         Ok(())
@@ -259,12 +267,18 @@ impl Api {
         limit: usize,
     ) -> io::Result<Vec<Value>> {
         let escaped = head.replace('\\', "\\\\").replace('"', "\\\"");
-        let filter = format!("source.branch.name = \"{escaped}\"");
+
         let states = if open {
             &["OPEN"][..]
         } else {
             &["OPEN", "MERGED", "DECLINED", "SUPERSEDED"][..]
         };
+        let states_filter = states
+            .iter()
+            .map(|s| format!("state = \"{s}\""))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let filter = format!("source.branch.name = \"{escaped}\" AND ({states_filter})");
         let mut found = vec![];
         let mut seen = std::collections::HashSet::new();
         for page in 1..=10 {
@@ -376,18 +390,27 @@ impl Api {
             _ => return Err(invalid("Unknown Bitbucket review state")),
         };
         b.check_time()?;
-        let list = source.request(&["commit", &sha, "statuses"], &[("pagelen", "100")], None)?;
+        let list = source
+            .request(&["commit", &sha, "statuses"], &[("pagelen", "100")], None)
+            .unwrap_or(Value::Null);
+        let complete =
+            list["values"].as_array().is_some_and(|s| s.len() <= 100) && list["next"].is_null();
         let statuses = list["values"]
             .as_array()
-            .filter(|v| v.len() <= 100)
-            .ok_or_else(|| invalid("Invalid Bitbucket build status response"))?;
+            .filter(|s| s.len() <= 100)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         let mut passed = 0;
         let mut failed = 0;
         let mut cancelled = 0;
         let mut pending = 0;
         let mut neutral = 0;
         for row in statuses {
-            match row["state"].as_str() {
+            match row["state"]
+                .as_str()
+                .map(|s| s.trim().to_ascii_uppercase())
+                .as_deref()
+            {
                 Some("SUCCESSFUL") => passed += 1,
                 Some("FAILED" | "ERROR") => failed += 1,
                 Some("STOPPED") => {
@@ -408,7 +431,7 @@ impl Api {
             "neutral"
         };
         let mut out = json!({"provider":"bitbucket","number":n,"title":text(&v["title"],4096)?,"state":state,"url":url,"status":status,"updatedAt":text(&v["updated_on"],80)?,"mergeable":"UNKNOWN","headSha":sha});
-        if list["next"].is_null() {
+        if complete {
             let mut s = json!({"state":if statuses.is_empty(){"none"}else{status},"total":statuses.len(),"passed":passed,"failed":failed,"pending":pending,"neutral":neutral});
             if cancelled > 0 {
                 s["cancelled"] = cancelled.into();
@@ -427,35 +450,95 @@ impl Api {
         }
         Ok(out)
     }
-    pub fn branch(&self, b: &BranchIdentity<'_>, hints: &Hints) -> io::Result<Value> {
+    fn selected(
+        &self,
+        head: &str,
+        src: RepoId,
+        dst: RepoId,
+        hints: &Hints,
+    ) -> io::Result<Option<Value>> {
         if let Some(n) = hints.linked {
             match self.detail(n) {
-                Ok(row) if self.belongs(&row, b.source_id, b.target_id, b.name) => {
-                    return self.projected(&row, b, n);
+                Ok(row) if self.belongs(&row, src, dst, head) && row["id"] == n => {
+                    return Ok(Some(row));
                 }
                 Ok(_) => (),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => (),
                 Err(e) => return Err(e),
             }
         }
-        if b.name == "HEAD" {
-            return Ok(Value::Null);
+        if head == "HEAD" {
+            return Ok(None);
         }
-        let Some(row) = self.rows(b.name, b.source_id, b.target_id, false, 1)?.pop() else {
-            return Ok(Value::Null);
+        let Some(row) = self.rows(head, src, dst, false, 1)?.pop() else {
+            return Ok(None);
         };
         let n = positive(&row["id"])?;
-        if row["state"] == "MERGED" {
-            return Ok(Value::Null);
-        }
-        if row["state"] != "OPEN" && self.project()?.2.as_deref() == Some(b.name) {
-            return Ok(Value::Null);
-        }
-        b.check_time()?;
         let detail = self.detail(n)?;
-        if row["state"] != detail["state"] {
+        if !self.belongs(&detail, src, dst, head)
+            || detail["id"] != n
+            || row["state"] != detail["state"]
+        {
             return Err(invalid("Bitbucket PR changed during discovery"));
         }
-        self.projected(&detail, b, n)
+        if detail["state"] == "MERGED"
+            || detail["state"] != "OPEN" && self.project()?.2.as_deref() == Some(head)
+        {
+            return Ok(None);
+        }
+        Ok(Some(detail))
+    }
+    pub fn existing(&self, p: &Pair, id: RepoId, hints: &Hints) -> io::Result<Option<Review>> {
+        match self.selected(&p.head, id, id, hints)? {
+            Some(row) => self.summary(&row, p, id, true),
+            None => Ok(None),
+        }
+    }
+    pub fn branch(&self, b: &BranchIdentity<'_>, hints: &Hints) -> io::Result<Value> {
+        let Some(row) = self.selected(b.name, b.source_id, b.target_id, hints)? else {
+            return Ok(Value::Null);
+        };
+        b.check_time()?;
+        self.projected(&row, b, positive(&row["id"])?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_direct_cloud_remote_and_ssh_alias_can_select_bitbucket_credentials() {
+        for raw in [
+            "https://bitbucket.org/Acme/one.git",
+            "git@bitbucket.org:Acme/one.git",
+            "ssh://git@ssh.bitbucket.org:443/Acme/one.git",
+        ] {
+            assert_eq!(repo_slug(raw).unwrap(), "acme/one");
+        }
+        for raw in [
+            "https://ssh.bitbucket.org/acme/one",
+            "https://bitbucket.org.attacker.invalid/acme/one",
+            "https://x@bitbucket.org/acme/one",
+            "https://bitbucket.org/acme/../one",
+            "https://bitbucket.org/acme/%2f",
+            "git@bitbucket.org:acme/-private",
+            "https://bitbucket.org/acme/one?scope",
+        ] {
+            assert!(repo_slug(raw).is_err(), "{raw}");
+        }
+    }
+    #[test]
+    fn account_auth_modes_and_repository_ids_preserve_the_full_identity() {
+        assert_eq!(
+            token("key", Some("name@example.invalid")).unwrap(),
+            "Basic bmFtZUBleGFtcGxlLmludmFsaWQ6a2V5"
+        );
+        assert_eq!(token("key", None).unwrap(), "Bearer key");
+        assert!(token("key", Some("name:x")).is_err());
+        let a = json!("{916e0323-2767-4823-8ce1-8f1ad87afec0}");
+        let b = json!("{916e0323-2767-4823-8ce1-8f1ad87afec1}");
+        assert_ne!(RepoId::guid(&a).unwrap(), RepoId::guid(&b).unwrap());
+        assert_ne!(a, RepoId::Numeric(47));
     }
 }

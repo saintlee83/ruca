@@ -3,6 +3,8 @@ use super::{Pair, branch, plan};
 use crate::{github, invalid};
 pub mod branch;
 mod membership;
+#[cfg(all(feature = "git-inspection", feature = "activity-stats"))]
+pub mod owner;
 mod provider;
 pub mod scoped;
 pub mod single;

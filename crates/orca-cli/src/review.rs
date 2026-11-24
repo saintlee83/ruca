@@ -3,6 +3,7 @@ use super::{
     print, resolve_workspace,
 };
 use clap::{Args, Subcommand};
+use orca_workspace::index::stack::batch::owner;
 use orca_workspace::{ProjectKind, Store, index::stack};
 use std::{io, path::PathBuf};
 
@@ -42,7 +43,19 @@ enum Action {
         #[arg(long)]
         reviews_only: bool,
     },
-    /// Open a review for one published pair in the selected GitHub or GitLab repository.
+    /// Look up the current checkout's hosted pull or merge request.
+    ForBranch {
+        #[arg(long)]
+        linked: Option<u64>,
+    },
+    /// Verify whether the current checkout can open a hosted review.
+    Eligibility {
+        #[arg(long)]
+        base: Option<String>,
+        #[arg(long)]
+        linked: Option<u64>,
+    },
+    /// Open a review for one published branch pair.
     Create {
         #[arg(long)]
         base: String,
@@ -59,7 +72,35 @@ enum Action {
 impl Options {
     pub fn run(self, store: &Store, json: bool) -> io::Result<i32> {
         let (project, ws) = resolve_workspace(store, &self.worktree)?;
+        let registered = || -> io::Result<()> {
+            let (p, w) = resolve_workspace(store, &ws.path)?;
+            if p.kind != ProjectKind::Git || p.path != project.path || w.path != ws.path {
+                return Err(io::Error::other("Registered checkout changed"));
+            }
+            Ok(())
+        };
+        let ordinary = |base: Option<&str>, action| -> io::Result<i32> {
+            let result = owner::review(store, &project, &ws, base, action, registered)?;
+            let code = if result.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                1
+            } else {
+                0
+            };
+            print(
+                json,
+                "review",
+                &result,
+                [serde_json::to_string_pretty(&result)?],
+            )?;
+            Ok(code)
+        };
         match self.action {
+            Action::ForBranch { linked } => {
+                return ordinary(None, owner::Action::ForBranch { linked });
+            }
+            Action::Eligibility { base, linked } => {
+                return ordinary(base.as_deref(), owner::Action::Eligibility { linked });
+            }
             Action::Plan { base, branches } => {
                 let result = stack::plan(&ws.path, &base, &branches)?;
                 print(
@@ -135,6 +176,17 @@ impl Options {
                 draft,
                 text,
             } => {
+                if owner::ordinary_provider(store, &project, &ws).is_ok_and(|p| p == "bitbucket") {
+                    return ordinary(
+                        Some(&base),
+                        owner::Action::Create(stack::batch::Layer {
+                            head,
+                            title,
+                            body: text.read()?,
+                            draft,
+                        }),
+                    );
+                }
                 let pairs = stack::plan(&ws.path, &base, &[head])?;
                 let result = stack::create(&ws.path, &pairs[0], &title, &text.read()?, draft)?;
                 if let Some(url) = result["html_url"]
