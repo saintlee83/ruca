@@ -12,6 +12,7 @@ pub(super) struct Grants {
     accounts: Vec<Account>,
     view_names: BTreeSet<String>,
     team_names: BTreeSet<String>,
+    project_names: BTreeSet<String>,
     status_names: BTreeSet<String>,
     select_names: BTreeSet<String>,
     slots: tokio::sync::Semaphore,
@@ -23,15 +24,18 @@ impl Grants {
         status: &[String],
         select: &[String],
         teams: &[String],
+        projects: &[String],
     ) -> Result<Self> {
         let view_names: BTreeSet<_> = names.iter().cloned().collect();
         let select_names: BTreeSet<_> = select.iter().cloned().collect();
         let status_names: BTreeSet<_> = status.iter().chain(select.iter()).cloned().collect();
         let team_names: BTreeSet<_> = teams.iter().cloned().collect();
+        let project_names: BTreeSet<_> = projects.iter().cloned().collect();
         let granted: BTreeSet<_> = view_names
             .iter()
             .chain(&status_names)
             .chain(&team_names)
+            .chain(&project_names)
             .collect();
         ensure!(granted.len() <= 8, "Choose up to eight Linear accounts");
         let mut accounts: Vec<Account> = vec![];
@@ -50,6 +54,7 @@ impl Grants {
             accounts,
             view_names,
             team_names,
+            project_names,
             status_names,
             select_names,
             slots: tokio::sync::Semaphore::new(2),
@@ -212,22 +217,83 @@ impl Grants {
         if !list && (workspace.is_none() || workspace == Some("all")) {
             return Err(INVALID);
         }
+        self.read(store, &self.view_names, workspace, op)
+    }
+
+    pub fn projects(&self, store: &Store, method: &str, params: &Value) -> Result<Value, Fault> {
+        if self.project_names.is_empty() {
+            return Err(DENIED);
+        }
+        let list = method == "linear.listProjects";
+        let detail = method == "linear.getProject";
+        match params {
+            Value::Null if list => (),
+            Value::Object(p)
+                if p.iter().all(|(k, v)| match k.as_str() {
+                    "workspaceId" => v
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty() && s.len() <= 128),
+                    "force" => v.is_boolean(),
+                    "query" => list && v.as_str().is_some_and(|s| s.len() <= 2048),
+                    "limit" => !detail && v.is_number(),
+                    "id" => detail && v.is_string(),
+                    "projectId" => !list && !detail && v.is_string(),
+                    _ => false,
+                }) =>
+            {
+                ()
+            }
+            _ => return Err(INVALID),
+        }
+        let workspace = params["workspaceId"].as_str().map(str::trim);
+        let limit = params["limit"].as_f64().unwrap_or(20.).clamp(1., 216.) as usize;
+        let op = if list {
+            let query = params["query"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            Read::ProjectCatalog { query, limit }
+        } else {
+            if workspace.is_none() || workspace == Some("all") {
+                return Err(INVALID);
+            }
+            let id = params[if detail { "id" } else { "projectId" }]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 255 && !s.chars().any(char::is_control))
+                .ok_or(INVALID)?;
+            if detail {
+                Read::ProjectDetail { id }
+            } else {
+                Read::ProjectIssues { id, limit }
+            }
+        };
+        self.read(store, &self.project_names, workspace, op)
+    }
+
+    fn read(
+        &self,
+        store: &Store,
+        names: &BTreeSet<String>,
+        workspace: Option<&str>,
+        op: Read<'_>,
+    ) -> Result<Value, Fault> {
         let _slot = self
             .slots
             .try_acquire()
-            .map_err(|_| ("busy", "Linear views are currently busy"))?;
+            .map_err(|_| ("busy", "Linear requests are currently busy"))?;
         let read = |a: &Account| {
             a.read(store, op).map_err(|e| match e.kind() {
                 io::ErrorKind::PermissionDenied => DENIED,
                 io::ErrorKind::FileTooLarge => TOO_LARGE,
                 _ => (
                     "linear_unavailable",
-                    "Could not read the selected Linear view",
+                    "Could not read the selected Linear resource",
                 ),
             })
         };
         if workspace != Some("all") {
-            let a = self.account(store, &self.view_names, workspace)?;
+            let a = self.account(store, names, workspace)?;
             return bounded(read(a)?);
         }
         let mut items = vec![];
@@ -236,7 +302,7 @@ impl Grants {
         let mut size = 0;
         let mut queried = vec![];
         for a in &self.accounts {
-            if !self.view_names.contains(&a.name) || a.check(store).is_err() {
+            if !names.contains(&a.name) || a.check(store).is_err() {
                 continue;
             }
             match read(a) {

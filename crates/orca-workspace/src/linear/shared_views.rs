@@ -121,11 +121,15 @@ impl Account {
         let mut seen = BTreeSet::new();
         let mut cursors = BTreeSet::new();
         let mut after = Value::Null;
+        let mut first_project = None;
         let (model, limit) = match operation {
             Read::List { model, limit } => (model, limit.min(50)),
             Read::View { model, .. } => (model, 1),
             Read::Issues { limit, .. } => ("issue", limit.min(216)),
             Read::Projects { limit, .. } => ("project", limit.min(50)),
+            Read::ProjectCatalog { limit, .. } => ("project", limit.min(50)),
+            Read::ProjectDetail { .. } => ("project", 1),
+            Read::ProjectIssues { limit, .. } => ("issue", limit.min(216)),
         };
         let model_name = match model {
             "issue" => "Issue",
@@ -135,12 +139,21 @@ impl Account {
         if limit == 0 {
             return Err(invalid("Choose a positive view limit"));
         }
-        let id = match operation {
-            Read::List { .. } => None,
+        let view_id = match operation {
             Read::View { id, .. } | Read::Issues { id, .. } | Read::Projects { id, .. } => Some(id),
+            _ => None,
         };
-        if id.is_some_and(|s| !uuid(s)) {
+        if view_id.is_some_and(|s| !uuid(s)) {
             return Err(invalid("Expected a Linear view UUID"));
+        }
+        let project_id = match operation {
+            Read::ProjectDetail { id } | Read::ProjectIssues { id, .. } => Some(id),
+            _ => None,
+        };
+        if project_id
+            .is_some_and(|s| s.is_empty() || s.len() > 255 || s.chars().any(char::is_control))
+        {
+            return Err(invalid("Expected a Linear project ID"));
         }
         loop {
             if started.elapsed() > Duration::from_secs(100) {
@@ -152,16 +165,30 @@ impl Account {
                     "SharedViews",
                     json!({"filter":{"modelName":{"eq":model_name}},"first":first}),
                 ),
-                Read::View { .. } => ("SharedView", json!({"id":id})),
-                Read::Projects { .. } => ("SharedProjects", json!({"id":id,"first":first})),
-                Read::Issues { .. } => {
+                Read::View { id, .. } => ("SharedView", json!({"id":id})),
+                Read::Projects { id, .. } => ("SharedProjects", json!({"id":id,"first":first})),
+                Read::Issues { id, .. } => {
                     ("SharedIssues", json!({"id":id,"first":first,"after":after}))
                 }
+                Read::ProjectCatalog {
+                    query: Some(term), ..
+                } => (
+                    "SearchProjectCatalog",
+                    json!({"term":term,"first":first,"after":after}),
+                ),
+                Read::ProjectCatalog { .. } => {
+                    ("ProjectCatalog", json!({"first":first,"after":after}))
+                }
+                Read::ProjectDetail { id } => ("ProjectDetail", json!({"id":id})),
+                Read::ProjectIssues { id, .. } => (
+                    "ProjectIssueList",
+                    json!({"id":id,"first":first,"after":after}),
+                ),
             };
             let data = client.request(DOCUMENT, op, vars)?;
             let org = self.organization(&data)?;
             let view = &data["customView"];
-            if let Some(id) = id {
+            if let Some(id) = view_id {
                 if view.is_null() && matches!(operation, Read::View { .. }) {
                     return Ok(Value::Null);
                 }
@@ -179,11 +206,33 @@ impl Account {
             if matches!(operation, Read::View { .. }) {
                 return map_view(view, org, model);
             }
+            let project = &data["project"];
+            if let Some(id) = project_id {
+                if data.get("project") == Some(&Value::Null)
+                    && matches!(operation, Read::ProjectDetail { .. })
+                {
+                    return Ok(Value::Null);
+                }
+                let returned = project["id"]
+                    .as_str()
+                    .filter(|s| uuid(s))
+                    .ok_or_else(|| invalid("Invalid Linear project ID"))?;
+                if (returned != id && project["slugId"] != id)
+                    || first_project.get_or_insert_with(|| returned.to_owned()) != returned
+                {
+                    return Err(invalid("Linear returned a different project"));
+                }
+            }
+            if matches!(operation, Read::ProjectDetail { .. }) {
+                return project_detail(project, org);
+            }
             let page = match operation {
                 Read::List { .. } => &data["customViews"],
                 Read::Issues { .. } => &view["issues"],
                 Read::Projects { .. } => &view["projects"],
-                Read::View { .. } => unreachable!(),
+                Read::ProjectCatalog { .. } => &data["projects"],
+                Read::ProjectIssues { .. } => &project["issues"],
+                Read::View { .. } | Read::ProjectDetail { .. } => unreachable!(),
             };
             let nodes = page["nodes"]
                 .as_array()
@@ -204,8 +253,8 @@ impl Account {
                     Read::List { .. } if node["modelName"] == model_name => {
                         map_view(node, org, model)?
                     }
-                    Read::Issues { .. } => map_issue(node, org)?,
-                    Read::Projects { .. } => map_project(node, org)?,
+                    Read::Issues { .. } | Read::ProjectIssues { .. } => map_issue(node, org)?,
+                    Read::Projects { .. } | Read::ProjectCatalog { .. } => map_project(node, org)?,
                     _ => return Err(invalid("Invalid Linear view model")),
                 };
                 bytes += mapped.to_string().len();
@@ -214,7 +263,10 @@ impl Account {
                 }
                 items.push(mapped);
             }
-            if !more || !matches!(operation, Read::Issues { .. }) || items.len() == limit {
+            if !more
+                || matches!(operation, Read::List { .. } | Read::Projects { .. })
+                || items.len() == limit
+            {
                 return Ok(json!({"items":items,"hasMore":more}));
             }
             let cursor = page["pageInfo"]["endCursor"]
@@ -240,10 +292,33 @@ fn public_identity(identity: &Value) -> Value {
 }
 #[derive(Clone, Copy)]
 pub enum Read<'a> {
-    List { model: &'a str, limit: usize },
-    View { id: &'a str, model: &'a str },
-    Issues { id: &'a str, limit: usize },
-    Projects { id: &'a str, limit: usize },
+    List {
+        model: &'a str,
+        limit: usize,
+    },
+    View {
+        id: &'a str,
+        model: &'a str,
+    },
+    Issues {
+        id: &'a str,
+        limit: usize,
+    },
+    Projects {
+        id: &'a str,
+        limit: usize,
+    },
+    ProjectCatalog {
+        query: Option<&'a str>,
+        limit: usize,
+    },
+    ProjectDetail {
+        id: &'a str,
+    },
+    ProjectIssues {
+        id: &'a str,
+        limit: usize,
+    },
 }
 fn fields(source: &Value, keys: &[&str]) -> Value {
     let mut row = json!({});
@@ -409,6 +484,39 @@ fn map_project(node: &Value, org: &Value) -> io::Result<Value> {
     Ok(row)
 }
 
+fn project_detail(node: &Value, org: &Value) -> io::Result<Value> {
+    let mut row = map_project(node, org)?;
+    if let Some(nodes) = node["projectMilestones"]["nodes"].as_array() {
+        row["milestones"] = json!(
+            nodes
+                .iter()
+                .map(|v| fields(v, &["id", "name", "status", "targetDate", "progress"]))
+                .collect::<Vec<_>>()
+        );
+    }
+    if let Some(nodes) = node["externalLinks"]["nodes"].as_array() {
+        let links: Vec<_> = nodes
+            .iter()
+            .filter_map(|v| {
+                let url = v["url"].as_str().filter(|url| !url.is_empty())?;
+                let title = v["label"].as_str().filter(|s| !s.is_empty()).unwrap_or(url);
+                Some(json!({"id": v["id"].as_str()?, "title":title, "url":url, "type":"link"}))
+            })
+            .collect();
+        row["resources"] = json!(links);
+    }
+    let update = &node["lastUpdate"];
+    if update["id"].is_string() {
+        let mut last = fields(
+            update,
+            &["id", "body", "health", "url", "createdAt", "updatedAt"],
+        );
+        nested(&mut last, update, "user", MEMBER);
+        row["latestUpdate"] = last;
+    }
+    Ok(row)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,6 +583,68 @@ mod tests {
         let mut swapped = second;
         swapped["team"]["id"] = ITEM.into();
         assert!(responses(vec![first, swapped], read).0.is_err());
+    }
+    #[test]
+    fn project_catalog_search_details_and_issue_pages_check_org_and_project() {
+        let project = json!({"id":VIEW,"slugId":"ship","name":"Ship","private":"never",
+            "projectMilestones":{"nodes":[{"id":ITEM,"name":"Milestone","private":"never"}]},
+            "externalLinks":{"nodes":[{"id":ITEM,"url":"https://ruca.test","label":"Spec"},{"id":ORG}]},
+            "lastUpdate":{"id":ITEM,"body":"Done","user":{"displayName":"Owner","email":"never"}}});
+        let list = json!({"viewer":viewer(),"projects":{"nodes":[project],"pageInfo":{"hasNextPage":true,"endCursor":"two"}}});
+        let op = Read::ProjectCatalog {
+            query: Some("Ship"),
+            limit: 15,
+        };
+        let last =
+            json!({"viewer":viewer(),"projects":{"nodes":[],"pageInfo":{"hasNextPage":false}}});
+        let (result, req) = fetch(op, vec![list.clone(), last.clone()]);
+        let row = &result.unwrap()["items"][0];
+        assert_eq!(row["workspaceId"], ORG);
+        assert!(row.get("milestones").is_none());
+        assert_eq!(req[0].payload["operationName"], "SearchProjectCatalog");
+        assert_eq!(
+            req[1].payload["variables"],
+            json!({"first":14,"term":"Ship","after":"two"})
+        );
+        let mut wrong = last;
+        wrong["viewer"]["organization"]["id"] = ITEM.into();
+        assert_eq!(
+            fetch(op, vec![list, wrong]).0.unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let show = Read::ProjectDetail { id: "ship" };
+        let row = fetch(show, vec![json!({"viewer":viewer(),"project":project})])
+            .0
+            .unwrap();
+        assert_eq!(row["milestones"][0]["name"], "Milestone");
+        assert_eq!(
+            row["resources"],
+            json!([{"type":"link","title":"Spec","url":"https://ruca.test","id":ITEM}])
+        );
+        assert_eq!(row["latestUpdate"]["user"]["displayName"], "Owner");
+        assert!(!row.to_string().contains("never"));
+        assert_eq!(
+            fetch(show, vec![json!({"viewer":viewer(),"project":null})])
+                .0
+                .unwrap(),
+            Value::Null
+        );
+        let page = |pid, more| {
+            json!({"viewer":viewer(),"project":{"id":pid,"slugId":"ship","issues":{
+            "nodes":[{"id":ITEM,"identifier":"P-1","title":"One","url":"https://linear.test/P-1","updatedAt":"now","priority":0,"labels":{"nodes":[]}}],"pageInfo":{"hasNextPage":more,"endCursor":"two"}}}})
+        };
+        let issues = Read::ProjectIssues {
+            id: "ship",
+            limit: 80,
+        };
+        let (result, req) = fetch(issues, vec![page(VIEW, true), page(ORG, false)]);
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("different project")
+        );
+        assert_eq!(req[0].payload["variables"]["first"], 50);
     }
     #[test]
     fn saved_view_reads_bind_every_page_to_the_account_and_project_only_public_fields() {

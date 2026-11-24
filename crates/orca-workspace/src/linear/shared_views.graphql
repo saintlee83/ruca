@@ -15,9 +15,7 @@ query SharedIssues($id: String!, $first: Int!, $after: String) {
   viewer { ...Workspace } customView(id: $id) {
     id modelName issues(first: $first, after: $after, orderBy: updatedAt) {
       nodes {
-        id identifier title branchName description url priority estimate updatedAt labelIds
-        state { name type color } team { id name key } assignee { ...Member }
-        labels(first: 50) { nodes { id name } }
+        ...IssueRow
       }
       pageInfo { hasNextPage endCursor }
     }
@@ -27,37 +25,76 @@ query SharedProjects($id: String!, $first: Int!) {
   viewer { ...Workspace } customView(id: $id) {
     id modelName projects(first: $first, orderBy: updatedAt) {
       nodes {
-        id slugId name url color icon description content health priority priorityLabel progress scope
-        issueCountHistory completedIssueCountHistory startDate targetDate createdAt updatedAt
-        completedAt canceledAt startedAt status { id name type color } lead { ...Member }
-        members(first: 10) { nodes { ...Member } } teams(first: 10) { nodes { id name key } }
-        labels(first: 20) { nodes { id name color } }
+        ...ProjectRow
       }
       pageInfo { hasNextPage }
     }
   }
 }
 
-fragment TeamCursor on PageInfo { hasNextPage endCursor }
+fragment PageCursor on PageInfo { hasNextPage endCursor }
 query SharedTeams($after: String) {
   viewer { ...Workspace }
-  teams(first: 100, after: $after) { nodes { id name key } pageInfo { ...TeamCursor } }
+  teams(first: 100, after: $after) { nodes { id name key } pageInfo { ...PageCursor } }
 }
 query SharedTeamStates($id: String!, $after: String) {
   viewer { ...Workspace }
   team(id: $id) { id rows: states(first: 100, after: $after) {
-    nodes { id name type color position } pageInfo { ...TeamCursor }
+    nodes { id name type color position } pageInfo { ...PageCursor }
   } }
 }
 query SharedTeamLabels($id: String!, $after: String) {
   viewer { ...Workspace }
   team(id: $id) { id rows: labels(first: 100, after: $after) {
-    nodes { id name color isGroup } pageInfo { ...TeamCursor }
+    nodes { id name color isGroup } pageInfo { ...PageCursor }
   } }
 }
 query SharedTeamMembers($id: String!, $after: String) {
   viewer { ...Workspace }
   team(id: $id) { id rows: members(first: 100, after: $after) {
-    nodes { id name displayName email avatarUrl } pageInfo { ...TeamCursor }
+    nodes { id name displayName email avatarUrl } pageInfo { ...PageCursor }
   } }
+}
+
+fragment IssueRow on Issue {
+  id identifier title branchName description url priority estimate updatedAt labelIds
+  state { name type color } team { id name key } assignee { ...Member }
+  labels(first: 50) { nodes { id name } }
+}
+fragment ProjectRow on Project {
+  id slugId name url color icon description content health priority priorityLabel progress scope
+  issueCountHistory completedIssueCountHistory startDate targetDate createdAt updatedAt
+  completedAt canceledAt startedAt status { id name type color } lead { ...Member }
+  members(first: 10) { nodes { ...Member } } teams(first: 10) { nodes { id name key } }
+  labels(first: 20) { nodes { id name color } }
+}
+
+query ProjectCatalog($first: Int!, $after: String) {
+  viewer { ...Workspace }
+  projects(first: $first, after: $after, orderBy: updatedAt) {
+    nodes { ...ProjectRow } pageInfo { ...PageCursor }
+  }
+}
+query SearchProjectCatalog($first: Int!, $after: String, $term: String!) {
+  viewer { ...Workspace }
+  projects: searchProjects(term: $term, first: $first, after: $after) {
+    nodes { ...ProjectRow } pageInfo { ...PageCursor }
+  }
+}
+query ProjectDetail($id: String!) {
+  viewer { ...Workspace }
+  project(id: $id) {
+    ...ProjectRow
+    projectMilestones(first: 20) { nodes { id name status targetDate progress } }
+    externalLinks(first: 20) { nodes { id label url } }
+    lastUpdate { id body health url createdAt updatedAt user { ...Member } }
+  }
+}
+query ProjectIssueList($id: String!, $first: Int!, $after: String) {
+  viewer { ...Workspace }
+  project(id: $id) {
+    id slugId issues(first: $first, after: $after, orderBy: updatedAt) {
+      nodes { ...IssueRow } pageInfo { ...PageCursor }
+    }
+  }
 }

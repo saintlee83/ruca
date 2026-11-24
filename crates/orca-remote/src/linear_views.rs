@@ -3,6 +3,66 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 #[derive(Subcommand)]
+pub enum Projects {
+    /// List or search projects. Set --workspace all to combine shared organizations.
+    List {
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        workspace: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: u16,
+    },
+    /// Show milestones, resources and the most recent project update.
+    Show {
+        id: String,
+        #[arg(long)]
+        workspace: String,
+    },
+    /// List issues belonging to one project.
+    Issues {
+        id: String,
+        #[arg(long)]
+        workspace: String,
+        #[arg(long, default_value_t = 20)]
+        limit: u16,
+    },
+}
+impl Projects {
+    pub(super) fn rpc(self) -> (&'static str, Option<Value>) {
+        let (method, params) = match self {
+            Self::List {
+                query,
+                workspace,
+                limit,
+            } => {
+                let mut p = json!({"limit":limit});
+                if let Some(q) = query {
+                    p["query"] = q.into();
+                }
+                if let Some(w) = workspace {
+                    p["workspaceId"] = w.into();
+                }
+                ("linear.listProjects", p)
+            }
+            Self::Show { id, workspace } => (
+                "linear.getProject",
+                json!({"id":id,"workspaceId":workspace}),
+            ),
+            Self::Issues {
+                id,
+                workspace,
+                limit,
+            } => (
+                "linear.listProjectIssues",
+                json!({"projectId":id,"workspaceId":workspace,"limit":limit}),
+            ),
+        };
+        (method, Some(params))
+    }
+}
+
+#[derive(Subcommand)]
 pub enum Teams {
     List,
     States { team_id: String },
