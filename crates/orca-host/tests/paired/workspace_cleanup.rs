@@ -186,6 +186,13 @@ async fn workspace_cleanup_scopes_git_activity_policy_and_editor_reports() -> Re
         peer.call(scan, json!({"worktreeIds":[unknown]})).await?["error"]["code"],
         "permission_denied"
     );
+    let wide = peer
+        .call(
+            scan,
+            json!({"includeAllWorkspaces":true,"skipGitWorktreeIds":vec![a.as_str();1600]}),
+        )
+        .await?;
+    assert!(row(&wide, "candidates", &a)["git"]["checkedAt"].is_null());
     let mut device = Peer::authenticate(
         ParsedOffer::read_for(fs::File::open(&mobile)?, "mobile")?,
         false,

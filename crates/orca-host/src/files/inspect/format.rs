@@ -21,8 +21,6 @@ use tempfile::TempDir;
 use tokio::sync::Semaphore;
 mod process;
 
-// Allow an encrypted, base64-encoded frame containing up to the normal 4 MiB text payload.
-pub(crate) const FRAME: usize = 6 * 1024 * 1024;
 const INPUT_UNITS: usize = 2 * 1024 * 1024;
 
 struct Program {

@@ -510,6 +510,8 @@ impl Host {
 type Socket = orca_relay_client::Socket;
 
 const SMALL_FRAME: usize = 64 * 1024;
+// The encrypted, padded base64 representation of a bounded 4 MiB paired JSON document.
+const LARGE_RPC_FRAME: usize = 6 * 1024 * 1024;
 const EDIT_FRAME: usize = 2 * 1024 * 1024;
 
 async fn receive(ws: &mut Socket, limit: usize) -> Result<String> {
@@ -617,8 +619,8 @@ async fn authenticate(
 
 async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
     // A 128 KiB UTF-8 edit can expand sixfold in JSON and again under base64 encryption.
-    let limit = if host.formatters.enabled() {
-        files::format::FRAME
+    let limit = if host.formatters.enabled() || host.cleanup.enabled() {
+        LARGE_RPC_FRAME
     } else if host.edits.is_empty()
         && host.uploads.is_empty()
         && !host.issue_edits.is_enabled()
@@ -657,8 +659,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     } else {
         SMALL_FRAME
     };
-    let limit = if device.is_none() && host.formatters.enabled() {
-        files::format::FRAME
+    let limit = if device.is_none() && (host.formatters.enabled() || host.cleanup.enabled()) {
+        LARGE_RPC_FRAME
     } else {
         ordinary_limit
     };
@@ -741,7 +743,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             .context("Missing RPC method")?
             .to_owned();
         ensure!(
-            method == "files.formatText" || frame.len() <= ordinary_limit,
+            frame.len() <= ordinary_limit
+                || (method == "files.formatText" && host.formatters.enabled())
+                || (host.cleanup.enabled()
+                    && matches!(
+                        method.as_str(),
+                        "workspaceCleanup.scan" | "workspaceCleanup.reportUnsavedEditors"
+                    )),
             "RPC frame too large"
         );
         let params = request.get("params").cloned().unwrap_or(json!({}));

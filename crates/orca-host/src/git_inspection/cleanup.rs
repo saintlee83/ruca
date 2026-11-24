@@ -67,6 +67,9 @@ pub(crate) struct Grants {
     reports: Mutex<HashMap<(uuid::Uuid, String), HashSet<usize>>>,
 }
 impl Grants {
+    pub fn enabled(&self) -> bool {
+        !self.list.is_empty()
+    }
     pub fn open(store: &Store, paths: &[PathBuf], credentials: &[Option<&Path>]) -> Result<Self> {
         Self::prepare(store, paths, credentials, true)
     }
@@ -135,6 +138,9 @@ impl Grants {
         })
     }
     fn choice(&self, id: &str) -> Result<&Choice, Fault> {
+        if id.is_empty() || id.len() > 4096 {
+            return Err(INVALID);
+        }
         self.list.iter().find(|g| g.share().id == id).ok_or(DENIED)
     }
     pub fn release(&self, connection: uuid::Uuid) {
