@@ -28,7 +28,7 @@ pub struct Folder {
     pub sort_order: Number,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manual_order: Option<Number>,
-    linked_task: Option<task::LinkedTask>,
+    linked_task: Option<Box<task::LinkedTask>>,
     last_activity_at: Number,
     created_at: u64,
     updated_at: u64,

@@ -12,7 +12,7 @@ use std::{
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Fields {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) linked_task: Option<LinkedTask>,
+    pub(super) linked_task: Option<Box<LinkedTask>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) sort_order: Option<Number>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,7 +69,7 @@ fn optional_number<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Number>, D:
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Changes {
     #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
-    linked_task: Option<Option<LinkedTask>>,
+    linked_task: Option<Option<Box<LinkedTask>>>,
     #[serde(
         deserialize_with = "optional_string",
         skip_serializing_if = "Option::is_none"

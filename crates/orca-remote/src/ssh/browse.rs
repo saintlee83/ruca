@@ -46,10 +46,10 @@ pub struct Entry {
 }
 
 fn valid_name(name: &str, windows: bool) -> bool {
-    !matches!(name, "" | "." | "..")
-        && name.len() <= 4096
-        && !name.contains(['/', '\0'])
-        && !(windows && name.contains('\\'))
+    !(matches!(name, "" | "." | "..")
+        || name.len() > 4096
+        || name.contains(['/', '\0'])
+        || windows && name.contains('\\'))
 }
 
 pub(super) fn checked_listing(value: &Value) -> Result<Value> {
