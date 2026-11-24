@@ -1445,3 +1445,6 @@ mod introductions;
 
 #[path = "paired/host_targets.rs"]
 mod host_targets;
+
+#[path = "paired/file_transfer.rs"]
+mod file_transfer;

@@ -4051,6 +4051,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rusqlite",
+ "rustix 1.1.6",
  "rustls",
  "same-file",
  "serde",
@@ -4060,6 +4061,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

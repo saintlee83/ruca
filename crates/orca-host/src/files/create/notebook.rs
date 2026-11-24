@@ -115,7 +115,7 @@ impl Drop for Stage<'_> {
     }
 }
 
-pub(super) fn publish(
+pub(in crate::files) fn publish(
     parent: &Dir,
     name: &str,
     prepare: impl FnOnce(&std::fs::File) -> io::Result<()>,

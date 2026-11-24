@@ -336,6 +336,12 @@ pub struct FileSearch {
     pub max_results: Option<u16>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileTransfer {
+    Copy,
+    Rename,
+}
+
 pub enum FileOperation {
     ReadChunk {
         offset: u64,
@@ -358,6 +364,11 @@ pub enum FileOperation {
     },
     ListMarkdownDocuments,
     PathsExist(Vec<String>),
+    Transfer {
+        kind: FileTransfer,
+        destination: String,
+        expected_signature: Option<String>,
+    },
     CreateFile,
     CreateDir,
     CreateDirNoClobber,
@@ -512,6 +523,28 @@ impl RuntimeRequest {
                 let mut params =
                     serde_json::json!({"worktree":worktree,"relativePath":relative_path});
                 let method = match operation {
+                    FileOperation::Transfer {
+                        kind,
+                        destination,
+                        expected_signature,
+                    } => {
+                        let (method, from, to) = match kind {
+                            FileTransfer::Copy => (
+                                "files.copy",
+                                "sourceRelativePath",
+                                "destinationRelativePath",
+                            ),
+                            FileTransfer::Rename => {
+                                ("files.rename", "oldRelativePath", "newRelativePath")
+                            }
+                        };
+                        params = serde_json::json!({"worktree":worktree, from:relative_path, to:destination});
+                        if let Some(signature) = expected_signature {
+                            params["diskPrecondition"] =
+                                serde_json::json!({"expectedSignature":signature});
+                        }
+                        method
+                    }
                     FileOperation::CreateFile => "files.createFile",
                     FileOperation::CreateDir => "files.createDir",
                     FileOperation::CreateDirNoClobber => "files.createDirNoClobber",

@@ -4,6 +4,7 @@ use super::{DENIED, Fault, INVALID, UNREADABLE, dir_id, git_admin, regular};
 use crate::shares::Share;
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
+pub(super) use notebook::publish;
 pub(super) use notebook::{CONTENT as STAGE_PAYLOAD, PREFIX as STAGE_PREFIX};
 use same_file::Handle;
 use serde_json::{Value, json};
@@ -70,7 +71,7 @@ pub(super) fn check_root(share: &Share) -> Result<(), Fault> {
     Ok(())
 }
 
-fn creation_fault(e: io::Error) -> Fault {
+pub(super) fn creation_fault(e: io::Error) -> Fault {
     if e.kind() == io::ErrorKind::AlreadyExists {
         EXISTS
     } else {

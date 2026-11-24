@@ -1,7 +1,9 @@
 mod artifact_cli;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use orca_remote::{FileOperation, Offer, Query, RuntimeRequest, TerminalControl, inspect};
+use orca_remote::{
+    FileOperation, FileTransfer, Offer, Query, RuntimeRequest, TerminalControl, inspect,
+};
 use std::{
     fs::File,
     io::{self, Read},
@@ -32,6 +34,33 @@ struct Cli {
     #[arg(long, global = true, conflicts_with_all = ["ssh","relay_mobile"])]
     wsl: Option<String>,
 }
+#[derive(clap::Args)]
+struct TransferFile {
+    #[arg(long)]
+    worktree: String,
+    #[arg(long)]
+    from: String,
+    #[arg(long)]
+    to: String,
+    /// Optional diskSignature from read-file or sha256:<hex> for binary content.
+    #[arg(long)]
+    expected_signature: Option<String>,
+}
+
+impl TransferFile {
+    fn request(self, kind: FileTransfer) -> RuntimeRequest {
+        RuntimeRequest::File {
+            worktree: self.worktree,
+            relative_path: self.from,
+            operation: FileOperation::Transfer {
+                kind,
+                destination: self.to,
+                expected_signature: self.expected_signature,
+            },
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Action {
     /// Inspect published snapshots in an explicitly shared worktree.
@@ -353,6 +382,10 @@ enum Action {
         #[arg(long)]
         path: String,
     },
+    /// Copy a regular file into an absent destination in the same shared worktree.
+    CopyFile(TransferFile),
+    /// Rename a regular file into an absent destination in the same shared worktree.
+    RenameFile(TransferFile),
     /// Create a new file, including missing parent directories. Never replaces an existing path.
     CreateFile {
         #[arg(long)]
@@ -826,6 +859,8 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             relative_path: path,
         },
+        Action::CopyFile(input) => input.request(FileTransfer::Copy),
+        Action::RenameFile(input) => input.request(FileTransfer::Rename),
         Action::WriteFile {
             worktree,
             path,

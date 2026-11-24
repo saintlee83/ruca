@@ -80,6 +80,9 @@ struct Args {
     /// Permit exclusive file and directory creation in an active worktree. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     create_files: Vec<PathBuf>,
+    /// Allow runtime clients to copy or rename regular files within this active worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    transfer_files: Vec<PathBuf>,
     /// Share read-only terminal output for this active worktree. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_terminals: Vec<PathBuf>,
@@ -149,6 +152,8 @@ struct Host {
     git: git_inspection::Grants,
     edits: shares::Shares,
     creates: shares::Shares,
+    transfers: shares::Shares,
+    transfer_protected: Vec<same_file::Handle>,
     create_protected: Vec<same_file::Handle>,
     terminals: shares::Shares,
     terminal_controls: shares::Shares,
@@ -476,6 +481,25 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return files::inspect(&worker.store, share, protected, &method, &params);
                 }
+                if matches!(method.as_str(), "files.copy" | "files.rename") {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    let selector = params["worktree"].as_str().ok_or(shares::INVALID)?;
+                    let share = worker
+                        .transfers
+                        .0
+                        .iter()
+                        .find(|s| s.matches(selector))
+                        .ok_or(shares::DENIED)?;
+                    return files::inspect(
+                        &worker.store,
+                        share,
+                        &worker.transfer_protected,
+                        &method,
+                        &params,
+                    );
+                }
                 if files::is_create(&method) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -610,6 +634,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("files.search.v1"));
                     }
+                    if !worker.transfers.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("files.transfer.no-clobber.v1"));
+                    }
                     if !worker.creates.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -723,6 +753,7 @@ async fn main() -> Result<()> {
     let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;
     let git = git_inspection::Grants::open(&store, &args.share_git)?;
     let edits = shares::Shares::open(&store, &args.edit_files)?;
+    let transfers = shares::Shares::open(&store, &args.transfer_files)?;
     let creates = shares::Shares::open(&store, &args.create_files)?;
     let binary_files = shares::Shares::open(&store, &args.share_binary_files)?;
     let credentials = [
@@ -732,6 +763,7 @@ async fn main() -> Result<()> {
         args.relay_token_file.as_deref(),
     ];
     files::validate_edits(&edits.0, &store, credentials)?;
+    let transfer_protected = files::validate_edits(&transfers.0, &store, credentials)?;
     let create_protected = files::validate_edits(&creates.0, &store, credentials)?;
     let binary_protected = files::validate_edits(&binary_files.0, &store, credentials)?;
     let search_grants = files::SearchGrants::open(&files, &edits, &store, credentials);
@@ -750,6 +782,8 @@ async fn main() -> Result<()> {
         git,
         edits,
         creates,
+        transfers,
+        transfer_protected,
         create_protected,
         terminals,
         terminal_controls,

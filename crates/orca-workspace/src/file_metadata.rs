@@ -78,15 +78,19 @@ pub fn preserve(source: &File, destination: &cap_std::fs::File) -> io::Result<()
 mod windows {
     use super::*;
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::{ERROR_HANDLE_EOF, ERROR_INSUFFICIENT_BUFFER};
+    use windows_sys::Win32::Foundation::{
+        ERROR_HANDLE_EOF, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED,
+    };
     use windows_sys::Win32::Security::{
         DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
         OWNER_SECURITY_INFORMATION,
     };
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_NORMAL, FileStreamInfo,
         GetFileInformationByHandle, GetFileInformationByHandleEx,
     };
+    use windows_sys::Win32::System::SystemServices::FILE_NAMED_STREAMS;
 
     fn security_descriptor(file: &File) -> io::Result<Vec<u32>> {
         let flags =
@@ -149,7 +153,29 @@ mod windows {
         {
             let err = io::Error::last_os_error();
             if err.raw_os_error() != Some(ERROR_HANDLE_EOF as i32) {
-                return Err(err);
+                // Filesystems without named streams may reject FileStreamInfo. Require the
+                // volume hosting this exact handle to confirm that there are no streams to lose.
+                let mut flags = 0;
+                let unsupported = err.raw_os_error().is_some_and(|code| {
+                    matches!(code as u32, ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED)
+                });
+                if !unsupported
+                    || unsafe {
+                        GetVolumeInformationByHandleW(
+                            source.as_raw_handle(),
+                            std::ptr::null_mut(),
+                            0,
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                            &mut flags,
+                            std::ptr::null_mut(),
+                            0,
+                        )
+                    } == 0
+                    || flags & FILE_NAMED_STREAMS != 0
+                {
+                    return Err(err);
+                }
             }
         } else if streams[0] as u32 != 0 {
             return Err(io::Error::other(

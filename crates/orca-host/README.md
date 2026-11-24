@@ -121,7 +121,7 @@ Use the first reply's `result.diskSignature` for `$signature`. The CLI sends `fi
 
 If another edit changed the content, the CLI exits with status 1 and returns `result.diskConflict` equal to `changed`. Read the latest text before merging and retrying. An identical save succeeds without replacing the file. A missing file returns `missing`, including when the client supplies `allowMissing`. Hard links, special files, unsupported metadata, Git administrative directories and alternate device filenames are excluded. The host rechecks the grant, directory and file identities, takes an OS file lock, syncs the replacement and renames it in the same directory. Cooperating writers serialize. Other local processes can ignore advisory locks and change the namespace during the final rename.
 
-Windows saves require a filesystem that can enumerate data streams and atomically replace an open file. On a Wine 11 Linux-backed C: drive, reading, identical saves and stale-signature detection worked. A changed save returned `file_unavailable` and preserved the original contents and signature. Wine rejected stream enumeration and replacement of an open destination in independent Win32 checks. The backend release workflow runs the packaged host on native Windows and requires both a successful edit and rejection of a stale edit. [Packaged smoke test](../../packaging/smoke-backend.py) · [Backend workflow](../../.github/workflows/backend.yml)
+Windows saves require verification of alternate data streams and filesystem support for atomically replacing an open file. When the stream query is unsupported, the host accepts a volume only if its capabilities explicitly exclude named streams. In the earlier Wine 11 Linux-backed C: drive test, reading, identical saves and stale-signature detection worked. A changed save returned `file_unavailable` and preserved the original contents and signature. Wine rejected stream enumeration and replacement of an open destination in independent Win32 checks. The backend release workflow runs the packaged host on native Windows and requires both a successful edit and rejection of a stale edit. [Packaged smoke test](../../packaging/smoke-backend.py) · [Backend workflow](../../.github/workflows/backend.yml)
 
 ## Inspect terminal sessions
 
@@ -372,3 +372,21 @@ A retry with identical contents returns the existing receipt. Changing the conte
 Removing either mailbox permission or the underlying introduction allowance stops new deliveries and remote receipt lookups. Restoring an introduction allowance requires a fresh mailbox opt-in. Removing the saved sender environment also stops incoming access. The receiver keeps its local history, including after revocation.
 
 Mail content is stored in the private host identity database. Only the local operator's inbox command reads the text. The protocol authenticates the sending host's stable key with a mail-specific encrypted envelope inside the paired runtime connection. This Rust protocol implements text delivery and through-sequence acknowledgment. Upstream attachments, pull-based agent replies, worker dispatch and lifecycle settlements are separate capabilities. [Upstream peer-mail contract](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/orchestration/orchestration-peer-mail-params.ts)
+
+### Copy and rename files in a paired worktree
+
+Grant `--transfer-files WORKTREE` when launching the host. Use paths relative to that single registered worktree. Both parent directories must already exist.
+
+```sh
+ruca-host --pairing-file /private/runtime.link --transfer-files /projects/demo
+ruca-remote --pairing-file /private/runtime.link copy-file --worktree /projects/demo --from notes.txt --to drafts/notes.txt
+ruca-remote --pairing-file /private/runtime.link rename-file --worktree /projects/demo --from drafts/notes.txt --to drafts/final.txt
+```
+
+The RPCs accept the original `files.copy` sourceRelativePath/destinationRelativePath and `files.rename` oldRelativePath/newRelativePath. For an earlier observed revision, provide `--expected-signature` with the text `diskSignature` returned by `read-file` on an edit grant, or `sha256:<64 lowercase hex digits>` for any file. This optional wire extension is `diskPrecondition.expectedSignature`. A stale source reports `disk_conflict`. A destination that already exists, including one concurrently created, reports `already_exists` and keeps its contents. A retry after a lost reply can inspect the two paths before repeating the operation.
+
+Copies stream regular files into private staging, preserve supported metadata and publish complete content with an exclusive hard link. Renames use the filesystem's exclusive same-volume rename on Linux, macOS and Windows. The host rechecks the active root, both parents, source identity and content before publication. Symlinks, reparse points, multiply linked files, nested worktrees, protected host directories and Git administration are excluded. Mobile credentials cannot transfer files. On Unix, local writers can ignore advisory locks. A local process racing the final source-name lookup in a rename can still change which inode the kernel moves, and the host checks the published name for a conflict afterward.
+
+If the kernel rename succeeds and the final destination identity has changed, the RPC returns `rename_identity_changed`. Inspect the requested destination (`newRelativePath`) and source (`oldRelativePath`) before retrying. The destination can contain a locally replaced source, while the originally opened file remains wherever the concurrent editor moved it. The host leaves both names and any local copies intact.
+
+A macOS paired-host test covers concurrent creators, stale signatures, nested roots, symlinks, hard links and credential scope. A synchronized Unix race test verifies both surviving file contents after `rename_identity_changed`. The Win64 host and CLI also copied UTF-8 and binary data, renamed across directories and rejected an occupied destination and a stale SHA-256 under Wine. Native Windows filesystem behavior remains a separate check.

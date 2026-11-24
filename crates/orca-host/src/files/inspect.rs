@@ -17,6 +17,7 @@ use std::{
     path::Path,
 };
 mod search;
+mod transfer;
 mod walk;
 
 pub(crate) fn is_search(method: &str) -> bool {
@@ -208,6 +209,7 @@ pub(crate) fn inspect(
         protected,
     };
     let result = match method {
+        "files.copy" | "files.rename" => return transfer::apply(&scope, store, method, params),
         "files.readChunk" => chunk(&scope, params)?,
         "files.pathsExist" => {
             let paths = params["relativePaths"]
