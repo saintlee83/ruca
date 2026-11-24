@@ -192,6 +192,15 @@ pub enum RuntimeRequest {
         selector: String,
         name: String,
     },
+    GithubPrChecks {
+        selector: String,
+        number: u64,
+        sha: Option<String>,
+        pr_repo: Option<Value>,
+        no_cache: bool,
+        user_refresh: bool,
+        reason: Option<String>,
+    },
     GithubPrCheckDetails {
         selector: String,
         check_run: Option<u64>,
@@ -576,11 +585,16 @@ impl From<Query> for RuntimeRequest {
 
 impl RuntimeRequest {
     fn query_timeout(&self, default_seconds: u64) -> Duration {
-        Duration::from_secs(if matches!(self, Self::GithubPrCheckDetails { .. }) {
-            30
-        } else {
-            default_seconds
-        })
+        Duration::from_secs(
+            if matches!(
+                self,
+                Self::GithubPrCheckDetails { .. } | Self::GithubPrChecks { .. }
+            ) {
+                30
+            } else {
+                default_seconds
+            },
+        )
     }
 
     fn rpc(self) -> (&'static str, Option<Value>) {
@@ -718,6 +732,33 @@ impl RuntimeRequest {
                 "repo.setBaseRef",
                 Some(serde_json::json!({"repo":selector,"ref":name})),
             ),
+            Self::GithubPrChecks {
+                selector,
+                number,
+                sha,
+                pr_repo,
+                no_cache,
+                user_refresh,
+                reason,
+            } => {
+                let mut p = serde_json::json!({"repo":selector,"prNumber":number});
+                if let Some(s) = sha {
+                    p["headSha"] = s.into();
+                }
+                if let Some(r) = pr_repo {
+                    p["prRepo"] = r;
+                }
+                if no_cache {
+                    p["noCache"] = true.into();
+                }
+                if user_refresh {
+                    p["userRefresh"] = true.into();
+                }
+                if let Some(r) = reason {
+                    p["reason"] = r.into();
+                }
+                ("github.prChecks", Some(p))
+            }
             Self::GithubPrCheckDetails {
                 selector,
                 check_run,

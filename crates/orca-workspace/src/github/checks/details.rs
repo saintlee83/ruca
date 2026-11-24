@@ -49,14 +49,33 @@ fn deadline_error() -> io::Error {
         "Timed out loading GitHub check details",
     )
 }
-struct Api<'a> {
+pub(super) struct Api<'a> {
     base: &'a str,
     token: Option<&'a str>,
     client: Client,
     deadline: Instant,
 }
-impl Api<'_> {
-    fn remaining(&self) -> io::Result<Duration> {
+impl<'a> Api<'a> {
+    pub(super) fn open(
+        base: &'a str,
+        token: Option<&'a str>,
+        timeout: Duration,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            base,
+            token,
+            client: crate::api::client()?,
+            deadline: Instant::now() + timeout,
+        })
+    }
+    pub(super) fn slug(&self) -> io::Result<&str> {
+        self.base
+            .rsplit_once("/repos/")
+            .map(|r| r.1)
+            .ok_or_else(|| invalid("Invalid GitHub repository URL"))
+    }
+
+    pub(super) fn remaining(&self) -> io::Result<Duration> {
         self.deadline
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
@@ -70,7 +89,7 @@ impl Api<'_> {
             "application/vnd.github+json",
             self.token,
         )
-        .timeout(self.remaining()?)
+        .timeout(self.remaining()?.min(Duration::from_secs(30)))
         .send()
         .map_err(|e| {
             if e.is_timeout() {
@@ -80,10 +99,10 @@ impl Api<'_> {
             }
         })
     }
-    fn json(&self, path: &str) -> io::Result<Value> {
+    pub(super) fn json(&self, path: &str) -> io::Result<Value> {
         json_response(self.response(path)?)
     }
-    fn head(&self, number: u64) -> io::Result<String> {
+    pub(super) fn head(&self, number: u64) -> io::Result<String> {
         let pr = self.json(&format!("/pulls/{number}"))?;
         if id(&pr["number"]) != Some(number) {
             return Err(invalid("GitHub returned a different pull request"));
@@ -124,6 +143,21 @@ impl Api<'_> {
     }
 }
 fn json_response(response: Response) -> io::Result<Value> {
+    if response.status() == StatusCode::FORBIDDEN {
+        let body: Value = read_json(response)?;
+        let denied = text(&body["message"]).is_some_and(|m| {
+            m.to_ascii_lowercase()
+                .contains("resource not accessible by personal access token")
+        });
+        return Err(io::Error::new(
+            if denied {
+                io::ErrorKind::PermissionDenied
+            } else {
+                io::ErrorKind::Other
+            },
+            "GitHub refused this API read",
+        ));
+    }
     if !response.status().is_success() {
         return Err(io::Error::other(format!(
             "GitHub returned HTTP {}",
@@ -183,7 +217,7 @@ fn ready_at(api: &Api<'_>, run: u64) -> io::Result<(Value, bool)> {
     }
     Ok((json_response(response)?, false))
 }
-fn actions_run_url(repo: &str, raw: &str) -> Option<u64> {
+pub(super) fn actions_run_url(repo: &str, raw: &str) -> Option<u64> {
     let u = Url::parse(raw).ok()?;
     if u.origin().ascii_serialization() != "https://github.com"
         || !u.username().is_empty()
@@ -272,7 +306,7 @@ impl RuntimeBinding {
     pub fn slug(&self) -> &str {
         &self.slug
     }
-    pub fn read(&self, s: RunSelection<'_>) -> io::Result<Value> {
+    fn with_api(&self, read: impl FnOnce(&Api<'_>) -> io::Result<Value>) -> io::Result<Value> {
         let token = match &self.account {
             Some((_, key)) => Some(crate::accounts::required(key)?),
             None => ["GH_TOKEN", "GITHUB_TOKEN"]
@@ -280,13 +314,17 @@ impl RuntimeBinding {
                 .find_map(|key| std::env::var(key).ok().filter(|v| !v.is_empty())),
         };
         let base = format!("https://api.github.com/repos/{}", self.slug);
-        let api = Api {
-            base: &base,
-            token: token.as_deref(),
-            client: crate::api::client()?,
-            deadline: Instant::now() + Duration::from_secs(25),
-        };
-        run_details(&api, s, None)
+        read(&Api::open(
+            &base,
+            token.as_deref(),
+            Duration::from_secs(25),
+        )?)
+    }
+    pub fn read(&self, s: RunSelection<'_>) -> io::Result<Value> {
+        self.with_api(|api| run_details(api, s, None))
+    }
+    pub fn list(&self, number: u64, head: Option<&str>) -> io::Result<Value> {
+        self.with_api(|api| Ok(super::observe_with(api, number, head, true)?.runtime(api.slug()?)))
     }
 }
 fn bind_head(row: &Value, sha: &mut Option<String>) -> io::Result<()> {

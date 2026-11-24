@@ -119,6 +119,9 @@ struct Args {
     /// Permit desktop runtime credentials to read GitHub check details and job log excerpts for this project's selected origin and account.
     #[arg(long, value_name = "PROJECT")]
     share_github_check_details: Vec<PathBuf>,
+    /// Permit desktop runtime credentials to list checks, commit statuses and approval blockers for this GitHub project.
+    #[arg(long, value_name = "PROJECT")]
+    share_github_checks: Vec<PathBuf>,
     /// Share the private and shared issue command text for this registered primary project.
     #[arg(long, value_name = "PROJECT")]
     share_issue_command: Vec<PathBuf>,
@@ -264,6 +267,7 @@ struct Host {
     repo_settings: repo_settings::Grants,
     repo_hooks: repo_settings::Grants,
     repo_refs: repo_settings::Grants,
+    github_check_details: repo_settings::github::CheckGrants,
     github_checks: repo_settings::github::CheckGrants,
     issue_commands: repo_settings::Grants,
     issue_edits: repo_settings::Grants,
@@ -779,11 +783,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return scheduler_state(&worker.store, resume);
                 }
-                if method == "github.prCheckDetails" {
+                if matches!(method.as_str(), "github.prCheckDetails" | "github.prChecks") {
                     if caller.is_some() {
                         return Err(shares::DENIED);
                     }
-                    return worker.github_checks.query(&worker.store, &params);
+                    let grants = if method == "github.prChecks" {
+                        &worker.github_checks
+                    } else {
+                        &worker.github_check_details
+                    };
+                    return grants.query(&worker.store, &method, &params);
                 }
                 if method == "repo.searchRefs" {
                     if caller.is_some() {
@@ -1096,6 +1105,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         result["capabilities"]
                             .as_array_mut()
                             .unwrap()
+                            .push(json!("github.prChecks.v1"));
+                    }
+                    if worker.github_check_details.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
                             .push(json!("github.prCheckDetails.v1"));
                     }
                     if worker.repo_refs.is_enabled() && result["deviceScope"] == "runtime" {
@@ -1359,7 +1374,9 @@ async fn serve_host(
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
     files::validate_edits(&diagnostics.0, &store, credentials)?;
     let repo_hooks = repo_settings::Grants::open(&store, &args.share_repo_hooks, credentials)?;
-    let github_checks = repo_settings::github::CheckGrants::open(
+    let github_checks =
+        repo_settings::github::CheckGrants::open(&store, &args.share_github_checks, credentials)?;
+    let github_check_details = repo_settings::github::CheckGrants::open(
         &store,
         &args.share_github_check_details,
         credentials,
@@ -1415,6 +1432,7 @@ async fn serve_host(
         repo_settings,
         repo_hooks,
         repo_refs,
+        github_check_details,
         github_checks,
         issue_commands,
         issue_edits,

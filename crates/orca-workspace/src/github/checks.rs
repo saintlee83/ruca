@@ -1,5 +1,6 @@
 //! Observe checks for a selected pull request head and request reruns for its completed checks.
 pub mod details;
+mod list;
 mod rerun;
 use super::{PullAction, check_commit, invalid, read_json, repository_url, request, token};
 use reqwest::Method;
@@ -42,6 +43,18 @@ pub struct Check {
     pub status: &'static str,
     pub conclusion: Option<&'static str>,
     pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow_run_id: Option<u64>,
+    #[serde(skip)]
+    suite_without_app: bool,
+    #[serde(skip)]
+    runtime_status: &'static str,
+    #[serde(skip)]
+    runtime_conclusion: Option<&'static str>,
     #[serde(skip)]
     runner: Runner,
 }
@@ -61,6 +74,9 @@ struct Run {
     conclusion: Option<String>,
     head_sha: String,
     details_url: Option<String>,
+    started_at: Option<String>,
+    completed_at: Option<String>,
+    run_id: Option<u64>,
     html_url: Option<String>,
     check_suite: Option<SuiteId>,
     app: Option<App>,
@@ -71,6 +87,7 @@ struct Status {
     context: String,
     state: String,
     target_url: Option<String>,
+    created_at: Option<String>,
 }
 #[derive(Deserialize)]
 struct App {
@@ -86,12 +103,14 @@ struct Suite {
 }
 
 pub fn read(path: &Path, number: u64, expected: Option<&str>) -> io::Result<Report> {
-    observe(
-        &repository_url(path)?,
-        number,
-        expected,
-        token(path)?.as_deref(),
-    )
+    let base = repository_url(path)?;
+    let token = token(path)?;
+    let api = details::Api::open(
+        &base,
+        token.as_deref(),
+        std::time::Duration::from_secs(30 * 34),
+    )?;
+    observe_with(&api, number, expected, true)
 }
 
 fn head(base: &str, number: u64, token: Option<&str>) -> io::Result<String> {
@@ -104,30 +123,24 @@ fn head(base: &str, number: u64, token: Option<&str>) -> io::Result<String> {
 }
 
 fn pages<T: DeserializeOwned>(
-    base: &str,
-    sha: &str,
+    api: &details::Api<'_>,
     endpoint: &str,
     field: &str,
-    token: Option<&str>,
+    status_sha: Option<&str>,
     mut add: impl FnMut(T) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut expected = None;
     let mut ids = HashSet::new();
     for page in 1..=LIMIT / PER_PAGE {
         // Always construct the next path under the pinned repository, never follow a Link URL.
-        let path = format!("/commits/{sha}/{endpoint}?per_page={PER_PAGE}&page={page}");
-        let mut result: Value = read_json(request(
-            Method::GET,
-            base,
-            &path,
-            "application/vnd.github+json",
-            None,
-            token,
-        )?)?;
-        if endpoint == "status"
-            && result["sha"]
+        let separator = if endpoint.contains('?') { '&' } else { '?' };
+        let mut result = api.json(&format!(
+            "{endpoint}{separator}per_page={PER_PAGE}&page={page}"
+        ))?;
+        if let Some(sha) = status_sha
+            && !result["sha"]
                 .as_str()
-                .is_none_or(|v| !v.eq_ignore_ascii_case(sha))
+                .is_some_and(|v| v.eq_ignore_ascii_case(sha))
         {
             return Err(invalid("GitHub returned statuses for a different commit"));
         }
@@ -198,16 +211,31 @@ fn observe(
     expected: Option<&str>,
     token: Option<&str>,
 ) -> io::Result<Report> {
+    let api = details::Api::open(base, token, std::time::Duration::from_secs(30 * 34))?;
+    observe_with(&api, number, expected, false)
+}
+fn observe_with(
+    api: &details::Api<'_>,
+    number: u64,
+    expected: Option<&str>,
+    actions_fallback: bool,
+) -> io::Result<Report> {
+    if !(1..=9_007_199_254_740_991).contains(&number) {
+        return Err(invalid("Expected a positive GitHub pull request number"));
+    }
     if let Some(sha) = expected {
         check_commit(sha)?;
     }
-    let sha = head(base, number, token)?;
+    let sha = api.head(number)?;
     if expected.is_some_and(|v| !sha.eq_ignore_ascii_case(v)) {
         return Err(invalid("PR head differs from the expected commit"));
     }
+    let slug = api.slug()?;
     let mut checks = Vec::new();
     let mut represented = HashSet::new();
-    pages(base, &sha, "check-runs", "check_runs", token, |r: Run| {
+    let mut workflows = None;
+    let runs = list::runs(api, &sha, actions_fallback, &mut workflows)?;
+    for r in runs {
         if !r.head_sha.eq_ignore_ascii_case(&sha) {
             return Err(invalid(
                 "GitHub returned a check run for a different commit",
@@ -223,6 +251,11 @@ fn observe(
         } else {
             Runner::Other
         };
+        let url = r.details_url.filter(|s| !s.is_empty()).or(r.html_url);
+        let workflow_run_id = r.run_id.or_else(|| {
+            url.as_deref()
+                .and_then(|u| details::actions_run_url(slug, u))
+        });
         checks.push(Check {
             runner,
             kind: "check_run",
@@ -230,59 +263,94 @@ fn observe(
             name: r.name,
             status,
             conclusion,
-            url: r.details_url.filter(|s| !s.is_empty()).or(r.html_url),
+            url,
+            workflow_run_id,
+            started_at: list::timestamp(r.started_at),
+            completed_at: list::timestamp(r.completed_at),
+            suite_without_app: false,
+            runtime_status: if matches!(r.status.as_str(), "queued" | "in_progress") {
+                status
+            } else {
+                "completed"
+            },
+            runtime_conclusion: conclusion,
         });
-        Ok(())
-    })?;
-    pages(base, &sha, "status", "statuses", token, |s: Status| {
-        let (status, conclusion) = match s.state.as_str() {
-            "success" => ("completed", "success"),
-            "failure" | "error" => ("completed", "failure"),
-            "pending" | "expected" => ("queued", "pending"),
-            _ => return Err(invalid("Unknown GitHub commit status")),
-        };
-        checks.push(Check {
-            runner: Runner::Other,
-            kind: "commit_status",
-            id: s.id,
-            name: s.context,
-            status,
-            conclusion: Some(conclusion),
-            url: s.target_url,
-        });
-        Ok(())
-    })?;
+    }
     pages(
-        base,
-        &sha,
-        "check-suites",
-        "check_suites",
-        token,
-        |s: Suite| {
-            if !s.head_sha.eq_ignore_ascii_case(&sha) {
-                return Err(invalid(
-                    "GitHub returned a check suite for a different commit",
-                ));
-            }
-            if s.conclusion.as_deref() == Some("action_required") && !represented.contains(&s.id) {
-                let app = s
-                    .app
-                    .and_then(|a| a.name.or(a.slug))
-                    .unwrap_or_else(|| "Check suite".to_owned());
-                checks.push(Check {
-                    runner: Runner::Other,
-                    kind: "check_suite",
-                    id: s.id,
-                    name: format!("{app} #{}", s.id),
-                    status: "completed",
-                    conclusion: Some("action_required"),
-                    url: None,
-                });
-            }
+        api,
+        &format!("/commits/{sha}/status"),
+        "statuses",
+        Some(&sha),
+        |s: Status| {
+            let (status, conclusion) = match s.state.as_str() {
+                "success" => ("completed", "success"),
+                "failure" | "error" => ("completed", "failure"),
+                "pending" | "expected" => ("queued", "pending"),
+                _ => return Err(invalid("Unknown GitHub commit status")),
+            };
+            let workflow_run_id = s
+                .target_url
+                .as_deref()
+                .and_then(|u| details::actions_run_url(slug, u));
+            checks.push(Check {
+                runner: Runner::Other,
+                kind: "commit_status",
+                id: s.id,
+                name: s.context,
+                status,
+                conclusion: Some(conclusion),
+                url: s.target_url,
+                workflow_run_id,
+                started_at: None,
+                completed_at: if status == "completed" {
+                    list::timestamp(s.created_at)
+                } else {
+                    None
+                },
+                suite_without_app: false,
+                runtime_status: if s.state == "expected" {
+                    "completed"
+                } else {
+                    status
+                },
+                runtime_conclusion: if s.state == "expected" {
+                    None
+                } else {
+                    Some(conclusion)
+                },
+            });
             Ok(())
         },
     )?;
-    if head(base, number, token)? != sha {
+    let suites = list::suites(api, &sha, actions_fallback, &mut workflows)?;
+    for s in suites {
+        if !s.head_sha.eq_ignore_ascii_case(&sha) {
+            return Err(invalid(
+                "GitHub returned a check suite for a different commit",
+            ));
+        }
+        if s.conclusion.as_deref() == Some("action_required") && !represented.contains(&s.id) {
+            let app = s.app.and_then(|a| a.name.or(a.slug));
+            let suite_without_app = app.is_none();
+            let app = app.unwrap_or_else(|| "Check suite".into());
+            checks.push(Check {
+                runner: Runner::Other,
+                kind: "check_suite",
+                id: s.id,
+                name: format!("{app} #{}", s.id),
+                status: "completed",
+                conclusion: Some("action_required"),
+                url: None,
+                workflow_run_id: None,
+                started_at: None,
+                completed_at: None,
+                suite_without_app,
+                runtime_status: "completed",
+                runtime_conclusion: Some("action_required"),
+            });
+        }
+    }
+    if api.head(number)? != sha {
         return Err(invalid(
             "PR head changed during checks observation; refresh to read its new head",
         ));

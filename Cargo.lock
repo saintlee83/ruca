@@ -4329,6 +4329,7 @@ dependencies = [
  "dirs 6.0.0",
  "dunce",
  "ignore",
+ "jiff",
  "libc",
  "percent-encoding",
  "regex-automata",

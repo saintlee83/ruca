@@ -362,6 +362,23 @@ enum Action {
         #[arg(value_name = "REF")]
         name: String,
     },
+    /// List an approved GitHub project's checks for the current head of a pull request.
+    GithubPrChecks {
+        #[arg(long)]
+        repo: String,
+        #[arg(long,value_parser=clap::value_parser!(u64).range(1..=9_007_199_254_740_991))]
+        pr_number: u64,
+        #[arg(long, alias = "commit")]
+        head_sha: Option<String>,
+        #[arg(long)]
+        pr_repo: Option<String>,
+        #[arg(long)]
+        no_cache: bool,
+        #[arg(long)]
+        user_refresh: bool,
+        #[arg(long,value_parser=["visible","active","post-push","manual","swr"])]
+        reason: Option<String>,
+    },
     /// Read a shared GitHub check's annotations and failed workflow job excerpts.
     GithubPrCheckDetails {
         #[arg(long)]
@@ -670,6 +687,20 @@ enum Action {
         #[arg(long, default_value = "")]
         path: String,
     },
+}
+
+fn github_target(pr_repo: Option<&str>) -> anyhow::Result<Option<serde_json::Value>> {
+    pr_repo
+        .map(|s| {
+            let (owner, repository) = s
+                .split_once('/')
+                .filter(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('/'))
+                .ok_or_else(|| anyhow::anyhow!("Expected OWNER/REPO"))?;
+            Ok::<_, anyhow::Error>(
+                serde_json::json!({"owner":owner,"repo":repository,"host":"github.com"}),
+            )
+        })
+        .transpose()
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -1106,6 +1137,23 @@ async fn run(cli: Cli) -> Result<bool> {
             selector: repo,
             name,
         },
+        Action::GithubPrChecks {
+            repo,
+            pr_number,
+            head_sha,
+            pr_repo,
+            no_cache,
+            user_refresh,
+            reason,
+        } => RuntimeRequest::GithubPrChecks {
+            selector: repo,
+            number: pr_number,
+            sha: head_sha,
+            pr_repo: github_target(pr_repo.as_deref())?,
+            no_cache,
+            user_refresh,
+            reason,
+        },
         Action::GithubPrCheckDetails {
             repo,
             check_run,
@@ -1114,18 +1162,7 @@ async fn run(cli: Cli) -> Result<bool> {
             url,
             pr_repo,
         } => {
-            let target = pr_repo
-                .as_deref()
-                .map(|s| {
-                    let (owner, repository) = s
-                        .split_once('/')
-                        .filter(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('/'))
-                        .ok_or_else(|| anyhow::anyhow!("Expected OWNER/REPO"))?;
-                    Ok::<_, anyhow::Error>(
-                        serde_json::json!({"owner":owner,"repo":repository,"host":"github.com"}),
-                    )
-                })
-                .transpose()?;
+            let target = github_target(pr_repo.as_deref())?;
             RuntimeRequest::GithubPrCheckDetails {
                 selector: repo,
                 check_run,

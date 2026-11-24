@@ -62,7 +62,7 @@ impl CheckGrants {
     pub fn enabled(&self) -> bool {
         self.projects.is_enabled()
     }
-    pub fn query(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+    pub fn query(&self, store: &Store, method: &str, params: &Value) -> Result<Value, Fault> {
         let project = self.projects.select(store, params)?;
         let (pinned, lock) = self.bindings.get(&project.project.path).ok_or(DENIED)?;
         let _slot = lock.try_lock().map_err(|_| {
@@ -111,17 +111,36 @@ impl CheckGrants {
                 .map(|s| if s.len() <= max { Ok(s) } else { Err(INVALID) })
                 .transpose()
         };
-        let selection = RunSelection {
-            check_run: number("checkRunId")?,
-            workflow_run: number("workflowRunId")?,
-            name: optional("checkName", 4096)?,
-            url: optional("url", 8192)?,
-        };
-        let response = pinned.read(selection).map_err(|e| {
+        let response = match method {
+            "github.prChecks" => {
+                for k in ["noCache", "userRefresh"] {
+                    if params.get(k).is_some_and(|v| !v.is_boolean()) {
+                        return Err(INVALID);
+                    }
+                }
+                let head = optional("headSha", 64)?;
+                if head.is_some_and(|s| s.len() != 40 || !s.bytes().all(|c| c.is_ascii_hexdigit()))
+                {
+                    return Err(INVALID);
+                }
+                pinned.list(number("prNumber")?.ok_or(INVALID)?, head)
+            }
+            "github.prCheckDetails" => pinned.read(RunSelection {
+                check_run: number("checkRunId")?,
+                workflow_run: number("workflowRunId")?,
+                name: optional("checkName", 4096)?,
+                url: optional("url", 8192)?,
+            }),
+            _ => return Err(INVALID),
+        }
+        .map_err(|e| {
             if e.kind() == std::io::ErrorKind::TimedOut {
-                ("github_timeout", "Timed out loading check details")
+                ("github_timeout", "Timed out reading GitHub checks")
             } else {
-                ("github_check_unavailable", "Could not load check details")
+                (
+                    "github_check_unavailable",
+                    "Could not read the selected GitHub checks",
+                )
             }
         })?;
         if binding(project, store)? != *pinned {
