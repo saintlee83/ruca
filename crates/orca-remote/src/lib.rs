@@ -10,6 +10,8 @@ pub mod history_usage;
 mod hook_source;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod jira_stream;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod peer_desktops;
 pub use hook_source::{HookSource, HookSourceArgs};
 mod mobile;
 mod offer;
@@ -180,6 +182,12 @@ pub enum RuntimeRequest {
     AutomaticWorkStatus,
     AutomaticWorkResume,
     HostPlatform,
+    DeclareClient {
+        id: String,
+    },
+    PeerDesktops {
+        id: Option<String>,
+    },
     ProbePortPage {
         host: String,
         port: u16,
@@ -871,6 +879,18 @@ impl RuntimeRequest {
                 Some(serde_json::json!({"worktree":worktree})),
             ),
             Self::HostMemory => ("diagnostics.memory", None),
+            Self::DeclareClient { id } => (
+                "host.declareClient",
+                Some(serde_json::json!({"clientInstanceId":id})),
+            ),
+            Self::PeerDesktops { id } => (
+                "host.peerDesktops",
+                Some(if let Some(v) = id {
+                    serde_json::json!({"clientInstanceId":v})
+                } else {
+                    serde_json::json!({})
+                }),
+            ),
             Self::HostPlatform => ("host.platform", None),
             Self::DetectAgents { refresh: true } => (
                 "preflight.refreshAgents",

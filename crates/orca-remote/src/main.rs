@@ -207,6 +207,16 @@ enum Action {
         #[arg(long)]
         worktree: String,
     },
+    /// Keep this desktop installation present on an authenticated control socket until Ctrl-C.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    DeclareClient {
+        client_instance_id: String,
+    },
+    /// List connected or recently disconnected desktops, optionally excluding this installation.
+    PeerDesktops {
+        #[arg(long)]
+        client_instance_id: Option<String>,
+    },
     /// Show the operating system of this authenticated runtime.
     HostPlatform,
     /// Read aggregate OS resources and the headless process's memory history.
@@ -1031,6 +1041,27 @@ async fn run(cli: Cli) -> Result<bool> {
     use orca_remote::GitOperation;
     let request = match cli.query {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::DeclareClient { client_instance_id } => {
+            use std::io::Write;
+            anyhow::ensure!(
+                !cli.relay_mobile,
+                "Desktop declarations require a runtime connection"
+            );
+            return orca_remote::peer_desktops::declare(
+                runtime_offer()?,
+                route(),
+                client_instance_id,
+                |reply| {
+                    let mut out = io::stdout().lock();
+                    serde_json::to_writer(&mut out, reply)?;
+                    writeln!(out)?;
+                    out.flush()?;
+                    Ok(())
+                },
+            )
+            .await;
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::CodexHistoryUsage { consumer_id } => {
             anyhow::ensure!(
                 !cli.relay_mobile,
@@ -1405,6 +1436,9 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::WorkspacePorts { repo } => RuntimeRequest::WorkspacePorts { repo },
         Action::WorkspaceHostPorts { worktree } => RuntimeRequest::WorkspaceHostPorts { worktree },
         Action::HostMemory => RuntimeRequest::HostMemory,
+        Action::PeerDesktops { client_instance_id } => RuntimeRequest::PeerDesktops {
+            id: client_instance_id,
+        },
         Action::HostPlatform => RuntimeRequest::HostPlatform,
         Action::EnvironmentDoctor { path } => RuntimeRequest::EnvironmentDoctor { path },
         Action::HostAgents { refresh } => RuntimeRequest::DetectAgents { refresh },

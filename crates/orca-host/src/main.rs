@@ -13,6 +13,7 @@ mod jira;
 mod memory;
 mod nested_worktrees;
 mod peer_box;
+mod peer_desktops;
 mod peer_mail;
 mod ports;
 mod relay;
@@ -61,6 +62,12 @@ use tokio_tungstenite::{
     about = "Serve a local ruca project's catalog to directly paired v2 clients"
 )]
 struct Args {
+    /// Let runtime clients declare a control connection and read other connected desktop names.
+    #[arg(long)]
+    share_peer_desktops: bool,
+    /// Publish this name for the specified desktop installation ID.
+    #[arg(long, num_args=2,value_names=["CLIENT_INSTANCE_ID","LABEL"],action=clap::ArgAction::Append)]
+    peer_desktop_label: Vec<String>,
     /// IP address and port to advertise. Choose a specific LAN IP for another device.
     #[arg(long, default_value = "127.0.0.1:0")]
     listen: SocketAddr,
@@ -343,6 +350,7 @@ fn scheduler_state(store: &Store, resume: bool) -> Result<serde_json::Value, sha
 }
 
 struct Host {
+    peer_desktops: Option<peer_desktops::Registry>,
     browse_root: Option<files::browse::Grant>,
     history: Option<Arc<history::Service>>,
     jira: Option<jira::Grant>,
@@ -581,6 +589,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let mut upload = files::upload::Session::default();
     let mut chat_upload = chat_upload::Session::default();
     let directory = host.directory_pages.connection();
+    let mut presence = host.peer_desktops.as_ref().map(|r| r.session());
     let mut history_reads = history::Connection::default();
     let mut streams = terminal_stream::Streams::default();
     let mut jira = jira::Stream::default();
@@ -656,7 +665,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         let operation_id = id.to_owned();
         let worker = Arc::clone(&host);
         let caller = device.clone();
-        let answer = if matches!(
+        let answer = if matches!(method.as_str(), "host.declareClient" | "host.peerDesktops") {
+            match (&mut presence, &caller) {
+                (Some(client), None) => client.query(&method, params),
+                _ => Err(shares::DENIED),
+            }
+        } else if matches!(
             method.as_str(),
             "preflight.detectRemoteAgents" | "preflight.detectRemoteWindowsTerminalCapabilities"
         ) {
@@ -1401,6 +1415,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     if result["deviceScope"] == "runtime" {
                         let caps = result["capabilities"].as_array_mut().unwrap();
+                        if worker.peer_desktops.is_some() {
+                            caps.extend([
+                                json!("host.declareClient.v1"),
+                                json!("host.peerDesktops.v1"),
+                            ]);
+                        }
                         if worker.persistent_identity {
                             caps.push(json!("ruca.peerIntroductions.v1"));
                         }
@@ -1894,6 +1914,10 @@ async fn serve_host(
     let ssh_additions = pending_ssh.activate(&store)?;
     let directory_pages = files::pages::Cache::new(!files.is_empty() || !edits.is_empty());
     let host = Arc::new(Host {
+        peer_desktops: peer_desktops::Registry::open(
+            args.share_peer_desktops,
+            &args.peer_desktop_label,
+        )?,
         history: args
             .share_codex_history_usage
             .as_deref()
