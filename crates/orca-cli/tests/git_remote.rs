@@ -515,6 +515,26 @@ fn submodule_status_expands_the_commit_range_and_unstaged_inner_changes() {
         serde_json::json!({"commitChanged":true,"trackedChanges":false,"untrackedChanges":true})
     );
     assert_eq!(change["added"], 1);
+    let base = git(&repo.local, &["rev-parse", "HEAD"]);
+    let ranged = || {
+        repo.result(&[
+            "status",
+            "--submodule",
+            "modules/example",
+            "--branch-line-total-merge-base",
+            &base,
+        ])["status"]["branchLineTotal"]
+            .clone()
+    };
+    assert_eq!(
+        git(
+            &repo.local,
+            &["diff", "-M", "--numstat", &base, "--", "modules/example"]
+        ),
+        "1\t1\tmodules/example"
+    );
+    assert_eq!(ranged()["added"], 1);
+    assert_eq!(ranged()["removed"], 1);
     let working = repo.result(&["submodule-status", "modules/example"]);
     let detail = &working["submoduleStatus"];
     assert_eq!(detail["head"], git(&sub, &["rev-parse", "HEAD"]));
@@ -533,6 +553,8 @@ fn submodule_status_expands_the_commit_range_and_unstaged_inner_changes() {
     );
     git(&repo.local, &["add", "modules/example"]);
     let parent = parent_stats();
+    assert_eq!(ranged()["added"], 1);
+    assert_eq!(ranged()["removed"], 1);
     let link = parent
         .as_array()
         .unwrap()

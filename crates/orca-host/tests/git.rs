@@ -1093,3 +1093,49 @@ async fn parent_gitlink_rows_require_the_selected_child_grant_and_drop_after_reg
     assert!(after["result"]["entries"].as_array().unwrap().is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn only_negotiated_clients_receive_revert_conflict_operation() -> Result<()> {
+    let tmp = tempdir()?;
+    let repo = tmp.path().join("project");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-qb", "main"])?;
+    git(&repo, &["config", "user.name", "Fixture"])?;
+    git(&repo, &["config", "user.email", "qa@example.invalid"])?;
+    for contents in ["first", "middle", "last"] {
+        fs::write(repo.join("tracked"), contents)?;
+        git(&repo, &["add", "tracked"])?;
+        git(&repo, &["commit", "-qm", contents])?;
+    }
+    let result = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["revert", "--no-edit", "HEAD~1"])
+        .output()?;
+    assert!(!result.status.success() && repo.join(".git/REVERT_HEAD").is_file());
+    let profile = tmp.path().join("profile");
+    Store::new(profile.clone()).add(&repo)?;
+    let link = profile.join("runtime.link");
+    let mobile = profile.join("mobile.link");
+    let _host = start(&profile, &repo, &link, &mobile)?;
+    for (caps, expected) in [
+        (json!([]), "unknown"),
+        (json!(["other"]), "unknown"),
+        (
+            json!([orca_transport::catalog::GIT_REVERT_CONFLICT]),
+            "revert",
+        ),
+    ] {
+        let p = json!({"worktree":repo});
+        let op = search_refs::wire_method(&link, caps.clone(), "git.conflictOperation", p.clone())
+            .await?;
+        assert_eq!(op["result"], expected);
+        let status = search_refs::wire_method(&link, caps, "git.status", p).await?;
+        assert_eq!(status["result"]["conflictOperation"], expected);
+        assert_eq!(
+            status["result"]["entries"][0]["conflictStatus"],
+            "unresolved"
+        );
+    }
+    Ok(())
+}
