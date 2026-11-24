@@ -91,6 +91,9 @@ ruca git resolve-conflict --resolution keep_deletion -- old.md
 
 `ruca git remote-commit-url <커밋>`과 `ruca git remote-file-url src/lib.rs --line 12 --end-line 18`은 로컬 참조에서 GitHub·GitLab·Bitbucket 공개 원본 링크를 만듭니다. `ruca git submodule-status <경로> [--staged]`은 초기화된 서브모듈의 변경을 읽습니다. JSON의 작업 상태에는 자식 HEAD·브랜치·추적 상태가 포함되며, 부모가 가리키는 커밋 간 텍스트 변경에는 추가·삭제 줄 수가 표시됩니다. `ruca git at-risk-local-files`는 연결된 워크트리의 무시된 로컬 파일을 기본 체크아웃과 비교하며 `complete`가 검사 완료 여부를 나타냅니다. `ruca git discard -- <경로>…`는 추적 파일을 인덱스 내용으로 복원하고 지정한 미추적 파일과 디렉터리를 제거합니다. 이 제거에는 Git이 무시하는 파일도 포함됩니다.
 
+`ruca git blame src/lib.rs`는 작업 중인 파일의 줄별 작성 정보를 표시합니다. 커밋된 HEAD를 기준으로 확인하려면 `ruca git blame src/lib.rs --committed --json`을 사용하세요. 결과에는 HEAD 원문, 커밋과 작성자, 연결된 줄 범위가 들어 있습니다. 이전 결과의 `headOid`를 `--known-head`로 전달하면 동일한 이력에서 `unchanged`를 반환합니다. 최초 커밋 전은 `unavailable`, HEAD에 없는 파일은 `untracked`이며 얕은 복제의 HEAD에는 `+shallow`가 붙습니다.
+
+
 ## API 계정 선택
 
 `ruca account`는 Rust 프로필에서 GitHub, GitLab, Linear, Jira의 기본 계정을 서비스별로 선택합니다. `--token-env` 등에는 현재 프로세스가 읽을 **환경 변수 이름**을 지정합니다. 자격 증명은 API 요청 시 그 변수에서 읽으며 프로필 파일에는 변수 이름과 선택만 저장합니다.

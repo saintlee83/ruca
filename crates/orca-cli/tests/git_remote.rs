@@ -834,3 +834,40 @@ fn stages_current_rebase_resolution_without_advancing_the_sequencer() {
     success(repo.run(&["sequencer", "rebase", "continue"]));
     assert_eq!(repo.result(&["conflict-operation"])["git"], "unknown");
 }
+
+#[test]
+fn committed_blame_uses_the_head_blob_and_keeps_the_existing_working_blame() {
+    let repo = Repo::new();
+    let source = fs::read_to_string(repo.local.join("file")).unwrap();
+    let head = git(&repo.local, &["rev-parse", "HEAD"]);
+    fs::write(repo.local.join("file"), "working-only-change\n").unwrap();
+    let committed = repo.result(&["blame", "file", "--committed"]);
+    let result = &committed["blame"];
+    assert_eq!(result["kind"], "ready");
+    assert_eq!(result["headOid"], head);
+    assert_eq!(result["headText"], source);
+    assert_eq!(result["ranges"][0], 1);
+    assert_eq!(result["commits"][0]["oid"], head);
+    assert_eq!(
+        repo.result(&["blame", "file", "--committed", "--known-head", &head])["blame"]["kind"],
+        "unchanged"
+    );
+    assert_eq!(
+        repo.result(&["blame", "missing", "--committed"])["blame"]["kind"],
+        "untracked"
+    );
+    assert!(
+        repo.result(&["blame", "file"])["blame"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("working-only-change")
+    );
+    for args in [
+        vec!["blame", "file", "--committed", "--start", "1", "--end", "1"],
+        vec!["blame", "file", "--known-head", &head],
+        vec!["blame", "file", "--committed", "--known-head", "invalid"],
+        vec!["blame", "../outside", "--committed"],
+    ] {
+        assert!(!repo.run(&args).status.success());
+    }
+}
