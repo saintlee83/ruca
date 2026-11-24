@@ -102,6 +102,10 @@ pub enum RuntimeRequest {
     DetectAgents {
         refresh: bool,
     },
+    /// Check PowerShell 7 availability on the paired Windows host.
+    HostPwshAvailable,
+    /// Check Git for Windows Bash availability on the paired host.
+    HostGitBashAvailable,
     /// Check WSL status on the paired host.
     HostWslAvailable,
     /// Read registered WSL distribution names from the paired host.
@@ -464,6 +468,8 @@ impl RuntimeRequest {
                 Some(serde_json::json!({"userInitiated":true})),
             ),
             Self::DetectAgents { refresh: false } => ("preflight.detectAgents", None),
+            Self::HostPwshAvailable => ("host.pwsh.isAvailable", None),
+            Self::HostGitBashAvailable => ("host.gitBash.isAvailable", None),
             Self::HostWslAvailable => ("host.wsl.isAvailable", None),
             Self::HostWslDistros => ("host.wsl.listDistros", None),
             Self::SshTargets => ("ssh.listTargets", None),

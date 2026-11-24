@@ -195,6 +195,12 @@ pub(super) fn query(
                 .collect();
             Ok(json!(ids))
         }
+        "host.pwsh.isAvailable" if p.is_empty() => {
+            Ok(Value::Bool(crate::shells::Shell::Pwsh.available()))
+        }
+        "host.gitBash.isAvailable" if p.is_empty() => {
+            Ok(Value::Bool(crate::shells::Shell::GitBash.available()))
+        }
         "host.wsl.isAvailable" if p.is_empty() => orca_remote::wsl::is_available()
             .map(Value::Bool)
             .map_err(|_| ("internal_error", "Could not query system WSL status")),
@@ -224,6 +230,8 @@ pub(super) fn query(
             Ok(json!({"targets":targets}))
         }
         "host.platform"
+        | "host.pwsh.isAvailable"
+        | "host.gitBash.isAvailable"
         | "host.wsl.isAvailable"
         | "host.wsl.listDistros"
         | "ssh.listTargets"

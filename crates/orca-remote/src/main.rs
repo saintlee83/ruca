@@ -92,6 +92,10 @@ enum Action {
         #[arg(long)]
         refresh: bool,
     },
+    /// Check PowerShell 7 availability on the paired Windows host.
+    HostPwshAvailable,
+    /// Check Git for Windows Bash availability on the paired host.
+    HostGitBashAvailable,
     /// Check WSL status on the paired host.
     HostWslAvailable,
     /// Read registered WSL distribution names from the paired host.
@@ -699,6 +703,8 @@ async fn run(cli: Cli) -> Result<bool> {
         },
         Action::HostPlatform => RuntimeRequest::HostPlatform,
         Action::HostAgents { refresh } => RuntimeRequest::DetectAgents { refresh },
+        Action::HostPwshAvailable => RuntimeRequest::HostPwshAvailable,
+        Action::HostGitBashAvailable => RuntimeRequest::HostGitBashAvailable,
         Action::HostWslAvailable => RuntimeRequest::HostWslAvailable,
         Action::HostWslDistros => RuntimeRequest::HostWslDistros,
         Action::SshTargets => RuntimeRequest::SshTargets,

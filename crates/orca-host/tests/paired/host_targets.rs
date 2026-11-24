@@ -129,3 +129,78 @@ async fn runtime_can_detect_and_refresh_installed_agent_ids_without_starting_any
     assert!(!marker.exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn windows_shell_probes_require_the_runtime_diagnostics_grant() -> Result<()> {
+    let tmp = tempdir()?;
+    let home = tmp.path();
+    let no_grant = home.join("disabled-shells.link");
+    let disabled = start(home, "127.0.0.1:0", &no_grant, None, false, &[])?;
+    let probes = || {
+        [
+            RuntimeRequest::HostPwshAvailable,
+            RuntimeRequest::HostGitBashAvailable,
+        ]
+    };
+    for request in probes() {
+        assert_eq!(
+            inspect(Offer::read_file(&no_grant)?, request).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    drop(disabled);
+    let tools = home.join("PortableGit").join("usr").join("bin");
+    fs::create_dir_all(&tools)?;
+    // Neither this file nor the unrelated Bash on the operating system's PATH is a Windows PE.
+    fs::write(tools.join("pwsh.exe"), b"ordinary data")?;
+    fs::write(tools.join("bash.exe"), b"ordinary data")?;
+    let link = home.join("shells.link");
+    let mobile = home.join("shells-mobile.link");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    command.arg("--share-host-diagnostics").env("PATH", &tools);
+    for key in [
+        "ProgramFiles",
+        "ProgramW6432",
+        "ProgramFiles(x86)",
+        "LOCALAPPDATA",
+    ] {
+        command.env(key, home.join("unused-root"));
+    }
+    let _host = start_command(command, home, "127.0.0.1:0", &link, Some(&mobile), &[])?;
+    for request in probes() {
+        assert_eq!(
+            inspect(Offer::read_file(&link)?, request).await?["result"],
+            false
+        );
+    }
+    #[cfg(windows)]
+    {
+        let candidate = tools.join("bash.exe");
+        fs::remove_file(&candidate)?;
+        fs::copy(env!("CARGO_BIN_EXE_ruca-host"), &candidate)?;
+        assert_eq!(
+            inspect(
+                Offer::read_file(&link)?,
+                RuntimeRequest::HostGitBashAvailable
+            )
+            .await?["result"],
+            true
+        );
+    }
+    let code = fs::read_to_string(mobile)?;
+    let mut offer: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD.decode(code.trim().strip_prefix("ruca://pair?code=").unwrap())?,
+    )?;
+    offer["scope"] = json!("runtime");
+    let forged = format!(
+        "ruca://pair?code={}",
+        URL_SAFE_NO_PAD.encode(offer.to_string())
+    );
+    for request in probes() {
+        assert_eq!(
+            inspect(Offer::read(forged.as_bytes())?, request).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    Ok(())
+}

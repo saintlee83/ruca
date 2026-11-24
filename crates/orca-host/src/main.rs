@@ -11,6 +11,7 @@ mod peer_box;
 mod peer_mail;
 mod relay;
 mod shares;
+mod shells;
 mod terminal_stream;
 mod terminals;
 use devices::{Devices, random_token};
@@ -66,7 +67,7 @@ struct Args {
     /// Allow runtime clients to list this host's registered SSH targets and WSL distributions.
     #[arg(long)]
     share_host_targets: bool,
-    /// Share the local runtime’s installed agent IDs with paired runtime clients.
+    /// Share local agent IDs and Windows shell availability with paired runtime clients.
     #[arg(long)]
     share_host_diagnostics: bool,
     /// Share locally published artifact snapshots in this active, registered worktree.
@@ -620,7 +621,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 }
                 if matches!(
                     method.as_str(),
-                    "preflight.detectAgents" | "preflight.refreshAgents"
+                    "preflight.detectAgents"
+                        | "preflight.refreshAgents"
+                        | "host.pwsh.isAvailable"
+                        | "host.gitBash.isAvailable"
                 ) && (caller.is_some() || !worker.share_host_diagnostics)
                 {
                     return Err(shares::DENIED);
