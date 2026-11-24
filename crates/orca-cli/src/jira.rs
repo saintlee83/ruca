@@ -2,7 +2,7 @@ use crate::body::Body;
 use clap::{Args, Subcommand, ValueEnum};
 use orca_workspace::jira::{Create, Filter, Jira, Labels};
 use serde_json::{Value, json};
-use std::io;
+use std::io::{self, Write};
 
 #[derive(Args)]
 pub struct Options {
@@ -82,6 +82,9 @@ enum Action {
     Issue {
         #[command(flatten)]
         key: IssueKey,
+        /// Emit bounded JSON lines with chunk and end events.
+        #[arg(long)]
+        stream: bool,
     },
     List {
         #[arg(long, value_enum, default_value = "assigned")]
@@ -172,6 +175,9 @@ enum Comment {
         key: IssueKey,
         #[command(flatten)]
         page: Page,
+        /// Emit the selected page as bounded JSON lines.
+        #[arg(long)]
+        stream: bool,
     },
     Add {
         #[command(flatten)]
@@ -266,7 +272,13 @@ pub fn run(store: &orca_workspace::Store, options: Options, as_json: bool) -> io
         }
         Action::TestConnection => ("connection", api.test_connection()?),
         Action::Connection => ("connection", api.connection()),
-        Action::Issue { key } => ("issue", api.issue(key.value())?),
+        Action::Issue { key, stream } => {
+            let issue = api.issue(key.value())?;
+            if stream {
+                return write_payload(&issue, &mut io::stdout().lock());
+            }
+            ("issue", issue)
+        }
         Action::Search {
             jql,
             jql_flag,
@@ -328,10 +340,13 @@ pub fn run(store: &orca_workspace::Store, options: Options, as_json: bool) -> io
                 })?,
             )
         }
-        Action::Comment(Comment::List { key, page }) => (
-            "comments",
-            api.comments(key.value(), page.start, page.limit)?,
-        ),
+        Action::Comment(Comment::List { key, page, stream }) => {
+            let comments = api.comments(key.value(), page.start, page.limit)?;
+            if stream {
+                return write_payload(&comments, &mut io::stdout().lock());
+            }
+            ("comments", comments)
+        }
         Action::Comment(Comment::Add { key, text }) => {
             ("comment", api.add_comment(key.value(), &text.read()?)?)
         }
@@ -365,4 +380,60 @@ pub fn run(store: &orca_workspace::Store, options: Options, as_json: bool) -> io
         }
     };
     super::print(as_json, name, &data, [serde_json::to_string_pretty(&data)?])
+}
+
+/// Jira clients reassemble UTF-16-sized content chunks before parsing the inner JSON.
+fn write_payload(value: &Value, out: &mut impl Write) -> io::Result<()> {
+    const CHUNK: usize = 256 * 1024;
+    const MAX: usize = 32 * 1024 * 1024;
+    let text = serde_json::to_string(value)?;
+    if text.encode_utf16().count() > MAX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Jira payload exceeded the transfer limit",
+        ));
+    }
+    let mut emit = |content: &str| -> io::Result<()> {
+        serde_json::to_writer(&mut *out, &json!({"type":"chunk","content":content}))?;
+        out.write_all(b"\n")?;
+        out.flush()
+    };
+    let (mut start, mut used) = (0, 0);
+    for (offset, ch) in text.char_indices() {
+        if used + ch.len_utf16() > CHUNK {
+            emit(&text[start..offset])?;
+            start = offset;
+            used = 0;
+        }
+        used += ch.len_utf16();
+    }
+    emit(&text[start..])?;
+    out.write_all(b"{\"type\":\"end\"}\n")?;
+    out.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn chunked_jira_payload_round_trips_across_non_bmp_boundary() {
+        let value = json!({"issue":"a".repeat(256*1024-11) + "🌱한글\n\"" });
+        let mut bytes = vec![];
+        write_payload(&value, &mut bytes).unwrap();
+        let events: Vec<Value> = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[2], json!({"type":"end"}));
+        let mut payload = String::new();
+        for e in &events[..2] {
+            assert_eq!(e["type"], "chunk");
+            let chunk = e["content"].as_str().unwrap();
+            assert!(chunk.encode_utf16().count() <= 256 * 1024);
+            payload.push_str(chunk);
+        }
+        assert_eq!(serde_json::from_str::<Value>(&payload).unwrap(), value);
+    }
 }

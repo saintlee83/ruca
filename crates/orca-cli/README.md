@@ -348,6 +348,7 @@ ruca jira project types --project ENG
 ruca jira project fields --project ENG --type 10001
 ruca jira create --project ENG --type 10001 --title '로그인 오류' --body-file details.txt
 ruca jira issue ENG-123 --json
+ruca jira issue ENG-123 --stream
 ruca jira status list ENG-123
 ruca jira status set ENG-123 --to 'In Progress'
 ruca jira assignee list ENG-123 --query kim
@@ -355,9 +356,12 @@ ruca jira assignee set ENG-123 --to-id "$JIRA_ACCOUNT_ID"
 ruca jira priority list
 ruca jira priority set ENG-123 --to-id 2
 ruca jira comment list ENG-123
+ruca jira comment list ENG-123 --start 0 --limit 50 --stream
 ruca jira comment add ENG-123 --body-file -
 ruca jira label add ENG-123 --label backend --label urgent
 ```
+
+For `jira issue` and `jira comment list`, `--stream` writes one JSON object per line. Concatenate the `content` values of the `chunk` events and parse the resulting JSON after the final `end` event. Comment paging uses `--start` and `--limit`. Each chunk holds up to 256 Ki UTF-16 code units and the Jira HTTP client accepts responses up to 8 MiB.
 
 목록 필터는 `assigned`, `reported`, `done`, `all`입니다. `all`은 접근 가능한 프로젝트의 미완료 이슈를 조회합니다. 이슈 목록과 JQL 검색은 응답의 `nextPageToken`을 `--cursor`에 전달해 다음 페이지를 읽습니다. 프로젝트·메타데이터·댓글·사용자·우선순위 목록은 `--start`와 `--limit`을 사용합니다. `--json`은 `result` 아래에 Jira 응답을 담습니다. [Jira Cloud 이슈 검색](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/)
 
