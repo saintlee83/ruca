@@ -2056,8 +2056,11 @@ async fn review_creation_is_not_inherited_from_github_reads_or_mobile_pairing() 
                 .await?["error"]["code"],
             "permission_denied"
         );
-        let caps = peer.call("runtime.describe", json!({})).await?;
-        assert!(!caps.to_string().contains("hostedReview.createStacked.v1"));
+        let caps = peer.call("status.get", json!({})).await?;
+        let caps = caps["result"]["capabilities"]
+            .as_array()
+            .expect("status capability array");
+        assert!(!caps.iter().any(|v| v == "hostedReview.createStacked.v1"));
     }
     Ok(())
 }
