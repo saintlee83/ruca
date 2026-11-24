@@ -13,6 +13,7 @@ pub mod gitlab;
 pub mod google;
 mod import;
 pub mod index;
+pub mod slack;
 pub use index::{
     BranchAction, GitInspect, SequenceOperation, change_branch, commit_staged, inspect_git,
     stage_paths,

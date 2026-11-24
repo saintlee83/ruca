@@ -10,6 +10,7 @@ mod linear_webhook;
 mod memory_cli;
 mod queue_cli;
 mod run_cli;
+mod slack_cli;
 mod slack_webhook;
 mod webhook;
 use clap::{Parser, Subcommand};
@@ -54,6 +55,9 @@ enum Action {
     },
     /// Admit signed GitHub deliveries for one local event trigger.
     GithubWebhook(github_webhook::Args),
+    /// Reply or react in the thread selected by an existing Slack event trigger.
+    #[command(subcommand)]
+    Slack(slack_cli::Command),
     /// Admit signed Slack Events API callbacks for one local event trigger.
     SlackWebhook(slack_webhook::Args),
     /// Admit signed Linear webhooks for one local event trigger.
@@ -366,6 +370,7 @@ fn run(cli: Cli) -> io::Result<()> {
     let store = Store::open_default()?;
     match cli.action {
         Action::GithubWebhook(args) => github_webhook::run(store, args)?,
+        Action::Slack(command) => slack_cli::run(&store, command)?,
         Action::SlackWebhook(args) => slack_webhook::run(store, args)?,
         Action::LinearWebhook(args) => linear_webhook::run(store, args)?,
         Action::Run { cwd, command } => run_cli::run(&store.chats()?, &cwd, command)?,

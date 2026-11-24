@@ -124,6 +124,13 @@ impl Chats {
         Ok(id)
     }
 
+    pub fn event_trigger(&self, id: Uuid) -> io::Result<Option<Trigger>> {
+        self.db.query_row(
+            "SELECT id,bot,name,prompt,source,event,subject,enabled,created FROM bot_event_triggers WHERE id=?",
+            [id.to_string()], Trigger::row
+        ).optional().map_err(db_err)
+    }
+
     pub fn event_triggers(&self, bot: Option<Uuid>) -> io::Result<Vec<Trigger>> {
         let mut q=self.db.prepare("SELECT id,bot,name,prompt,source,event,subject,enabled,created FROM bot_event_triggers WHERE ?1 IS NULL OR bot=?1 ORDER BY created DESC,id").map_err(db_err)?;
         q.query_map([bot.map(|s| s.to_string())], Trigger::row)

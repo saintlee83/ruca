@@ -34,12 +34,10 @@ pub fn invalid(s: &str) -> io::Error {
 }
 
 pub fn binding(store: &Store, id: Uuid, source: &str, kinds: &[&str]) -> io::Result<Trigger> {
-    let id = id.to_string();
     store
         .chats()?
-        .event_triggers(None)?
-        .into_iter()
-        .find(|t| t.id == id && t.source == source && kinds.contains(&t.event.as_str()))
+        .event_trigger(id)?
+        .filter(|t| t.source == source && kinds.contains(&t.event.as_str()))
         .ok_or_else(|| {
             invalid(&format!(
                 "Choose a saved {source} trigger supported by this receiver"

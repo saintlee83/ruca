@@ -161,6 +161,22 @@ ruca-session github-webhook --listen 127.0.0.1:8787 --trigger TRIGGER_UUID \
 
 같은 트리거에 같은 원본 본문을 보내면 SHA-256 본문 키로 기존 접수를 찾습니다. 배달 ID가 바뀌거나 수신기가 재시작돼도 중복 작업은 생기지 않습니다. `ruca-session scheduler`가 대기열을 처리하며, `--once`로 한 번만 처리할 수 있습니다. 봇에는 트리거 등록 시 저장한 프롬프트가 전달됩니다. 이슈 본문, 댓글 및 PR 제목은 프롬프트에 포함되지 않습니다.
 
+**운영자가 Slack 스레드에 답글과 반응 남기기**
+
+`ruca-session slack`은 활성화된 로컬 Slack 트리거의 `TEAM:CHANNEL:TIMESTAMP` 주제에만 답글이나 반응을 남깁니다. 먼저 `bot save-prompt`로 저장한 작업이 필요합니다. 메시지·언급 트리거의 시각은 스레드 최상위 메시지의 Slack `ts` 값입니다. 반응 트리거의 시각은 반응이 달린 메시지를 가리키므로 이 트리거에서는 `react`를 사용합니다.
+
+```sh
+ruca-session bot trigger BOT_UUID --saved draft --on slack.message \
+  --subject 'T123ABC:C123ABC:1770000000.000001'
+ruca-session slack reply TRIGGER_UUID --text-file response.txt
+ruca-session slack react TRIGGER_UUID :eyes:
+ruca-session bot disable TRIGGER_UUID
+```
+
+`SLACK_BOT_TOKEN`은 운영자가 명령을 실행할 프로세스에 공급합니다. Slack 앱에는 공개 채널의 `channels:read` 또는 비공개 채널의 `groups:read`와 해당 동작의 `chat:write` 또는 `reactions:write` 권한이 필요합니다. Slack 사용자나 채널을 자동 가입시키는 절차는 없습니다. 매 실행 시 토큰의 워크스페이스, 채널 ID와 공유 여부를 확인하고 전송 직전에 로컬 트리거를 다시 읽습니다. 기존 웹훅 수신기 및 스케줄러 전용 프로세스는 이 명령을 호출하지 않으므로 해당 프로세스에 토큰을 설정할 필요가 없습니다. [토큰 신원 확인](https://docs.slack.dev/reference/methods/auth.test/) · [채널 정보](https://docs.slack.dev/reference/methods/conversations.info/)
+
+답글은 `--text` 또는 `--text-file 경로`로 멘션 표기를 이스케이프한 뒤 최대 4,000자의 일반 텍스트를 받습니다. `--text-file -`는 표준 입력을 읽습니다. 답글에 채널 전체 알림과 링크 미리보기를 요청하지 않으며, 멘션 문법은 일반 텍스트로 처리합니다. 반응에는 Slack 이모지 이름, `:shortcode:`, 👀, ✅ 또는 👍를 사용할 수 있습니다. 이미 추가한 반응은 `already_added`를 반환합니다. 응답에는 메시지 본문이나 토큰 대신 대상 ID와 결과 상태가 담깁니다. HTTP 429면 대기 시간을 표시하고 종료합니다. 전송 결과를 확인할 수 없으면 다시 실행하기 전에 해당 스레드를 확인하세요. [답글 작성](https://docs.slack.dev/reference/methods/chat.postMessage/) · [반응 추가](https://docs.slack.dev/reference/methods/reactions.add/)
+
 **Slack Events API와 Linear 웹훅**
 
 수신기 하나는 로컬 이벤트 트리거 하나에 연결됩니다. HTTPS 프록시에서 Slack은 `POST /slack`, Linear는 `POST /linear`를 해당 루프백 주소로 전달합니다. 원본 JSON 바이트와 서명 헤더를 보존하세요. 각 명령의 `--secret-file`에는 해당 공급자의 웹훅 서명 비밀을 넣습니다. 수신기는 1 MiB까지 읽고 SQLite에 접수한 뒤 응답합니다. `ruca-session scheduler`가 트리거에 저장한 프롬프트를 실행합니다.
