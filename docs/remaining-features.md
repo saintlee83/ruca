@@ -1,13 +1,13 @@
 # ruca의 남은 기능
 
-**앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 10종은 전용 진입점을 찾지 못했고, 70종은 추가 구현이 필요하며, 8종은 아래에 정의한 범위로 사용할 수 있습니다. 2종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 80종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
+**앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 9종은 전용 진입점을 찾지 못했고, 72종은 추가 구현이 필요하며, 8종은 아래에 정의한 범위로 사용할 수 있습니다. 1종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 81종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
 원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 48개, 동일 이름의 분기가 없는 것은 1,111개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
 ## 계산 기준
 
 - 작업 표의 분모는 아래에 결과와 경계를 명시한 **130개 사용자 작업 묶음**입니다. 한 행은 사용자가 달성하려는 한 종류의 결과이며 여러 명령·RPC를 포함할 수 있습니다. 모든 원본 사용자 작업의 총수는 알려져 있지 않습니다.
-- 표에 배정한 원본 RPC 이름은 1,159개입니다. RPC 하나는 한 행에만 배정합니다. 미확인 행과 미배정 이름을 합쳐 93개 이름의 기능 대응을 보류했습니다. 정확한 이름은 JSON의 `unassessed_method_names`에 있습니다. 전체 행 중 25개는 RPC 밖 원본 경로로 확인한 작업이며, 그중 7개가 클라우드 운영입니다.
+- 표에 배정한 원본 RPC 이름은 1,159개입니다. RPC 하나는 한 행에만 배정합니다. 미확인 행과 미배정 이름을 합쳐 91개 이름의 기능 대응을 보류했습니다. 정확한 이름은 JSON의 `unassessed_method_names`에 있습니다. 전체 행 중 25개는 RPC 밖 원본 경로로 확인한 작업이며, 그중 7개가 클라우드 운영입니다.
 - **비앱**은 GUI 없이 수행하는 프로젝트·호스트·서비스 작업입니다. **공용**은 CLI를 포함해 앱·장치·원격 호스트가 같은 상태 또는 표시 대상을 이용하는 작업입니다. **앱**은 창·화면 자체가 결과인 작업입니다. 판단할 근거가 부족한 이름은 별도로 보류합니다.
 - **제공**은 해당 행에서 정의한 결과를 수행할 수 있다는 뜻입니다. **일부**는 지원되는 부분과 남은 부분을 함께 적습니다. **미제공**은 Rust 포크의 공개 진입점에서 그 작업을 찾지 못했다는 뜻입니다. **미확인**은 의미·옵션·호스트별 동등성을 확정할 근거가 부족한 경우입니다.
 - 외부 프로그램을 임의로 실행할 수 있는 셸, 공급자의 자체 CLI나 OAuth, 선언된 이벤트 이름만으로 포크가 그 서비스를 구현했다고 세지 않습니다. 연결된 테스트는 해당 경로의 근거입니다. 이 생성기는 제품 통합 테스트를 재실행하지 않습니다.
@@ -16,11 +16,11 @@
 
 | 범위 | 제공 | 일부 | 미제공 | 미확인 | 작업 수 |
 | --- | --- | --- | --- | --- | --- |
-| 비앱 | 8 | 70 | 10 | 2 | 90 |
+| 비앱 | 8 | 72 | 9 | 1 | 90 |
 | 공용 | 0 | 7 | 8 | 6 | 21 |
 | 앱 | 4 | 8 | 6 | 1 | 19 |
 | 미판정 | 0 | 0 | 0 | 0 | 0 |
-| 합계 | 12 | 85 | 24 | 9 | 130 |
+| 합계 | 12 | 87 | 23 | 8 | 130 |
 
 ### 비앱 작업의 영역별 잔여 수
 
@@ -28,8 +28,8 @@
 | --- | --- | --- | --- | --- |
 | 프로젝트·워크트리·파일 | 15 | 0 | 14 | 0 |
 | Git과 호스팅 서비스 | 25 | 0 | 22 | 0 |
-| 에이전트·터미널·봇 | 27 | 3 | 23 | 1 |
-| 호스트·개발 도구·배포 | 16 | 4 | 11 | 1 |
+| 에이전트·터미널·봇 | 27 | 2 | 24 | 1 |
+| 호스트·개발 도구·배포 | 16 | 4 | 12 | 0 |
 | RPC 바깥의 클라우드 운영 | 7 | 3 | 0 | 0 |
 
 ## 기능별 판정과 근거
@@ -112,7 +112,7 @@
 | 오케스트레이션 승인 게이트·질의·응답 | 비앱 | 일부 | 저장된 로컬 태스크에 소유자 승인을 요청하고 승인·거절과 실행 결과를 기록한다. 원격 피어 게이트와 실행 중 공급자 도구 승인이 남아 있다. | [원본 RPC 7](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1904) · `crates/orca-sessions/tests/delegation.rs` · [orca-sessions](../crates/orca-sessions/README.md) |
 | 봇 그룹·토론 스레드와 작업 항목 보드 관리 | 비앱 | 일부 | 로컬 그룹·멤버·토론 스레드와 답장, 태스크 보드의 상태·링크·스누즈를 관리한다. 호스트 간 토론과 첨부는 남아 있다. | [원본 RPC 23](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1286) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/tests/items.rs` |
 | 봇 기억 편집·되돌리기와 공유 발행 | 비앱 | 일부 | 봇 기억을 추가·수정·삭제하고 개정 이력을 조회·복원한다. 작업 실행의 프롬프트에 적용한다. 외부 공유 검토·발행은 남아 있다. | [원본 RPC 10](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1320) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/src/chat/memory.rs` |
-| 봇 도구 카탈로그·Composio 연결·로그인 | 비앱 | 미제공 | 설치된 공급자 CLI로 작업을 실행한다. 도구 카탈로그와 Composio 연결 수명 주기는 없다. | [원본 RPC 35](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1248) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/src/main.rs` |
+| 봇 도구 카탈로그·Composio 연결·로그인 | 비앱 | 일부 | Composio 툴킷·도구를 검색하고 스키마와 명시한 사용자의 비공유 연결 상태를 조회한다. 사용자와 인증 설정을 지정해 Composio 호스팅 로그인 링크를 발급한다. 실제 OAuth 승인, 연결 해제와 봇별 도구 선택·실행은 남아 있다. | [원본 RPC 35](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1248) · `crates/orca-workspace/src/composio/tests.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 조직 내 봇 채택·외부 기본 봇과 계정 권한 관리 | 비앱 | 미제공 | 서명 이벤트 수신은 가능하다. Slack 앱 이양·GitHub/Linear 기본 봇·초대 권한 운영은 없다. | [원본 RPC 24](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1233) · `crates/orca-sessions/tests/slack_linear_webhooks.rs` · [orca-sessions](../crates/orca-sessions/README.md) |
 | Google Workspace에서 메일·일정·문서·시트·Drive 관리 | 비앱 | 일부 | 환경에 지정한 액세스 토큰으로 Gmail·Calendar·Drive·Docs·Sheets·연락처를 다루는 CLI가 있다. 원본의 전체 작업·대화형 OAuth·계정 갱신과 실제 테넌트 검증이 남아 있다. | [원본 RPC 48](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1281) · `crates/orca-workspace/src/google/tests.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 외부 커넥터로 회신·반응·Slack 미러 전송 | 비앱 | 일부 | 로컬 소유자는 등록된 Slack 트리거의 내부 스레드에 답글을 보내거나 반응을 추가한다. Slack 미러, 다른 커넥터 발신과 실제 테넌트 검증이 남아 있다. | [원본 RPC 6](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1515) · `crates/orca-connector-wake/tests/protocol.rs` · `crates/orca-sessions/tests/slack_linear_webhooks.rs` · [사용 가이드](../crates/orca-connector-wake/README.md) |
@@ -132,7 +132,7 @@
 | 사용자 작업 | 범위 | 판정 | 가능한 일과 잔여 기능 | 근거 |
 | --- | --- | --- | --- | --- |
 | 호스트 상태와 암호화된 페어링·릴레이 자격 연결 | 비앱 | 일부 | 초대·기기 키·자격 철회·릴레이 연결을 제공한다. 모든 등록·위임 모바일 동기화 메서드는 처리하지 않는다. | [원본 RPC 7](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1973) · `crates/orca-host/tests/paired.rs` · `crates/orca-host/tests/relayed.rs` · [orca-relay-edge](../crates/orca-relay-edge/README.md) |
-| SSH 대상 선택과 WSL 게스트 접근 | 비앱 | 일부 | 저장된 이름으로 직접·OpenSSH 환경을 선택하고 고정 호스트 키 확인, 연결 설정 수정, WSL 게스트 연결을 수행한다. WSL 게스트 자동 준비와 전체 대상 설정 화면이 남아 있다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1769) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` · `crates/orca-cli/src/main.rs` |
+| SSH 대상 선택과 WSL 게스트 접근 | 비앱 | 일부 | 저장된 이름으로 직접·OpenSSH 환경을 선택하고 고정 호스트 키 확인, 연결 설정 수정, WSL 게스트 연결을 수행한다. 터미널 출력 스트림은 연결이 끊기면 지정한 횟수 안에서 다시 인증하고 새 화면을 받는다. 바이트 위치 재개, WSL 게스트 자동 준비와 전체 대상 설정 화면이 남아 있다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1769) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` · `crates/orca-cli/src/main.rs` |
 | 관리 런타임·서버 설치·업데이트·복구와 레시피 VM 깨우기 | 비앱 | 미제공 | 별도 설치 도구와 제공 바이너리를 쓸 수 있다. 원본 관리 서버 감독·롤백·VM 준비 흐름이 없다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1854) · [orca-host](../crates/orca-host/README.md) · [빌드 문서](../BUILD.md) |
 | 기존 orcad 카탈로그·블롭·스냅샷의 트랜잭션 이전 | 비앱 | 미제공 | 제한된 프로필·대화 가져오기와 별개인 원본 분할 카탈로그 이전 프로토콜이 없다. | [원본 RPC 7](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1896) · `crates/orca-workspace/tests/local.rs` · [orca-sessions](../crates/orca-sessions/README.md) |
 | 서버 간 사용자 승인 요청과 허용 목록 | 비앱 | 미제공 | 기기 페어링과 로컬 위임 허가가 있다. 다른 서버의 소개·승인 요청을 처리하는 저장소는 없다. | [원본 RPC 6](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1967) · [orca-host](../crates/orca-host/README.md) · `crates/orca-sessions/tests/delegation.rs` |
@@ -145,7 +145,7 @@
 | 플러그인 카탈로그 유통·동의·업데이트와 개발 수명 주기 | 비앱 | 일부 | 로컬 패키지와 설치된 워커를 검사하고 검토한 SHA-256으로 재활성화한다. 원격 카탈로그 배포, 공급자 업데이트와 전체 개발 호스트는 남아 있다. | [원본 RPC 10](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1979) · `crates/orca-cli/tests/worker.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 서명 업데이트 확인·다운로드와 설치 | 비앱 | 일부 | 관리자 피드에서 매니페스트 서명과 바이트 지문을 검증한다. 자동 설치·재시작 수명 주기는 남아 있다. | [원본 RPC 4](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2197) · `crates/orca-update/tests/releases.rs` · [빌드 문서](../BUILD.md) |
 | 호스트·셸·피어·원격 에이전트 진단 | 비앱 | 일부 | 로컬 OS·아키텍처·Git·OpenSSH·PowerShell·셸·설치된 에이전트를 진단한다. 원격 피어 자동 조사와 상세 통계가 남아 있다. | [원본 RPC 10](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1763) · [orca-host](../crates/orca-host/README.md) · [orca-terminal](../crates/orca-terminal/README.md) |
-| 런타임 자동 작업의 재개와 상태 보고 | 비앱 | 미확인 | 예약 작업 재개와 별도로 원본 자동 작업 상태의 구현 대응은 미확인이다. | [원본 RPC 2](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2056) · `crates/orca-sessions/tests/events.rs` · `crates/orca-sessions/src/main.rs` · [사용 가이드](../crates/orca-sessions/README.md) |
+| 런타임 자동 작업의 재개와 상태 보고 | 비앱 | 일부 | 로컬 프로필에서 예약·이벤트 자동 작업의 중단 시각을 조회하고 대기 작업을 보존한 채 재개한다. 호스트 압력·비정상 종료에 따른 자동 중단, 레거시 터미널 복원과 페어링 RPC는 남아 있다. | [원본 RPC 2](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2056) · `crates/orca-sessions/tests/events.rs` · `crates/orca-sessions/src/main.rs` · [사용 가이드](../crates/orca-sessions/README.md) |
 | 클라이언트 이벤트·기능 광고와 앱 실행 기본설정 | 공용 | 미확인 | 페어링 상태에서 일부 기능을 광고한다. 원본 클라이언트 이벤트, 전역 실행 옵션·단축 명령 설정의 대응은 미확인이다. | [원본 RPC 11](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2058) · [orca-host](../crates/orca-host/README.md) · `crates/orca-desktop/src/main.rs` |
 | 플러그인 활성 상태·다시 로드·로그 운영 | 비앱 | 일부 | 워커·테마의 활성 상태와 설정을 유지하고, 워커의 상태와 최근 실행 로그 조회·지우기, 확인한 지문으로 설치 갱신을 제공한다. 시스템 전체 스위치·상시 호스트의 재시작 계약이 남아 있다. | [원본 RPC 5](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1989) · `crates/orca-cli/tests/worker.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 
@@ -260,7 +260,7 @@
 | `projectHostSetup` | 6 | 1 | 5 | 0 |
 | `reference` | 2 | 2 | 0 | 0 |
 | `repo` | 24 | 3 | 21 | 0 |
-| `runtime` | 5 | 0 | 5 | 5 |
+| `runtime` | 5 | 0 | 5 | 3 |
 | `runtimeEnvironment` | 1 | 0 | 1 | 0 |
 | `session` | 16 | 0 | 16 | 0 |
 | `settings` | 8 | 0 | 8 | 8 |
@@ -280,7 +280,7 @@
 | `workspaceCleanup` | 7 | 0 | 7 | 1 |
 | `workspacePorts` | 5 | 0 | 5 | 0 |
 | `worktree` | 24 | 2 | 22 | 0 |
-| 합계 | 1159 | 48 | 1111 | 93 |
+| 합계 | 1159 | 48 | 1111 | 91 |
 
 ## 재현
 

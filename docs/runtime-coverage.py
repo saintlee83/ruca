@@ -49,6 +49,7 @@ EVIDENCE = {
     "desktop-update": "crates/orca-desktop/src/updates.rs", "mobile-ui": "crates/orca-mobile/src/lib.rs",
     "web-ui": "crates/orca-web/tests/browser.mjs",
     "projects": "crates/orca-cli/tests/projects.rs", "refs": "crates/orca-workspace/src/references.rs",
+    "composio": "crates/orca-workspace/src/composio/tests.rs",
     "google": "crates/orca-workspace/src/google/tests.rs", "skills": "crates/orca-cli/tests/skills.rs",
     "agent-accounts": "crates/orca-sessions/tests/accounts.rs",
     "attachments": "crates/orca-sessions/tests/attachments.rs",
@@ -126,7 +127,7 @@ HN|분산 오케스트레이션 연합·피어 메시지와 원격 런 제어|or
 HP|오케스트레이션 승인 게이트·질의·응답|orchestration:approvalAnswer,ask,gate*,reply,inbox|delegation,session|저장된 로컬 태스크에 소유자 승인을 요청하고 승인·거절과 실행 결과를 기록한다. 원격 피어 게이트와 실행 중 공급자 도구 승인이 남아 있다.
 HP|봇 그룹·토론 스레드와 작업 항목 보드 관리|bots:groups.*,items.*|session,items|로컬 그룹·멤버·토론 스레드와 답장, 태스크 보드의 상태·링크·스누즈를 관리한다. 호스트 간 토론과 첨부는 남아 있다.
 HP|봇 기억 편집·되돌리기와 공유 발행|bots:memory.*,share.*|session,memory|봇 기억을 추가·수정·삭제하고 개정 이력을 조회·복원한다. 작업 실행의 프롬프트에 적용한다. 외부 공유 검토·발행은 남아 있다.
-HN|봇 도구 카탈로그·Composio 연결·로그인|bots:tools.*,composio.*|session,usage|설치된 공급자 CLI로 작업을 실행한다. 도구 카탈로그와 Composio 연결 수명 주기는 없다.
+HP|봇 도구 카탈로그·Composio 연결·로그인|bots:tools.*,composio.*|composio,cli|Composio 툴킷·도구를 검색하고 스키마와 명시한 사용자의 비공유 연결 상태를 조회한다. 사용자와 인증 설정을 지정해 Composio 호스팅 로그인 링크를 발급한다. 실제 OAuth 승인, 연결 해제와 봇별 도구 선택·실행은 남아 있다.
 HN|조직 내 봇 채택·외부 기본 봇과 계정 권한 관리|bots:slack.*,github.*,linear.*,connect.*,access.*|hooks,session|서명 이벤트 수신은 가능하다. Slack 앱 이양·GitHub/Linear 기본 봇·초대 권한 운영은 없다.
 HP|Google Workspace에서 메일·일정·문서·시트·Drive 관리|google:* bots:googleSetup.*|google,cli|환경에 지정한 액세스 토큰으로 Gmail·Calendar·Drive·Docs·Sheets·연락처를 다루는 CLI가 있다. 원본의 전체 작업·대화형 OAuth·계정 갱신과 실제 테넌트 검증이 남아 있다.
 HP|외부 커넥터로 회신·반응·Slack 미러 전송|connector:*|wake,hooks|로컬 소유자는 등록된 Slack 트리거의 내부 스레드에 답글을 보내거나 반응을 추가한다. Slack 미러, 다른 커넥터 발신과 실제 테넌트 검증이 남아 있다.
@@ -142,7 +143,7 @@ SP|터미널 탭·색상·모드·패널 식별과 복원|terminal:clearBuffer,c
 SU|실행 중 터미널의 에이전트·프로세스·Claude 뷰 식별|terminal:agentId,agentStatus,createAgentSession,ensureAgentSession,inferCodexQuestionSkip,inspectProcess,isRunningAgent,readKittyFile,subscribeClaudeAgentViews,viewClaudeAgent agentHooks:* orcad:terminalCensus|ag,pty|Rust는 자체 PTY를 관리한다. 원본 에이전트 감지·후킹·뷰의 개별 의미 대응은 미확인이다.
 # 호스트·개발 도구·배포
 HP|호스트 상태와 암호화된 페어링·릴레이 자격 연결|status:get pairing:*|paired,relayed,edge|초대·기기 키·자격 철회·릴레이 연결을 제공한다. 모든 등록·위임 모바일 동기화 메서드는 처리하지 않는다.
-HP|SSH 대상 선택과 WSL 게스트 접근|ssh:* host:wsl.listDistros,wsl.isAvailable|host,paired,cli|저장된 이름으로 직접·OpenSSH 환경을 선택하고 고정 호스트 키 확인, 연결 설정 수정, WSL 게스트 연결을 수행한다. WSL 게스트 자동 준비와 전체 대상 설정 화면이 남아 있다.
+HP|SSH 대상 선택과 WSL 게스트 접근|ssh:* host:wsl.listDistros,wsl.isAvailable|host,paired,cli|저장된 이름으로 직접·OpenSSH 환경을 선택하고 고정 호스트 키 확인, 연결 설정 수정, WSL 게스트 연결을 수행한다. 터미널 출력 스트림은 연결이 끊기면 지정한 횟수 안에서 다시 인증하고 새 화면을 받는다. 바이트 위치 재개, WSL 게스트 자동 준비와 전체 대상 설정 화면이 남아 있다.
 HN|관리 런타임·서버 설치·업데이트·복구와 레시피 VM 깨우기|managedRuntime:* managedServer:* runtimeEnvironment:*|host,build|별도 설치 도구와 제공 바이너리를 쓸 수 있다. 원본 관리 서버 감독·롤백·VM 준비 흐름이 없다.
 HN|기존 orcad 카탈로그·블롭·스냅샷의 트랜잭션 이전|orcad:migration.*|profiles,session|제한된 프로필·대화 가져오기와 별개인 원본 분할 카탈로그 이전 프로토콜이 없다.
 HN|서버 간 사용자 승인 요청과 허용 목록|pairedServerAsks:*|host,delegation|기기 페어링과 로컬 위임 허가가 있다. 다른 서버의 소개·승인 요청을 처리하는 저장소는 없다.
@@ -155,7 +156,7 @@ HP|로컬 플러그인 설치·워커 명령·이벤트와 설정 저장|plugins
 HP|플러그인 카탈로그 유통·동의·업데이트와 개발 수명 주기|plugins:catalog*,consent,update,devLoad,devUnload,devInspect,devHook,devRequest|worker,cli|로컬 패키지와 설치된 워커를 검사하고 검토한 SHA-256으로 재활성화한다. 원격 카탈로그 배포, 공급자 업데이트와 전체 개발 호스트는 남아 있다.
 HP|서명 업데이트 확인·다운로드와 설치|updater:*|update,build|관리자 피드에서 매니페스트 서명과 바이트 지문을 검증한다. 자동 설치·재시작 수명 주기는 남아 있다.
 HP|호스트·셸·피어·원격 에이전트 진단|host:declareAccount,declareClient,gitBash.isAvailable,peerDesktops,platform,pwsh.isAvailable preflight:check,detectRemoteAgents,detectRemoteWindowsTerminalCapabilities stats:summary|host,ag|로컬 OS·아키텍처·Git·OpenSSH·PowerShell·셸·설치된 에이전트를 진단한다. 원격 피어 자동 조사와 상세 통계가 남아 있다.
-HU|런타임 자동 작업의 재개와 상태 보고|runtime:automaticWork.*|events,usage|예약 작업 재개와 별도로 원본 자동 작업 상태의 구현 대응은 미확인이다.
+HP|런타임 자동 작업의 재개와 상태 보고|runtime:automaticWork.*|events,usage|로컬 프로필에서 예약·이벤트 자동 작업의 중단 시각을 조회하고 대기 작업을 보존한 채 재개한다. 호스트 압력·비정상 종료에 따른 자동 중단, 레거시 터미널 복원과 페어링 RPC는 남아 있다.
 SU|클라이언트 이벤트·기능 광고와 앱 실행 기본설정|runtime:clientCapabilities.*,clientEvents.* settings:*|host,desktop|페어링 상태에서 일부 기능을 광고한다. 원본 클라이언트 이벤트, 전역 실행 옵션·단축 명령 설정의 대응은 미확인이다.
 HP|플러그인 활성 상태·다시 로드·로그 운영|plugins:getLogs,refresh,restart,setEnabled,setSystemEnabled|worker,cli|워커·테마의 활성 상태와 설정을 유지하고, 워커의 상태와 최근 실행 로그 조회·지우기, 확인한 지문으로 설치 갱신을 제공한다. 시스템 전체 스위치·상시 호스트의 재시작 계약이 남아 있다.
 # 앱과 호스트를 함께 쓰는 기능
