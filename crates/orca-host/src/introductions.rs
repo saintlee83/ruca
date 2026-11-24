@@ -208,10 +208,12 @@ pub(super) fn receive(host: &Host, params: Value) -> std::result::Result<Value, 
         .and_then(|store| store.chats())
         .map_err(|_| FAILED)?;
     chats.bot(request.bot).map_err(|_| shares::DENIED)?;
-    host.devices
-        .lock()
-        .unwrap()
-        .record_introduction(&envelope.sender_key, &name, &request)
+    host.devices.lock().unwrap().record_introduction(
+        &envelope.sender_key,
+        &name,
+        &request,
+        host.require_server_introductions.contains(&request.bot),
+    )
 }
 
 pub(super) async fn run(action: Command, mut devices: Devices) -> Result<Value> {

@@ -179,6 +179,9 @@ struct Args {
     /// Allow the paired runtime to save the private issue command text for this primary project.
     #[arg(long, value_name = "PROJECT")]
     edit_issue_command: Vec<PathBuf>,
+    /// Require a chat introduction or a previous server approval for new requests addressed to this local bot.
+    #[arg(long, value_name = "BOT_ID")]
+    require_server_introductions: Vec<uuid::Uuid>,
     /// Share the list of allowed peer servers for this local bot.
     #[arg(long, value_name = "BOT_ID")]
     share_server_allowances: Vec<uuid::Uuid>,
@@ -358,6 +361,7 @@ struct Host {
     github_merge_queue: repo_settings::github::CheckGrants,
     issue_commands: repo_settings::Grants,
     issue_edits: repo_settings::Grants,
+    require_server_introductions: Vec<uuid::Uuid>,
     share_server_allowances: Vec<uuid::Uuid>,
     server_allowance_edits: Vec<introductions::allowances::Edit>,
     share_server_asks: Vec<uuid::Uuid>,
@@ -873,6 +877,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return if method == "ruca.peerMail" {
                         peer_mail::receive(&worker, params)
+                    } else if params.get("rootSession").is_some() {
+                        introductions::allowances::introduce(&worker, params)
                     } else {
                         introductions::receive(&worker, params)
                     };
@@ -1394,6 +1400,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     if result["deviceScope"] == "runtime" {
                         let caps = result["capabilities"].as_array_mut().unwrap();
+                        if worker.persistent_identity {
+                            caps.push(json!("ruca.peerIntroductions.v1"));
+                        }
+                        if worker.persistent_identity
+                            && !worker.require_server_introductions.is_empty()
+                            && !worker.server_allowance_edits.is_empty()
+                        {
+                            caps.push(json!("pairedServerAsks.introduce.v1"));
+                        }
                         if !worker.share_server_allowances.is_empty() {
                             caps.push(json!("pairedServerAsks.allowances.v1"));
                         }
@@ -1837,12 +1852,14 @@ async fn serve_host(
         &args.edit_server_allowance,
         &key.public_key,
     )?;
-    if !args.share_server_allowances.is_empty()
+    if !args.require_server_introductions.is_empty()
+        || !args.share_server_allowances.is_empty()
         || !args.share_server_asks.is_empty()
         || !args.decide_server_asks.is_empty()
     {
         ensure!(
-            args.share_server_allowances.len()
+            args.require_server_introductions.len()
+                + args.share_server_allowances.len()
                 + args.share_server_asks.len()
                 + args.decide_server_asks.len()
                 <= 128,
@@ -1850,8 +1867,9 @@ async fn serve_host(
         );
         let chats = orca_sessions::Store::at(store.profile_dir())?.chats()?;
         for id in args
-            .share_server_allowances
+            .require_server_introductions
             .iter()
+            .chain(&args.share_server_allowances)
             .chain(&args.share_server_asks)
             .chain(&args.decide_server_asks)
         {
@@ -1898,6 +1916,7 @@ async fn serve_host(
         github_checks,
         issue_commands,
         issue_edits,
+        require_server_introductions: args.require_server_introductions,
         share_server_allowances: args.share_server_allowances,
         server_allowance_edits,
         share_server_asks: args.share_server_asks,

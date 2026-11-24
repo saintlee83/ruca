@@ -617,3 +617,77 @@ async fn a_peer_allowance_grant_matches_one_bot_and_one_saved_host_key() -> Resu
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn requiring_introductions_scopes_a_new_peer_to_the_verified_root_chat() -> Result<()> {
+    use orca_remote::{
+        RuntimeRequest::{IntroduceChat, ServerAllow, ServerDisallow},
+        inspect,
+    };
+    let sender = Peer::new()?;
+    let target = Peer::new()?;
+    let bot = target.bot("Reviewer")?.parse::<Uuid>()?;
+    target.save("origin", &sender)?;
+    let link = target.home.path().join("restricted.link");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.args([
+        "--require-server-introductions",
+        &bot.to_string(),
+        "--edit-server-allowance",
+        &bot.to_string(),
+        "origin",
+    ]);
+    let _restricted =
+        super::start_command(cmd, target.home.path(), "127.0.0.1:0", &link, None, &[])?;
+    let offer = Offer::read_file(&link)?;
+    Store::new(sender.home.path().to_owned()).add_environment(
+        "destination",
+        Environment {
+            pairing_file: link.clone(),
+            host_key: offer.pinned_host_key(),
+            ssh: None,
+        },
+    )?;
+    let root = sender.chat()?;
+    let other = sender.chat()?;
+    let send = |chat: &str| sender.send(&bot.to_string(), chat, &uuid(), "An incoming request");
+    let call = |req| inspect(Offer::read_file(&link).unwrap(), req);
+    let introduce = |peer: &str, id| IntroduceChat {
+        bot,
+        environment: peer.into(),
+        root: id,
+    };
+    assert!(send(&root).is_err());
+    assert_eq!(
+        call(introduce("other", root.parse()?)).await?["error"]["code"],
+        "permission_denied"
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            call(introduce("origin", root.parse()?)).await?["result"]["introduced"],
+            true
+        );
+    }
+    assert_eq!(send(&root)?["status"], "pending");
+    assert!(send(&other).is_err());
+    assert_eq!(
+        call(ServerAllow {
+            bot,
+            environment: "origin".into()
+        })
+        .await?["result"]["allowed"],
+        true
+    );
+    assert_eq!(send(&other)?["status"], "allowed");
+    let key = Offer::read_file(&sender.home.path().join("runtime.link"))?.pinned_host_key();
+    assert_eq!(
+        call(ServerDisallow {
+            bot,
+            server_key: key
+        })
+        .await?["result"]["removed"],
+        true
+    );
+    assert_eq!(send(&other)?["status"], "pending");
+    Ok(())
+}

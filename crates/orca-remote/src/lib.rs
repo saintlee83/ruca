@@ -121,6 +121,11 @@ pub enum RuntimeRequest {
         operation: ArtifactQuery,
     },
     PeerMail(PeerEnvelope),
+    IntroduceChat {
+        bot: uuid::Uuid,
+        environment: String,
+        root: uuid::Uuid,
+    },
     ServerAllowances {
         bot: uuid::Uuid,
     },
@@ -737,6 +742,16 @@ impl RuntimeRequest {
                 worktree,
                 operation,
             } => operation.rpc(worktree),
+            Self::IntroduceChat {
+                bot,
+                environment,
+                root,
+            } => (
+                "pairedServerAsks.introduce",
+                Some(
+                    serde_json::json!({"botId": bot, "environmentId": environment,"rootSession":format!("orca_session_id:{root}")}),
+                ),
+            ),
             Self::ServerAllowances { bot } => (
                 "pairedServerAsks.allowances",
                 Some(serde_json::json!({"botId":bot})),

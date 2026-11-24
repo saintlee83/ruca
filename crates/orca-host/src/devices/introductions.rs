@@ -17,6 +17,11 @@ CREATE TABLE IF NOT EXISTS server_introductions (
     UNIQUE(peer,request));
 CREATE INDEX IF NOT EXISTS server_introductions_pending ON server_introductions(peer,status);
 CREATE TABLE IF NOT EXISTS server_allowances (bot TEXT NOT NULL, peer TEXT NOT NULL, environment TEXT, PRIMARY KEY(bot,peer));
+CREATE TABLE IF NOT EXISTS server_introduction_roots (bot TEXT NOT NULL, peer TEXT NOT NULL, root TEXT NOT NULL, PRIMARY KEY(bot,peer,root));
+CREATE TABLE IF NOT EXISTS server_former_allowances (bot TEXT NOT NULL, peer TEXT NOT NULL, PRIMARY KEY(bot,peer));
+CREATE TRIGGER IF NOT EXISTS remember_removed_allowance BEFORE DELETE ON server_allowances BEGIN
+    INSERT OR IGNORE INTO server_former_allowances(bot,peer) VALUES(OLD.bot,OLD.peer);
+END;
 ";
 
 fn unavailable<T>(_: T) -> Fault {
@@ -28,11 +33,34 @@ fn receipt(message: &str, request: &str, status: &str) -> Value {
 }
 
 impl Devices {
+    pub(crate) fn introduce_chat(&mut self, bot: Uuid, peer: &str, root: Uuid) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (bot, root) = (bot.to_string(), root.to_string());
+        let count: usize = tx.query_row(
+            "SELECT count(*) FROM server_introduction_roots WHERE bot=? AND peer=? AND root<>?",
+            params![bot, peer, root],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            count < 4096,
+            "Too many introduced chats for the selected bot and peer"
+        );
+        tx.execute(
+            "INSERT OR IGNORE INTO server_introduction_roots(bot,peer,root) VALUES(?,?,?)",
+            params![bot, peer, root],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn record_introduction(
         &mut self,
         peer: &str,
         environment: &str,
         req: &Request,
+        require_introduction: bool,
     ) -> std::result::Result<Value, Fault> {
         let tx = self
             .0
@@ -76,6 +104,12 @@ impl Devices {
         let status = if allowed {
             "allowed"
         } else {
+            if require_introduction {
+                let known:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM server_introduction_roots WHERE bot=?1 AND peer=?2 AND root=?3) OR EXISTS(SELECT 1 FROM server_former_allowances WHERE bot=?1 AND peer=?2)",params![bot,peer,root],|r|r.get(0)).map_err(unavailable)?;
+                if !known {
+                    return Err(crate::shares::DENIED);
+                }
+            }
             let pending: u32 = tx
                 .query_row(
                     "SELECT count(*) FROM server_introductions WHERE peer=? AND status='pending'",
@@ -310,28 +344,30 @@ mod tests {
             body: String::new(),
         };
         let first = devices
-            .record_introduction("a", "origin", &request)
+            .record_introduction("a", "origin", &request, false)
             .unwrap();
         let first_request = request.request_id;
         for _ in 1..128 {
             request.request_id = Uuid::new_v4();
             devices
-                .record_introduction("a", "origin", &request)
+                .record_introduction("a", "origin", &request, false)
                 .unwrap();
         }
         request.request_id = Uuid::new_v4();
         assert_eq!(
             devices
-                .record_introduction("a", "origin", &request)
+                .record_introduction("a", "origin", &request, false)
                 .unwrap_err()
                 .0,
             "inbox_full"
         );
-        devices.record_introduction("b", "other", &request).unwrap();
+        devices
+            .record_introduction("b", "other", &request, false)
+            .unwrap();
         request.request_id = first_request;
         assert_eq!(
             devices
-                .record_introduction("a", "renamed", &request)
+                .record_introduction("a", "renamed", &request, false)
                 .unwrap(),
             first
         );
@@ -342,7 +378,7 @@ mod tests {
         request.request_id = Uuid::new_v4();
         assert_eq!(
             devices
-                .record_introduction("a", "origin", &request)
+                .record_introduction("a", "origin", &request, false)
                 .unwrap()["status"],
             "pending"
         );

@@ -212,6 +212,15 @@ enum Action {
     /// Read aggregate OS resources and the headless process's memory history.
     #[command(visible_alias = "diagnostics-memory")]
     HostMemory,
+    /// Introduce one chat on a verified peer to the selected local bot.
+    ServerIntroduceChat {
+        #[arg(long)]
+        bot: uuid::Uuid,
+        #[arg(long = "peer")]
+        environment: String,
+        #[arg(long)]
+        root_session: uuid::Uuid,
+    },
     /// List the peers allowed to send requests to this local bot.
     ServerAllowances {
         #[arg(long)]
@@ -1357,6 +1366,15 @@ async fn run(cli: Cli) -> Result<bool> {
             offset,
             length,
             snapshot,
+        },
+        Action::ServerIntroduceChat {
+            bot,
+            environment,
+            root_session,
+        } => RuntimeRequest::IntroduceChat {
+            bot,
+            environment,
+            root: root_session,
         },
         Action::ServerAllowances { bot } => RuntimeRequest::ServerAllowances { bot },
         Action::ServerAllow { bot, environment } => {
