@@ -193,6 +193,9 @@ enum Action {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     TerminalFollow {
         terminal: uuid::Uuid,
+        /// Number of resubscription attempts after losing a live stream (0–8).
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=8))]
+        reconnect: u8,
     },
     /// Show the session state, title and most recent screen preview.
     TerminalShow {
@@ -455,8 +458,11 @@ async fn run(cli: Cli) -> Result<bool> {
         #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
         Action::WslStdio { .. } => unreachable!(),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        Action::TerminalFollow { terminal } => {
-            use orca_remote::terminal_follow::{Route, follow};
+        Action::TerminalFollow {
+            terminal,
+            reconnect,
+        } => {
+            use orca_remote::terminal_follow::{Route, follow_with_reconnect};
             use std::io::Write;
             anyhow::ensure!(
                 !cli.relay_mobile,
@@ -470,7 +476,7 @@ async fn run(cli: Cli) -> Result<bool> {
                 Route::Direct
             };
             let mut output = io::stdout().lock();
-            follow(runtime_offer()?, route, terminal, |event| {
+            follow_with_reconnect(runtime_offer()?, route, terminal, reconnect, |event| {
                 writeln!(output, "{event}")?;
                 output.flush()?;
                 Ok(())

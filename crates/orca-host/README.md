@@ -175,7 +175,11 @@ Start the host with `--share-terminals WORKTREE` (or the existing `--control-ter
 ruca-remote terminal-follow TERMINAL_UUID --pairing-file /private/runtime.link
 ```
 
-`terminal.subscribe` and `terminal.unsubscribe` use request IDs scoped to their authenticated connection. Up to four desktop JSON subscriptions share a socket. Output is paged at 32 KiB. A subscriber that falls behind the retained journal gets a fresh snapshot. The host rechecks the active worktree and terminal's launch directory on every read. Closing the client releases its subscriptions. Binary multiplexing, mobile leases, viewport claims and cross-connection resume require further protocol support.
+Use `--reconnect 3` to reopen a lost live subscription up to three times using the original pairing and route. The default is zero, and the maximum is eight over the life of the command. Attempts wait 250 ms, 500 ms, 1 second, and then 2 seconds each. A reconnected scrollback includes `"reconnectAttempt": 1` (or the later attempt number). Replace the displayed screen and history with this snapshot before applying subsequent live data. Output beyond the host’s retained history can be lost. A new subscription sends no terminal input.
+
+Initial connection errors, authentication and permission failures, malformed replies and output errors terminate the command. During recovery the direct route also retries transient network dial errors within the same budget. Failed SSH and WSL tunnel handshakes end recovery, including SSH host-key or login failures.
+
+`terminal.subscribe` and `terminal.unsubscribe` use request IDs scoped to their authenticated connection. Up to four desktop JSON subscriptions share a socket. Output is paged at 32 KiB. A subscriber that falls behind the retained journal gets a fresh snapshot. The host rechecks the active worktree and terminal's launch directory on every read. Closing the client releases its subscriptions. Binary multiplexing, mobile leases, viewport claims and resuming from an exact byte position across connections require further protocol support.
 
 ## Local WSL distributions
 

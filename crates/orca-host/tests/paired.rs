@@ -1359,3 +1359,7 @@ mod published_artifacts;
 
 #[path = "paired/worktree_metadata.rs"]
 mod worktree_metadata;
+
+#[cfg(unix)]
+#[path = "paired/terminal_reconnect.rs"]
+mod terminal_reconnect;

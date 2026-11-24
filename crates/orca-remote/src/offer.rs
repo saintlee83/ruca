@@ -7,6 +7,7 @@ use orca_transport::offer::ParsedOffer;
 use std::io::Read;
 use url::Url;
 
+#[derive(Clone)]
 pub struct Offer {
     pub(crate) endpoint: Url,
     pub(crate) key: [u8; 32],

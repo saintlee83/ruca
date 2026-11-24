@@ -25,7 +25,10 @@ use tokio::{
 };
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async_with_config,
-    tungstenite::{Message, protocol::WebSocketConfig},
+    tungstenite::{
+        Error as SocketError, Message,
+        protocol::{WebSocketConfig, frame::coding::CloseCode},
+    },
 };
 
 fn config() -> WebSocketConfig {
@@ -38,14 +41,24 @@ async fn text<S: AsyncRead + AsyncWrite + Unpin>(
     socket: &mut WebSocketStream<S>,
 ) -> Result<String> {
     loop {
-        match socket
-            .next()
-            .await
-            .context("Host closed the connection")??
-        {
+        match socket.next().await.ok_or(SocketError::ConnectionClosed)?? {
             Message::Text(frame) => return Ok(frame.to_string()),
             Message::Ping(_) => socket.flush().await?,
             Message::Pong(_) => (),
+            Message::Close(frame) => {
+                if let Some(frame) = frame
+                    && !matches!(
+                        frame.code,
+                        CloseCode::Normal | CloseCode::Away | CloseCode::Restart | CloseCode::Again
+                    )
+                {
+                    return Err(anyhow!(
+                        "Runtime closed the WebSocket with status {}",
+                        u16::from(frame.code)
+                    ));
+                }
+                return Err(SocketError::ConnectionClosed.into());
+            }
             _ => return Err(anyhow!("Expected a text frame from the runtime")),
         }
     }
@@ -567,7 +580,15 @@ impl Connection {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let (socket, _) = connect_async_with_config(offer.endpoint.as_str(), Some(config), true)
             .await
-            .map_err(|_| anyhow!("Could not establish a WebSocket connection with the host"))?;
+            .map_err(|error| {
+                let message = "Could not establish a WebSocket connection with the host";
+                match error {
+                    SocketError::Io(io) => {
+                        anyhow::Error::new(std::io::Error::new(io.kind(), message))
+                    }
+                    _ => anyhow!(message),
+                }
+            })?;
         Connection::handshake(socket, offer, cli).await
     }
 }
