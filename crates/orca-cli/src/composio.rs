@@ -42,6 +42,13 @@ enum Action {
     },
     /// Inspect the selected tool's input/output schemas and metadata.
     Tool { slug: String },
+    /// Create a hosted sign-in link for one user and auth config.
+    ConnectLink {
+        #[arg(long)]
+        user_id: String,
+        #[arg(long)]
+        auth_config_id: String,
+    },
     /// Show private connection metadata belonging to one Composio user.
     Connections {
         #[arg(long)]
@@ -67,6 +74,10 @@ impl Options {
                 paging.page(),
             )?)?,
             Action::Tool { slug } => client.tool(&slug)?,
+            Action::ConnectLink {
+                user_id,
+                auth_config_id,
+            } => serde_json::to_value(client.connect_link(&user_id, &auth_config_id)?)?,
             Action::Connections { user_id, paging } => {
                 serde_json::to_value(client.connections(&user_id, paging.page())?)?
             }

@@ -417,7 +417,7 @@ ruca gitlab issue attach '#42' ./build.log
 
 `ruca worktree prepare-base --repo PATH` prints the effective local ref and its commit before creating a checkout. Use `--base BRANCH --remote NAME` to fetch that branch from a configured Git remote into its remote-tracking ref. Pass the returned commit to `ruca worktree create --base COMMIT` to use the reviewed version.
 
-### Composio 도구 검색과 사용자별 연결 조회
+### Composio 도구 검색과 사용자별 연결
 
 `COMPOSIO_API_KEY`에 선택한 Composio 프로젝트 키를 설정한 뒤 다음 명령을 사용합니다. 목록은 한 번에 최대 100개입니다. 다음 페이지는 응답의 `next_cursor`를 같은 명령의 `--cursor`로 전달합니다.
 
@@ -428,4 +428,12 @@ ruca composio tool GMAIL_LIST_DRAFTS
 ruca composio connections --user-id user_123
 ```
 
-`tool`은 최신 버전의 입력·출력 스키마를 조회합니다. `connections`는 명시한 사용자에게 속한 비공유 연결에서 ID, 사용자 ID, 툴킷 식별자, 상태를 반환합니다. 인증 상태나 토큰은 출력에서 제외하고, 서버가 다른 사용자나 공유 연결을 반환하면 요청을 중단합니다. OAuth 로그인, 연결 생성·해제와 도구 실행은 이 CLI의 지원 범위 밖입니다. [Composio v3 툴킷 목록](https://docs.composio.dev/reference/v3/api-reference/toolkits/getToolkits) · [도구 목록](https://docs.composio.dev/reference/v3/api-reference/tools/getTools) · [도구 상세](https://docs.composio.dev/reference/v3/api-reference/tools/getToolsByToolSlug) · [연결 목록](https://docs.composio.dev/reference/v3/api-reference/connected-accounts/getConnectedAccounts)
+`tool`은 최신 버전의 입력·출력 스키마를 조회합니다. `connections`는 명시한 사용자에게 속한 비공유 연결에서 ID, 사용자 ID, 툴킷 식별자, 상태를 반환합니다. 인증 상태나 토큰은 출력에서 제외하고, 서버가 다른 사용자나 공유 연결을 반환하면 요청을 중단합니다. [Composio v3 툴킷 목록](https://docs.composio.dev/reference/v3/api-reference/toolkits/getToolkits) · [도구 목록](https://docs.composio.dev/reference/v3/api-reference/tools/getTools) · [도구 상세](https://docs.composio.dev/reference/v3/api-reference/tools/getToolsByToolSlug) · [연결 목록](https://docs.composio.dev/reference/v3/api-reference/connected-accounts/getConnectedAccounts)
+
+프로젝트 대시보드에서 인증 설정 ID를 확인한 뒤 아래 명령을 직접 실행하면 해당 사용자의 로그인 요청이 생성됩니다.
+
+```sh
+ruca composio connect-link --user-id user_123 --auth-config-id ac_example
+```
+
+`redirect_url`은 지정한 사용자에게만 전달할 만료성 링크입니다. 사용자가 직접 브라우저에서 열고 로그인을 마치면, 같은 사용자로 `connections`를 다시 조회해 출력의 `connected_account_id`와 일치하는 계정이 `ACTIVE`인지 확인합니다. 로그인과 동의는 Composio와 제공자가 처리합니다. Ruca는 브라우저 열기, 콜백 수신, 도구 실행, 연결 해제를 제공하지 않습니다. [Composio v3 로그인 링크 발급](https://docs.composio.dev/reference/v3/api-reference/connected-accounts/postConnectedAccountsLink) · [호스팅 로그인 절차](https://docs.composio.dev/docs/authentication/manually-authenticating)

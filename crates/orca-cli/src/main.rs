@@ -84,7 +84,7 @@ enum Command {
     Gitlab(gitlab::Gitlab),
     /// Read and update issues on the configured Jira Cloud site.
     Jira(jira::Options),
-    /// Discover Composio tools and user-scoped connections with a project API key.
+    /// Discover Composio tools, inspect private connections or request a hosted sign-in link.
     Composio(composio::Options),
     /// Use Google Workspace APIs with an explicit OAuth access token.
     Google(google::Options),

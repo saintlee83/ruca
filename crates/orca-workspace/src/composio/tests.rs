@@ -133,3 +133,69 @@ fn never_prints_error_bodies_or_follows_redirects_and_rejects_invalid_selectors(
     });
     assert_eq!(requests.len(), 3);
 }
+
+#[test]
+fn creates_one_private_hosted_link_and_exposes_only_user_facing_fields() {
+    let url = "https://connect.composio.dev/link/ln_fixture";
+    let mut link = json!({
+        "connected_account_id":"ca_fixture","expires_at":"2026-11-24T15:00:00Z",
+        "redirect_url":url,"link_token":"private-raw-token","data":{"access_token":"private-secret"},
+        "experimental":{"account_type":"PRIVATE"}
+    });
+    let mut replies = vec![(201, link.to_string())];
+    link["experimental"]["account_type"] = "SHARED".into();
+    replies.push((201, link.to_string()));
+    link["experimental"]["account_type"] = "PRIVATE".into();
+    link["redirect_url"] = "https://unexpected.invalid/link/private-secret".into();
+    replies.push((201, link.to_string()));
+    replies.push((403, "private-secret".into()));
+    let (_, requests) = serve(replies, |origin| {
+        let c = client(origin);
+        let invoke = || c.connect_link("person@example.invalid", "ac_fixture");
+        let result = serde_json::to_value(invoke().unwrap()).unwrap();
+        assert_eq!(
+            result,
+            json!({"connected_account_id":"ca_fixture","expires_at":"2026-11-24T15:00:00Z","redirect_url":url})
+        );
+        for kind in [
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::PermissionDenied,
+        ] {
+            let err = invoke().err().unwrap();
+            assert_eq!(err.kind(), kind);
+            assert!(!err.to_string().contains("private-"));
+        }
+        assert!(c.connect_link("first,second", "ac_fixture").is_err());
+        assert!(c.connect_link("first", "https://other.invalid").is_err());
+    });
+    assert_eq!(requests.len(), 4);
+    for r in requests {
+        assert_eq!(r.method, "POST");
+        assert_eq!(r.target, "/api/v3/connected_accounts/link");
+        assert!(r.headers.contains("content-type: application/json"));
+        assert!(r.headers.contains("x-api-key: local-project-key"));
+        assert_eq!(
+            r.payload,
+            json!({"user_id":"person@example.invalid","auth_config_id":"ac_fixture"})
+        );
+    }
+}
+
+#[test]
+fn connect_links_require_the_hosted_https_link_path() {
+    for url in [
+        "http://connect.composio.dev/link/ln_a",
+        "https://connect.composio.dev.example/link/ln_a",
+        "https://connect.composio.dev@elsewhere.invalid/link/ln_a",
+        "https://a@connect.composio.dev/link/ln_a",
+        "https://connect.composio.dev:444/link/ln_a",
+        "https://connect.composio.dev/link/",
+        "https://connect.composio.dev/link/..",
+        "https://connect.composio.dev/link/%2e%2e",
+        "https://connect.composio.dev/link/ln_a?callback_url=https://elsewhere.invalid",
+        "https://connect.composio.dev/link/ln_a#fragment",
+    ] {
+        assert!(!hosted_url(url));
+    }
+}

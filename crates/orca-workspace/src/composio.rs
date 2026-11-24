@@ -1,6 +1,10 @@
-//! Read-only discovery using the local operator's Composio project key.
+//! Discovery and hosted connection requests using the local operator's Composio project key.
 use crate::{api, invalid};
-use reqwest::{Url, blocking::Client, header::HeaderValue};
+use reqwest::{
+    Url,
+    blocking::{Client, RequestBuilder},
+    header::HeaderValue,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{env, io};
@@ -32,6 +36,15 @@ pub struct Connection {
     #[serde(skip_serializing)]
     experimental: Option<Sharing>,
 }
+// The hosted URL is intended for the named user. Provider link tokens and credentials are omitted.
+#[derive(Deserialize, Serialize)]
+pub struct ConnectLink {
+    pub connected_account_id: String,
+    pub expires_at: String,
+    pub redirect_url: String,
+    #[serde(skip_serializing)]
+    experimental: Option<Sharing>,
+}
 #[derive(Deserialize, Serialize)]
 pub struct Toolkit {
     pub slug: String,
@@ -39,6 +52,13 @@ pub struct Toolkit {
 #[derive(Deserialize)]
 struct Sharing {
     account_type: Option<String>,
+}
+
+fn is_private(sharing: &Option<Sharing>) -> bool {
+    sharing
+        .as_ref()
+        .and_then(|scope| scope.account_type.as_deref())
+        .is_none_or(|scope| scope == "PRIVATE")
 }
 
 fn text(value: &str, max: usize) -> io::Result<&str> {
@@ -49,15 +69,39 @@ fn text(value: &str, max: usize) -> io::Result<&str> {
 }
 
 fn slug(value: &str) -> io::Result<&str> {
-    if value.is_empty()
-        || value.len() > 160
-        || !value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-    {
+    if !is_id(value) {
         return Err(invalid("Expected a Composio tool or toolkit slug"));
     }
     Ok(value)
+}
+
+fn is_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 160
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+fn named_user(value: &str) -> io::Result<&str> {
+    let value = text(value, 256)?;
+    if value.trim() != value || value.contains(',') {
+        return Err(invalid("Choose a single Composio user ID"));
+    }
+    Ok(value)
+}
+
+fn hosted_url(value: &str) -> bool {
+    value
+        .strip_prefix("https://connect.composio.dev/link/")
+        .is_some_and(|id| {
+            !id.is_empty()
+                && id.len() <= 2048
+                && !matches!(id, "." | "..")
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+        })
 }
 
 impl Composio {
@@ -85,15 +129,22 @@ impl Composio {
         })
     }
 
-    fn get<T: DeserializeOwned>(&self, path: &[&str], query: &[(&str, &str)]) -> io::Result<T> {
+    fn endpoint(&self, path: &[&str]) -> Url {
         let mut url = self.origin.clone();
         url.path_segments_mut()
             .expect("fixed API origin")
             .extend(path.iter().copied());
+        url
+    }
+
+    fn get<T: DeserializeOwned>(&self, path: &[&str], query: &[(&str, &str)]) -> io::Result<T> {
+        let mut url = self.endpoint(path);
         url.query_pairs_mut().extend_pairs(query);
-        let response = self
-            .client
-            .get(url)
+        self.send(self.client.get(url))
+    }
+
+    fn send<T: DeserializeOwned>(&self, request: RequestBuilder) -> io::Result<T> {
+        let response = request
             .header("x-api-key", self.key.clone())
             .header("Accept", "application/json")
             .send()
@@ -175,22 +226,40 @@ impl Composio {
         Ok(data)
     }
 
-    pub fn connections(&self, user_id: &str, page: Page<'_>) -> io::Result<Listing<Connection>> {
-        let user_id = text(user_id, 256)?;
-        if user_id.trim() != user_id || user_id.contains(',') {
-            return Err(invalid("Choose a single Composio user ID"));
+    pub fn connect_link(&self, user_id: &str, auth_config_id: &str) -> io::Result<ConnectLink> {
+        let user_id = named_user(user_id)?;
+        if !is_id(auth_config_id) {
+            return Err(invalid("Invalid Composio auth config ID"));
         }
+        let body = serde_json::json!({"user_id": user_id, "auth_config_id": auth_config_id});
+        let request = self
+            .client
+            .post(self.endpoint(&["connected_accounts", "link"]))
+            .header("Content-Type", "application/json")
+            .body(serde_json::to_vec(&body)?);
+        let link: ConnectLink = self.send(request)?;
+        if !is_private(&link.experimental)
+            || !hosted_url(&link.redirect_url)
+            || !is_id(&link.connected_account_id)
+            || text(&link.expires_at, 64).is_err()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Unexpected Composio Connect Link response",
+            ));
+        }
+        Ok(link)
+    }
+
+    pub fn connections(&self, user_id: &str, page: Page<'_>) -> io::Result<Listing<Connection>> {
+        let user_id = named_user(user_id)?;
         let result: Listing<Connection> = self.list(
             "connected_accounts",
             &[("user_ids", user_id), ("account_type", "PRIVATE")],
             page,
         )?;
         for item in &result.items {
-            let scope = item
-                .experimental
-                .as_ref()
-                .and_then(|e| e.account_type.as_deref());
-            if item.user_id != user_id || scope.is_some_and(|s| s != "PRIVATE") {
+            if item.user_id != user_id || !is_private(&item.experimental) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "Composio returned a connection outside the requested user scope",
