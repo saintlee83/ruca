@@ -699,3 +699,47 @@ pub fn owner(store: &Store, worktree: &Path, measure: bool, opt: Options<'_>) ->
         None,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_concurrent_index_write_invalidates_the_entire_measured_reply()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let repo = Repository::init(tmp.path())?;
+        std::fs::write(tmp.path().join("doc"), b"staged\n")?;
+        let mut writer = repo.index()?;
+        writer.add_path(Path::new("doc"))?;
+        writer.write()?;
+        std::fs::write(tmp.path().join("doc"), b"working\n")?;
+        let dir = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
+        let read = |name: &str| {
+            let mut writer = repo.index().unwrap();
+            writer.add_path(Path::new("doc")).unwrap();
+            writer.write().unwrap();
+            working(&dir, name, &|_| true)
+        };
+        let result = report(
+            &repo,
+            Options {
+                ignored: false,
+                base: None,
+                reuse: false,
+            },
+            &|_| true,
+            &read,
+            None,
+        );
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("HEAD or index changed")
+        );
+        let fresh = repo.index()?.get_path(Path::new("doc"), 0).unwrap();
+        assert_eq!(repo.find_blob(fresh.id)?.content(), b"working\n");
+        Ok(())
+    }
+}
