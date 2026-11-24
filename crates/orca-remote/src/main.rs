@@ -935,21 +935,10 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::TerminalCreate {
             worktree,
             request_id,
-        } => {
-            anyhow::ensure!(
-                !cli.relay_mobile,
-                "Approved PTY creation requires a direct runtime pairing"
-            );
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
-            anyhow::ensure!(
-                cli.ssh.is_none() && cli.wsl.is_none(),
-                "Approved PTY creation requires a direct runtime pairing"
-            );
-            RuntimeRequest::TerminalCreate {
-                worktree,
-                mutation_id: request_id,
-            }
-        }
+        } => RuntimeRequest::TerminalCreate {
+            worktree,
+            mutation_id: request_id,
+        },
         Action::TerminalStopExact {
             worktree,
             terminal,
