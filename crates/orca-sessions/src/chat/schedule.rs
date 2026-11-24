@@ -104,6 +104,37 @@ impl Cadence {
 }
 
 impl Chats {
+    /// Set or inspect the profile-wide pause on new schedule and event claims.
+    pub fn scheduler_pause(&self, paused: Option<bool>) -> io::Result<Option<u64>> {
+        let read = |db: &Connection| {
+            db.query_row(
+                "SELECT since_ms FROM scheduler_pause WHERE id=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)
+        };
+        let Some(paused) = paused else {
+            return read(&self.db);
+        };
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        if paused {
+            tx.execute(
+                "INSERT INTO scheduler_pause VALUES(1,?) ON CONFLICT(id) DO NOTHING",
+                [now()],
+            )
+            .map_err(db_err)?;
+        } else {
+            tx.execute("DELETE FROM scheduler_pause WHERE id=1", [])
+                .map_err(db_err)?;
+        }
+        let since = read(&tx)?;
+        tx.commit().map_err(db_err)?;
+        Ok(since)
+    }
+
     pub fn schedule(
         &self,
         bot: Uuid,
@@ -268,7 +299,8 @@ impl Chats {
         let due = tx
             .query_row(
                 "SELECT id,bot,name,prompt,interval_ms,next_ms,expression,timezone
-             FROM bot_schedules WHERE enabled=1 AND next_ms<=? ORDER BY next_ms,id LIMIT 1",
+             FROM bot_schedules WHERE enabled=1 AND next_ms<=? AND NOT EXISTS(SELECT 1 FROM scheduler_pause)
+             ORDER BY next_ms,id LIMIT 1",
                 [at],
                 |r| {
                     Ok((
@@ -416,6 +448,11 @@ mod tests {
             let id = chats.schedule(bot, "notes", 1, true, true).unwrap();
             let initial = chats.schedules(Some(bot)).unwrap()[0].next_ms;
             let at = initial + 3500;
+            let controller = Store::at(&profile).unwrap().chats().unwrap();
+            assert!(controller.scheduler_pause(Some(true)).unwrap().is_some());
+            assert!(chats.claim_due(at).unwrap().is_none());
+            assert_eq!(chats.schedules(Some(bot)).unwrap()[0].next_ms, initial);
+            assert!(controller.scheduler_pause(Some(false)).unwrap().is_none());
             let c = chats.claim_due(at).unwrap().unwrap().dispatch;
             assert_eq!(c.slot_ms, initial + 3000);
             (id, c.chat.unwrap(), at)

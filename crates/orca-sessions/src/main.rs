@@ -62,8 +62,12 @@ enum Action {
     SlackWebhook(slack_webhook::Args),
     /// Admit signed Linear webhooks for one local event trigger.
     LinearWebhook(linear_webhook::Args),
-    /// Dispatch due schedules and queued bot events in this terminal. --once processes one batch and exits.
+    /// Dispatch due schedules and queued bot events, or control automatic dispatch for this profile.
+    #[command(args_conflicts_with_subcommands = true)]
     Scheduler {
+        #[command(subcommand)]
+        control: Option<SchedulerControl>,
+        /// Process one batch and exit.
         #[arg(long)]
         once: bool,
     },
@@ -366,6 +370,16 @@ fn main() {
         std::process::exit(1)
     }
 }
+#[derive(Subcommand)]
+enum SchedulerControl {
+    /// Show the persistent pause timestamp, or null when dispatch is enabled.
+    Status,
+    /// Stop claiming new work. In-flight work can finish.
+    Pause,
+    /// Allow schedulers to claim pending work again.
+    Resume,
+}
+
 fn run(cli: Cli) -> io::Result<()> {
     let store = Store::open_default()?;
     match cli.action {
@@ -374,8 +388,18 @@ fn run(cli: Cli) -> io::Result<()> {
         Action::SlackWebhook(args) => slack_webhook::run(store, args)?,
         Action::LinearWebhook(args) => linear_webhook::run(store, args)?,
         Action::Run { cwd, command } => run_cli::run(&store.chats()?, &cwd, command)?,
-        Action::Scheduler { once } => {
+        Action::Scheduler { once, control } => {
             let chats = store.chats()?;
+            if let Some(control) = control {
+                let pause = match control {
+                    SchedulerControl::Status => None,
+                    SchedulerControl::Pause => Some(true),
+                    SchedulerControl::Resume => Some(false),
+                };
+                let since = chats.scheduler_pause(pause)?;
+                println!("{}", serde_json::json!({ "pausedSinceMs": since }));
+                return Ok(());
+            }
             let exe = env::current_exe()?;
             loop {
                 match chats.dispatch_due(&exe) {

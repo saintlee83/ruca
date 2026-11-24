@@ -108,6 +108,9 @@ ruca-session bot schedule BOT_UUID --saved draft --schedule weekdays --time 09:3
 ruca-session bot schedule BOT_UUID --saved draft --rrule 'FREQ=WEEKLY;BYDAY=TU,TH;BYHOUR=10' --timezone Europe/Paris
 ruca-session bot schedule BOT_UUID --saved draft --schedule '15 9 1,15 * *' --timezone UTC
 ruca-session scheduler
+ruca-session scheduler pause
+ruca-session scheduler status
+ruca-session scheduler resume
 ruca-session bot schedules --bot BOT_UUID
 ruca-session bot disable SCHEDULE_UUID
 ruca-session bot enable SCHEDULE_UUID
@@ -118,6 +121,8 @@ ruca-session bot enable SCHEDULE_UUID
 여름 시간으로 건너뛴 시각에 해당하는 일간·주간 RRULE은 시계가 앞으로 이동한 만큼 늦게 실행합니다. 시각이 반복되면 첫 번째에 실행합니다. cron과 시간별 RRULE은 실제로 존재하는 분마다 일치 여부를 확인하므로 건너뛴 분은 생략하고 반복된 분은 두 번 일치할 수 있습니다. `enable`은 재활성화한 시각 이후의 첫 일정을 계산합니다.
 
 일정은 등록 당시의 프롬프트를 보존합니다. `--disabled`로 등록 후 활성화할 수 있습니다. `scheduler`는 현재 터미널에서 1초마다 만기가 지난 일정을 확인합니다. `--once`는 만기 일정과 대기 중인 이벤트 작업을 각각 최대 8개씩 처리하고 종료합니다. 스케줄러를 닫으면 다음 작업의 시작이 중단되며 이미 실행 중인 대화는 계속됩니다.
+
+`scheduler pause`는 현재 프로필의 모든 스케줄러가 새 일정과 이벤트를 가져가는 것을 중단합니다. `scheduler status`의 `pausedSinceMs`는 일시 정지한 시각이며, 실행을 허용한 상태에서는 `null`입니다. 일시 정지는 프로세스를 다시 열어도 유지됩니다. 이미 가져간 작업은 끝까지 실행됩니다. 멈춘 동안 들어온 이벤트와 만기 일정은 `scheduler resume` 후 실행 중인 스케줄러가 처리합니다.
 
 스케줄러를 다시 열 때 지나간 여러 주기는 가장 최근 주기 하나로 합칩니다. SQLite 트랜잭션이 시작 전에 주기와 대화 ID를 기록해 스케줄러가 두 개여도 같은 주기를 중복 실행하지 않습니다. 이전 작업이 진행 중이면 해당 주기를 건너뜁니다. 작업 시작이 확정되기 전에 종료된 스케줄러의 해당 주기는 자동 재시도하지 않습니다. `bot work`에서 주기·대화·상태를 확인할 수 있습니다.
 

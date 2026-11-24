@@ -273,7 +273,7 @@ impl Chats {
     pub(super) fn dispatch_pending_events(&self, worker: &Path) -> io::Result<Vec<Dispatch>> {
         let pending = {
             let mut q=self.db.prepare("SELECT q.chat,t.prompt FROM bot_event_queue q JOIN bot_event_triggers t ON t.id=q.trigger_id
-                WHERE t.enabled ORDER BY q.rowid LIMIT 8").map_err(db_err)?;
+                WHERE t.enabled AND NOT EXISTS(SELECT 1 FROM scheduler_pause) ORDER BY q.rowid LIMIT 8").map_err(db_err)?;
             q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
                 .map_err(db_err)?
                 .collect::<rusqlite::Result<Vec<_>>>()
@@ -292,16 +292,17 @@ impl Chats {
                     )
                     .map_err(db_err)?;
                     if tx
-                        .execute("DELETE FROM bot_event_queue WHERE chat=?", [&id])
+                        .execute("DELETE FROM bot_event_queue WHERE chat=? AND NOT EXISTS(SELECT 1 FROM scheduler_pause)", [&id])
                         .map_err(db_err)?
-                        != 0
+                        == 0
                     {
-                        tx.execute(
-                            "UPDATE bot_work SET error=? WHERE chat=?",
-                            params![e.to_string(), id],
-                        )
-                        .map_err(db_err)?;
+                        continue;
                     }
+                    tx.execute(
+                        "UPDATE bot_work SET error=? WHERE chat=?",
+                        params![e.to_string(), id],
+                    )
+                    .map_err(db_err)?;
                     tx.commit().map_err(db_err)?;
                     Some(e.to_string())
                 }

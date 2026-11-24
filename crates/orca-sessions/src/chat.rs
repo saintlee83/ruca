@@ -149,6 +149,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS bot_events(trigger_id TEXT NOT NULL,key TEXT NOT NULL,subject TEXT,occurred INTEGER NOT NULL,
               chat TEXT NOT NULL,PRIMARY KEY(trigger_id,key));
           CREATE TABLE IF NOT EXISTS bot_event_queue(chat TEXT PRIMARY KEY,trigger_id TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS scheduler_pause(id INTEGER PRIMARY KEY CHECK(id=1),since_ms INTEGER NOT NULL);
           CREATE TRIGGER IF NOT EXISTS dequeue_bot_event AFTER INSERT ON turns
               BEGIN DELETE FROM bot_event_queue WHERE chat=NEW.chat; END;
           CREATE INDEX IF NOT EXISTS bot_events_chat ON bot_events(chat);
@@ -432,7 +433,7 @@ impl Chats {
             AND (?7 IS NULL OR EXISTS(SELECT 1 FROM chat_prompts WHERE id=?2 AND chat=?1 AND revision=?7 AND prompt=?3))
             AND (?5 IS NULL OR EXISTS(SELECT 1 FROM scheduled_work sw JOIN bot_schedules s ON s.id=sw.schedule
                  WHERE sw.chat=?1 AND s.id=?5 AND s.enabled=1 AND sw.slot=(SELECT max(slot) FROM scheduled_work WHERE schedule=?5)))
-            AND (NOT ?6 OR (NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1)
+            AND (NOT ?6 OR (NOT EXISTS(SELECT 1 FROM scheduler_pause) AND NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1)
                  AND EXISTS(SELECT 1 FROM bot_event_queue e JOIN bot_event_triggers t ON e.trigger_id=t.id
                             JOIN bot_work w ON w.chat=e.chat WHERE e.chat=?1 AND t.enabled AND w.error IS NULL)))",
             params![id.to_string(),sid.to_string(),prompt,now(),schedule,matches!(admission,Admission::Event),revision]).map_err(db_err)?;

@@ -176,6 +176,14 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"b5252e
     let work: Value = serde_json::from_str(&run(&["bot", "work", &bot], true)).unwrap();
     assert_eq!(work[0]["state"], "queued");
     assert_eq!(work[0]["event"]["triggerId"], trigger);
+    let paused = run(&["scheduler", "pause"], true);
+    assert_eq!(run(&["scheduler", "status"], true), paused);
+    assert_eq!(run(&["scheduler", "pause"], true), paused);
+    assert!(serde_json::from_str::<Value>(&paused).unwrap()["pausedSinceMs"].is_u64());
+    assert_eq!(run(&["scheduler", "--once"], true), "[]");
+    let resumed = run(&["scheduler", "resume"], true);
+    assert_eq!(resumed, r#"{"pausedSinceMs":null}"#);
+    assert_eq!(run(&["scheduler", "status"], true), resumed);
     let batches = std::thread::scope(|threads| {
         let other = threads.spawn(|| run(&["scheduler", "--once"], true));
         [run(&["scheduler", "--once"], true), other.join().unwrap()]
