@@ -2,6 +2,7 @@
 """Archive the Rust host tools or the complete non-app release for one target."""
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,34 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ("ruca", "ruca-host", "ruca-remote", "ruca-session")
+
+
+def executable_platform(stream):
+    header = stream.read(64)
+    if len(header) < 64:
+        return None
+    if header.startswith(b"\x7fELF\x02\x01") and int.from_bytes(header[16:18], "little") in (2, 3):
+        return {62: "linux-x64", 183: "linux-arm64"}.get(int.from_bytes(header[18:20], "little"))
+    if header.startswith(b"\xcf\xfa\xed\xfe") and int.from_bytes(header[12:16], "little") == 2:
+        return {0x1000007: "macos-x64", 0x100000C: "macos-arm64"}.get(int.from_bytes(header[4:8], "little"))
+    if header.startswith(b"MZ"):
+        stream.seek(int.from_bytes(header[60:64], "little"))
+        pe = stream.read(26)
+        flags = int.from_bytes(pe[22:24], "little")
+        if pe.startswith(b"PE\0\0\x64\x86") and pe[24:26] == b"\x0b\x02" and flags & 0x2002 == 0x0002:
+            return "windows-x64"
+    return None
+
+
+@contextmanager
+def package_input(path, expected):
+    with path.open("rb") as stream:
+        if path.name != "LICENSE":
+            platform = executable_platform(stream)
+            if platform != expected:
+                raise SystemExit(f"{path}: expected {expected} executable, found {platform or 'unknown format'}")
+            stream.seek(0)
+        yield stream
 
 
 def main():
@@ -65,16 +94,16 @@ def main():
                     info.create_system = 3
                     info.external_attr = (stat.S_IFREG | (0o644 if path.name == "LICENSE" else 0o755)) << 16
                     info.compress_type = zipfile.ZIP_DEFLATED
-                    with path.open("rb") as source, package.open(info, "w") as dest:
+                    with package_input(path, platforms[target]) as source, package.open(info, "w") as dest:
                         shutil.copyfileobj(source, dest)
         else:
-            with tarfile.open(output, "w:gz") as package:
+            with tarfile.open(output, "w:gz", dereference=True) as package:
                 for path in files:
-                    info = package.gettarinfo(str(path), f"{name}/{path.name}")
-                    info.uid = info.gid = 0
-                    info.mode = 0o644 if path.name == "LICENSE" else 0o755
-                    info.uname = info.gname = ""
-                    with path.open("rb") as stream:
+                    with package_input(path, platforms[target]) as stream:
+                        info = package.gettarinfo(arcname=f"{name}/{path.name}", fileobj=stream)
+                        info.uid = info.gid = 0
+                        info.mode = 0o644 if path.name == "LICENSE" else 0o755
+                        info.uname = info.gname = ""
                         package.addfile(info, stream)
         output.chmod(0o644)
         os.replace(output, archive)
