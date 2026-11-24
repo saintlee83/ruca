@@ -7,6 +7,12 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
 };
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod connection;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub use connection::PinnedProcess;
+#[cfg(target_os = "macos")]
+pub use connection::audit_token;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -29,28 +35,45 @@ pub fn list(
     root: &Path,
     deadline: Option<std::time::Instant>,
 ) -> io::Result<BTreeSet<Listener>> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(observe(store, root, None, deadline))
+}
+
+pub async fn selected_listener(
+    store: &Store,
+    root: &Path,
+    pid: u32,
+    port: u16,
+    deadline: std::time::Instant,
+) -> io::Result<BTreeSet<Listener>> {
+    observe(store, root, Some((pid, port)), Some(deadline)).await
+}
+
+async fn observe(
+    store: &Store,
+    root: &Path,
+    selected: Option<(u32, u16)>,
+    deadline: Option<std::time::Instant>,
+) -> io::Result<BTreeSet<Listener>> {
     #[cfg(unix)]
     {
         let _ = store;
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?
-            .block_on(async {
-                if let Some(deadline) = deadline {
-                    tokio::time::timeout_at(deadline.into(), unix::list(root))
-                        .await
-                        .map_err(|_| {
-                            io::Error::new(io::ErrorKind::TimedOut, "Listener snapshot timed out")
-                        })?
-                } else {
-                    unix::list(root).await
-                }
-            })
+        if let Some(deadline) = deadline {
+            tokio::time::timeout_at(deadline.into(), unix::list(root, selected))
+                .await
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::TimedOut, "Listener snapshot timed out")
+                })?
+        } else {
+            unix::list(root, selected).await
+        }
     }
     #[cfg(windows)]
     {
         let _ = deadline;
-        windows::list(store, root)
+        windows::list(store, root, selected)
     }
 }
 

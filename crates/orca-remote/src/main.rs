@@ -96,6 +96,15 @@ impl DocPreview {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Read page title and icon metadata from an owner-approved local development service.
+    ProbePortPage {
+        #[arg(long)]
+        host: String,
+        #[arg(long,value_parser=clap::value_parser!(u16).range(1..))]
+        port: u16,
+        #[arg(long,value_parser=["http","https"])]
+        protocol: String,
+    },
     /// List owned TCP listeners in explicitly shared worktrees, optionally filtering by repository ID.
     WorkspacePorts {
         #[arg(long, allow_hyphen_values = true)]
@@ -1255,6 +1264,15 @@ async fn run(cli: Cli) -> Result<bool> {
         },
         Action::AutomaticWorkStatus => RuntimeRequest::AutomaticWorkStatus,
         Action::AutomaticWorkResume => RuntimeRequest::AutomaticWorkResume,
+        Action::ProbePortPage {
+            host,
+            port,
+            protocol,
+        } => RuntimeRequest::ProbePortPage {
+            host,
+            port,
+            protocol,
+        },
         Action::WorkspacePorts { repo } => RuntimeRequest::WorkspacePorts { repo },
         Action::WorkspaceHostPorts { worktree } => RuntimeRequest::WorkspaceHostPorts { worktree },
         Action::HostMemory => RuntimeRequest::HostMemory,

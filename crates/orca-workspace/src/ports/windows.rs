@@ -109,12 +109,12 @@ fn sockets(ipv6: bool, class: TCP_TABLE_CLASS) -> io::Result<Vec<Socket>> {
     Err(io::Error::other("TCP table changed too frequently"))
 }
 
-fn pin(pid: u32) -> Option<OwnedHandle> {
+pub(super) fn pin(pid: u32) -> Option<OwnedHandle> {
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
     (!h.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(h) })
 }
 
-fn alive(handle: &OwnedHandle) -> bool {
+pub(super) fn alive(handle: &OwnedHandle) -> bool {
     unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
 }
 
@@ -285,8 +285,12 @@ fn snapshot(store: &Store, root: &Path, wanted: Option<(u32, u16)>) -> io::Resul
     })
 }
 
-pub(super) fn list(store: &Store, root: &Path) -> io::Result<BTreeSet<Listener>> {
-    Ok(snapshot(store, root, None)?.rows)
+pub(super) fn list(
+    store: &Store,
+    root: &Path,
+    wanted: Option<(u32, u16)>,
+) -> io::Result<BTreeSet<Listener>> {
+    Ok(snapshot(store, root, wanted)?.rows)
 }
 
 pub fn check(
@@ -337,14 +341,7 @@ pub fn check(
                     if !alive(handle) {
                         break;
                     }
-                    confirmed = sockets(addr.is_ipv6(), TCP_TABLE_OWNER_PID_CONNECTIONS)?
-                        .iter()
-                        .any(|s| {
-                            s.pid == pid
-                                && s.state == MIB_TCP_STATE_ESTAB as u32
-                                && s.local == addr
-                                && s.peer == peer
-                        });
+                    confirmed = owns_connection(pid, addr, peer)?;
                     if confirmed {
                         break;
                     }
@@ -378,6 +375,17 @@ pub fn check(
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Loopback HTTP probe timed out"))?
     })?;
     Ok((addr, line))
+}
+
+pub(super) fn owns_connection(pid: u32, addr: SocketAddr, peer: SocketAddr) -> io::Result<bool> {
+    Ok(sockets(addr.is_ipv6(), TCP_TABLE_OWNER_PID_CONNECTIONS)?
+        .iter()
+        .any(|s| {
+            s.pid == pid
+                && s.state == MIB_TCP_STATE_ESTAB as u32
+                && s.local == addr
+                && s.peer == peer
+        }))
 }
 
 #[cfg(test)]

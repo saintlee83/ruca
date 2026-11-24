@@ -137,6 +137,11 @@ pub enum RuntimeRequest {
     AutomaticWorkStatus,
     AutomaticWorkResume,
     HostPlatform,
+    ProbePortPage {
+        host: String,
+        port: u16,
+        protocol: String,
+    },
     WorkspacePorts {
         repo: Option<String>,
     },
@@ -741,6 +746,14 @@ impl RuntimeRequest {
             }
             Self::AutomaticWorkStatus => ("runtime.automaticWork.status", None),
             Self::AutomaticWorkResume => ("runtime.automaticWork.resume", None),
+            Self::ProbePortPage {
+                host,
+                port,
+                protocol,
+            } => (
+                "workspacePorts.probePage",
+                Some(serde_json::json!({"host":host,"port":port,"protocol":protocol})),
+            ),
             Self::WorkspacePorts { repo } => {
                 let mut params = serde_json::json!({});
                 if let Some(repo) = repo {

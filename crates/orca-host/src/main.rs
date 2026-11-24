@@ -196,6 +196,14 @@ struct Args {
     /// Share the current user's TCP listeners in this exact registered worktree with runtime clients.
     #[arg(long, value_name = "WORKTREE")]
     share_ports: Vec<PathBuf>,
+    /// Permit a page probe to this exact running local service. Repeat with another URL path to allow a redirect or icon.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[arg(long,num_args=3,value_names=["WORKTREE","PID","LOOPBACK_URL"])]
+    probe_port_page: Vec<String>,
+    /// Pin the SHA-256 DER leaf certificate of an authorized HTTPS listener.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[arg(long,num_args=3,value_names=["PID","PORT","SHA256"])]
+    probe_port_cert: Vec<String>,
     /// Permit bounded byte-range reads in this registered worktree. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_binary_files: Vec<PathBuf>,
@@ -330,6 +338,8 @@ struct Host {
     share_chat_attachments: Vec<uuid::Uuid>,
     sparse_edits: repo_settings::Grants,
     base_edits: repo_settings::Grants,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    page_probes: ports::page::Pages,
     port_scans: ports::Grants,
     diagnostics: shares::Shares,
     removal_previews: nested_worktrees::Previews,
@@ -1013,6 +1023,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.removal_previews.query(&worker.store, &params);
                 }
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                if method == "workspacePorts.probePage" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.page_probes.probe(&worker.store, &params);
+                }
                 if matches!(
                     method.as_str(),
                     "workspacePorts.scan" | "workspacePorts.scanHost"
@@ -1600,6 +1617,14 @@ async fn serve_host(
     credentials.extend(ssh_moves.credentials().map(Some));
     let credentials = credentials.as_slice();
     let watches = files::watch::Grants::open(&store, &args.watch_files, credentials)?;
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let page_probes = ports::page::Pages::open(
+        &store,
+        &args.probe_port_page,
+        &args.probe_port_cert,
+        credentials,
+    )
+    .await?;
     let port_scans = ports::Grants::open(&store, &args.share_ports, credentials)?;
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
     let detected_worktrees =
@@ -1737,6 +1762,8 @@ async fn serve_host(
             .then(memory::Memory::new)
             .transpose()?,
         diagnostics,
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        page_probes,
         port_scans,
         removal_previews,
         detected_worktrees,

@@ -24,45 +24,7 @@ pub(super) struct Target([u32; 8]);
 #[cfg(target_os = "macos")]
 impl Target {
     pub fn open(pid: i32) -> io::Result<Self> {
-        unsafe extern "C" {
-            static mach_task_self_: libc::mach_port_t;
-            fn task_name_for_pid(
-                task: libc::mach_port_t,
-                pid: libc::pid_t,
-                port: *mut libc::mach_port_t,
-            ) -> libc::kern_return_t;
-            fn mach_port_deallocate(
-                task: libc::mach_port_t,
-                port: libc::mach_port_t,
-            ) -> libc::kern_return_t;
-        }
-        let task = unsafe { mach_task_self_ };
-        let mut port = 0;
-        let result = unsafe { task_name_for_pid(task, pid, &mut port) };
-        if result != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("Cannot identify process {pid} (Mach error {result})"),
-            ));
-        }
-        const TASK_AUDIT_TOKEN: u32 = 15;
-        let mut token = [0u32; 8];
-        let mut count = token.len() as libc::mach_msg_type_number_t;
-        let status = unsafe {
-            libc::task_info(
-                port,
-                TASK_AUDIT_TOKEN,
-                token.as_mut_ptr().cast(),
-                &mut count,
-            )
-        };
-        unsafe { mach_port_deallocate(task, port) };
-        if status != 0 || count != token.len() as u32 {
-            return Err(io::Error::other(format!(
-                "Cannot read process identity (Mach error {status})"
-            )));
-        }
-        Ok(Self(token))
+        orca_workspace::ports::audit_token(pid).map(Self)
     }
 
     pub fn terminate(&mut self) -> io::Result<()> {

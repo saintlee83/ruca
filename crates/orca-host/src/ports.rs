@@ -1,4 +1,6 @@
 //! Read-only, account- and checkout-scoped TCP listener observations.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(super) mod page;
 use crate::{
     catalog::{repo_id, worktree_name},
     files,

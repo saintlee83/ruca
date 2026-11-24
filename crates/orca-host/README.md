@@ -550,7 +550,25 @@ Start `ruca-host --share-ports WORKTREE` with the exact registered checkout that
 
 Rows identify the listening PID, port, bound and connect addresses, and the selected worktree. Wildcard binds use `localhost` as their connect host. The protocol hint comes from the port number. The host compares two OS snapshots, filters by its own account and visible worktree cwd, and verifies the catalog registration, checkout identity and protected directories before returning results. Empty successful scans return `ports: []`. An unavailable OS observer adds `unavailableReason`. Limits are 16 worktree grants, one active scan and 512 response rows. Re-registering a removed project requires a new grant.
 
-On macOS and Linux the observer uses `lsof`. On Windows it uses the IPv4/IPv6 TCP owner tables and checks the Windows user and process cwd on local disks. Mobile credentials have no port scan grant. This read-only API omits external and container rows, process command lines and terminal-advertised URLs. The local owner CLI retains its `ruca ports list` and loopback HTTP check.
+On macOS and Linux the observer uses `lsof`. On Windows it uses the IPv4/IPv6 TCP owner tables and checks the Windows user and process cwd on local disks. Mobile credentials have no port scan grant. This read-only scan omits external and container rows, process command lines and terminal-advertised URLs. The local owner CLI retains its `ruca ports list` and loopback HTTP check.
+
+### Probe a development server's page
+
+Start the development server first. Record its PID and listening port with `ruca ports list --worktree WORKTREE`, then start the host with a separate page grant.
+
+```sh
+ruca-host --pairing-file /private/run/runtime.link \
+  --probe-port-page /projects/demo 12345 http://127.0.0.1:3000/ \
+  --probe-port-page /projects/demo 12345 http://127.0.0.1:3000/docs
+ruca-remote --pairing-file /private/run/runtime.link \
+  probe-port-page --host 127.0.0.1 --port 3000 --protocol http
+```
+
+`workspacePorts.probePage` accepts exactly `host`, `port` and `protocol`. It returns `{"kind":"page","title":…,"faviconDataUrl":…}` for a successful HTML page, or `{"kind":"not-page"}` for an unavailable or unsuitable response. Both metadata fields can be null. Use `ruca-remote --ssh HOST --pairing-file LINK probe-port-page …` to probe on the paired host over SSH. Listing ports and probing pages require independent host grants. The host rejects mobile pairings for either operation. Restart the host with the new PID to authorize a replacement server.
+
+Approve the root URL for each origin, including its address family. Bracketed IPv6 URLs use `http://[::1]:PORT/`. The host permits only loopback and maps wildcard address aliases to the corresponding loopback address. It verifies the current user's process, exact registered checkout, listening port and ownership of both ends' address tuple before sending HTTP or TLS. The host sends GETs for the root and the default `/favicon.ico`. Repeat the page grant with an exact public path to permit a same-origin redirect or linked icon. Query strings, fragments, hidden path components, alternative origins and unapproved paths are excluded. The request has no cookie, authorization header or proxy route.
+
+For HTTPS, pass a root `https://…` page grant and `--probe-port-cert PID PORT SHA256` where the digest is the 64 hexadecimal digits of the server's DER-encoded leaf certificate. A pinned self-signed certificate is supported. A server that hands its accepted socket to another process requires a different process ownership model. Connections use a 1.5-second deadline, at most three same-origin redirects, a 256 KiB HTML prefix and a 64 KiB icon limit. Titles are capped at 120 UTF-16 units. Recognized PNG, JPEG, GIF, WebP and ICO raster images can be returned as data URLs. Scripts, active SVG and remote image URLs are excluded.
 
 ## Saved runtime environments and workspace references
 

@@ -1396,6 +1396,9 @@ mod chat_image;
 mod doc_preview;
 #[path = "paired/file_inspection.rs"]
 mod file_inspection;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[path = "paired/port_page.rs"]
+mod port_page;
 #[path = "paired/ports.rs"]
 mod ports;
 

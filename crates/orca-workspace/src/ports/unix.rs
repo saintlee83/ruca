@@ -8,14 +8,14 @@ use std::{
 };
 use tokio::io::AsyncReadExt;
 
-fn record(data: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+pub(super) fn record(data: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
     data.split(|&b| b == 0).filter_map(|f| {
         let f = f.strip_prefix(b"\n").unwrap_or(f);
         let (field, data) = f.split_first()?;
         Some((*field, data))
     })
 }
-async fn lsof(args: &[&str]) -> io::Result<Vec<u8>> {
+pub(super) async fn lsof(args: &[&str]) -> io::Result<Vec<u8>> {
     let mut child = tokio::process::Command::new("lsof")
         .args(["-w", "-nP", "-a"])
         .args(args)
@@ -91,8 +91,16 @@ fn current_directory(_pid: u32, display: &[u8]) -> Option<PathBuf> {
 }
 
 pub async fn processes(root: &Path) -> io::Result<BTreeMap<u32, PathBuf>> {
+    working_directories(root, None).await
+}
+async fn working_directories(root: &Path, pid: Option<u32>) -> io::Result<BTreeMap<u32, PathBuf>> {
     let uid = unsafe { libc::getuid() }.to_string();
-    let dirs = lsof(&["-u", &uid, "-d", "cwd", "-F0pn"]).await?;
+    let pid = pid.map(|p| p.to_string());
+    let mut args = vec!["-u", &uid, "-d", "cwd", "-F0pn"];
+    if let Some(s) = pid.as_deref() {
+        args.extend(["-p", s]);
+    }
+    let dirs = lsof(&args).await?;
     let mut cwd = BTreeMap::new();
     let mut current = None;
     for (field, v) in record(&dirs) {
@@ -115,9 +123,12 @@ pub async fn processes(root: &Path) -> io::Result<BTreeMap<u32, PathBuf>> {
     }
     Ok(cwd)
 }
-pub(super) async fn list(root: &Path) -> io::Result<BTreeSet<Listener>> {
+pub(super) async fn list(
+    root: &Path,
+    wanted: Option<(u32, u16)>,
+) -> io::Result<BTreeSet<Listener>> {
     let uid = unsafe { libc::getuid() }.to_string();
-    let cwd = processes(root).await?;
+    let cwd = working_directories(root, wanted.map(|(pid, _)| pid)).await?;
     let pids: Vec<_> = cwd.keys().map(ToString::to_string).collect();
     let mut rows = BTreeSet::new();
     for group in pids.chunks(128) {
@@ -136,6 +147,7 @@ pub(super) async fn list(root: &Path) -> io::Result<BTreeSet<Listener>> {
                         && let Some((host, port)) =
                             std::str::from_utf8(v).ok().and_then(|v| v.rsplit_once(':'))
                         && let Ok(port) = port.parse::<u16>()
+                        && wanted.is_none_or(|v| v == (pid, port))
                     {
                         rows.insert(Listener {
                             pid,
