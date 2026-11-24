@@ -162,7 +162,7 @@ HP|Orca 클라우드 계정 로그인·조직 선택과 세션 구독|orcaAccoun
 HP|작업공간 정리·오래된 이력 용량 확인과 회수|workspaceCleanup:codexHistoryDiskUsage,preview,releaseCodexHistoryDiskUsage,report,runNow,scan|projects,cli|보관된 Git 체크아웃의 크기와 제거 조건을 검사하고 명시한 HEAD로 제거한다. 선택한 Codex 홈에서 세션·보관 이력의 파일 수와 길이를 조회하고, rollout 전용 집계에서는 하드링크를 한 번만 세며 Unix의 할당 용량을 확인한다. 소유자가 용량 조회를 허용한 홈은 직접·SSH에서도 측정하고, 연결별 소비자가 조회를 취소하면 남은 소비자에게 결과를 전달한다. 페어링·SSH에서 공유 체크아웃의 변경·미푸시 작업·실행 중인 세션·미저장 편집기 보고를 결합해 정리 규칙을 미리 평가한다. 자동 회수와 이력 삭제는 남아 있다.
 HP|호스트 사용량 통계·메모리 진단과 환경 검사|usage:* diagnostics:* environment:*|cli,usage,targets|로컬 doctor는 OS·CPU·도구·프로필을 보고한다. 지정한 워크트리에서는 매니페스트별 필수 명령과 볼륨 여유 공간을 검사하며, 별도 권한을 준 페어링·SSH 사용자도 호스트에서 같은 항목을 진단한다. 운영자가 메모리를 공유하면 호스트 프로세스의 CPU·상주 메모리와 최근 60개 표본, OS 메모리·CPU 수·부하를 조회한다. 워크트리·에이전트별 집계, 장기 사용량 추세와 정리 정책이 남아 있다.
 HP|관리 스킬 탐색·설치·공유와 번들 업데이트|skills:*|skills,cli|등록된 작업공간에서 로컬 스킬 번들을 검사·설치·갱신·제거하고 상태를 확인한다. 해시를 검사해 사용자가 편집한 파일을 보호한다. 원격 카탈로그·공유와 청크 업로드는 남아 있다.
-HP|아티팩트 게시·공유·수정과 공유 철회|artifacts:*|artifacts,host|로컬에서 스냅샷을 게시·갱신·철회하고 권한이 있는 런타임에서 목록·본문 청크를 읽는다. 익명 클라우드 링크·호스팅 렌더링·링크 만료가 남아 있다.
+HP|아티팩트 게시·공유·수정과 공유 철회|artifacts:*|artifacts,host|로컬에서 스냅샷을 게시·갱신·철회하고 권한이 있는 런타임에서 목록·본문 청크를 읽는다. 소유자가 전용 HTTP 서버를 열면 익명 링크에서 Markdown·HTML을 렌더링하며, 만료·철회·재발급과 등록 해제를 즉시 반영한다. 외부 클라우드 게시 및 운영 호스팅은 남아 있다.
 HP|로컬 플러그인 설치·워커 명령·이벤트와 설정 저장|plugins:install,uninstall,list,invokeCommand,devEmit|worker,cli|패키지 스냅샷·상대 ES 모듈·제한된 SDK를 지원한다. 전체 Node·네트워크·파일시스템 SDK는 남아 있다.
 HP|플러그인 카탈로그 유통·동의·업데이트와 개발 수명 주기|plugins:catalog*,consent,update,devLoad,devUnload,devInspect,devHook,devRequest|worker,cli|로컬 패키지와 설치된 워커를 검사하고 검토한 SHA-256으로 재활성화한다. 원격 카탈로그 배포, 공급자 업데이트와 전체 개발 호스트는 남아 있다.
 HP|서명 업데이트 확인·다운로드와 설치|updater:*|update,build|관리자 피드에서 매니페스트 서명과 바이트 지문을 검증한다. 자동 설치·재시작 수명 주기는 남아 있다.
