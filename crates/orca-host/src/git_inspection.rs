@@ -40,7 +40,7 @@ pub(super) struct Pinned {
     objects: Handle,
     snapshots: std::sync::Mutex<VecDeque<Snapshot>>,
     submodules: Vec<local::Submodule>,
-    stats: std::sync::OnceLock<Box<orca_workspace::index::status::lines::Cache>>,
+    reads: std::sync::OnceLock<Box<orca_workspace::index::status::lines::Cache>>,
 }
 pub(super) struct Grants(Vec<Pinned>);
 
@@ -111,7 +111,7 @@ impl Pinned {
             objects: Handle::from_path(common.join("objects"))?,
             snapshots: Default::default(),
             submodules: Vec::new(),
-            stats: Default::default(),
+            reads: Default::default(),
             share,
         };
         pin.repository().map_err(|_| {
@@ -269,12 +269,12 @@ impl Grants {
             "git.localBranches" => branches(&repo),
             "git.refs" => history::refs(&repo, p),
             "git.branchCompare" => {
-                let tier = match p["admissionTier"].as_str() {
-                    Some(t @ ("status" | "background")) => t,
-                    _ => "interactive",
-                };
+                let tier = p["admissionTier"]
+                    .as_str()
+                    .filter(|v| matches!(*v, "status" | "background"))
+                    .unwrap_or("interactive");
                 let _slot = pin
-                    .stats
+                    .reads
                     .get_or_init(Default::default)
                     .admit(Some(tier))
                     .map_err(|_| ("git_busy", "The selected worktree's Git read queue is busy"))?;

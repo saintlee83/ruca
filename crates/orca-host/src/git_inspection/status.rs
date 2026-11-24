@@ -139,7 +139,7 @@ pub(super) fn detailed(
         .iter()
         .flat_map(|g| &g.0)
         .find(|s| s.path == pin.share.path && search.allowed.contains(&s.id));
-    let cache = pin.stats.get_or_init(Default::default);
+    let cache = pin.reads.get_or_init(Default::default);
     let _slot = cache.admit(p["admissionTier"].as_str()).map_err(|_| {
         (
             "git_busy",
