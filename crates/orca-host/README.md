@@ -341,6 +341,12 @@ Start the host with `--share-session-search` to let paired runtimes search the e
 
 Use `--path /absolute/workspace --scope-only` for a directory and its children. Supply the previous `--after-fingerprint` to retrieve only changes, or add `--force` to refresh the full body. Rows identify a stored chat with `ruca-session://chat/UUID`. Times and message counts follow the stored turns. The store currently records no provider token totals or child transcript counts.
 
+## Prepare a saved conversation for handoff
+
+Grant `--prepare-session-handoff CHAT_ID` to let a paired client prepare a full transcript on the host. Use the logical `filePath` from a shared history row with `ruca-remote --environment lab session-handoff ruca-session://chat/CHAT_ID --agent claude`. Add `--prompts` for focused and full continuation text. The host uses the stored title, directory and conversation, and checks any supplied native session ID. A handoff grant is independent from listing and searching chats.
+
+Owners can run `ruca-session chat prepare-handoff CHAT_ID --prompts`. Each chat has one atomically refreshed JSON file in the profile's private `shared-handoffs` directory. Full captures support 50,000 turns and 64 MiB of stored text. Over-limit records support focused prompts from the five visible preview messages. A later publication removes other snapshots older than seven days and reclaims snapshots over an hour old if the folder exceeds 1 GiB. The owner command `chat handoff --full` still produces an independent export.
+
 ## Read session titles
 
 Use `ruca-session chat titles --agent claude SESSION_ID` to read names from the owner's stored history. The same command accepts Codex and batches of up to 64 IDs. A result includes the session ID, the title, and a `kind` of `named` or `fallback`. A fallback uses a short excerpt from the first visible user prompt.

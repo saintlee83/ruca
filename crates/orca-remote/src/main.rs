@@ -250,6 +250,18 @@ enum Action {
         #[arg(long)]
         disable: bool,
     },
+    /// Prepare a saved history row for handoff on its execution host.
+    SessionHandoff {
+        /// Logical filePath returned by history-sessions.
+        file_path: String,
+        #[arg(long,value_parser=["claude","codex","gemini","opencode","opencode2"])]
+        agent: String,
+        #[arg(long)]
+        session_id: Option<String>,
+        /// Return focused and full continuation prompts.
+        #[arg(long)]
+        prompts: bool,
+    },
     /// List the saved history rows this host shares, including their five most recent messages.
     HistorySessions {
         #[arg(long, conflicts_with="unlimited",value_parser=clap::value_parser!(u16).range(..=2000))]
@@ -1642,6 +1654,23 @@ async fn run(cli: Cli) -> Result<bool> {
             } else {
                 RuntimeRequest::SessionSearchStatus
             }
+        }
+        Action::SessionHandoff {
+            file_path,
+            agent,
+            session_id,
+            prompts,
+        } => {
+            let mut params = serde_json::json!({"agent":agent,"filePath":file_path});
+            if let Some(id) = session_id {
+                params["sessionId"] = id.into();
+            }
+            if prompts {
+                params["title"] = "".into();
+                params["cwd"] = serde_json::Value::Null;
+                params["previewMessages"] = serde_json::json!([]);
+            }
+            RuntimeRequest::SessionHandoff { params, prompts }
         }
         Action::HistorySessions {
             limit,

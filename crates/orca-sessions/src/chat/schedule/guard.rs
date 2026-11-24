@@ -4,7 +4,7 @@ use crate::{chat::Chats, db_err, invalid, now, private};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{self, Read, Seek, Write},
     path::Path,
     sync::OnceLock,
@@ -35,7 +35,7 @@ fn os_boot() -> Option<Uuid> {
     #[cfg(target_os = "linux")]
     {
         Uuid::parse_str(
-            fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
                 .ok()?
                 .trim(),
         )
@@ -78,47 +78,7 @@ fn lock_slot(root: &Path, slot: u32, create: bool) -> io::Result<Option<File>> {
     } else {
         private::existing_directory(&dir)?;
     }
-    let mut options = File::options();
-    options.read(true).write(true).create(create);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(dir.join(format!("{slot}.lock")))?;
-    let metadata = file.metadata()?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(invalid("Invalid scheduler ownership file"));
-        }
-    }
-    if !metadata.is_file() {
-        return Err(invalid("Invalid scheduler ownership file"));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.nlink() != 1
-            || metadata.uid() != unsafe { libc::geteuid() }
-            || metadata.mode() & 0o077 != 0
-        {
-            return Err(invalid("Scheduler ownership file is not private"));
-        }
-    }
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(fs::TryLockError::WouldBlock) => Ok(None),
-        Err(fs::TryLockError::Error(e)) => Err(e),
-    }
+    private::try_lock(&dir.join(format!("{slot}.lock")), create)
 }
 
 // Caller holds the profile SQLite writer lock. A live competitor can never be retired.
@@ -314,7 +274,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let store = Store::at(&dir.path().join("profile")).unwrap();
         (dir, store)

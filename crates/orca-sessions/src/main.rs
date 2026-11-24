@@ -195,6 +195,12 @@ enum ChatAction {
         #[arg(long)]
         wait: bool,
     },
+    /// Prepare the latest host-local handoff file or continuation prompts from one saved chat.
+    PrepareHandoff {
+        id: Uuid,
+        #[arg(long)]
+        prompts: bool,
+    },
     /// List saved history with recent message previews and a conditional freshness fingerprint.
     VaultList {
         #[arg(long, conflicts_with="unlimited",value_parser=clap::value_parser!(u16).range(..=2000))]
@@ -293,6 +299,10 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
         } => println!(
             "{}",
             chats.create_with_account(&cwd, provider, account.as_deref())?
+        ),
+        ChatAction::PrepareHandoff { id, prompts } => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.history_handoff(id, None, None, prompts)?)?
         ),
         ChatAction::VaultList {
             limit,

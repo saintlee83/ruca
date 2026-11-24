@@ -1,4 +1,5 @@
 //! Owner-only search and handoff of text already stored in this profile.
+pub mod handoff;
 pub mod listing;
 pub mod runtime_search;
 mod search_control;
@@ -240,6 +241,15 @@ impl Chats {
     }
 
     pub fn handoff_snapshot(&self, chat: Uuid, scope: HandoffScope) -> io::Result<Handoff> {
+        self.write_handoff(chat, scope, None)
+    }
+
+    fn write_handoff(
+        &self,
+        chat: Uuid,
+        scope: HandoffScope,
+        shared_folder: Option<&Path>,
+    ) -> io::Result<Handoff> {
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
         let header = self.info(chat)?;
         let (settled,unfinished):(u64,u64)=tx.query_row(
@@ -273,9 +283,16 @@ impl Chats {
         if included == 0 {
             return Err(invalid("No eligible turns are available to hand off"));
         }
-        let dir = self.store.root.join("handoffs");
+        let dir = shared_folder
+            .map(Path::to_owned)
+            .unwrap_or_else(|| self.store.root.join("handoffs"));
         private::directory(&dir)?;
-        let path = dir.join(format!("{}.json", Uuid::new_v4()));
+        let name = if shared_folder.is_some() {
+            chat
+        } else {
+            Uuid::new_v4()
+        };
+        let path = dir.join(format!("{name}.json"));
         let mut file = tempfile::NamedTempFile::new_in(&dir)?;
         let snapshot = Snapshot {
             version: 1,
@@ -294,7 +311,11 @@ impl Chats {
         serde_json::to_writer(file.as_file_mut(), &snapshot)?;
         tx.commit().map_err(db_err)?;
         file.as_file().sync_all()?;
-        file.persist_noclobber(&path).map_err(|e| e.error)?;
+        if shared_folder.is_some() {
+            file.persist(&path).map_err(|e| e.error)?;
+        } else {
+            file.persist_noclobber(&path).map_err(|e| e.error)?;
+        }
         let location = path.to_str().map_or_else(
             || "named in the snapshot field".into(),
             |s| format!("at {s}"),

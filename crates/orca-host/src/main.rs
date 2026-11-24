@@ -20,6 +20,7 @@ mod peer_mail;
 mod ports;
 mod relay;
 mod repo_settings;
+mod session_handoff;
 mod session_search;
 mod shares;
 mod shells;
@@ -222,6 +223,9 @@ struct Args {
     /// Allow paired runtimes to enable or disable indexing of the profile's stored history.
     #[arg(long)]
     manage_session_search: bool,
+    /// Let paired runtimes prepare a full local handoff snapshot and prompts for this saved chat.
+    #[arg(long, value_name = "CHAT_ID")]
+    prepare_session_handoff: Vec<uuid::Uuid>,
     /// Share this saved chat's history row, including its workspace, title and recent messages.
     #[arg(long, value_name = "CHAT_ID")]
     share_session_history: Vec<uuid::Uuid>,
@@ -413,6 +417,7 @@ struct Host {
     share_session_search: bool,
     manage_session_search: bool,
     share_session_titles: Vec<uuid::Uuid>,
+    prepare_session_handoff: Vec<uuid::Uuid>,
     share_session_history: Vec<uuid::Uuid>,
     share_server_asks: Vec<uuid::Uuid>,
     decide_server_asks: Vec<uuid::Uuid>,
@@ -508,6 +513,16 @@ impl Host {
 }
 
 type Socket = orca_relay_client::Socket;
+
+impl Host {
+    fn accepts_large_requests(&self) -> bool {
+        self.formatters.enabled()
+            || self.cleanup.enabled()
+            || !self.prepare_session_handoff.is_empty()
+            || !self.share_session_history.is_empty()
+            || !self.share_session_titles.is_empty()
+    }
+}
 
 const SMALL_FRAME: usize = 64 * 1024;
 // The encrypted, padded base64 representation of a bounded 4 MiB paired JSON document.
@@ -619,7 +634,7 @@ async fn authenticate(
 
 async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
     // A 128 KiB UTF-8 edit can expand sixfold in JSON and again under base64 encryption.
-    let limit = if host.formatters.enabled() || host.cleanup.enabled() {
+    let limit = if host.accepts_large_requests() {
         LARGE_RPC_FRAME
     } else if host.edits.is_empty()
         && host.uploads.is_empty()
@@ -659,7 +674,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     } else {
         SMALL_FRAME
     };
-    let limit = if device.is_none() && (host.formatters.enabled() || host.cleanup.enabled()) {
+    let limit = if device.is_none() && host.accepts_large_requests() {
         LARGE_RPC_FRAME
     } else {
         ordinary_limit
@@ -744,6 +759,11 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             .to_owned();
         ensure!(
             frame.len() <= ordinary_limit
+                || (method == "aiVault.prepareSessionHandoffPrompt"
+                    && !host.prepare_session_handoff.is_empty())
+                || (method == "aiVault.listSessions" && !host.share_session_history.is_empty())
+                || (method == "aiVault.resolveSessionTitles"
+                    && !host.share_session_titles.is_empty())
                 || (method == "files.formatText" && host.formatters.enabled())
                 || (host.cleanup.enabled()
                     && matches!(
@@ -1135,6 +1155,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return session_search::query(&worker, &method, params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "aiVault.prepareSessionHandoff" | "aiVault.prepareSessionHandoffPrompt"
+                ) {
+                    if caller.is_some() || worker.prepare_session_handoff.is_empty() {
+                        return Err(shares::DENIED);
+                    }
+                    return session_handoff::query(&worker, &method, &params);
                 }
                 if method == "aiVault.listSessions" {
                     if caller.is_some() || worker.share_session_history.is_empty() {
@@ -1670,10 +1699,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if worker.manage_session_search {
                             caps.push(json!("aiVault.setSearchEnabled.v1"));
                         }
+                        if !worker.prepare_session_handoff.is_empty() {
+                            caps.push(json!("aiVault.session-handoff.v1"));
+                        }
                         if !worker.share_session_history.is_empty() {
+                            caps.push(json!("aiVault.v1"));
                             caps.push(json!("aiVault.listSessions.v1"));
                         }
                         if !worker.share_session_titles.is_empty() {
+                            caps.push(json!("aiVault.session-titles.v1"));
                             caps.push(json!("aiVault.resolveSessionTitles.v1"));
                         }
                         if worker.browse_root.is_some() {
@@ -2213,6 +2247,7 @@ async fn serve_host(
         || !args.share_chat_attachments.is_empty()
         || !args.share_session_title.is_empty()
         || !args.share_session_history.is_empty()
+        || !args.prepare_session_handoff.is_empty()
     {
         let chats = orca_sessions::Store::at(store.profile_dir())?.chats()?;
         ensure!(
@@ -2230,10 +2265,15 @@ async fn serve_host(
             args.share_session_history.len() <= 64,
             "Share at most 64 history rows"
         );
+        ensure!(
+            args.prepare_session_handoff.len() <= 64,
+            "Select at most 64 chats for history handoff"
+        );
         for &id in args
             .share_chat_attachments
             .iter()
             .chain(&args.share_session_history)
+            .chain(&args.prepare_session_handoff)
         {
             chats.info(id)?;
         }
@@ -2284,6 +2324,7 @@ async fn serve_host(
         manage_session_search: args.manage_session_search,
         share_session_titles: args.share_session_title,
         share_session_history: args.share_session_history,
+        prepare_session_handoff: args.prepare_session_handoff,
         share_chat_attachments: args.share_chat_attachments,
         sparse_edits,
         base_edits,

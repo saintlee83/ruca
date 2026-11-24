@@ -301,9 +301,9 @@ async fn session_history_limits_previews_and_tracks_only_the_shared_list() -> Re
     let id = Uuid::new_v4();
     let file = data.path().join("transcript.jsonl");
     let body=(0..4).flat_map(|i| [
-        json!({"type":"user","timestamp":"2026-01-01T00:00:00.123Z","sessionId":id,
+        json!({"type":"user","timestamp":"2000-01-01T00:00:00.123Z","sessionId":id,
             "message":{"content":format!("<system-reminder>private<system-reminder>also</system-reminder>hidden</system-reminder>prompt {i}")}}),
-        json!({"type":"assistant","timestamp":"2026-01-01T00:00:01.123Z","sessionId":id,"message":{"content":format!("answer {i}")}})
+        json!({"type":"assistant","timestamp":"2000-01-01T00:00:01.123Z","sessionId":id,"message":{"content":format!("answer {i}")}})
     ]).map(|v|v.to_string()).collect::<Vec<_>>().join("\n");
     fs::write(&file, &body)?;
     let chat = chats.import(&file, Some(Provider::Claude), None, &child)?;
@@ -413,5 +413,111 @@ async fn session_history_limits_previews_and_tracks_only_the_shared_list() -> Re
     let changed = peer.call(method, json!({"afterFingerprint":fp})).await?;
     assert_ne!(changed["result"]["fingerprint"], *fp);
     assert_eq!(changed["result"]["sessions"][1]["title"], "renamed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_handoff_matches_the_granted_row_and_reuses_one_private_snapshot() -> Result<()> {
+    let data = history_tempdir()?;
+    let profile = data.path().join("profile");
+    let chats = Sessions::at(&profile)?.chats()?;
+    let native = Uuid::new_v4();
+    let file = data.path().join("archive.jsonl");
+    let text =
+        |s: &str| json!({"type":"user","sessionId":native,"message":{"content":s}}).to_string();
+    fs::write(&file, text("the real request"))?;
+    let chat = chats.import(&file, Some(Provider::Claude), None, data.path())?;
+    let other = chats.create(data.path(), Provider::Codex)?;
+    let link = profile.join("access");
+    let mobile = profile.join("mobile");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.arg("--prepare-session-handoff")
+        .arg(chat.to_string())
+        .arg("--share-session-history")
+        .arg(other.to_string());
+    let _host = start_command(cmd, &profile, "127.0.0.1:0", &link, Some(&mobile), &[])?;
+    let mut peer = Peer::open(&link).await?;
+    let make = "aiVault.prepareSessionHandoff";
+    let prompt = "aiVault.prepareSessionHandoffPrompt";
+    let request = json!({"filePath":format!("ruca-session://chat/{chat}"),"agent":"claude","sessionId":native});
+    let reply = peer.call(make, request.clone()).await?;
+    let path = PathBuf::from(reply["result"]["transcriptPath"].as_str().unwrap());
+    let content = || -> Result<Value> { Ok(serde_json::from_reader(fs::File::open(&path)?)?) };
+    assert!(path.is_absolute() && path.starts_with(profile.canonicalize()?));
+    assert_eq!(
+        content()?["turns"][0]["messages"][0]["text"],
+        "the real request"
+    );
+    let mut hints = request.clone();
+    hints["title"] = "untrusted pretend title".into();
+    hints["cwd"] = "/untrusted/catalog".into();
+    hints["previewMessages"] = json!([{"role":"user","text":"spoofed client text"}]);
+    let prompts = peer.call(prompt, hints.clone()).await?["result"].clone();
+    for mode in ["focused", "full"] {
+        let s = prompts[mode].as_str().unwrap();
+        assert!(s.contains("the real request") && s.contains(&serde_json::to_string(&path)?));
+        assert!(!s.contains("untrusted") && !s.contains("spoofed"));
+    }
+    let private = peer.call("aiVault.listSessions", json!({})).await?;
+    assert_eq!(private["result"]["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        private["result"]["sessions"][0]["sessionId"],
+        other.to_string()
+    );
+    for (key, value) in [
+        ("filePath", json!(file)),
+        ("filePath", json!(format!("ruca-session://chat/{other}"))),
+        ("sessionId", json!("wrong")),
+        ("agent", json!("codex")),
+    ] {
+        let mut denied = request.clone();
+        denied[key] = value;
+        assert_eq!(
+            peer.call(make, denied).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    hints["previewMessages"] = json!([{"role":"bad-role","text":"x"}]);
+    assert_eq!(
+        peer.call(prompt, hints).await?["error"]["code"],
+        "invalid_params"
+    );
+    let mut phone = Peer::authenticate(
+        orca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    assert_eq!(
+        phone.call(make, request.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let dir = path.parent().unwrap();
+    let lock = fs::File::options()
+        .write(true)
+        .read(true)
+        .open(dir.join(".publish.lock"))?;
+    lock.lock()?;
+    assert_eq!(
+        peer.call(make, request.clone()).await?["error"]["code"],
+        "session_handoff_busy"
+    );
+    drop(lock);
+    fs::write(
+        &file,
+        format!("{}\n{}", text("the real request"), text("new second turn")),
+    )?;
+    assert_eq!(
+        chats.import(&file, Some(Provider::Claude), None, data.path())?,
+        chat
+    );
+    assert_eq!(peer.call(make, request).await?["result"], reply["result"]);
+    assert_eq!(content()?["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        fs::read_dir(dir)?
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+            .count(),
+        1
+    );
     Ok(())
 }

@@ -203,6 +203,10 @@ pub enum RuntimeRequest {
     AutomaticWorkResume,
     HostPlatform,
     ListSessions(Value),
+    SessionHandoff {
+        params: Value,
+        prompts: bool,
+    },
     SearchSessions(Value),
     SessionSearchStatus,
     SetSessionSearchEnabled(bool),
@@ -986,6 +990,14 @@ impl RuntimeRequest {
                 Some(serde_json::json!({"worktree":worktree})),
             ),
             Self::HostMemory => ("diagnostics.memory", None),
+            Self::SessionHandoff { params, prompts } => (
+                if prompts {
+                    "aiVault.prepareSessionHandoffPrompt"
+                } else {
+                    "aiVault.prepareSessionHandoff"
+                },
+                Some(params),
+            ),
             Self::ListSessions(params) => ("aiVault.listSessions", Some(params)),
             Self::SearchSessions(params) => ("aiVault.searchSessions", Some(params)),
             Self::SessionSearchStatus => ("aiVault.searchStatus", Some(serde_json::json!({}))),
