@@ -232,3 +232,165 @@ fn update_at(
     }
     Ok(json!({"ok":true}))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::service_test::serve;
+    fn reply(v: Value) -> (u16, String) {
+        (200, v.to_string())
+    }
+    fn target() -> Value {
+        json!({"data":{"repository":{"id":"R1","nameWithOwner":"AcMe/Demo","issue":{"id":"I3","number":3,"viewerCanType":true,"repository":{"id":"R1"}},"issueTypes":{"nodes":[{"id":"T1","isEnabled":true}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}})
+    }
+    fn receipt(kind: Option<&str>) -> Value {
+        json!({"data":{"updateIssueIssueType":{"issue":{"id":"I3","number":3,"repository":{"id":"R1","nameWithOwner":"acme/demo"},"issueType":kind.map(|id|json!({"id":id}))}}}})
+    }
+    #[test]
+    fn selected_repository_issue_type_list_and_verified_old_schema() {
+        let field =
+            json!({"errors":[{"extensions":{"code":"undefinedField","fieldName":"issueTypes"}}]});
+        let repo = json!({"data":{"repository":{"id":"R","nameWithOwner":"acme/demo"}}});
+        let (value, req) = serve(vec![reply(field.clone()), reply(repo)], |root| {
+            list_at(
+                &format!("{root}/api/v3/repos/acme/demo"),
+                "acme/demo",
+                Some("qa"),
+            )
+        });
+        assert_eq!(value.unwrap(), json!({"ok":true,"types":[]}));
+        assert_eq!(req.len(), 2);
+        assert!(req.iter().all(|r| r.target == "/api/graphql"));
+        let mut wrong = target();
+        wrong["data"]["repository"]["nameWithOwner"] = json!("other/demo");
+        assert!(
+            serve(vec![reply(field), reply(wrong)], |root| list_at(
+                &format!("{root}/repos/acme/demo"),
+                "acme/demo",
+                Some("qa")
+            ))
+            .0
+            .is_err()
+        );
+        let errors = json!({"errors":[{"type":"FORBIDDEN"},{"extensions":{"code":"undefinedField","fieldName":"issueTypes"}}]});
+        assert!(
+            serve(vec![reply(errors)], |root| list_at(
+                &format!("{root}/repos/acme/demo"),
+                "acme/demo",
+                Some("qa")
+            ))
+            .0
+            .is_err()
+        );
+        let mut selected = target();
+        selected["data"]["repository"]["issueTypes"]["nodes"] = json!([null,{"id":"T","name":"Bug","description":"a defect","color":"RED"},{"id":"missing"}]);
+        let (value, req) = serve(vec![reply(selected)], |root| {
+            list_at(&format!("{root}/repos/acme/demo"), "acme/demo", Some("qa"))
+        });
+        assert_eq!(
+            value.unwrap()["types"],
+            json!([{"id":"T","name":"Bug","description":"a defect","color":"RED"}])
+        );
+        assert_eq!(req[0].target, "/graphql");
+    }
+    #[test]
+    fn issue_type_edit_requires_scope_permission_and_verified_receipt() {
+        for kind in [Some("T1"), None] {
+            let (res, requests) = serve(vec![reply(target()), reply(receipt(kind))], |root| {
+                update_at(
+                    &format!("{root}/repos/acme/demo"),
+                    "acme/demo",
+                    Some("qa"),
+                    3,
+                    kind,
+                    || Ok(()),
+                )
+            });
+            assert_eq!(res.unwrap(), json!({"ok":true}));
+            assert_eq!(
+                requests[1].payload["variables"],
+                json!({"issue":"I3","kind":kind})
+            );
+        }
+        for (pointer, bad) in [
+            ("/data/repository/nameWithOwner", json!("other/demo")),
+            ("/data/repository/issue/number", json!(10)),
+            ("/data/repository/issue/repository/id", json!("R2")),
+            ("/data/repository/issue/viewerCanType", json!(false)),
+            (
+                "/data/repository/issueTypes/nodes/0/isEnabled",
+                json!(false),
+            ),
+            ("/data/repository/issueTypes/nodes/0/id", json!("foreign")),
+        ] {
+            let mut data = target();
+            *data.pointer_mut(pointer).unwrap() = bad;
+            let (res, req) = serve(vec![reply(data)], |root| {
+                update_at(
+                    &format!("{root}/repos/acme/demo"),
+                    "acme/demo",
+                    Some("qa"),
+                    3,
+                    Some("T1"),
+                    || Ok(()),
+                )
+            });
+            assert!(res.is_err());
+            assert_eq!(req.len(), 1);
+        }
+        let mut changed = receipt(Some("T1"));
+        changed["data"]["updateIssueIssueType"]["issue"]["issueType"] = Value::Null;
+        assert!(
+            serve(vec![reply(target()), reply(changed)], |root| update_at(
+                &format!("{root}/repos/acme/demo"),
+                "acme/demo",
+                Some("qa"),
+                3,
+                Some("T1"),
+                || Ok(())
+            ))
+            .0
+            .is_err()
+        );
+    }
+    #[test]
+    fn paged_type_membership_and_revocation_before_mutation() {
+        let mut page = target();
+        page["data"]["repository"]["issueTypes"] =
+            json!({"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"next"}});
+        let (res, req) = serve(
+            vec![reply(page), reply(target()), reply(receipt(Some("T1")))],
+            |root| {
+                update_at(
+                    &format!("{root}/repos/acme/demo"),
+                    "acme/demo",
+                    Some("qa"),
+                    3,
+                    Some("T1"),
+                    || Ok(()),
+                )
+            },
+        );
+        assert!(res.is_ok());
+        assert_eq!(req[1].payload["variables"]["after"], "next");
+        let called = std::cell::Cell::new(false);
+        let (res, req) = serve(vec![reply(target())], |root| {
+            update_at(
+                &format!("{root}/repos/acme/demo"),
+                "acme/demo",
+                Some("qa"),
+                3,
+                None,
+                || {
+                    if called.replace(true) {
+                        Err(io::ErrorKind::PermissionDenied.into())
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+        });
+        assert!(res.is_err());
+        assert_eq!(req.len(), 1);
+    }
+}
