@@ -77,6 +77,9 @@ struct Args {
     /// Let runtime clients browse names and directory types under one local directory before registration.
     #[arg(long, value_name = "DIRECTORY")]
     share_browse_root: Option<PathBuf>,
+    /// Allow read-only cleanup scan and preview of this registered active or archived checkout.
+    #[arg(long)]
+    share_cleanup_worktree: Vec<PathBuf>,
     /// Share only aggregate rollout file counts and disk usage in this one Codex home.
     #[arg(long, value_name = "CODEX_HOME")]
     share_codex_history_usage: Option<PathBuf>,
@@ -332,6 +335,11 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Inspect checkout cleanup evidence and review rules on this machine.
+    Cleanup {
+        #[command(subcommand)]
+        command: git_inspection::cleanup::Owner,
+    },
     /// Initialize or inspect the stable public host identity used by the relay issuer.
     RelayIdentity,
     /// Send an authenticated introduction or manage this host's approval inbox.
@@ -426,6 +434,7 @@ struct Host {
     token: String,
     id: String,
     store: Store,
+    cleanup: git_inspection::cleanup::Grants,
     share_activity: bool,
     share_automatic_work: bool,
     allow_resume_automatic_work: bool,
@@ -657,6 +666,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let mut chat_upload = chat_upload::Session::default();
     let directory = host.directory_pages.connection();
     let mut presence = host.peer_desktops.as_ref().map(|r| r.session());
+    let cleanup_session = git_inspection::cleanup::Connection::new(&host.cleanup);
     let mut history_reads = history::Connection::default();
     let file_reads = Arc::new(files::Reads::default());
     let mut streams = terminal_stream::Streams::default();
@@ -762,6 +772,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 Err(shares::DENIED)
             } else {
                 host.ssh_targets.inspect(&method, &params).await
+            }
+        } else if method == "workspaceCleanup.reportUnsavedEditors" {
+            if caller.is_some() {
+                Err(shares::DENIED)
+            } else {
+                host.cleanup
+                    .report(&host.store, cleanup_session.id, &params)
             }
         } else if method == "files.formatText" {
             if caller.is_some() {
@@ -969,6 +986,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             let directory = Arc::clone(&directory);
             let file_reads = Arc::clone(&file_reads);
             tokio::task::spawn_blocking(move || {
+                if matches!(
+                    method.as_str(),
+                    "workspaceCleanup.scan" | "workspaceCleanup.preview"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.cleanup.query(
+                        &worker.store,
+                        method == "workspaceCleanup.preview",
+                        &params,
+                    );
+                }
                 if matches!(
                     method.as_str(),
                     "pairedServerAsks.introduce" | "ruca.peerMail"
@@ -1929,15 +1959,25 @@ async fn main() -> Result<()> {
             args.identity_file.is_some(),
             "Choose --identity-file for a stable relay host"
         )
-    } else if args.action.is_some() {
+    } else if args
+        .action
+        .as_ref()
+        .is_some_and(|a| !matches!(a, Action::Cleanup { .. }))
+    {
         ensure!(
             args.identity_file.as_deref().is_some_and(Path::is_file),
             "Choose an existing --identity-file"
         );
     }
+    if let Some(Action::Cleanup { command }) = args.action {
+        return git_inspection::cleanup::owner(command, &args.share_cleanup_worktree);
+    }
     let devices = Devices::open(args.identity_file.as_deref())?;
     if let Some(action) = args.action {
         match action {
+            Action::Cleanup { .. } => {
+                unreachable!("cleanup review completed before opening host credentials")
+            }
             Action::RelayIdentity => {
                 let (_, key) = devices.identity()?;
                 let public = key.public_key.as_bytes();
@@ -2026,6 +2066,8 @@ async fn serve_host(
     credentials.extend(pending_ssh.credentials().map(Some));
     credentials.extend(ssh_moves.credentials().map(Some));
     let credentials = credentials.as_slice();
+    let cleanup =
+        git_inspection::cleanup::Grants::open(&store, &args.share_cleanup_worktree, credentials)?;
     let folders = folders::Grants::open(
         &store,
         args.share_folder,
@@ -2268,6 +2310,7 @@ async fn serve_host(
         terminal_controls,
         terminal_stops,
         terminal_start,
+        cleanup,
         share_activity: args.share_activity,
         share_automatic_work: args.share_automatic_work || args.allow_resume_automatic_work,
         allow_resume_automatic_work: args.allow_resume_automatic_work,

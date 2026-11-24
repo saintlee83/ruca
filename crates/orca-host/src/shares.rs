@@ -105,7 +105,7 @@ impl Share {
         Self::open(supplied_path, path, project)
     }
 
-    fn open(supplied_path: PathBuf, path: PathBuf, project: Project) -> Result<Self> {
+    pub(super) fn open(supplied_path: PathBuf, path: PathBuf, project: Project) -> Result<Self> {
         // The capability is fixed at startup, even if a parent directory is replaced later.
         let volume = path.ancestors().last().context("Missing filesystem root")?;
         let mut root = Dir::open_ambient_dir(volume, cap_std::ambient_authority())?;
@@ -138,6 +138,14 @@ impl Share {
         }
     }
     pub fn active(&self, store: &Store) -> Result<(Workspace, Vec<PathBuf>), Fault> {
+        let (row, _, nested) = self.registered(store, false)?;
+        Ok((row, nested))
+    }
+    pub fn registered(
+        &self,
+        store: &Store,
+        include_archived: bool,
+    ) -> Result<(Workspace, bool, Vec<PathBuf>), Fault> {
         let projects = store.list().map_err(|_| DENIED)?;
         let project = projects
             .iter()
@@ -148,8 +156,10 @@ impl Share {
             guard_wsl(&project.path)?;
         }
         let (active, archived) = store.partition_workspaces(project).map_err(|_| DENIED)?;
+        let is_archived = archived.iter().any(|row| row.path == self.path);
         let row = active
             .iter()
+            .chain(archived.iter().filter(|_| include_archived))
             .find(|w| w.path == self.path)
             .ok_or(DENIED)?
             .clone();
@@ -170,6 +180,6 @@ impl Share {
                             }))
             })
             .collect();
-        Ok((row, nested))
+        Ok((row, is_archived, nested))
     }
 }

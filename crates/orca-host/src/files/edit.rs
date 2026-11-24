@@ -103,6 +103,14 @@ pub(crate) fn validate_edits(
     store: &Store,
     credentials: &[Option<&Path>],
 ) -> anyhow::Result<Vec<Handle>> {
+    validate_scopes(edits, store, credentials, false)
+}
+pub(crate) fn validate_scopes(
+    edits: &[crate::shares::Share],
+    store: &Store,
+    credentials: &[Option<&Path>],
+    include_archived: bool,
+) -> anyhow::Result<Vec<Handle>> {
     if edits.is_empty() {
         return Ok(Vec::new());
     }
@@ -131,8 +139,8 @@ pub(crate) fn validate_edits(
         );
         if within(&share.path, &profile_root)? {
             // A managed linked checkout is the only project data placed inside the profile.
-            let (row, _) = share
-                .active(store)
+            let (row, _, _) = share
+                .registered(store, include_archived)
                 .map_err(|_| anyhow::anyhow!("Inactive worktree"))?;
             let managed = Handle::from_path(profile.join("worktrees"))?;
             anyhow::ensure!(

@@ -1085,3 +1085,23 @@ The authenticated runtime method `files.formatText` takes `worktree`, `relativeP
 The host checks the selected executable's digest when starting. On macOS it runs programs in the read-only system /bin and /usr/bin in place, rechecking the open file identity and mount on each request. Other installations execute from a verified private copy and must support running from that copy. Each request gets a private working directory and a clean environment. Fixed arguments may contain `${file}` and `${relativeFile}`, which expand to a path hint in this directory and its relative spelling. The host sends only the unsaved buffer to stdin. It does not write the project file or load per-checkout plugins or configuration by changing into the worktree. Use fixed arguments for trusted configuration outside shared worktrees. Formatters still execute with the host owner's OS permissions, so select one intended for untrusted text.
 
 Omit the selection flags to inspect the private configuration. Use `formatter --clear` to disable it immediately, including results in flight. After changing the executable or its settings, restart the host to approve the new selection. Removing and re-registering a project also requires a new host grant.
+
+### Inspecting workspace cleanup
+
+Choose every registered checkout that can appear in a cleanup scan or rule preview. A grant can name an archived linked checkout whose directory still exists. The owner can review it locally or publish the same read-only view to a paired runtime.
+
+```sh
+ruca-host --share-cleanup-worktree /work/project --share-cleanup-worktree /work/topic cleanup scan --all
+ruca-host --share-cleanup-worktree /work/topic cleanup preview --rules review-rules.json
+ruca-host --listen 127.0.0.1:7700 --pairing-file /private/runtime.link --share-cleanup-worktree /work/topic
+ruca-remote --pairing-file /private/runtime.link cleanup-scan --all
+ruca-remote --pairing-file /private/runtime.link cleanup-preview --rules review-rules.json
+```
+
+`workspaceCleanup.scan` returns `scannedAt`, `candidates` and `errors`. A broad suggestion scan considers archived checkouts idle for seven days and checkouts idle for thirty days. Use `--all` for the whole approved selection or `--worktree-id ID` for fresh Git evidence of a particular checkout. A targeted request overrides the broad scan's `--skip-git ID` hint. Primary checkouts and plain folders remain protected. Each query refreshes Ruca's recorded terminal and agent activity. Git activity uses the checkout's HEAD reflog and directory timestamps. Scan results include bounded, local Git and ignored-file evidence. The host compares ignored files against the primary checkout only when the primary is also shared. With a single grant it conservatively counts unique-looking ignored files in that checkout.
+
+`workspaceCleanup.preview` returns `evaluatedAt` and `rows` with the applicable action or keep cause. Rules start disabled. A one-hour activity grace period follows a rule match. Current selection, pinned worktrees, live PTYs and agents, unsaved editor reports, dirty or ignored files, missing Git evidence and unpushed work can keep a checkout. A returned `delete` describes the rule decision. No files, branches or sessions are deleted. The pinned upstream policy reports inactive archival as unavailable. The headless classifier has local ancestry, identical-tree and bounded patch-equivalence evidence. Provider-confirmed merges, automation and worker provenance, and detached GUI tab activity require separate data sources. Submodules or nested registrations that prevent complete inspection produce an unknown Git verdict.
+
+The local owner can inspect the full rules JSON with `ruca --json cleanup rules`, set a complete rules object with `--file FILE`, or use `--repo PROJECT --file FILE` for a project override. `--repo PROJECT --off` disables that project. `--repo PROJECT --reset` restores inheritance. A preview's `--rules` overrides the global policy for that request only. Project overrides retain precedence.
+
+`workspaceCleanup.reportUnsavedEditors` replaces the reporter's set of worktree IDs on its authenticated connection. Other reporters and sockets retain their own sets. An empty list clears that reporter, and disconnecting clears everything submitted on that socket. Pass `cleanup-preview --unsaved-worktree ID` to exercise this protection from the CLI. Mobile credentials cannot inspect or report cleanup state. Removing and re-registering the project invalidates its grant. The owner command checks the original catalog snapshot without modifying it.

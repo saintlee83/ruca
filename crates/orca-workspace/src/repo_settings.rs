@@ -19,6 +19,8 @@ pub struct Settings {
 /// Disk-only additions keep the original owner settings output and pre-existing profiles compatible.
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct StoredSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) cleanup: Option<crate::cleanup_policy::Override>,
     #[serde(flatten)]
     pub(super) settings: Settings,
     #[serde(default, skip_serializing_if = "Option::is_none")]

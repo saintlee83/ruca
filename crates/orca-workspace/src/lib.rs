@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod agent_preferences;
 mod api;
 mod changes;
+pub mod cleanup_policy;
 pub mod composio;
 pub mod diagnostics;
 mod environments;
@@ -93,6 +94,8 @@ struct Catalog {
     agent_preferences: agent_preferences::Preferences,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     github_check_policy: Option<github::checks::refresh::Policy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cleanup_rules: Option<cleanup_policy::Rules>,
     version: u32,
     projects: Vec<Project>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -246,6 +249,11 @@ impl Store {
 
     pub fn list(&self) -> io::Result<Vec<Project>> {
         Ok(self.catalog()?.projects)
+    }
+
+    /// Pin the current atomic catalog snapshot for one read-only, multi-worktree owner command.
+    pub fn catalog_snapshot(&self) -> io::Result<File> {
+        File::open(self.directory.join("projects.json"))
     }
 
     fn catalog(&self) -> io::Result<Catalog> {

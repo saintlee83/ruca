@@ -9,6 +9,17 @@ use std::{
 
 #[derive(Subcommand)]
 pub enum Action {
+    /// Inspect or change the rules used by read-only workspace cleanup previews.
+    Rules {
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        #[arg(long,conflicts_with_all=["off","reset"])]
+        file: Option<PathBuf>,
+        #[arg(long, conflicts_with = "reset")]
+        off: bool,
+        #[arg(long)]
+        reset: bool,
+    },
     /// Examine locally archived Git worktrees for reclaimable checkouts.
     Scan {
         #[arg(long)]
@@ -64,6 +75,34 @@ fn size(root: &Path) -> io::Result<Size> {
 }
 pub fn run(action: Action, store: &Store, json_output: bool) -> io::Result<()> {
     match action {
+        Action::Rules {
+            repo,
+            file,
+            off,
+            reset,
+        } => {
+            use orca_workspace::cleanup_policy::{Override, Rules};
+            use std::io::Read;
+            if let Some(file) = file {
+                let mut bytes = Vec::new();
+                fs::File::open(file)?.take(16_385).read_to_end(&mut bytes)?;
+                if bytes.len() > 16_384 {
+                    return Err(io::Error::other("Choose a cleanup policy up to 16 KiB"));
+                }
+                let rules: Rules = serde_json::from_slice(&bytes)?;
+                store.set_cleanup_policy(repo.as_deref(), Some(Override::Custom { rules }))?;
+            } else if off || reset {
+                store.set_cleanup_policy(repo.as_deref(), off.then_some(Override::Off))?;
+            }
+            let (global, project) = store.cleanup_policy(repo.as_deref())?;
+            let value = serde_json::json!({"global":global,"project":project});
+            print(
+                json_output,
+                "policy",
+                &value,
+                [serde_json::to_string_pretty(&value)?],
+            )
+        }
         Action::HistoryUsage {
             codex_home,
             rollouts_only,

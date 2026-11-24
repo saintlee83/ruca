@@ -13,6 +13,7 @@ pub mod jira_stream;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod peer_desktops;
 pub use hook_source::{HookSource, HookSourceArgs};
+pub mod cleanup;
 mod mobile;
 mod offer;
 pub mod relay;
@@ -126,6 +127,11 @@ pub struct AgentScope {
 }
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
+    CleanupScan(Value),
+    CleanupPreview {
+        params: Value,
+        unsaved: Vec<String>,
+    },
     DetectedWorktrees {
         repo: String,
     },
@@ -834,7 +840,9 @@ impl RuntimeRequest {
         Duration::from_secs(
             if matches!(
                 self,
-                Self::GithubPrCheckDetails { .. }
+                Self::CleanupPreview { .. }
+                    | Self::CleanupScan(_)
+                    | Self::GithubPrCheckDetails { .. }
                     | Self::GithubPrChecks { .. }
                     | Self::GithubPrMergeQueue { .. }
                     | Self::GithubIssueTypes { .. }
@@ -1241,6 +1249,8 @@ impl RuntimeRequest {
                 }
                 ("github.prCheckDetails", Some(p))
             }
+            Self::CleanupScan(params) => ("workspaceCleanup.scan", Some(params)),
+            Self::CleanupPreview { params, .. } => ("workspaceCleanup.preview", Some(params)),
             Self::WorktreePs {
                 limit,
                 snapshot,
@@ -1657,6 +1667,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             } => *id,
             _ => uuid::Uuid::new_v4(),
         };
+        if let RuntimeRequest::CleanupPreview { unsaved, .. } = &request
+            && !unsaved.is_empty()
+        {
+            let report = self
+                .call(
+                    "workspaceCleanup.reportUnsavedEditors",
+                    Some(serde_json::json!({"reporterId":"ruca-cli","worktreeIds":unsaved})),
+                )
+                .await?;
+            if report["result"]["recorded"] != true {
+                return Ok(report);
+            }
+        }
         let approval = match &request {
             RuntimeRequest::RepoHookSource { .. } => Some((
                 orca_transport::catalog::SOURCE_HOOKS,

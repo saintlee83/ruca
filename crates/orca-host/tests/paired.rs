@@ -1841,3 +1841,7 @@ async fn peer_desktop_presence_is_deduplicated_and_requires_an_authenticated_gra
 #[cfg(unix)]
 #[path = "paired/formatter.rs"]
 mod formatter;
+
+#[cfg(unix)]
+#[path = "paired/workspace_cleanup.rs"]
+mod workspace_cleanup;
