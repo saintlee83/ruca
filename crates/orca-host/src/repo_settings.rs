@@ -57,6 +57,9 @@ impl Grant {
     }
 }
 impl Grants {
+    pub fn is_enabled(&self) -> bool {
+        !self.0.is_empty()
+    }
     pub fn open(store: &Store, paths: &[PathBuf], credentials: [Option<&Path>; 4]) -> Result<Self> {
         let shares = paths
             .iter()
@@ -121,6 +124,16 @@ impl Grants {
         matched.ok_or(DENIED)
     }
     pub fn query(&self, store: &Store, method: &str, params: &Value) -> Result<Value, Fault> {
+        if method == "repo.issueCommandWrite"
+            && params.as_object().is_none_or(|o| {
+                o.iter().any(|(k, v)| {
+                    !matches!(k.as_str(), "repo" | "content")
+                        && !(k == "wakeWslDistro" && v == false)
+                })
+            })
+        {
+            return Err(INVALID);
+        }
         let grant = self.select(store, params)?;
         if method == "repo.issueCommandRead"
             && params.as_object().is_none_or(|obj| {
@@ -154,6 +167,19 @@ impl Grants {
             }
         };
         let response = match method {
+            "repo.issueCommandWrite" => {
+                let content = params["content"].as_str().ok_or(INVALID)?;
+                if repo.is_some() {
+                    store
+                        .write_shared_issue_command(
+                            &grant.project,
+                            &grant.registration,
+                            content.into(),
+                        )
+                        .map_err(settings_error)?;
+                }
+                json!({"ok":true})
+            }
             "repo.issueCommandRead" => match repo {
                 Some(_) => store
                     .shared_issue_command(
@@ -204,7 +230,7 @@ impl Grants {
                     .collect::<Result<Vec<_>, _>>()?;
                 let preset = store
                     .save_shared_sparse_preset(&grant.project, &grant.registration, id, name, &dirs)
-                    .map_err(preset_error)?;
+                    .map_err(settings_error)?;
                 json!({"preset":preset})
             }
             "repo.removeSparsePreset" => {
@@ -217,7 +243,7 @@ impl Grants {
                 let id = preset_id(&params["presetId"])?;
                 store
                     .remove_shared_sparse_preset(&grant.project, &grant.registration, id)
-                    .map_err(preset_error)?;
+                    .map_err(settings_error)?;
                 json!({"removed":true})
             }
             "repo.setBaseRef" => {
@@ -235,7 +261,7 @@ impl Grants {
                     base::check_selected(repo.as_ref().ok_or(DENIED)?, pin.admin_dir()?, name)?;
                 store
                     .set_shared_base(&grant.project, &grant.registration, &name)
-                    .map_err(preset_error)?;
+                    .map_err(settings_error)?;
                 let mut row = crate::catalog::repository(&grant.project);
                 row["worktreeBaseRef"] = name.into();
                 json!({"repo":row})
@@ -277,7 +303,7 @@ fn preset_id(value: &Value) -> Result<&str, Fault> {
         .filter(|s| s.len() == 36 && uuid::Uuid::parse_str(s).is_ok())
         .ok_or(INVALID)
 }
-fn preset_error(error: std::io::Error) -> Fault {
+fn settings_error(error: std::io::Error) -> Fault {
     match error.kind() {
         std::io::ErrorKind::PermissionDenied => DENIED,
         std::io::ErrorKind::AlreadyExists => (

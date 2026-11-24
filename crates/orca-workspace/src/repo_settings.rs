@@ -25,6 +25,8 @@ pub(super) struct StoredSettings {
     preset_metadata: BTreeMap<String, PresetMetadata>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sharing_registration: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) shared_issue_only: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct PresetMetadata {
@@ -199,6 +201,18 @@ impl Store {
             .unwrap_or_default())
     }
 
+    pub(super) fn issue_override(&self, project: &Project) -> io::Result<(Option<String>, bool)> {
+        let c = self.catalog()?;
+        let p = &c.projects[project_index(&c.projects, &project.path)?];
+        if p.kind != ProjectKind::Git {
+            return Err(invalid("Choose a Git project"));
+        }
+        Ok(c.repo_settings
+            .get(&p.path)
+            .map(|s| (s.settings.issue_command.clone(), s.shared_issue_only))
+            .unwrap_or_default())
+    }
+
     /// Bind a host grant to this registration; removing the project also removes this marker.
     pub fn grant_repo_settings(&self, project: &Project) -> io::Result<String> {
         self.change_catalog(|c| {
@@ -323,7 +337,7 @@ impl Store {
     }
     // Read the grant and change the setting under the same catalog lock. A new project at the
     // same path must never inherit an earlier registration's write access.
-    fn edit_shared_settings<T>(
+    pub(super) fn edit_shared_settings<T>(
         &self,
         project: &Project,
         registration: &str,

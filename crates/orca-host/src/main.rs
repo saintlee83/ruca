@@ -107,6 +107,9 @@ struct Args {
     /// Share the private and shared issue command text for this registered primary project.
     #[arg(long, value_name = "PROJECT")]
     share_issue_command: Vec<PathBuf>,
+    /// Allow the paired runtime to save the private issue command text for this primary project.
+    #[arg(long, value_name = "PROJECT")]
+    edit_issue_command: Vec<PathBuf>,
     /// Receive runtime attachment uploads into this local chat without starting a turn.
     #[arg(long, value_name = "CHAT_ID")]
     receive_chat_attachments: Vec<uuid::Uuid>,
@@ -245,6 +248,7 @@ struct Host {
     repo_settings: repo_settings::Grants,
     repo_refs: repo_settings::Grants,
     issue_commands: repo_settings::Grants,
+    issue_edits: repo_settings::Grants,
     receive_chat_attachments: Vec<uuid::Uuid>,
     share_chat_attachments: Vec<uuid::Uuid>,
     sparse_edits: repo_settings::Grants,
@@ -411,6 +415,7 @@ async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
     // A 128 KiB UTF-8 edit can expand sixfold in JSON and again under base64 encryption.
     let limit = if host.edits.is_empty()
         && host.uploads.is_empty()
+        && !host.issue_edits.is_enabled()
         && host.receive_chat_attachments.is_empty()
         && !host.folders.can_edit()
     {
@@ -437,6 +442,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let limit = if device.is_none()
         && (!host.edits.is_empty()
             || !host.terminal_controls.is_empty()
+            || host.issue_edits.is_enabled()
             || !host.receive_chat_attachments.is_empty()
             || !host.uploads.is_empty()
             || host.folders.can_edit())
@@ -755,6 +761,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return chat_upload::read(&worker, &method, &params);
                 }
+                if method == "repo.issueCommandWrite" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.issue_edits.query(&worker.store, &method, &params);
+                }
                 if method == "repo.issueCommandRead" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -1021,8 +1033,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         result["pairedDeviceId"] = json!(id);
                         result["capabilities"] = json!(["pairing.ticket-exchange.v1"]);
                     }
-                    if worker.repo_refs.has_ref_search_grant() && result["deviceScope"] == "runtime"
-                    {
+                    if worker.repo_refs.is_enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
                             json!(orca_transport::catalog::SEARCH_QUALIFIED_REFS),
                             json!(orca_transport::catalog::SEARCH_CANONICAL_REFS),
@@ -1280,6 +1291,7 @@ async fn serve_host(
         repo_settings::Grants::open(&store, &args.share_repo_settings, credentials)?;
     let base_edits = repo_settings::Grants::open(&store, &args.edit_repo_base, credentials)?;
     let sparse_edits = repo_settings::Grants::open(&store, &args.edit_sparse_presets, credentials)?;
+    let issue_edits = repo_settings::Grants::open(&store, &args.edit_issue_command, credentials)?;
     let issue_commands =
         repo_settings::Grants::open(&store, &args.share_issue_command, credentials)?;
     let index_shares = shares::Shares::open(&store, &args.edit_git_index)?;
@@ -1320,6 +1332,7 @@ async fn serve_host(
         repo_settings,
         repo_refs,
         issue_commands,
+        issue_edits,
         receive_chat_attachments: args.receive_chat_attachments,
         share_chat_attachments: args.share_chat_attachments,
         sparse_edits,

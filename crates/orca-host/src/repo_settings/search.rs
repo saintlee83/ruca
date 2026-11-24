@@ -47,9 +47,6 @@ struct Search<'a> {
     form: SelectorForm,
 }
 impl Grants {
-    pub fn has_ref_search_grant(&self) -> bool {
-        !self.0.is_empty()
-    }
     pub fn search_refs(
         &self,
         store: &Store,

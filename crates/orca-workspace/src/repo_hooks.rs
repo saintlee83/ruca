@@ -159,17 +159,19 @@ impl Store {
         })
     }
     pub fn repo_issue_command(&self, project: &Project) -> io::Result<Option<CommandText>> {
-        if let Some(text) = command(
-            "ruca profile",
-            self.repo_settings(&project.path)?.issue_command,
-        )? {
+        let (profile, shared_only) = self.issue_override(project)?;
+        if let Some(text) = command("ruca profile", profile)? {
             return Ok(Some(text));
         }
         let primary = Dir::open_ambient_dir(&project.path, cap_std::ambient_authority())?;
-        let local = match primary.open_dir_nofollow(".orca") {
-            Ok(dir) => read(&dir, "issue-command", FIELD_BYTES)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
+        let local = if shared_only {
+            None
+        } else {
+            match primary.open_dir_nofollow(".orca") {
+                Ok(dir) => read(&dir, "issue-command", FIELD_BYTES)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            }
         };
         if let Some(text) = command(".orca/issue-command", local)? {
             return Ok(Some(text));
@@ -183,12 +185,14 @@ impl Store {
         root: Dir,
     ) -> io::Result<serde_json::Value> {
         let source = crate::setup_imports::Source::open(self, root, &project.path)?;
-        let profile = self.repo_settings(&project.path)?.issue_command;
+        let (profile, shared_only) = self.issue_override(project)?;
         let use_profile = profile.as_deref().is_some_and(|s| !s.trim().is_empty());
         let local = command(
             "local",
             if use_profile {
                 profile
+            } else if shared_only {
+                None
             } else {
                 source.text(".orca/issue-command")
             },
@@ -209,6 +213,20 @@ impl Store {
         }
         Ok(result)
     }
+    /// A blank paired edit selects the shared command while preserving any legacy checkout file.
+    pub fn write_shared_issue_command(
+        &self,
+        project: &Project,
+        registration: &str,
+        content: String,
+    ) -> io::Result<()> {
+        let value = command("ruca profile", Some(content))?.map(|cmd| cmd.content);
+        self.edit_shared_settings(project, registration, |row| {
+            row.shared_issue_only = value.is_none();
+            row.settings.issue_command = value;
+            Ok(())
+        })
+    }
     pub fn set_issue_command(&self, path: &Path, content: Option<String>) -> io::Result<()> {
         let value = command("ruca profile", content)?.map(|c| c.content);
         self.change_catalog(|c| {
@@ -216,11 +234,9 @@ impl Store {
             if p.kind != ProjectKind::Git {
                 return Err(invalid("Choose a Git project"));
             }
-            c.repo_settings
-                .entry(p.path.clone())
-                .or_default()
-                .settings
-                .issue_command = value;
+            let row = c.repo_settings.entry(p.path.clone()).or_default();
+            row.settings.issue_command = value;
+            row.shared_issue_only = false;
             Ok(())
         })
     }

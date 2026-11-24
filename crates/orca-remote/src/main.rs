@@ -326,6 +326,15 @@ enum Action {
         #[arg(long)]
         repo: String,
     },
+    /// Set the private issue command text, or select the shared command with --clear.
+    RepoWriteIssueCommand {
+        #[arg(long)]
+        repo: String,
+        #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
+        input: Option<PathBuf>,
+        #[arg(long)]
+        clear: bool,
+    },
     /// Read issue command sources explicitly shared by the project owner.
     RepoIssueCommand {
         #[arg(long)]
@@ -1042,6 +1051,16 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::RepoSetupScriptImports { repo } => {
             RuntimeRequest::RepoSetupScriptImports { selector: repo }
         }
+        Action::RepoWriteIssueCommand { repo, input, .. } => {
+            let content = match input {
+                Some(path) => read_edit_text(&path, pairing_stdin, 64 * 1024)?,
+                None => String::new(),
+            };
+            RuntimeRequest::RepoWriteIssueCommand {
+                selector: repo,
+                content,
+            }
+        }
         Action::RepoIssueCommand { repo } => RuntimeRequest::RepoIssueCommand { selector: repo },
         Action::RepoSetBaseRef { repo, name } => RuntimeRequest::RepoSetBaseRef {
             selector: repo,
@@ -1280,21 +1299,7 @@ async fn run(cli: Cli) -> Result<bool> {
             expected_signature,
             input,
         } => {
-            let input: Box<dyn Read> = if input == std::path::Path::new("-") {
-                anyhow::ensure!(
-                    !pairing_stdin,
-                    "Choose a pairing file when edit content comes from stdin"
-                );
-                Box::new(io::stdin().lock())
-            } else {
-                Box::new(File::open(input)?)
-            };
-            let mut content = String::new();
-            input.take(128 * 1024 + 1).read_to_string(&mut content)?;
-            anyhow::ensure!(
-                content.len() <= 128 * 1024 && !content.contains('\0'),
-                "Supply UTF-8 text up to 128 KiB without NUL bytes"
-            );
+            let content = read_edit_text(&input, pairing_stdin, 128 * 1024)?;
             RuntimeRequest::File {
                 operation: FileOperation::WriteIfUnchanged {
                     content,
@@ -1340,4 +1345,23 @@ async fn run(cli: Cli) -> Result<bool> {
     serde_json::to_writer_pretty(io::stdout().lock(), &reply)?;
     println!();
     Ok(reply["ok"] == true && reply["result"]["ok"] != false)
+}
+
+fn read_edit_text(path: &std::path::Path, pairing_stdin: bool, max: u64) -> Result<String> {
+    let input: Box<dyn Read> = if path == std::path::Path::new("-") {
+        anyhow::ensure!(
+            !pairing_stdin,
+            "Choose a pairing file when edit content comes from stdin"
+        );
+        Box::new(io::stdin().lock())
+    } else {
+        Box::new(File::open(path)?)
+    };
+    let mut content = String::new();
+    input.take(max + 1).read_to_string(&mut content)?;
+    anyhow::ensure!(
+        content.len() as u64 <= max && !content.contains('\0'),
+        "Supply UTF-8 text up to {max} bytes without NUL bytes"
+    );
+    Ok(content)
 }

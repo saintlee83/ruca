@@ -327,6 +327,44 @@ async fn paired_issue_command_reads_only_explicit_project_and_sources() -> Resul
             "localContent":content,"sharedContent":"shared command","effectiveContent":content,"localFilePath":project.path.join(".orca/issue-command"),"source":"local"
         })
     );
+    let write = |content: &str| RuntimeRequest::RepoWriteIssueCommand {
+        selector: project.runtime_id(),
+        content: content.into(),
+    };
+    assert_eq!(
+        inspect(Offer::read_file(&link)?, write("wrong")).await?["error"]["code"],
+        "permission_denied"
+    );
+    let write_link = profile.join("write.link");
+    let _writer = start_with(
+        &profile,
+        &repo,
+        &write_link,
+        &profile.join("write.mobile"),
+        &["--edit-issue-command"],
+    )?;
+    assert_eq!(
+        inspect(Offer::read_file(&write_link)?, request()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let edit = |content: &str| inspect(Offer::read_file(&write_link).unwrap(), write(content));
+    let long = format!("{}{}", "λ".repeat(30_000), " run");
+    assert_eq!(edit(&long).await?["result"], json!({"ok":true}));
+    assert_eq!(store.repo_issue_command(&project)?.unwrap().content, long);
+    assert_eq!(edit("bad\0input").await?["error"]["code"], "invalid_params");
+    assert_eq!(read().await?["result"]["effectiveContent"], long);
+    assert_eq!(edit("  ").await?["result"], json!({"ok":true}));
+    assert_eq!(
+        read().await?["result"]["effectiveContent"],
+        "shared command"
+    );
+    assert_eq!(
+        store.repo_issue_command(&project)?.unwrap().content,
+        "shared command"
+    );
+    assert_eq!(fs::read_to_string(&local_path)?, format!("  {content}\n"));
+    store.set_issue_command(&repo, None)?;
+    assert_eq!(read().await?["result"]["effectiveContent"], content);
     denied(&link, &project.runtime_id()).await?;
     let link2 = profile.join("settings-only.link");
     let _settings = start_with(
@@ -366,6 +404,7 @@ async fn paired_issue_command_reads_only_explicit_project_and_sources() -> Resul
     assert!(!marker.exists());
     store.remove(&repo)?;
     store.add(&repo)?;
+    assert_eq!(edit("stale").await?["error"]["code"], "permission_denied");
     assert_eq!(read().await?["error"]["code"], "permission_denied");
     Ok(())
 }

@@ -172,6 +172,10 @@ pub enum RuntimeRequest {
     RepoSetupScriptImports {
         selector: String,
     },
+    RepoWriteIssueCommand {
+        selector: String,
+        content: String,
+    },
     RepoIssueCommand {
         selector: String,
     },
@@ -664,6 +668,10 @@ impl RuntimeRequest {
             Self::RepoSetupScriptImports { selector } => (
                 "repo.setupScriptImports",
                 Some(serde_json::json!({"repo":selector})),
+            ),
+            Self::RepoWriteIssueCommand { selector, content } => (
+                "repo.issueCommandWrite",
+                Some(serde_json::json!({"repo":selector,"content":content})),
             ),
             Self::RepoIssueCommand { selector } => (
                 "repo.issueCommandRead",
