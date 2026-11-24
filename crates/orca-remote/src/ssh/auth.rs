@@ -38,16 +38,31 @@ fn exhausted(line: &[u8]) -> bool {
     else {
         return false;
     };
-    let Some(space) = location.iter().position(|&b| b == b' ') else {
+    let Ok(location) = std::str::from_utf8(location) else {
         return false;
     };
-    let (number, pid) = location.split_at(space);
-    let decimal = |v: &[u8]| !v.is_empty() && v.iter().all(u8::is_ascii_digit);
-    decimal(number)
-        && pid
-            .strip_prefix(b" (pid=")
-            .and_then(|p| p.strip_suffix(b")"))
-            .is_some_and(decimal)
+    let Some((number, origin)) = location.split_once(" (") else {
+        return false;
+    };
+    let Some(origin) = origin.strip_suffix(')') else {
+        return false;
+    };
+    let pid = if let Some(pid) = origin.strip_prefix("pid=") {
+        pid
+    } else {
+        let Some((path, pid)) = origin
+            .strip_prefix("bin=")
+            .and_then(|s| s.rsplit_once(", pid="))
+        else {
+            return false;
+        };
+        if path.is_empty() || path.chars().any(char::is_control) {
+            return false;
+        }
+        pid
+    };
+    let decimal = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    decimal(number) && decimal(pid)
 }
 
 pub(crate) struct Diagnostic(JoinHandle<io::Result<bool>>);
@@ -100,6 +115,11 @@ mod tests {
     fn accepts_only_the_local_openssh_auth_source_and_message() {
         let marker = "debug1: sshconnect2.c:authmethod_get():2510 (pid=321): No more authentication methods to try.";
         assert!(exhausted(format!("{marker}\r\n").as_bytes()));
+        assert!(exhausted(
+            marker
+                .replace("(pid=", "(bin=/usr/bin/ssh, pid=")
+                .as_bytes()
+        ));
         for line in [
             "name@example: Permission denied (publickey).".into(),
             "No more authentication methods to try.".into(),
