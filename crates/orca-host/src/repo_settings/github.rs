@@ -119,8 +119,7 @@ impl CheckGrants {
                     }
                 }
                 let head = optional("headSha", 64)?;
-                if head.is_some_and(|s| s.len() != 40 || !s.bytes().all(|c| c.is_ascii_hexdigit()))
-                {
+                if head.is_some_and(|s| !orca_workspace::github::checks::valid_check_head(s)) {
                     return Err(INVALID);
                 }
                 pinned.list(number("prNumber")?.ok_or(INVALID)?, head)

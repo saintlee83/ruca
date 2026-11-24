@@ -3,7 +3,7 @@ mod excerpt;
 #[cfg(test)]
 mod tests;
 
-use super::{check_commit, invalid, read_json, repository_url, token};
+use super::{invalid, read_json, repository_url, require_head, token};
 use crate::github::api_request;
 use reqwest::{
     Method, StatusCode, Url,
@@ -109,7 +109,7 @@ impl<'a> Api<'a> {
         }
         let sha = text(&pr["head"]["sha"])
             .ok_or_else(|| invalid("GitHub returned no pull request head"))?;
-        check_commit(sha)?;
+        require_head(sha)?;
         Ok(sha.to_ascii_lowercase())
     }
     fn log(&self, job: u64) -> io::Result<String> {
@@ -253,7 +253,7 @@ fn read_at(
         ));
     }
     if let Some(commit) = s.commit {
-        check_commit(commit)?
+        require_head(commit)?
     }
     let api = Api {
         base,
@@ -324,12 +324,14 @@ impl RuntimeBinding {
         self.with_api(|api| run_details(api, s, None))
     }
     pub fn list(&self, number: u64, head: Option<&str>) -> io::Result<Value> {
-        self.with_api(|api| Ok(super::observe_with(api, number, head, true)?.runtime(api.slug()?)))
+        self.with_api(|api| {
+            Ok(super::observe_with(api, number, head, super::View::Paired)?.runtime(api.slug()?))
+        })
     }
 }
 fn bind_head(row: &Value, sha: &mut Option<String>) -> io::Result<()> {
     let value = text(&row["head_sha"]).ok_or_else(|| invalid("GitHub returned no check head"))?;
-    check_commit(value)?;
+    require_head(value)?;
     if let Some(pinned) = sha {
         check_head(row, pinned)
     } else {

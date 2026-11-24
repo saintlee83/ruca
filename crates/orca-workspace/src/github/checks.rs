@@ -3,10 +3,8 @@ pub mod details;
 mod list;
 mod rerun;
 use super::{PullAction, check_commit, invalid, read_json, repository_url, request, token};
-use reqwest::Method;
 pub use rerun::rerun;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
 use std::{collections::HashSet, io, path::Path};
 
 const PER_PAGE: usize = 100;
@@ -102,6 +100,24 @@ struct Suite {
     app: Option<App>,
 }
 
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum View {
+    Owner,
+    Paired,
+    Rerun,
+}
+
+pub fn valid_check_head(sha: &str) -> bool {
+    matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit())
+}
+fn require_head(sha: &str) -> io::Result<()> {
+    if valid_check_head(sha) {
+        Ok(())
+    } else {
+        Err(invalid("Provide a full 40- or 64-character commit SHA"))
+    }
+}
+
 pub fn read(path: &Path, number: u64, expected: Option<&str>) -> io::Result<Report> {
     let base = repository_url(path)?;
     let token = token(path)?;
@@ -110,7 +126,7 @@ pub fn read(path: &Path, number: u64, expected: Option<&str>) -> io::Result<Repo
         token.as_deref(),
         std::time::Duration::from_secs(30 * 34),
     )?;
-    observe_with(&api, number, expected, true)
+    observe_with(&api, number, expected, View::Owner)
 }
 
 fn head(base: &str, number: u64, token: Option<&str>) -> io::Result<String> {
@@ -212,19 +228,20 @@ fn observe(
     token: Option<&str>,
 ) -> io::Result<Report> {
     let api = details::Api::open(base, token, std::time::Duration::from_secs(30 * 34))?;
-    observe_with(&api, number, expected, false)
+    observe_with(&api, number, expected, View::Rerun)
 }
 fn observe_with(
     api: &details::Api<'_>,
     number: u64,
     expected: Option<&str>,
-    actions_fallback: bool,
+    view: View,
 ) -> io::Result<Report> {
     if !(1..=9_007_199_254_740_991).contains(&number) {
         return Err(invalid("Expected a positive GitHub pull request number"));
     }
+    let actions_fallback = view != View::Rerun;
     if let Some(sha) = expected {
-        check_commit(sha)?;
+        require_head(sha)?;
     }
     let sha = api.head(number)?;
     if expected.is_some_and(|v| !sha.eq_ignore_ascii_case(v)) {
@@ -276,53 +293,79 @@ fn observe_with(
             runtime_conclusion: conclusion,
         });
     }
-    pages(
+    let mut statuses = Vec::new();
+    let status_result = pages(
         api,
         &format!("/commits/{sha}/status"),
         "statuses",
         Some(&sha),
         |s: Status| {
-            let (status, conclusion) = match s.state.as_str() {
-                "success" => ("completed", "success"),
-                "failure" | "error" => ("completed", "failure"),
-                "pending" | "expected" => ("queued", "pending"),
-                _ => return Err(invalid("Unknown GitHub commit status")),
-            };
-            let workflow_run_id = s
-                .target_url
-                .as_deref()
-                .and_then(|u| details::actions_run_url(slug, u));
-            checks.push(Check {
-                runner: Runner::Other,
-                kind: "commit_status",
-                id: s.id,
-                name: s.context,
-                status,
-                conclusion: Some(conclusion),
-                url: s.target_url,
-                workflow_run_id,
-                started_at: None,
-                completed_at: if status == "completed" {
-                    list::timestamp(s.created_at)
-                } else {
-                    None
-                },
-                suite_without_app: false,
-                runtime_status: if s.state == "expected" {
-                    "completed"
-                } else {
-                    status
-                },
-                runtime_conclusion: if s.state == "expected" {
-                    None
-                } else {
-                    Some(conclusion)
-                },
-            });
+            statuses.push(s);
             Ok(())
         },
-    )?;
-    let suites = list::suites(api, &sha, actions_fallback, &mut workflows)?;
+    );
+    let optional = |e: &io::Error| {
+        view == View::Paired
+            && matches!(
+                e.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::Other
+            )
+    };
+    let mut incomplete = false;
+    if let Err(e) = status_result {
+        if !optional(&e) {
+            return Err(e);
+        }
+        statuses.clear();
+        incomplete = true;
+    }
+    for s in statuses {
+        let (status, conclusion) = match s.state.as_str() {
+            "success" => ("completed", "success"),
+            "failure" | "error" => ("completed", "failure"),
+            "pending" | "expected" => ("queued", "pending"),
+            _ => return Err(invalid("Unknown GitHub commit status")),
+        };
+        let workflow_run_id = s
+            .target_url
+            .as_deref()
+            .and_then(|u| details::actions_run_url(slug, u));
+        checks.push(Check {
+            runner: Runner::Other,
+            kind: "commit_status",
+            id: s.id,
+            name: s.context,
+            status,
+            conclusion: Some(conclusion),
+            url: s.target_url,
+            workflow_run_id,
+            started_at: None,
+            completed_at: if status == "completed" {
+                list::timestamp(s.created_at)
+            } else {
+                None
+            },
+            suite_without_app: false,
+            runtime_status: if s.state == "expected" {
+                "completed"
+            } else {
+                status
+            },
+            runtime_conclusion: if s.state == "expected" {
+                None
+            } else {
+                Some(conclusion)
+            },
+        });
+    }
+    let suites = match list::suites(api, &sha, actions_fallback, &mut workflows) {
+        Ok(rows) => rows,
+        Err(e) if optional(&e) => {
+            incomplete = true;
+            Vec::new()
+        }
+        Err(e) => return Err(e),
+    };
     for s in suites {
         if !s.head_sha.eq_ignore_ascii_case(&sha) {
             return Err(invalid(
@@ -349,6 +392,11 @@ fn observe_with(
                 runtime_conclusion: Some("action_required"),
             });
         }
+    }
+    if incomplete && checks.is_empty() {
+        return Err(io::Error::other(
+            "GitHub did not return a complete empty checks observation",
+        ));
     }
     if api.head(number)? != sha {
         return Err(invalid(
