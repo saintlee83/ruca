@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.22"
+sha2 = "0.10"
+ryu-js = "1"
 ignore = "0.4"
 percent-encoding = "2"
 serde_yaml_ng = "0.10"
@@ -18,7 +20,7 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 dirs = "6"
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 tempfile.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", target_os = "android"))'.dependencies]

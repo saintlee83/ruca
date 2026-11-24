@@ -14,6 +14,7 @@ pub mod gitlab;
 pub mod google;
 mod import;
 pub mod index;
+pub mod migration;
 pub mod slack;
 pub use index::{
     BranchAction, GitInspect, SequenceOperation, change_branch, commit_staged, inspect_git,
@@ -77,6 +78,8 @@ pub struct Store {
 struct Catalog {
     version: u32,
     projects: Vec<Project>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    migrations: BTreeMap<String, migration::Receipt>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     groups: BTreeMap<String, groups::Group>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -159,6 +162,7 @@ impl Store {
                 return Ok(Catalog {
                     version: 1,
                     projects: vec![],
+                    migrations: BTreeMap::new(),
                     groups: BTreeMap::new(),
                     repo_settings: BTreeMap::new(),
                     references: BTreeMap::new(),

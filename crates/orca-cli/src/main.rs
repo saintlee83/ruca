@@ -11,6 +11,7 @@ mod groups;
 mod issue;
 mod jira;
 mod linear;
+mod migration;
 mod ports;
 mod pull;
 mod references;
@@ -71,6 +72,9 @@ enum Command {
     /// Import existing projects, folders, and on-disk worktree archive flags.
     #[command(subcommand)]
     Profile(ProfileAction),
+    /// Verify or import an offline orcad migration.
+    #[command(subcommand)]
+    Migration(migration::Migration),
     /// Save named direct or SSH-backed remote runtimes.
     #[command(subcommand)]
     Environment(EnvironmentAction),
@@ -612,6 +616,7 @@ fn run(cli: Cli) -> io::Result<i32> {
         Command::Doctor { worktree } => doctor::report(&store, worktree.as_deref(), cli.json)?,
         Command::Agent(AgentCommand::Version { agent }) => doctor::agent_version(&agent, cli.json)?,
         Command::Account(action) => account::run(&store, action, cli.json)?,
+        Command::Migration(action) => migration::run(&store, action, cli.json)?,
         Command::Profile(ProfileAction::Import { file }) => {
             let data = store.import_profile(io::BufReader::new(std::fs::File::open(file)?))?;
             let summary = format!(

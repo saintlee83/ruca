@@ -40,7 +40,7 @@ pub struct Scan {
     pub truncated: bool,
 }
 
-fn label(s: &str) -> io::Result<String> {
+pub(crate) fn label(s: &str) -> io::Result<String> {
     let s = s.trim();
     if s.is_empty() || s.chars().count() > 128 || s.chars().any(char::is_control) {
         return Err(invalid("Expected a group label of 1 to 128 characters"));

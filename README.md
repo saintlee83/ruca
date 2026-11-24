@@ -8,6 +8,8 @@ ruca는 Orca를 Rust로 다시 구현한 독립 IDE입니다. 네이티브 데�
 
 앱 없이 개발할 때는 `cargo backend-test`로 검사하고 `cargo backend-release`로 CLI·호스트·세션·클라우드 서비스를 빌드합니다. [Rust 빌드 가이드](BUILD.md) · [Git·리뷰·이슈·플러그인 CLI](crates/orca-cli/README.md)
 
+기존 orcad v1 이전의 RPC 요청 파일은 `ruca migration verify`로 검사하고 `ruca migration apply`로 로컬 카탈로그에 반영합니다. [오프라인 카탈로그 이전](docs/legacy-migration.md)
+
 ## 실행
 
 Rust 1.95, Cargo, 시스템 링커로 개발하고 있습니다. Git 워크트리 기능에는 Git 실행 파일이 필요합니다. macOS에서는 Xcode Command Line Tools를 사용합니다.
