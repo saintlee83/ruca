@@ -133,9 +133,43 @@ async fn creates_only_new_local_branches_from_pinned_commits_and_tags() -> Resul
         assert_eq!(git(&wt, &["branch", "--show-current"])?, "work");
         assert_eq!(git(&wt, &["write-tree"])?, index);
         assert_eq!(fs::read_to_string(wt.join("tracked"))?, "working\n");
+        let protected = repo.join(".git/refs/heads/another-project");
+        fs::create_dir(&protected)?;
+        store.add_as(&protected, ProjectKind::Folder)?;
+        assert_eq!(
+            create("another-project/ref", &tip).await?["error"]["code"],
+            "permission_denied"
+        );
+        assert!(!protected.join("ref").exists());
+        let secrets = repo.join(".git/refs/heads/credentials");
+        fs::create_dir(&secrets)?;
+        let sensitive = secrets.join("invite");
+        let _sensitive = start_with(
+            &profile,
+            &wt,
+            &sensitive,
+            &profile.join("sensitive-mobile.link"),
+            &["--create-git-branches"],
+        )?;
+        assert_eq!(
+            inspect(
+                Offer::read_file(&sensitive)?,
+                req(&wt, "credentials/ref", &tip)
+            )
+            .await?["error"]["code"],
+            "permission_denied"
+        );
+        assert!(!secrets.join("ref").exists());
         store.set_archived(&project, &wt, true)?;
         assert_eq!(
             create("revoked", &tip).await?["error"]["code"],
+            "permission_denied"
+        );
+        store.set_archived(&project, &wt, false)?;
+        store.remove(&repo)?;
+        store.add(&repo)?;
+        assert_eq!(
+            create("renewed", &tip).await?["error"]["code"],
             "permission_denied"
         );
     }

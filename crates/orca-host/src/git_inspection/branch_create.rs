@@ -1,15 +1,16 @@
 //! Create new files-backend local refs without executing Git hooks or resolving caller-supplied revisions.
 use super::lockfile::GitLock;
-use super::{Answer, BAD, DENIED, Fault, Grants, INVALID, oid};
+use super::{Answer, BAD, DENIED, Fault, Grants, INVALID, Pinned, oid};
 use cap_std::fs::Dir;
 use orca_workspace::{
-    Store,
+    Project, Store,
     hook_inspection::source::{branch_target, refs},
 };
 use same_file::Handle;
 use serde_json::{Value, json};
 use std::{
     io::{self, Write},
+    path::{Path, PathBuf},
     time::SystemTime,
 };
 
@@ -29,9 +30,12 @@ fn absent(d: &Dir, name: &str) -> Result<(), Fault> {
         Err(_) => Err(DENIED),
     }
 }
-fn directory(root: &Dir, names: &[&str], create: bool) -> Result<Dir, Fault> {
+fn directory(root: &Dir, names: &[&str], create: bool, protected: &[Handle]) -> Result<Dir, Fault> {
     let mut d = root.try_clone().map_err(|_| DENIED)?;
     for name in names {
+        if protected.contains(&dir_id(&d)?) {
+            return Err(DENIED);
+        }
         d = match refs::subdir(&d, name).map_err(|_| DENIED)? {
             Some(child) => child,
             None if create => {
@@ -45,6 +49,9 @@ fn directory(root: &Dir, names: &[&str], create: bool) -> Result<Dir, Fault> {
             }
             None => return Err(DENIED),
         };
+    }
+    if protected.contains(&dir_id(&d)?) {
+        return Err(DENIED);
     }
     Ok(d)
 }
@@ -94,10 +101,11 @@ fn write_reflog(
     input: git2::Oid,
     target: git2::Oid,
     ready: impl Fn() -> Result<(), Fault>,
+    protected: &[Handle],
 ) -> Result<(), Fault> {
     let mut log_parts = vec!["logs"];
     log_parts.extend_from_slice(parts);
-    let dir = directory(common, &log_parts, true)?;
+    let dir = directory(common, &log_parts, true, protected)?;
     let id = dir_id(&dir)?;
     let zeros = "0".repeat(input.to_string().len());
     let prefix = format!("{zeros} {target} ruca <ruca@localhost> ");
@@ -125,7 +133,7 @@ fn write_reflog(
             |mut f| write!(f, "{prefix}{now}{suffix}"),
             || {
                 ready()?;
-                if dir_id(&directory(common, &log_parts, false)?)? != id {
+                if dir_id(&directory(common, &log_parts, false, protected)?)? != id {
                     return Err(DENIED);
                 }
                 Ok(())
@@ -135,10 +143,46 @@ fn write_reflog(
     Ok(())
 }
 
-impl Grants {
+/// The selected checkout and its owning project registration are pinned independently.
+pub(crate) struct BranchCreates {
+    grants: Vec<(Pinned, Project, String)>,
+    protected: Vec<Handle>,
+}
+impl BranchCreates {
+    pub(crate) fn open(
+        store: &Store,
+        paths: &[PathBuf],
+        credentials: &[Option<&Path>],
+    ) -> anyhow::Result<Self> {
+        let shares = crate::shares::Shares::open(store, paths)?;
+        let protected = crate::files::validate_edits(&shares.0, store, credentials)?;
+        let mut grants = Vec::new();
+        for pin in Grants::from_shares(store, shares)?.0 {
+            let project = store.get(&pin.share.project)?;
+            let epoch = store.grant_repo_settings(&project)?;
+            grants.push((pin, project, epoch));
+        }
+        Ok(Self { grants, protected })
+    }
+
     pub(crate) fn create_branch(&self, store: &Store, params: &Value) -> Answer {
         let sel = params["worktree"].as_str().ok_or(INVALID)?;
-        let pin = self.0.iter().find(|g| g.share.matches(sel)).ok_or(DENIED)?;
+        let (pin, project, epoch) = self
+            .grants
+            .iter()
+            .find(|(g, _, _)| g.share.matches(sel))
+            .ok_or(DENIED)?;
+        let registered = || {
+            if store
+                .repo_settings_grant_active(project, epoch)
+                .map_err(|_| DENIED)?
+            {
+                Ok(())
+            } else {
+                Err(DENIED)
+            }
+        };
+        registered()?;
         pin.share.active(store)?;
         crate::files::check_root(&pin.share)?;
         let repo = pin.repository()?;
@@ -162,8 +206,18 @@ impl Grants {
         let common = Dir::from_std_file(pin.common.as_file().try_clone().map_err(|_| DENIED)?);
         let mut parts: Vec<_> = full.split('/').collect();
         let leaf = parts.pop().ok_or(INVALID)?;
+        let metadata = pin.share.project.join(".git");
+        let target_path = metadata.join(&full);
+        let log_path = metadata.join("logs").join(&full);
         let recheck = || {
+            registered()?;
             pin.share.active(store)?;
+            if store.list().map_err(|_| DENIED)?.iter().any(|p| {
+                p.path.starts_with(&metadata)
+                    && (target_path.starts_with(&p.path) || (logs && log_path.starts_with(&p.path)))
+            }) {
+                return Err(DENIED);
+            }
             crate::files::check_root(&pin.share)?;
             pin.repository()?;
             packed_collision(&common, &full)
@@ -172,13 +226,13 @@ impl Grants {
             orca_workspace::index::activity::begin_in(store.profile_dir(), &pin.share.path)
                 .map_err(|_| BAD)?;
         recheck()?;
-        let parent = directory(&common, &parts, true)?;
+        let parent = directory(&common, &parts, true, &self.protected)?;
         let parent_id = dir_id(&parent)?;
         let lock = GitLock::acquire(&parent, format!("{leaf}.lock"), BUSY)?;
         let ready = || {
             recheck()?;
             if !lock.owns_name().unwrap_or(false)
-                || dir_id(&directory(&common, &parts, false)?)? != parent_id
+                || dir_id(&directory(&common, &parts, false, &self.protected)?)? != parent_id
             {
                 return Err(BUSY);
             }
@@ -192,7 +246,7 @@ impl Grants {
             || {
                 ready()?;
                 if logs {
-                    write_reflog(&common, &parts, leaf, input, target, ready)?;
+                    write_reflog(&common, &parts, leaf, input, target, ready, &self.protected)?;
                 }
                 ready()
             },

@@ -438,7 +438,7 @@ struct Host {
     directory_pages: Arc<files::pages::Cache>,
     git: git_inspection::Grants,
     git_index: git_inspection::Grants,
-    branch_creates: git_inspection::Grants,
+    branch_creates: git_inspection::BranchCreates,
     git_index_protected: Vec<same_file::Handle>,
     edits: shares::Shares,
     edit_permissions: files::EditPermissions,
@@ -1202,7 +1202,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     return worker.repo_settings.query(&worker.store, &method, &params);
                 }
                 if method == "git.createBranch" {
-                    if caller.is_some() || worker.branch_creates.is_empty() {
+                    if caller.is_some() {
                         return Err(shares::DENIED);
                     }
                     return worker.branch_creates.create_branch(&worker.store, &params);
@@ -2064,9 +2064,8 @@ async fn serve_host(
     let issue_edits = repo_settings::Grants::open(&store, &args.edit_issue_command, credentials)?;
     let issue_commands =
         repo_settings::Grants::open(&store, &args.share_issue_command, credentials)?;
-    let branch_shares = shares::Shares::open(&store, &args.create_git_branches)?;
-    files::validate_edits(&branch_shares.0, &store, credentials)?;
-    let branch_creates = git_inspection::Grants::from_shares(&store, branch_shares)?;
+    let branch_creates =
+        git_inspection::BranchCreates::open(&store, &args.create_git_branches, credentials)?;
     let index_shares = shares::Shares::open(&store, &args.edit_git_index)?;
     let git_index_protected = files::validate_edits(&index_shares.0, &store, credentials)?;
     let git_index = git_inspection::Grants::from_shares(&store, index_shares)?;
