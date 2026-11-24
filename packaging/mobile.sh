@@ -20,6 +20,20 @@ android)
     name="orca-mobile-$version-debug.apk"
     cp app/build/outputs/apk/debug/app-debug.apk "$stage/$name"
     ;;
+android-bundle)
+    shift
+    cd "$root/crates/orca-mobile/android"
+    ./gradlew "$@" :app:bundleRelease
+    name="orca-mobile-$version-unsigned.aab"
+    cp app/build/outputs/bundle/release/app-release.aab "$stage/$name"
+    python3 - "$stage/$name" <<'PY'
+import re, sys, zipfile
+
+with zipfile.ZipFile(sys.argv[1]) as bundle:
+    if any(re.fullmatch(r"META-INF/(?:[^/]+\.(?:SF|RSA|DSA|EC)|SIG-[^/]+)", path, re.I) for path in bundle.namelist()):
+        sys.exit("Expected an unsigned Android App Bundle")
+PY
+    ;;
 ios-simulator)
     arch=$(uname -m)
     xcrun --sdk iphonesimulator --show-sdk-path >/dev/null
@@ -30,7 +44,7 @@ ios-simulator)
     name="orca-mobile-$version-ios-simulator-$arch.zip"
     ditto -c -k --keepParent "$product/OrcaMobile.app" "$stage/$name"
     ;;
-*) echo 'Usage: packaging/mobile.sh android [Gradle options] | ios-simulator' >&2; exit 2;;
+*) echo 'Usage: packaging/mobile.sh {android|android-bundle} [Gradle options] | ios-simulator' >&2; exit 2;;
 esac
 mv "$stage/$name" "$dist/$name"
 echo "$dist/$name"

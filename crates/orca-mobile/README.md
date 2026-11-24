@@ -25,6 +25,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Set the Android SDK location through `ANDROID_HOME` or Android Studio's `local.properties`. Pass `-PorcaNdkVersion=<installed version>` to use a different installed NDK revision. Release signing requires your Android signing key.
 
+From the workspace root, `./packaging/mobile.sh android-bundle` builds the unsigned release App Bundle for both ABIs in `target/dist/`. Use `./packaging/mobile.sh android` for a debug APK you can install directly.
+
 ## iOS
 
 Install Xcode with its iOS device and simulator SDKs. The app targets iOS 15 or later.

@@ -16,6 +16,7 @@
 | Rust API 문서 | `cargo doc --locked --workspace --no-deps` | `target/doc/<크레이트>/index.html` |
 | 오프라인 사용·빌드 가이드 | `python3 docs/build.py` | `target/guide/index.html`, `target/dist/orca-guide-<버전>.zip` |
 | Android APK | `./packaging/mobile.sh android` | `target/dist/orca-mobile-<버전>-debug.apk` |
+| Android 릴리스 App Bundle | `./packaging/mobile.sh android-bundle` | `target/dist/orca-mobile-<버전>-unsigned.aab` |
 | iOS 시뮬레이터 | `./packaging/mobile.sh ios-simulator` | `target/ios-simulator/<아키텍처>/OrcaMobile.app`과 `target/dist/`의 ZIP |
 
 Windows 실행 파일에는 `.exe`가 붙습니다. 각 빌드 명령이 선택하는 패키지는 저장소의 Cargo 별칭에 정의돼 있습니다. 특정 기능만 검사할 때는 `cargo test --locked -p orca-workspace`처럼 패키지를 선택하면 됩니다. [Cargo 별칭](.cargo/config.toml) · [워크스페이스 정의](Cargo.toml)
@@ -88,7 +89,7 @@ rustup target add x86_64-pc-windows-gnu
 
 릴리스 파일을 모두 모은 뒤 macOS·Linux에서 `./packaging/checksums.sh`를 실행하면 같은 디렉터리에 `SHA256SUMS`가 생성됩니다. 받은 폴더에서 `shasum -a 256 -c SHA256SUMS` 또는 `sha256sum -c SHA256SUMS`로 전송된 파일의 바이트를 확인합니다.
 
-Debian 패키징은 `dpkg-dev`의 `dpkg-shlibdeps`로 실행 파일 6개에 필요한 공유 라이브러리와 최소 버전을 계산합니다. DEB의 실제 요구 사항은 `dpkg-deb -f <패키지.deb> Depends`로 확인합니다. RPM·AppImage 빌더는 `rpm`, `squashfs-tools`, `curl`을 사용합니다. AppImage도 호스트의 GTK 3, WebKitGTK 4.1, 그래픽 라이브러리를 사용합니다. Debian 12 ARM64 산출물에서 확인한 최소 glibc 버전은 데스크톱이 2.35, 헤드리스 도구가 2.34입니다. 원본 배포 기준은 데스크톱 glibc 2.31과 서버 glibc 2.28입니다. [Linux 패키지 의존성과 실행](packaging/linux-extra.md) · [원본 glibc 검사](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/config/scripts/native-build/linux/verify-linux-glibc-floor.cjs)
+Debian 패키징은 `dpkg-dev`의 `dpkg-shlibdeps`로 실행 파일 6개에 필요한 공유 라이브러리와 최소 버전을 계산합니다. DEB의 실제 요구 사항은 `dpkg-deb -f <패키지.deb> Depends`로 확인합니다. RPM·AppImage 빌더는 `rpm`, `squashfs-tools`, `curl`을 사용합니다. AppImage도 호스트의 GTK 3, WebKitGTK 4.1, 그래픽 라이브러리를 사용합니다. Debian 12의 amd64·arm64 산출물에서 확인한 최소 glibc 버전은 데스크톱이 2.35, 헤드리스 도구가 2.34입니다. 원본 배포 기준은 데스크톱 glibc 2.31과 서버 glibc 2.28입니다. [Linux 패키지 의존성과 실행](packaging/linux-extra.md) · [원본 glibc 검사](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/config/scripts/native-build/linux/verify-linux-glibc-floor.cjs)
 
 ## 웹·모바일·클라우드
 
@@ -96,7 +97,7 @@ Debian 패키징은 `dpkg-dev`의 `dpkg-shlibdeps`로 실행 파일 6개에 필�
 
 Android 프로젝트는 Gradle Wrapper, JDK 17 또는 21, Android SDK 35, Build Tools 35.0.0, NDK 27.2.12479018, cargo-ndk 4.1.2로 `arm64-v8a`와 `x86_64`를 빌드합니다. iOS 프로젝트의 Xcode 빌드 단계는 대상 SDK에 맞는 Rust 라이브러리를 링크합니다. macOS에서 iOS SDK 선택 상태는 아래 명령으로 확인할 수 있습니다. 전체 앱 검증은 iOS 시뮬레이터나 기기에서 수행합니다. [모바일 도구와 명령](crates/orca-mobile/README.md) · [모바일 CI](.github/workflows/mobile.yml)
 
-Gradle을 직접 실행할 때의 작업 디렉터리는 `crates/orca-mobile/android`, 명령은 `./gradlew :app:assembleDebug`, APK 경로는 `app/build/outputs/apk/debug/app-debug.apk`입니다. 실제 iPhone에 설치하려면 Xcode에서 `crates/orca-mobile/ios/OrcaMobile.xcodeproj`를 열고 개발팀과 기기를 선택합니다.
+Gradle을 직접 실행할 때는 `crates/orca-mobile/android`에서 `./gradlew :app:assembleDebug`로 기기에 설치할 APK를 만들거나 `./gradlew :app:bundleRelease`로 최적화한 Rust 라이브러리가 들어 있는 AAB를 만듭니다. Gradle 출력은 각각 `app/build/outputs/apk/debug/app-debug.apk`와 `app/build/outputs/bundle/release/app-release.aab`입니다. 배포자 서명은 별도 단계입니다. 실제 iPhone에 설치하려면 Xcode에서 `crates/orca-mobile/ios/OrcaMobile.xcodeproj`를 열고 개발팀과 기기를 선택합니다.
 
 ```sh
 xcode-select -p
