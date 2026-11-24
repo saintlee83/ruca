@@ -1008,6 +1008,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         result["pairedDeviceId"] = json!(id);
                         result["capabilities"] = json!(["pairing.ticket-exchange.v1"]);
                     }
+                    if worker.repo_refs.has_ref_search_grant() && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!(orca_transport::catalog::SEARCH_QUALIFIED_REFS),
+                            json!(orca_transport::catalog::SEARCH_CANONICAL_REFS),
+                        ]);
+                    }
                     if !worker.git.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()

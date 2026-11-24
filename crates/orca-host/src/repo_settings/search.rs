@@ -47,6 +47,9 @@ struct Search<'a> {
     form: SelectorForm,
 }
 impl Grants {
+    pub fn has_ref_search_grant(&self) -> bool {
+        !self.0.is_empty()
+    }
     pub fn search_refs(
         &self,
         store: &Store,
@@ -58,12 +61,12 @@ impl Grants {
             .as_str()
             .filter(|q| q.len() <= 4096)
             .ok_or(INVALID)?;
-        let n = match params.get("limit") {
-            None | Some(Value::Null) => 25,
-            Some(n) => n
-                .as_u64()
-                .filter(|n| (1..=9_007_199_254_740_991).contains(n))
-                .ok_or(INVALID_LIMIT)?,
+        // The parameter parser treats non-numeric optional values as absent. JS JSON
+        // numbers such as 2.0 and 2e0 denote the same safe integer as 2.
+        let n = match params["limit"].as_f64() {
+            Some(n) if n.fract() == 0.0 && (1.0..=9_007_199_254_740_991.0).contains(&n) => n as u64,
+            Some(_) => return Err(INVALID_LIMIT),
+            None => 25,
         };
         let remote = match params.get("namespace") {
             None => false,

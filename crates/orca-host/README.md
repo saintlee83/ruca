@@ -254,6 +254,20 @@ Plain folders return empty lists, a null base and zero remotes. On Windows, shar
 
 The host records a private identifier for the current registration when the owner starts it with this flag. Reading settings leaves the profile untouched. Archiving a project or replacing its directory blocks access. Removing and re-registering the same path requires a new host grant. Linked checkouts, unshared projects and mobile devices have no access through this grant. File reads, Git history and changes to owner settings have separate permissions.
 
+## Search branches in a paired project
+
+Enable `--share-repo-refs PROJECT` on the host for a registered primary project. A desktop runtime credential can then search its local and remote-tracking branch names with a direct pairing file or a registered SSH or WSL route.
+
+```sh
+ruca-host --pairing-file /private/refs.link --share-repo-refs /projects/example
+ruca-remote --pairing-file /private/refs.link repo-search-refs --repo name:example --query feature
+ruca-remote --environment build repo-search-refs --repo path:/projects/example --namespace remote --limit 20
+```
+
+`repo.searchRefs` takes `repo`, `query`, an optional positive safe-integer `limit`, and optional `namespace` of `"remote"`. The default page size is 25 and the maximum is 1,000. Git results include `refs`, `refDetails` with each selector and its local branch name, and `truncated`. A remote-only page also includes `"namespace":"remote"`. The CLI uses full ref names, sorts by committer date newest first with a ref-name tiebreaker, and searches case-insensitively. The host supports older clients that expect Git-short names or omit ambiguous selectors. Tags participate in name disambiguation. Remote HEAD aliases are hidden, and configured remote names may contain slashes. Searching reads the current local refs without fetching.
+
+Plain registered folders return `{"refs":[],"truncated":false}`. Git grants require a primary checkout with its own object database. Mobile credentials, separate linked checkouts, revoked or replaced roots and stopped WSL distributions cannot use this grant. Git history, file contents and project settings have separate grants. Loose refs and packed refs up to 4 MiB are supported. The host bounds scans to 65,536 ref entries, 16,384 unique matching commits or objects, and 64 MiB of commit payload. Unsupported or oversized storage returns an RPC error.
+
 ## Inspect a Git worktree
 
 Start the host with `--share-git WORKTREE` for each registered active Git worktree that a runtime client may inspect. This grants access to **the repository’s entire local object database**, including history from other branches, plus the selected worktree’s index and status. To read working file contents through `git.diff`, also grant `--share-files WORKTREE` or `--edit-files WORKTREE` on the same worktree. A separate worktree requires its own grant to inspect its status. Direct and OpenSSH runtime clients share the same RPCs.
