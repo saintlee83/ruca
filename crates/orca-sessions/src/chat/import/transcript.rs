@@ -99,6 +99,12 @@ pub(super) fn read(path: &Path, provider: Provider) -> io::Result<Archive> {
     Ok(a)
 }
 
+fn recorded_title(value: &Value) -> Option<String> {
+    let title = value.as_str()?;
+    super::super::vault_titles::display_title(title)?;
+    Some(title.chars().take(512).collect())
+}
+
 fn codex(a: &mut Archive, bytes: &[u8]) -> io::Result<()> {
     let mut paginated = false;
     // Legacy rollouts can mirror one message as both a response item and a UI event.
@@ -111,8 +117,7 @@ fn codex(a: &mut Archive, bytes: &[u8]) -> io::Result<()> {
             a.created = Some(timestamp(&r["timestamp"])?);
             a.title = ["thread_name", "threadName"]
                 .iter()
-                .filter_map(|key| p[key].as_str())
-                .find_map(super::super::vault_titles::display_title);
+                .find_map(|key| recorded_title(&p[key]));
             paginated = p["history_mode"] == "paginated";
             return Ok(());
         }
@@ -165,13 +170,9 @@ fn claude(a: &mut Archive, bytes: &[u8]) -> io::Result<()> {
         }
         let kind = id(&r["type"])?;
         if kind == "custom-title" {
-            a.title = r["customTitle"]
-                .as_str()
-                .and_then(super::super::vault_titles::display_title);
+            a.title = recorded_title(&r["customTitle"]);
         } else if kind == "ai-title"
-            && let Some(title) = r["aiTitle"]
-                .as_str()
-                .and_then(super::super::vault_titles::display_title)
+            && let Some(title) = recorded_title(&r["aiTitle"])
         {
             generated_title = Some(title);
         }
