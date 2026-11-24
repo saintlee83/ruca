@@ -396,13 +396,33 @@ pub(super) fn query(
                 })?;
             let mut matches = Vec::with_capacity(hits.len());
             let mut bytes = 0;
+            let workers = (include_origins && hits.iter().any(|h| !h.reference.origins.is_empty()))
+                .then(|| orca_sessions::chat::ReferenceWorkers::open(store.profile_dir()).ok())
+                .flatten();
+            let mut observations = BTreeMap::new();
             for mut hit in hits {
                 if !include_origins {
                     hit.reference.origins.clear();
                 }
-                let agents: Vec<_> = hit.reference.origins.iter().map(|o| json!({
-                    "linked":true, "agent":o.agent, "sessionId":o.session_id, "liveness":"unverifiable"
-                })).collect();
+                let mut agents = Vec::with_capacity(hit.reference.origins.len());
+                for o in &hit.reference.origins {
+                    let key = (hit.workspace.path.clone(), o.session_id, o.agent.clone());
+                    let liveness = if let Some(&status) = observations.get(&key) {
+                        status
+                    } else if let Some(owner) = &workers
+                        && observations.len() < 128
+                    {
+                        let status = owner.liveness(&hit.workspace.path, o.session_id, &o.agent);
+                        observations.insert(key, status);
+                        status
+                    } else {
+                        "unverifiable"
+                    };
+                    agents.push(
+                        json!({"linked":true, "agent":o.agent, "sessionId":o.session_id,
+                        "liveness":liveness}),
+                    );
+                }
                 let repo = repo_id(&hit.repo);
                 let entry = json!({
                     "reference": hit.reference,

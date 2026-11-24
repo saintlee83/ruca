@@ -17,6 +17,7 @@ mod opencode;
 pub mod options;
 pub mod queued;
 mod references;
+pub use references::ReferenceWorkers;
 pub mod runs;
 pub mod schedule;
 pub mod vault;

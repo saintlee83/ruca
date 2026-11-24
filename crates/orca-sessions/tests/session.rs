@@ -244,6 +244,12 @@ printf '{"type":"turn.completed","usage":{}}\n'
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(std::time::Duration::from_millis(30));
     }
+    let workers = orca_sessions::chat::ReferenceWorkers::open(&profile).unwrap();
+    let cwd = tmp.path().canonicalize().unwrap();
+    let id = chat.trim().parse().unwrap();
+    assert_eq!(workers.liveness(&cwd, id, "codex"), "live");
+    assert_eq!(workers.liveness(&cwd, id, "claude"), "unverifiable");
+    assert_eq!(workers.liveness(&profile, id, "codex"), "unverifiable");
     let duplicate = Command::new(binary)
         .env("RUCA_HOME", &profile)
         .env("PATH", &path)
@@ -265,6 +271,7 @@ printf '{"type":"turn.completed","usage":{}}\n'
     }
     std::thread::sleep(std::time::Duration::from_secs(3));
     assert!(!tmp.path().join("uncancelled-provider").exists());
+    assert_eq!(workers.liveness(&cwd, id, "codex"), "exited");
 }
 
 #[cfg(unix)]

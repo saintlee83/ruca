@@ -1,8 +1,56 @@
 //! Read work item URLs from a completed answer locally, optionally recording their origin.
-use super::{Chats, Uuid, db_err, invalid};
+use super::{Chats, State, Store, Uuid, db_err, invalid};
 use orca_workspace::references::Reference;
-use rusqlite::{OptionalExtension, params};
-use std::{collections::BTreeSet, io};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use std::{collections::BTreeSet, io, path::Path, time::Duration};
+
+/// Inspect the newest local worker for an attached conversation without opening its transcript.
+pub struct ReferenceWorkers {
+    sessions: Store,
+    db: Connection,
+}
+
+impl ReferenceWorkers {
+    pub fn open(profile: &Path) -> io::Result<Self> {
+        if !profile.join("sessions/chats.sqlite3").is_file() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let sessions = Store::at(profile)?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let db = Connection::open_with_flags(sessions.root.join("chats.sqlite3"), flags)
+            .map_err(db_err)?;
+        db.busy_timeout(Duration::ZERO).map_err(db_err)?;
+        Ok(Self { sessions, db })
+    }
+
+    pub fn liveness(&self, cwd: &Path, chat: Uuid, provider: &str) -> &'static str {
+        let observe = || -> io::Result<Option<State>> {
+            let (sid, turn): (String, String) = self.db.query_row(
+                "SELECT session,state FROM turns JOIN chats ON chats.id=turns.chat
+                 WHERE chats.id=? AND chats.cwd=? AND chats.provider=? ORDER BY number DESC LIMIT 1",
+                params![chat.to_string(), serde_json::to_vec(cwd.as_os_str())?, provider],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).map_err(db_err)?;
+            if turn == "imported" {
+                return Ok(None);
+            }
+            let session = self.sessions.open(sid.parse().map_err(io::Error::other)?)?;
+            session.db.busy_timeout(Duration::ZERO).map_err(db_err)?;
+            let info = session.info()?;
+            Ok(
+                (info.cwd == cwd && (info.state != State::Running || turn == "running"))
+                    .then_some(info.state),
+            )
+        };
+        match observe() {
+            Ok(Some(State::Running)) => "live",
+            Ok(Some(State::Exited | State::Stopped)) => "exited",
+            _ => "unverifiable",
+        }
+    }
+}
 
 fn links(answer: &str) -> io::Result<Vec<Reference>> {
     let mut keys = BTreeSet::new();
