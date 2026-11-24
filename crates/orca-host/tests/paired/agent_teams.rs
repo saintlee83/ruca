@@ -50,6 +50,20 @@ async fn compat(peer: &mut Peer, env: &Value, args: &[&str]) -> Result<Value> {
     peer.call("agentTeams.tmuxCompat",json!({"teamId":env["ORCA_AGENT_TEAMS_TEAM_ID"],"token":env["ORCA_AGENT_TEAMS_TOKEN"],"envPane":"%1","argv":args})).await
 }
 
+async fn wait_for_capture(peer: &mut Peer, env: &Value, text: &str) -> Result<()> {
+    let until = Instant::now() + Duration::from_secs(6);
+    loop {
+        let capture = compat(peer, env, &["capture-pane", "-p", "-t", "%2"]).await?;
+        let tmux = &capture["result"]["tmux"];
+        anyhow::ensure!(tmux["ok"] == true, "team pane capture failed");
+        if tmux["stdout"].as_str().is_some_and(|s| s.contains(text)) {
+            return Ok(());
+        }
+        anyhow::ensure!(Instant::now() < until, "timed out waiting for pane output");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test]
 #[ignore = "set RUCA_TEST_TEAM_TMUX to an installed tmux 3.3 or newer"]
 async fn isolated_team_panes_authenticate_preserve_leader_and_reject_replaced_server() -> Result<()>
@@ -191,13 +205,7 @@ async fn isolated_team_panes_authenticate_preserve_leader_and_reject_replaced_se
         let v = compat(&mut peer, env, args).await?;
         assert_eq!(v["result"]["tmux"]["ok"], true, "{args:?} {v}");
     }
-    let capture = compat(&mut peer, env, &["capture-pane", "-p", "-t", "%2"]).await?;
-    assert!(
-        capture["result"]["tmux"]["stdout"]
-            .as_str()
-            .is_some_and(|s| s.contains("team-π✓")),
-        "{capture}"
-    );
+    wait_for_capture(&mut peer, env, "team-π✓").await?;
     let respawn = compat(
         &mut peer,
         env,
@@ -205,14 +213,7 @@ async fn isolated_team_panes_authenticate_preserve_leader_and_reject_replaced_se
     )
     .await?;
     assert_eq!(respawn["result"]["tmux"]["ok"], true, "{respawn}");
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let worker = compat(&mut peer, env, &["capture-pane", "-p", "-t", "%2"]).await?;
-    assert!(
-        worker["result"]["tmux"]["stdout"]
-            .as_str()
-            .is_some_and(|s| s.contains("approved-worker-arguments")),
-        "{worker}"
-    );
+    wait_for_capture(&mut peer, env, "approved-worker-arguments").await?;
     assert_eq!(
         compat(&mut peer, env, &["send-keys", "-t", "%2", "unsafe"]).await?["result"]["tmux"]["ok"],
         false
