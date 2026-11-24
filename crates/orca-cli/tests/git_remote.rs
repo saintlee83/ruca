@@ -871,3 +871,55 @@ fn committed_blame_uses_the_head_blob_and_keeps_the_existing_working_blame() {
         assert!(!repo.run(&args).status.success());
     }
 }
+
+#[test]
+fn optional_status_counts_compare_the_selected_base_once_without_updating_the_index() {
+    let fixture = Repo::new();
+    let path = &fixture.local;
+    let base = git(path, &["rev-parse", "HEAD"]);
+    fs::write(path.join("file"), "stage\n").unwrap();
+    git(path, &["add", "file"]);
+    fs::write(path.join("file"), "work\nmore").unwrap();
+    fs::create_dir(path.join("tests")).unwrap();
+    fs::write(path.join("tests/check.rs"), "a\nlast").unwrap();
+    fs::write(path.join("tests/check.snap"), "snap\n").unwrap();
+    fs::write(path.join("binary"), b"a\0b").unwrap();
+    let legacy = fixture.result(&["status"]);
+    assert!(legacy.get("changes").is_some());
+    let index = fs::read(path.join(".git/index")).unwrap();
+    let view = fixture.result(&[
+        "status",
+        "--line-stats",
+        "--branch-line-total-merge-base",
+        &base,
+    ]);
+    let view = &view["status"];
+    let row = |area, name| {
+        view["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["area"] == area && v["path"] == name)
+            .unwrap()
+    };
+    assert_eq!(row("staged", "file")["added"], 1);
+    assert_eq!(row("staged", "file")["removed"], 1);
+    assert_eq!(row("unstaged", "file")["added"], 2);
+    assert_eq!(row("unstaged", "file")["removed"], 1);
+    assert_eq!(row("untracked", "tests/check.rs")["added"], 2);
+    assert!(row("untracked", "binary").get("added").is_none());
+    assert_eq!(
+        view["branchLineTotal"],
+        serde_json::json!({"added":5, "removed":1, "test":{"added":2,"removed":0}, "generated":{"added":1,"removed":0}, "mergeBase":base})
+    );
+    assert_eq!(fs::read(path.join(".git/index")).unwrap(), index);
+    assert!(!path.join(".git/index.lock").exists());
+    let missing = fixture.result(&["status", "--branch-line-total-merge-base", "a567890"]);
+    assert_eq!(missing["status"]["branchLineTotalUnavailable"], "a567890");
+    assert!(
+        !fixture
+            .run(&["status", "--branch-line-total-merge-base", "HEAD^"])
+            .status
+            .success()
+    );
+}
