@@ -600,12 +600,21 @@ fn scoped_stage_uses_owner_shared_paths_and_keeps_unmerged_index_entries() {
     }
     fs::write(repo.join("regular"), "yes").unwrap();
     let raw = std::ffi::OsStr::from_bytes(b"entry-\xff");
-    fs::write(repo.join(raw), "non-utf8").unwrap();
+    let literal = match fs::write(repo.join(raw), "literal") {
+        Ok(()) => raw,
+        Err(e) if e.raw_os_error() == Some(libc::EILSEQ) => {
+            // APFS rejects undecodable names at creation. Keep a literal pathspec on this volume.
+            let name = std::ffi::OsStr::new("entry-[🦀]");
+            fs::write(repo.join(name), "literal").unwrap();
+            name
+        }
+        Err(e) => panic!("could not create the Git path fixture: {e}"),
+    };
     json(run(&["git", "stage", "--scope", "all", "--json"]));
     assert_eq!(git(&["ls-files", "-u"]).stdout, conflict);
     let names = git(&["ls-files", "-z"]).stdout;
     let names: Vec<_> = names.split(|&b| b == 0).collect();
-    for name in [b"normal-link".as_slice(), b"regular", raw.as_bytes()] {
+    for name in [b"normal-link".as_slice(), b"regular", literal.as_bytes()] {
         assert!(names.contains(&name));
     }
     for name in [b"yaml-link".as_slice(), b"owner-link"] {
