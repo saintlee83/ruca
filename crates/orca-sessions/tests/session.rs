@@ -116,6 +116,51 @@ mod unix {
     }
 
     #[test]
+    fn exact_stop_requires_a_verifiable_singleton_with_legacy_workers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("profile");
+        let cwd = tmp.path().canonicalize().unwrap();
+        let directory = orca_sessions::control::open_directory(&cwd).unwrap();
+        let store = Store::at(&profile).unwrap();
+        let start = || {
+            store
+                .start(
+                    &cwd,
+                    &["/bin/sleep".into(), "25".into()],
+                    Path::new(env!("CARGO_BIN_EXE_ruca-session")),
+                )
+                .unwrap()
+        };
+        let current = start();
+        let legacy = start();
+        let path = profile
+            .join("sessions")
+            .join(legacy.id().to_string())
+            .join("session.sqlite3");
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute_batch("DROP TABLE control_workspace")
+            .unwrap();
+        assert!(
+            store
+                .stop_exact(&cwd, &directory, current.id(), false)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+        );
+        assert_eq!(current.info().unwrap().state, State::Running);
+        assert!(
+            store
+                .stop_exact(&cwd, &directory, current.id(), true)
+                .unwrap()
+                .post_stop_verified
+        );
+        assert_eq!(legacy.info().unwrap().state, State::Running);
+        legacy.stop().unwrap();
+        legacy
+            .wait_stopped(Instant::now() + Duration::from_secs(5))
+            .unwrap();
+    }
+
+    #[test]
     fn rejects_shared_session_directory() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();

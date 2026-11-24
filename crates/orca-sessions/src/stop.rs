@@ -16,19 +16,29 @@ pub struct ExactStop {
 }
 
 impl Store {
-    fn interactive_ids(&self, cwd: &Path, directory: &File) -> io::Result<Vec<Uuid>> {
+    fn interactive_ids(
+        &self,
+        cwd: &Path,
+        directory: &File,
+        target_only: bool,
+    ) -> io::Result<Vec<Uuid>> {
         let mut ids = Vec::new();
         for info in self.list()?.into_iter().filter(|i| i.cwd == cwd) {
-            if info.state == State::Starting {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "terminal_liveness_unavailable",
-                ));
-            }
-            if info.state == State::Running
-                && self.open(info.id)?.launch_directory_matches(directory)? == Some(true)
-            {
-                ids.push(info.id);
+            let binding = match info.state {
+                State::Starting => None,
+                State::Running => self.open(info.id)?.launch_directory_matches(directory)?,
+                _ => continue,
+            };
+            match binding {
+                Some(true) => ids.push(info.id),
+                // Older workers did not record a directory identity. An exact singleton cannot be certified.
+                None if !target_only => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "terminal_liveness_unavailable",
+                    ));
+                }
+                _ => {}
             }
         }
         ids.sort_unstable();
@@ -47,7 +57,7 @@ impl Store {
         let reservation = policy
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        let live = self.interactive_ids(cwd, directory)?;
+        let live = self.interactive_ids(cwd, directory, target_only)?;
         if !live.contains(&id) || (!target_only && live.len() != 1) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -70,7 +80,7 @@ impl Store {
         if session.info()?.state != State::Stopped {
             return Err(io::Error::other("terminal_exact_stop_failed"));
         }
-        let (remaining, failure) = match self.interactive_ids(cwd, directory) {
+        let (remaining, failure) = match self.interactive_ids(cwd, directory, target_only) {
             Ok(ids) => {
                 let unexpected = if target_only {
                     ids.contains(&id)
