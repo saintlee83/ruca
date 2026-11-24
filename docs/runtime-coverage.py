@@ -87,7 +87,7 @@ SP|프로젝트·워크트리 정렬·표시·활성 상태 설정|project:updat
 HP|워크트리 생성 전 준비와 백그라운드 활동 점검|worktree:detectedList,prefetchCreateBase,ps,releaseBotHome,sleep,teardownMissingTerminals|local,session|새 워크트리의 기준 ref·커밋을 확인하고 지정한 원격 브랜치 하나를 가져온다. Unix에서는 이 체크아웃에서 실행 중인 소유자 프로세스를 조회한다. 원본의 수면·봇 홈 반납·누락 터미널 정리는 남아 있다.
 SP|서버 경로·문서 목록·텍스트 포맷과 열기·미리보기|files:browseServerDir,formatText,list,listAll,listMarkdownDocuments,open,openDiff,pathsExist,readPreview|host,desktop|허가된 워크트리의 경로 존재 확인, 재귀 파일·Markdown 문서 목록과 텍스트 미리보기를 지원한다. 서버 전체 탐색·서식 변환·UI 열기가 남아 있다.
 # Git과 호스팅 서비스
-HP|Git 상태·ref·blame·이력·커밋과 작업 파일 비교|git:status,upstreamStatus,checkIgnored,refs,branchCompare,diff,branchDiff,commitCompare,history,localBranches,commitDiff,blame|git-host,host|페어링 조회는 SHA-1·자체 객체 저장소와 크기 제한을 적용한다. 작업 파일에는 별도 파일 권한이 필요하다.
+HP|Git 상태·ref·blame·이력·커밋과 작업 파일 비교|git:status,upstreamStatus,checkIgnored,refs,branchCompare,diff,branchDiff,commitCompare,history,localBranches,commitDiff,blame|git-host,host|페어링 조회는 SHA-1·SHA-256 저장소의 Git 객체 형식에 맞춰 상태·이력·파일·blame을 읽고 전체 객체 ID를 검사한다. 자체 객체 저장소와 응답 크기 제한을 적용한다. 작업 파일에는 별도 파일 권한이 필요하다.
 HY|선택한 파일 스테이징·해제와 인덱스 커밋|git:stage,unstage,commit|git,local|등록된 로컬 체크아웃에서 Git 훅과 파일별 경계를 유지한다.
 HP|브랜치·병합·리베이스·체리픽·되돌리기와 충돌 복구|git:abortMerge,abortRebase,checkout,cherryPick,completeMerge,createBranch,fastForward,rebaseFromBase,revert,sequencerAbort,sequencerContinue,switchBranch,resolveConflict|git,local|로컬 CLI는 고정 커밋과 충돌 후 계속·중단을 지원한다. 선택한 파일 한 개를 해결됨으로 표시하거나 파일 유지·삭제를 선택할 수 있고 다른 스테이징 항목을 보존한다. 원격 변경 RPC와 그래픽 충돌 편집기가 남아 있다.
 HY|Git 원격 동기화와 포크 동기화|git:fetch,pull,push,forkSync|git-remote,git|등록된 Git에서 fetch·pull·push와 GitHub 포크 기본 브랜치 동기화를 제공한다. 포크는 지정한 upstream을 검사하고 fast-forward 가능한 경우 갱신한다.

@@ -53,11 +53,11 @@ fn blob_id(repo: &Repository, id: Oid) -> Result<Side, Fault> {
         .unwrap_or(Side::Binary))
 }
 pub(super) fn commit_diff(repo: &Repository, p: &Value) -> Answer {
-    let commit = oid(p["commitOid"].as_str().ok_or(INVALID)?)?;
+    let commit = oid(repo, p["commitOid"].as_str().ok_or(INVALID)?)?;
     let parent = p
         .get("parentOid")
         .filter(|v| !v.is_null())
-        .map(|v| oid(v.as_str().ok_or(INVALID)?))
+        .map(|v| oid(repo, v.as_str().ok_or(INVALID)?))
         .transpose()?;
     if let Some(parent) = parent
         && !repo
@@ -166,8 +166,8 @@ fn working_result(left: Side, right: Side) -> Answer {
 
 pub(super) fn branch_diff(repo: &Repository, p: &Value) -> Answer {
     let pair = &p["compare"];
-    let base = oid(pair["mergeBase"].as_str().ok_or(INVALID)?)?;
-    let head = oid(pair["headOid"].as_str().ok_or(INVALID)?)?;
+    let base = oid(repo, pair["mergeBase"].as_str().ok_or(INVALID)?)?;
+    let head = oid(repo, pair["headOid"].as_str().ok_or(INVALID)?)?;
     if base != head && !repo.graph_descendant_of(head, base).map_err(|_| BAD)? {
         return Err(INVALID);
     }
@@ -207,7 +207,7 @@ pub(super) fn blame(repo: &Repository, p: &Value) -> Answer {
     let baseline = format!("{head}{}", if repo.is_shallow() { "+shallow" } else { "" });
     if let Some(v) = p.get("knownHeadOid") {
         let s = v.as_str().filter(|s| s.len() <= 80).ok_or(INVALID)?;
-        oid(s.strip_suffix("+shallow").unwrap_or(s))?;
+        oid(repo, s.strip_suffix("+shallow").unwrap_or(s))?;
         if s == baseline {
             return Ok(json!({"kind":"unchanged"}));
         }

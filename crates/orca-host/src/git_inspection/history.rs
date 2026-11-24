@@ -12,8 +12,8 @@ fn explicit_ref(repo: &Repository, s: &str) -> Result<Oid, Fault> {
     if s == "HEAD" {
         return head_id(repo)?.ok_or(BAD);
     }
-    if s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Ok(repo.find_commit(oid(s)?).map_err(|_| BAD)?.id());
+    if let Ok(id) = oid(repo, s) {
+        return Ok(repo.find_commit(id).map_err(|_| BAD)?.id());
     }
     let full = if s.starts_with("refs/") {
         s.to_owned()
@@ -170,11 +170,13 @@ pub(super) fn history(
         let mut ids = BTreeSet::new();
         for n in names {
             let n = n.as_str().ok_or(INVALID)?;
-            ids.insert(if n == "HEAD" || n.starts_with("refs/") || oid(n).is_ok() {
-                n.to_owned()
-            } else {
-                format!("refs/heads/{n}")
-            });
+            ids.insert(
+                if n == "HEAD" || n.starts_with("refs/") || oid(repo, n).is_ok() {
+                    n.to_owned()
+                } else {
+                    format!("refs/heads/{n}")
+                },
+            );
         }
         result["resolvedRefs"] = json!(ids);
     }

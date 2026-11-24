@@ -82,7 +82,7 @@ fn entries(repo: &Repository, from: Option<Oid>, to: Oid) -> Result<Vec<Value>, 
 
 pub(super) fn commit(repo: &Repository, p: &Value) -> Answer {
     let input = p["commitId"].as_str().ok_or(INVALID)?;
-    let id = oid(input)?;
+    let id = oid(repo, input)?;
     let commit = match repo.find_commit(id) {
         Ok(c) => c,
         Err(e) if matches!(e.code(), ErrorCode::NotFound | ErrorCode::InvalidSpec) => {
@@ -131,7 +131,9 @@ fn resolve_base(repo: &Repository, name: &str) -> Result<Option<Oid>, Fault> {
             Err(_) => return Err(BAD),
         }
     }
-    Ok(oid(name).ok().filter(|id| repo.find_commit(*id).is_ok()))
+    Ok(oid(repo, name)
+        .ok()
+        .filter(|id| repo.find_commit(*id).is_ok()))
 }
 
 pub(super) fn branch(repo: &Repository, p: &Value) -> Answer {

@@ -65,6 +65,15 @@ fn git(cwd: &Path, args: &[&str]) -> Result<String> {
 #[tokio::test]
 async fn shared_git_reads_status_history_blobs_and_authorization_from_an_actual_repo() -> Result<()>
 {
+    inspect_actual_repo("sha1").await
+}
+
+#[tokio::test]
+async fn shared_sha256_git_reads_native_objects_and_checks_worktree_boundaries() -> Result<()> {
+    inspect_actual_repo("sha256").await
+}
+
+async fn inspect_actual_repo(format: &str) -> Result<()> {
     let tmp = tempdir()?;
     let profile = tmp.path().join("profile");
     let repo = tmp.path().join("repo");
@@ -72,7 +81,16 @@ async fn shared_git_reads_status_history_blobs_and_authorization_from_an_actual_
     let foreign = tmp.path().join("foreign");
     fs::create_dir(&repo)?;
     fs::create_dir(&foreign)?;
-    git(&repo, &["init", "-q", "-b", "main"])?;
+    git(
+        &repo,
+        &[
+            "init",
+            "-q",
+            "-b",
+            "main",
+            &format!("--object-format={format}"),
+        ],
+    )?;
     git(&repo, &["config", "user.name", "Owner"])?;
     git(&repo, &["config", "user.email", "fixture@example.invalid"])?;
     fs::write(repo.join("doc"), "old\n")?;
@@ -86,6 +104,7 @@ async fn shared_git_reads_status_history_blobs_and_authorization_from_an_actual_
     git(&repo, &["add", "."])?;
     git(&repo, &["commit", "-qm", "first"])?;
     let base = git(&repo, &["rev-parse", "HEAD"])?;
+    assert_eq!(base.len(), if format == "sha256" { 64 } else { 40 });
     let store = Store::new(profile.clone());
     let project = store.add(&repo)?;
     let active = store.create_worktree(&project, "topic", Some(&wt))?;
@@ -175,6 +194,15 @@ async fn shared_git_reads_status_history_blobs_and_authorization_from_an_actual_
     assert_eq!(summary["commitsBehind"], 0);
     assert_eq!(summary["changedFiles"], 2);
     let commit = |id: &str| Op::CommitCompare { commit: id.into() };
+    let wrong_width = if format == "sha256" {
+        tip[..40].to_owned()
+    } else {
+        format!("{tip}{:024}", 0)
+    };
+    assert_eq!(
+        read(commit(&wrong_width)).await?["error"]["code"],
+        "invalid_params"
+    );
     let changed = read(commit(&tip)).await?;
     let entries = changed["result"]["entries"].as_array().unwrap();
     assert_eq!(changed["result"]["summary"]["parentOid"], base);
@@ -200,7 +228,7 @@ async fn shared_git_reads_status_history_blobs_and_authorization_from_an_actual_
         );
     }
     assert_eq!(
-        read(commit(&"1".repeat(40))).await?["result"]["summary"]["status"],
+        read(commit(&"1".repeat(base.len()))).await?["result"]["summary"]["status"],
         "invalid-commit"
     );
     assert_eq!(
@@ -257,7 +285,7 @@ async fn shared_git_reads_status_history_blobs_and_authorization_from_an_actual_
     let local = git2::Repository::open(&wt)?;
     local.reference(
         "refs/heads/topic",
-        git2::Oid::from_str(&base)?,
+        git2::Oid::from_str_ext(&base, local.object_format())?,
         true,
         "fixture branch move",
     )?;
@@ -271,7 +299,7 @@ async fn shared_git_reads_status_history_blobs_and_authorization_from_an_actual_
     );
     local.reference(
         "refs/heads/topic",
-        git2::Oid::from_str(&tip)?,
+        git2::Oid::from_str_ext(&tip, local.object_format())?,
         true,
         "restore fixture branch",
     )?;

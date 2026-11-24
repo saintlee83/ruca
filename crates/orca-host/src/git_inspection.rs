@@ -222,12 +222,18 @@ fn path(s: &str) -> Result<&Path, Fault> {
     }
     Ok(Path::new(s))
 }
-fn oid(s: &str) -> Result<Oid, Fault> {
-    if s.len() != 40 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+fn oid(repo: &Repository, s: &str) -> Result<Oid, Fault> {
+    let format = repo.object_format();
+    let length = match format {
+        git2::ObjectFormat::Sha1 => 40,
+        git2::ObjectFormat::Sha256 => 64,
+    };
+    if s.len() != length || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(INVALID);
     }
-    Oid::from_str(s).map_err(|_| INVALID)
+    Oid::from_str_ext(s, format).map_err(|_| INVALID)
 }
+
 fn current(repo: &Repository) -> Result<Option<String>, Fault> {
     let head = repo.find_reference("HEAD").map_err(|_| BAD)?;
     Ok(head
