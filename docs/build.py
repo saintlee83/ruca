@@ -23,7 +23,7 @@ PAGES = [
 ]
 ASSETS = (
     "Cargo.toml", "LICENSE", ".cargo/config.toml", "packaging/smoke-backend.py", "crates/orca-desktop/assets/Geist-OFL.txt",
-    "crates/orca-desktop/assets/Geist.ttf", "docs/guide.css",
+    "crates/orca-desktop/assets/Geist.ttf", "docs/guide.css", "packaging/ruca.svg",
     *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / ".github/workflows").glob("*.yml")),
 )
 
