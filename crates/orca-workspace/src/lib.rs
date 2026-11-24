@@ -407,14 +407,34 @@ impl Store {
         &self,
         project: &Project,
     ) -> io::Result<Vec<(Workspace, workspace_meta::Metadata)>> {
+        Ok(self
+            .listed_workspace_metadata(project, false)?
+            .into_iter()
+            .map(|(workspace, metadata, _)| (workspace, metadata))
+            .collect())
+    }
+
+    /// Read local checkouts, annotations and logical archive flags from the same catalog snapshot.
+    pub fn listed_workspace_metadata(
+        &self,
+        project: &Project,
+        include_archived: bool,
+    ) -> io::Result<Vec<(Workspace, workspace_meta::Metadata, bool)>> {
         let mut catalog = self.catalog()?;
-        let (active, _) = Self::partition_catalog_workspaces(&catalog, project)?;
+        let (active, hidden) = Self::partition_catalog_workspaces(&catalog, project)?;
         let mut metadata = catalog.metadata.remove(&project.path).unwrap_or_default();
         Ok(active
             .into_iter()
-            .map(|w| {
+            .map(|w| (w, false))
+            .chain(
+                hidden
+                    .into_iter()
+                    .filter(|_| include_archived)
+                    .map(|w| (w, true)),
+            )
+            .map(|(w, hidden)| {
                 let annotation = metadata.remove(&w.path).unwrap_or_default();
-                (w, annotation)
+                (w, annotation, hidden)
             })
             .collect())
     }

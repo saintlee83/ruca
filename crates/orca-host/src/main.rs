@@ -124,6 +124,9 @@ struct Args {
     /// Share physical memory, CPU load and this headless host's resident memory history.
     #[arg(long)]
     share_runtime_memory: bool,
+    /// Let runtime pairings scan active and archived local checkouts of this registered primary project.
+    #[arg(long, value_name = "PROJECT")]
+    share_detected_worktrees: Vec<PathBuf>,
     /// Permit listing the physically nested Git checkouts under this linked worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_worktree_removal_preview: Vec<PathBuf>,
@@ -313,6 +316,7 @@ struct Host {
     base_edits: repo_settings::Grants,
     diagnostics: shares::Shares,
     removal_previews: nested_worktrees::Previews,
+    detected_worktrees: repo_settings::Grants,
     memory: Option<Mutex<memory::Memory>>,
     share_host_targets: bool,
     share_host_diagnostics: bool,
@@ -941,6 +945,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         [&worker.files, &worker.edits],
                     );
                 }
+                if method == "worktree.detectedList" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.detected_worktrees.detected(&worker.store, &params);
+                }
                 if method == "worktree.previewNestedRemoval" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -1500,6 +1510,8 @@ async fn serve_host(
     let credentials = credentials.as_slice();
     let watches = files::watch::Grants::open(&store, &args.watch_files, credentials)?;
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
+    let detected_worktrees =
+        repo_settings::Grants::open(&store, &args.share_detected_worktrees, credentials)?;
     let removal_previews =
         nested_worktrees::Previews::open(&store, &args.share_worktree_removal_preview)?;
     files::validate_edits(&diagnostics.0, &store, credentials)?;
@@ -1625,6 +1637,7 @@ async fn serve_host(
             .transpose()?,
         diagnostics,
         removal_previews,
+        detected_worktrees,
         share_references: args.share_references,
         share_reference_origins: args.share_reference_origins,
         persistent_identity: args.identity_file.is_some(),

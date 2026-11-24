@@ -143,5 +143,52 @@ async fn paired_worktrees_show_owner_metadata_and_only_active_lineage() -> Resul
         serde_json::json!([])
     );
     assert!(!fresh.to_string().contains(hidden.path.to_str().unwrap()));
+
+    let scan = || RuntimeRequest::DetectedWorktrees {
+        repo: project.runtime_id(),
+    };
+    assert_eq!(get(scan()).await?["error"]["code"], "permission_denied");
+    let granted = home.join("scan.link");
+    let _scanner = start(
+        &home,
+        "127.0.0.1:0",
+        &granted,
+        None,
+        false,
+        &[("--share-detected-worktrees", &repo_dir)],
+    )?;
+    let offer = fs::read(&granted)?;
+    let detect = || inspect(Offer::read(offer.as_slice()).unwrap(), scan());
+    let snapshot = detect().await?;
+    let scan = &snapshot["result"];
+    assert_eq!(scan["authoritative"], true);
+    assert_eq!(scan["source"], "git");
+    let scanned = scan["worktrees"].as_array().unwrap();
+    assert_eq!(scanned.len(), 3);
+    let archived = scanned.iter().find(|v| v["isArchived"] == true).unwrap();
+    assert_eq!(archived["displayName"], "Archived name");
+    assert_eq!(archived["head"], hidden.head.as_deref().unwrap());
+    assert_eq!(archived["branch"], "refs/heads/hidden");
+    assert_eq!(archived["visible"], false);
+    assert_eq!(archived["selectedCheckout"], false);
+    assert!(
+        scanned
+            .iter()
+            .any(|r| r["path"] == root.path.to_str().unwrap() && r["selectedCheckout"] == true)
+    );
+    git(
+        &repo_dir,
+        &["worktree", "remove", hidden.path.to_str().unwrap()],
+    )?;
+    assert_eq!(
+        detect().await?["result"]["worktrees"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    store.remove(&repo_dir)?;
+    store.add(&repo_dir)?;
+    assert_eq!(detect().await?["error"]["code"], "permission_denied");
     Ok(())
 }

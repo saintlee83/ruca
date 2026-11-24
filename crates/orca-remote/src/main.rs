@@ -150,6 +150,11 @@ enum Action {
     FolderCreate(orca_remote::FolderCreateArgs),
     Projects,
     ProjectSetups,
+    /// Scan a shared project for current local checkouts, including logically archived ones.
+    WorktreeDetectedList {
+        #[arg(long)]
+        repo: String,
+    },
     /// Preview the checkouts beneath an approved linked Git worktree, deepest first.
     WorktreePreviewNestedRemoval {
         #[arg(long)]
@@ -1201,6 +1206,7 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::RemoteTerminalCapabilities { target }
         }
         Action::SshAgents { target } => RuntimeRequest::RemoteAgents { target },
+        Action::WorktreeDetectedList { repo } => RuntimeRequest::DetectedWorktrees { repo },
         Action::WorktreePreviewNestedRemoval { worktree } => {
             RuntimeRequest::PreviewNestedRemoval { worktree }
         }

@@ -65,7 +65,13 @@ struct ActiveWorktrees {
 
 impl ActiveWorktrees {
     fn load(store: &Store, project: &Project, repo: &str) -> Result<Self, Fault> {
-        let mut rows = store.active_workspace_metadata(project).map_err(|_| IO)?;
+        Ok(Self::with_rows(
+            store.active_workspace_metadata(project).map_err(|_| IO)?,
+            repo,
+        ))
+    }
+
+    fn with_rows(mut rows: Vec<(Workspace, Metadata)>, repo: &str) -> Self {
         let visible: BTreeSet<_> = rows.iter().map(|(w, _)| w.path.clone()).collect();
         let mut children = BTreeMap::<PathBuf, Vec<String>>::new();
         for (w, m) in &mut rows {
@@ -78,7 +84,7 @@ impl ActiveWorktrees {
                 m.parent = None;
             }
         }
-        Ok(Self { rows, children })
+        Self { rows, children }
     }
 
     fn row(&self, repo: &str, project: &Project, w: &Workspace, m: &Metadata) -> Value {
@@ -101,6 +107,56 @@ impl ActiveWorktrees {
         }
         row
     }
+}
+
+pub(super) fn detected(store: &Store, project: &Project) -> Result<Value, Fault> {
+    let repo = repo_id(project);
+    let observed = store
+        .listed_workspace_metadata(project, true)
+        .map_err(|_| {
+            (
+                "workspace_unavailable",
+                "Could not scan the local worktrees",
+            )
+        })?;
+    let archived: BTreeSet<_> = observed
+        .iter()
+        .filter(|(_, _, hidden)| *hidden)
+        .map(|(w, _, _)| w.path.clone())
+        .collect();
+    let catalog = ActiveWorktrees::with_rows(
+        observed.into_iter().map(|(w, m, _)| (w, m)).collect(),
+        &repo,
+    );
+    let mut rows = Vec::new();
+    let mut bytes = 0;
+    for (w, m) in &catalog.rows {
+        let mut row = catalog.row(&repo, project, w, m);
+        row.as_object_mut().unwrap().remove("git");
+        row["branch"] = json!(
+            w.branch
+                .as_ref()
+                .map(|b| format!("refs/heads/{b}"))
+                .unwrap_or_default()
+        );
+        row["head"] = json!(w.head.as_deref().unwrap_or(""));
+        row["isBare"] = false.into();
+        row["isMainWorktree"] = w.is_main.into();
+        row["selectedCheckout"] = (project.path == w.path).into();
+        row["visible"] = (!archived.contains(&w.path)).into();
+        row["isArchived"] = archived.contains(&w.path).into();
+        // Legacy profiles do not record which tool originally created a linked checkout.
+        row["ownership"] = "unknown-legacy".into();
+        bytes += serde_json::to_vec(&row).map_err(|_| IO)?.len() + 1;
+        if bytes > 4 * 1024 * 1024 - 4096 {
+            return Err((
+                "result_too_large",
+                "This worktree listing exceeds the response limit",
+            ));
+        }
+        rows.push(row);
+    }
+    Ok(json!({"repoId":repo, "source":"git", "authoritative":true, "worktrees":rows}))
 }
 
 fn worktree_matches(

@@ -96,6 +96,26 @@ impl Grants {
     pub fn only_git(&self) -> bool {
         self.0.iter().all(|g| matches!(g.root, Root::Git(_)))
     }
+    pub fn detected(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+        if params
+            .as_object()
+            .is_none_or(|map| map.len() != 1 || !map.contains_key("repo"))
+        {
+            return Err(INVALID);
+        }
+        let grant = self.select(store, params)?;
+        let check = || match grant.active(store)? {
+            State::Ready(_) => Ok(()),
+            State::Stopped(_) => Err((
+                "workspace_unavailable",
+                "Start the selected WSL distribution to scan this project",
+            )),
+        };
+        check()?;
+        let result = crate::catalog::detected(store, &grant.project)?;
+        check()?;
+        Ok(result)
+    }
     pub fn source(&self, store: &Store, method: &str, params: &Value) -> Result<Value, Fault> {
         hooks::query(
             self.select(store, params)?,

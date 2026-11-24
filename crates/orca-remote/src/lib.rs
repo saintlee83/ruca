@@ -90,6 +90,9 @@ pub struct PeerEnvelope {
 
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
+    DetectedWorktrees {
+        repo: String,
+    },
     PreviewNestedRemoval {
         worktree: String,
     },
@@ -797,6 +800,10 @@ impl RuntimeRequest {
                     "repo.hooks"
                 },
                 Some(serde_json::json!({"repo":selector})),
+            ),
+            Self::DetectedWorktrees { repo } => (
+                "worktree.detectedList",
+                Some(serde_json::json!({"repo": repo})),
             ),
             Self::PreviewNestedRemoval { worktree } => (
                 "worktree.previewNestedRemoval",
