@@ -7,18 +7,18 @@ use std::io;
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct LinkedTask {
-    provider: String,
+    pub(super) provider: String,
     #[serde(rename = "type")]
-    kind: String,
-    number: Number,
-    title: String,
-    url: String,
+    pub(super) kind: String,
+    pub(super) number: Number,
+    pub(super) title: String,
+    pub(super) url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    linear_identifier: Option<String>,
+    pub(super) linear_identifier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    jira_identifier: Option<String>,
+    pub(super) jira_identifier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    repo_id: Option<String>,
+    pub(super) repo_id: Option<String>,
 }
 
 impl LinkedTask {

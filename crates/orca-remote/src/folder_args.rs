@@ -99,16 +99,21 @@ pub struct FolderCreateArgs {
     #[arg(long)]
     name: Option<String>,
     /// Primary issue or review as a JSON object.
-    #[arg(long, value_parser = parse_linked_task)]
+    #[arg(long, value_parser = parse_json)]
     linked_task: Option<serde_json::Value>,
+    /// Ordered JSON array of issues and reviews to attach.
+    #[arg(long, value_parser = parse_json)]
+    linked_items: Option<serde_json::Value>,
 }
-fn parse_linked_task(text: &str) -> Result<serde_json::Value, serde_json::Error> {
+fn parse_json(text: &str) -> Result<serde_json::Value, serde_json::Error> {
     serde_json::from_str(text)
 }
 impl FolderCreateArgs {
     pub fn request(self) -> std::io::Result<orca_workspace::folders::Create> {
-        Ok(serde_json::from_value(
-            serde_json::json!({"projectGroupId":self.group,"folderPath":self.path,"name":self.name,"linkedTask":self.linked_task}),
-        )?)
+        let mut request = serde_json::json!({"projectGroupId":self.group,"folderPath":self.path,"name":self.name,"linkedTask":self.linked_task});
+        if let Some(items) = self.linked_items {
+            request["linkedItems"] = items;
+        }
+        Ok(serde_json::from_value(request)?)
     }
 }

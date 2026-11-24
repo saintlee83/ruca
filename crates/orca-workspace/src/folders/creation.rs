@@ -1,5 +1,5 @@
 //! Register one existing directory in one owner-selected group. The filesystem is only inspected.
-use super::{Folder, task::LinkedTask};
+use super::{Folder, attachments::Attachment, task::LinkedTask};
 use crate::{
     Project, ProjectKind, Store, canonical_path, invalid,
     workspace_meta::{Metadata, Patch},
@@ -30,6 +30,12 @@ pub struct Create {
     connection_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     linked_task: Option<Box<LinkedTask>>,
+    #[serde(
+        default,
+        deserialize_with = "super::update::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    linked_items: Option<Vec<Attachment>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     run_hooks: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -213,15 +219,26 @@ impl CreationGrant {
         let mut metadata = Metadata::default();
         patch.apply(&mut metadata);
         metadata.folder.linked_task = request.linked_task;
-        let fingerprint = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&(
+        let prior = (
+            &self.group_id,
+            &self.path,
+            &metadata.name,
+            &metadata.folder.linked_task,
+        );
+        let bytes = if let Some(items) = request.linked_items {
+            metadata.folder.apply_attachments(None, Some(items), None)?;
+            serde_json::to_vec(&(
                 &self.group_id,
                 &self.path,
                 &metadata.name,
-                &metadata.folder.linked_task
-            ))?)
-        );
+                &metadata.folder.linked_task,
+                &metadata.folder.linked_items,
+            ))?
+        } else {
+            // Catalogs created by older hosts already store this four-field fingerprint.
+            serde_json::to_vec(&prior)?
+        };
+        let fingerprint = format!("{:x}", Sha256::digest(bytes));
         let mut consumed = self
             .created
             .lock()

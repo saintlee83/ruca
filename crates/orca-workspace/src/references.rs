@@ -185,16 +185,16 @@ impl crate::Catalog {
     fn workspace_references(&self, repo: &Path, workspace: &Path) -> Cow<'_, [Reference]> {
         let rows = self.references.get(repo).and_then(|all| all.get(workspace));
         let mut view = Cow::Borrowed(rows.map(Vec::as_slice).unwrap_or_default());
-        if let Some(mut task) = self
+        for task in self
             .metadata
             .get(repo)
             .and_then(|m| m.get(workspace))
-            .and_then(|m| m.folder.primary_reference())
+            .into_iter()
+            .flat_map(|m| m.folder.references())
         {
-            task.selected = true;
             let items = view.to_mut();
             if let Some(existing) = items.iter_mut().find(|r| r.key == task.key) {
-                existing.selected = true;
+                existing.selected |= task.selected;
             } else {
                 items.push(task);
             }
@@ -363,7 +363,7 @@ impl Store {
                 && c.metadata
                     .get(&p.path)
                     .and_then(|rows| rows.get(&p.path))
-                    .and_then(|m| m.folder.primary_reference())
+                    .and_then(|m| m.folder.references().next())
                     .is_none()
             {
                 continue;

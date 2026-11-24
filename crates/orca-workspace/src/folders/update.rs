@@ -1,4 +1,4 @@
-use super::{Folder, task::LinkedTask};
+use super::{Folder, attachments::Attachment, task::LinkedTask};
 use crate::{ProjectKind, Store, invalid, workspace_meta::Patch};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Number, Value};
@@ -16,6 +16,8 @@ pub(crate) struct Fields {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) linked_task: Option<Box<LinkedTask>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) linked_items: Option<Vec<Attachment>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) sort_order: Option<Number>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) manual_order: Option<Number>,
@@ -25,8 +27,21 @@ pub(crate) struct Fields {
     pub(super) updated_at: Option<u64>,
 }
 impl Fields {
-    pub(crate) fn primary_reference(&self) -> Option<crate::references::Reference> {
-        self.linked_task.as_ref()?.reference()
+    pub(crate) fn references(&self) -> impl Iterator<Item = crate::references::Reference> + '_ {
+        let primary = self
+            .linked_task
+            .as_ref()
+            .and_then(|t| t.reference())
+            .map(|mut r| {
+                r.selected = true;
+                r
+            });
+        primary.into_iter().chain(
+            self.linked_items
+                .iter()
+                .flatten()
+                .filter_map(Attachment::reference),
+        )
     }
 
     pub(crate) fn touch(&mut self) -> io::Result<()> {
@@ -55,7 +70,9 @@ pub struct Update {
     pub updates: Changes,
 }
 
-fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+pub(super) fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
 }
 fn optional_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -78,6 +95,12 @@ pub struct Changes {
     pub folder_path: Option<PathBuf>,
     #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     linked_task: Option<Option<Box<LinkedTask>>>,
+    #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    linked_items: Option<Vec<Attachment>>,
+    #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    linked_items_base: Option<Vec<Attachment>>,
+    #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    linked_items_selection_changed: Option<bool>,
     #[serde(
         deserialize_with = "optional_string",
         skip_serializing_if = "Option::is_none"
@@ -240,9 +263,11 @@ impl Store {
                 .entry(p.path.clone())
                 .or_default();
             patch.apply(m);
-            if let Some(selected) = changes.linked_task {
-                m.folder.linked_task = selected;
-            }
+            m.folder.apply_attachments(
+                changes.linked_task,
+                changes.linked_items,
+                changes.linked_items_base,
+            )?;
             if let Some(order) = changes.sort_order
                 && order.as_i64().is_none()
             {

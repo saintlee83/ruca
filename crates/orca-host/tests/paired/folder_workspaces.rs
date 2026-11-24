@@ -701,3 +701,146 @@ async fn folder_creation_registers_only_the_approved_group_directory_and_replays
     assert_eq!(fs::read_to_string(target.join("notes"))?, "kept");
     Ok(())
 }
+
+#[tokio::test]
+async fn folder_attachments_merge_two_peers_preserve_selection_and_replay_create() -> Result<()> {
+    use super::peer::Peer;
+    let tmp = tempdir()?;
+    let area = orca_workspace::canonical_path(tmp.path())?;
+    let store = Store::new(area.join("profile"));
+    let folder = area.join("work");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("untouched"), b"local data")?;
+    let group = store.create_group("Research", None, Some(&folder))?;
+    let approval = area.join("create.link");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.arg("--allow-create-folder").arg(&group.id).arg(&folder);
+    let creation = start_command(
+        cmd,
+        store.profile_dir(),
+        "127.0.0.1:0",
+        &approval,
+        None,
+        &[],
+    )?;
+    let mut a = Peer::open(&approval).await?;
+    let issue = |repo: &str, n: u64, title: &str| json!({"provider":"github","type":"issue","number":n,"url":format!("https://github.com/owner/{repo}/issues/{n}"),"title":title});
+    let first = issue("one", 7, "First");
+    let other = issue("two", 7, "Other repository");
+    let review = json!({"provider":"gitlab","type":"mr","number":2,"url":"https://gitlab.com/owner/repo/-/merge_requests/2","title":"Review"});
+    let request =
+        json!({"projectGroupId":group.id,"linkedItems":[first, other, review],"linkedTask":review});
+    let created =
+        a.call("folderWorkspace.create", request.clone()).await?["result"]["folderWorkspace"]
+            .clone();
+    assert_eq!(created["linkedTask"], review);
+    assert_eq!(created["linkedItems"], request["linkedItems"]);
+    let id = created["id"].as_str().unwrap();
+    let update = |fields: Value| json!({"folderWorkspaceId":id,"updates":fields});
+    assert_eq!(
+        a.call("folderWorkspace.update", update(json!({"linkedItems":[]})))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    let runtime = area.join("edit.link");
+    let mobile = area.join("mobile.link");
+    let edit = start(
+        store.profile_dir(),
+        "127.0.0.1:0",
+        &runtime,
+        Some(&mobile),
+        false,
+        &[("--edit-folder", &folder)],
+    )?;
+    let mut b = Peer::open(&runtime).await?;
+    let mut c = Peer::open(&runtime).await?;
+    let mut phone = Peer::authenticate(
+        orca_transport::offer::ParsedOffer::read_for(fs::File::open(&mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let mutate = "folderWorkspace.update";
+    assert_eq!(
+        phone
+            .call(mutate, update(json!({"linkedItems":[]})))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+
+    // Two editors begin at the same list. The first changes a title, deletes the second repository's issue and adds another issue.
+    let base = created["linkedItems"].clone();
+    let added = issue("new", 8, "Added elsewhere");
+    let mut renamed = first.clone();
+    renamed["title"] = json!("Concurrent title");
+    b.call(
+        mutate,
+        update(json!({"linkedItemsBase":base,"linkedItems":[renamed,review,added]})),
+    )
+    .await?;
+    // A stale editor annotates the first URL and removes the selected review without resurrecting the deleted issue.
+    let mut annotated = first.clone();
+    annotated["url"] = json!("https://github.com/owner/one/issues/7#details");
+    let changes = update(
+        json!({"linkedItemsBase":base,"linkedItems":[annotated,other],"linkedItemsSelectionChanged":false}),
+    );
+    let result = c.call(mutate, changes.clone()).await?["result"]["folderWorkspace"].clone();
+    annotated["title"] = renamed["title"].clone();
+    assert_eq!(result["linkedItems"], json!([annotated, added]));
+    assert_eq!(result["linkedTask"], annotated);
+    let replay = b.call(mutate, changes).await?;
+    assert_eq!(
+        replay["result"]["folderWorkspace"]["linkedItems"],
+        result["linkedItems"]
+    );
+    assert_eq!(
+        a.call("folderWorkspace.create", request).await?["result"]["folderWorkspace"],
+        created
+    );
+    assert_eq!(
+        a.call(
+            "folderWorkspace.create",
+            json!({"projectGroupId":group.id,"linkedItems":[]})
+        )
+        .await?["error"]["code"],
+        "folder_conflict"
+    );
+    let references = store.references(&folder, &folder)?;
+    assert_eq!(references.len(), 2);
+    assert_eq!(references.iter().filter(|r| r.selected).count(), 1);
+    let invalid = json!({"linkedItems":[{"provider":"github","type":"issue","number":0}],"comment":"must roll back"});
+    assert_eq!(
+        c.call(mutate, update(invalid)).await?["error"]["code"],
+        "invalid_params"
+    );
+    for fields in [
+        json!({"linkedItems":null}),
+        json!({"linkedItems":[{"provider":"github","type":"issue","number":7,"url":"https://user:pwd@example.invalid/"}]}),
+        json!({"linkedItems":[{"provider":"github","type":"issue","number":7,"taskSourceContext":{"accountLabel":"outside"}}]}),
+        json!({"linkedItems":vec![first.clone();129]}),
+    ] {
+        assert_eq!(
+            b.call(mutate, update(fields)).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    let list = b.call("folderWorkspace.list", json!({})).await?;
+    let saved = &list["result"]["folderWorkspaces"][0];
+    assert_eq!(saved["linkedItems"], result["linkedItems"]);
+    assert_eq!(saved["comment"], "");
+    // Requesting a review-only list clears a removed issue primary. A selection flag alone cannot select a folder review.
+    let review_only=c.call(mutate,update(json!({"linkedItems":[review],"linkedItemsBase":result["linkedItems"],"linkedItemsSelectionChanged":true}))).await?;
+    assert_eq!(
+        review_only["result"]["folderWorkspace"]["linkedItems"],
+        json!([review])
+    );
+    assert!(review_only["result"]["folderWorkspace"]["linkedTask"].is_null());
+    let chosen = c.call(mutate, update(json!({"linkedTask":review}))).await?;
+    assert_eq!(chosen["result"]["folderWorkspace"]["linkedTask"], review);
+    drop(edit);
+    drop(creation);
+    let saved = serde_json::to_value(store.folders()?.rows)?;
+    assert_eq!(saved[0]["linkedItems"], json!([review]));
+    assert_eq!(saved[0]["linkedTask"], review);
+    assert_eq!(fs::read(folder.join("untouched"))?, b"local data");
+    Ok(())
+}
