@@ -160,8 +160,12 @@ async fn runtime_can_detect_and_refresh_installed_agent_ids_without_starting_any
         Ok(())
     };
     install("cbc")?;
-    let project_dir = orca_workspace::canonical_path(root)?.join("project");
-    fs::create_dir(&project_dir)?;
+    let workspace = tempdir()?;
+    let project_dir = orca_workspace::canonical_path(workspace.path())?;
+    let git =
+        orca_workspace::diagnostics::locate("git", &orca_workspace::diagnostics::search_path()?)
+            .expect("the integration suite requires Git");
+    std::os::unix::fs::symlink(git, tools.join("git"))?;
     let store = Store::new(root.to_owned());
     let project = store.add_as(&project_dir, ProjectKind::Folder)?;
     let folder_id = format!(
