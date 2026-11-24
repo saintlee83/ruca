@@ -120,13 +120,21 @@ impl Drop for Connection {
 fn cached_directory(dir: &Dir) -> Result<Handle, Fault> {
     #[cfg(windows)]
     {
-        use cap_fs_ext::Reopen;
+        use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
         use cap_std::fs::{OpenOptions, OpenOptionsExt};
-        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
-        let opened = dir.try_clone().map_err(|_| UNREADABLE)?.into_std_file();
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
         let mut options = OpenOptions::new();
-        options.read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
-        Handle::from_file(opened.reopen(&options).map_err(|_| UNREADABLE)?).map_err(|_| UNREADABLE)
+        options
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .follow(FollowSymlinks::No);
+        // A literal dot opens this directory relative to its existing handle.
+        let opened = dir.open_with(".", &options).map_err(|_| UNREADABLE)?;
+        Handle::from_file(opened.into_std()).map_err(|_| UNREADABLE)
     }
     #[cfg(not(windows))]
     {
