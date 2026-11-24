@@ -959,3 +959,54 @@ async fn linked_checkout_removal_preview_is_deepest_first_and_grants_no_deletion
     assert!(parent.is_dir() && nested.is_dir() && unrelated.is_dir());
     Ok(())
 }
+
+#[tokio::test]
+async fn ignored_risk_requires_file_read_and_works_before_the_first_commit() -> Result<()> {
+    let t = tempdir()?;
+    let root = t.path().join("empty-repo");
+    fs::create_dir(&root)?;
+    git(&root, &["init", "-q", "-b", "main"])?;
+    let profile = t.path().join("profile");
+    Store::new(profile.clone()).add(&root)?;
+    fs::write(root.join(".gitignore"), ".env*\n*.log\n")?;
+    fs::write(
+        root.join(".env.development"),
+        "private contents never returned",
+    )?;
+    fs::write(root.join("test.log"), "regenerable")?;
+    let read = || RuntimeRequest::Git {
+        worktree: root.to_string_lossy().into_owned(),
+        operation: Op::AtRiskLocalFiles,
+    };
+    for (name, grants, granted) in [
+        ("git", vec!["--share-git"], false),
+        ("files", vec!["--share-git", "--share-files"], true),
+    ] {
+        let link = profile.join(format!("{name}.link"));
+        let mobile = profile.join(format!("{name}-mobile.link"));
+        let _host = start_with(&profile, &root, &link, &mobile, &grants)?;
+        let reply = inspect(Offer::read_file(&link)?, read()).await?;
+        if granted {
+            assert_eq!(
+                reply["result"],
+                json!({"count":1,"paths":[".env.development"],"samplePaths":[".env.development"],"complete":true})
+            );
+            assert!(!reply.to_string().contains("private contents"));
+        } else {
+            assert_eq!(reply["error"]["code"], "permission_denied");
+        }
+        let encoded = fs::read_to_string(&mobile)?;
+        let code = encoded.trim().strip_prefix("ruca://pair?code=").unwrap();
+        let mut hint: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(code)?)?;
+        hint["scope"] = "runtime".into();
+        let offer = format!(
+            "ruca://pair?code={}",
+            URL_SAFE_NO_PAD.encode(hint.to_string())
+        );
+        assert_eq!(
+            inspect(Offer::read(offer.as_bytes())?, read()).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    Ok(())
+}

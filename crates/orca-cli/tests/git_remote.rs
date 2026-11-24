@@ -472,7 +472,11 @@ fn submodule_status_expands_the_commit_range_and_unstaged_inner_changes() {
     commit(&sub, "new pointer");
     fs::write(sub.join("draft"), "draft").unwrap();
     let working = repo.result(&["submodule-status", "modules/example"]);
-    let entries = working["submoduleStatus"]["entries"].as_array().unwrap();
+    let detail = &working["submoduleStatus"];
+    assert_eq!(detail["head"], git(&sub, &["rev-parse", "HEAD"]));
+    assert_eq!(detail["branch"], git(&sub, &["branch", "--show-current"]));
+    assert!(detail["upstreamStatus"]["hasUpstream"].is_boolean());
+    let entries = detail["entries"].as_array().unwrap();
     assert!(
         entries
             .iter()
@@ -488,6 +492,8 @@ fn submodule_status_expands_the_commit_range_and_unstaged_inner_changes() {
     let entries = staged["submoduleStatus"]["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["path"], "file");
+    assert!(entries[0]["added"].is_u64() && entries[0]["removed"].is_u64());
+    assert!(staged["submoduleStatus"].get("head").is_none());
     for path in ["modules", "../inner", ".git", "file"] {
         assert!(!repo.run(&["submodule-status", path]).status.success());
     }

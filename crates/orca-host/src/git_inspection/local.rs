@@ -303,8 +303,11 @@ pub(super) fn submodule(store: &Store, parent: &Pinned, repo: &Repository, p: &V
         result["entries"] = range.into();
         result["didHitLimit"] = hit.into();
     }
-    let (_, after) = open_child()?;
-    if nested != after || gitlinks(repo, rel)? != (committed, index) {
+    let (current, after) = open_child()?;
+    if nested != after
+        || gitlinks(&parent.repository()?, rel)? != (committed, index)
+        || (!staged && head_id(&current)? != to)
+    {
         return Err(DENIED);
     }
     Ok(result)
