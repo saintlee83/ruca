@@ -436,6 +436,30 @@ fn discard_restores_only_selected_index_contents_and_at_risk_compares_the_main_c
     assert_eq!(risk["complete"], true, "{risk}");
     assert_eq!(risk["count"], 2);
     assert_eq!(risk["paths"], serde_json::json!([".env.private", "notes/"]));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        fs::write(managed.join(".env.back"), "only here").unwrap();
+        symlink(managed.join(".env.back"), repo.local.join(".env.back")).unwrap();
+        fs::write(managed.join(".env.copy"), "saved").unwrap();
+        symlink(".env.identical", repo.local.join(".env.copy")).unwrap();
+        let classified: Value =
+            serde_json::from_str(&success(cli(&["at-risk-local-files"]))).unwrap();
+        let at_risk = &classified["result"]["atRiskLocalFiles"];
+        assert_eq!(at_risk["complete"], true);
+        assert!(
+            at_risk["paths"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from(".env.back"))
+        );
+        assert!(
+            !at_risk["paths"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from(".env.copy"))
+        );
+    }
 }
 
 #[test]
