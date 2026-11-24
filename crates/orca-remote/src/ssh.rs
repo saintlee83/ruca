@@ -1,4 +1,5 @@
 //! Direct v2 runtime requests carried by OpenSSH stdio forwarding.
+pub mod browse;
 use super::{
     Connection, Offer, RuntimeRequest,
     stdio_tunnel::{self, Tunnel},
@@ -69,10 +70,9 @@ pub fn valid_alias(input: &str) -> bool {
     destination(input).is_some()
 }
 
-pub(crate) async fn connect(alias: &str, offer: Offer) -> Result<Connection<Tunnel>> {
+fn command(input: &str) -> Result<(Command, String)> {
     let (alias, port) =
-        destination(alias).context("Expected an SSH alias, user@host, or ssh://user@host:port")?;
-    let target = stdio_tunnel::loopback_target(&offer)?;
+        destination(input).context("Expected an SSH alias, user@host, or ssh://user@host:port")?;
     let mut ssh = Command::new("ssh");
     if let Some(port) = port {
         ssh.arg("-p").arg(port.to_string());
@@ -91,11 +91,14 @@ pub(crate) async fn connect(alias: &str, offer: Offer) -> Result<Connection<Tunn
         "ControlMaster=no",
         "-o",
         "ControlPath=none",
-        "-W",
-        &target,
-        "--",
-        &alias,
     ]);
+    Ok((ssh, alias))
+}
+
+pub(crate) async fn connect(alias: &str, offer: Offer) -> Result<Connection<Tunnel>> {
+    let (mut ssh, alias) = command(alias)?;
+    let target = stdio_tunnel::loopback_target(&offer)?;
+    ssh.args(["-W", &target, "--", &alias]);
     stdio_tunnel::open(
         ssh,
         offer,

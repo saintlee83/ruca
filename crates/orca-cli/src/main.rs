@@ -155,6 +155,15 @@ enum ProfileAction {
 #[derive(Subcommand)]
 enum EnvironmentAction {
     List,
+    /// List a directory using the saved SSH login, including hidden files.
+    Browse {
+        name: String,
+        #[arg(default_value = "~")]
+        path: String,
+        /// Use Windows PowerShell on the remote host.
+        #[arg(long)]
+        windows: bool,
+    },
     Show {
         name: String,
     },
@@ -716,6 +725,36 @@ fn run(cli: Cli) -> io::Result<i32> {
             EnvironmentAction::Remove { name } => {
                 store.remove_environment(&name)?;
                 print(cli.json, "removed", &name, [&name])?;
+            }
+            EnvironmentAction::Browse {
+                name,
+                path,
+                windows,
+            } => {
+                let alias = store
+                    .environments()?
+                    .remove(&name)
+                    .ok_or_else(|| io::Error::other("Unknown environment"))?
+                    .ssh
+                    .ok_or_else(|| io::Error::other("Select an environment with an SSH login"))?;
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                let list = rt
+                    .block_on(orca_remote::ssh::browse::browse(&alias, &path, windows))
+                    .map_err(io::Error::other)?;
+                print(
+                    cli.json,
+                    "directory",
+                    &list,
+                    list.entries.iter().map(|e| {
+                        format!(
+                            "{}{}",
+                            e.name.escape_debug(),
+                            if e.is_directory { "/" } else { "" }
+                        )
+                    }),
+                )?;
             }
             EnvironmentAction::Inspect { name, query } => {
                 let env = store

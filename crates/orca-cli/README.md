@@ -26,6 +26,8 @@ ruca doctor --worktree selected
 
 `ruca project group scan <루트>`로 하위 저장소를 찾고 `ruca project group import --root <루트> --group <이름> <상대경로>...`로 선택한 항목을 가져옵니다. `group move`와 `group update-many`는 같은 로컬 카탈로그를 변경합니다. `ruca repo reorder`에는 전체 프로젝트 경로를 원하는 순서로 지정합니다.
 
+등록한 SSH 환경에서 폴더와 숨김 파일을 보려면 `ruca environment browse lab /work --json`을 실행합니다. 경로를 생략하면 원격 홈을 조회합니다. 원격 Windows에서는 `--windows`로 PowerShell을 선택합니다. 이 명령은 저장된 SSH 로그인과 OpenSSH의 호스트 키를 사용합니다. 한 디렉터리에서 UTF-8 항목 4,096개, 응답 1 MiB까지 읽습니다. 파일 이름에 줄바꿈이 있어도 JSON 항목 하나로 전달합니다.
+
 ## Git 인덱스와 커밋
 
 ```sh
