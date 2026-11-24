@@ -152,6 +152,11 @@ pub enum RuntimeRequest {
     SshRemove {
         target: String,
     },
+    SshUpdateLabel {
+        target: String,
+        address: String,
+        label: String,
+    },
     SshConnect {
         target: String,
     },
@@ -710,6 +715,15 @@ impl RuntimeRequest {
             Self::SshState { target } => {
                 ("ssh.getState", Some(serde_json::json!({"targetId":target})))
             }
+            Self::SshUpdateLabel {
+                target,
+                address,
+                label,
+            } => (
+                "ssh.updateTarget",
+                Some(serde_json::json!({"targetId":target,
+                    "target":ssh::editable_fields(&address, &label)})),
+            ),
             Self::SshRemove { target } => (
                 "ssh.removeTarget",
                 Some(serde_json::json!({"targetId":target})),
@@ -1150,6 +1164,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::TerminalCreate { .. } => Some((
                 orca_transport::catalog::APPROVED_TERMINAL_CREATE,
                 "Host did not advertise an operator-approved PTY launch",
+            )),
+            RuntimeRequest::SshUpdateLabel { .. } => Some((
+                orca_transport::catalog::APPROVED_SSH_LABEL,
+                "Host did not advertise an operator-approved SSH label change",
             )),
             RuntimeRequest::SshRemove { .. } => Some((
                 orca_transport::catalog::APPROVED_SSH_REMOVE,

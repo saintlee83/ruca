@@ -2,7 +2,7 @@
 
 **앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 0종은 전용 진입점을 찾지 못했고, 79종은 추가 구현이 필요하며, 11종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 79종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
-원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 111개, 동일 이름의 분기가 없는 것은 1,048개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
+원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 112개, 동일 이름의 분기가 없는 것은 1,047개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
 ## 계산 기준
 
@@ -132,7 +132,7 @@
 | 사용자 작업 | 범위 | 판정 | 가능한 일과 잔여 기능 | 근거 |
 | --- | --- | --- | --- | --- |
 | 호스트 상태와 암호화된 페어링·릴레이 자격 연결 | 비앱 | 일부 | 초대·기기 키·자격 철회·릴레이 연결을 제공한다. 모든 등록·위임 모바일 동기화 메서드는 처리하지 않는다. | [원본 RPC 7](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1973) · `crates/orca-host/tests/paired.rs` · `crates/orca-host/tests/relayed.rs` · [orca-relay-edge](../crates/orca-relay-edge/README.md) |
-| SSH 대상 선택과 WSL 게스트 접근 | 비앱 | 일부 | 저장된 이름으로 직접·OpenSSH 환경을 선택하고 고정 호스트 키 확인, 연결 설정 수정, WSL 게스트 연결을 수행한다. 터미널 출력 스트림은 연결이 끊기면 지정한 횟수 안에서 다시 인증하고 새 화면을 받는다. 보존된 PTY 출력은 바이트 위치에서 재개해 SSH 단절 중 출력도 복구한다. 보존 기간이 지난 위치는 오류로 알린다. 소유자 CLI는 등록 SSH 로그인을 사용해 원격 디렉터리를 탐색하고, 별도 권한을 받은 데스크톱은 등록 SSH 대상의 표시 목록, 저장한 접속 주소, 최근 제거한 SSH 대상 50개의 표시 이름과 WSL 가용성·배포판을 조회한다. 등록한 SSH 대상을 호스트 시작 시 승인하면 원격 런타임으로 연결을 유지하고 상태·원격 OS를 조회할 수 있다. 별도로 삭제를 허용한 대상은 오프라인에서도 등록을 해제하고 페어링 파일을 보존한다. 등록을 수정하거나 삭제한 뒤 같은 이름을 추가하면 새 승인이 필요하다. 양쪽에서 디렉터리 탐색을 허용하면 등록 전 폴더도 기존 SSH 연결을 통해 이름과 유형을 읽는다. WSL 자동 준비와 실제 Windows WSL 서비스 검증이 남아 있다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1769) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired/host_targets.rs` · `crates/orca-cli/src/main.rs` |
+| SSH 대상 선택과 WSL 게스트 접근 | 비앱 | 일부 | 저장된 이름으로 직접·OpenSSH 환경을 선택하고 고정 호스트 키 확인, 연결 설정 수정, WSL 게스트 연결을 수행한다. 터미널 출력 스트림은 연결이 끊기면 지정한 횟수 안에서 다시 인증하고 새 화면을 받는다. 보존된 PTY 출력은 바이트 위치에서 재개해 SSH 단절 중 출력도 복구한다. 보존 기간이 지난 위치는 오류로 알린다. 소유자 CLI는 등록 SSH 로그인을 사용해 원격 디렉터리를 탐색하고, 별도 권한을 받은 데스크톱은 등록 SSH 대상의 표시 목록, 저장한 접속 주소, 최근 제거한 SSH 대상 50개의 표시 이름과 WSL 가용성·배포판을 조회한다. 등록한 SSH 대상을 호스트 시작 시 승인하면 원격 런타임으로 연결을 유지하고 상태·원격 OS를 조회할 수 있다. 별도로 삭제를 허용한 대상은 오프라인에서도 등록을 해제하고 페어링 파일을 보존한다. 등록 연결 정보를 수정하거나 삭제한 뒤 같은 이름을 추가하면 새 승인이 필요하다. 표시 이름만 바꾸도록 허용하면 같은 ID와 기존 연결을 유지하고 삭제한 뒤에도 마지막 이름을 조회한다. 양쪽에서 디렉터리 탐색을 허용하면 등록 전 폴더도 기존 SSH 연결을 통해 이름과 유형을 읽는다. WSL 자동 준비와 실제 Windows WSL 서비스 검증이 남아 있다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1769) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired/host_targets.rs` · `crates/orca-cli/src/main.rs` |
 | 관리 런타임·서버 설치·업데이트·복구와 레시피 VM 깨우기 | 비앱 | 일부 | 지정한 게시자의 서명을 확인해 현재 플랫폼의 백엔드 10종을 설치·검사·업데이트·롤백하고 손상된 설치를 복구한다. 관리 서버의 상시 감독, 원격 업데이트와 레시피 VM 준비는 남아 있다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1854) · `crates/orca-update/tests/managed.rs` · [빌드 문서](../BUILD.md) |
 | 기존 orcad 카탈로그·블롭·스냅샷의 트랜잭션 이전 | 비앱 | 일부 | 원본 v1 이전 요청을 기록한 파일의 청크·매니페스트·해시를 검사해 등록된 프로젝트·그룹·활성 폴더를 한 번만 반영하고 블롭·스냅샷을 보관한다. 진행 중인 원본 호스트와의 라이브 이전, 보관 기록의 실행 상태 복원은 남아 있다. | [원본 RPC 7](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1896) · `crates/orca-workspace/tests/local.rs` · [docs](../docs/legacy-migration.md) |
 | 서버 간 사용자 승인 요청과 허용 목록 | 비앱 | 일부 | 서로 키를 등록한 두 ruca 호스트는 봇·송신 세션을 지정해 소개를 주고받는다. 수신자는 한 번 승인·거절·봇별 허용과 철회를 저장한다. 원본 서버와의 요청 형식 호환성은 미검증이다. | [원본 RPC 6](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1967) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired/introductions.rs` |
@@ -268,7 +268,7 @@
 | `sidebarSession` | 1 | 0 | 1 | 1 |
 | `skills` | 18 | 0 | 18 | 0 |
 | `speech` | 11 | 0 | 11 | 0 |
-| `ssh` | 10 | 8 | 2 | 0 |
+| `ssh` | 10 | 9 | 1 | 0 |
 | `stats` | 1 | 0 | 1 | 0 |
 | `status` | 1 | 1 | 0 | 0 |
 | `terminal` | 47 | 9 | 38 | 10 |
@@ -280,7 +280,7 @@
 | `workspaceCleanup` | 7 | 0 | 7 | 1 |
 | `workspacePorts` | 5 | 0 | 5 | 0 |
 | `worktree` | 24 | 2 | 22 | 0 |
-| 합계 | 1159 | 111 | 1048 | 77 |
+| 합계 | 1159 | 112 | 1047 | 77 |
 
 ## 재현
 

@@ -178,6 +178,7 @@ pub const APPROVED_SSH_CONNECT: &str = "ssh.connect.approved.v1";
 pub const APPROVED_SSH_BROWSE: &str = "ssh.browseDirectory.approved.v1";
 /// Forget only an owner-approved SSH registration generation.
 pub const APPROVED_SSH_REMOVE: &str = "ssh.remove.approved.v1";
+pub const APPROVED_SSH_LABEL: &str = "ssh.update.label.v1";
 /// Start only a fixed operator-approved PTY command in its registered workspace.
 pub const APPROVED_TERMINAL_CREATE: &str = "terminal.create.approved.v1";
 

@@ -21,7 +21,8 @@ impl Catalog {
             self.removed_ssh_targets.retain(|s| s != name);
             self.removed_ssh_targets.push(name.to_owned());
             if self.removed_ssh_targets.len() > 50 {
-                self.removed_ssh_targets.remove(0);
+                let expired = self.removed_ssh_targets.remove(0);
+                self.ssh_labels.remove(&expired);
             }
         }
         Ok(())
@@ -59,12 +60,57 @@ impl Store {
     }
 
     pub fn removed_ssh_labels(&self) -> io::Result<BTreeMap<String, String>> {
-        Ok(self
-            .catalog()?
-            .removed_ssh_targets
+        let mut c = self.catalog()?;
+        Ok(c.removed_ssh_targets
             .into_iter()
-            .map(|name| (name.clone(), name))
+            .map(|name| {
+                let label = c.ssh_labels.remove(&name).unwrap_or_else(|| name.clone());
+                (name, label)
+            })
             .collect())
+    }
+    pub fn ssh_targets(&self) -> io::Result<BTreeMap<String, (String, String)>> {
+        let mut c = self.catalog()?;
+        Ok(c.environments
+            .into_iter()
+            .filter_map(|(name, env)| {
+                let address = env.ssh?;
+                let label = c.ssh_labels.remove(&name).unwrap_or_else(|| name.clone());
+                Some((name, (label, address)))
+            })
+            .collect())
+    }
+    pub fn set_ssh_label(
+        &self,
+        name: &str,
+        label: &str,
+        expected: &(String, Environment),
+    ) -> io::Result<()> {
+        if label.trim().is_empty()
+            || label != label.trim()
+            || label.encode_utf16().count() > 200
+            || label.chars().any(char::is_control)
+        {
+            return Err(invalid(
+                "Choose a trimmed SSH display label of up to 200 characters",
+            ));
+        }
+        self.change_catalog(|c| {
+            if c.ssh_grant_ids.get(name) != Some(&expected.0)
+                || c.environments.get(name) != Some(&expected.1)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "SSH registration changed",
+                ));
+            }
+            if label == name {
+                c.ssh_labels.remove(name);
+            } else {
+                c.ssh_labels.insert(name.to_owned(), label.to_owned());
+            }
+            Ok(())
+        })
     }
     pub fn environments(&self) -> io::Result<BTreeMap<String, Environment>> {
         Ok(self.catalog()?.environments)
@@ -113,10 +159,17 @@ impl Store {
             if Some(name) != old.map(|(key, _)| key) && c.environments.contains_key(name) {
                 return Err(invalid("An environment with this name already exists"));
             }
+            let prior_label = old.and_then(|(key, previous)| previous.ssh.as_ref().and_then(|_| c.ssh_labels.get(key).cloned()));
             if let Some((key, _)) = old && (key != name || env.ssh.is_none()) {
                 c.forget_environment(key)?;
             }
-            if env.ssh.is_some() { c.removed_ssh_targets.retain(|s| s != name); }
+            if env.ssh.is_some() {
+                c.removed_ssh_targets.retain(|s| s != name);
+                match prior_label {
+                    Some(label) => { c.ssh_labels.insert(name.to_owned(), label); }
+                    None => { c.ssh_labels.remove(name); }
+                }
+            }
             if c.environments.get(name) != Some(&env) { c.ssh_grant_ids.remove(name); }
             c.environments.insert(name.to_owned(), env);
             Ok(())

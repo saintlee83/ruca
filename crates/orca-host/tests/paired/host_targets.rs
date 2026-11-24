@@ -630,3 +630,91 @@ async fn paired_memory_requires_its_own_runtime_grant_and_returns_only_aggregate
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_granted_ssh_label_preserves_address_connection_id_and_removal_label() -> Result<()> {
+    let tmp = tempdir()?;
+    let home = tmp.path();
+    let store = Store::new(home.to_owned());
+    let credential = home.join("offline.link");
+    fs::write(&credential, "offline")?;
+    let address = "ssh://alice@[::1]:2223";
+    let saved = Environment {
+        host_key: "key".into(),
+        pairing_file: credential,
+        ssh: Some(address.into()),
+    };
+    for name in ["build", "keep"] {
+        store.add_environment(name, saved.clone())?;
+    }
+    let link = home.join("hub.link");
+    let mobile = home.join("mobile.link");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.args(["--allow-label-ssh-target", "build", "--share-host-targets"]);
+    let _host = start_command(cmd, home, "127.0.0.1:0", &link, Some(&mobile), &[])?;
+    let mut peer = super::peer::Peer::open(&link).await?;
+    let phone = orca_transport::offer::ParsedOffer::read_for(fs::File::open(&mobile)?, "mobile")?;
+    let mut phone = super::peer::Peer::authenticate(phone, false).await?;
+    let fields = orca_remote::ssh::editable_fields(address, "서울 빌드").unwrap();
+    let request = json!({"targetId":"build","target":fields});
+    assert_eq!(
+        phone.call("ssh.updateTarget", request.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(
+            "ssh.updateTarget",
+            json!({"targetId":"keep","target":fields})
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    for (key, value) in [
+        ("host", json!("other")),
+        ("username", json!("other")),
+        ("port", json!(22)),
+        ("allowRemoteCliControl", json!(true)),
+        ("identityFile", json!("file")),
+        ("label", json!(" bad")),
+    ] {
+        let mut invalid = request.clone();
+        invalid["target"][key] = value;
+        assert_eq!(
+            peer.call("ssh.updateTarget", invalid).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    let before = store.pinned_ssh_environments()?;
+    for _ in 0..2 {
+        let reply = inspect(
+            Offer::read_file(&link)?,
+            RuntimeRequest::SshUpdateLabel {
+                target: "build".into(),
+                address: address.into(),
+                label: "서울 빌드".into(),
+            },
+        )
+        .await?;
+        assert_eq!(reply["result"]["target"]["id"], "build", "{reply}");
+        assert_eq!(reply["result"]["target"]["label"], "서울 빌드");
+        assert_eq!(reply["result"]["target"]["port"], 2223);
+    }
+    assert_eq!(store.pinned_ssh_environments()?, before);
+    for method in [
+        "ssh.listEditableTargets",
+        "ssh.listTargetSummaries",
+        "ssh.listTargets",
+    ] {
+        let response = peer.call(method, json!({})).await?;
+        assert_eq!(response["result"]["targets"][0]["label"], "서울 빌드");
+    }
+    store.remove_environment("build")?;
+    assert_eq!(store.removed_ssh_labels()?["build"], "서울 빌드");
+    store.add_environment("build", saved)?;
+    assert_eq!(store.ssh_targets()?["build"].0, "build");
+    assert_eq!(
+        peer.call("ssh.updateTarget", request).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}

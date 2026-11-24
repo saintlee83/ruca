@@ -17,6 +17,7 @@ use tokio::time::timeout;
 pub struct Targets {
     connections: BTreeMap<String, Arc<Target>>,
     removals: BTreeMap<String, (String, Environment)>,
+    labels: BTreeMap<String, (String, Environment)>,
 }
 
 #[derive(Clone, Copy)]
@@ -149,20 +150,26 @@ impl Targets {
         names: Vec<String>,
         remove: Vec<String>,
         browse: Vec<String>,
+        labels: Vec<String>,
     ) -> Result<Self> {
-        ensure!(
-            remove.len() <= 8,
-            "Choose at most eight SSH targets for removal"
-        );
-        let mut removals = BTreeMap::new();
-        for name in remove {
+        let pin = |names: Vec<String>| -> Result<BTreeMap<_, _>> {
             ensure!(
-                !removals.contains_key(&name),
-                "Choose each removal target only once"
+                names.len() <= 8,
+                "Choose at most eight SSH targets per grant"
             );
-            let registration = store.pin_ssh_environment(&name)?;
-            removals.insert(name, registration);
-        }
+            let mut approved = BTreeMap::new();
+            for name in names {
+                ensure!(
+                    !approved.contains_key(&name),
+                    "Choose each target once per grant"
+                );
+                let registration = store.pin_ssh_environment(&name)?;
+                approved.insert(name, registration);
+            }
+            Ok(approved)
+        };
+        let removals = pin(remove)?;
+        let labels = pin(labels)?;
         ensure!(names.len() <= 8, "Choose at most eight SSH targets");
         ensure!(
             browse.len() <= 8 && browse.iter().all(|name| names.contains(name)),
@@ -201,6 +208,7 @@ impl Targets {
         Ok(Self {
             connections: targets,
             removals,
+            labels,
         })
     }
 
@@ -214,6 +222,49 @@ impl Targets {
 
     pub fn can_remove(&self) -> bool {
         !self.removals.is_empty()
+    }
+
+    pub fn can_label(&self) -> bool {
+        !self.labels.is_empty()
+    }
+
+    pub async fn update_label(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+        let id = params["targetId"].as_str().ok_or(INVALID)?;
+        let (name, registration) = self.labels.get_key_value(id).ok_or(DENIED)?;
+        let label = params["target"]["label"].as_str().ok_or(INVALID)?;
+        let mut target =
+            orca_remote::ssh::editable_fields(registration.1.ssh.as_deref().ok_or(DENIED)?, label)
+                .ok_or(DENIED)?;
+        if params["target"].get("allowRemoteCliControl").is_none() {
+            target
+                .as_object_mut()
+                .unwrap()
+                .remove("allowRemoteCliControl");
+        }
+        if params.as_object().is_none_or(|p| p.len() != 2) || params["target"] != target {
+            return Err(INVALID);
+        }
+        let (store, name, label, registration) = (
+            store.clone(),
+            name.clone(),
+            label.to_owned(),
+            registration.clone(),
+        );
+        tokio::task::spawn_blocking(move || store.set_ssh_label(&name, &label, &registration))
+            .await
+            .map_err(|_| DENIED)?
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::InvalidInput => INVALID,
+                _ => DENIED,
+            })?;
+        target["allowRemoteCliControl"] = false.into();
+        target["id"] = id.into();
+        target["connected"] = self
+            .connections
+            .get(id)
+            .is_some_and(|t| matches!(*t.status.lock().unwrap(), Status::Connected(_)))
+            .into();
+        Ok(json!({"target":target}))
     }
 
     pub async fn remove(&self, store: &Store, params: &Value) -> Result<Value, Fault> {

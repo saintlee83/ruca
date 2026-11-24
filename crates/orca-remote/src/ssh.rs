@@ -70,6 +70,16 @@ pub fn valid_alias(input: &str) -> bool {
     destination(input).is_some()
 }
 
+pub fn editable_fields(address: &str, label: &str) -> Option<Value> {
+    let (host, port, username) = registered_address(address)?;
+    let mut value = serde_json::json!({"label":label,"host":host,"port":port.unwrap_or(22),
+        "username":username,"allowRemoteCliControl":false});
+    if !address.starts_with("ssh://") {
+        value["configHost"] = host.into();
+    }
+    Some(value)
+}
+
 fn command(input: &str) -> Result<(Command, String)> {
     let (alias, port) =
         destination(input).context("Expected an SSH alias, user@host, or ssh://user@host:port")?;

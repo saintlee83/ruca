@@ -159,6 +159,11 @@ enum ProfileAction {
 #[derive(Subcommand)]
 enum EnvironmentAction {
     List,
+    /// Read or change an SSH destination's display label while keeping its ID.
+    Label {
+        name: String,
+        label: Option<String>,
+    },
     /// List a directory using the saved SSH login, including hidden files.
     Browse {
         name: String,
@@ -666,6 +671,19 @@ fn run(cli: Cli) -> io::Result<i32> {
             print(cli.json, "import", &data, [summary])?;
         }
         Command::Environment(action) => match action {
+            EnvironmentAction::Label { name, label } => {
+                let label = if let Some(label) = label {
+                    store.set_ssh_label(&name, &label, &store.pin_ssh_environment(&name)?)?;
+                    label
+                } else {
+                    store
+                        .ssh_targets()?
+                        .remove(&name)
+                        .ok_or_else(|| io::Error::other("Unknown SSH environment"))?
+                        .0
+                };
+                print(cli.json, "label", &label, [&label])?;
+            }
             EnvironmentAction::Show { name } => {
                 let env = store
                     .environments()?

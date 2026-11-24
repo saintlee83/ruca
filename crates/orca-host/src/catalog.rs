@@ -229,23 +229,18 @@ pub(super) fn query(
             if p.is_empty() =>
         {
             let mut targets = Vec::new();
-            for (name, env) in store
-                .environments()
+            for (name, (label, address)) in store
+                .ssh_targets()
                 .map_err(|_| ("internal_error", "Could not read registered environments"))?
             {
-                let Some(address) = env.ssh else { continue };
-                let mut target = json!({"id":name, "label":name, "connected":false});
-                if method == "ssh.listEditableTargets" {
-                    target["allowRemoteCliControl"] = false.into();
-                    let (host, port, username) = orca_remote::ssh::registered_address(&address)
-                        .ok_or(("internal_error", "Invalid registered SSH destination"))?;
-                    target["username"] = username.into();
-                    target["port"] = port.unwrap_or(22).into();
-                    if !address.starts_with("ssh://") {
-                        target["configHost"] = json!(host);
-                    }
-                    target["host"] = host.into();
-                }
+                let mut target = if method == "ssh.listEditableTargets" {
+                    orca_remote::ssh::editable_fields(&address, &label)
+                        .ok_or(("internal_error", "Invalid registered SSH destination"))?
+                } else {
+                    json!({"label":label})
+                };
+                target["id"] = name.into();
+                target["connected"] = false.into();
                 targets.push(target);
             }
             Ok(json!({"targets":targets}))

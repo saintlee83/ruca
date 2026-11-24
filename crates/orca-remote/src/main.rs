@@ -156,6 +156,13 @@ enum Action {
     SshRemove {
         target: String,
     },
+    /// Change the display label of a registered SSH address approved by the host owner.
+    SshUpdateLabel {
+        target: String,
+        label: String,
+        #[arg(long)]
+        address: String,
+    },
     /// Read the current connection state for an owner-approved SSH destination.
     SshState {
         target: String,
@@ -1121,6 +1128,21 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::SshAgents { target } => RuntimeRequest::RemoteAgents { target },
         Action::SshRemove { target } => RuntimeRequest::SshRemove { target },
+        Action::SshUpdateLabel {
+            target,
+            label,
+            address,
+        } => {
+            anyhow::ensure!(
+                orca_remote::ssh::valid_alias(&address),
+                "Expected a valid SSH address"
+            );
+            RuntimeRequest::SshUpdateLabel {
+                target,
+                address,
+                label,
+            }
+        }
         Action::SshBrowseDir { target, path } => RuntimeRequest::SshBrowseDir { target, path },
         Action::SshState { target } => RuntimeRequest::SshState { target },
         Action::SshConnect { target } => RuntimeRequest::SshConnect { target },

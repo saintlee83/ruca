@@ -96,6 +96,9 @@ struct Args {
     /// Allow runtime clients to remove only this exact saved SSH registration. May be repeated.
     #[arg(long, value_name = "NAME")]
     allow_remove_ssh_target: Vec<String>,
+    /// Allow runtime clients to change this exact SSH registration's display label.
+    #[arg(long, value_name = "NAME")]
+    allow_label_ssh_target: Vec<String>,
     /// Share the profile scheduler's pause state with paired runtime clients.
     #[arg(long)]
     share_automatic_work: bool,
@@ -572,6 +575,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 Err(shares::DENIED)
             } else {
                 host.ssh_targets.inspect(&method, &params).await
+            }
+        } else if method == "ssh.updateTarget" {
+            if caller.is_some() || !host.ssh_targets.can_label() {
+                Err(shares::DENIED)
+            } else {
+                host.ssh_targets.update_label(&host.store, &params).await
             }
         } else if method == "ssh.removeTarget" {
             if caller.is_some() || !host.ssh_targets.can_remove() {
@@ -1266,6 +1275,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!(orca_transport::catalog::APPROVED_SSH_REMOVE));
                     }
+                    if worker.ssh_targets.can_label() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::APPROVED_SSH_LABEL));
+                    }
                     if worker.terminal_start.is_some() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -1388,6 +1403,7 @@ async fn serve_host(
         args.connect_ssh_target,
         args.allow_remove_ssh_target,
         args.allow_browse_ssh_target,
+        args.allow_label_ssh_target,
     )?;
     let folders = folders::Grants::open(
         &store,
