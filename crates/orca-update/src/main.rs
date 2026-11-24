@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use clap::{Args, Parser, Subcommand};
-use orca_update::{Release, Update, describe, sign, write_new};
+use orca_update::{Release, Update, describe, runtime::Runtime, sign, write_new};
 use ring::{
     rand::SystemRandom,
     signature::{Ed25519KeyPair, KeyPair},
@@ -27,7 +27,7 @@ struct Feed {
 }
 
 impl Feed {
-    fn check(self) -> Result<Update> {
+    fn check(self, runtime: bool) -> Result<Update> {
         let feed = self
             .feed
             .or_else(|| std::env::var("ORCA_UPDATE_FEED").ok())
@@ -36,12 +36,24 @@ impl Feed {
             .public_key
             .or_else(|| std::env::var_os("ORCA_UPDATE_PUBLIC_KEY").map(PathBuf::from))
             .context("Set --public-key or RUCA_UPDATE_PUBLIC_KEY")?;
-        Update::check(&feed, &key)
+        if runtime {
+            Update::check_runtime(&feed, &key)
+        } else {
+            Update::check(&feed, &key)
+        }
     }
 }
 #[derive(Subcommand)]
 enum Action {
     Check(Feed),
+    /// Install, select and recover local versioned ruca backend tools.
+    Runtime {
+        /// Owner-controlled package directory. Its parent must exist.
+        #[arg(long)]
+        root: PathBuf,
+        #[command(subcommand)]
+        operation: RuntimeAction,
+    },
     Download {
         #[command(flatten)]
         source: Feed,
@@ -67,10 +79,44 @@ enum Action {
         artifact: Vec<String>,
     },
 }
+#[derive(Subcommand)]
+enum RuntimeAction {
+    /// Initialize a fresh root from a signed native backend package.
+    Install(Feed),
+    /// Verify and select a newer release from the pinned publisher.
+    Update(Feed),
+    /// Verify all active files and show the selected and previous version.
+    Status,
+    /// Return the verified absolute path of one selected executable.
+    Path { tool: String },
+    /// Switch back to the previously selected, verified package.
+    Rollback,
+    /// Restage the exact selected release from its signed feed to replace damaged files.
+    Recover(Feed),
+}
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Action::Runtime { root, operation } => match operation {
+            RuntimeAction::Install(f) => {
+                let update = f.check(true)?;
+                println!("{}", Runtime::open(&root, true)?.install(&update)?);
+            }
+            RuntimeAction::Update(f) => {
+                let update = f.check(true)?;
+                println!("{}", Runtime::open(&root, false)?.update(&update)?);
+            }
+            RuntimeAction::Recover(f) => {
+                let update = f.check(true)?;
+                println!("{}", Runtime::open(&root, false)?.recover(&update)?);
+            }
+            RuntimeAction::Status => println!("{}", Runtime::open(&root, false)?.status()?),
+            RuntimeAction::Path { tool } => {
+                println!("{}", Runtime::open(&root, false)?.tool(&tool)?.display())
+            }
+            RuntimeAction::Rollback => println!("{}", Runtime::open(&root, false)?.rollback()?),
+        },
         Action::Check(f) => {
-            let u = f.check()?;
+            let u = f.check(false)?;
             println!(
                 "{} {}",
                 if u.available() {
@@ -84,7 +130,7 @@ fn main() -> Result<()> {
         Action::Download {
             source: f,
             directory,
-        } => println!("{}", f.check()?.download(&directory)?.display()),
+        } => println!("{}", f.check(false)?.download(&directory)?.display()),
         Action::Keygen {
             private_key,
             public_key,

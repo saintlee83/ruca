@@ -1,4 +1,5 @@
 //! Verification and local staging of signed platform installers.
+pub mod runtime;
 use anyhow::{Context, Result, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{blocking::Client, redirect::Policy};
@@ -124,6 +125,7 @@ pub struct Update {
     version: Version,
     artifact: Artifact,
     available: bool,
+    publisher: String,
 }
 
 impl Update {
@@ -137,12 +139,18 @@ impl Update {
         &self.artifact
     }
     pub fn check(feed: &str, key: &Path) -> Result<Self> {
+        Self::verified(feed, key, false)
+    }
+    pub fn check_runtime(feed: &str, key: &Path) -> Result<Self> {
+        Self::verified(feed, key, true)
+    }
+    fn verified(feed: &str, key: &Path, runtime: bool) -> Result<Self> {
         let source = Source::parse(feed)?;
         let raw = bounded(File::open(key)?, 1024)?;
         let public = STANDARD.decode(std::str::from_utf8(&raw)?.trim())?;
         let signed: Signed = serde_json::from_slice(&bounded(source.reader(None)?, MAX_MANIFEST)?)?;
         let payload = STANDARD.decode(signed.payload)?;
-        signature::UnparsedPublicKey::new(&signature::ED25519, public)
+        signature::UnparsedPublicKey::new(&signature::ED25519, &public)
             .verify(&payload, &STANDARD.decode(signed.signature)?)
             .map_err(|_| anyhow!("Publisher signature verification failed"))?;
         let mut release: Release = serde_json::from_slice(&payload)?;
@@ -151,14 +159,18 @@ impl Update {
             .remove(&target())
             .context("No installer for this operating system and architecture")?;
         ensure!(
-            valid_name(&artifact.file)
-                && artifact.sha256.len() == 64
+            (if runtime {
+                artifact.file == runtime::filename(&release.version)?
+            } else {
+                valid_name(&artifact.file)
+            }) && artifact.sha256.len() == 64
                 && artifact.sha256.bytes().all(|b| b.is_ascii_hexdigit())
                 && (1..=MAX_RELEASE).contains(&artifact.size),
             "Invalid signed artifact description"
         );
         let available = release.version > Version::parse(env!("CARGO_PKG_VERSION"))?;
         Ok(Self {
+            publisher: hex::encode(digest::digest(&digest::SHA256, &public)),
             source,
             version: release.version,
             artifact,
@@ -167,6 +179,9 @@ impl Update {
     }
     pub fn download(&self, directory: &Path) -> Result<PathBuf> {
         ensure!(self.available, "This installation is already current");
+        self.download_verified(directory)
+    }
+    fn download_verified(&self, directory: &Path) -> Result<PathBuf> {
         let mut tmp = NamedTempFile::new_in(directory)?;
         let mut body = self
             .source
@@ -204,7 +219,14 @@ pub fn describe(path: &Path) -> Result<Artifact> {
     let file = path
         .file_name()
         .and_then(|s| s.to_str())
-        .filter(|s| valid_name(s))
+        .filter(|s| {
+            valid_name(s)
+                || (s.len() <= 170
+                    && s.starts_with("ruca-backend-")
+                    && (s.ends_with(".tar.gz") || s.ends_with(".zip"))
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b)))
+        })
         .context("Expected a ruca installer filename")?
         .to_owned();
     let f = File::open(path)?;

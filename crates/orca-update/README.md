@@ -17,3 +17,24 @@ ruca-update sign --release 0.2.0 --private-key publisher.der --output releases.j
 ```
 
 The public key is standard base64 of the 32 Ed25519 public bytes. The signed bytes are exactly the base64-decoded `payload` in the JSON envelope. Each artifact is capped at 2 GiB. Downgrades and unsigned manifests are rejected. The fork does not ship a release URL or a privately controlled publisher key.
+
+## Managed backend runtime
+
+`ruca-update runtime` installs the ten executables and license from the native ruca backend bundle into an owner-only local directory. Its parent must exist. On Windows use a directory inside the current user's private profile. On macOS and Linux use an owner-controlled parent. The publisher signs the existing `ruca-backend-<version>-<platform>.tar.gz` or Windows `.zip` produced by `packaging/headless.py --backend`. Provide the public key independently. The package version, archive name, platform, signature, byte count, checksum and exact member list are checked before selection.
+
+```sh
+ruca-update sign --release 0.1.0 --private-key publisher.der --output /releases/backend.json \
+  --artifact linux-aarch64=/releases/ruca-backend-0.1.0-linux-arm64.tar.gz
+ruca-update runtime --root "$RUNTIME_ROOT" install --feed /releases/backend.json --public-key publisher.pub
+ruca-update runtime --root "$RUNTIME_ROOT" status
+ruca-update runtime --root "$RUNTIME_ROOT" path ruca-host
+ruca-update runtime --root "$RUNTIME_ROOT" update --feed /releases/newer.json --public-key publisher.pub
+ruca-update runtime --root "$RUNTIME_ROOT" rollback
+ruca-update runtime --root "$RUNTIME_ROOT" recover --feed /releases/backend.json --public-key publisher.pub
+```
+
+Place the signed manifest beside its named archives. Each update stages a separate directory and atomically publishes the selected version while holding a local process lock. `path` verifies the installed files and returns the absolute executable path for the operator to invoke. `status` reports the selected and previous versions, the highest admitted release and whether the active files match their receipt. The first install pins the publisher. A later update must advance beyond the selected version and respect the highest admitted release. Following rollback, the identical previously admitted highest release may be selected again through its signed feed.
+
+`rollback` verifies the preceding installation before selecting it. A repeated rollback keeps the same selection. `recover` rechecks the original publisher and archive digest, and restages damaged active files in a new directory. Older directories remain available to processes already using them. A crash before publication can leave an unselected directory under `versions`. The selected state stays in `runtime.json`; keep the signed feed available for repair.
+
+The operator controls when running services restart. Managed agent provider installation, remote process supervision, recipe VM provisioning and wake operations require separate workflows.

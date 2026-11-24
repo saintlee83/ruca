@@ -4146,15 +4146,20 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "clap",
+ "flate2",
  "hex",
+ "orca-sessions",
  "reqwest",
  "ring",
  "rustls",
  "semver",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "url",
+ "uuid",
+ "zip",
 ]
 
 [[package]]

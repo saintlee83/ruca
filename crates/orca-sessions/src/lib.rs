@@ -19,6 +19,22 @@ use std::{
 };
 pub use uuid::Uuid;
 
+/// Create or verify a private, owner-controlled directory below existing trusted ancestors.
+pub fn owner_directory(path: &Path) -> io::Result<PathBuf> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| invalid("Expected an owner directory name"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("Expected an owner directory parent"))?;
+    if !path.is_absolute() || !parent.is_dir() {
+        return Err(invalid("Expected an existing absolute parent directory"));
+    }
+    let path = private::profile(parent)?.join(name);
+    private::directory(&path)?;
+    Ok(path)
+}
+
 const WORKER: &str = "__orca_session_worker_v1";
 const INPUT_LIMIT: usize = 1024 * 1024;
 const JOURNAL_LIMIT: usize = 4 * 1024 * 1024;
