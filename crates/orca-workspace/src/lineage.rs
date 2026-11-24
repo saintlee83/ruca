@@ -1,4 +1,6 @@
 mod records;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod recovery;
 use crate::{
     Catalog, Project, ProjectKind, Store, Workspace, git, invalid, project_index, workspaces,
 };
@@ -99,7 +101,13 @@ impl Store {
         }
         Ok(())
     }
-    fn removal(&self, c: &Catalog, p: &Project, path: &Path) -> io::Result<Removal> {
+    fn removal(
+        &self,
+        c: &Catalog,
+        p: &Project,
+        path: &Path,
+        dirty: Option<bool>,
+    ) -> io::Result<Removal> {
         let p = &c.projects[project_index(&c.projects, &p.path)?];
         if p.kind != ProjectKind::Git {
             return Err(invalid("Select a Git project"));
@@ -143,7 +151,10 @@ impl Store {
             }
         }
         let profile = crate::canonical_path(self.profile_dir())?;
-        let dirty_or_ignored = has_local_files(path)?;
+        let dirty_or_ignored = match dirty {
+            Some(value) => value,
+            None => has_local_files(path)?,
+        };
         let locked = locked(path)?;
         let pinned = c
             .metadata
@@ -169,7 +180,7 @@ impl Store {
         })
     }
     pub fn preview_removal(&self, p: &Project, path: &Path) -> io::Result<Removal> {
-        self.removal(&self.catalog()?, p, path)
+        self.removal(&self.catalog()?, p, path, None)
     }
     /// Physical Git registrations under the selected linked checkout, deepest first.
     pub fn preview_nested_removal(
@@ -245,7 +256,7 @@ impl Store {
         head: &str,
     ) -> io::Result<Removal> {
         self.change_catalog(|c| {
-            let plan = self.removal(c, p, path)?;
+            let plan = self.removal(c, p, path, None)?;
             if !plan.removable || plan.workspace.head.as_deref() != Some(head) {
                 return Err(invalid(
                     "Removal refused. Review the current plan and full HEAD with preview-removal.",
@@ -257,26 +268,29 @@ impl Store {
                     .arg(path)
                     .output()?,
             )?;
-            if let Some(entries) = c.metadata.get_mut(&p.path) {
-                entries.remove(path);
-            }
-            if let Some(registry) = c.worktree_lineage.get_mut(&p.path) {
-                registry.forget(path);
-            }
-            if let Some(entries) = c.references.get_mut(&p.path) {
-                entries.remove(path);
-            }
-            if let Some(entries) = c.archived.get_mut(&p.path) {
-                entries.remove(path);
-            }
-            if c.selected
-                .as_ref()
-                .is_some_and(|(repo, w)| repo == &p.path && w == path)
-            {
-                c.selected = None;
-            }
+            Self::forget_removed(c, p, path);
             Ok(plan)
         })
+    }
+    fn forget_removed(c: &mut Catalog, p: &Project, path: &Path) {
+        if let Some(entries) = c.metadata.get_mut(&p.path) {
+            entries.remove(path);
+        }
+        if let Some(registry) = c.worktree_lineage.get_mut(&p.path) {
+            registry.forget(path);
+        }
+        if let Some(entries) = c.references.get_mut(&p.path) {
+            entries.remove(path);
+        }
+        if let Some(entries) = c.archived.get_mut(&p.path) {
+            entries.remove(path);
+        }
+        if c.selected
+            .as_ref()
+            .is_some_and(|(repo, w)| repo == &p.path && w == path)
+        {
+            c.selected = None;
+        }
     }
 }
 

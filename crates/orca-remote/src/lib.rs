@@ -260,6 +260,7 @@ pub enum RuntimeRequest {
     },
     WorktreeLineageList,
     WorktreeResolveCallerParent(CallerContext),
+    RemoveGrantedWorktree(String),
     CreateGrantedWorktree {
         repo: String,
         name: String,
@@ -1422,6 +1423,12 @@ impl RuntimeRequest {
                     "repo.hooks"
                 },
                 Some(serde_json::json!({"repo":selector})),
+            ),
+            Self::RemoveGrantedWorktree(worktree) => (
+                "worktree.rm",
+                Some(
+                    serde_json::json!({"worktree":worktree,"hostId":"local","force":false,"deleteBranch":false,"runHooks":false,"allowFailedArchiveHook":false,"allowUnverifiedPtyStop":false,"waitForBackgroundRemoval":true}),
+                ),
             ),
             Self::CreateGrantedWorktree {
                 repo,

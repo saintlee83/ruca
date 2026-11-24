@@ -223,6 +223,10 @@ struct Args {
     /// Permit a runtime pairing to create this one named local branch and managed checkout at the exact commit.
     #[arg(long, num_args=3,value_names=["PRIMARY_GIT_PROJECT","NAME","FULL_BASE_COMMIT"])]
     allow_create_worktree: Vec<String>,
+    /// Permit clean detachment of this exact managed Git checkout while retaining its branch and files for recovery.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[arg(long,num_args=3,value_names=["MANAGED_WORKTREE","FULL_HEAD","INSTANCE_UUID"])]
+    allow_remove_worktree: Vec<String>,
     /// Permit listing the physically nested Git checkouts under this linked worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_worktree_removal_preview: Vec<PathBuf>,
@@ -596,6 +600,8 @@ struct Host {
     worktree_lineage: worktree_lineage::Grants,
     caller_parents: worktree_lineage::Grants,
     create_worktree: Option<git_inspection::new_worktree::Grant>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    remove_worktree: Option<git_inspection::retire_worktree::Grant>,
     memory: Option<Mutex<memory::Memory>>,
     worktree_memory: Option<memory::Worktrees>,
     share_host_targets: bool,
@@ -1780,6 +1786,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .nested_projects
                         .query(&worker.store, &method, &params);
                 }
+                if method == "worktree.rm" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    return worker
+                        .remove_worktree
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .remove(&worker.store, params);
+                    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                    return Err(shares::DENIED);
+                }
                 if method == "worktree.create" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -2803,6 +2822,12 @@ async fn serve_host(
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let port_stops = ports::Stops::open(&store, &args.stop_worktree_port, credentials).await?;
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let remove_worktree = git_inspection::retire_worktree::Grant::open(
+        &store,
+        &args.allow_remove_worktree,
+        credentials,
+    )?;
     let create_worktree = git_inspection::new_worktree::Grant::open(
         &store,
         &args.allow_create_worktree,
@@ -3145,6 +3170,8 @@ async fn serve_host(
         worktree_lineage,
         caller_parents,
         create_worktree,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        remove_worktree,
         share_references: args.share_references,
         share_reference_origins: args.share_reference_origins,
         persistent_identity: args.identity_file.is_some(),

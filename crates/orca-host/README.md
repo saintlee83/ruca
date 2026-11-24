@@ -1436,3 +1436,19 @@ On macOS and Linux, the private Ruca profile must be on the file's volume. The h
 Bitbucket Cloud의 단일 PR은 같은 세 개의 권한으로 각각 분리해 공유할 수 있습니다. 등록된 프로젝트에 `--share-hosted-review-branches`를 주면 `hosted-review-for-branch`를, 체크아웃에 `--share-hosted-review-eligibility` 또는 `--create-hosted-reviews`를 주면 해당 조건 조회 또는 생성 명령을 사용할 수 있습니다. 직접 페어링 및 SSH에서 같은 인자를 사용합니다. `--linked-bitbucket-pr 42`는 명시한 PR을 먼저 확인합니다. 이름으로 검색하면 최근 갱신된 PR을 선택하며, 병합된 PR은 생략하고 기본 브랜치에서는 닫힌 PR도 생략합니다. 빌드 상태의 추가 페이지가 있거나 조회할 수 없으면 전체 검사 개수는 생략합니다.
 
 Bitbucket 프로젝트 및 워크스페이스 UUID로 API 경로를 고정합니다. 생성 전후 게시된 소스·대상 브랜치의 전체 Git 커밋 ID와 생성된 PR의 저장소 UUID를 확인합니다. Bitbucket Cloud 생성 요청에는 draft 필드를 보내지 않습니다. 공급자에 요청을 보낸 뒤 생성 여부가 불명확하면 다시 조회할 수 있습니다. [Bitbucket PR API](https://developer.atlassian.com/cloud/bitbucket/rest/api-group-pullrequests/) · [Git refs](https://developer.atlassian.com/cloud/bitbucket/rest/api-group-refs/) · [커밋 상태](https://developer.atlassian.com/cloud/bitbucket/rest/api-group-commit-statuses/)
+
+### Detach one clean managed checkout and keep recovery copies
+
+The macOS or Linux owner first checks `ruca worktree preview-removal --worktree PATH`, then obtains the worktree's full HEAD and published instance UUID. To publish a previously unbound checkout use `ruca --json worktree publish-caller-identity --worktree PATH`. Start a removal grant with those exact values.
+
+```sh
+ruca-host --pairing-file /private/hub.link --allow-remove-worktree "$WORKTREE" "$HEAD" "$INSTANCE"
+ruca-remote --pairing-file /private/hub.link worktree-rm --worktree "$WORKTREE"
+ruca --json worktree removal-recovery --instance "$INSTANCE"
+```
+
+A named SSH environment accepts the same remote command. The `worktree.rm` response reports completion, the preserved branch and commit, and the recovery UUID. The original managed path and Git's active worktree registration are removed. Ruca keeps the working directory under the profile's `worktree-removals/INSTANCE/checkout` and the Git administration directory under the primary checkout's `.git/ruca-removed-worktrees/INSTANCE`. This operation retains disk usage. The inspection command shows their actual paths. A successfully completed grant can replay its original outcome while that host remains active.
+
+The checkout must be a direct child of the profile's managed project directory. The registration, Git instance, branch and HEAD must still match. Ruca checks the index, tracked content, mode, staged changes, untracked and ignored files with isolated Git settings. An active or unresolved terminal, pinned or locked checkout, nested registration, dependent child or unsupported Git snapshot requires owner attention. Mobile credentials, force removal, branch deletion, nested removal, archive hooks and external Git filters are outside this path.
+
+If the host stops after the recovery record is written, inspect it on the owner host. When the catalog still owns this exact instance, `ruca worktree removal-recovery --instance "$INSTANCE" --restore-interrupted` returns retained directories to their original free names. Another occupant at either path blocks restoration and both copies are retained. Inspect that occupant before retrying. When the catalog shows completion, the branch and both recovery directories are available for owner inspection. [Orca removal RPC](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/rpc/methods/workspaces/worktree.ts) · [Orca CLI removal request](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/cli/workspaces/worktree-removal-request.ts)

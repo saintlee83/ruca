@@ -510,3 +510,76 @@ async fn paired_create_uses_an_exact_local_grant_and_an_isolated_checkout() -> R
     assert_eq!(fs::read(path.join("tracked.txt"))?, b"owner edits");
     Ok(())
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn paired_rm_requires_a_clean_exact_managed_instance_and_retains_its_branch() -> Result<()> {
+    let temp = tempdir()?;
+    let profile = temp.path().join("profile");
+    fs::create_dir(&profile)?;
+    let repo = temp.path().join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-b", "main"])?;
+    fs::write(repo.join("tracked"), b"fixture")?;
+    fs::write(repo.join(".gitignore"), "ignored\n")?;
+    git(&repo, &["add", "tracked", ".gitignore"])?;
+    git(&repo, &["commit", "-m", "fixture"])?;
+    let store = Store::new(profile.clone());
+    let p = store.add(&repo)?;
+    let w = store.create_worktree(&p, "selected", None)?;
+    let pin = orca_workspace::lineage::Checkout::read(&p.path, &w.path)?;
+    let instance = store.publish_caller_parent(&p, &w.path, &pin)?.instance_id;
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.arg("--allow-remove-worktree")
+        .arg(&w.path)
+        .arg(w.head.as_ref().unwrap())
+        .arg(&instance);
+    let link = profile.join("runtime.link");
+    let mobile = profile.join("mobile.link");
+    let _host = start_command(cmd, &profile, "127.0.0.1:0", &link, Some(&mobile), &[])?;
+    let raw = serde_json::json!({"worktree":format!("id:{}::{}",p.runtime_id(),w.path.display()),"hostId":"local","deleteBranch":false,"runHooks":false,"force":false,"allowUnverifiedPtyStop":false,"allowFailedArchiveHook":false,"waitForBackgroundRemoval":true});
+    let phone = orca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?;
+    let mut phone = super::peer::Peer::authenticate(phone, false).await?;
+    assert_eq!(
+        phone.call("worktree.rm", raw.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let mut peer = super::peer::Peer::open(&link).await?;
+    for (field, value) in [
+        ("worktree", serde_json::json!(p.path)),
+        ("force", true.into()),
+        ("deleteBranch", true.into()),
+        ("runHooks", true.into()),
+    ] {
+        let mut wrong = raw.clone();
+        wrong[field] = value;
+        assert!(peer.call("worktree.rm", wrong).await?["error"]["code"].is_string());
+    }
+    fs::write(w.path.join("ignored"), b"never discard")?;
+    assert_eq!(
+        peer.call("worktree.rm", raw.clone()).await?["error"]["code"],
+        "worktree_remove_dirty"
+    );
+    assert_eq!(fs::read(w.path.join("ignored"))?, b"never discard");
+    fs::remove_file(w.path.join("ignored"))?;
+    let removed = peer.call("worktree.rm", raw.clone()).await?;
+    assert_eq!(removed["ok"], true, "{removed}");
+    assert_eq!(removed["result"]["removed"], true);
+    assert_eq!(
+        removed["result"]["preservedBranch"]["branchName"],
+        "selected"
+    );
+    assert!(!w.path.try_exists()?);
+    assert_eq!(store.workspaces(&p, false)?.len(), 1);
+    assert_eq!(
+        peer.call("worktree.rm", raw).await?["result"],
+        removed["result"]
+    );
+    let recovery = orca_workspace::lineage::recovery::Recovery::read(&store, instance.parse()?)?
+        .describe(&store)?;
+    assert_eq!(
+        fs::read(Path::new(recovery["retainedCheckout"].as_str().unwrap()).join("tracked"))?,
+        b"fixture"
+    );
+    Ok(())
+}

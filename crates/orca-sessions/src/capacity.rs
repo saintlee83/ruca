@@ -18,6 +18,17 @@ impl Store {
         db.execute_batch("CREATE TABLE IF NOT EXISTS terminal_policy (id INTEGER PRIMARY KEY CHECK(id=1), max_terminals INTEGER CHECK(max_terminals BETWEEN 1 AND 4096))").map_err(db_err)?;
         Ok(db)
     }
+    /// Exclude a concurrent starting worker while an owner-approved checkout is being detached.
+    pub fn with_starts_paused<T>(
+        &self,
+        operation: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut db = self.capacity_db()?;
+        let _gate = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        operation()
+    }
     pub fn capacity(&self, new_limit: Option<Option<u16>>) -> io::Result<Capacity> {
         let mut db = self.capacity_db()?;
         let tx = db

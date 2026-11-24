@@ -319,6 +319,11 @@ enum Action {
     WorktreeLineageList,
     /// Resolve a parent from the selected runtime’s explicitly shared caller context.
     WorktreeResolveCallerParent(orca_remote::CallerContext),
+    /// Detach the exact clean managed checkout approved by the runtime owner.
+    WorktreeRm {
+        #[arg(long)]
+        worktree: String,
+    },
     /// Create the exact local Git checkout approved by the runtime owner.
     WorktreeCreate {
         #[arg(long)]
@@ -2106,6 +2111,7 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::RemoteTerminalCapabilities { target }
         }
         Action::SshAgents { target } => RuntimeRequest::RemoteAgents { target },
+        Action::WorktreeRm { worktree } => RuntimeRequest::RemoveGrantedWorktree(worktree),
         Action::WorktreeCreate {
             repo,
             name,

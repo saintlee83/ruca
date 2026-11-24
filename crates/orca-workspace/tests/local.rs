@@ -667,3 +667,70 @@ test -e "$PWD/creation-resume"
     );
     Ok(())
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn managed_removal_keeps_both_sides_of_a_replacement_and_restores_only_the_bound_instance()
+-> io::Result<()> {
+    use orca_workspace::lineage::{Checkout, recovery::Recovery};
+    use std::cell::Cell;
+    let temp = tempdir()?;
+    let root = canonical_path(temp.path())?;
+    let repo = root.join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "fixture"]);
+    let store = Store::new(root.join("profile"));
+    let p = store.add(&repo)?;
+    let child = store.create_worktree(&p, "recoverable", None)?;
+    let pin = Checkout::read(&p.path, &child.path)?;
+    let reference = store.publish_caller_parent(&p, &child.path, &pin)?;
+    let instance = reference.instance_id.parse().unwrap();
+    let plan = Recovery::new(
+        &p,
+        &child.path,
+        "recoverable",
+        instance,
+        store.grant_repo_settings(&p)?,
+        &child,
+        pin,
+    )?;
+    let count = Cell::new(0);
+    assert!(
+        plan.detach(&store, || {
+            count.set(count.get() + 1);
+            if count.get() == 2 {
+                let status = plan.describe(&store)?;
+                let saved = Path::new(status["retainedCheckout"].as_str().unwrap());
+                fs::write(saved.join("original-change"), b"concurrent owner bytes")?;
+                fs::create_dir(&child.path)?;
+                fs::write(child.path.join("replacement"), b"other writer")?;
+                return Err(io::Error::other("fixture intervened"));
+            }
+            Ok(())
+        })
+        .is_err()
+    );
+    assert_eq!(count.get(), 2);
+    let retained = Recovery::read(&store, instance)?;
+    let status = retained.describe(&store)?;
+    assert_eq!(status["catalogStillOwnsInstance"], true);
+    assert_eq!(status["retainedCheckoutPresent"], true);
+    assert_eq!(fs::read(child.path.join("replacement"))?, b"other writer");
+    assert!(retained.restore_interrupted(&store).is_err());
+    fs::rename(&child.path, root.join("fixture-replacement"))?;
+    retained.restore_interrupted(&store)?;
+    assert_eq!(
+        fs::read(child.path.join("original-change"))?,
+        b"concurrent owner bytes"
+    );
+    assert_eq!(store.published_caller_parent(&child.path)?, Some(reference));
+    fs::remove_file(child.path.join("original-change"))?;
+    plan.detach(&store, || Ok(()))?;
+    let status = retained.describe(&store)?;
+    assert_eq!(status["catalogStillOwnsInstance"], false);
+    assert_eq!(status["retainedGitDirectoryPresent"], true);
+    assert!(!child.path.try_exists()? && retained.restore_interrupted(&store).is_err());
+    git(&repo, &["show-ref", "--verify", "refs/heads/recoverable"]);
+    Ok(())
+}

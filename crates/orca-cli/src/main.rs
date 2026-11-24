@@ -423,6 +423,14 @@ enum Worktree {
         #[arg(long, default_value = "active")]
         worktree: PathBuf,
     },
+    /// Inspect the retained copies of a managed checkout, or restore an interrupted removal before its catalog commit.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    RemovalRecovery {
+        #[arg(long)]
+        instance: orca_sessions::Uuid,
+        #[arg(long)]
+        restore_interrupted: bool,
+    },
     /// Show instance-bound Git lineage in the runtime response format.
     LineageList {
         #[arg(long)]
@@ -1213,6 +1221,23 @@ fn run(cli: Cli) -> io::Result<i32> {
                 [serde_json::to_string_pretty(&data)?],
             )?;
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Command::Worktree(Worktree::RemovalRecovery {
+            instance,
+            restore_interrupted,
+        }) => {
+            let recovery = orca_workspace::lineage::recovery::Recovery::read(&store, instance)?;
+            if restore_interrupted {
+                recovery.restore_interrupted(&store)?;
+            }
+            let status = recovery.describe(&store)?;
+            print(
+                cli.json,
+                "recovery",
+                &status,
+                [serde_json::to_string_pretty(&status)?],
+            )?;
+        }
         Command::Worktree(Worktree::PublishCallerIdentity { worktree }) => {
             let (p, w) = resolve_workspace(&store, &worktree)?;
             let checkout = orca_workspace::lineage::Checkout::read(&p.path, &w.path)?;
@@ -1397,6 +1422,8 @@ fn run(cli: Cli) -> io::Result<i32> {
                     }
                     worktree
                 }
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                Worktree::RemovalRecovery { .. } => unreachable!(),
                 Worktree::Metadata { .. }
                 | Worktree::PrepareBase { .. }
                 | Worktree::Ps { .. }

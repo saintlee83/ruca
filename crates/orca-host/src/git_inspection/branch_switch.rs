@@ -77,7 +77,7 @@ pub(super) fn valid_name(name: &str) -> bool {
         && name.split('/').all(crate::files::valid_edit_name)
         && git2::Reference::is_valid_name(&format!("refs/heads/{name}"))
 }
-fn current(admin: &Dir) -> Result<String, Fault> {
+pub(super) fn current(admin: &Dir) -> Result<String, Fault> {
     refs::ref_file(admin, "HEAD", 2048)
         .map_err(|_| DENIED)?
         .and_then(|s| {
@@ -88,7 +88,7 @@ fn current(admin: &Dir) -> Result<String, Fault> {
         })
         .ok_or(LOCAL)
 }
-fn pointer(repo: &Repository, common: &Dir, name: &str) -> Result<Oid, Fault> {
+pub(super) fn pointer(repo: &Repository, common: &Dir, name: &str) -> Result<Oid, Fault> {
     let refs = refs::Refs::open(repo.object_format(), common.try_clone().map_err(|_| BAD)?)
         .map_err(|_| DENIED)?;
     let value = refs.read(name).map_err(|_| DENIED)?.ok_or(INVALID)?;
@@ -144,7 +144,7 @@ fn free(common: &Dir, pin: &Pinned, name: &str) -> Result<(), Fault> {
     }
     Ok(())
 }
-fn guard(
+pub(super) fn guard(
     store: &Store,
     pin: &Pinned,
     project: &Project,

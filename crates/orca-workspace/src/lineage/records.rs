@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-#[derive(Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
 struct FileId {
     dev: u64,
     ino: u64,
@@ -27,7 +27,7 @@ impl FileId {
         })
     }
 }
-#[derive(Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
 pub struct Checkout {
     root: FileId,
     common: FileId,
@@ -51,6 +51,20 @@ fn pointer(base: &Path, raw: &str) -> io::Result<PathBuf> {
     Ok(result)
 }
 impl Checkout {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn matches_dir(
+        &self,
+        dir: &cap_std::fs::Dir,
+        part: super::recovery::Part,
+    ) -> io::Result<bool> {
+        use super::recovery::Part;
+        let id = FileId::from(dir.dir_metadata()?)?;
+        Ok(match part {
+            Part::Working => id == self.root,
+            Part::Common => id == self.common,
+            Part::Admin => Some(&id) == self.admin.as_ref(),
+        })
+    }
     /// Resolve the real Git root of the owner's actual working directory.
     pub fn enclosing(path: &Path) -> io::Result<Option<PathBuf>> {
         git::root(path)
@@ -196,6 +210,12 @@ impl Registry {
             },
         );
         Ok(())
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn owns(&self, path: &Path, id: &str, pin: &Checkout) -> bool {
+        self.nodes
+            .get(path)
+            .is_some_and(|n| n.id == id && &n.checkout == pin)
     }
     fn current(&self, project: &Path, path: &Path) -> Option<&str> {
         let saved = self.nodes.get(path)?;

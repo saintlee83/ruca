@@ -2,6 +2,8 @@
 mod branch_create;
 mod branch_switch;
 pub(crate) mod new_worktree;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) mod retire_worktree;
 pub(crate) use branch_create::{BRANCH_EXISTS, BranchWrites};
 pub(crate) mod cleanup;
 mod compare;
