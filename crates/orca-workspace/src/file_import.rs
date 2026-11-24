@@ -335,7 +335,11 @@ impl Store {
         if !local(&work) {
             return Err(invalid("Select a local registered checkout"));
         }
+        let root = root_dir(&work)?;
         let work = canonical_path(&work)?;
+        if id(&root.dir_metadata()?) != id(&root_dir(&work)?.dir_metadata()?) {
+            return Err(invalid("Selected worktree changed"));
+        }
         let project = self
             .list()?
             .into_iter()
@@ -347,7 +351,6 @@ impl Store {
                             .is_ok_and(|xs| xs.iter().any(|w| w.path == work)))
             })
             .ok_or_else(|| invalid("Select an active registered checkout"))?;
-        let root = root_dir(&work)?;
         let bounds = Bounds::new(self, &work, &project)?;
         let profile = canonical_path(self.profile_dir())?;
         if work.starts_with(&profile)
@@ -397,6 +400,8 @@ impl Import<'_> {
         let original = leaf.to_str().ok_or(Problem::Skip("unsupported"))?;
         let raw_parent = abs.parent().ok_or(Problem::Skip("unsupported"))?;
         let open_parent = |bounds: &Bounds| -> io::Result<(PathBuf, Dir)> {
+            // Check the operator's spelling before canonicalization can erase an ancestor link.
+            let selected = root_dir(raw_parent)?;
             let p = canonical_path(raw_parent)?;
             if p.components()
                 .any(|c| matches!(c,Component::Normal(n) if !name_ok(n)))
@@ -408,6 +413,9 @@ impl Import<'_> {
                 ));
             }
             let dir = bounds.source_parent(&p, &self.work)?;
+            if id(&selected.dir_metadata()?) != id(&dir.dir_metadata()?) {
+                return Err(io::Error::other("Selected source parent changed"));
+            }
             Ok((p, dir))
         };
         let (src_base, src) = match open_parent(&self.bounds) {

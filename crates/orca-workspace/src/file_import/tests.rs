@@ -180,6 +180,24 @@ fn destination_inside_source_and_protected_input_never_get_partial_trees() -> io
         f.run(&[f.store.profile_dir().join("projects.json")])?[0]["reason"],
         "permission-denied"
     );
+    let alias = f.external.join("alias");
+    symlink(&foreign, &alias)?;
+    assert_ne!(f.run(&[alias.join("secret")])?[0]["status"], "imported");
+    let plain = f.external.join("ordinary");
+    fs::create_dir(&plain)?;
+    fs::write(plain.join("body"), b"undisclosed")?;
+    symlink(&plain, f.external.join("redirected"))?;
+    assert_ne!(
+        f.run(&[f.external.join("redirected/body")])?[0]["status"],
+        "imported"
+    );
+    let work_alias = f.external.join("alias-work");
+    symlink(&f.work, &work_alias)?;
+    assert!(
+        f.store
+            .import_files(&work_alias, Path::new("inbox"), &[plain], None)
+            .is_err()
+    );
     assert!(f.visible()?.is_empty());
     Ok(())
 }
