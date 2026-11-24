@@ -28,6 +28,16 @@ pub(super) fn subdir(dir: &Dir, name: &str) -> Result<Option<Dir>, Fault> {
     }
 }
 
+pub(super) fn ref_file(dir: &Dir, name: &str, limit: usize) -> Result<Option<String>, Fault> {
+    match read_single_config(dir, name, limit).map_err(|_| DENIED)? {
+        Some(text) => Ok(Some(text)),
+        None if matches!(dir.symlink_metadata(name), Err(e) if e.kind()==ErrorKind::NotFound) => {
+            Ok(None)
+        }
+        None => Err(DENIED),
+    }
+}
+
 struct Refs {
     admin: Dir,
     packed: String,
@@ -36,9 +46,7 @@ struct Refs {
 impl Refs {
     fn open(repo: &Repository, admin: Dir) -> Result<Self, Fault> {
         Ok(Self {
-            packed: read_single_config(&admin, "packed-refs", 4 * 1024 * 1024)
-                .map_err(|_| DENIED)?
-                .unwrap_or_default(),
+            packed: ref_file(&admin, "packed-refs", 4 * 1024 * 1024)?.unwrap_or_default(),
             admin,
             format: repo.object_format(),
         })
@@ -55,7 +63,7 @@ impl Refs {
         let mut parts = name.split('/').peekable();
         while let Some(part) = parts.next() {
             if parts.peek().is_none() {
-                if let Some(value) = read_single_config(&dir, part, 2048).map_err(|_| DENIED)? {
+                if let Some(value) = ref_file(&dir, part, 2048)? {
                     return Ok(Some(value.trim_end().to_owned()));
                 }
             } else if let Some(child) = subdir(&dir, part)? {
@@ -162,12 +170,13 @@ pub(super) fn read(repo: &Repository, admin: Dir) -> Result<Value, Fault> {
 
 /// Resolve only names in the primary's pinned ref storage. Never pass a remote revision expression
 /// to Git; worktree creation will resolve the stored branch or tag again when the owner uses it.
-pub(super) fn check_selected(repo: &Repository, admin: Dir, name: &str) -> Result<(), Fault> {
+pub(super) fn check_selected(repo: &Repository, admin: Dir, name: &str) -> Result<String, Fault> {
     use crate::shares::INVALID;
     if name.is_empty() || name.starts_with('-') || name.len() > 1024 {
         return Err(INVALID);
     }
     let refs = Refs::open(repo, admin)?;
+    let mut canonical = name.to_owned();
     let id = if name == "HEAD" {
         let head = read_single_config(&refs.admin, "HEAD", 2048)
             .map_err(|_| DENIED)?
@@ -190,10 +199,12 @@ pub(super) fn check_selected(repo: &Repository, admin: Dir, name: &str) -> Resul
     } else {
         let mut id = None;
         for prefix in ["refs/heads/", "refs/remotes/", "refs/tags/"] {
-            if let Some(found) = refs.target(&format!("{prefix}{name}"))?
-                && id.replace(found).is_some()
-            {
-                return Err(("ref_ambiguous", "Choose a fully qualified branch or tag"));
+            let qualified = format!("{prefix}{name}");
+            if let Some(found) = refs.target(&qualified)? {
+                if id.replace(found).is_some() {
+                    return Err(("ref_ambiguous", "Choose a fully qualified branch or tag"));
+                }
+                canonical = qualified;
             }
         }
         id
@@ -202,5 +213,5 @@ pub(super) fn check_selected(repo: &Repository, admin: Dir, name: &str) -> Resul
     repo.find_object(id, None)
         .and_then(|o| o.peel_to_commit())
         .map_err(|_| INVALID)?;
-    Ok(())
+    Ok(canonical)
 }

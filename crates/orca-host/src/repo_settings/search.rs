@@ -129,18 +129,12 @@ impl Refs {
             entries: BTreeMap::new(),
             visited: 0,
         };
-        if let Some(packed) =
-            read_single_config(admin, "packed-refs", 4 * 1024 * 1024).map_err(|_| DENIED)?
-        {
+        if let Some(packed) = base::ref_file(admin, "packed-refs", 4 * 1024 * 1024)? {
             for (oid, name) in packed.lines().filter_map(|s| s.split_once(' ')) {
                 if name.starts_with("refs/") {
                     refs.insert(name, oid, repo)?;
                 }
             }
-        } else if !matches!(admin.symlink_metadata("packed-refs"), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-        {
-            // Ignoring an unsafe packed table could falsely abbreviate a colliding loose ref.
-            return Err(DENIED);
         }
         if let Some(dir) = base::subdir(admin, "refs")? {
             refs.walk(&dir, "refs", repo, 0)?;

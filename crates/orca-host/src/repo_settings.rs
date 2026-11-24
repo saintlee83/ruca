@@ -231,9 +231,10 @@ impl Grants {
                 let Root::Git(pin) = &grant.root else {
                     return Err(DENIED);
                 };
-                base::check_selected(repo.as_ref().ok_or(DENIED)?, pin.admin_dir()?, name)?;
+                let name =
+                    base::check_selected(repo.as_ref().ok_or(DENIED)?, pin.admin_dir()?, name)?;
                 store
-                    .set_shared_base(&grant.project, &grant.registration, name)
+                    .set_shared_base(&grant.project, &grant.registration, &name)
                     .map_err(preset_error)?;
                 let mut row = crate::catalog::repository(&grant.project);
                 row["worktreeBaseRef"] = name.into();

@@ -572,10 +572,25 @@ async fn paired_base_change_uses_pinned_git_and_drives_the_next_owner_worktree()
         );
         assert_eq!(response["result"]["repo"]["id"], project.runtime_id());
     }
+    // A later namesake tag must not redirect an already selected short branch name.
+    git(&repo, &["branch", "unique", &first])?;
+    assert_eq!(
+        set("unique").await?["result"]["repo"]["worktreeBaseRef"],
+        "refs/heads/unique"
+    );
+    git(&repo, &["tag", "unique", "HEAD"])?;
     let wt = tmp.path().join("feature");
     store.create_worktree(&project, "from-paired-base", Some(&wt))?;
     assert_eq!(git(&wt, &["rev-parse", "HEAD"])?, first);
     assert_ne!(git(&repo, &["rev-parse", "HEAD"])?, first);
+    let packed = repo.join(".git/packed-refs");
+    fs::hard_link(&packed, tmp.path().join("shared-packed"))?;
+    assert_eq!(
+        set("refs/heads/release").await?["error"]["code"],
+        "permission_denied"
+    );
+    fs::remove_file(tmp.path().join("shared-packed"))?;
+
     #[cfg(unix)]
     {
         let external = tmp.path().join("outside");
@@ -589,7 +604,7 @@ async fn paired_base_change_uses_pinned_git_and_drives_the_next_owner_worktree()
     }
     assert_eq!(
         store.repo_settings(&repo)?.base_ref.as_deref(),
-        Some("refs/heads/release")
+        Some("refs/heads/unique")
     );
     store.remove(&repo)?;
     store.add(&repo)?;

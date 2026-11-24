@@ -226,7 +226,7 @@ The owner can pause new schedule and event claims with `ruca-session scheduler p
 
 ## Set the base for new worktrees
 
-With `ruca-host --edit-repo-base PROJECT`, a paired runtime can run `ruca-remote --environment build repo-set-base-ref --repo name:example refs/heads/release`. The response reports `repo.worktreeBaseRef`. Future worktrees use this ref when the owner omits an explicit base. Existing branches keep their current commits. Select a local branch, remote-tracking branch, tag, HEAD or full commit ID. When a tag and branch share a short name, pass the fully qualified ref. Both SHA-1 and SHA-256 IDs follow the selected repository's object format.
+With `ruca-host --edit-repo-base PROJECT`, a paired runtime can run `ruca-remote --environment build repo-set-base-ref --repo name:example refs/heads/release`. The response reports the stored `repo.worktreeBaseRef`. The host stores the fully qualified name of a selected branch or tag, so adding a same-named tag or branch later preserves the original choice. Future worktrees use this ref when the owner omits an explicit base. Existing branches keep their current commits. Select a local branch, remote-tracking branch, tag, HEAD or full commit ID. When a tag and branch share a short name, pass the fully qualified ref. Both SHA-1 and SHA-256 IDs follow the selected repository's object format.
 
 ## Edit saved sparse checkout presets
 
