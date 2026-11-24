@@ -79,6 +79,45 @@ pub fn profile(path: &Path) -> io::Result<std::path::PathBuf> {
     Ok(path)
 }
 
+// Both entries are allow ACEs with the same rights, so their order is immaterial.
+#[cfg(any(windows, test))]
+fn matches_private_aces(actual: &[&[u8]], desired: &[&[u8]]) -> bool {
+    match (actual, desired) {
+        ([first, second], [owner, system]) => {
+            (first == owner && second == system) || (first == system && second == owner)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches_private_aces;
+
+    #[test]
+    fn private_acl_requires_the_exact_two_expected_aces_in_either_order() {
+        let owner: &[u8] = &[0, 3, 0xff, 1];
+        let system: &[u8] = &[0, 3, 0xff, 2];
+        let expected = [owner, system];
+        assert!(matches_private_aces(&expected, &expected));
+        assert!(matches_private_aces(&[system, owner], &expected));
+        assert!(matches_private_aces(&[system, system], &[system, system]));
+        for invalid in [
+            &[][..],
+            &[owner],
+            &[owner, system, owner],
+            &[owner, owner],
+            &[system, system],
+            &[owner, &[0, 3, 0xff, 9]],
+            &[&[0, 0, 0xff, 1], system],
+            &[owner, &[0, 3, 0x01, 2]],
+            &[&[1, 3, 0xff, 1], system],
+        ] {
+            assert!(!matches_private_aces(invalid, &expected));
+        }
+    }
+}
+
 #[cfg(windows)]
 pub use win::directory;
 
@@ -301,6 +340,7 @@ mod win {
             if sid_string(owner)? != sid
                 || actual_acl.is_null()
                 || desired_acl.is_null()
+                || (*desired_acl).AceCount != 2
                 || (*actual_acl).AceCount != (*desired_acl).AceCount
             {
                 return Err(io::Error::new(
@@ -308,24 +348,23 @@ mod win {
                     "session directory has unexpected owner or permissions",
                 ));
             }
-            for i in 0..u32::from((*actual_acl).AceCount) {
-                let (mut a, mut d) = (null_mut(), null_mut());
-                check(GetAce(actual_acl, i, &mut a))?;
-                check(GetAce(desired_acl, i, &mut d))?;
-                let ab = std::slice::from_raw_parts(
-                    a.cast::<u8>(),
-                    usize::from((*a.cast::<ACE_HEADER>()).AceSize),
-                );
-                let db = std::slice::from_raw_parts(
-                    d.cast::<u8>(),
-                    usize::from((*d.cast::<ACE_HEADER>()).AceSize),
-                );
-                if ab != db {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "session directory is accessible by another identity",
-                    ));
+            let entries = |acl: *mut ACL| -> io::Result<[&[u8]; 2]> {
+                let mut result: [&[u8]; 2] = [&[]; 2];
+                for (index, entry) in result.iter_mut().enumerate() {
+                    let mut ace = null_mut();
+                    check(GetAce(acl, index as u32, &mut ace))?;
+                    *entry = std::slice::from_raw_parts(
+                        ace.cast::<u8>(),
+                        usize::from((*ace.cast::<ACE_HEADER>()).AceSize),
+                    );
                 }
+                Ok(result)
+            };
+            if !matches_private_aces(&entries(actual_acl)?, &entries(desired_acl)?) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "session directory is accessible by another identity",
+                ));
             }
         }
         Ok(())
