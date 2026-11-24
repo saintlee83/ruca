@@ -424,8 +424,9 @@ async fn session_handoff_matches_the_granted_row_and_reuses_one_private_snapshot
     let chats = Sessions::at(&profile)?.chats()?;
     let native = Uuid::new_v4();
     let file = data.path().join("archive.jsonl");
-    let text =
-        |s: &str| json!({"type":"user","sessionId":native,"message":{"content":s}}).to_string();
+    let text = |s: &str| {
+        json!({"type":"user","sessionId":native,"timestamp":"2016-01-01T00:00:00.000Z","message":{"content":s}}).to_string()
+    };
     fs::write(&file, text("the real request"))?;
     let chat = chats.import(&file, Some(Provider::Claude), None, data.path())?;
     let other = chats.create(data.path(), Provider::Codex)?;
