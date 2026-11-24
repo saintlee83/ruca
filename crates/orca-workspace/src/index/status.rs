@@ -19,18 +19,29 @@ pub fn rows(
         .renames_head_to_index(true)
         .renames_index_to_workdir(false)
         .update_index(false);
-    let changes = repo.statuses(Some(&mut opts))?;
+    let changes = repo.statuses(Some(&mut opts));
+    let mut read_error = changes
+        .as_ref()
+        .err()
+        .map(|_| "Git could not read this worktree's index or status.");
     let mut entries = Vec::new();
     let mut ignored_paths = Vec::new();
     let mut count = 0usize;
     let mut hit = false;
-    for e in changes.iter() {
+    'scan: for e in changes.as_ref().into_iter().flat_map(|v| v.iter()) {
         if entries.len() + ignored_paths.len() >= MAX_ROWS {
             hit = true;
             break;
         }
         let flags = e.status();
-        let name = e.path()?;
+        let name = match e.path() {
+            Ok(p) => p,
+            Err(_) if !visible(&String::from_utf8_lossy(e.path_bytes())) => continue,
+            Err(_) => {
+                read_error = Some("A visible Git status path cannot be represented as UTF-8.");
+                break;
+            }
+        };
         if !visible(name) {
             continue;
         }
@@ -41,10 +52,13 @@ pub fn rows(
             continue;
         }
         if flags.is_conflicted() {
-            entries.push(
-                conflict_entry(repo, name)?
-                    .ok_or_else(|| git2::Error::from_str("Missing Git conflict stages"))?,
-            );
+            match conflict_entry(repo, name) {
+                Ok(Some(row)) => entries.push(row),
+                _ => {
+                    read_error = Some("Git could not read the stages of a visible conflict.");
+                    break;
+                }
+            }
             count += 1;
             continue;
         }
@@ -85,6 +99,21 @@ pub fn rows(
             let Some(kind) = kind else {
                 continue;
             };
+            if let Some(d) = &delta {
+                for raw in [d.old_file().path_bytes(), d.new_file().path_bytes()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if std::str::from_utf8(raw).is_err() {
+                        if visible(&String::from_utf8_lossy(raw)) {
+                            read_error =
+                                Some("A visible Git status path cannot be represented as UTF-8.");
+                            break 'scan;
+                        }
+                        continue 'scan;
+                    }
+                }
+            }
             let new = delta
                 .as_ref()
                 .and_then(|d| d.new_file().path())
@@ -111,10 +140,31 @@ pub fn rows(
             count += 1;
         }
     }
-    let head = head_id(repo)?;
-    let branch = current(repo)?;
-    let conflict = conflict_operation(repo);
-    let mut result = json!({"entries":entries,"conflictOperation":conflict,"upstreamStatus":upstream(repo,branch.as_deref(),head)?,"didHitLimit":hit,"statusLength":count+usize::from(hit)});
+    let head = head_id(repo)
+        .inspect_err(|_| {
+            read_error.get_or_insert("Git could not read the selected HEAD.");
+        })
+        .ok()
+        .flatten();
+    let branch = current(repo)
+        .inspect_err(|_| {
+            read_error.get_or_insert("Git could not read the selected branch.");
+        })
+        .ok()
+        .flatten();
+    let mut result = json!({"entries":entries,"conflictOperation":conflict_operation(repo)});
+    if read_error.is_none() {
+        match upstream(repo, branch.as_deref(), head) {
+            Ok(u) => result["upstreamStatus"] = u,
+            Err(_) => read_error = Some("Git could not read local upstream metadata."),
+        }
+    }
+    if let Some(error) = read_error {
+        result["readError"] = error.into();
+    } else {
+        result["didHitLimit"] = hit.into();
+        result["statusLength"] = (count + usize::from(hit)).into();
+    }
     if let Some(id) = head {
         result["head"] = id.to_string().into();
     }

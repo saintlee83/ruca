@@ -228,9 +228,7 @@ impl Grants {
                 let measure =
                     stats || ((reuse || base.is_some()) && p.get("includeLineStats").is_none());
                 let prior = (!pin.submodules.is_empty())
-                    .then(|| orca_workspace::index::status::lines::snapshot(&repo))
-                    .transpose()
-                    .map_err(|_| BAD)?;
+                    .then(|| orca_workspace::index::status::lines::snapshot(&repo));
                 let mut view = if measure {
                     status::detailed(
                         store,
@@ -246,18 +244,23 @@ impl Grants {
                 } else {
                     status(&repo, p, &pin.share.path, &nested, &[])
                 }?;
-                local::parent_rows(store, pin, &repo, &mut view, measure, base)?;
-                if prior.is_some_and(|expected| {
-                    orca_workspace::index::status::lines::snapshot(&repo).ok() != Some(expected)
-                }) {
-                    return Err(BAD);
+                if !view["readError"].is_string() {
+                    local::parent_rows(store, pin, &repo, &mut view, measure, base)?;
+                    if prior.transpose().map_err(|_| BAD)?.is_some_and(|expected| {
+                        orca_workspace::index::status::lines::snapshot(&repo).ok() != Some(expected)
+                    }) {
+                        return Err(BAD);
+                    }
+                    if refresh_tracking
+                        && view["didHitLimit"] != true
+                        && view["branch"].is_string()
+                        && let Ok(live) = upstream::status(&repo, None)
+                    {
+                        view["upstreamStatus"] = live;
+                    }
                 }
-                if refresh_tracking
-                    && view["didHitLimit"] != true
-                    && view["branch"].is_string()
-                    && let Ok(live) = upstream::status(&repo, None)
-                {
-                    view["upstreamStatus"] = live;
+                if pin.share.active(store)?.1 != nested {
+                    return Err(DENIED);
                 }
                 Ok(view)
             }

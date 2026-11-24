@@ -372,13 +372,18 @@ pub fn report(
     if opt.base.is_some_and(|b| !valid_base(b)) {
         return Err(invalid("Expected a 7-64 digit lowercase Git object name"));
     }
-    let head = head_id(repo).map_err(io::Error::other)?;
-    let branch = current(repo).map_err(io::Error::other)?;
-    let (index, stamp) = index_state(repo)?;
+    let initial = (|| -> io::Result<_> {
+        Ok((
+            head_id(repo).map_err(io::Error::other)?,
+            current(repo).map_err(io::Error::other)?,
+            index_state(repo)?,
+        ))
+    })();
     let mut result = rows(repo, opt.ignored, visible).map_err(io::Error::other)?;
-    if result["didHitLimit"] == true {
+    if result["readError"].is_string() || result["didHitLimit"] == true {
         return Ok(result);
     }
+    let (head, branch, (index, stamp)) = initial?;
     let from = head
         .map(|id| repo.find_commit(id).and_then(|c| c.tree()))
         .transpose()
@@ -710,9 +715,7 @@ pub fn owner(
         true
     };
     let show = |name: &str| visible(&root, name);
-    let prior = (!selected.is_empty())
-        .then(|| snapshot(&repo))
-        .transpose()?;
+    let prior = (!selected.is_empty()).then(|| snapshot(&repo));
     let base = opt.base;
     let mut view = if measure {
         report(
@@ -725,6 +728,9 @@ pub fn owner(
     } else {
         rows(&repo, opt.ignored, show).map_err(io::Error::other)?
     };
+    if view["readError"].is_string() {
+        return Ok(view);
+    }
     if !selected.is_empty() && view["didHitLimit"] != true {
         let rules = super::gitlinks::Rules::read(&root, &repo)?;
         let mut added = Vec::new();
@@ -760,7 +766,10 @@ pub fn owner(
         }
         super::gitlinks::append(&repo, &mut view, added, base)?;
     }
-    if prior.is_some_and(|expected| snapshot(&repo).ok() != Some(expected)) {
+    if prior
+        .transpose()?
+        .is_some_and(|expected| snapshot(&repo).ok() != Some(expected))
+    {
         return Err(invalid("Parent Git state changed during status"));
     }
     Ok(view)
