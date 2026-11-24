@@ -340,7 +340,30 @@ impl Store {
         &self,
         project: &Project,
     ) -> io::Result<(Vec<Workspace>, Vec<Workspace>)> {
-        let catalog = self.catalog()?;
+        Self::partition_catalog_workspaces(&self.catalog()?, project)
+    }
+
+    /// Active rows and user annotations from the same committed catalog snapshot.
+    pub fn active_workspace_metadata(
+        &self,
+        project: &Project,
+    ) -> io::Result<Vec<(Workspace, workspace_meta::Metadata)>> {
+        let mut catalog = self.catalog()?;
+        let (active, _) = Self::partition_catalog_workspaces(&catalog, project)?;
+        let mut metadata = catalog.metadata.remove(&project.path).unwrap_or_default();
+        Ok(active
+            .into_iter()
+            .map(|w| {
+                let annotation = metadata.remove(&w.path).unwrap_or_default();
+                (w, annotation)
+            })
+            .collect())
+    }
+
+    fn partition_catalog_workspaces(
+        catalog: &Catalog,
+        project: &Project,
+    ) -> io::Result<(Vec<Workspace>, Vec<Workspace>)> {
         let hidden = catalog.archived.get(&project.path);
         let mut rows = workspaces(project)?;
         if let Some(entries) = catalog.metadata.get(&project.path) {

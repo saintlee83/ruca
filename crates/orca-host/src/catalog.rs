@@ -1,8 +1,11 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use libsodium_rs::crypto_hash::sha256;
-use orca_workspace::{Project, ProjectKind, Store, Workspace};
+use orca_workspace::{Project, ProjectKind, Store, Workspace, workspace_meta::Metadata};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 type Fault = (&'static str, &'static str);
 const INVALID: Fault = ("invalid_params", "Invalid parameters for this method");
@@ -53,6 +56,51 @@ fn worktree_row(repo: &str, project: &Project, w: &Workspace) -> Value {
            "isPinned":false,"sortOrder":0,"lastActivityAt":0,"parentWorktreeId":null,"childWorktreeIds":[],
            "lineage":null,"git":{"path":w.path,"branch":w.branch.as_deref().unwrap_or(""),
            "head":w.head.as_deref().unwrap_or(""),"isBare":false,"isMainWorktree":w.is_main}})
+}
+
+struct ActiveWorktrees {
+    rows: Vec<(Workspace, Metadata)>,
+    children: BTreeMap<PathBuf, Vec<String>>,
+}
+
+impl ActiveWorktrees {
+    fn load(store: &Store, project: &Project, repo: &str) -> Result<Self, Fault> {
+        let mut rows = store.active_workspace_metadata(project).map_err(|_| IO)?;
+        let visible: BTreeSet<_> = rows.iter().map(|(w, _)| w.path.clone()).collect();
+        let mut children = BTreeMap::<PathBuf, Vec<String>>::new();
+        for (w, m) in &mut rows {
+            if let Some(parent) = m.parent.as_deref().filter(|p| visible.contains(*p)) {
+                children
+                    .entry(parent.to_owned())
+                    .or_default()
+                    .push(format!("{repo}::{}", w.path.display()));
+            } else {
+                m.parent = None;
+            }
+        }
+        Ok(Self { rows, children })
+    }
+
+    fn row(&self, repo: &str, project: &Project, w: &Workspace, m: &Metadata) -> Value {
+        let mut row = worktree_row(repo, project, w);
+        if let Some(name) = &m.name {
+            row["displayName"] = json!(name);
+        }
+        if let Some(status) = &m.status {
+            row["workspaceStatus"] = json!(status);
+        }
+        row["comment"] = json!(m.comment);
+        row["isPinned"] = json!(m.pinned);
+        row["isUnread"] = json!(m.unread);
+        row["sortOrder"] = json!(m.order.unwrap_or_default());
+        if let Some(parent) = &m.parent {
+            row["parentWorktreeId"] = json!(format!("{repo}::{}", parent.display()));
+        }
+        if let Some(children) = self.children.get(&w.path) {
+            row["childWorktreeIds"] = json!(children);
+        }
+        row
+    }
 }
 
 fn worktree_matches(
@@ -334,9 +382,14 @@ pub(super) fn query(
             let mut found = None;
             for project in store.list().map_err(|_| IO)? {
                 let repo = repo_id(&project);
-                for w in store.workspaces(&project, false).map_err(|_| IO)? {
-                    if worktree_matches(&project, &repo, &w, selector, folders)
-                        && found.replace(worktree_row(&repo, &project, &w)).is_some()
+                let active = ActiveWorktrees::load(store, &project, &repo)?;
+                for (w, m) in &active.rows {
+                    let custom_name = selector.strip_prefix("name:").is_some_and(|s| {
+                        (folders || project.kind == ProjectKind::Git)
+                            && m.name.as_deref() == Some(s)
+                    });
+                    if (custom_name || worktree_matches(&project, &repo, w, selector, folders))
+                        && found.replace(active.row(&repo, &project, w, m)).is_some()
                     {
                         return Err((
                             "selector_ambiguous",
@@ -374,12 +427,22 @@ pub(super) fn query(
             }
             let mut rows = Vec::new();
             let mut count = 0usize;
+            let mut bytes = 0usize;
             for project in projects {
                 let repo = repo_id(&project);
-                let worktrees = store.workspaces(&project, false).map_err(|_| IO)?;
-                count += worktrees.len();
-                for w in worktrees.into_iter().take(limit - rows.len()) {
-                    rows.push(worktree_row(&repo, &project, &w));
+                let active = ActiveWorktrees::load(store, &project, &repo)?;
+                count += active.rows.len();
+                for (w, m) in active.rows.iter().take(limit - rows.len()) {
+                    let row = active.row(&repo, &project, w, m);
+                    // Comments can be 64 KiB each. Leave space for the RPC envelope in the 4 MiB text frame.
+                    bytes += serde_json::to_vec(&row).map_err(|_| IO)?.len() + 1;
+                    if bytes > 4 * 1024 * 1024 - 4096 {
+                        return Err((
+                            "result_too_large",
+                            "Reduce the worktree limit or select a repository",
+                        ));
+                    }
+                    rows.push(row);
                 }
             }
             Ok(json!({"truncated":rows.len()<count,"totalCount":count,"worktrees":rows}))

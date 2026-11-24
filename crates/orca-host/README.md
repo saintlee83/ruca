@@ -123,6 +123,8 @@ ruca-remote git-available --pairing-file /private/host.link
 
 Use `id:` or `path:` to distinguish entries with the same name. The worktree command selects active entries and includes registered folders. The corresponding RPCs are `repo.show`, `worktree.show`, `repo.gitAvailable`, `project.list`, and `projectHostSetup.list`. These CLI commands accept direct runtime links and OpenSSH connections.
 
+Paired worktree lists and detail reads include the owner’s saved display name, comment, workspace status, pinned and unread flags, sort order, and IDs of active parents and children in the same project. The list follows the local sort order. Use `name:DISPLAY_NAME` to select a renamed checkout or `branch:BRANCH` to select it by branch.
+
 ## Inspect a Git worktree
 
 Start the host with `--share-git WORKTREE` for each registered active Git worktree that a runtime client may inspect. This grants access to **the repository’s entire local object database**, including history from other branches, plus the selected worktree’s index and status. To read working file contents through `git.diff`, also grant `--share-files WORKTREE` or `--edit-files WORKTREE` on the same worktree. A separate worktree requires its own grant to inspect its status. Direct and OpenSSH runtime clients share the same RPCs.

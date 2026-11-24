@@ -1356,3 +1356,6 @@ mod file_inspection;
 
 #[path = "paired/published_artifacts.rs"]
 mod published_artifacts;
+
+#[path = "paired/worktree_metadata.rs"]
+mod worktree_metadata;
