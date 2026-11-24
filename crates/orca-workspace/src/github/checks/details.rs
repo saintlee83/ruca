@@ -167,16 +167,7 @@ impl<'a> Api<'a> {
         })
     }
     pub(super) fn queue_query(&self, variables: Value) -> io::Result<Value> {
-        let origin = self
-            .base
-            .rsplit_once("/repos/")
-            .ok_or_else(|| invalid("Invalid API repository URL"))?
-            .0;
-        let graph = if let Some(host) = origin.strip_suffix("/api/v3") {
-            format!("{host}/api/graphql")
-        } else {
-            format!("{origin}/graphql")
-        };
+        let graph = crate::github::manage::graph_url(self.base)?;
         let reply = api_request(&self.client, Method::POST, &graph, "application/vnd.github+json", Some(self.require_account()?))
             .json(&json!({"operationName":"RucaMergeQueue","query":super::merge_queue::QUERY,"variables":variables}))
             .timeout(self.remaining()?).send().map_err(|error| if error.is_timeout(){deadline_error()}else{io::Error::other("Could not read GitHub merge queue")})?;

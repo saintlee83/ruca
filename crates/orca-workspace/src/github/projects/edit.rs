@@ -1,6 +1,5 @@
 use super::{
-    graph_operation, invalid, owner_login, repository_url, selected_owner, selected_project, size,
-    token,
+    Target, graph_operation, invalid, owner_login, selected_owner, selected_project, size,
 };
 use crate::github::manage::node_id;
 use serde::{Deserialize, Serialize};
@@ -49,7 +48,8 @@ pub struct FieldEdit<'a> {
 
 impl FieldEdit<'_> {
     pub fn run(&self, path: &Path) -> io::Result<Value> {
-        self.run_at(&repository_url(path)?, token(path)?.as_deref())
+        let (target, token) = Target::select(path)?;
+        self.run_at(&target.base, token.as_deref())
     }
 
     fn run_at(&self, base: &str, token: Option<&str>) -> io::Result<Value> {

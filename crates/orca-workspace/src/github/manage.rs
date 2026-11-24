@@ -144,18 +144,26 @@ pub(super) fn graph_operation(
             "Configure a token for the selected GitHub account to use GraphQL",
         ));
     }
-    let (origin, _) = base
-        .rsplit_once("/repos/")
-        .ok_or_else(|| invalid("Invalid GitHub repository endpoint"))?;
+    let url = graph_url(base)?;
     let reply: Value = read_json(request(
         Method::POST,
-        origin,
-        "/graphql",
+        &url,
+        "",
         ACCEPT,
         Some(json!({"query":query,"variables":variables,"operationName":operation})),
         token,
     )?)?;
     graph_data(reply)
+}
+
+pub(super) fn graph_url(base: &str) -> io::Result<String> {
+    let (origin, _) = base
+        .rsplit_once("/repos/")
+        .ok_or_else(|| invalid("Invalid GitHub repository endpoint"))?;
+    Ok(match origin.strip_suffix("/api/v3") {
+        Some(host) => format!("{host}/api/graphql"),
+        None => format!("{origin}/graphql"),
+    })
 }
 
 pub(super) fn graph_data(reply: Value) -> io::Result<Value> {

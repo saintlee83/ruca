@@ -1,6 +1,6 @@
 //! Observe checks for a selected pull request head and request reruns for its completed checks.
 pub mod details;
-mod instance;
+use super::instance;
 mod list;
 pub mod merge_queue;
 pub mod refresh;

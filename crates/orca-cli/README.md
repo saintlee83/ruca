@@ -199,7 +199,7 @@ ruca pr for-branch feature/build --owner my-fork
 ruca pr file 42 src/lib.rs --commit "$PR_HEAD_SHA"
 ```
 
-`pr project`는 선택한 작업 트리의 계정으로 GitHub Projects v2를 조회합니다. 기본 소유자는 저장소 소유자이며 조직이나 사용자 로그인은 `--owner`로 지정합니다. `items --view`는 저장된 뷰의 필터를 읽어 서버 검색에 적용합니다. 최상위 목록은 `--cursor`로 이어 읽습니다. 아이템별 필드 값은 처음 50개이며 응답에 다음 페이지 여부를 표시합니다. [GitHub Projects GraphQL 가이드](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects)
+`pr project`는 선택한 작업 트리의 계정으로 GitHub Projects v2를 조회합니다. Enterprise Server에서는 저장소에 지정한 계정의 `--github-host`와 체크아웃의 origin이 일치해야 하며, 해당 호스트의 `/api/graphql`을 사용합니다. 기본 소유자는 저장소 소유자이며 조직이나 사용자 로그인은 `--owner`로 지정합니다. `items --view`는 저장된 뷰의 필터를 읽어 서버 검색에 적용합니다. 최상위 목록은 `--cursor`로 이어 읽습니다. 아이템별 필드 값은 처음 50개이며 응답에 다음 페이지 여부를 표시합니다. [GitHub Projects GraphQL 가이드](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects)
 
 ```sh
 ruca pr project list --owner my-org

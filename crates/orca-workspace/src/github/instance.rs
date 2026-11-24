@@ -1,5 +1,5 @@
-//! Resolve checks only after the HTTPS authority in the selected account matches the checkout.
-use super::super::{remote_slug, slug};
+//! Select a GitHub API destination only after the HTTPS authority in the selected account matches the checkout.
+use super::{remote_slug, slug};
 use crate::{
     accounts::{References, Service},
     api::{checkout_remote_path, https_authority},

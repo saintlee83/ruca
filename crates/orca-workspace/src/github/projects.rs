@@ -1,6 +1,6 @@
-//! GitHub Projects v2 for a selected user or organization on GitHub.com.
+//! GitHub Projects v2 for a selected user or organization on the selected GitHub instance.
 //! Top-level results page with a caller cursor. A saved view uses its server-stored filter.
-use super::{invalid, manage::graph_operation, repository_url, token};
+use super::{instance::Target, invalid, manage::graph_operation};
 use serde_json::{Value, json};
 use std::{io, path::Path};
 const DOCUMENTS: &str = include_str!("projects.graphql");
@@ -37,13 +37,14 @@ pub fn read(
     first: u32,
     after: Option<&str>,
 ) -> io::Result<Value> {
+    let (target, token) = Target::select(path)?;
     read_at(
-        &repository_url(path)?,
+        &target.base,
         owner,
         selection,
         first,
         after,
-        token(path)?.as_deref(),
+        token.as_deref(),
     )
 }
 fn size(n: u32) -> io::Result<u32> {
@@ -248,6 +249,29 @@ mod tests {
             && r.target == "/graphql"
             && r.headers.contains("authorization: bearer local")));
     }
+    #[test]
+    fn enterprise_project_uses_the_selected_instances_graphql_path() {
+        let reply =
+            json!({"data":{"repositoryOwner":{"login":"acme","projectV2":{"id":"P","number":7}}}});
+        let (result, requests) = serve(vec![ok(reply)], |origin| {
+            read_at(
+                &format!("{origin}/api/v3/repos/acme/demo"),
+                None,
+                Select::Project { number: 7 },
+                1,
+                None,
+                Some("enterprise-only"),
+            )
+        });
+        assert_eq!(result.unwrap()["id"], "P");
+        assert_eq!(requests[0].target, "/api/graphql");
+        assert!(
+            requests[0]
+                .headers
+                .contains("authorization: bearer enterprise-only")
+        );
+    }
+
     #[test]
     fn wrong_owner_and_partial_graphql_errors_do_not_yield_rows() {
         let replies = [
