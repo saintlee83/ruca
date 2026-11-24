@@ -56,6 +56,7 @@ EVIDENCE = {
     "artifacts": "crates/orca-artifacts/README.md", "capacity": "crates/orca-sessions/src/capacity.rs",
     "run-tests": "crates/orca-sessions/tests/groups.rs", "bot-import": "crates/orca-sessions/src/chat/config.rs",
     "git-remote": "crates/orca-cli/tests/git_remote.rs", "gh-projects": "crates/orca-workspace/src/github/projects.rs",
+    "gh-fields": "crates/orca-workspace/src/github/projects/edit.rs", "introductions": "crates/orca-host/tests/paired/introductions.rs",
     "gl-manage": "crates/orca-workspace/src/gitlab/manage.rs", "vault": "crates/orca-sessions/src/chat/vault.rs",
     "items": "crates/orca-sessions/tests/items.rs", "memory": "crates/orca-sessions/src/chat/memory.rs",
 }
@@ -91,7 +92,7 @@ HP|변경 폐기와 위험 파일·서브모듈 점검|git:discard,bulkDiscard,a
 HP|GitHub 이슈와 PR의 기본 조회·생성·수정·댓글·리뷰·병합|github:addIssueComment,addPRReviewComment,addPRReviewCommentReply,createIssue,issue,listIssues,mergePR,prComments,updateIssue,updatePR,updatePRState,updatePRTitle|github,gh-issue|로컬 API 명령을 제공한다. 모든 원본 필드·원격 호출 경로의 동등성은 확인되지 않았다.
 HP|GitHub PR 체크·커밋 상태 확인|github:prChecks,prCheckDetails|github,checks|PR head를 고정해 체크·승인 대기·상태를 집계한다. 개별 작업 전문과 모든 원본 세부 응답은 제공 범위 밖이다.
 HP|GitHub 리뷰어·자동 병합·체크 재실행·리뷰 상태 관리|github:markPRDraft,markPRReadyForReview,removePRReviewers,requestPRReviewers,rerunPRChecks,resolveReviewThread,setPRAutoMerge,setPRCommentReaction,setPRFileViewed|github,checks|리뷰어 변경, 자동 병합, 검사의 재실행, 초안 상태·파일 읽음·스레드 해결·반응을 제공한다. 스택·병합 대기열과 일부 검사 상태가 남아 있다.
-HP|GitHub Projects 뷰·아이템·필드와 조직 단위 접근|github:project.*|github,gh-projects|사용자·조직별 Projects v2, 프로젝트·뷰·필드 조회와 필터·페이지가 있는 아이템 조회를 지원한다. 프로젝트 필드 쓰기가 남아 있다.
+HP|GitHub Projects 뷰·아이템·필드와 조직 단위 접근|github:project.*|github,gh-projects,gh-fields|사용자·조직별 프로젝트·뷰·필드·아이템을 조회하고, 소속과 쓰기 권한을 확인해 여섯 필드 형식의 값을 수정·해제한다. GitHub Enterprise와 원본의 저장소별 이슈 유형 편집은 미검증이다.
 HP|호스팅된 리뷰와 스택 리뷰 생성|hostedReview:*|projects,github,gitlab|스택의 브랜치 쌍·커밋·게시 상태를 미리 확인하고 같은 원격의 두 브랜치로 GitHub PR·GitLab MR을 생성한다. 전체 스택의 일괄 생성·폴백과 교차 포크 액션이 남아 있다.
 HP|GitLab 이슈·MR 조회와 논의·병합 및 파이프라인 결과|gitlab:addIssueComment,addMRComment,addMRInlineComment,createIssue,listIssues,listMRs,mergeMR,resolveMRDiscussion,workItemByPath,workItemDetails|gitlab,cli|로컬 CLI는 IID·고정 SHA 검증과 작업·트리거 상태 요약을 제공한다. 원본 작업 항목의 전체 형태는 미확인이다.
 HY|GitLab 작업 로그와 재시도, MR 리뷰어 갱신·할 일 조회|gitlab:jobTrace,retryJob,updateMRReviewers,todos|gitlab,gl-manage|선택한 프로젝트에서 작업 목록·로그·재시도와 MR 리뷰어 교체, 계정의 할 일 목록을 지원한다. 로그는 UTF-8 최대 8 MiB이다.
@@ -143,10 +144,10 @@ SP|터미널 탭·색상·모드·패널 식별과 복원|terminal:clearBuffer,c
 SU|실행 중 터미널의 에이전트·프로세스·Claude 뷰 식별|terminal:agentId,agentStatus,createAgentSession,ensureAgentSession,inferCodexQuestionSkip,inspectProcess,isRunningAgent,readKittyFile,subscribeClaudeAgentViews,viewClaudeAgent agentHooks:* orcad:terminalCensus|ag,pty|Rust는 자체 PTY를 관리한다. 원본 에이전트 감지·후킹·뷰의 개별 의미 대응은 미확인이다.
 # 호스트·개발 도구·배포
 HP|호스트 상태와 암호화된 페어링·릴레이 자격 연결|status:get pairing:*|paired,relayed,edge|초대·기기 키·자격 철회·릴레이 연결을 제공한다. 모든 등록·위임 모바일 동기화 메서드는 처리하지 않는다.
-HP|SSH 대상 선택과 WSL 게스트 접근|ssh:* host:wsl.listDistros,wsl.isAvailable|host,paired,cli|저장된 이름으로 직접·OpenSSH 환경을 선택하고 고정 호스트 키 확인, 연결 설정 수정, WSL 게스트 연결을 수행한다. 터미널 출력 스트림은 연결이 끊기면 지정한 횟수 안에서 다시 인증하고 새 화면을 받는다. 바이트 위치 재개, WSL 게스트 자동 준비와 전체 대상 설정 화면이 남아 있다.
+HP|SSH 대상 선택과 WSL 게스트 접근|ssh:* host:wsl.listDistros,wsl.isAvailable|host,paired,cli|저장된 이름으로 직접·OpenSSH 환경을 선택하고 고정 호스트 키 확인, 연결 설정 수정, WSL 게스트 연결을 수행한다. 터미널 출력 스트림은 연결이 끊기면 지정한 횟수 안에서 다시 인증하고 새 화면을 받는다. 보존된 PTY 출력은 바이트 위치에서 재개해 SSH 단절 중 출력도 복구한다. 보존 기간이 지난 위치는 오류로 알린다. WSL 자동 준비와 전체 대상 설정 화면이 남아 있다.
 HN|관리 런타임·서버 설치·업데이트·복구와 레시피 VM 깨우기|managedRuntime:* managedServer:* runtimeEnvironment:*|host,build|별도 설치 도구와 제공 바이너리를 쓸 수 있다. 원본 관리 서버 감독·롤백·VM 준비 흐름이 없다.
 HN|기존 orcad 카탈로그·블롭·스냅샷의 트랜잭션 이전|orcad:migration.*|profiles,session|제한된 프로필·대화 가져오기와 별개인 원본 분할 카탈로그 이전 프로토콜이 없다.
-HN|서버 간 사용자 승인 요청과 허용 목록|pairedServerAsks:*|host,delegation|기기 페어링과 로컬 위임 허가가 있다. 다른 서버의 소개·승인 요청을 처리하는 저장소는 없다.
+HP|서버 간 사용자 승인 요청과 허용 목록|pairedServerAsks:*|host,introductions|서로 키를 등록한 두 ruca 호스트는 봇·송신 세션을 지정해 소개를 주고받는다. 수신자는 한 번 승인·거절·봇별 허용과 철회를 저장한다. 원본 서버와의 요청 형식 호환성은 미검증이다.
 HN|Orca 클라우드 계정 로그인·조직 선택과 세션 구독|orcaAccount:*|host,accounts|관리자가 제공하는 자격 증명과 로컬 계정 참조는 사용한다. 원본 조직 로그인과 구독 서비스는 없다.
 HP|작업공간 정리·오래된 이력 용량 확인과 회수|workspaceCleanup:codexHistoryDiskUsage,preview,releaseCodexHistoryDiskUsage,report,runNow,scan|projects,cli|보관된 Git 체크아웃의 크기와 제거 조건을 검사하고 명시한 HEAD로 제거한다. Codex 세션·보관 이력의 파일 수와 크기를 조회한다. 미저장 편집기 조합, 자동 회수·이력 삭제는 남아 있다.
 HP|호스트 사용량 통계·메모리 진단과 환경 검사|usage:* diagnostics:* environment:*|cli,usage|ruca doctor가 OS·CPU·도구·프로필과 등록한 체크아웃의 매니페스트를 확인한다. 호스트 사용량 추세·메모리 스냅샷과 정리 정책이 남아 있다.
