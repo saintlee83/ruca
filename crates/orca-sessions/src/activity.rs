@@ -89,6 +89,7 @@ pub fn workspaces(profile: &Path, dirs: &[(&Path, &File)]) -> io::Result<Vec<Act
         private::existing_directory(&directory)?;
         let session = Session {
             id,
+            worker: None,
             db: read_only(&directory.join("session.sqlite3"))?,
             directory,
         };
@@ -147,6 +148,7 @@ mod tests {
     fn read_only_worktree_binding_never_authorizes_terminal_input() -> io::Result<()> {
         let tmp = tempfile::tempdir()?;
         let session = Session {
+            worker: None,
             id: Uuid::new_v4(),
             directory: tmp.path().into(),
             db: Connection::open_in_memory().map_err(db_err)?,

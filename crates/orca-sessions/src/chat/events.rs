@@ -370,7 +370,7 @@ impl Chats {
     pub(super) fn dispatch_pending_events(&self, worker: &Path) -> io::Result<Vec<Dispatch>> {
         let pending = {
             let mut q=self.db.prepare("SELECT q.chat,t.prompt FROM bot_event_queue q JOIN bot_event_triggers t ON t.id=q.trigger_id
-                WHERE t.enabled AND NOT EXISTS(SELECT 1 FROM scheduler_pause) ORDER BY q.rowid LIMIT 8").map_err(db_err)?;
+                WHERE t.enabled AND NOT EXISTS(SELECT 1 FROM scheduler_blocked) ORDER BY q.rowid LIMIT 8").map_err(db_err)?;
             q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
                 .map_err(db_err)?
                 .collect::<rusqlite::Result<Vec<_>>>()
@@ -378,6 +378,7 @@ impl Chats {
         };
         let mut dispatches = Vec::new();
         for (id, prompt) in pending {
+            self.sample_scheduler_pressure()?;
             let chat = id.parse().map_err(io::Error::other)?;
             let error = match self.send_turn(chat, &prompt, worker, Admission::Event) {
                 Ok(_) => None,
@@ -389,7 +390,7 @@ impl Chats {
                     )
                     .map_err(db_err)?;
                     if tx
-                        .execute("DELETE FROM bot_event_queue WHERE chat=? AND NOT EXISTS(SELECT 1 FROM scheduler_pause)", [&id])
+                        .execute("DELETE FROM bot_event_queue WHERE chat=? AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)", [&id])
                         .map_err(db_err)?
                         == 0
                     {

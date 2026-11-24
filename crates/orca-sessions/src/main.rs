@@ -66,6 +66,9 @@ enum Action {
     /// Dispatch due schedules and queued bot events, or control automatic dispatch for this profile.
     #[command(args_conflicts_with_subcommands = true)]
     Scheduler {
+        /// Log sustained process growth without applying this dispatcher's pressure gate.
+        #[arg(long)]
+        observe_pressure: bool,
         #[command(subcommand)]
         control: Option<SchedulerControl>,
         /// Process one batch and exit.
@@ -481,18 +484,23 @@ fn run(cli: Cli) -> io::Result<()> {
         Action::SlackWebhook(args) => slack_webhook::run(store, args)?,
         Action::LinearWebhook(args) => linear_webhook::run(store, args)?,
         Action::Run { cwd, command } => run_cli::run(&store.chats()?, &cwd, command)?,
-        Action::Scheduler { once, control } => {
-            let chats = store.chats()?;
+        Action::Scheduler {
+            once,
+            control,
+            observe_pressure,
+        } => {
+            let mut chats = store.chats()?;
+            chats.observe_scheduler_pressure(observe_pressure);
             if let Some(control) = control {
-                let state = match control {
-                    SchedulerControl::Status => chats.scheduler_status()?,
-                    SchedulerControl::Pause => Some(chats.pause_scheduler()?),
-                    SchedulerControl::Resume => {
-                        chats.resume_scheduler_state()?;
-                        None
-                    }
+                let (state, critical) = match control {
+                    SchedulerControl::Status => chats.scheduler_snapshot(false)?,
+                    SchedulerControl::Pause => (Some(chats.pause_scheduler()?), false),
+                    SchedulerControl::Resume => (None, chats.scheduler_snapshot(true)?.1),
                 };
                 let mut report = serde_json::json!({"pausedSinceMs":state.map(|s|s.since)});
+                if critical {
+                    report["rucaPressureCritical"] = true.into();
+                }
                 if let Some(pause) = state {
                     report["reason"] = serde_json::to_value(pause.reason)?;
                 }

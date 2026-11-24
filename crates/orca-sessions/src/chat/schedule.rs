@@ -2,6 +2,7 @@
 use super::*;
 mod calendar;
 pub(crate) mod guard;
+pub(crate) mod pressure;
 use calendar::Calendar;
 pub use guard::{Pause, PauseReason};
 
@@ -277,7 +278,7 @@ impl Chats {
         let due = tx
             .query_row(
                 "SELECT id,bot,name,prompt,interval_ms,next_ms,expression,timezone
-             FROM bot_schedules WHERE enabled=1 AND next_ms<=? AND NOT EXISTS(SELECT 1 FROM scheduler_pause)
+             FROM bot_schedules WHERE enabled=1 AND next_ms<=? AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)
              ORDER BY next_ms,id LIMIT 1",
                 [at],
                 |r| {
@@ -336,6 +337,7 @@ impl Chats {
 
     /// Dispatch up to eight time slots and eight pending event tasks. A missing chat means the previous task was still active.
     pub fn dispatch_due(&self, worker: &Path) -> io::Result<Vec<Dispatch>> {
+        self.sample_scheduler_pressure()?;
         if self.scheduler_status()?.is_some() {
             return Ok(Vec::new());
         }
@@ -355,6 +357,7 @@ impl Chats {
                 dispatch.error = Some(e.to_string());
             }
             events.push(dispatch);
+            self.sample_scheduler_pressure()?;
         }
         events.extend(self.dispatch_pending_events(worker)?);
         Ok(events)

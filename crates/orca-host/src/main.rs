@@ -366,15 +366,15 @@ fn scheduler_state(store: &Store, resume: bool) -> Result<serde_json::Value, sha
     let paused = |p: orca_sessions::chat::schedule::Pause| json!({"kind":"paused","reason":p.reason,"since":p.since});
     let normal = json!({"kind":"normal"});
     let mut status = json!({"admission":"enforce","rucaScope":"schedules-and-events"});
+    let (state, critical) = chats.scheduler_snapshot(resume).map_err(|_| unavailable)?;
+    if critical {
+        status["rucaPressureCritical"] = json!(true);
+    }
     if resume {
-        let cleared = chats.resume_scheduler_state().map_err(|_| unavailable)?;
         status["mode"] = normal;
-        status["cleared"] = cleared.map_or(serde_json::Value::Null, paused);
+        status["cleared"] = state.map_or(serde_json::Value::Null, paused);
     } else {
-        status["mode"] = chats
-            .scheduler_status()
-            .map_err(|_| unavailable)?
-            .map_or(normal, paused);
+        status["mode"] = state.map_or(normal, paused);
     }
     Ok(json!({"automaticWork":status}))
 }

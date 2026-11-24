@@ -116,6 +116,7 @@ enum Admission {
 pub struct Chats {
     store: Store,
     db: Connection,
+    observe_pressure: bool,
     scheduler_run: std::cell::RefCell<Option<schedule::guard::Lease>>,
 }
 
@@ -142,11 +143,12 @@ impl Store {
             db,
             store: self.clone(),
             scheduler_run: Default::default(),
+            observe_pressure: false,
         })
     }
 }
 // Earlier releases created chat tables without setting user_version.
-const CHAT_SCHEMA_VERSION: i64 = 3;
+const CHAT_SCHEMA_VERSION: i64 = 4;
 fn initialize_schema(db: &mut Connection) -> io::Result<()> {
     let version = |db: &Connection| {
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
@@ -160,6 +162,7 @@ fn initialize_schema(db: &mut Connection) -> io::Result<()> {
         .map_err(db_err)?;
     match version(&schema)? {
         CHAT_SCHEMA_VERSION => return Ok(()),
+        3 => return finish_pressure_schema(schema),
         2 => return finish_scheduler_schema(schema),
         1 => return finish_image_schema(schema),
         0 => (),
@@ -243,6 +246,10 @@ fn finish_scheduler_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> 
         schema.execute_batch("ALTER TABLE scheduler_pause ADD COLUMN reason TEXT NOT NULL DEFAULT 'operator' CHECK(reason IN ('operator','unclean_host_death'))").map_err(db_err)?;
     }
     schema.execute_batch("CREATE TABLE IF NOT EXISTS scheduler_runs(slot INTEGER PRIMARY KEY CHECK(slot>=0),token TEXT NOT NULL,boot TEXT NOT NULL)").map_err(db_err)?;
+    finish_pressure_schema(schema)
+}
+fn finish_pressure_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
+    schedule::pressure::schema(&schema)?;
     schema
         .pragma_update(None, "user_version", CHAT_SCHEMA_VERSION)
         .map_err(db_err)?;
@@ -539,7 +546,7 @@ impl Chats {
             AND (?7 IS NULL OR EXISTS(SELECT 1 FROM chat_prompts WHERE id=?2 AND chat=?1 AND revision=?7 AND prompt=?3))
             AND (?5 IS NULL OR EXISTS(SELECT 1 FROM scheduled_work sw JOIN bot_schedules s ON s.id=sw.schedule
                  WHERE sw.chat=?1 AND s.id=?5 AND s.enabled=1 AND sw.slot=(SELECT max(slot) FROM scheduled_work WHERE schedule=?5)))
-            AND (NOT ?6 OR (NOT EXISTS(SELECT 1 FROM scheduler_pause) AND NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1)
+            AND (NOT ?6 OR (NOT EXISTS(SELECT 1 FROM scheduler_blocked) AND NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1)
                  AND EXISTS(SELECT 1 FROM bot_event_queue e JOIN bot_event_triggers t ON e.trigger_id=t.id
                             JOIN bot_work w ON w.chat=e.chat WHERE e.chat=?1 AND t.enabled AND w.error IS NULL)))",
             params![id.to_string(),sid.to_string(),prompt,now(),schedule,matches!(admission,Admission::Event),revision,image_ids]).map_err(db_err)?;
@@ -569,7 +576,13 @@ impl Chats {
                 *self.scheduler_run.borrow_mut() = lease;
             }
         }
-        self.start_provider_turn(sid, &info.cwd, info.provider, &worker)?;
+        let child = self.launch_provider_turn(sid, &info.cwd, info.provider, &worker)?;
+        if automatic
+            && let Some(lease) = self.scheduler_run.borrow_mut().as_mut()
+            && let Some(child) = child
+        {
+            lease.monitor.started(sid, child);
+        }
         Ok(n)
     }
 
@@ -580,24 +593,31 @@ impl Chats {
         provider: Provider,
         worker: &Path,
     ) -> io::Result<()> {
+        self.launch_provider_turn(sid, cwd, provider, worker)
+            .map(|_| ())
+    }
+    fn launch_provider_turn(
+        &self,
+        sid: Uuid,
+        cwd: &Path,
+        provider: Provider,
+        worker: &Path,
+    ) -> io::Result<Option<crate::WorkerProcess>> {
         let args = [
             worker.as_os_str().to_owned(),
             TURN_WORKER.into(),
             sid.to_string().into(),
         ];
-        if let Err(err) = self
+        match self
             .store
             .start_as(sid, cwd, &args, worker, Some(provider.name()), None)
         {
-            self.db
-                .execute(
-                    "UPDATE turns SET state='failed', error=? WHERE session=? AND state='queued'",
-                    params![err.to_string(), sid.to_string()],
-                )
-                .map_err(db_err)?;
-            return Err(err);
+            Ok(session) => Ok(session.worker),
+            Err(err) => {
+                self.db.execute("UPDATE turns SET state='failed', error=? WHERE session=? AND state='queued'",params![err.to_string(),sid.to_string()]).map_err(db_err)?;
+                Err(err)
+            }
         }
-        Ok(())
     }
 }
 

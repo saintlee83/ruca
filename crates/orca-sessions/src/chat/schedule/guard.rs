@@ -16,6 +16,7 @@ use uuid::Uuid;
 pub enum PauseReason {
     Operator,
     UncleanHostDeath,
+    Pressure,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct Pause {
@@ -25,7 +26,8 @@ pub struct Pause {
 
 pub(crate) struct Lease {
     slot: u32,
-    token: Uuid,
+    pub(super) token: Uuid,
+    pub(crate) monitor: super::pressure::Monitor,
     lock: File,
 }
 
@@ -83,8 +85,22 @@ fn lock_slot(root: &Path, slot: u32, create: bool) -> io::Result<Option<File>> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
     let file = options.open(dir.join(format!("{slot}.lock")))?;
     let metadata = file.metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(invalid("Invalid scheduler ownership file"));
+        }
+    }
     if !metadata.is_file() {
         return Err(invalid("Invalid scheduler ownership file"));
     }
@@ -154,7 +170,9 @@ fn has_clean_token(file: &mut File, token: &str) -> io::Result<bool> {
 fn read(db: &Connection) -> io::Result<Option<Pause>> {
     let raw = db
         .query_row(
-            "SELECT since_ms,reason FROM scheduler_pause WHERE id=1",
+            "SELECT since_ms,reason FROM (SELECT since_ms,reason,0 AS priority FROM scheduler_pause WHERE id=1
+            UNION ALL SELECT since_ms,'pressure',1 FROM scheduler_pressure WHERE since_ms IS NOT NULL)
+            ORDER BY priority,since_ms LIMIT 1",
             [],
             |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?)),
         )
@@ -166,6 +184,7 @@ fn read(db: &Connection) -> io::Result<Option<Pause>> {
             reason: match reason.as_str() {
                 "operator" => PauseReason::Operator,
                 "unclean_host_death" => PauseReason::UncleanHostDeath,
+                "pressure" => PauseReason::Pressure,
                 _ => return Err(invalid("Unrecognized scheduler pause reason")),
             },
         })
@@ -182,10 +201,31 @@ impl Chats {
     }
 
     pub fn scheduler_status(&self) -> io::Result<Option<Pause>> {
+        Ok(self.scheduler_snapshot(false)?.0)
+    }
+
+    /// The pause being reported (or cleared) and live critical admission in one SQLite snapshot.
+    pub fn scheduler_snapshot(&self, resume: bool) -> io::Result<(Option<Pause>, bool)> {
         let tx = self.scheduler_tx()?;
-        let pause = read(&tx)?;
+        let state = read(&tx)?;
+        if resume {
+            tx.execute(
+                "UPDATE scheduler_pressure SET since_ms=NULL WHERE since_ms IS NOT NULL",
+                [],
+            )
+            .map_err(db_err)?;
+            tx.execute("DELETE FROM scheduler_pause WHERE id=1", [])
+                .map_err(db_err)?;
+        }
+        let critical = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM scheduler_pressure WHERE critical)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
-        Ok(pause)
+        Ok((state, critical))
     }
     pub fn pause_scheduler(&self) -> io::Result<Pause> {
         let tx = self.scheduler_tx()?;
@@ -196,12 +236,7 @@ impl Chats {
         Ok(pause)
     }
     pub fn resume_scheduler_state(&self) -> io::Result<Option<Pause>> {
-        let tx = self.scheduler_tx()?;
-        let pause = read(&tx)?;
-        tx.execute("DELETE FROM scheduler_pause WHERE id=1", [])
-            .map_err(db_err)?;
-        tx.commit().map_err(db_err)?;
-        Ok(pause)
+        Ok(self.scheduler_snapshot(true)?.0)
     }
 
     // The first automatic turn and its ownership record commit together before the fork.
@@ -212,9 +247,8 @@ impl Chats {
         if self.scheduler_run.borrow().is_some() {
             return Ok(None);
         }
-        let Some(boot) = current_boot() else {
-            return Ok(None);
-        };
+        // Unknown boot identity still permits live pressure tracking. It cannot prove a same-boot crash.
+        let boot = current_boot().map(|id| id.to_string()).unwrap_or_default();
         let mut slot = 0u32;
         loop {
             let occupied: bool = tx
@@ -228,10 +262,15 @@ impl Chats {
                 let token = Uuid::new_v4();
                 tx.execute(
                     "INSERT INTO scheduler_runs(slot,token,boot) VALUES(?,?,?)",
-                    params![slot, token.to_string(), boot.to_string()],
+                    params![slot, token.to_string(), boot],
                 )
                 .map_err(db_err)?;
-                return Ok(Some(Lease { slot, token, lock }));
+                return Ok(Some(Lease {
+                    slot,
+                    token,
+                    lock,
+                    monitor: Default::default(),
+                }));
             }
             slot = slot
                 .checked_add(1)
@@ -266,6 +305,7 @@ impl Drop for Chats {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     use super::*;
     use crate::Store;
 

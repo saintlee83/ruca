@@ -105,7 +105,13 @@ pub struct Snapshot {
 pub struct Store {
     root: PathBuf,
 }
+struct WorkerProcess {
+    pid: u32,
+    live: std::sync::Weak<()>,
+}
+
 pub struct Session {
+    worker: Option<WorkerProcess>,
     id: Uuid,
     directory: PathBuf,
     db: Connection,
@@ -217,7 +223,12 @@ impl Store {
         }
         private::directory(&directory)?;
         let db = connect(&directory.join("session.sqlite3"), false)?;
-        Ok(Session { id, directory, db })
+        Ok(Session {
+            worker: None,
+            id,
+            directory,
+            db,
+        })
     }
     pub fn list(&self) -> io::Result<Vec<Info>> {
         let mut result = vec![];
@@ -367,7 +378,7 @@ impl Store {
             return Err(e);
         }
         drop(reservation);
-        let session = self.open(id)?;
+        let mut session = self.open(id)?;
         let boot = Bootstrap {
             profile: self.root.parent().unwrap().as_os_str().into(),
             cwd: cwd.into_os_string(),
@@ -408,12 +419,18 @@ impl Store {
                 command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
             }
             let mut child = command.spawn()?;
+            let live = std::sync::Arc::new(());
+            session.worker = Some(WorkerProcess {
+                pid: child.id(),
+                live: std::sync::Arc::downgrade(&live),
+            });
             let input = child.stdin.take().unwrap();
             let sent = serde_json::to_writer(input, &boot);
             thread::Builder::new()
                 .name("ruca-session-reap".into())
                 .spawn(move || {
                     let _ = child.wait();
+                    drop(live);
                 })?;
             sent?;
             let deadline = Instant::now() + START_WAIT;
