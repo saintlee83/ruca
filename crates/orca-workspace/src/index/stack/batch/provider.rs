@@ -34,6 +34,7 @@ impl PartialEq<RepoId> for Value {
 }
 pub(super) enum Forge {
     Bitbucket(super::bitbucket::Api),
+    Azure(super::azure::Api),
     Gitea(super::gitea::Api),
     Github(github::ReviewStackApi),
     Gitlab(gitlab::ReviewStackApi),
@@ -50,6 +51,7 @@ impl Forge {
         match (self, other) {
             (Self::Github(a), Self::Github(b)) => a.same(b),
             (Self::Bitbucket(a), Self::Bitbucket(b)) => a.same(b),
+            (Self::Azure(a), Self::Azure(b)) => a.same(b),
             (Self::Gitea(a), Self::Gitea(b)) => a.same(b),
             (Self::Gitlab(a), Self::Gitlab(b)) => a.same(b),
             _ => false,
@@ -59,6 +61,7 @@ impl Forge {
         match self {
             Self::Github(a) => a.authenticated(),
             Self::Bitbucket(a) => a.authenticated(),
+            Self::Azure(a) => a.authenticated(),
             Self::Gitea(a) => a.authenticated(),
             Self::Gitlab(a) => a.authenticated(),
         }
@@ -66,6 +69,7 @@ impl Forge {
     pub(super) fn project_id(&self, slug: &str) -> io::Result<RepoId> {
         let (v, key) = match self {
             Self::Bitbucket(a) => return a.project().map(|m| m.0),
+            Self::Azure(a) => return a.project().map(|m| m.0),
             Self::Gitea(a) => return a.project().map(|m| m.0),
             Self::Github(a) => (a.json(&[], &[], None)?, "full_name"),
             Self::Gitlab(a) => (a.get(&[], &[])?, "path_with_namespace"),
@@ -81,6 +85,7 @@ impl Forge {
     pub(super) fn check_tip(&self, name: &str, oid: &str) -> io::Result<()> {
         let (v, key) = match self {
             Self::Bitbucket(a) => return a.check_tip(name, oid),
+            Self::Azure(a) => return a.check_tip(name, oid),
             Self::Gitea(a) => return a.check_tip(name, oid),
             Self::Github(a) => (a.json(&["branches", name], &[], None)?, "sha"),
             Self::Gitlab(a) => (a.get(&["repository", "branches", name], &[])?, "id"),
@@ -111,6 +116,7 @@ impl Forge {
         let head = if parent { &pair.base } else { &pair.head };
         match self {
             Self::Bitbucket(a) => a.list(head, true, 2),
+            Self::Azure(a) => a.list(head, true, 2),
             Self::Gitea(a) => a.list(head, true, 2),
             Self::Github(a) => {
                 let owner = pair.repository.split('/').next().unwrap();
@@ -149,6 +155,7 @@ impl Forge {
         };
         let (number, key, segment, valid) = match self {
             Self::Bitbucket(a) => return a.receipt(v, p, id),
+            Self::Azure(a) => return a.receipt(v, p, id),
             Self::Gitea(a) => return a.receipt(v, p, id),
             Self::Github(_) => (
                 &v["number"],
@@ -177,6 +184,7 @@ impl Forge {
         let number = positive(number)?;
         let web = match self {
             Self::Bitbucket(_) => unreachable!("Bitbucket receipt projected above"),
+            Self::Azure(_) => unreachable!("Azure receipt projected above"),
             Self::Gitea(_) => unreachable!("Gitea receipt projected above"),
             Self::Github(a) => a.web(),
             Self::Gitlab(a) => a.web(),
@@ -196,6 +204,7 @@ impl Forge {
     pub(super) fn create(&self, pair: &Pair, l: &Layer) -> io::Result<Value> {
         match self {
             Self::Bitbucket(a) => a.create(pair, l),
+            Self::Azure(a) => a.create(pair, l),
             Self::Gitea(a) => a.create(pair, l),
             Self::Github(a) => a.create(github::PullAction::Create {
                 head: &pair.head,

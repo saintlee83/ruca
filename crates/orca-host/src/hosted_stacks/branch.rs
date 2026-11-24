@@ -200,6 +200,7 @@ impl Grants {
         } else {
             Hints {
                 linked: match source.auth.provider() {
+                    "azure-devops" => p.az,
                     "gitea" => p.gitea,
                     "bitbucket" => p.bb,
                     _ => p.gl,

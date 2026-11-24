@@ -33,6 +33,7 @@ impl Grant {
             github::ReviewStackApi::pinned(store, project, origin).map(Forge::Github),
             crate::gitlab::ReviewStackApi::pinned(store, project, origin).map(Forge::Gitlab),
             super::bitbucket::Api::pinned(store, project, origin).map(Forge::Bitbucket),
+            super::azure::Api::pinned(store, project, origin).map(Forge::Azure),
             super::gitea::Api::pinned(store, project, origin).map(Forge::Gitea),
         ]
         .into_iter()
@@ -56,6 +57,7 @@ impl Grant {
     pub fn provider(&self) -> &'static str {
         match self.0 {
             Forge::Github(_) => "github",
+            Forge::Azure(_) => "azure-devops",
             Forge::Gitea(_) => "gitea",
             Forge::Bitbucket(_) => "bitbucket",
             Forge::Gitlab(_) => "gitlab",
@@ -76,6 +78,7 @@ impl Grant {
     pub fn slug(&self) -> &str {
         match &self.0 {
             Forge::Github(a) => a.slug(),
+            Forge::Azure(a) => &a.slug,
             Forge::Gitea(a) => &a.slug,
             Forge::Bitbucket(a) => &a.slug,
             Forge::Gitlab(a) => a.slug(),

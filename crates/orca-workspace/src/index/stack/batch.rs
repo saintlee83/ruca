@@ -11,6 +11,7 @@ pub mod single;
 use cap_std::fs::Dir;
 use membership::{Registration, registration};
 use provider::Forge;
+mod azure;
 mod bitbucket;
 mod gitea;
 pub use provider::RepoId;

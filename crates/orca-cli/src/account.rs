@@ -28,6 +28,9 @@ pub enum Action {
         email_env: Option<String>,
         #[arg(long)]
         cloud_id_env: Option<String>,
+        /// Use an Azure DevOps OAuth bearer token instead of a PAT.
+        #[arg(long)]
+        azure_bearer: bool,
     },
     /// Show account names, selections and variable references.
     List { service: Option<Service> },
@@ -60,6 +63,7 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
             site_env,
             email_env,
             cloud_id_env,
+            azure_bearer,
         } => {
             store.set_account(
                 service,
@@ -72,6 +76,7 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
                     site_env,
                     email_env,
                     cloud_id_env,
+                    azure_bearer,
                 },
             )?;
             super::print(json, "saved", &name, [&name])

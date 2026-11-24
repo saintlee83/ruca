@@ -59,6 +59,7 @@ impl Grant {
         allow_finished: bool,
     ) -> io::Result<Option<Review>> {
         let (number, field, segment, web, identity, open, finished, sha) = match &self.0 {
+            Forge::Azure(a) => return a.summary(v, p, id, allow_finished),
             Forge::Gitea(a) => return a.summary(v, p, id, allow_finished),
             Forge::Bitbucket(a) => return a.summary(v, p, id, allow_finished),
             Forge::Github(a) => (
@@ -110,6 +111,9 @@ impl Grant {
         if self.repository_id()? != id {
             return Err(invalid("Approved repository identity changed"));
         }
+        if let Forge::Azure(a) = &self.0 {
+            return a.existing(p, id, hints);
+        }
         if let Forge::Gitea(a) = &self.0 {
             return a.existing(p, id, hints);
         }
@@ -132,6 +136,7 @@ impl Grant {
         };
         let num = n.to_string();
         let linked = match &self.0 {
+            Forge::Azure(a) => a.detail(n),
             Forge::Gitea(a) => a.detail(n),
             Forge::Bitbucket(a) => a.detail(n),
             Forge::Github(a) => a.json(&["pulls", &num], &[], None),
@@ -150,6 +155,7 @@ impl Grant {
             Err(e) => return Err(e),
         };
         let own = match &self.0 {
+            Forge::Azure(a) => a.belongs(&v, id, id, &p.head) && v["id"] == n,
             Forge::Gitea(a) => a.belongs(&v, id, id, &p.head) && v["id"] == n,
             Forge::Bitbucket(a) => a.belongs(&v, id, id, &p.head) && v["id"] == n,
             Forge::Github(_) => {
@@ -329,6 +335,11 @@ impl Grant {
                 let code = code.or_else(|| {
                     e.get_ref()?
                         .downcast_ref::<super::gitea::HttpFailure>()
+                        .map(|e| e.0)
+                });
+                let code = code.or_else(|| {
+                    e.get_ref()?
+                        .downcast_ref::<super::azure::HttpFailure>()
                         .map(|e| e.0)
                 });
                 if code == Some(404) {

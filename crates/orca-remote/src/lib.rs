@@ -171,6 +171,12 @@ pub struct HostedBranch {
     #[arg(long)]
     #[serde(rename = "linkedGiteaPR", skip_serializing_if = "Option::is_none")]
     pub linked_gitea_pr: Option<u64>,
+    #[arg(long)]
+    #[serde(
+        rename = "linkedAzureDevOpsPR",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub linked_azure_devops_pr: Option<u64>,
 }
 /// Preview the checked-out branch's hosted review. An omitted direct-RPC upstream hint remains unknown.
 #[derive(clap::Args, serde::Serialize)]
@@ -215,6 +221,12 @@ pub struct HostedReviewEligibility {
     #[arg(long)]
     #[serde(rename = "linkedGiteaPR", skip_serializing_if = "Option::is_none")]
     pub linked_gitea_pr: Option<u64>,
+    #[arg(long)]
+    #[serde(
+        rename = "linkedAzureDevOpsPR",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub linked_azure_devops_pr: Option<u64>,
 }
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {

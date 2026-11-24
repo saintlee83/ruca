@@ -177,7 +177,7 @@ impl Options {
                 text,
             } => {
                 if owner::ordinary_provider(store, &project, &ws)
-                    .is_ok_and(|p| matches!(p, "bitbucket" | "gitea"))
+                    .is_ok_and(|p| matches!(p, "bitbucket" | "gitea" | "azure-devops"))
                 {
                     return ordinary(
                         Some(&base),

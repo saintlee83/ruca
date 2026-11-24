@@ -222,6 +222,7 @@ impl Grants {
         } else {
             Hints {
                 linked: match t.auth.provider() {
+                    "azure-devops" => p.azure,
                     "gitea" => p.gitea,
                     "bitbucket" => p.bitbucket,
                     _ => p.gitlab,

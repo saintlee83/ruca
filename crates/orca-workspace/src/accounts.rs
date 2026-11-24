@@ -11,6 +11,8 @@ use std::{
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Service {
+    #[serde(rename = "azure-devops")]
+    AzureDevOps,
     Bitbucket,
     Gitea,
     Github,
@@ -23,6 +25,7 @@ impl FromStr for Service {
     type Err = io::Error;
     fn from_str(s: &str) -> io::Result<Self> {
         match s {
+            "azure-devops" => Ok(Self::AzureDevOps),
             "gitea" => Ok(Self::Gitea),
             "bitbucket" => Ok(Self::Bitbucket),
             "github" => Ok(Self::Github),
@@ -30,7 +33,7 @@ impl FromStr for Service {
             "linear" => Ok(Self::Linear),
             "jira" => Ok(Self::Jira),
             _ => Err(invalid(
-                "Expected bitbucket, github, gitlab, linear or jira",
+                "Expected azure-devops, bitbucket, gitea, github, gitlab, linear or jira",
             )),
         }
     }
@@ -55,6 +58,8 @@ pub struct References {
     pub email_env: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_id_env: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub azure_bearer: bool,
 }
 impl References {
     fn validate(&self, service: Service) -> io::Result<()> {
@@ -73,6 +78,11 @@ impl References {
                 crate::api::https_authority(log)?;
             }
         }
+        if self.azure_bearer && service != Service::AzureDevOps {
+            return Err(invalid(
+                "Azure bearer authentication requires an Azure DevOps account",
+            ));
+        }
         if let Some(host) = &self.gitlab_host {
             if service != Service::Gitlab {
                 return Err(invalid("A GitLab host can only be set on a GitLab account"));
@@ -85,10 +95,10 @@ impl References {
                     "A Jira account requires --site-env and --email-env",
                 ));
             }
-        } else if service == Service::Gitea {
+        } else if matches!(service, Service::AzureDevOps | Service::Gitea) {
             if self.site_env.is_none() || self.email_env.is_some() || self.cloud_id_env.is_some() {
                 return Err(invalid(
-                    "A Gitea account requires --site-env for its HTTPS web root and --token-env",
+                    "Azure DevOps and Gitea require --site-env for their HTTPS site and --token-env",
                 ));
             }
         } else if self.site_env.is_some()
