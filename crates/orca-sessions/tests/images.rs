@@ -3,7 +3,7 @@ use image::{
     codecs::{jpeg::JpegEncoder, png::PngEncoder},
 };
 use orca_sessions::{Store, Uuid, chat::Provider};
-use std::{fs, path::Path};
+use std::path::Path;
 use tempfile::tempdir;
 
 fn pictures() -> (Vec<u8>, Vec<u8>) {
@@ -93,6 +93,7 @@ fn older_chat_schema_accepts_images_and_invalid_selections_never_create_a_turn()
 fn explicit_initial_and_resumed_image_turns_reach_four_offline_cli_adapters() {
     use serde_json::{Value, json};
     use std::{
+        fs,
         os::unix::fs::PermissionsExt,
         process::Command,
         time::{Duration, Instant},
