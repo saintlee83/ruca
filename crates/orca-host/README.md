@@ -511,6 +511,7 @@ A runtime pairing can search a registered, active worktree shared with `--share-
 | `files.searchPaths` | `search-paths --worktree ROOT README --limit 8` |
 | `files.search` | `search-files --worktree ROOT needle --whole-word --include '*.rs' --max-results 50` |
 | `files.readChunk` | `read-chunk --worktree ROOT --path assets/photo.png --offset 1024 --length 4096` |
+| `files.readChatImage` | `read-chat-image --worktree ROOT --path assets/diagram` |
 | `files.readDocPreview` | `read-doc-preview --worktree ROOT --entry docs/index.md --path docs/index.md` |
 | `files.readDocPreviewChunk` | `read-doc-preview-chunk --worktree ROOT --entry docs/index.md --implicit-root docs/assets --path docs/assets/figure.png --offset 0 --length 65536` |
 
@@ -519,6 +520,14 @@ Range reads require a separate `ruca-host --share-binary-files WORKTREE` grant. 
 Search honors local `.gitignore`, `.ignore` and `.rgignore` files opened through the worktree capability. The host skips symbolic links and prevents traversing nested repositories and other registered roots. Path inventory skips generated cache directories such as `node_modules`. Use `search-paths --quick-open --include-ignored` or `list-all-files --include-ignored` to include otherwise ignored paths. The Rust path ranker supports case-insensitive, multi-term subsequence matching and favors basename matches. It reports quick-open search version 0 because its Unicode normalization, separator handling and ordering differ from the desktop v3 ranker. The host does not read external Git exclude files.
 
 Content search accepts Unicode regular expressions via `--regex`, plus `--case-sensitive`, `--whole-word`, comma-separated include/exclude globs, and up to 2,000 matches. Match lines and UTF-16 columns are one-based. Each search inspects at most 8,192 entries, 512 directories and 64 directory levels with a three-second walk budget. Content search limits each UTF-8 file to 512 KiB, total content to 8 MiB and retained JSON to 384 KiB. Search and typed listings report `truncated` when these budgets stop a walk. Bare array listings return a capacity error if an incomplete walk cannot satisfy the requested limit. Path-existence batches accept up to 128 paths, preserve argument order, and return a per-item error for inaccessible entries.
+
+#### Chat image reads
+
+Start the host with `--share-binary-files WORKTREE`. Read an image using `ruca-remote --pairing-file LINK read-chat-image --worktree WORKTREE --path PATH`. Add `--ssh HOST` before the subcommand to read the same paired runtime through OpenSSH. The worktree selector accepts its published ID or path. The file path can be relative to that worktree or absolute inside its granted root. Successful replies contain base64 `content`, `isBinary: true`, `isImage: true` and `mimeType`.
+
+Named PNG, JPEG, GIF, WebP, SVG, BMP, ICO and AVIF files use their extension, including uppercase spellings. Extensionless files and bare dotfiles require a PNG, JPEG, GIF or WebP header. This identifies a MIME type without decoding the image. Other formats return `not_an_image`. Images must fit the 4 MiB JSON response after reserving room for the envelope, escaped request ID and base64 fields (just under 3 MiB of file data). Larger files return `file_too_large`.
+
+The headless grant covers regular single-link files in one active workspace. Nested projects, protected directories, private staging data, symbolic links and reparse points are excluded. A stopped or unverifiable WSL workspace is unavailable. Desktop-wide chat scratch paths, user profile image access and mobile pairing are outside this grant. [Pinned Orca file read contract](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/files/file-reads.ts)
 
 #### Document preview
 

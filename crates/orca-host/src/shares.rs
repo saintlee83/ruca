@@ -13,6 +13,14 @@ pub(super) const DENIED: Fault = (
 );
 pub(super) const INVALID: Fault = ("invalid_params", "Invalid parameters for this method");
 
+/// Check Windows' running list before any lookup on a registered WSL UNC path.
+pub(super) fn guard_wsl(path: &Path) -> Result<(), Fault> {
+    if let Some(blocked) = orca_remote::wsl::distro_block(path) {
+        return Err((blocked.reason, "The selected WSL filesystem is unavailable"));
+    }
+    Ok(())
+}
+
 pub(super) struct Share {
     pub(super) supplied_path: PathBuf,
     pub project: PathBuf,
@@ -63,14 +71,17 @@ impl Shares {
         let mut shares = Vec::new();
         for supplied_path in paths {
             let supplied_path = std::path::absolute(supplied_path)?;
+            guard_wsl(&supplied_path)
+                .map_err(|(code, message)| anyhow::anyhow!("{code}: {message}"))?;
             let path = canonical_path(&supplied_path)?;
             let project = store
                 .list()?
                 .into_iter()
                 .find(|project| {
-                    store
-                        .workspaces(project, false)
-                        .is_ok_and(|rows| rows.iter().any(|w| w.path == path))
+                    guard_wsl(&project.path).is_ok()
+                        && store
+                            .workspaces(project, false)
+                            .is_ok_and(|rows| rows.iter().any(|w| w.path == path))
                 })
                 .with_context(|| {
                     format!(
@@ -131,6 +142,10 @@ impl Share {
             .iter()
             .find(|p| p.path == self.project)
             .ok_or(DENIED)?;
+        guard_wsl(&self.path)?;
+        if project.path != self.path {
+            guard_wsl(&project.path)?;
+        }
         let (active, archived) = store.partition_workspaces(project).map_err(|_| DENIED)?;
         let row = active
             .iter()
@@ -148,9 +163,10 @@ impl Share {
             .filter(|path| {
                 path != &self.path
                     && (path.starts_with(&self.path)
-                        || path.ancestors().skip(1).any(|ancestor| {
-                            Handle::from_path(ancestor).is_ok_and(|h| h == self.identity)
-                        }))
+                        || guard_wsl(path).is_ok()
+                            && path.ancestors().skip(1).any(|ancestor| {
+                                Handle::from_path(ancestor).is_ok_and(|h| h == self.identity)
+                            }))
             })
             .collect();
         Ok((row, nested))

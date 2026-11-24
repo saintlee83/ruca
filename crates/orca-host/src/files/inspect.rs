@@ -84,9 +84,11 @@ fn nested(share: &Share, store: &Store) -> Result<Vec<Handle>, Fault> {
     let (_, paths) = share.active(store)?;
     paths
         .iter()
-        .map(Handle::from_path)
-        .collect::<std::io::Result<_>>()
-        .map_err(|_| DENIED)
+        .map(|path| {
+            crate::shares::guard_wsl(path)?;
+            Handle::from_path(path).map_err(|_| DENIED)
+        })
+        .collect()
 }
 
 /// Match an OS-observed cwd against the same protected directory handles as file inspection.

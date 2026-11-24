@@ -25,10 +25,9 @@ fn image_type(s: &str) -> Option<&'static str> {
 }
 fn image_signature(t: &str, b: &[u8]) -> bool {
     match t {
-        "image/png" => b.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "image/jpeg" => b.starts_with(b"\xff\xd8\xff"),
-        "image/gif" => b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a"),
-        "image/webp" => b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP"),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" => {
+            crate::file_metadata::inline_image_mime(b) == Some(t)
+        }
         "image/bmp" => b.starts_with(b"BM"),
         "image/tiff" => b.starts_with(b"II\x2a\0") || b.starts_with(b"MM\0\x2a"),
         "image/x-icon" => b.starts_with(b"\0\0\x01\0"),

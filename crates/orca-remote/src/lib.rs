@@ -592,6 +592,7 @@ pub enum FileTransfer {
 }
 
 pub enum FileOperation {
+    ReadChatImage,
     DocPreview {
         entry: String,
         implicit_root: Option<String>,
@@ -1122,6 +1123,10 @@ impl RuntimeRequest {
                         params["offset"] = offset.into();
                         params["length"] = length.into();
                         "files.readChunk"
+                    }
+                    FileOperation::ReadChatImage => {
+                        params = serde_json::json!({"worktree":worktree,"path":relative_path});
+                        "files.readChatImage"
                     }
                     FileOperation::DocPreview {
                         entry,

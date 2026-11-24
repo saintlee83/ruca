@@ -1379,6 +1379,8 @@ async fn exclusive_creation_requires_its_own_active_grant_and_preserves_existing
     Ok(())
 }
 
+#[path = "paired/chat_image.rs"]
+mod chat_image;
 #[path = "paired/doc_preview.rs"]
 mod doc_preview;
 #[path = "paired/file_inspection.rs"]

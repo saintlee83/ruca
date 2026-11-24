@@ -23,7 +23,10 @@ const BINARY_PAGE_MAX: u64 = 50 * 1024 * 1024;
 const MAX_SAFE: u64 = (1 << 53) - 1;
 
 pub(crate) fn is_preview(method: &str) -> bool {
-    matches!(method, "files.readDocPreview" | "files.readDocPreviewChunk")
+    matches!(
+        method,
+        "files.readDocPreview" | "files.readDocPreviewChunk" | "files.readChatImage"
+    )
 }
 
 #[derive(Eq, PartialEq)]
@@ -230,16 +233,65 @@ fn range(file: &File, offset: u64, len: u64) -> Result<Vec<u8>, Fault> {
     }
     Ok(bytes)
 }
-fn whole(doc: &Pin<'_>, size: u64, name: &str, request_id: &str) -> Result<Value, Fault> {
-    let kind = mime(name, false);
-    // A remote runtime reserves 4 KiB of its 4 MiB JSON frame plus the encoded request ID.
-    let budget =
-        4 * 1024 * 1024 - 4096 - serde_json::to_vec(request_id).map_err(|_| INVALID)?.len();
+fn binary_limit(request_id: &str) -> Result<u64, Fault> {
+    // Reserve the RPC envelope and the JSON-escaped ID before sizing the base64 content.
     let overhead =
         br#"{"content":"","isBinary":true,"isImage":true,"mimeType":"application/octet-stream"}"#
             .len();
+    let id_len = serde_json::to_vec(request_id).map_err(|_| INVALID)?.len();
+    Ok(((4 * 1024 * 1024usize).saturating_sub(4096 + overhead + id_len) / 4 * 3) as u64)
+}
+
+fn chat_image(scope: &Scope<'_>, p: &Value, request_id: &str) -> Result<Value, Fault> {
+    const NOT_IMAGE: Fault = (
+        "not_an_image",
+        "The selected file is not a supported chat image",
+    );
+    if p.as_object().is_none_or(|o| o.len() != 2) {
+        return Err(INVALID);
+    }
+    let text = p["path"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 4096)
+        .ok_or(INVALID)?;
+    let path = Path::new(text);
+    let relative = if path.is_absolute() {
+        path.strip_prefix(&scope.share.path)
+            .or_else(|_| path.strip_prefix(&scope.share.supplied_path))
+            .ok()
+            .and_then(Path::to_str)
+            .ok_or(super::DENIED)?
+    } else {
+        text
+    };
+    let pin = Pin::open(scope, relative, false)?;
+    let name = pin.names.last().ok_or(INVALID)?;
+    let extension = Path::new(name).extension();
+    let named = match extension {
+        Some(e) if e.eq_ignore_ascii_case("avif") => Some("image/avif"),
+        Some(_) => Some(
+            mime(name, false)
+                .filter(|m| m.starts_with("image/"))
+                .ok_or(NOT_IMAGE)?,
+        ),
+        None => None,
+    };
+    let size = pin.version.as_ref().ok_or(UNREADABLE)?.size;
+    if size > binary_limit(request_id)? {
+        return Err(LARGE);
+    }
+    let bytes = range(pin.handle.as_file(), 0, size)?;
+    let kind = named
+        .or_else(|| orca_workspace::file_metadata::inline_image_mime(&bytes))
+        .ok_or(NOT_IMAGE)?;
+    pin.validate(scope)?;
+    Ok(json!({"content":STANDARD.encode(bytes),"isBinary":true,"isImage":true,"mimeType":kind}))
+}
+
+fn whole(doc: &Pin<'_>, size: u64, name: &str, request_id: &str) -> Result<Value, Fault> {
+    let kind = mime(name, false);
     let limit = if kind.is_some() {
-        ((budget - overhead) / 4 * 3) as u64
+        binary_limit(request_id)?
     } else {
         super::MAX_BYTES as u64
     };
@@ -306,6 +358,9 @@ pub(super) fn read(
     p: &Value,
     request_id: &str,
 ) -> Result<Value, Fault> {
+    if method == "files.readChatImage" {
+        return chat_image(scope, p, request_id);
+    }
     let paged = method == "files.readDocPreviewChunk";
     if !p.as_object().is_some_and(|o| {
         o.keys().all(|key| {

@@ -50,6 +50,10 @@ pub(super) fn reject_reparse(dir: &Dir) -> Result<(), Fault> {
 }
 
 pub(crate) fn check_root(share: &Share) -> Result<(), Fault> {
+    crate::shares::guard_wsl(&share.supplied_path)?;
+    if share.supplied_path != share.path {
+        crate::shares::guard_wsl(&share.path)?;
+    }
     if orca_workspace::canonical_path(&share.supplied_path).map_err(|_| DENIED)? != share.path {
         return Err(DENIED);
     }

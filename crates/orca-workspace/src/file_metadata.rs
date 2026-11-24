@@ -1,5 +1,20 @@
 use std::{fs::File, io};
 
+/// Image types identifiable from the short headers accepted for inline chat images.
+pub fn inline_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
 pub fn preserve(source: &File, destination: &cap_std::fs::File) -> io::Result<()> {
     let destination = destination.try_clone()?.into_std();
     let source_meta = source.metadata()?;
