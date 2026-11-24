@@ -38,7 +38,7 @@ impl Objects {
             packed: false,
         })
     }
-    fn expose(dir: &Dir, name: &str, dest: &Path, limit: u64) -> io::Result<u64> {
+    fn regular(dir: &Dir, name: &str, limit: u64) -> io::Result<(fs::File, u64)> {
         let mut options = OpenOptions::new();
         options.read(true).follow(FollowSymlinks::No);
         #[cfg(unix)]
@@ -55,20 +55,59 @@ impl Objects {
         if cap_std::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
             return Err(unsafe_storage());
         }
-        // A private bounded snapshot also prevents an in-place change between validation and decoding.
-        let mut out = fs::File::create_new(dest)?;
-        let copied = io::copy(&mut file.take(meta.len() + 1), &mut out)?;
-        if copied != meta.len() {
+        Ok((file.into_std(), meta.len()))
+    }
+    fn copy(file: fs::File, size: u64, mut out: fs::File) -> io::Result<()> {
+        let mut bytes = file.take(size);
+        if io::copy(&mut bytes, &mut out)? != size || bytes.into_inner().read(&mut [0])? != 0 {
             return Err(unsafe_storage());
         }
-        Ok(meta.len())
+        Ok(())
+    }
+    /// A successful reflink is an independent snapshot, including if the source file is later rewritten.
+    fn snapshot_pack(file: fs::File, size: u64, dest: &Path, copy_left: u64) -> io::Result<u64> {
+        #[cfg(target_os = "macos")]
+        {
+            use rustix::fs::{CloneFlags, fclonefileat};
+            let directory = fs::File::open(dest.parent().ok_or_else(unsafe_storage)?)?;
+            if fclonefileat(
+                &file,
+                &directory,
+                dest.file_name().ok_or_else(unsafe_storage)?,
+                CloneFlags::NOOWNERCOPY,
+            )
+            .is_ok()
+            {
+                if fs::metadata(dest)?.len() != size {
+                    return Err(unsafe_storage());
+                }
+                return Ok(0);
+            }
+        }
+        let out = fs::File::create_new(dest)?;
+        #[cfg(all(
+            target_os = "linux",
+            not(any(target_arch = "sparc", target_arch = "sparc64"))
+        ))]
+        if rustix::fs::ioctl_ficlone(&out, &file).is_ok() {
+            if out.metadata()?.len() != size {
+                return Err(unsafe_storage());
+            }
+            return Ok(0);
+        }
+        if size > copy_left {
+            return Err(unsafe_storage());
+        }
+        Self::copy(file, size, out)?;
+        Ok(size)
     }
     fn packs(&mut self) -> io::Result<()> {
         if self.packed {
             return Ok(());
         }
         if let Some(pack) = subdir(&self.root, "pack")? {
-            let mut remaining = 128 * 1024 * 1024u64;
+            let mut logical_left = 8 * 1024 * 1024 * 1024u64;
+            let mut copy_left = 128 * 1024 * 1024u64;
             for (idx, file) in pack.entries()?.enumerate() {
                 if idx >= 256 {
                     return Err(unsafe_storage());
@@ -86,7 +125,9 @@ impl Objects {
                     return Err(unsafe_storage());
                 }
                 let dest = self.scratch.path().join("pack").join(name);
-                remaining -= Self::expose(&pack, name, &dest, remaining)?;
+                let (file, size) = Self::regular(&pack, name, logical_left)?;
+                logical_left -= size;
+                copy_left -= Self::snapshot_pack(file, size, &dest, copy_left)?;
             }
         }
         self.packed = true;
@@ -101,7 +142,8 @@ impl Objects {
                 Ok(_) => {
                     let fanout = self.scratch.path().join(sub);
                     fs::create_dir_all(&fanout)?;
-                    Self::expose(&dir, name, &fanout.join(name), limit as u64 + 65536)?;
+                    let (file, size) = Self::regular(&dir, name, limit as u64 + 65536)?;
+                    Self::copy(file, size, fs::File::create_new(fanout.join(name))?)?;
                     loose = true;
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => (),
@@ -132,6 +174,34 @@ impl Objects {
         {
             return Err(unsafe_storage());
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn snapshot_pack_keeps_validated_bytes_after_source_changes() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let source = temp.path().join("source");
+        fs::write(&source, b"old")?;
+        let dest = temp.path().join("private");
+        let first = Objects::snapshot_pack(fs::File::open(&source)?, 3, &dest, 0);
+        match first {
+            Ok(charge) => assert_eq!(charge, 0),
+            Err(e) => {
+                assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+                assert_eq!(fs::metadata(&dest)?.len(), 0);
+                fs::remove_file(&dest)?;
+                assert_eq!(
+                    Objects::snapshot_pack(fs::File::open(&source)?, 3, &dest, 3)?,
+                    3
+                );
+            }
+        }
+        fs::write(&source, b"new")?;
+        assert_eq!(fs::read(&dest)?, b"old");
         Ok(())
     }
 }
