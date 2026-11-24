@@ -1669,3 +1669,6 @@ mod worktree_ps;
 
 #[path = "paired/ssh_move.rs"]
 mod ssh_move;
+
+#[path = "paired/history_usage.rs"]
+mod history_usage;

@@ -266,6 +266,19 @@ ruca-remote --environment build chat-attachment-preview "$path"
 
 A range contains the base64 bytes, file size, EOF flag, and SHA-256 snapshot. Add `--snapshot SHA256` to pin later reads. Preview accepts PNG and JPEG up to 256 KiB and verifies the image before returning it. The host resolves the reference inside the granted chat's attachment store.
 
+## Measure Codex rollout disk usage
+
+Choose one local Codex home on the machine that holds the history. The host returns aggregate `bytes`, `rollouts`, and `complete`. A partial measurement is a lower bound. Names, transcripts, homes for other accounts, and individual file sizes stay on the host.
+
+```sh
+ruca-host --listen 127.0.0.1:0 --pairing-file ./runtime.link --share-codex-history-usage "$HOME/.codex"
+ruca-remote --pairing-file ./runtime.link codex-history-usage --consumer-id settings
+```
+
+A client can use the usual `--ssh ALIAS` route to the same runtime. Runtime access requires the explicit host grant. The host checks the selected directory identity before returning cached or fresh data. The cache lifetime is five minutes. Concurrent reads share a single walk. Mobile credentials cannot request these aggregates.
+
+`workspaceCleanup.codexHistoryDiskUsage` accepts `{}` or `{"consumerId":"settings"}`. A consumer ID contains 1 to 128 UTF-16 code units. On the same authenticated socket, `workspaceCleanup.releaseCodexHistoryDiskUsage` with that ID returns `{"released":true}`. Ctrl-C sends this release from the CLI. Disconnecting releases all readers on that socket, including anonymous reads. When the final reader leaves, the host stops the walk and discards its result. Rollout files remain on disk.
+
 ## Inspect or resume automatic dispatch
 
 The owner can pause new schedule and event claims with `ruca-session scheduler pause`. A host started with `--share-automatic-work` reports that profile's pause timestamp to `ruca-remote automatic-work-status`. Grant `--allow-resume-automatic-work` to also permit `ruca-remote automatic-work-resume`. Resume clears the pause in SQLite and returns the timestamp it cleared. Pending work remains available to the owner's scheduler. The response identifies the scope as `schedules-and-events`.

@@ -1,14 +1,12 @@
 //! JSON-lines metadata events. Unsubscribe on the same authenticated socket that acquired the watch.
-use super::{Connection, Offer, check_reply, rpc_request, terminal_follow::Route, text};
+use super::{Connection, Offer, check_reply, send_rpc, terminal_follow::Route, text};
 use anyhow::{Context, Result, bail, ensure};
-use futures_util::SinkExt;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     time::{Instant, timeout, timeout_at},
 };
-use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
 
 pub async fn follow(
@@ -55,22 +53,6 @@ pub async fn follow(
     }
 }
 
-async fn request<S: AsyncRead + AsyncWrite + Unpin>(
-    conn: &mut Connection<S>,
-    id: &str,
-    method: &str,
-    params: Value,
-) -> Result<()> {
-    let payload = rpc_request(id, method, &conn.token, Some(params));
-    let frame = conn.channel.seal_text(&payload.to_string())?;
-    timeout(
-        Duration::from_secs(10),
-        conn.socket.send(Message::text(frame)),
-    )
-    .await??;
-    Ok(())
-}
-
 async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
     mut conn: Connection<S>,
     worktree: &str,
@@ -79,7 +61,7 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<()> {
     let id = Uuid::new_v4().to_string();
     let stop = Uuid::new_v4().to_string();
-    request(
+    send_rpc(
         &mut conn,
         &id,
         "files.watch",
@@ -102,7 +84,7 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
             r=&mut signal, if stop_at.is_none()=> {
                 r?;
                 let Some(key)=subscription.as_ref() else {return Ok(())};
-                request(&mut conn,&stop,"files.unwatch",json!({"subscriptionId":key})).await?;
+                send_rpc(&mut conn,&stop,"files.unwatch",json!({"subscriptionId":key})).await?;
                 stop_at=Some(Instant::now()+Duration::from_secs(10)); continue;
             }
         };
@@ -173,7 +155,7 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
             }
             output(event)?;
             if limit.is_some_and(|n| batches >= u64::from(n)) && stop_at.is_none() && !ended {
-                request(
+                send_rpc(
                     &mut conn,
                     &stop,
                     "files.unwatch",

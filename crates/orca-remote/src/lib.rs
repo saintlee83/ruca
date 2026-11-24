@@ -5,6 +5,8 @@ mod folder_args;
 pub use folder_args::{FolderCreateArgs, FolderDeleteArgs, FolderPathArgs, FolderUpdateArgs};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod file_watch;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod history_usage;
 mod hook_source;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod jira_stream;
@@ -1254,6 +1256,23 @@ struct Connection<S = MaybeTlsStream<TcpStream>> {
     socket: WebSocketStream<S>,
     channel: Session,
     token: String,
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+async fn send_rpc<S: AsyncRead + AsyncWrite + Unpin>(
+    conn: &mut Connection<S>,
+    id: &str,
+    method: &str,
+    params: Value,
+) -> Result<()> {
+    let payload = rpc_request(id, method, &conn.token, Some(params));
+    let frame = conn.channel.seal_text(&payload.to_string())?;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        conn.socket.send(Message::text(frame)),
+    )
+    .await??;
+    Ok(())
 }
 
 impl Connection {

@@ -6,6 +6,7 @@ mod devices;
 mod files;
 mod folders;
 mod git_inspection;
+mod history;
 mod hosted_account;
 mod introductions;
 mod jira;
@@ -66,6 +67,9 @@ struct Args {
     /// Let runtime clients browse names and directory types under one local directory before registration.
     #[arg(long, value_name = "DIRECTORY")]
     share_browse_root: Option<PathBuf>,
+    /// Share only aggregate rollout file counts and disk usage in this one Codex home.
+    #[arg(long, value_name = "CODEX_HOME")]
+    share_codex_history_usage: Option<PathBuf>,
     /// Share only catalog metadata and path status for this registered plain folder. May be repeated.
     #[arg(long, value_name = "FOLDER")]
     share_folder: Vec<PathBuf>,
@@ -319,6 +323,7 @@ fn scheduler_state(store: &Store, resume: bool) -> Result<serde_json::Value, sha
 
 struct Host {
     browse_root: Option<files::browse::Grant>,
+    history: Option<Arc<history::Service>>,
     jira: Option<jira::Grant>,
     folders: folders::Grants,
     ssh_targets: ssh_targets::Targets,
@@ -548,6 +553,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let mut upload = files::upload::Session::default();
     let mut chat_upload = chat_upload::Session::default();
     let directory = host.directory_pages.connection();
+    let mut history_reads = history::Connection::default();
     let mut streams = terminal_stream::Streams::default();
     let mut jira = jira::Stream::default();
     let mut watch: Option<files::watch::Watch> = None;
@@ -567,13 +573,22 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 streams.poll(&mut ws, &mut channel, &host).await?;
                 continue;
             }
-            _ = heartbeat.tick(), if watch.is_some() => {
+            _ = heartbeat.tick(), if watch.is_some() || history_reads.active() => {
                 timeout(Duration::from_secs(10),send(&mut ws,&mut channel,json!({"_keepalive":true}))).await??;
                 continue;
             }
             event = async { watch.as_mut().unwrap().next().await }, if watch.is_some() => {
                 terminal_stream::emit(&mut ws,&mut channel,&host.id,&watch.as_ref().unwrap().request,event.clone()).await?;
                 if event["type"] == "end" {watch=None;}
+                continue;
+            }
+            (id,usage) = history_reads.next(), if history_reads.active() => {
+                let answer = match usage {
+                    Ok(value) => host.history.as_ref().unwrap().current().await.map(|_|json!(value)),
+                    Err(fault) => Err(fault),
+                };
+                let reply = rpc_reply(&host.id,&id,answer);
+                timeout(Duration::from_secs(15),send(&mut ws,&mut channel,reply)).await??;
                 continue;
             }
             (id,event) = jira.next(), if jira.active() => {
@@ -626,6 +641,24 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 Err(shares::DENIED)
             } else {
                 host.ssh_targets.inspect(&method, &params).await
+            }
+        } else if matches!(method.as_str(), history::READ | history::RELEASE) {
+            match (&host.history, caller.is_some()) {
+                (Some(service), false) => {
+                    match history::consumer(&params, method == history::RELEASE) {
+                        Ok(Some(consumer)) if method == history::RELEASE => {
+                            history_reads.release(consumer);
+                            service.current().await.map(|_| json!({"released":true}))
+                        }
+                        Ok(consumer) => match history_reads.read(service, id, consumer).await {
+                            Ok(None) => continue,
+                            Ok(Some(value)) => Ok(json!(value)),
+                            Err(fault) => Err(fault),
+                        },
+                        Err(fault) => Err(fault),
+                    }
+                }
+                _ => Err(shares::DENIED),
             }
         } else if method == "ssh.browseDir" {
             if caller.is_some() || !host.ssh_targets.can_browse() {
@@ -1483,6 +1516,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("terminal.control.v1"));
                     }
+                    if worker.history.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(history::CAPABILITY));
+                    }
                     if worker.share_activity {
                         result["capabilities"]
                             .as_array_mut()
@@ -1494,14 +1533,18 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             })
             .await?
         };
-        let meta = json!({"runtimeId":host.id});
-        let reply = match answer {
-            Ok(result) => json!({"id":id,"ok":true,"_meta":meta,"result":result}),
-            Err((code, message)) => {
-                json!({"id":id,"ok":false,"_meta":meta,"error":{"code":code,"message":message}})
-            }
-        };
+        let reply = rpc_reply(&host.id, id, answer);
         timeout(Duration::from_secs(15), send(&mut ws, &mut channel, reply)).await??;
+    }
+}
+
+fn rpc_reply(runtime: &str, id: &str, answer: Result<Value, shares::Fault>) -> Value {
+    let meta = json!({"runtimeId":runtime});
+    match answer {
+        Ok(result) => json!({"id":id,"ok":true,"_meta":meta,"result":result}),
+        Err((code, message)) => {
+            json!({"id":id,"ok":false,"_meta":meta,"error":{"code":code,"message":message}})
+        }
     }
 }
 
@@ -1712,6 +1755,11 @@ async fn serve_host(
     let ssh_additions = pending_ssh.activate(&store)?;
     let directory_pages = files::pages::Cache::new(!files.is_empty() || !edits.is_empty());
     let host = Arc::new(Host {
+        history: args
+            .share_codex_history_usage
+            .as_deref()
+            .map(history::Service::open)
+            .transpose()?,
         browse_root: args
             .share_browse_root
             .as_deref()

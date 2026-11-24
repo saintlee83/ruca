@@ -96,6 +96,12 @@ impl DocPreview {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Read aggregate bytes and rollout count. Ctrl-C releases this consumer on its connection.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    CodexHistoryUsage {
+        #[arg(long)]
+        consumer_id: Option<String>,
+    },
     /// Read page title and icon metadata from an owner-approved local development service.
     ProbePortPage {
         #[arg(long)]
@@ -947,6 +953,19 @@ async fn run(cli: Cli) -> Result<bool> {
 
     use orca_remote::GitOperation;
     let request = match cli.query {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::CodexHistoryUsage { consumer_id } => {
+            anyhow::ensure!(
+                !cli.relay_mobile,
+                "History usage requires a runtime pairing"
+            );
+            let consumer = consumer_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let reply =
+                orca_remote::history_usage::read(runtime_offer()?, route(), &consumer).await?;
+            serde_json::to_writer_pretty(io::stdout().lock(), &reply)?;
+            println!();
+            return Ok(reply["ok"] == true);
+        }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::ChatUpload {
             chat,

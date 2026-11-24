@@ -103,6 +103,11 @@ impl Grant {
         Ok(Self { path, root })
     }
 
+    pub(crate) fn checked_root(&self) -> Result<Dir, Fault> {
+        crate::shares::guard_wsl(&self.path)?;
+        self.directory(Path::new(""))
+    }
+
     fn directory(&self, relative: &Path) -> Result<Dir, Fault> {
         let root = open_root(&self.path)?;
         if dir_id(&root)? != self.root {
