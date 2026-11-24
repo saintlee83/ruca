@@ -649,6 +649,15 @@ async fn folder_creation_registers_only_the_approved_group_directory_and_replays
         row["result"]["folderWorkspace"]["folderPath"],
         json!(fallback)
     );
+    for default_path in [json!(null), json!("  ")] {
+        let replay = a
+            .call(
+                method,
+                json!({"projectGroupId":default_group.id, "folderPath":default_path}),
+            )
+            .await?;
+        assert_eq!(replay["result"], row["result"]);
+    }
     store.remove(&fallback)?;
     assert_eq!(
         a.call(

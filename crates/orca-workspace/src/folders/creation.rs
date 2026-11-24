@@ -18,7 +18,11 @@ use std::{
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Create {
     pub project_group_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "selected_path",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub folder_path: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -30,6 +34,11 @@ pub struct Create {
     run_hooks: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     setup_decision: Option<String>,
+}
+
+fn selected_path<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<PathBuf>, D::Error> {
+    Ok(Option::<PathBuf>::deserialize(input)?
+        .filter(|p| !p.to_str().is_some_and(|s| s.trim().is_empty())))
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
