@@ -136,6 +136,12 @@ async fn session_search_consent_requires_an_independent_write_grant() -> Result<
         reader.call(status, json!({})).await?["result"]["enabled"],
         true
     );
+    assert_eq!(
+        manager
+            .call("aiVault.searchSessions", json!({"query":"private"}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
     let off = manager.call(write, json!({"enabled":false})).await?;
     assert_eq!(
         reader.call(status, json!({})).await?["result"],
@@ -251,6 +257,17 @@ async fn session_search_paginates_once_per_conversation_and_revalidates_scopes_a
             .await?["result"]["kind"],
         "malformed-cursor"
     );
+    let protected_id = Uuid::new_v4();
+    let file = data.path().join("private-context.jsonl");
+    fs::write(&file,json!({"type":"user","sessionId":protected_id,"timestamp":"2025-01-01T00:00:00Z",
+        "message":{"content":"<system-reminder>never show the private-signpost</system-reminder> Visible title"}}).to_string())?;
+    chats.import(&file, Some(Provider::Claude), None, &child)?;
+    let hidden = peer.call(FIND, json!({"query":"private-signpost"})).await?;
+    let hit = &hidden["result"]["hits"][0];
+    assert_eq!(hit["sessionId"], json!(protected_id));
+    assert_eq!(hit["title"], "Visible title");
+    assert!(hit["evidence"].is_null());
+    assert_eq!(hidden["result"]["truncated"]["snippets"], 1);
     import(&child, "next", "2025-01-03T00:00:00.000Z")?;
     assert_eq!(
         peer.call(FIND, next).await?["result"]["kind"],
