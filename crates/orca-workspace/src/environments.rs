@@ -23,6 +23,14 @@ fn validate_name(name: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn ssh_add_prefix(env: &Environment, credential_hash: &[u8]) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    if env.ssh.is_none() || credential_hash.len() != 32 {
+        return Err(invalid("Choose an SSH destination and a runtime pairing"));
+    }
+    let fingerprint = Sha256::digest(serde_json::to_vec(&(env, credential_hash))?);
+    Ok(format!("add-{fingerprint:x}-"))
+}
 impl Catalog {
     fn forget_environment(&mut self, name: &str) -> io::Result<()> {
         let env = self
@@ -133,19 +141,22 @@ impl Store {
         &self,
         requested: &[(String, Environment, Vec<u8>)],
     ) -> io::Result<Vec<String>> {
-        use sha2::{Digest, Sha256};
         if requested.is_empty() {
             return Ok(Vec::new());
+        }
+        if requested.len() > 8
+            || requested
+                .iter()
+                .enumerate()
+                .any(|(i, (name, _, _))| requested[..i].iter().any(|(prior, _, _)| prior == name))
+        {
+            return Err(invalid("Choose up to eight distinct SSH registration IDs"));
         }
         self.change_catalog(|c| {
             let mut reserved = Vec::with_capacity(requested.len());
             for (name, env, credential_hash) in requested {
                 validate_name(name)?;
-                if env.ssh.is_none() || credential_hash.len() != 32 {
-                    return Err(invalid("Choose an SSH destination and a runtime pairing"));
-                }
-                let fingerprint = Sha256::digest(serde_json::to_vec(&(env, credential_hash))?);
-                let prefix = format!("add-{fingerprint:x}-");
+                let prefix = ssh_add_prefix(env, credential_hash)?;
                 let saved = c
                     .ssh_grant_ids
                     .get(name)
@@ -176,12 +187,15 @@ impl Store {
         &self,
         name: &str,
         env: &Environment,
+        credential_hash: &[u8],
         registration: &str,
     ) -> io::Result<()> {
+        let approved = ssh_add_prefix(env, credential_hash)?;
         self.change_catalog(|c| {
-            if c.ssh_grant_ids
-                .get(name)
-                .is_none_or(|id| id != registration)
+            if !registration.starts_with(&approved)
+                || c.ssh_grant_ids
+                    .get(name)
+                    .is_none_or(|id| id != registration)
                 || c.environments.get(name).is_some_and(|saved| saved != env)
                 || c.environments.contains_key(name)
                     && c.ssh_labels.get(name).is_some_and(|label| label != name)
@@ -313,13 +327,34 @@ mod tests {
             store.reserve_ssh_adds(&[request("new", 1)])?,
             vec![token.clone()]
         );
+        let mut wrong = env.clone();
+        wrong.ssh = Some("unapproved".into());
+        assert!(
+            store
+                .add_reserved_ssh("new", &wrong, &[1; 32], &token)
+                .is_err()
+        );
+        assert!(
+            store
+                .add_reserved_ssh("new", &env, &[2; 32], &token)
+                .is_err()
+        );
+        assert!(!store.environments()?.contains_key("new"));
         store.remove_environment("new")?;
         let next = store.reserve_ssh_adds(&[request("new", 1)])?.remove(0);
         assert_ne!(next, token);
-        assert!(store.add_reserved_ssh("new", &env, &token).is_err());
+        assert!(
+            store
+                .add_reserved_ssh("new", &env, &[1; 32], &token)
+                .is_err()
+        );
         store.add_environment("new", env.clone())?;
         store.remove_environment("new")?;
-        assert!(store.add_reserved_ssh("new", &env, &next).is_err());
+        assert!(
+            store
+                .add_reserved_ssh("new", &env, &[1; 32], &next)
+                .is_err()
+        );
         assert!(!store.environments()?.contains_key("new"));
         Ok(())
     }

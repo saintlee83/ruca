@@ -143,7 +143,7 @@ impl Additions {
             return Err(DENIED);
         }
         store
-            .add_reserved_ssh(id, &grant.env, &grant.registration)
+            .add_reserved_ssh(id, &grant.env, &hash, &grant.registration)
             .map_err(|_| DENIED)?;
         target["id"] = id.into();
         target["source"] = "manual".into();
