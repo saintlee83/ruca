@@ -15,9 +15,9 @@ pub(crate) use linked_reads::LinkReads;
 pub(crate) mod pages;
 mod read_baseline;
 mod stat;
-pub(crate) use create::{check_root, is_create};
-pub(crate) use edit::{EditPermissions, validate_edits};
-use edit::{disk_signature, git_admin, replace, valid_edit_name};
+pub(crate) use create::{check_root, is_create, publish as publish_new};
+pub(crate) use edit::{EditPermissions, valid_edit_name, validate_edits};
+use edit::{disk_signature, git_admin, replace};
 pub(crate) use git_diff::read_diff_file;
 pub(crate) use read_baseline::Reads;
 

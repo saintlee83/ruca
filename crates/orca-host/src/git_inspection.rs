@@ -1,8 +1,10 @@
 //! Runtime-scoped Git inspection. No network transports, external diff tools or filters are registered.
+mod branch_create;
 mod compare;
 mod history;
 mod index_edit;
 mod local;
+mod lockfile;
 mod objects;
 mod status;
 mod upstream;

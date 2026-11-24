@@ -390,6 +390,14 @@ fn local_branch_changes_protect_unrelated_work_and_recover_conflicted_picks() {
     );
     assert_eq!(git(&["branch", "--show-current"]), "main");
     action(&["branch-create", "topic", "--start", &base], false);
+    git(&["tag", "-a", "branch-start", "-m", "release", &base]);
+    let tag = git(&["rev-parse", "branch-start"]);
+    assert_eq!(
+        action(&["branch-create", "from-tag", "--start", &tag], true),
+        base
+    );
+    let tree = git(&["rev-parse", "HEAD^{tree}"]);
+    action(&["branch-create", "from-tree", "--start", &tree], false);
     action(&["branch-create", "bad..name", "--start", &base], false);
     action(&["detach", "HEAD~1"], false);
     action(&["switch", "topic"], true);

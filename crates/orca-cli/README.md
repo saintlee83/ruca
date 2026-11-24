@@ -65,6 +65,8 @@ ruca git commit -m 'Handle an empty array'
 
 ```sh
 ruca git branch-create review --start "$base_oid"
+# 데스크톱 페어링에서 호스트가 --create-git-branches로 승인한 프로젝트
+ruca-remote git-create-branch --environment dev --worktree /projects/example --name review/topic --start "$base_oid"
 ruca git switch review
 ruca git fast-forward "$tip_oid"
 ruca git merge "$tip_oid"

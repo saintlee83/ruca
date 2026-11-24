@@ -4,7 +4,7 @@ use super::{DENIED, Fault, INVALID, UNREADABLE, dir_id, git_admin, regular};
 use crate::shares::Share;
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
-pub(super) use notebook::publish;
+pub(crate) use notebook::publish;
 pub(super) use notebook::{CONTENT as STAGE_PAYLOAD, PREFIX as STAGE_PREFIX};
 use same_file::Handle;
 use serde_json::{Value, json};

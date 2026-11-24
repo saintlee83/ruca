@@ -383,6 +383,15 @@ enum Action {
         #[arg(long,default_value_t=50,value_parser=clap::value_parser!(u16).range(1..=1000))]
         limit: u16,
     },
+    /// Create a local branch at a full Git object ID without switching the checkout.
+    GitCreateBranch {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long, value_name = "FULL_OBJECT_ID")]
+        start: String,
+    },
     /// Stage one or more exact worktree-relative files.
     GitStage {
         #[arg(long)]
@@ -1303,6 +1312,14 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::FolderPathStatus(args) => RuntimeRequest::FolderPathStatus(args.selector()),
         Action::Projects => RuntimeRequest::Projects,
         Action::ProjectSetups => RuntimeRequest::ProjectSetups,
+        Action::GitCreateBranch {
+            worktree,
+            name,
+            start,
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::CreateBranch { name, start },
+        },
         Action::GitStage {
             worktree,
             paths,

@@ -134,6 +134,15 @@ impl Objects {
         Ok(())
     }
     pub fn verify(&mut self, id: Oid, kind: ObjectType, limit: usize) -> io::Result<()> {
+        self.verified_kind(id, Some(kind), limit).map(|_| ())
+    }
+
+    pub fn verified_kind(
+        &mut self,
+        id: Oid,
+        expected: Option<ObjectType>,
+        limit: usize,
+    ) -> io::Result<ObjectType> {
         let hex = id.to_string();
         let (sub, name) = hex.split_at(2);
         let mut loose = false;
@@ -156,25 +165,25 @@ impl Objects {
         let odb = self.repo.odb().map_err(io::Error::other)?;
         odb.refresh().map_err(io::Error::other)?;
         let (size, actual) = odb.read_header(id).map_err(|e| {
-            if kind == ObjectType::Commit && e.code() == git2::ErrorCode::NotFound {
+            if expected == Some(ObjectType::Commit) && e.code() == git2::ErrorCode::NotFound {
                 super::missing()
             } else {
                 unsafe_storage()
             }
         })?;
-        if kind != actual || size > limit {
+        if expected.is_some_and(|kind| kind != actual) || size > limit {
             return Err(unsafe_storage());
         }
         let data = odb.read(id).map_err(|_| unsafe_storage())?;
-        if data.kind() != kind
+        if data.kind() != actual
             || data.len() != size
-            || Oid::hash_object_ext(kind, data.data(), self.repo.object_format())
+            || Oid::hash_object_ext(actual, data.data(), self.repo.object_format())
                 .map_err(io::Error::other)?
                 != id
         {
             return Err(unsafe_storage());
         }
-        Ok(())
+        Ok(actual)
     }
 }
 

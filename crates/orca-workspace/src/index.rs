@@ -147,6 +147,10 @@ fn check_oid(id: &str) -> io::Result<()> {
 }
 
 fn pinned_commit(worktree: &Path, input: &str) -> io::Result<String> {
+    pinned_object(worktree, input, "commit")
+}
+
+fn pinned_object(worktree: &Path, input: &str, kind: &str) -> io::Result<String> {
     check_oid(input)?;
     let output = git::checked(
         git::git(worktree)
@@ -154,7 +158,7 @@ fn pinned_commit(worktree: &Path, input: &str) -> io::Result<String> {
                 "rev-parse",
                 "--verify",
                 "--end-of-options",
-                &format!("{input}^{{commit}}"),
+                &format!("{input}^{{{kind}}}"),
             ])
             .output()?,
     )?;
@@ -195,8 +199,17 @@ pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<St
     match action {
         BranchAction::Create { name, start } => {
             git::check_branch(worktree, name)?;
-            let start = pinned_commit(worktree, start)?;
-            cmd.args(["branch", "--", name, &start]);
+            if name == "@" || name.contains(char::is_whitespace) {
+                return Err(invalid("Expected a valid new branch name"));
+            }
+            let start = pinned_object(worktree, start, "object")?;
+            cmd.args([
+                "branch",
+                "--no-track",
+                "--",
+                name,
+                &format!("{start}^{{commit}}"),
+            ]);
             result_ref = format!("refs/heads/{name}");
         }
         BranchAction::Switch { name } => {

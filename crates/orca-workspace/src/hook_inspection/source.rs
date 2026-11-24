@@ -106,6 +106,28 @@ pub struct LocalGit {
     pub format: ObjectFormat,
 }
 
+/// Verify an immutable commit or annotated tag chain using only the pinned local object store.
+pub fn branch_target(git: LocalGit, profile: &Path, mut id: Oid) -> io::Result<Oid> {
+    let mut objects = objects::Objects::open(git.objects, git.format, profile)?;
+    for _ in 0..16 {
+        match objects.verified_kind(id, None, 4 * 1024 * 1024)? {
+            ObjectType::Commit => {
+                objects.repo.find_commit(id).map_err(|_| unsafe_storage())?;
+                return Ok(id);
+            }
+            ObjectType::Tag => {
+                id = objects
+                    .repo
+                    .find_tag(id)
+                    .map_err(|_| unsafe_storage())?
+                    .target_id()
+            }
+            _ => return Err(invalid_ref()),
+        }
+    }
+    Err(invalid_ref())
+}
+
 pub fn inspect(
     store: &Store,
     project: &Project,

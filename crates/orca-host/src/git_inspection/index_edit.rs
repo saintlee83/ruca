@@ -1,7 +1,8 @@
 //! Apply explicit index changes under Git's per-worktree lock. No checkout or external Git filters.
+use super::lockfile::{GitLock, read_options};
 use super::{Answer, BAD, DENIED, Fault, Grants, INVALID, Pinned, head_id, identity, path};
-use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
-use cap_std::fs::{Dir, File, OpenOptions};
+use cap_fs_ext::MetadataExt;
+use cap_std::fs::{Dir, File};
 use git2::{
     AttrCheckFlags, AttrValue, ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Tree,
 };
@@ -166,79 +167,6 @@ impl Grants {
     }
 }
 
-struct IndexLock<'a> {
-    admin: &'a Dir,
-    file: File,
-    installed: bool,
-}
-
-impl<'a> IndexLock<'a> {
-    fn acquire(admin: &'a Dir) -> Result<Self, Fault> {
-        let mut opts = OpenOptions::new();
-        opts.create_new(true).write(true).follow(FollowSymlinks::No);
-        #[cfg(unix)]
-        {
-            use cap_std::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let file = admin.open_with("index.lock", &opts).map_err(|e| {
-            if e.kind() == io::ErrorKind::AlreadyExists {
-                BUSY
-            } else {
-                BAD
-            }
-        })?;
-        Ok(Self {
-            admin,
-            file,
-            installed: false,
-        })
-    }
-
-    // A local owner can remove a stale Git lock and another writer can acquire the same name.
-    fn owns_name(&self) -> io::Result<bool> {
-        let current = self.admin.open_with("index.lock", &read_options())?;
-        let meta = current.metadata()?;
-        if !meta.is_file() || meta.nlink() != 1 {
-            return Ok(false);
-        }
-        let original = Handle::from_file(self.file.try_clone()?.into_std())?;
-        Ok(original == Handle::from_file(current.into_std())?)
-    }
-
-    fn publish(&mut self) -> Result<(), Fault> {
-        if !self.owns_name().unwrap_or(false) {
-            return Err(BUSY);
-        }
-        self.admin
-            .rename("index.lock", self.admin, "index")
-            .map_err(|_| BAD)?;
-        self.installed = true;
-        Ok(())
-    }
-}
-
-impl Drop for IndexLock<'_> {
-    fn drop(&mut self) {
-        if !self.installed && self.owns_name().unwrap_or(false) {
-            let _ = self.admin.remove_file("index.lock");
-        }
-    }
-}
-
-fn read_options() -> OpenOptions {
-    let mut read = OpenOptions::new();
-    read.read(true).follow(FollowSymlinks::No);
-    #[cfg(unix)]
-    {
-        use cap_fs_ext::OpenOptionsSyncExt;
-        read.nonblock(true);
-    }
-    read
-}
-
-// Index::write locks only the write itself. Take the standard Git lock before reading the old
-// index so an unrelated add by a local Git process cannot be lost to a stale read-modify-write.
 fn with_locked_index(
     pin: &Pinned,
     repo: &Repository,
@@ -252,7 +180,7 @@ fn with_locked_index(
     {
         return Err(DENIED);
     }
-    let mut lock = IndexLock::acquire(&admin)?;
+    let mut lock = GitLock::acquire(&admin, "index.lock".into(), BUSY)?;
     #[cfg(unix)]
     let tmp = {
         use std::os::unix::fs::PermissionsExt;
@@ -293,7 +221,7 @@ fn with_locked_index(
     if identity(repo.path())? != pin.admin {
         return Err(DENIED);
     }
-    lock.publish()
+    lock.publish("index")
 }
 
 fn check_entries(index: &Index, name: &str) -> Result<(), Fault> {
@@ -446,13 +374,13 @@ mod tests {
     #[test]
     fn a_replaced_git_lock_is_neither_published_nor_removed() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
-        let dir = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
+        let dir = cap_std::fs::Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
         dir.write("index", b"before")?;
-        let mut lock = IndexLock::acquire(&dir).unwrap();
+        let mut lock = GitLock::acquire(&dir, "index.lock".into(), BUSY).unwrap();
         lock.file.write_all(b"our update")?;
         dir.rename("index.lock", &dir, "recovered-lock")?;
         dir.write("index.lock", b"new writer")?;
-        assert_eq!(lock.publish(), Err(BUSY));
+        assert_eq!(lock.publish("index"), Err(BUSY));
         drop(lock);
         assert_eq!(dir.read("index")?, b"before");
         assert_eq!(dir.read("index.lock")?, b"new writer");

@@ -178,7 +178,7 @@ pub(super) fn git_admin(dir: &Dir) -> Result<bool, Fault> {
     };
     Ok(has("HEAD")? && (has("objects")? || has("commondir")?))
 }
-pub(super) fn valid_edit_name(name: &str) -> bool {
+pub(crate) fn valid_edit_name(name: &str) -> bool {
     let stem = name
         .split('.')
         .next()

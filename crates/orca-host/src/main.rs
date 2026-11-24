@@ -260,6 +260,9 @@ struct Args {
     /// Allow status inspection of this exact initialized submodule under a --share-git parent.
     #[arg(long)]
     share_git_submodule: Vec<PathBuf>,
+    /// Allow authenticated desktops to create new local branches in this worktree's shared repository.
+    #[arg(long, value_name = "WORKTREE")]
+    create_git_branches: Vec<PathBuf>,
     /// Allow a runtime credential to stage or unstage named files in this registered Git worktree.
     #[arg(long, value_name = "WORKTREE")]
     edit_git_index: Vec<PathBuf>,
@@ -428,6 +431,7 @@ struct Host {
     directory_pages: Arc<files::pages::Cache>,
     git: git_inspection::Grants,
     git_index: git_inspection::Grants,
+    branch_creates: git_inspection::Grants,
     git_index_protected: Vec<same_file::Handle>,
     edits: shares::Shares,
     edit_permissions: files::EditPermissions,
@@ -1210,6 +1214,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return worker.repo_settings.query(&worker.store, &method, &params);
+                }
+                if method == "git.createBranch" {
+                    if caller.is_some() || worker.branch_creates.is_empty() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.branch_creates.create_branch(&worker.store, &params);
                 }
                 if matches!(
                     method.as_str(),
@@ -2062,6 +2072,9 @@ async fn serve_host(
     let issue_edits = repo_settings::Grants::open(&store, &args.edit_issue_command, credentials)?;
     let issue_commands =
         repo_settings::Grants::open(&store, &args.share_issue_command, credentials)?;
+    let branch_shares = shares::Shares::open(&store, &args.create_git_branches)?;
+    files::validate_edits(&branch_shares.0, &store, credentials)?;
+    let branch_creates = git_inspection::Grants::from_shares(&store, branch_shares)?;
     let index_shares = shares::Shares::open(&store, &args.edit_git_index)?;
     let git_index_protected = files::validate_edits(&index_shares.0, &store, credentials)?;
     let git_index = git_inspection::Grants::from_shares(&store, index_shares)?;
@@ -2204,6 +2217,7 @@ async fn serve_host(
         directory_pages,
         git,
         git_index,
+        branch_creates,
         git_index_protected,
         edits,
         edit_permissions,

@@ -424,6 +424,10 @@ pub enum RuntimeRequest {
 }
 
 pub enum GitOperation {
+    CreateBranch {
+        name: String,
+        start: String,
+    },
     AtRiskLocalFiles,
     SubmoduleStatus {
         path: String,
@@ -528,6 +532,11 @@ impl GitOperation {
     fn rpc(self, worktree: String) -> (&'static str, Option<Value>) {
         let mut p = serde_json::json!({"worktree":worktree});
         let method = match self {
+            Self::CreateBranch { name, start } => {
+                p["name"] = name.into();
+                p["startPoint"] = start.into();
+                "git.createBranch"
+            }
             Self::StageScope { scope } => {
                 p["filePaths"] = serde_json::json!([]);
                 p["scope"] = scope.into();
