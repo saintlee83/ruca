@@ -270,7 +270,7 @@ fn normalize(mut items: Vec<Attachment>) -> io::Result<Vec<Attachment>> {
     for mut item in items.drain(..) {
         item.check()?;
         let key = item.key();
-        if let Some((_, existing)) = rows.iter_mut().find(|(k, _)| k.same(&key)) {
+        if let Some((saved_key, existing)) = rows.iter_mut().find(|(k, _)| k.same(&key)) {
             let repository = match (&existing.repo_id, &item.repo_id) {
                 (Some(a), Some(b)) => Some(a.min(b).clone()),
                 _ => None,
@@ -279,6 +279,7 @@ fn normalize(mut items: Vec<Attachment>) -> io::Result<Vec<Attachment>> {
             if let Some(repository) = repository {
                 existing.repo_id = Some(repository);
             }
+            *saved_key = existing.key();
         } else {
             rows.push((key, item));
         }
@@ -366,10 +367,8 @@ impl super::Fields {
         requested: Option<Vec<Attachment>>,
         base: Option<Vec<Attachment>>,
     ) -> io::Result<()> {
+        let base = base.map(normalize).transpose()?;
         if requested.is_none() && selected.is_none() {
-            if let Some(base) = base {
-                normalize(base)?;
-            }
             return Ok(());
         }
         let previous = self.linked_task.as_deref().and_then(Attachment::from_task);
@@ -383,7 +382,7 @@ impl super::Fields {
         if let Some(requested) = requested {
             let draft = normalize(requested)?;
             let items = if let Some(base) = base {
-                merge(&normalize(base)?, current, &draft)?
+                merge(&base, current, &draft)?
             } else {
                 draft
             };
@@ -448,6 +447,15 @@ mod tests {
         let first = issue("first", "Work");
         let second = issue("second", "Other");
         let base = list(json!([sparse]));
+        let mut alias_a = first.clone();
+        alias_a["repoId"] = json!("aaa");
+        let mut alias_z = first.clone();
+        alias_z["repoId"] = json!("zzz");
+        let matching_sparse = json!({"provider":"github","type":"issue","number":1,"repoId":"aaa"});
+        assert_eq!(
+            serde_json::to_value(list(json!([alias_z, alias_a, matching_sparse]))).unwrap(),
+            json!([alias_a])
+        );
         let current = list(json!([first, second]));
         assert_eq!(
             serde_json::to_value(merge(&base, current, &[]).unwrap()).unwrap(),

@@ -814,6 +814,7 @@ async fn folder_attachments_merge_two_peers_preserve_selection_and_replay_create
     );
     for fields in [
         json!({"linkedItems":null}),
+        json!({"linkedTask":null,"linkedItemsBase":[{"provider":"github","type":"issue","number":0}]}),
         json!({"linkedItems":[{"provider":"github","type":"issue","number":7,"url":"https://user:pwd@example.invalid/"}]}),
         json!({"linkedItems":[{"provider":"github","type":"issue","number":7,"taskSourceContext":{"accountLabel":"outside"}}]}),
         json!({"linkedItems":vec![first.clone();129]}),
