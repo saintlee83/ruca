@@ -207,6 +207,10 @@ Paired worktree lists and detail reads include the owner’s saved display name,
 
 The owner can grant a runtime credential access to the issue command for one registered project with `--share-issue-command PROJECT`. Use `ruca-remote --environment build repo-issue-command --repo name:example` to see the private, shared and effective text. The host checks the profile override, the legacy `.orca/issue-command` and the shared `orca.yaml` in that order. A profile override includes `localStorage: "profile"`. The command text stays inert. A stopped WSL distribution returns its name and an error status. Sharing other project settings requires its own grant.
 
+## Inspect or resume automatic dispatch
+
+The owner can pause new schedule and event claims with `ruca-session scheduler pause`. A host started with `--share-automatic-work` reports that profile's pause timestamp to `ruca-remote automatic-work-status`. Grant `--allow-resume-automatic-work` to also permit `ruca-remote automatic-work-resume`. Resume clears the pause in SQLite and returns the timestamp it cleared. Pending work remains available to the owner's scheduler. The response identifies the scope as `schedules-and-events`.
+
 ## Set the base for new worktrees
 
 With `ruca-host --edit-repo-base PROJECT`, a paired runtime can run `ruca-remote --environment build repo-set-base-ref --repo name:example refs/heads/release`. The response reports `repo.worktreeBaseRef`. Future worktrees use this ref when the owner omits an explicit base. Existing branches keep their current commits. Select a local branch, remote-tracking branch, tag, HEAD or full commit ID. When a tag and branch share a short name, pass the fully qualified ref. Both SHA-1 and SHA-256 IDs follow the selected repository's object format.

@@ -1568,3 +1568,70 @@ async fn jira_host_flags_bind_the_selected_account_and_the_exact_issue_list_befo
 }
 #[path = "paired/file_watch.rs"]
 mod file_watch;
+
+#[tokio::test]
+async fn automatic_work_shares_the_operator_pause_and_clears_it_once() -> Result<()> {
+    use orca_remote::RuntimeRequest::{AutomaticWorkResume, AutomaticWorkStatus};
+    let temp = tempdir()?;
+    let home = temp.path();
+    let run = |name: &str, flag: Option<&str>| -> Result<_> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+        if let Some(flag) = flag {
+            cmd.arg(flag);
+        }
+        let link = home.join(format!("{name}.link"));
+        let mobile = home.join(format!("{name}.mobile"));
+        Ok((
+            start_command(cmd, home, "127.0.0.1:0", &link, Some(&mobile), &[])?,
+            link,
+            mobile,
+        ))
+    };
+    let (_closed, denied, _) = run("closed", None)?;
+    let (_observer, read, _) = run("read", Some("--share-automatic-work"))?;
+    let (_admin, control, mobile) = run("admin", Some("--allow-resume-automatic-work"))?;
+    let chats = orca_sessions::Store::at(home)?.chats()?;
+    let since = chats.scheduler_pause(Some(true))?.unwrap();
+    assert_eq!(
+        inspect(Offer::read_file(&denied)?, AutomaticWorkStatus).await?["error"]["code"],
+        "permission_denied"
+    );
+    let state = inspect(Offer::read_file(&read)?, AutomaticWorkStatus).await?;
+    let paused = serde_json::json!({"kind":"paused","reason":"operator","since":since});
+    assert_eq!(state["result"]["automaticWork"]["mode"], paused);
+    assert_eq!(state["result"]["automaticWork"]["admission"], "enforce");
+    assert_eq!(
+        inspect(Offer::read_file(&read)?, AutomaticWorkResume).await?["error"]["code"],
+        "permission_denied"
+    );
+    let invitation = fs::read_to_string(mobile)?;
+    let mut hint: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD.decode(invitation.trim().strip_prefix("ruca://pair?code=").unwrap())?,
+    )?;
+    hint["scope"] = "runtime".into();
+    let forged = format!(
+        "ruca://pair?code={}",
+        URL_SAFE_NO_PAD.encode(hint.to_string())
+    );
+    assert_eq!(
+        inspect(Offer::read(forged.as_bytes())?, AutomaticWorkResume).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(chats.scheduler_pause(None)?, Some(since));
+    let (a, b) = tokio::try_join!(
+        inspect(Offer::read_file(&control)?, AutomaticWorkResume),
+        inspect(Offer::read_file(&control)?, AutomaticWorkResume)
+    )?;
+    let receipts = [&a["result"]["automaticWork"], &b["result"]["automaticWork"]];
+    assert!(receipts.iter().all(|r| r["mode"]["kind"] == "normal"));
+    assert_eq!(
+        receipts.iter().filter(|r| r["cleared"] == paused).count(),
+        1
+    );
+    assert_eq!(
+        receipts.iter().filter(|r| r["cleared"].is_null()).count(),
+        1
+    );
+    assert_eq!(chats.scheduler_pause(None)?, None);
+    Ok(())
+}

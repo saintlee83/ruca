@@ -106,6 +106,8 @@ pub enum RuntimeRequest {
     FolderUpdate(orca_workspace::folders::Update),
     Projects,
     ProjectSetups,
+    AutomaticWorkStatus,
+    AutomaticWorkResume,
     HostPlatform,
     EnvironmentDoctor {
         path: String,
@@ -593,6 +595,8 @@ impl RuntimeRequest {
             Self::EnvironmentDoctor { path } => {
                 ("environment.doctor", Some(serde_json::json!({"path":path})))
             }
+            Self::AutomaticWorkStatus => ("runtime.automaticWork.status", None),
+            Self::AutomaticWorkResume => ("runtime.automaticWork.resume", None),
             Self::HostPlatform => ("host.platform", None),
             Self::DetectAgents { refresh: true } => (
                 "preflight.refreshAgents",

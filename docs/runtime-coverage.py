@@ -165,7 +165,7 @@ HP|로컬 플러그인 설치·워커 명령·이벤트와 설정 저장|plugins
 HP|플러그인 카탈로그 유통·동의·업데이트와 개발 수명 주기|plugins:catalog*,consent,update,devLoad,devUnload,devInspect,devHook,devRequest|worker,cli|로컬 패키지와 설치된 워커를 검사하고 검토한 SHA-256으로 재활성화한다. 원격 카탈로그 배포, 공급자 업데이트와 전체 개발 호스트는 남아 있다.
 HP|서명 업데이트 확인·다운로드와 설치|updater:*|update,build|관리자 피드에서 매니페스트 서명과 바이트 지문을 검증한다. 자동 설치·재시작 수명 주기는 남아 있다.
 HP|호스트·셸·피어·원격 에이전트 진단|host:declareAccount,declareClient,gitBash.isAvailable,peerDesktops,platform,pwsh.isAvailable preflight:check,detectRemoteAgents,detectRemoteWindowsTerminalCapabilities stats:summary|host,ag|로컬 OS·아키텍처·Git·OpenSSH·PowerShell·셸·설치된 에이전트를 진단한다. 직접 또는 SSH로 페어링한 런타임은 OS를 알려주고 선택적 권한으로 설치된 에이전트 ID를 조회·갱신한다. 양쪽 호스트가 진단과 대상 조회를 허용하면 유지 중인 SSH 연결에서 대상 OS·PowerShell·Git Bash·WSL 가용성과 등록 배포판 이름을 확인한다. 다른 게스트의 자동 탐색, 프로젝트별 재정의와 상세 통계는 남아 있다.
-HP|런타임 자동 작업의 재개와 상태 보고|runtime:automaticWork.*|events,usage|로컬 프로필에서 예약·이벤트 자동 작업의 중단 시각을 조회하고 대기 작업을 보존한 채 재개한다. 호스트 압력·비정상 종료에 따른 자동 중단, 레거시 터미널 복원과 페어링 RPC는 남아 있다.
+HP|런타임 자동 작업의 재개와 상태 보고|runtime:automaticWork.*|events,usage|로컬 프로필에서 예약·이벤트 자동 작업의 중단 시각을 조회하고 대기 작업을 보존한 채 재개한다. 공유한 페어링·SSH 런타임도 소유자가 설정한 일시 정지 시각을 조회한다. 재개 권한이 있으면 같은 프로필의 정지를 원자적으로 해제하고 실제로 해제한 시각을 돌려받는다. 호스트 압력·비정상 종료에 따른 자동 중단과 레거시 터미널 복원은 남아 있다.
 SU|클라이언트 이벤트·기능 광고와 앱 실행 기본설정|runtime:clientCapabilities.*,clientEvents.* settings:*|host,desktop|페어링 상태에서 일부 기능을 광고한다. 원본 클라이언트 이벤트, 전역 실행 옵션·단축 명령 설정의 대응은 미확인이다.
 HP|플러그인 활성 상태·다시 로드·로그 운영|plugins:getLogs,refresh,restart,setEnabled,setSystemEnabled|worker,cli|워커·테마의 활성 상태와 설정을 유지하고, 워커의 상태와 최근 실행 로그 조회·지우기, 확인한 지문으로 설치 갱신을 제공한다. 프로필 전역 스위치는 워커 명령·이벤트와 기여 테마를 함께 중지하고, 다시 켜면 기존 승인과 선택을 복원한다. 상시 호스트의 재시작과 창의 실시간 반영은 남아 있다.
 # 앱과 호스트를 함께 쓰는 기능

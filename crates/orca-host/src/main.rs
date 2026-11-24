@@ -82,6 +82,12 @@ struct Args {
     /// Allow runtime clients to remove only this exact saved SSH registration. May be repeated.
     #[arg(long, value_name = "NAME")]
     allow_remove_ssh_target: Vec<String>,
+    /// Share the profile scheduler's pause state with paired runtime clients.
+    #[arg(long)]
+    share_automatic_work: bool,
+    /// Allow paired runtime clients to clear the operator pause on scheduled and event work.
+    #[arg(long)]
+    allow_resume_automatic_work: bool,
     /// Allow runtime clients to list this host's registered SSH targets and WSL distributions.
     #[arg(long)]
     share_host_targets: bool,
@@ -196,6 +202,30 @@ enum Action {
     Devices,
     /// Invalidate this mobile device, including requests on open connections.
     Revoke { device_id: String },
+}
+
+fn scheduler_state(store: &Store, resume: bool) -> Result<serde_json::Value, shares::Fault> {
+    let unavailable = (
+        "scheduler_unavailable",
+        "Could not access this host's scheduler state",
+    );
+    let chats = orca_sessions::Store::at(store.profile_dir())
+        .and_then(|s| s.chats())
+        .map_err(|_| unavailable)?;
+    let paused = |since: u64| json!({"kind":"paused","reason":"operator","since":since});
+    let normal = json!({"kind":"normal"});
+    let mut status = json!({"admission":"enforce","rucaScope":"schedules-and-events"});
+    if resume {
+        let cleared = chats.resume_scheduler().map_err(|_| unavailable)?;
+        status["mode"] = normal;
+        status["cleared"] = cleared.map_or(serde_json::Value::Null, paused);
+    } else {
+        status["mode"] = chats
+            .scheduler_pause(None)
+            .map_err(|_| unavailable)?
+            .map_or(normal, paused);
+    }
+    Ok(json!({"automaticWork":status}))
 }
 
 struct Host {
@@ -644,6 +674,22 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return worker.base_edits.query(&worker.store, &method, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "runtime.automaticWork.status" | "runtime.automaticWork.resume"
+                ) {
+                    let resume = method == "runtime.automaticWork.resume";
+                    if caller.is_some()
+                        || !worker.share_automatic_work
+                        || (resume && !worker.allow_resume_automatic_work)
+                    {
+                        return Err(shares::DENIED);
+                    }
+                    if params.as_object().is_none_or(|fields| !fields.is_empty()) {
+                        return Err(shares::INVALID);
+                    }
+                    return scheduler_state(&worker.store, resume);
                 }
                 if method == "repo.issueCommandRead" {
                     if caller.is_some() {
@@ -1201,6 +1247,8 @@ async fn serve_host(
         terminal_stops,
         terminal_start,
         share_activity: args.share_activity,
+        share_automatic_work: args.share_automatic_work || args.allow_resume_automatic_work,
+        allow_resume_automatic_work: args.allow_resume_automatic_work,
         share_host_targets: args.share_host_targets,
         ssh_targets,
         share_host_diagnostics: args.share_host_diagnostics,

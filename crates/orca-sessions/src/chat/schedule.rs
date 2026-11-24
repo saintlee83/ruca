@@ -97,6 +97,10 @@ impl Cadence {
 impl Chats {
     /// Set or inspect the profile-wide pause on new schedule and event claims.
     pub fn scheduler_pause(&self, paused: Option<bool>) -> io::Result<Option<u64>> {
+        if paused == Some(false) {
+            self.resume_scheduler()?;
+            return Ok(None);
+        }
         let read = |db: &Connection| {
             db.query_row(
                 "SELECT since_ms FROM scheduler_pause WHERE id=1",
@@ -106,24 +110,31 @@ impl Chats {
             .optional()
             .map_err(db_err)
         };
-        let Some(paused) = paused else {
+        if paused.is_none() {
             return read(&self.db);
-        };
+        }
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        if paused {
-            tx.execute(
-                "INSERT INTO scheduler_pause VALUES(1,?) ON CONFLICT(id) DO NOTHING",
-                [now()],
-            )
-            .map_err(db_err)?;
-        } else {
-            tx.execute("DELETE FROM scheduler_pause WHERE id=1", [])
-                .map_err(db_err)?;
-        }
+        tx.execute(
+            "INSERT INTO scheduler_pause VALUES(1,?) ON CONFLICT(id) DO NOTHING",
+            [now()],
+        )
+        .map_err(db_err)?;
         let since = read(&tx)?;
         tx.commit().map_err(db_err)?;
         Ok(since)
+    }
+
+    /// Return the pause this caller actually cleared, including when two schedulers resume together.
+    pub fn resume_scheduler(&self) -> io::Result<Option<u64>> {
+        self.db
+            .query_row(
+                "DELETE FROM scheduler_pause WHERE id=1 RETURNING since_ms",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)
     }
 
     pub fn schedule(

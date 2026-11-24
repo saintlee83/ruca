@@ -113,6 +113,10 @@ enum Action {
     ProjectSetups,
     /// Show the operating system of this authenticated runtime.
     HostPlatform,
+    /// Inspect the paired host's scheduled and event work pause.
+    AutomaticWorkStatus,
+    /// Resume the scheduler on a host that grants this runtime permission.
+    AutomaticWorkResume,
     /// Diagnose developer tools and free disk space in an approved workspace on the paired host.
     EnvironmentDoctor {
         #[arg(long)]
@@ -946,6 +950,8 @@ async fn run(cli: Cli) -> Result<bool> {
             archived: include_archived,
             limit,
         },
+        Action::AutomaticWorkStatus => RuntimeRequest::AutomaticWorkStatus,
+        Action::AutomaticWorkResume => RuntimeRequest::AutomaticWorkResume,
         Action::HostPlatform => RuntimeRequest::HostPlatform,
         Action::EnvironmentDoctor { path } => RuntimeRequest::EnvironmentDoctor { path },
         Action::HostAgents { refresh } => RuntimeRequest::DetectAgents { refresh },
