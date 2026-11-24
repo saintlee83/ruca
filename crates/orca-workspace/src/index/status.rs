@@ -2,6 +2,7 @@
 use git2::{BranchType, ErrorCode, Oid, Repository, RepositoryState, Status, StatusOptions};
 use serde_json::{Value, json};
 use std::path::Path;
+pub mod gitlinks;
 pub mod lines;
 pub const MAX_ROWS: usize = 2000;
 pub fn rows(

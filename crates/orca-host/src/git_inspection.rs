@@ -242,6 +242,14 @@ impl Grants {
                 } else {
                     status(&repo, p, &pin.share.path, &nested, &[])
                 }?;
+                local::parent_rows(
+                    store,
+                    pin,
+                    &repo,
+                    &mut view,
+                    stats || ((reuse || base.is_some()) && p.get("includeLineStats").is_none()),
+                    base,
+                )?;
                 if refresh_tracking
                     && view["didHitLimit"] != true
                     && view["branch"].is_string()

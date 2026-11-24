@@ -1,0 +1,341 @@
+//! Parent porcelain rows for explicitly selected, initialized gitlinks.
+use super::{MAX_ROWS, head_id, lines};
+use crate::{index::local_files, invalid};
+use cap_std::fs::Dir;
+use git2::{ErrorCode, ObjectType, Oid, Repository, Status, StatusOptions};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, io, path::Path};
+
+pub type Pointers = (Option<Oid>, Option<Oid>);
+pub fn pointers(repo: &Repository, path: &Path) -> io::Result<Pointers> {
+    let index = repo.index().map_err(io::Error::other)?;
+    if (1..=3).any(|s| index.get_path(path, s).is_some()) {
+        return Err(invalid("Unmerged Git link"));
+    }
+    let cached = index
+        .get_path(path, 0)
+        .filter(|e| e.mode == 0o160000)
+        .map(|e| e.id);
+    let head = head_id(repo)
+        .map_err(io::Error::other)?
+        .map(|id| repo.find_commit(id).and_then(|c| c.tree()))
+        .transpose()
+        .map_err(io::Error::other)?;
+    let committed = match head.as_ref().map(|t| t.get_path(path)) {
+        Some(Ok(e)) if e.kind() == Some(ObjectType::Commit) => Some(e.id()),
+        Some(Err(e)) if e.code() != ErrorCode::NotFound => return Err(io::Error::other(e)),
+        _ => None,
+    };
+    if committed.is_none() && cached.is_none() {
+        return Err(invalid("Choose a tracked Git link"));
+    }
+    Ok((committed, cached))
+}
+
+// .gitmodules is data. Resolve only literal path/ignore entries; never resolve include paths or URLs.
+#[derive(Default)]
+pub struct Rules(BTreeMap<String, (String, Option<String>)>);
+impl Rules {
+    pub fn read(root: &Dir, repo: &Repository) -> io::Result<Self> {
+        const LIMIT: usize = 256 * 1024;
+        let contents = match lines::working(root, ".gitmodules", LIMIT, &|_| true) {
+            lines::Input::Bytes(v) => v,
+            lines::Input::Missing => {
+                let Some(e) = repo
+                    .index()
+                    .map_err(io::Error::other)?
+                    .get_path(Path::new(".gitmodules"), 0)
+                else {
+                    return Ok(Self::default());
+                };
+                let (len, kind) = repo
+                    .odb()
+                    .and_then(|o| o.read_header(e.id))
+                    .map_err(io::Error::other)?;
+                if len > LIMIT || kind != ObjectType::Blob || e.mode != 0o100644 {
+                    return Err(invalid("Unsupported .gitmodules index entry"));
+                }
+                repo.find_blob(e.id)
+                    .map_err(io::Error::other)?
+                    .content()
+                    .into()
+            }
+            _ => return Err(invalid("Cannot inspect .gitmodules safely")),
+        };
+        let raw = std::str::from_utf8(&contents).map_err(io::Error::other)?;
+        let mut sections: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
+        let mut active = None;
+        let mut logical = String::new();
+        for line in raw.trim_start_matches('\u{feff}').lines() {
+            logical.push_str(line);
+            if logical.bytes().rev().take_while(|c| *c == b'\\').count() % 2 == 1 {
+                logical.pop();
+                continue;
+            }
+            let line = std::mem::take(&mut logical);
+            let line = line.trim();
+            if line.is_empty() || line.starts_with([';', '#']) {
+                continue;
+            }
+            if let Some(header) = line.strip_prefix('[') {
+                let end = header
+                    .rfind(']')
+                    .ok_or_else(|| invalid("Invalid .gitmodules section"))?;
+                let header = header[..end].trim();
+                active = if let Some((kind, name)) = header.split_once(char::is_whitespace)
+                    && kind.eq_ignore_ascii_case("submodule")
+                {
+                    Some(value(name.trim())?)
+                } else if let Some((kind, name)) = header.split_once('.')
+                    && kind.eq_ignore_ascii_case("submodule")
+                {
+                    Some(name.to_ascii_lowercase())
+                } else {
+                    None
+                };
+            } else if let Some(name) = &active
+                && let Some((key, v)) = line.split_once('=')
+            {
+                let slot = sections.entry(name.clone()).or_default();
+                match key.trim().to_ascii_lowercase().as_str() {
+                    "path" => slot.0 = Some(value(v.trim())?),
+                    "ignore" => slot.1 = Some(value(v.trim())?),
+                    _ => (),
+                }
+            }
+        }
+        if !logical.is_empty() {
+            return Err(invalid("Incomplete .gitmodules line"));
+        }
+        let mut rules = Self::default();
+        for (name, (path, ignore)) in sections {
+            if let Some(path) = path
+                && rules.0.insert(path, (name, ignore)).is_some()
+            {
+                return Err(invalid("Ambiguous submodule path"));
+            }
+        }
+        Ok(rules)
+    }
+    fn ignore(&self, parent: &Repository, path: &str) -> io::Result<Ignore> {
+        let rule = self.0.get(path);
+        let name = rule.map(|(n, _)| n.as_str()).unwrap_or(path);
+        let cfg = parent.config().map_err(io::Error::other)?;
+        let get = |key: &str| match cfg.get_string(key) {
+            Ok(v) => Ok(Some(v)),
+            Err(e) if e.code() == ErrorCode::NotFound => Ok(None),
+            Err(e) => Err(io::Error::other(e)),
+        };
+        let setting = get(&format!("submodule.{name}.ignore"))?
+            .or_else(|| rule.and_then(|(_, v)| v.clone()))
+            .or(get("diff.ignoreSubmodules")?);
+        match setting
+            .as_deref()
+            .unwrap_or("none")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "none" => Ok(Ignore::None),
+            "untracked" => Ok(Ignore::Untracked),
+            "dirty" => Ok(Ignore::Dirty),
+            "all" => Ok(Ignore::All),
+            _ => Err(invalid("Invalid submodule ignore setting")),
+        }
+    }
+}
+fn value(source: &str) -> io::Result<String> {
+    let mut out = String::new();
+    let mut quoted = false;
+    let mut keep = 0;
+    let mut chars = source.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                continue;
+            }
+            ';' | '#' if !quoted => break,
+            '\\' => {
+                let c = match chars.next() {
+                    Some('n') => '\n',
+                    Some('t') => '\t',
+                    Some('b') => '\u{8}',
+                    Some(c @ ('\\' | '"')) => c,
+                    _ => return Err(invalid("Invalid .gitmodules escape")),
+                };
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+        if quoted || !c.is_whitespace() {
+            keep = out.len();
+        }
+    }
+    if quoted {
+        return Err(invalid("Unclosed .gitmodules quote"));
+    }
+    out.truncate(keep);
+    Ok(out)
+}
+
+#[derive(PartialEq)]
+enum Ignore {
+    None,
+    Untracked,
+    Dirty,
+    All,
+}
+pub fn entries(
+    parent: &Repository,
+    name: &str,
+    module: &Repository,
+    rules: &Rules,
+    links: Pointers,
+    visible: impl Fn(&str) -> bool,
+    counts: bool,
+) -> io::Result<Vec<Value>> {
+    let (before, cached) = links;
+    let ignore = rules.ignore(parent, name)?;
+    let now = head_id(module).map_err(io::Error::other)?;
+    let moved = cached.is_some() && now != cached && ignore != Ignore::All;
+    let mut tracked = false;
+    let mut untracked = false;
+    if cached.is_some() && matches!(ignore, Ignore::None | Ignore::Untracked) {
+        let mut opts = StatusOptions::new();
+        opts.include_untracked(ignore == Ignore::None)
+            .recurse_untracked_dirs(true)
+            .include_ignored(false)
+            .exclude_submodules(true)
+            .update_index(false);
+        let changes = module.statuses(Some(&mut opts)).map_err(io::Error::other)?;
+        for (i, e) in changes.iter().enumerate() {
+            if i >= 10000 {
+                return Err(invalid("Submodule status exceeds limit"));
+            }
+            if !visible(e.path().map_err(io::Error::other)?) {
+                continue;
+            }
+            let flags = e.status();
+            tracked |= !(flags & !(Status::WT_NEW | Status::IGNORED)).is_empty();
+            untracked |= flags.is_wt_new();
+            if tracked && (ignore == Ignore::Untracked || untracked) {
+                break;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut add = |area: &str, status: &str, stat: Option<(u64, u64)>| {
+        let changed = moved || (!tracked && !untracked && status == "modified");
+        let mut row = json!({"path":name,"area":area,"status":status,"submodule":{"commitChanged":changed,"trackedChanges":tracked,"untrackedChanges":untracked}});
+        if counts && let Some((a, r)) = stat {
+            row["added"] = a.into();
+            row["removed"] = r.into();
+        }
+        out.push(row);
+    };
+    if before != cached {
+        let kind = if before.is_none() {
+            "added"
+        } else if cached.is_none() {
+            "deleted"
+        } else {
+            "modified"
+        };
+        add(
+            "staged",
+            kind,
+            (ignore != Ignore::All)
+                .then_some((u64::from(cached.is_some()), u64::from(before.is_some()))),
+        );
+    }
+    if moved || tracked || untracked {
+        add(
+            "unstaged",
+            "modified",
+            if moved {
+                Some((1, 1))
+            } else if tracked {
+                Some((0, 0))
+            } else {
+                None
+            },
+        );
+    }
+    if cached.is_none()
+        && !parent
+            .status_should_ignore(Path::new(name))
+            .map_err(io::Error::other)?
+    {
+        out.push(json!({"path":format!("{name}/"),"area":"untracked","status":"untracked"}));
+    }
+    Ok(out)
+}
+pub fn append(
+    parent: &Repository,
+    report: &mut Value,
+    mut additions: Vec<Value>,
+    base: Option<&str>,
+) -> io::Result<()> {
+    if additions.is_empty() {
+        return Ok(());
+    }
+    let recurse = parent
+        .config()
+        .and_then(|c| c.get_bool("submodule.recurse"))
+        .unwrap_or(false);
+    if recurse
+        && additions
+            .iter()
+            .any(|r| r["submodule"].is_object() && r["status"] != "deleted")
+    {
+        for r in &mut additions {
+            if r["submodule"].is_object() {
+                r["submodule"]["restoreRecurses"] = true.into();
+            }
+        }
+    }
+    if let Some(base) = base
+        && report.get("branchLineTotal").is_some()
+    {
+        report.as_object_mut().unwrap().remove("branchLineTotal");
+        report["branchLineTotalUnavailable"] = base.into();
+    }
+    let ignored = report["ignoredPaths"].as_array().map_or(0, Vec::len);
+    let earlier = report["didHitLimit"] == true;
+    let list = report["entries"]
+        .as_array_mut()
+        .ok_or_else(|| invalid("Invalid parent status"))?;
+    list.append(&mut additions);
+    list.sort_by(|a, b| {
+        a["path"]
+            .as_str()
+            .cmp(&b["path"].as_str())
+            .then_with(|| a["area"].as_str().cmp(&b["area"].as_str()))
+    });
+    let hit = earlier || list.len() + ignored > MAX_ROWS;
+    list.truncate(MAX_ROWS.saturating_sub(ignored));
+    let count = list.len() + usize::from(hit);
+    report["statusLength"] = count.into();
+    report["didHitLimit"] = hit.into();
+    if hit {
+        let object = report.as_object_mut().unwrap();
+        object.remove("branchLineTotal");
+        object.remove("branchLineTotalUnavailable");
+        for r in object["entries"].as_array_mut().unwrap() {
+            r.as_object_mut().unwrap().remove("added");
+            r.as_object_mut().unwrap().remove("removed");
+        }
+    }
+    Ok(())
+}
+
+pub fn select_dir(root: &Dir, rel: &Path, allowed: impl Fn(&Dir) -> bool) -> io::Result<Dir> {
+    let mut dir = root.try_clone()?;
+    for part in local_files::components(rel)? {
+        dir = local_files::real_dir(&dir, part)?;
+        if !allowed(&dir) {
+            return Err(invalid("Submodule crosses a protected directory"));
+        }
+    }
+    Ok(dir)
+}

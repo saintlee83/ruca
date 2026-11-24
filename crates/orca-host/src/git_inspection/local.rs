@@ -236,6 +236,68 @@ impl Grants {
     }
 }
 
+impl Submodule {
+    fn open(&self, parent: &Pinned, store: &Store) -> Result<(Repository, Vec<PathBuf>), Fault> {
+        let nested = parent.share.active(store)?.1;
+        let (repo, work, admin, objects) = child(parent, &self.relative, &nested, &self.protected)?;
+        if work != self.work || admin != self.admin || objects != self.objects {
+            return Err(DENIED);
+        }
+        Ok((repo, nested))
+    }
+}
+
+pub(super) fn parent_rows(
+    store: &Store,
+    parent: &Pinned,
+    repo: &Repository,
+    view: &mut Value,
+    stats: bool,
+    base: Option<&str>,
+) -> Result<(), Fault> {
+    use orca_workspace::index::status::gitlinks as links;
+    if parent.submodules.is_empty() || view["didHitLimit"] == true {
+        return Ok(());
+    }
+    let rules = links::Rules::read(&parent.share.root, repo).map_err(|_| BAD)?;
+    let mut additional = Vec::new();
+    let mut seen = HashSet::new();
+    for grant in &parent.submodules {
+        if !seen.insert(&grant.relative) {
+            continue;
+        }
+        let (module, nested) = match grant.open(parent, store) {
+            Ok(v) => v,
+            Err(DENIED) => continue,
+            Err(e) => return Err(e),
+        };
+        let name = grant
+            .relative
+            .to_str()
+            .ok_or(BAD)?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let root = module.workdir().ok_or(DENIED)?;
+        let blocked = nested
+            .iter()
+            .map(|p| identity(p))
+            .collect::<Result<Vec<_>, _>>()?;
+        let visible = |name: &str| status::visible(root, name, &nested, &blocked, &grant.protected);
+        let before = links::pointers(repo, &grant.relative).map_err(|_| BAD)?;
+        let tip = head_id(&module)?;
+        let rows = links::entries(repo, &name, &module, &rules, before, visible, stats)
+            .map_err(|_| BAD)?;
+        let (after, scope) = grant.open(parent, store)?;
+        if before != links::pointers(&parent.repository()?, &grant.relative).map_err(|_| BAD)?
+            || tip != head_id(&after)?
+            || nested != scope
+        {
+            return Err(DENIED);
+        }
+        additional.extend(rows);
+    }
+    links::append(repo, view, additional, base).map_err(|_| BAD)
+}
+
 pub(super) fn submodule(store: &Store, parent: &Pinned, repo: &Repository, p: &Value) -> Answer {
     if p.as_object().is_none_or(|o| {
         o.keys()
@@ -259,15 +321,7 @@ pub(super) fn submodule(store: &Store, parent: &Pinned, repo: &Repository, p: &V
         .iter()
         .find(|g| g.relative == rel)
         .ok_or(DENIED)?;
-    let open_child = || {
-        let nested = parent.share.active(store)?.1;
-        let (r, w, a, o) = child(parent, rel, &nested, &grant.protected)?;
-        if w != grant.work || a != grant.admin || o != grant.objects {
-            return Err(DENIED);
-        }
-        Ok((r, nested))
-    };
-    let (module, nested) = open_child()?;
+    let (module, nested) = grant.open(parent, store)?;
     let root = module.workdir().ok_or(DENIED)?;
     let (committed, index) = gitlinks(repo, rel)?;
     let (from, to) = if staged {
@@ -320,7 +374,7 @@ pub(super) fn submodule(store: &Store, parent: &Pinned, repo: &Repository, p: &V
         o.remove("didHitLimit");
         o.remove("statusLength");
     }
-    let (current, after) = open_child()?;
+    let (current, after) = grant.open(parent, store)?;
     if nested != after
         || gitlinks(&parent.repository()?, rel)? != (committed, index)
         || (!staged && head_id(&current)? != to)
