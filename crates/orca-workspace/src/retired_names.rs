@@ -1,5 +1,7 @@
 //! Durable name claims for automatically named linked Git checkouts.
 use super::*;
+use cap_fs_ext::{DirExt, MetadataExt};
+use cap_std::fs::Dir;
 
 // The public retired-tier watermark refers to this exact identifier set.
 static POOL: std::sync::LazyLock<Vec<&'static str>> =
@@ -90,12 +92,33 @@ impl Registry {
 }
 impl Store {
     pub fn retirement_root(&self, p: &Project) -> io::Result<PathBuf> {
-        Ok(self.directory.join("worktrees").join(
+        Ok(canonical_path(&self.directory)?.join("worktrees").join(
             p.path.file_name().ok_or_else(|| {
                 invalid("A filesystem-root checkout needs an explicit destination")
             })?,
         ))
     }
+    fn open_name_parent(&self, p: &Project, create: bool) -> io::Result<Dir> {
+        let mut dir = Dir::open_ambient_dir(
+            canonical_path(&self.directory)?,
+            cap_std::ambient_authority(),
+        )?;
+        let leaf = p
+            .path
+            .file_name()
+            .ok_or_else(|| invalid("Expected a project basename"))?;
+        for component in [std::ffi::OsStr::new("worktrees"), leaf] {
+            if create
+                && let Err(e) = dir.create_dir(component)
+                && e.kind() != ErrorKind::AlreadyExists
+            {
+                return Err(e);
+            }
+            dir = dir.open_dir_nofollow(component)?;
+        }
+        Ok(dir)
+    }
+
     fn name_namespace(&self, p: &Project) -> io::Result<String> {
         Ok(self
             .retirement_root(p)?
@@ -189,8 +212,18 @@ impl Store {
                 unavailable.insert(name.to_lowercase());
             }
         }
-        fs::create_dir_all(&root)?;
-        for entry in root.read_dir()? {
+        let parent = self.open_name_parent(p, true)?;
+        let identity = |dir: &Dir| -> io::Result<(u64, u64)> {
+            let m = dir.dir_metadata()?;
+            Ok((m.dev(), m.ino()))
+        };
+        let original = identity(&parent)?;
+        let same_parent = || {
+            self.open_name_parent(p, false)
+                .and_then(|dir| identity(&dir))
+                .is_ok_and(|id| id == original)
+        };
+        for entry in parent.entries()? {
             if let Some(name) = entry?.file_name().to_str() {
                 unavailable.insert(name.to_lowercase());
             }
@@ -228,9 +261,21 @@ impl Store {
             Err(invalid("Automatic worktree names exhausted"))
         })?;
         let dest = root.join(&name);
+        if !same_parent() {
+            return Err(invalid(format!(
+                "Managed checkout directory changed; inspecting the reserved name {name} is required"
+            )));
+        }
         let result = self.create_worktree_with(p, &name, Some(&dest), Some(&commit), preset);
+        if !same_parent() {
+            return Err(invalid(format!(
+                "Managed checkout directory changed during creation; inspect the reserved name {name} and branch before retrying"
+            )));
+        }
         let untouched = result.is_err()
-            && fs::symlink_metadata(&dest).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+            && parent
+                .symlink_metadata(&name)
+                .is_err_and(|e| e.kind() == ErrorKind::NotFound)
             && git::git(&p.path)
                 .args([
                     "show-ref",

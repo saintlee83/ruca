@@ -405,3 +405,32 @@ fn retired_names_survive_concurrent_allocation_branch_deletion_and_reregistratio
     assert_eq!(store.retired_names(&p, &Default::default())?, names);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn retired_names_refuse_linked_managed_parent_without_creating_outside_checkout() -> io::Result<()>
+{
+    let d = tempdir()?;
+    let repo = d.path().join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "fixture"]);
+    let store = Store::new(d.path().join("profile"));
+    let p = store.add_as(&repo, ProjectKind::Git)?;
+    let external = d.path().join("external");
+    fs::create_dir(&external)?;
+    std::os::unix::fs::symlink(&external, store.profile_dir().join("worktrees"))?;
+    assert!(
+        store
+            .create_named_automatically(&p, None, None, &Default::default())
+            .is_err()
+    );
+    assert_eq!(external.read_dir()?.count(), 0);
+    assert!(
+        store.retired_names(&p, &Default::default())?["retiredNamesByRepo"][p.runtime_id()]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    Ok(())
+}

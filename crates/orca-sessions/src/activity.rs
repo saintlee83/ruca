@@ -196,13 +196,8 @@ pub fn remembered_worktree_names(
         return Ok(names);
     }
     let parent = store.retirement_root(project)?;
-    // Worker cwd records use the canonical profile location (including macOS /var aliases).
-    let parent = match orca_workspace::canonical_path(&parent) {
-        Ok(p) => p,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => orca_workspace::canonical_path(profile)?
-            .join(parent.strip_prefix(profile).map_err(io::Error::other)?),
-        Err(e) => return Err(e),
-    };
+    // The stored cwd is already canonical. Do not resolve a replaced managed parent: its
+    // new target could be an unrelated directory whose session basenames are private.
     visit_profile(profile, false, |s, _| {
         let cwd: Vec<u8> =
             s.db.query_row("SELECT cwd FROM session", [], |r| r.get(0))
