@@ -73,7 +73,7 @@ HP|저장소의 sparse 프리셋·기준 ref·훅·이슈 명령 구성|repo:bas
 HP|프로젝트 그룹과 하위 저장소 일괄 관리|projectGroup:*|projects,cli|로컬 그룹 생성·중첩·이동·삭제, 일괄 수정, ignore 규칙을 적용하는 하위 저장소 스캔·선택 가져오기가 있다. SSH 스캔과 그룹 훅이 남아 있다.
 HP|워크트리 계보·준비·종료 관리|worktree:adoptProvisionedRoot,forceDeleteBranch,lineageList,listRetiredNames,previewNestedRemoval,resolveCallerParent,resolveMrBase,resolvePrBase,rm,runApprovedSetup|projects,cli|페어링한 런타임과 휴대폰에서 저장된 이름·고정·읽음 상태 및 활성 부모·자식 관계를 조회한다. 로컬에서는 순환을 거부하고 제거 미리보기와 HEAD 검사를 거쳐 깨끗한 연결 워크트리를 제거하고 브랜치를 보존한다. 준비된 루트 인수와 종료 훅은 남아 있다.
 HP|리뷰·이슈 URL을 작업공간에 연결하고 역조회|reference:*|projects,refs,host|수동으로 연결한 리뷰·이슈 URL을 정규화하고 프로젝트·워크트리별로 검색한다. 별도 권한의 페어링 조회를 제공한다. 에이전트가 발견한 참조와 선택 상태는 남아 있다.
-HP|작업공간 포트 검색·HTTP 확인·프로세스 종료|workspacePorts:*|projects,cli|Unix에서 lsof로 해당 작업공간의 사용자 소유 TCP 리스너를 찾고 선택한 루프백 개발 서버의 HTTP 상태를 확인한다. Windows·원격 포트 조회와 프로세스 종료는 남아 있다.
+HP|작업공간 포트 검색·HTTP 확인·프로세스 종료|workspacePorts:*|projects,cli|Unix에서 작업공간의 사용자 소유 TCP 리스너를 찾아 루프백 HTTP 상태를 확인한다. macOS·Linux는 프로세스 식별자를 고정하고 작업공간·포트를 재검사한 뒤 SIGTERM을 보낸다. Windows와 원격 포트 관리는 남아 있다.
 HP|공유 파일과 폴더 탐색·읽기|files:read,readDir,stat|host,paired|허용한 루트의 목록, 메타데이터, 크기 제한이 있는 UTF-8 미리보기를 지원한다.
 HP|새 파일·디렉터리 생성과 조건부 텍스트 저장|files:createDir,createDirNoClobber,createFile,write,writeIfUnchanged|host,paired|별도 권한, 충돌 없는 생성, 서명 선행조건을 지원한다. 기존 파일의 대용량·바이너리 편집은 별도 작업이다.
 HP|공유 파일 복사·이름 변경·삭제와 내용 검색·감시|files:copy,delete,rename,search,searchPaths,watch,unwatch|host,paired|허가된 루트에서 문자열·경로를 검색한다. 파일 복사·삭제·이름 변경 및 변경 구독이 남아 있다.
@@ -103,7 +103,7 @@ HP|Jira 이슈·필드·전환·담당자·우선순위·댓글 관리|jira:addI
 HP|Jira 첨부 이미지·스트리밍·즐겨찾기·AI 요약|jira:attachmentImage,*GenerateIssueSummary,generateIssueSummary,getIssueStream,issueCommentsStream,listFavouriteFilters|jira,accounts|즐겨찾기 필터 및 이슈에 속한 첨부 목록을 조회하고, 크기와 이미지 형식을 확인해 이미지를 내려받는다. 스트리밍과 AI 요약이 남아 있다.
 HP|외부 서비스 인증 진단·대상 선택과 OAuth 연동|gitlab:diagnoseAuth jira:connect,disconnect,selectSite,testConnection linear:connect,disconnect,selectWorkspace,testConnection|accounts,jira,linear|선택된 네 서비스 계정으로 연결을 실제 요청해 확인할 수 있다. 대화형 OAuth 교환·갱신이 남아 있다.
 HP|Git 일괄 스테이징과 작업 중 상태 조회|git:bulkStage,bulkUnstage,conflictOperation,mutationInFlight|git,local|CLI에서 여러 경로를 한 번에 스테이징·해제한다. 원본의 비동기 변경 작업 상태 API는 없다.
-HP|커밋·파일의 호스팅 서비스 URL 만들기|git:remoteCommitUrl,remoteFileUrl|git-remote,git|GitHub·GitLab·Bitbucket의 origin을 해석해 고정 커밋·파일과 줄 범위 URL을 만든다. 그 밖의 호스팅 제품·주소 형식은 미검증이다.
+HY|커밋·파일의 호스팅 서비스 URL 만들기|git:remoteCommitUrl,remoteFileUrl|git-remote,git|원본이 지원하는 공개 GitHub·GitLab·Bitbucket에서 고정 커밋과 파일·줄 범위 링크를 만든다. HTTPS·SSH 별칭·SCP·단축 이름·Git 주소의 15개 입력에서 커밋·파일 결과 30개가 기준 구현과 일치했다. 체크아웃을 벗어난 경로는 거부한다.
 HP|GitHub 보조 조회와 첨부 업로드|github:listAssignableUsers,listLabels,prFileContents,prForBranch,rateLimit,uploadAttachment|github,gh-issue|담당자·라벨·할당량, 브랜치별 PR, PR의 원격 파일을 조회한다. 첨부 업로드가 남아 있다.
 HP|호스팅 서비스 통합 작업 항목 목록과 리포지터리 식별|github:countWorkItems,listWorkItems,repoSlug,repoUpstream,workItem,workItemByOwnerRepo,workItemDetails gitlab:listWorkItems|github,gitlab|선택한 GitHub 저장소·GitLab 프로젝트의 이슈와 리뷰를 함께 검색·집계하고 유형별로 조회한다. 서비스 간 집계, 전체 원본 쿼리 문법과 자동 upstream 대체가 남아 있다.
 HP|GitLab 이슈·MR 필드 수정과 담당자·라벨·할당량 조회|gitlab:listAssignableUsers,listLabels,rateLimit,updateIssue,updateMR,updateMRState|gitlab,gl-manage|이슈·MR 제목·본문·상태·라벨·담당자와 멤버·할당량을 처리한다. 담당자 변경은 숫자 ID 집합 기준이며 원본의 모든 변경 형식은 미검증이다.
@@ -128,7 +128,7 @@ HN|분산 오케스트레이션 연합·피어 메시지와 원격 런 제어|or
 HP|오케스트레이션 승인 게이트·질의·응답|orchestration:approvalAnswer,ask,gate*,reply,inbox|delegation,session|저장된 로컬 태스크에 소유자 승인을 요청하고 승인·거절과 실행 결과를 기록한다. 원격 피어 게이트와 실행 중 공급자 도구 승인이 남아 있다.
 HP|봇 그룹·토론 스레드와 작업 항목 보드 관리|bots:groups.*,items.*|session,items|로컬 그룹·멤버·토론 스레드와 답장, 태스크 보드의 상태·링크·스누즈를 관리한다. 호스트 간 토론과 첨부는 남아 있다.
 HP|봇 기억 편집·되돌리기와 공유 발행|bots:memory.*,share.*|session,memory|봇 기억을 추가·수정·삭제하고 개정 이력을 조회·복원한다. 작업 실행의 프롬프트에 적용한다. 외부 공유 검토·발행은 남아 있다.
-HP|봇 도구 카탈로그·Composio 연결·로그인|bots:tools.*,composio.*|composio,cli|Composio 툴킷·도구를 검색하고 스키마와 명시한 사용자의 비공유 연결 상태를 조회한다. 사용자와 인증 설정을 지정해 Composio 호스팅 로그인 링크를 발급한다. 실제 OAuth 승인, 연결 해제와 봇별 도구 선택·실행은 남아 있다.
+HP|봇 도구 카탈로그·Composio 연결·로그인|bots:tools.*,composio.*|composio,cli|툴킷·도구 검색, 사용자별 비공개 연결 조회·호스팅 로그인 링크·연결 해제와 봇·사용자별 도구 선택을 제공한다. 실제 OAuth 승인, 제공자 토큰 철회와 선택한 도구 실행은 남아 있다.
 HN|조직 내 봇 채택·외부 기본 봇과 계정 권한 관리|bots:slack.*,github.*,linear.*,connect.*,access.*|hooks,session|서명 이벤트 수신은 가능하다. Slack 앱 이양·GitHub/Linear 기본 봇·초대 권한 운영은 없다.
 HP|Google Workspace에서 메일·일정·문서·시트·Drive 관리|google:* bots:googleSetup.*|google,cli|환경에 지정한 액세스 토큰으로 Gmail·Calendar·Drive·Docs·Sheets·연락처를 다루는 CLI가 있다. 원본의 전체 작업·대화형 OAuth·계정 갱신과 실제 테넌트 검증이 남아 있다.
 HP|외부 커넥터로 회신·반응·Slack 미러 전송|connector:*|wake,hooks|로컬 소유자는 등록된 Slack 트리거의 내부 스레드에 답글을 보내거나 반응을 추가한다. Slack 미러, 다른 커넥터 발신과 실제 테넌트 검증이 남아 있다.
@@ -148,7 +148,7 @@ HP|SSH 대상 선택과 WSL 게스트 접근|ssh:* host:wsl.listDistros,wsl.isAv
 HN|관리 런타임·서버 설치·업데이트·복구와 레시피 VM 깨우기|managedRuntime:* managedServer:* runtimeEnvironment:*|host,build|별도 설치 도구와 제공 바이너리를 쓸 수 있다. 원본 관리 서버 감독·롤백·VM 준비 흐름이 없다.
 HN|기존 orcad 카탈로그·블롭·스냅샷의 트랜잭션 이전|orcad:migration.*|profiles,session|제한된 프로필·대화 가져오기와 별개인 원본 분할 카탈로그 이전 프로토콜이 없다.
 HP|서버 간 사용자 승인 요청과 허용 목록|pairedServerAsks:*|host,introductions|서로 키를 등록한 두 ruca 호스트는 봇·송신 세션을 지정해 소개를 주고받는다. 수신자는 한 번 승인·거절·봇별 허용과 철회를 저장한다. 원본 서버와의 요청 형식 호환성은 미검증이다.
-HN|Orca 클라우드 계정 로그인·조직 선택과 세션 구독|orcaAccount:*|host,accounts|관리자가 제공하는 자격 증명과 로컬 계정 참조는 사용한다. 원본 조직 로그인과 구독 서비스는 없다.
+HP|Orca 클라우드 계정 로그인·조직 선택과 세션 구독|orcaAccount:*|host,accounts|운영자가 지정한 OIDC 발급자에서 기기 인증으로 로그인하고 서명한 조직 목록을 확인해 계정·조직을 선택한다. 로컬 상태 감시·취소·로그아웃을 지원한다. Orca Cloud 전용 클라이언트 등록, 원격 구독과 커넥터 권한은 남아 있다.
 HP|작업공간 정리·오래된 이력 용량 확인과 회수|workspaceCleanup:codexHistoryDiskUsage,preview,releaseCodexHistoryDiskUsage,report,runNow,scan|projects,cli|보관된 Git 체크아웃의 크기와 제거 조건을 검사하고 명시한 HEAD로 제거한다. Codex 세션·보관 이력의 파일 수와 크기를 조회한다. 미저장 편집기 조합, 자동 회수·이력 삭제는 남아 있다.
 HP|호스트 사용량 통계·메모리 진단과 환경 검사|usage:* diagnostics:* environment:*|cli,usage|ruca doctor가 OS·CPU·도구·프로필과 등록한 체크아웃의 매니페스트를 확인한다. 호스트 사용량 추세·메모리 스냅샷과 정리 정책이 남아 있다.
 HP|관리 스킬 탐색·설치·공유와 번들 업데이트|skills:*|skills,cli|등록된 작업공간에서 로컬 스킬 번들을 검사·설치·갱신·제거하고 상태를 확인한다. 해시를 검사해 사용자가 편집한 파일을 보호한다. 원격 카탈로그·공유와 청크 업로드는 남아 있다.
