@@ -1,5 +1,9 @@
 use crate::foreground_command;
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::PtySize;
+#[cfg(unix)]
+use portable_pty::{Child, CommandBuilder, MasterPty, native_pty_system};
+#[cfg(windows)]
+mod windows;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::num::NonZeroU16;
@@ -10,8 +14,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 pub struct PtySession {
+    #[cfg(unix)]
     master: Box<dyn MasterPty + Send>,
+    #[cfg(windows)]
+    master: windows::Console,
+    #[cfg(unix)]
     child: Box<dyn Child + Send + Sync>,
+    #[cfg(windows)]
+    child: windows::Process,
     input: SyncSender<Vec<u8>>,
     screen: Arc<Mutex<vt100::Parser<Replies>>>,
     io_error: Arc<Mutex<Option<String>>>,
@@ -62,53 +72,50 @@ impl PtySession {
         #[cfg(unix)]
         let inherit_cwd = cwd == Path::new(".");
         let command = foreground_command(cwd, argv)?;
-        let cwd = command.get_current_dir().unwrap_or(cwd);
-        #[cfg(unix)]
-        let mut builder = {
-            // portable-pty falls back to HOME if cwd disappears. Fail closed in the child.
-            let mut builder = CommandBuilder::new("/bin/sh");
-            if inherit_cwd {
-                // The detached worker already holds the launch directory, even across a rename.
-                builder.cwd(".");
-                builder.args(["-c", r#"exec "$@""#, "orca"]);
-                builder.arg(
-                    argv.first()
-                        .map_or(command.get_program(), |program| program.as_os_str()),
-                );
-            } else {
-                builder.cwd("/");
-                builder.args(["-c", r#"cd "$1" || exit 1; shift; exec "$@""#, "orca"]);
-                builder.arg(cwd);
-                builder.arg(command.get_program());
-            }
-            builder
-        };
-        #[cfg(windows)]
-        let mut builder = {
-            let mut builder = CommandBuilder::new(command.get_program());
-            builder.cwd(cwd);
-            builder
-        };
-        builder.args(command.get_args());
-        for (key, val) in command.get_envs() {
-            if let Some(val) = val {
-                builder.env(key, val);
-            }
-        }
-        builder.env("TERM", "xterm-256color");
-        builder.env("COLORTERM", "truecolor");
         let size = PtySize::default();
-        let pair = native_pty_system()
-            .openpty(size)
-            .map_err(io::Error::other)?;
         let closing = Arc::new(AtomicBool::new(false));
-        #[cfg(unix)]
-        let (mut reader, mut writer) = unix::streams(&*pair.master, &closing)?;
         #[cfg(windows)]
-        let (mut reader, mut writer) = (
-            pair.master.try_clone_reader().map_err(io::Error::other)?,
-            pair.master.take_writer().map_err(io::Error::other)?,
-        );
+        let (master, child, mut reader, mut writer) = windows::open(&command, size)?;
+        #[cfg(unix)]
+        let (master, child, mut reader, mut writer) = {
+            let cwd = command.get_current_dir().unwrap_or(cwd);
+            let mut builder = {
+                // portable-pty falls back to HOME if cwd disappears. Fail closed in the child.
+                let mut builder = CommandBuilder::new("/bin/sh");
+                if inherit_cwd {
+                    // The detached worker already holds the launch directory, even across a rename.
+                    builder.cwd(".");
+                    builder.args(["-c", r#"exec "$@""#, "orca"]);
+                    builder.arg(
+                        argv.first()
+                            .map_or(command.get_program(), |program| program.as_os_str()),
+                    );
+                } else {
+                    builder.cwd("/");
+                    builder.args(["-c", r#"cd "$1" || exit 1; shift; exec "$@""#, "orca"]);
+                    builder.arg(cwd);
+                    builder.arg(command.get_program());
+                }
+                builder
+            };
+            builder.args(command.get_args());
+            for (key, val) in command.get_envs() {
+                if let Some(val) = val {
+                    builder.env(key, val);
+                }
+            }
+            builder.env("TERM", "xterm-256color");
+            builder.env("COLORTERM", "truecolor");
+            let pair = native_pty_system()
+                .openpty(size)
+                .map_err(io::Error::other)?;
+            let (reader, writer) = unix::streams(&*pair.master, &closing)?;
+            let child = pair
+                .slave
+                .spawn_command(builder)
+                .map_err(io::Error::other)?;
+            (pair.master, child, reader, writer)
+        };
         let (input, rx) = mpsc::sync_channel::<Vec<u8>>(16);
         let parser = vt100::Parser::new_with_callbacks(
             NonZeroU16::new(size.rows).unwrap(),
@@ -118,14 +125,9 @@ impl PtySession {
         );
         let screen = Arc::new(Mutex::new(parser));
         let io_error = Arc::new(Mutex::new(None));
-        let child = pair
-            .slave
-            .spawn_command(builder)
-            .map_err(io::Error::other)?;
-        drop(pair.slave);
         let output_finished = Arc::new(AtomicBool::new(false));
         let session = Self {
-            master: pair.master,
+            master,
             child,
             input,
             screen: screen.clone(),
