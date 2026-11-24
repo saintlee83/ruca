@@ -19,20 +19,20 @@ struct StableDir {
     _leases: Vec<std::fs::File>,
 }
 impl StableDir {
-    fn open(real: &Path, handle: &Handle) -> Result<Self, Fault> {
+    fn open(real: &Path, file: &fs::File) -> Result<Self, Fault> {
         #[cfg(target_os = "linux")]
         let path = {
             use std::os::fd::AsRawFd;
             PathBuf::from(format!(
                 "/proc/{}/fd/{}",
                 std::process::id(),
-                handle.as_file().as_raw_fd()
+                file.as_raw_fd()
             ))
         };
         #[cfg(target_os = "macos")]
         let path = {
             use std::os::unix::fs::MetadataExt;
-            let m = handle.as_file().metadata().map_err(|_| DENIED)?;
+            let m = file.metadata().map_err(|_| DENIED)?;
             PathBuf::from(format!("/.vol/{}/{}", m.dev(), m.ino()))
         };
         #[cfg(windows)]
@@ -62,7 +62,9 @@ impl StableDir {
         return Err(LOCAL);
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         {
-            if identity(real)? != *handle || identity(&path)? != *handle {
+            let pinned =
+                Handle::from_file(file.try_clone().map_err(|_| DENIED)?).map_err(|_| DENIED)?;
+            if identity(real)? != pinned || identity(&path)? != pinned {
                 return Err(DENIED);
             }
             Ok(Self {
@@ -174,11 +176,7 @@ impl View {
         Ok(Self {
             common,
             git,
-            work: StableDir::open(
-                &pin.share.path,
-                &Handle::from_file(pin.share.directory().try_clone().map_err(|_| BAD)?)
-                    .map_err(|_| BAD)?,
-            )?,
+            work: StableDir::open(&pin.share.path, pin.share.directory())?,
         })
     }
     pub(super) fn path(&self) -> &Path {
