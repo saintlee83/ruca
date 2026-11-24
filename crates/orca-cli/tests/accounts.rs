@@ -405,7 +405,7 @@ fn gitlab_credentials_stay_with_the_selected_named_host_and_repository() {
                 .iter()
                 .any(|s| s.contains("ambient-canary") || s.contains("selected-canary"))
         );
-        serde_json::from_str::<Value>(&text).unwrap()
+        serde_json::from_str::<Value>(if ok { &text } else { &err }).unwrap()
     };
     let path = repo.to_str().unwrap();
     run(&repo, &["repo", "add", "--path", path], false, true);
