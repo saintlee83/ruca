@@ -51,6 +51,14 @@ enum Action {
     Activity,
     Projects,
     ProjectSetups,
+    /// Check WSL status on the paired host.
+    HostWslAvailable,
+    /// Read registered WSL distribution names from the paired host.
+    HostWslDistros,
+    /// Read explicitly registered SSH destinations on the paired host.
+    SshTargets,
+    /// Read the names and IDs of registered SSH destinations.
+    SshTargetSummaries,
     GitAvailable,
     References {
         #[arg(long)]
@@ -633,6 +641,10 @@ async fn run(cli: Cli) -> Result<bool> {
             archived: include_archived,
             limit,
         },
+        Action::HostWslAvailable => RuntimeRequest::HostWslAvailable,
+        Action::HostWslDistros => RuntimeRequest::HostWslDistros,
+        Action::SshTargets => RuntimeRequest::SshTargets,
+        Action::SshTargetSummaries => RuntimeRequest::SshTargetSummaries,
         Action::GitAvailable => RuntimeRequest::GitAvailable,
         Action::Repository { selector } => RuntimeRequest::Repository { selector },
         Action::Worktree { selector } => RuntimeRequest::Worktree { selector },

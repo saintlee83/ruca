@@ -15,6 +15,38 @@ pub(super) fn executable() -> Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_wide(&buffer[..count])).join("wsl.exe"))
 }
 
+pub(super) fn is_available() -> Result<bool> {
+    use std::{
+        process::{Command, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+    let mut child = match Command::new(executable()?)
+        .arg("--status")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e).context("Could not query system WSL status"),
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status.success()),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(40)),
+            result => {
+                let _ = child.kill();
+                child.wait()?;
+                result?;
+                anyhow::bail!("WSL status query timed out");
+            }
+        }
+    }
+}
+
 pub(super) fn registrations() -> Result<Vec<Distribution>> {
     let key = match RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Lxss")

@@ -173,6 +173,38 @@ pub(super) fn query(
 ) -> Result<Value, Fault> {
     let p = params.as_object().ok_or(INVALID)?;
     match method {
+        "host.wsl.isAvailable" if p.is_empty() => orca_remote::wsl::is_available()
+            .map(Value::Bool)
+            .map_err(|_| ("internal_error", "Could not query system WSL status")),
+        "host.wsl.listDistros" if p.is_empty() => orca_remote::wsl::registered_names()
+            .map(|names| json!(names))
+            .map_err(|_| ("internal_error", "Could not read WSL registrations")),
+        "ssh.listTargets" | "ssh.listTargetSummaries" if p.is_empty() => {
+            let mut targets = Vec::new();
+            for (name, env) in store
+                .environments()
+                .map_err(|_| ("internal_error", "Could not read registered environments"))?
+            {
+                let Some(address) = env.ssh else { continue };
+                let mut target = json!({"id":name, "label":name});
+                if method == "ssh.listTargets" {
+                    let (host, port, username) = orca_remote::ssh::registered_address(&address)
+                        .ok_or(("internal_error", "Invalid registered SSH destination"))?;
+                    target["username"] = username.into();
+                    target["port"] = port.unwrap_or(22).into();
+                    if !address.starts_with("ssh://") {
+                        target["configHost"] = json!(host);
+                    }
+                    target["host"] = host.into();
+                }
+                targets.push(target);
+            }
+            Ok(json!({"targets":targets}))
+        }
+        "host.wsl.isAvailable"
+        | "host.wsl.listDistros"
+        | "ssh.listTargets"
+        | "ssh.listTargetSummaries" => Err(INVALID),
         "status.get" => {
             if p.get("probe").is_some_and(|v| !v.is_boolean()) {
                 return Err(INVALID);

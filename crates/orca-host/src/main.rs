@@ -57,6 +57,9 @@ struct Args {
     /// Allow runtime clients to query issue and review links attached to registered worktrees.
     #[arg(long)]
     share_references: bool,
+    /// Allow runtime clients to list this host's registered SSH targets and WSL distributions.
+    #[arg(long)]
+    share_host_targets: bool,
     /// Share locally published artifact snapshots in this active, registered worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_artifacts: Vec<PathBuf>,
@@ -124,6 +127,7 @@ enum Action {
 }
 
 struct Host {
+    share_host_targets: bool,
     key: KeyPair,
     token: String,
     id: String,
@@ -538,6 +542,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     return activity::list(&worker.store)
                         .map_err(|_| ("internal_error", "Could not read local activity"));
                 }
+                if matches!(
+                    method.as_str(),
+                    "host.wsl.isAvailable"
+                        | "host.wsl.listDistros"
+                        | "ssh.listTargets"
+                        | "ssh.listTargetSummaries"
+                ) && (caller.is_some() || !worker.share_host_targets)
+                {
+                    return Err(shares::DENIED);
+                }
                 if matches!(method.as_str(), "reference.list" | "reference.find")
                     && (caller.is_some() || !worker.share_references)
                 {
@@ -722,6 +736,7 @@ async fn main() -> Result<()> {
         terminals,
         terminal_controls,
         share_activity: args.share_activity,
+        share_host_targets: args.share_host_targets,
         share_references: args.share_references,
         persistent_identity: args.identity_file.is_some(),
         devices: Mutex::new(devices),

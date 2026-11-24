@@ -30,6 +30,30 @@ pub fn distributions() -> Result<Vec<Distribution>> {
     }
 }
 
+/// Registered user distribution names on the host reporting its capabilities.
+pub fn registered_names() -> Result<Vec<String>> {
+    #[cfg(windows)]
+    {
+        Ok(distributions()?.into_iter().map(|row| row.name).collect())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(Vec::new())
+    }
+}
+
+/// Whether the system WSL installation answers its status command.
+pub fn is_available() -> Result<bool> {
+    #[cfg(windows)]
+    {
+        windows::is_available()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(false)
+    }
+}
+
 #[cfg(any(windows, test))]
 fn valid_name(name: &str) -> bool {
     !name.is_empty()

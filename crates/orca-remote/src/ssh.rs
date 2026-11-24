@@ -55,6 +55,16 @@ fn destination(input: &str) -> Option<(String, Option<u16>)> {
     ))
 }
 
+/// Address saved for a registered target, before OpenSSH applies config aliases.
+pub fn registered_address(input: &str) -> Option<(String, Option<u16>, String)> {
+    let (destination, port) = destination(input)?;
+    let (user, host) = destination.rsplit_once('@').unwrap_or(("", &destination));
+    if host.is_empty() {
+        return None;
+    }
+    Some((host.to_owned(), port, user.to_owned()))
+}
+
 pub fn valid_alias(input: &str) -> bool {
     destination(input).is_some()
 }

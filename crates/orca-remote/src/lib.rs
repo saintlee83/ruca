@@ -81,6 +81,14 @@ pub enum RuntimeRequest {
     Catalog(Query),
     Projects,
     ProjectSetups,
+    /// Check WSL status on the paired host.
+    HostWslAvailable,
+    /// Read registered WSL distribution names from the paired host.
+    HostWslDistros,
+    /// Read explicitly registered SSH destinations on the paired host.
+    SshTargets,
+    /// Read the names and IDs of registered SSH destinations.
+    SshTargetSummaries,
     GitAvailable,
     References {
         worktree: String,
@@ -406,6 +414,10 @@ impl RuntimeRequest {
                 }
                 ("reference.find", Some(p))
             }
+            Self::HostWslAvailable => ("host.wsl.isAvailable", None),
+            Self::HostWslDistros => ("host.wsl.listDistros", None),
+            Self::SshTargets => ("ssh.listTargets", None),
+            Self::SshTargetSummaries => ("ssh.listTargetSummaries", None),
             Self::GitAvailable => ("repo.gitAvailable", None),
             Self::Repository { selector } => {
                 ("repo.show", Some(serde_json::json!({"repo":selector})))

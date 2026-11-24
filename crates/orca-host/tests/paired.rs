@@ -27,6 +27,20 @@ fn start(
     grants: &[(&str, &Path)],
 ) -> Result<Host> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    if share {
+        command.arg("--share-activity");
+    }
+    start_command(command, home, addr, runtime, mobile, grants)
+}
+
+fn start_command(
+    mut command: Command,
+    home: &Path,
+    addr: &str,
+    runtime: &Path,
+    mobile: Option<&Path>,
+    grants: &[(&str, &Path)],
+) -> Result<Host> {
     command
         .env("RUCA_HOME", home)
         .args(["--listen", addr, "--identity-file"])
@@ -35,9 +49,6 @@ fn start(
         .arg(runtime);
     for (flag, path) in grants {
         command.arg(flag).arg(path);
-    }
-    if share {
-        command.arg("--share-activity");
     }
     if let Some(mobile) = mobile {
         command.arg("--mobile-pairing-file").arg(mobile);
@@ -1431,3 +1442,6 @@ mod terminal_reconnect;
 
 #[path = "paired/introductions.rs"]
 mod introductions;
+
+#[path = "paired/host_targets.rs"]
+mod host_targets;

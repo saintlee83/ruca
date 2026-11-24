@@ -319,3 +319,20 @@ Use `--share-references` at host startup to allow runtime clients to read manual
 Pass `--share-artifacts WORKTREE` for each active registered worktree whose published HTML and Markdown snapshots a paired runtime can read. The grant exposes `artifacts.list`, `artifacts.show` and `artifacts.readChunk`. A revoked document, stale revision, retired credential or inactive worktree prevents subsequent reads. The local administrator publishes, updates and revokes documents with `ruca artifact`. [Commands and access model](../orca-artifacts/README.md)
 
 To select a port directly, use `--ssh ssh://user@hostname:2222` or save the same destination in `ruca environment add` or `edit`. Bracket IPv6 literals, for example `ssh://user@[::1]:2222`. OpenSSH loads the configured identity and requires a trusted host key for that host and port.
+
+### Read the paired host's registered targets
+
+Start `ruca-host --pairing-file /private/path/runtime.link --share-host-targets` on the host, then use a runtime pairing link with the read-only queries below.
+
+```sh
+ruca-remote --pairing-file /private/path/runtime.link ssh-targets
+ruca-remote --pairing-file /private/path/runtime.link ssh-target-summaries
+ruca-remote --pairing-file /private/path/runtime.link host-wsl-available
+ruca-remote --pairing-file /private/path/runtime.link host-wsl-distros
+```
+
+`ssh.listTargets` reports environments saved with `ruca environment add --ssh`. Each environment name is its selector and label. Rows include the saved host or OpenSSH alias, the explicit port or default 22, and the saved username, if specified. OpenSSH can override defaults when it subsequently connects. `ssh.listTargetSummaries` returns just the IDs and labels. The queries read the current registry without contacting any SSH server.
+
+`host.wsl.isAvailable` returns a boolean from the Windows system WSL status command. `host.wsl.listDistros` reads the current user's registered distribution names, filtering internal Docker entries. On macOS and Linux the responses are `false` and `[]`. The existing `ruca-remote wsl-list` command reads registrations on the Windows client itself. Mobile credentials and hosts started without the sharing option cannot list these targets.
+
+The paired integration test exercises the four queries, live catalog edits, disabled sharing and mobile credential scope. The Windows registry and status functions also ran under Wine against an isolated Lxss registry and a System32 test executable. That fixture covered distribution filtering, a missing executable, successful and failed status, and timeout. Native WSL service behavior still needs verification on Windows.
