@@ -103,8 +103,11 @@ jobs:
         run: |
           arch=$(uname -m)
           case "$arch" in arm64) target=aarch64-apple-ios-sim;; x86_64) target=x86_64-apple-ios;; esac
-          rustup toolchain install 1.95.0 --profile minimal --target "$target"
+          rustup toolchain install 1.95.0 --profile minimal --target "$target" --target aarch64-apple-ios
           ./packaging/mobile.sh ios-simulator
+          # The simulator Keychain needs Xcode's simulated application identity.
+          xcrun otool -l "target/ios-simulator/$arch/ruca.app/ruca" |
+            awk '$1 == "sectname" && $2 == "__entitlements" { found = 1 } END { exit !found }'
           udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for runtime, devices in json.load(sys.stdin)["devices"].items() if ".iOS-" in runtime for d in devices if d["name"].startswith("iPhone")))')
           xcrun simctl boot "$udid" || xcrun simctl bootstatus "$udid" -b
           xcrun simctl bootstatus "$udid" -b
@@ -114,4 +117,11 @@ jobs:
         with:
           name: ruca-mobile-ios-simulator
           path: target/dist/*-ios-simulator-*.zip
+          if-no-files-found: error
+      - name: Build unsigned iPhone Release
+        run: ./packaging/mobile.sh ios-device
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ruca-mobile-ios-device-unsigned
+          path: target/dist/*-ios-device-*-unsigned.zip
           if-no-files-found: error

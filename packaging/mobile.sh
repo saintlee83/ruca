@@ -34,17 +34,28 @@ with zipfile.ZipFile(sys.argv[1]) as bundle:
         sys.exit("Expected an unsigned Android App Bundle")
 PY
     ;;
-ios-simulator)
-    arch=$(uname -m)
-    xcrun --sdk iphonesimulator --show-sdk-path >/dev/null
-    product="$target/ios-simulator/$arch"
+ios-simulator|ios-device)
+    if [ "$1" = ios-simulator ]; then
+        arch=$(uname -m)
+        sdk=iphonesimulator
+        configuration=Debug
+        signing=YES
+        name="ruca-mobile-$version-ios-simulator-$arch.zip"
+    else
+        arch=arm64
+        sdk=iphoneos
+        configuration=Release
+        signing=NO
+        name="ruca-mobile-$version-ios-device-$arch-unsigned.zip"
+    fi
+    xcrun --sdk "$sdk" --show-sdk-path >/dev/null
+    product="$target/$1/$arch"
     xcodebuild -project crates/orca-mobile/ios/ruca.xcodeproj -target ruca \
-        -configuration Debug -sdk iphonesimulator ARCHS="$arch" ONLY_ACTIVE_ARCH=YES \
-        CODE_SIGNING_ALLOWED=NO OBJROOT="$target/ios-objects/$arch" CONFIGURATION_BUILD_DIR="$product" build
-    name="ruca-mobile-$version-ios-simulator-$arch.zip"
+        -configuration "$configuration" -sdk "$sdk" ARCHS="$arch" ONLY_ACTIVE_ARCH=YES \
+        CODE_SIGNING_ALLOWED="$signing" OBJROOT="$target/ios-objects/$sdk-$arch" CONFIGURATION_BUILD_DIR="$product" build
     ditto -c -k --keepParent "$product/ruca.app" "$stage/$name"
     ;;
-*) echo 'Usage: packaging/mobile.sh {android|android-bundle} [Gradle options] | ios-simulator' >&2; exit 2;;
+*) echo 'Usage: packaging/mobile.sh {android|android-bundle} [Gradle options] | ios-simulator | ios-device' >&2; exit 2;;
 esac
 mv "$stage/$name" "$dist/$name"
 echo "$dist/$name"

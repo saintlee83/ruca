@@ -19,6 +19,7 @@
 | 오프라인 사용·빌드 가이드 | `python3 docs/build.py` | `target/guide/index.html`, `target/dist/ruca-guide-<버전>.zip` |
 | Android APK | `./packaging/mobile.sh android` | `target/dist/ruca-mobile-<버전>-debug.apk` |
 | Android 릴리스 App Bundle | `./packaging/mobile.sh android-bundle` | `target/dist/ruca-mobile-<버전>-unsigned.aab` |
+| iOS 기기용 릴리스 | `./packaging/mobile.sh ios-device` | `target/dist/ruca-mobile-<버전>-ios-device-arm64-unsigned.zip` |
 | iOS 시뮬레이터 | `./packaging/mobile.sh ios-simulator` | `target/ios-simulator/<아키텍처>/ruca.app`과 `target/dist/`의 ZIP |
 
 Windows 실행 파일에는 `.exe`가 붙습니다. 내부 Cargo 패키지는 기존 `orca-*` 이름을 사용하고, 설치할 실행 파일과 배포 아카이브에는 `ruca` 이름을 사용합니다. 각 빌드 명령이 선택하는 패키지는 저장소의 Cargo 별칭에 정의돼 있습니다. 특정 기능만 검사할 때는 `cargo test --locked -p orca-workspace`처럼 패키지를 선택하면 됩니다. [Cargo 별칭](.cargo/config.toml) · [워크스페이스 정의](Cargo.toml)

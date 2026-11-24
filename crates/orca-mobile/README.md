@@ -47,3 +47,5 @@ cargo test --locked -p orca-mobile -p orca-remote -p orca-host
 ```
 
 The host tests exercise mobile pairing, ticket replacement, reconnecting to a restarted host and revocation over real loopback WebSockets. Mobile tests check the private credential boundary, HTML escaping and recovery from an unreadable record. [Mobile build workflow](../../.github/workflows/mobile.yml)
+
+Run `./packaging/mobile.sh ios-simulator` for a Debug simulator ZIP. Xcode signs the app locally so the simulator Keychain can store paired hosts. Run `./packaging/mobile.sh ios-device` for an unsigned arm64 Release app ZIP. Both commands write to `target/dist/`. Installing on a physical device requires signing and provisioning for that device.
