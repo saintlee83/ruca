@@ -83,7 +83,16 @@ fn present(path: &Path) -> io::Result<bool> {
     }
 }
 fn sync_dir(dir: &Dir) -> io::Result<()> {
-    dir.try_clone()?.into_std_file().sync_all()
+    // cap-std can hold a Linux O_PATH directory. Reopen "." through that handle
+    // with read access for fsync while keeping the exact same directory.
+    use rustix::fs::{Mode, OFlags, fsync, openat};
+    let readable = openat(
+        dir,
+        ".",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    Ok(fsync(readable)?)
 }
 fn rename(source: &Dir, name: &str, to: &Dir, new: &str) -> io::Result<()> {
     Ok(rustix::fs::renameat_with(

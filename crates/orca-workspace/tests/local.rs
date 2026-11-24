@@ -696,8 +696,8 @@ fn managed_removal_keeps_both_sides_of_a_replacement_and_restores_only_the_bound
         pin,
     )?;
     let count = Cell::new(0);
-    assert!(
-        plan.detach(&store, || {
+    let interruption = plan
+        .detach(&store, || {
             count.set(count.get() + 1);
             if count.get() == 2 {
                 let status = plan.describe(&store)?;
@@ -709,9 +709,8 @@ fn managed_removal_keeps_both_sides_of_a_replacement_and_restores_only_the_bound
             }
             Ok(())
         })
-        .is_err()
-    );
-    assert_eq!(count.get(), 2);
+        .unwrap_err();
+    assert_eq!(count.get(), 2, "{interruption}");
     let retained = Recovery::read(&store, instance)?;
     let status = retained.describe(&store)?;
     assert_eq!(status["catalogStillOwnsInstance"], true);
