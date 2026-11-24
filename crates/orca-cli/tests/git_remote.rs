@@ -440,7 +440,11 @@ fn discard_restores_only_selected_index_contents_and_at_risk_compares_the_main_c
     {
         use std::os::unix::fs::symlink;
         fs::write(managed.join(".env.back"), "only here").unwrap();
-        symlink(managed.join(".env.back"), repo.local.join(".env.back")).unwrap();
+        symlink(
+            orca_workspace::canonical_path(&managed.join(".env.back")).unwrap(),
+            repo.local.join(".env.back"),
+        )
+        .unwrap();
         fs::write(managed.join(".env.copy"), "saved").unwrap();
         symlink(".env.identical", repo.local.join(".env.copy")).unwrap();
         let classified: Value =
