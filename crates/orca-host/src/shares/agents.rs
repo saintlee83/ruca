@@ -145,10 +145,10 @@ impl Shares {
                 "Could not read terminal agent preferences",
             )
         })?;
-        if let Some(share) = grant {
-            if !resolve()?.is_some_and(|current| std::ptr::eq(current, share)) {
-                return Err(DENIED);
-            }
+        if let Some(share) = grant
+            && !resolve()?.is_some_and(|current| std::ptr::eq(current, share))
+        {
+            return Err(DENIED);
         }
         Ok(json!({"agents":agents,"settings":settings}))
     }
