@@ -74,7 +74,7 @@ pub struct Store {
     directory: PathBuf,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Catalog {
     version: u32,
@@ -185,18 +185,7 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 return Ok(Catalog {
                     version: 1,
-                    projects: vec![],
-                    migrations: BTreeMap::new(),
-                    groups: BTreeMap::new(),
-                    repo_settings: BTreeMap::new(),
-                    references: BTreeMap::new(),
-                    metadata: BTreeMap::new(),
-                    selected: None,
-                    archived: BTreeMap::new(),
-                    appearance: Appearance::default(),
-                    plugins_disabled: false,
-                    environments: BTreeMap::new(),
-                    accounts: BTreeMap::new(),
+                    ..Catalog::default()
                 });
             }
             Err(e) => return Err(e),
