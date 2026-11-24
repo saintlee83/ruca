@@ -434,3 +434,33 @@ fn retired_names_refuse_linked_managed_parent_without_creating_outside_checkout(
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn retired_names_distinguish_physical_namespaces_that_differ_only_by_case() -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let d = tempdir()?;
+    let store = Store::new(d.path().join("profile"));
+    let mut rows = vec![];
+    for suffix in ["one/Harbor", "two/harbor"] {
+        let repo = d.path().join(suffix);
+        fs::create_dir_all(&repo)?;
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["commit", "--allow-empty", "-m", "fixture"]);
+        let project = store.add_as(&repo, ProjectKind::Git)?;
+        let w = store.create_named_automatically(&project, None, None, &Default::default())?;
+        rows.push((project, w));
+    }
+    let first = rows[0].1.path.parent().unwrap().metadata()?;
+    let second = rows[1].1.path.parent().unwrap().metadata()?;
+    let same = (first.dev(), first.ino()) == (second.dev(), second.ino());
+    for (project, w) in rows {
+        let names = store.retired_names(&project, &Default::default())?;
+        let reserved = names["retiredNamesByRepo"][project.runtime_id()]
+            .as_array()
+            .unwrap();
+        assert_eq!(reserved.len(), if same { 2 } else { 1 });
+        assert!(reserved.contains(&serde_json::json!(w.branch.unwrap())));
+    }
+    Ok(())
+}

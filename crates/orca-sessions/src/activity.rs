@@ -196,6 +196,9 @@ pub fn remembered_worktree_names(
         return Ok(names);
     }
     let parent = store.retirement_root(project)?;
+    let managed = parent
+        .parent()
+        .expect("managed path includes a project name");
     // The stored cwd is already canonical. Do not resolve a replaced managed parent: its
     // new target could be an unrelated directory whose session basenames are private.
     visit_profile(profile, false, |s, _| {
@@ -203,8 +206,13 @@ pub fn remembered_worktree_names(
             s.db.query_row("SELECT cwd FROM session", [], |r| r.get(0))
                 .map_err(db_err)?;
         let path = PathBuf::from(serde_json::from_slice::<OsString>(&cwd)?);
-        if let Ok(rel) = path.strip_prefix(&parent)
-            && let Some(std::path::Component::Normal(leaf)) = rel.components().next()
+        let Ok(rel) = path.strip_prefix(managed) else {
+            return Ok(());
+        };
+        let mut parts = rel.components();
+        if let Some(std::path::Component::Normal(namespace)) = parts.next()
+            && let Some(std::path::Component::Normal(leaf)) = parts.next()
+            && store.same_retirement_namespace(project, namespace)?
             && let Some(name) = leaf.to_str()
         {
             let name = name.to_lowercase();

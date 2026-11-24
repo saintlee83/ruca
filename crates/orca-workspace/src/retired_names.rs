@@ -90,6 +90,11 @@ impl Registry {
         }
     }
 }
+fn directory_id(dir: &Dir) -> io::Result<(u64, u64)> {
+    let m = dir.dir_metadata()?;
+    Ok((m.dev(), m.ino()))
+}
+
 impl Store {
     pub fn retirement_root(&self, p: &Project) -> io::Result<PathBuf> {
         Ok(canonical_path(&self.directory)?.join("worktrees").join(
@@ -119,13 +124,65 @@ impl Store {
         Ok(dir)
     }
 
-    fn name_namespace(&self, p: &Project) -> io::Result<String> {
-        Ok(self
-            .retirement_root(p)?
+    /// A case-only alias counts only when the two names open the same managed directory.
+    pub fn same_retirement_namespace(
+        &self,
+        p: &Project,
+        other: &std::ffi::OsStr,
+    ) -> io::Result<bool> {
+        let root = self.retirement_root(p)?;
+        let name = root.file_name().expect("managed root includes a name");
+        if name == other {
+            return Ok(true);
+        }
+        let (Some(name), Some(other)) = (name.to_str(), other.to_str()) else {
+            return Ok(false);
+        };
+        if name.to_lowercase() != other.to_lowercase()
+            || Path::new(other).file_name() != Some(std::ffi::OsStr::new(other))
+        {
+            return Ok(false);
+        }
+        let profile = Dir::open_ambient_dir(
+            canonical_path(&self.directory)?,
+            cap_std::ambient_authority(),
+        )?;
+        let Ok(managed) = profile.open_dir_nofollow("worktrees") else {
+            return Ok(false);
+        };
+        let Ok(original) = managed
+            .open_dir_nofollow(name)
+            .and_then(|d| directory_id(&d))
+        else {
+            return Ok(false);
+        };
+        Ok(managed
+            .open_dir_nofollow(other)
+            .and_then(|d| directory_id(&d))
+            .is_ok_and(|id| id == original))
+    }
+    fn name_namespace(
+        &self,
+        p: &Project,
+        registries: &BTreeMap<String, Registry>,
+    ) -> io::Result<String> {
+        let root = self.retirement_root(p)?;
+        let name = root
             .file_name()
             .and_then(|s| s.to_str())
-            .ok_or_else(|| invalid("Expected a UTF-8 managed worktree parent"))?
-            .to_lowercase())
+            .ok_or_else(|| invalid("Expected a UTF-8 managed worktree parent"))?;
+        if !registries.contains_key(name) {
+            let folded = name.to_lowercase();
+            for key in registries
+                .keys()
+                .filter(|other| other.to_lowercase() == folded)
+            {
+                if self.same_retirement_namespace(p, key.as_ref())? {
+                    return Ok(key.clone());
+                }
+            }
+        }
+        Ok(name.to_owned())
     }
 
     /// Original RPC registry maps, keyed by the current project ID. Explicit names never expire.
@@ -146,7 +203,7 @@ impl Store {
         if p.kind == ProjectKind::Git {
             registry = c
                 .retired_worktree_names
-                .get(&self.name_namespace(p)?)
+                .get(&self.name_namespace(p, &c.retired_worktree_names)?)
                 .cloned()
                 .unwrap_or_default();
             registry.remember(remembered);
@@ -176,7 +233,6 @@ impl Store {
             ));
         }
         let root = self.retirement_root(p)?;
-        let namespace = self.name_namespace(p)?;
         let settings = self.repo_settings(&p.path)?;
         if preset.is_some_and(|n| !settings.sparse_presets.contains_key(n)) {
             return Err(invalid("Unknown sparse preset"));
@@ -213,14 +269,10 @@ impl Store {
             }
         }
         let parent = self.open_name_parent(p, true)?;
-        let identity = |dir: &Dir| -> io::Result<(u64, u64)> {
-            let m = dir.dir_metadata()?;
-            Ok((m.dev(), m.ino()))
-        };
-        let original = identity(&parent)?;
+        let original = directory_id(&parent)?;
         let same_parent = || {
             self.open_name_parent(p, false)
-                .and_then(|dir| identity(&dir))
+                .and_then(|d| directory_id(&d))
                 .is_ok_and(|id| id == original)
         };
         for entry in parent.entries()? {
@@ -231,7 +283,7 @@ impl Store {
         let start = uuid::Uuid::new_v4().as_u128() as usize % POOL.len();
         // Commit the claim before Git can create a cwd. A killed creator can spend one unused
         // name, but another operator will never be handed a cwd with an ambiguous history.
-        let name = self.change_catalog(|c| {
+        let (namespace, name) = self.change_catalog(|c| {
             if !c
                 .projects
                 .iter()
@@ -242,6 +294,7 @@ impl Store {
             {
                 return Err(invalid("Choose an active registered Git project"));
             }
+            let namespace = self.name_namespace(p, &c.retired_worktree_names)?;
             let spent = c
                 .retired_worktree_names
                 .entry(namespace.clone())
@@ -254,7 +307,7 @@ impl Store {
                         && !spent.names.contains(&leaf)
                         && spent.pending.insert(leaf.clone())
                     {
-                        return Ok(leaf);
+                        return Ok((namespace, leaf));
                     }
                 }
             }
