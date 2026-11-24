@@ -828,6 +828,8 @@ enum Action {
     },
     /// Inspect whether the approved checkout can open a pull or merge request.
     HostedReviewEligibility(orca_remote::HostedReviewEligibility),
+    /// Read the approved project's pull or merge request for a local branch.
+    HostedReviewForBranch(orca_remote::HostedBranch),
     /// Open one pull or merge request for a published branch in an explicitly approved checkout.
     HostedReviewCreate {
         #[arg(long)]
@@ -2183,6 +2185,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::GithubIssueTypes { owner, repo, host } => {
             RuntimeRequest::GithubIssueTypes { owner, repo, host }
         }
+        Action::HostedReviewForBranch(q) => RuntimeRequest::HostedReviewForBranch(q),
         Action::HostedReviewEligibility(q) => RuntimeRequest::HostedReviewEligibility(q),
         Action::HostedReviewCreate {
             repo,

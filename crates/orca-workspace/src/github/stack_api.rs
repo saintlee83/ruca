@@ -34,6 +34,9 @@ impl ReviewStackApi {
         Ok(Self(selection))
     }
 
+    pub(crate) fn same_named_account(&self, other: &Self) -> bool {
+        self.0.same_named_account(&other.0)
+    }
     pub(crate) fn same(&self, other: &Self) -> bool {
         self.0 == other.0
     }
@@ -67,6 +70,9 @@ impl ReviewStackApi {
             self.0.token.as_deref(),
         )?;
         read_json(response)
+    }
+    pub(crate) fn rollup(&self, n: u64, head: &str) -> io::Result<super::checks::Summary> {
+        super::checks::branch_summary(&self.0.target, self.0.token.as_deref(), n, head)
     }
     pub(crate) fn create(&self, action: PullAction<'_>) -> io::Result<Value> {
         action.send(

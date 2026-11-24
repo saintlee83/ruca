@@ -130,6 +130,38 @@ pub struct AgentScope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_host_id: Option<String>,
 }
+/// Read one local branch's hosted review. Results are bare by default for existing clients.
+#[derive(clap::Args, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostedBranch {
+    #[arg(long)]
+    pub repo: String,
+    #[arg(long)]
+    pub branch: String,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_head_oid: Option<String>,
+    #[arg(long)]
+    pub force: bool,
+    #[arg(long)]
+    pub user_refresh: bool,
+    #[arg(long)]
+    pub report_read_outcome: bool,
+    #[arg(long)]
+    pub active: bool,
+    #[arg(long,value_parser=["interactive","status","background"])]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admission_tier: Option<String>,
+    #[arg(long)]
+    #[serde(rename = "linkedGitHubPR", skip_serializing_if = "Option::is_none")]
+    pub linked_github_pr: Option<u64>,
+    #[arg(long)]
+    #[serde(rename = "fallbackGitHubPR", skip_serializing_if = "Option::is_none")]
+    pub fallback_github_pr: Option<u64>,
+    #[arg(long)]
+    #[serde(rename = "linkedGitLabMR", skip_serializing_if = "Option::is_none")]
+    pub linked_gitlab_mr: Option<u64>,
+}
 /// Preview the checked-out branch's hosted review. An omitted direct-RPC upstream hint remains unknown.
 #[derive(clap::Args, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -455,6 +487,7 @@ pub enum RuntimeRequest {
         host: Option<String>,
     },
     HostedReviewEligibility(HostedReviewEligibility),
+    HostedReviewForBranch(HostedBranch),
     HostedReviewCreate {
         repo: String,
         worktree: Option<String>,
@@ -1001,6 +1034,7 @@ impl RuntimeRequest {
             Self::HostedReviewCreateStacked { .. }
                 | Self::HostedReviewCreate { .. }
                 | Self::HostedReviewEligibility(_)
+                | Self::HostedReviewForBranch(_)
         ) {
             return Duration::from_secs(125);
         }
@@ -1460,6 +1494,10 @@ impl RuntimeRequest {
                 }
                 ("github.project.listIssueTypesBySlug", Some(p))
             }
+            Self::HostedReviewForBranch(p) => (
+                "hostedReview.forBranch",
+                Some(serde_json::to_value(p).expect("serializable branch fields")),
+            ),
             Self::HostedReviewEligibility(p) => (
                 "hostedReview.getCreationEligibility",
                 Some(serde_json::to_value(p).expect("serializable eligibility fields")),

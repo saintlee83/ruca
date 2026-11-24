@@ -23,6 +23,12 @@ pub(super) struct Target {
     pub blob: Option<String>,
 }
 impl Selection {
+    pub(super) fn same_named_account(&self, other: &Self) -> bool {
+        self.account.is_some()
+            && self.account == other.account
+            && self.token == other.token
+            && self.target.web == other.target.web
+    }
     pub(super) fn pinned(
         store: &crate::Store,
         project: &crate::Project,

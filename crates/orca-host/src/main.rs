@@ -245,6 +245,12 @@ struct Args {
     /// Share review creation eligibility for this checkout with desktop runtime clients.
     #[arg(long, value_name = "WORKTREE")]
     share_hosted_review_eligibility: Vec<PathBuf>,
+    /// Share hosted branch review details for branches in this primary Git project.
+    #[arg(long, value_name = "PROJECT")]
+    share_hosted_review_branches: Vec<PathBuf>,
+    /// Maximum age of a reused branch review (0 always rechecks, 60s found, up to 900s absent).
+    #[arg(long, default_value_t=0, value_parser=clap::value_parser!(u64).range(0..=900))]
+    hosted_review_branch_cache_seconds: u64,
     /// Allow runtime clients to list issue types for this registered repository and GitHub account.
     #[arg(long, value_name = "PROJECT")]
     share_github_issue_types: Vec<PathBuf>,
@@ -527,6 +533,8 @@ struct Host {
     hosted_stacks: hosted_stacks::Grants,
     hosted_reviews: hosted_stacks::Grants,
     hosted_eligibility: hosted_stacks::Grants,
+    hosted_branches: hosted_stacks::Grants,
+    hosted_branch_ttl: u64,
     issue_commands: repo_settings::Grants,
     issue_edits: repo_settings::Grants,
     require_server_introductions: Vec<uuid::Uuid>,
@@ -1305,6 +1313,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.sparse_edits.query(&worker.store, &method, &params);
                 }
+                if method == "hostedReview.forBranch" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.hosted_branches.for_branch(
+                        &worker.store,
+                        &params,
+                        worker.hosted_branch_ttl,
+                    );
+                }
                 if matches!(
                     method.as_str(),
                     "hostedReview.create" | "hostedReview.getCreationEligibility"
@@ -1313,7 +1331,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return if method == "hostedReview.create" {
-                        worker.hosted_reviews.create_one(&worker.store, &params)
+                        let answer = worker.hosted_reviews.create_one(&worker.store, &params)?;
+                        worker.hosted_branches.after_create(&answer);
+                        Ok(answer)
                     } else {
                         worker.hosted_eligibility.preview(&worker.store, &params)
                     };
@@ -1322,7 +1342,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if caller.is_some() {
                         return Err(shares::DENIED);
                     }
-                    return worker.hosted_stacks.create(&worker.store, &params);
+                    let answer = worker.hosted_stacks.create(&worker.store, &params)?;
+                    worker.hosted_branches.after_create(&answer);
+                    return Ok(answer);
                 }
                 if method == "repo.setBaseRef" {
                     if caller.is_some() {
@@ -2047,6 +2069,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if result["deviceScope"] == "runtime" {
                         for (grants, cap) in [
                             (&worker.hosted_reviews, "hostedReview.create.v1"),
+                            (&worker.hosted_branches, "hostedReview.forBranch.v1"),
                             (
                                 &worker.hosted_eligibility,
                                 "hostedReview.getCreationEligibility.v1",
@@ -2682,6 +2705,13 @@ async fn serve_host(
         hosted_stacks::Access::Create,
     )
     .await?;
+    let hosted_branches = hosted_stacks::Grants::open_with(
+        &store,
+        &args.share_hosted_review_branches,
+        credentials,
+        hosted_stacks::Access::Branch,
+    )
+    .await?;
     let hosted_eligibility = hosted_stacks::Grants::open_with(
         &store,
         &args.share_hosted_review_eligibility,
@@ -2889,6 +2919,8 @@ async fn serve_host(
         hosted_stacks,
         hosted_reviews,
         hosted_eligibility,
+        hosted_branches,
+        hosted_branch_ttl: args.hosted_review_branch_cache_seconds,
         github_issue_types,
         github_field_options,
         github_checks,

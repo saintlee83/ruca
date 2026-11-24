@@ -25,12 +25,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) mod branch;
 mod single;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Access {
     Stack,
     Create,
     Preview,
+    Branch,
 }
 pub(super) struct Grants(Vec<Target>);
 struct Target {
@@ -41,6 +43,7 @@ struct Target {
     auth: Grant,
     remote_id: u64,
     slot: tokio::sync::Semaphore,
+    branch_cache: branch::Cache,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -65,7 +68,7 @@ fn binding(
     let url = direct_origin(repo, &pin.common_dir()?)?.ok_or(DENIED)?;
     match access {
         Access::Stack => Grant::pin(store, project, &url),
-        Access::Create | Access::Preview => {
+        Access::Create | Access::Preview | Access::Branch => {
             Grant::for_reviews(store, project, &url, access == Access::Create)
         }
     }
@@ -118,6 +121,10 @@ impl Grants {
         for share in shares.0 {
             let project = store.get(&share.project)?;
             ensure!(
+                access != Access::Branch || share.path == project.path,
+                "Grant hosted branch details on a registered primary checkout"
+            );
+            ensure!(
                 project.kind == ProjectKind::Git,
                 "Choose a registered Git worktree"
             );
@@ -143,6 +150,7 @@ impl Grants {
             let generation = store.grant_repo_settings(&project)?;
             targets.push(Target {
                 access,
+                branch_cache: Default::default(),
                 pin,
                 auth,
                 project,

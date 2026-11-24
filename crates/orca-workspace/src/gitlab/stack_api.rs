@@ -56,6 +56,12 @@ impl ReviewStackApi {
             .pop()
             .push(&id.to_string());
     }
+    pub(crate) fn same_named_account(&self, other: &Self) -> bool {
+        self.account.is_some()
+            && self.account == other.account
+            && self.api.token == other.api.token
+            && self.api.instance == other.api.instance
+    }
     pub(crate) fn same(&self, other: &Self) -> bool {
         self.api.instance == other.api.instance
             && self.api.project == other.api.project

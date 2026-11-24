@@ -1,6 +1,7 @@
 //! Owner-invoked creation of a published branch chain. All writes are single attempts.
 use super::{Pair, branch, plan};
 use crate::{github, invalid};
+pub mod branch;
 mod membership;
 mod provider;
 pub mod scoped;

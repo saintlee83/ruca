@@ -38,7 +38,7 @@ fn local_head(pin: &Pinned) -> Result<Option<String>, Fault> {
         .map(|s| normalized(s, false))
         .transpose()
 }
-fn reaches(repo: &Repository, start: Oid, needle: Oid) -> Result<Option<bool>, Fault> {
+pub(super) fn reaches(repo: &Repository, start: Oid, needle: Oid) -> Result<Option<bool>, Fault> {
     let deadline = Instant::now() + Duration::from_millis(250);
     let mut visited = HashSet::new();
     let mut queue = VecDeque::from([start]);

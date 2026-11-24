@@ -132,6 +132,15 @@ pub fn read(path: &Path, number: u64, expected: Option<&str>) -> io::Result<Repo
     observe_with(&api, number, expected, View::Owner)
 }
 
+pub(super) fn branch_summary(
+    target: &instance::Target,
+    token: Option<&str>,
+    number: u64,
+    head: &str,
+) -> io::Result<Summary> {
+    let api = details::Api::for_target(target, token, std::time::Duration::from_secs(25))?;
+    Ok(observe_with(&api, number, Some(head), View::Paired)?.summary)
+}
 fn head(base: &str, number: u64, token: Option<&str>) -> io::Result<String> {
     let value = PullAction::Show(number).send(&format!("{base}/pulls"), token)?;
     let sha = value["head"]["sha"]

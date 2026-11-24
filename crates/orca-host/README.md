@@ -1345,3 +1345,18 @@ ruca-remote --environment my-ssh-gateway worktree-resolve-caller-parent --caller
 Each `--resolve-worktree-parent` publishes and grants one active Git checkout. `worktree.resolveCallerParent` reads those published identities. The paired command takes explicit caller-host selectors. Use an exact path, `path:<path>`, worktree ID, `id:<id>` or `worktree:<id>`. An environment workspace takes precedence when it agrees with a live terminal. Conflicting strong contexts produce a reason. A valid cwd selector is the fallback, and an ambiguous cwd produces a reason if the fallback would be used. The peer needs `--share-terminals` on the same checkout to use a terminal handle. Terminal inference requires an interactive session launched in the published checkout after publication. Its recorded Git instance and launch directory must still match. New interactive sessions set `RUCA_TERMINAL_HANDLE` for their children.
 
 The returned parent reference contains the local profile's published `installationId`, `workspaceKey` and physical checkout's `instanceId`. This lookup leaves the catalog and ancestry unchanged. Ruca supports Git worktrees and local interactive terminal records here. GUI windows, folder parents, orchestration task lookup and recording a child in another store require separate contracts. Notes containing an orchestration task reference produce a reason because a task could identify a different parent. Read a captured environment or cwd hint as evidence for selecting an already authorized checkout. The SSH and direct peer control the hints sent to their selected runtime. [Orca caller-parent RPC](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/rpc/methods/workspaces/worktree.ts) · [Orca parent resolution](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/workspaces/lineage/runtime-worktree-lineage-resolution.ts)
+
+### 브랜치에 연결된 호스팅 리뷰
+
+```sh
+ruca-host --listen 127.0.0.1:47651 --pairing-file runtime.link \
+  --share-hosted-review-branches /work/project
+ruca-remote --environment my-ssh hosted-review-for-branch \
+  --repo /work/project --branch feature --report-read-outcome
+```
+
+`hostedReview.forBranch`의 기본 결과는 리뷰 상세 또는 JSON `null`입니다. `--report-read-outcome`은 `review`와 실제 공급자 조회 여부를 나타내는 `readOutcome`을 반환합니다. 이 조회는 소유자가 허용한 주 프로젝트의 로컬 브랜치만 다룹니다. GitHub는 해당 PR의 HEAD에 속하는 체크 집계, GitLab은 MR의 파이프라인과 병합 상태를 사용합니다. 선택한 자체 호스팅 인스턴스도 동일하게 처리합니다.
+
+등록된 포크에 직접 설정한 `upstream`의 PR·MR을 읽으려면 원본 프로젝트와 포크를 모두 `--share-hosted-review-branches`에 지정하고 양쪽에 같은 이름의 공급자 계정을 선택합니다. 공급자가 보고한 부모 프로젝트 번호, 리뷰의 원본·대상 번호, 브랜치를 확인합니다. 응답에 다른 프로젝트의 리뷰 본문이나 코멘트를 포함하지 않습니다.
+
+기본 조회는 요청이 겹칠 때만 결과를 공유합니다. 소유자는 `--hosted-review-branch-cache-seconds N`으로 성공한 조회의 재사용을 최대 900초까지 허용할 수 있습니다. 리뷰가 있거나 활성 브랜치이면 최대 60초입니다. 이 기간 중 외부 상태 변경이 늦게 표시될 수 있습니다. 캐시를 읽을 때도 프로젝트 접근을 재검증합니다. `--force`는 만료를 기다리지 않고, `--user-refresh`는 진행 중인 조회 뒤에 새로 요청합니다. 확인되지 않은 공급자 오류는 오류로 반환합니다.

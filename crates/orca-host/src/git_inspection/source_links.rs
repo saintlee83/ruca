@@ -43,8 +43,14 @@ fn direct_entries(
 }
 
 pub(crate) fn direct_origin(repo: &Repository, common: &Dir) -> Result<Option<String>, Fault> {
+    remote_url(repo, common, "^remote\\.origin\\.url$")
+}
+pub(crate) fn direct_upstream(repo: &Repository, common: &Dir) -> Result<Option<String>, Fault> {
+    remote_url(repo, common, "^remote\\.upstream\\.url$")
+}
+fn remote_url(repo: &Repository, common: &Dir, pattern: &str) -> Result<Option<String>, Fault> {
     let mut url = None;
-    direct_entries(repo, common, "^remote\\.origin\\.url$", |_, value| {
+    direct_entries(repo, common, pattern, |_, value| {
         if url.replace(value.to_owned()).is_some() {
             return Err(DENIED);
         }

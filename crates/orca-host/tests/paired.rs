@@ -2055,6 +2055,7 @@ async fn review_creation_is_not_inherited_from_github_reads_or_mobile_pairing() 
             "hostedReview.createStacked",
             "hostedReview.create",
             "hostedReview.getCreationEligibility",
+            "hostedReview.forBranch",
         ] {
             assert_eq!(
                 peer.call(method, params.clone()).await?["error"]["code"],
