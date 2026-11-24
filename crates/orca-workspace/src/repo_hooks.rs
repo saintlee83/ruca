@@ -105,6 +105,20 @@ fn command(source: &'static str, value: Option<String>) -> io::Result<Option<Com
         content: text.trim().to_owned(),
     }))
 }
+pub fn group_directory(path: &Path) -> io::Result<Dir> {
+    if !path.is_absolute() {
+        return Err(invalid("Expected an absolute group path"));
+    }
+    let root = path
+        .ancestors()
+        .last()
+        .ok_or_else(|| invalid("Invalid group root"))?;
+    let mut dir = Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+    for component in path.strip_prefix(root).map_err(io::Error::other)?.iter() {
+        dir = dir.open_dir_nofollow(component)?;
+    }
+    Ok(dir)
+}
 impl Store {
     pub fn group_hooks(&self, id: &str) -> io::Result<Hooks> {
         let path = self
@@ -113,17 +127,7 @@ impl Store {
             .find(|g| g.id == id)
             .and_then(|g| g.parent_path)
             .ok_or_else(|| invalid("Choose a registered project group with a local parent path"))?;
-        if !path.is_absolute() {
-            return Err(invalid("Expected an absolute group path"));
-        }
-        let root = path
-            .ancestors()
-            .last()
-            .ok_or_else(|| invalid("Invalid group root"))?;
-        let mut dir = Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
-        for component in path.strip_prefix(root).map_err(io::Error::other)?.iter() {
-            dir = dir.open_dir_nofollow(component)?;
-        }
+        let dir = group_directory(&path)?;
         let cfg = config(&dir)?;
         Ok(Hooks {
             setup: command("orca.yaml", cfg.scripts.setup)?,

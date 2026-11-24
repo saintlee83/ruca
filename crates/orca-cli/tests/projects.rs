@@ -1086,6 +1086,23 @@ fn reads_hooks_only_from_the_registered_group_root() {
     assert_eq!(hooks["archive"]["content"], "echo archive");
     assert_eq!(hooks["issueCommand"]["content"], "echo issue");
     assert!(!r.join("umbrella/should-not-run").exists() && !r.join("should-not-run").exists());
+    let effective = ok(r, &["project", "group", "check-hooks", id, "--effective"]);
+    assert_eq!(effective["hooks"]["setupConfig"]["source"], "yaml");
+    fs::write(r.join("policy.json"),r#"{"mode":"override","commandSourcePolicy":"local-only","setupRunPolicy":"skip-by-default","scripts":{"setup":"echo local","archive":""}}"#).unwrap();
+    ok(
+        r,
+        &[
+            "project",
+            "group",
+            "update",
+            id,
+            "--hook-settings",
+            "policy.json",
+        ],
+    );
+    let effective = ok(r, &["project", "group", "check-hooks", id, "--effective"]);
+    assert_eq!(effective["hooks"]["setupRunPolicy"], "skip-by-default");
+    assert_eq!(effective["hooks"]["setupConfig"]["command"], "echo local");
     let unbound = ok(r, &["project", "group", "create", "Logical"]);
     assert!(
         !run(

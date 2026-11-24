@@ -595,3 +595,5 @@ Register an existing directory in a saved project group with `ruca folder create
 소유자와 페어링 CLI의 `git stage --scope all|tracked`는 병합 중 미해결인 경로의 인덱스 단계를 보존합니다. `all`은 프로젝트에 설정된 미추적 공유 심볼릭 링크를 제외합니다. 주 저장소의 `orca.yaml`에 있는 `worktree.sharedDirectories`와 `ruca repo settings --repo PROJECT shared-links --path NAME`으로 저장한 경로를 함께 사용합니다. `--path`를 반복해 목록을 교체하고 `--clear`로 비울 수 있습니다. 같은 이름의 일반 파일은 정상적으로 스테이징합니다.
 
 `ruca agent preferences`로 터미널 에이전트 선택 설정을 조회합니다. `--default codex`, `--disable aider`, `--enable aider`로 변경할 수 있습니다. `--default blank`는 셸을 열고 `--default auto`는 자동 선택으로 돌아갑니다. `ruca agent launch`는 등록한 작업공간에서 설치되고 활성화된 기본 에이전트를 고릅니다. 기본 에이전트를 사용할 수 없으면 카탈로그 순서를 따르며, 선택할 에이전트가 없으면 셸을 엽니다. `--agent ID`는 해당 설치를 명시적으로 실행합니다.
+
+프로젝트 그룹에 저장한 훅 설정은 `ruca project group update GROUP_ID --hook-settings policy.json`으로 편집합니다. 예를 들어 `{"mode":"override","setupRunPolicy":"ask","commandSourcePolicy":"run-both","scripts":{"setup":"echo local setup","archive":""}}`은 공유 스크립트 뒤에 로컬 설정의 명령을 붙입니다. `ruca --json project group check-hooks GROUP_ID --effective`는 그룹 폴더에서 읽은 YAML, 선택한 설정과 최종 명령을 실행 없이 표시합니다.

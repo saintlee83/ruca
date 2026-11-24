@@ -1,4 +1,5 @@
 mod import_request;
+pub mod policy;
 use super::{Catalog, Project, ProjectKind, Store, directory, git, invalid, project_index};
 pub use import_request::{ImportMode, ImportRequest, MAX_IMPORT_REQUEST};
 use serde::{Deserialize, Serialize};
@@ -17,9 +18,44 @@ pub struct Group {
     pub parent_group_id: Option<String>,
     pub parent_path: Option<PathBuf>,
     pub is_collapsed: bool,
-    pub tab_order: i64,
+    #[serde(serialize_with = "write_order")]
+    pub tab_order: f64,
     pub color: Option<String>,
     pub projects: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook_settings: Option<policy::HookSettings>,
+    #[serde(default)]
+    pub created_from: CreatedFrom,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_project_order: Option<f64>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CreatedFrom {
+    #[default]
+    Manual,
+    FolderScan,
+    Migration,
+}
+
+fn write_order<S: serde::Serializer>(order: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    if order.fract() == 0.0 && order.abs() <= 9_007_199_254_740_991.0 {
+        serializer.serialize_i64(*order as i64)
+    } else {
+        serializer.serialize_f64(*order)
+    }
+}
+
+fn timestamp() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 #[derive(Deserialize)]
@@ -28,9 +64,18 @@ pub struct Update {
     pub group_id: String,
     pub name: Option<String>,
     pub is_collapsed: Option<bool>,
-    pub tab_order: Option<i64>,
+    pub tab_order: Option<f64>,
     /// Empty text clears the group color.
     pub color: Option<String>,
+    pub hook_settings: Option<policy::HookSettings>,
+    #[serde(default, deserialize_with = "order_patch")]
+    pub root_project_order: Option<Option<f64>>,
+}
+
+fn order_patch<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Option<f64>>, D::Error> {
+    Option::<f64>::deserialize(input).map(Some)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -53,25 +98,26 @@ fn create(
     name: &str,
     parent: Option<String>,
     path: Option<PathBuf>,
+    created_from: CreatedFrom,
 ) -> io::Result<Group> {
     if parent.as_ref().is_some_and(|p| !c.groups.contains_key(p)) {
         return Err(invalid("Unknown parent group"));
     }
+    let now = timestamp();
     let group = Group {
         id: Uuid::new_v4().to_string(),
         name: label(name)?,
         parent_group_id: parent,
         parent_path: path,
         is_collapsed: false,
-        tab_order: c
-            .groups
-            .values()
-            .map(|g| g.tab_order)
-            .max()
-            .unwrap_or(-1)
-            .saturating_add(1),
+        tab_order: c.groups.values().map(|g| g.tab_order).fold(-1.0, f64::max) + 1.0,
         color: None,
         projects: Vec::new(),
+        hook_settings: None,
+        created_from,
+        created_at: now,
+        updated_at: now,
+        root_project_order: None,
     };
     c.groups.insert(group.id.clone(), group.clone());
     Ok(group)
@@ -80,7 +126,11 @@ fn create(
 impl Store {
     pub fn groups(&self) -> io::Result<Vec<Group>> {
         let mut groups: Vec<_> = self.catalog()?.groups.into_values().collect();
-        groups.sort_by(|a, b| (a.tab_order, &a.name, &a.id).cmp(&(b.tab_order, &b.name, &b.id)));
+        groups.sort_by(|a, b| {
+            a.tab_order
+                .total_cmp(&b.tab_order)
+                .then_with(|| (&a.name, &a.id).cmp(&(&b.name, &b.id)))
+        });
         Ok(groups)
     }
     pub fn create_group(
@@ -90,9 +140,18 @@ impl Store {
         path: Option<&Path>,
     ) -> io::Result<Group> {
         let root = path.map(directory).transpose()?;
-        self.change_catalog(|c| create(c, name, parent, root))
+        self.change_catalog(|c| create(c, name, parent, root, CreatedFrom::Manual))
     }
     pub fn update_groups(&self, changes: Vec<Update>) -> io::Result<Vec<Group>> {
+        self.update_groups_checked(changes, |_| true)
+    }
+
+    /// Recheck group identity inside the catalog's write lock before applying any changes.
+    pub fn update_groups_checked(
+        &self,
+        changes: Vec<Update>,
+        allowed: impl Fn(&Group) -> bool,
+    ) -> io::Result<Vec<Group>> {
         self.change_catalog(|c| {
             changes
                 .into_iter()
@@ -100,6 +159,7 @@ impl Store {
                     let g = c
                         .groups
                         .get_mut(&u.group_id)
+                        .filter(|row| allowed(row))
                         .ok_or_else(|| invalid("Unknown group"))?;
                     if let Some(s) = u.name {
                         g.name = label(&s)?;
@@ -108,11 +168,25 @@ impl Store {
                         g.is_collapsed = v;
                     }
                     if let Some(v) = u.tab_order {
+                        if !v.is_finite() {
+                            return Err(invalid("Expected a finite group order"));
+                        }
                         g.tab_order = v;
                     }
                     if let Some(s) = u.color {
                         g.color = if s.is_empty() { None } else { Some(label(&s)?) };
                     }
+                    if let Some(settings) = u.hook_settings {
+                        settings.validate()?;
+                        g.hook_settings = Some(settings);
+                    }
+                    if let Some(order) = u.root_project_order {
+                        if order.is_some_and(|v| !v.is_finite()) {
+                            return Err(invalid("Expected a finite group order"));
+                        }
+                        g.root_project_order = order;
+                    }
+                    g.updated_at = timestamp().max(g.updated_at);
                     Ok(g.clone())
                 })
                 .collect()
@@ -214,7 +288,9 @@ impl Store {
                     .find(|g| g.parent_path.as_ref() == Some(&scan.root) && g.name == name)
                 {
                     Some(g) => Some(g.id.clone()),
-                    None => Some(create(c, &name, None, Some(scan.root))?.id),
+                    None => {
+                        Some(create(c, &name, None, Some(scan.root), CreatedFrom::FolderScan)?.id)
+                    }
                 }
             } else {
                 None

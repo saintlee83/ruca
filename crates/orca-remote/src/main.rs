@@ -105,6 +105,25 @@ struct GithubRepository {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// List project groups shared by the paired host.
+    ProjectGroups,
+    /// Inspect the effective setup configuration of a shared project group.
+    ProjectGroupHooks {
+        id: String,
+        #[arg(long)]
+        background: bool,
+    },
+    /// Apply a JSON object of group settings to a group authorized for edits.
+    ProjectGroupUpdate {
+        id: String,
+        #[arg(long, value_name = "JSON")]
+        updates: String,
+    },
+    /// Atomically apply a JSON array of {groupId,updates} objects to authorized groups.
+    ProjectGroupUpdateMany {
+        #[arg(long, value_name = "JSON")]
+        mutations: String,
+    },
     /// Inspect cleanup evidence for the registered checkouts shared by this host.
     CleanupScan(orca_remote::cleanup::Scan),
     /// Evaluate read-only cleanup rules across the selected host grants.
@@ -1872,6 +1891,17 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::RepoHooks { repo, source } => source.request(repo, false),
         Action::RepoHooksCheck { repo, source } => source.request(repo, true),
+        Action::ProjectGroups => RuntimeRequest::ProjectGroups,
+        Action::ProjectGroupHooks { id, background } => {
+            RuntimeRequest::ProjectGroupHooks { id, background }
+        }
+        Action::ProjectGroupUpdate { id, updates } => RuntimeRequest::ProjectGroupUpdate {
+            id,
+            updates: serde_json::from_str(&updates)?,
+        },
+        Action::ProjectGroupUpdateMany { mutations } => RuntimeRequest::ProjectGroupUpdateMany {
+            mutations: serde_json::from_str(&mutations)?,
+        },
         Action::RepoIssueCommand { repo } => RuntimeRequest::RepoIssueCommand { selector: repo },
         Action::RepoSetBaseRef { repo, name } => RuntimeRequest::RepoSetBaseRef {
             selector: repo,

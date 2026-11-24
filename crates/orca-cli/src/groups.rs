@@ -11,6 +11,9 @@ pub enum Action {
     /// Read the setup and archive hooks configured at the registered group root.
     CheckHooks {
         id: String,
+        /// Show the effective setup decision and the shared and local script settings.
+        #[arg(long)]
+        effective: bool,
     },
     Create {
         name: String,
@@ -28,7 +31,10 @@ pub enum Action {
         #[arg(long)]
         color: Option<String>,
         #[arg(long)]
-        order: Option<i64>,
+        order: Option<f64>,
+        /// Read the group hook policy and setup/archive scripts from a JSON file.
+        #[arg(long)]
+        hook_settings: Option<PathBuf>,
     },
     /// Apply a JSON array of groupId/name/isCollapsed/color/tabOrder patches atomically.
     UpdateMany {
@@ -99,6 +105,7 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
             collapsed,
             color,
             order,
+            hook_settings,
         } => {
             let g = store.update_groups(vec![Update {
                 group_id: id,
@@ -106,6 +113,13 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
                 is_collapsed: collapsed,
                 tab_order: order,
                 color,
+                root_project_order: None,
+                hook_settings: hook_settings
+                    .map(|path| {
+                        super::body::read_text(None, Some(path))
+                            .and_then(|s| Ok(serde_json::from_str(&s)?))
+                    })
+                    .transpose()?,
             }])?;
             super::print(json, "group", &g[0], [&g[0].id])
         }
@@ -127,7 +141,33 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
             store.delete_group(&id)?;
             super::print(json, "deleted", &id, [&id])
         }
-        Action::CheckHooks { id } => {
+        Action::CheckHooks {
+            id,
+            effective: true,
+        } => {
+            let group = store
+                .groups()?
+                .into_iter()
+                .find(|g| g.id == id)
+                .ok_or_else(|| io::Error::other("Unknown project group"))?;
+            let path = group
+                .parent_path
+                .as_deref()
+                .ok_or_else(|| io::Error::other("Select a group with a local parent path"))?;
+            let root = orca_workspace::repo_hooks::group_directory(path)?;
+            let hooks =
+                orca_workspace::groups::policy::inspect(&root, group.hook_settings.as_ref())?;
+            super::print(
+                json,
+                "hooks",
+                &hooks,
+                [serde_json::to_string_pretty(&hooks)?],
+            )
+        }
+        Action::CheckHooks {
+            id,
+            effective: false,
+        } => {
             let hooks = store.group_hooks(&id)?;
             super::print(
                 json,

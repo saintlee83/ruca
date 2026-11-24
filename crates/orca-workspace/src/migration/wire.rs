@@ -122,8 +122,13 @@ pub(super) struct GroupRow {
     pub parent_group_id: Option<String>,
     pub parent_path: Option<PathBuf>,
     pub is_collapsed: bool,
-    pub tab_order: i64,
+    pub tab_order: f64,
     pub color: Option<String>,
+    pub created_from: Option<crate::groups::CreatedFrom>,
+    pub created_at: Option<u64>,
+    pub updated_at: Option<u64>,
+    pub root_project_order: Option<f64>,
+    pub hook_settings: Option<crate::groups::policy::HookSettings>,
 }
 
 #[derive(Deserialize)]

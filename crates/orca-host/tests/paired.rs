@@ -1451,6 +1451,8 @@ mod session_titles;
 mod chat_attachments;
 #[path = "paired/peer.rs"]
 mod peer;
+#[path = "paired/project_groups.rs"]
+mod project_groups;
 
 #[path = "paired/resumable_upload.rs"]
 mod resumable_upload;

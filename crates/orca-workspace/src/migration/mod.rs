@@ -113,6 +113,9 @@ fn activate(payload: &Payload, catalog: &mut Catalog, mapping: Option<&PathMap>)
                 g.id
             )));
         }
+        if let Some(settings) = &g.hook_settings {
+            settings.validate()?;
+        }
         let group = Group {
             id: g.id.clone(),
             name: crate::groups::label(&g.name)?,
@@ -126,6 +129,13 @@ fn activate(payload: &Payload, catalog: &mut Catalog, mapping: Option<&PathMap>)
             tab_order: g.tab_order,
             color: g.color.clone(),
             projects: Vec::new(),
+            created_from: g
+                .created_from
+                .unwrap_or(crate::groups::CreatedFrom::Migration),
+            created_at: g.created_at.unwrap_or_default(),
+            updated_at: g.updated_at.unwrap_or_default(),
+            root_project_order: g.root_project_order,
+            hook_settings: g.hook_settings.clone(),
         };
         catalog.groups.insert(g.id.clone(), group);
     }

@@ -127,6 +127,18 @@ pub struct AgentScope {
 }
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
+    ProjectGroups,
+    ProjectGroupHooks {
+        id: String,
+        background: bool,
+    },
+    ProjectGroupUpdate {
+        id: String,
+        updates: Value,
+    },
+    ProjectGroupUpdateMany {
+        mutations: Value,
+    },
     CleanupScan(Value),
     CleanupPreview {
         params: Value,
@@ -1185,6 +1197,19 @@ impl RuntimeRequest {
             Self::PreviewNestedRemoval { worktree } => (
                 "worktree.previewNestedRemoval",
                 Some(serde_json::json!({"worktree":worktree})),
+            ),
+            Self::ProjectGroups => ("projectGroup.list", None),
+            Self::ProjectGroupHooks { id, background } => (
+                "projectGroup.checkHooks",
+                Some(serde_json::json!({"groupId":id,"background":background})),
+            ),
+            Self::ProjectGroupUpdate { id, updates } => (
+                "projectGroup.update",
+                Some(serde_json::json!({"groupId":id,"updates":updates})),
+            ),
+            Self::ProjectGroupUpdateMany { mutations } => (
+                "projectGroup.updateMany",
+                Some(serde_json::json!({"mutations":mutations})),
             ),
             Self::RepoIssueCommand { selector } => (
                 "repo.issueCommandRead",

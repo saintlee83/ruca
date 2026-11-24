@@ -18,6 +18,7 @@ mod peer_box;
 mod peer_desktops;
 mod peer_mail;
 mod ports;
+mod project_groups;
 mod relay;
 mod repo_settings;
 mod session_handoff;
@@ -168,6 +169,12 @@ struct Args {
     /// Permit runtime credentials to inspect setup suggestions, default Git base and sparse presets for this registered primary project.
     #[arg(long, value_name = "PROJECT")]
     share_repo_settings: Vec<PathBuf>,
+    /// Share the selected group metadata and its folder hook preview with paired desktops.
+    #[arg(long, value_name = "GROUP_ID")]
+    share_project_group: Vec<String>,
+    /// Allow paired desktops to edit the selected group display and hook policy.
+    #[arg(long, value_name = "GROUP_ID")]
+    edit_project_group: Vec<String>,
     /// Allow runtime credentials to inspect only the shared setup/archive configuration in this primary checkout.
     #[arg(long, value_name = "PROJECT")]
     share_repo_hooks: Vec<PathBuf>,
@@ -440,6 +447,7 @@ struct Host {
     ssh_targets: ssh_targets::Targets,
     ssh_additions: ssh_targets::add::Additions,
     ssh_moves: ssh_targets::move_address::Moves,
+    project_groups: project_groups::Groups,
     repo_settings: repo_settings::Grants,
     repo_hooks: repo_settings::Grants,
     hook_sources: repo_settings::Grants,
@@ -1441,6 +1449,18 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     )?;
                     return Ok(capabilities.git_result(&method, reply));
                 }
+                if matches!(
+                    method.as_str(),
+                    "projectGroup.list"
+                        | "projectGroup.checkHooks"
+                        | "projectGroup.update"
+                        | "projectGroup.updateMany"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.project_groups.query(&worker.store, &method, params);
+                }
                 if method == "worktree.detectedList" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -1871,6 +1891,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .as_array_mut()
                             .unwrap()
                             .push(json!("github.prCheckDetails.v1"));
+                    }
+                    if worker.project_groups.enabled() && result["deviceScope"] == "runtime" {
+                        let caps = result["capabilities"].as_array_mut().unwrap();
+                        caps.extend([
+                            json!("projectGroup.list.v1"),
+                            json!("projectGroup.checkHooks.v1"),
+                        ]);
+                        if worker.project_groups.editable() {
+                            caps.extend([
+                                json!("projectGroup.update.v1"),
+                                json!("projectGroup.updateMany.v1"),
+                            ]);
+                        }
                     }
                     if worker.repo_refs.is_enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
@@ -2343,6 +2376,8 @@ async fn serve_host(
         credentials,
     )?;
     let repo_refs = repo_settings::Grants::open(&store, &args.share_repo_refs, credentials)?;
+    let project_groups =
+        project_groups::Groups::open(&store, &args.share_project_group, &args.edit_project_group)?;
     let repo_settings =
         repo_settings::Grants::open(&store, &args.share_repo_settings, credentials)?;
     let base_edits = repo_settings::Grants::open(&store, &args.edit_repo_base, credentials)?;
@@ -2482,6 +2517,7 @@ async fn serve_host(
         jira,
         folders,
         repo_settings,
+        project_groups,
         repo_hooks,
         hook_sources,
         repo_refs,
