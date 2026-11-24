@@ -40,6 +40,10 @@ pub fn read_changes(worktree: &Path, view: ChangeView) -> io::Result<Changes> {
             git.arg("--")
         }
     };
+    bounded_output(git)
+}
+
+pub(crate) fn bounded_output(mut git: std::process::Command) -> io::Result<Changes> {
     const LIMIT: usize = 256 * 1024;
     let mut child = git.stdout(Stdio::piped()).spawn()?;
     let mut bytes = Vec::new();

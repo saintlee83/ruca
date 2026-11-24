@@ -24,6 +24,7 @@ fn start(
     runtime: &Path,
     mobile: Option<&Path>,
     share: bool,
+    grants: &[(&str, &Path)],
 ) -> Result<Host> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_orca-host"));
     command
@@ -32,6 +33,9 @@ fn start(
         .arg(home.join("host.db"))
         .arg("--pairing-file")
         .arg(runtime);
+    for (flag, path) in grants {
+        command.arg(flag).arg(path);
+    }
     if share {
         command.arg("--share-activity");
     }
@@ -58,7 +62,7 @@ async fn pair_read_restart_revoke() -> Result<()> {
     Store::new(home.to_owned()).add_as(folder.path(), ProjectKind::Folder)?;
     let runtime = home.join("runtime.link");
     let mobile = home.join("mobile.link");
-    let host = start(home, "127.0.0.1:0", &runtime, Some(&mobile), false)?;
+    let host = start(home, "127.0.0.1:0", &runtime, Some(&mobile), false, &[])?;
     let link = fs::read_to_string(&runtime)?;
     let wire: Value = serde_json::from_slice(
         &URL_SAFE_NO_PAD.decode(link.trim().strip_prefix("orca://pair?code=").unwrap())?,
@@ -76,6 +80,43 @@ async fn pair_read_restart_revoke() -> Result<()> {
         orca_workspace::canonical_path(folder.path())?
             .to_str()
             .unwrap()
+    );
+    let repository = &projects["result"]["repos"][0];
+    let query = |request| {
+        let offer = Offer::read(link.as_bytes()).unwrap();
+        inspect(offer, request)
+    };
+    use orca_remote::RuntimeRequest;
+    let show = query(RuntimeRequest::Repository {
+        selector: format!("id:{}", repository["id"].as_str().unwrap()),
+    })
+    .await?;
+    assert_eq!(show["result"]["repo"], *repository);
+    let logical = query(RuntimeRequest::Projects).await?;
+    let setup = query(RuntimeRequest::ProjectSetups).await?;
+    assert_eq!(
+        logical["result"]["projects"][0]["sourceRepoIds"][0],
+        repository["id"]
+    );
+    assert_eq!(
+        setup["result"]["setups"][0]["projectId"],
+        logical["result"]["projects"][0]["id"]
+    );
+    let row = query(RuntimeRequest::Worktree {
+        selector: format!("path:{}", repository["path"].as_str().unwrap()),
+    })
+    .await?;
+    assert_eq!(row["result"]["worktree"]["repoId"], repository["id"]);
+    assert_eq!(
+        query(RuntimeRequest::Worktree {
+            selector: "id:missing".into()
+        })
+        .await?["error"]["code"],
+        "selector_not_found"
+    );
+    assert_eq!(
+        query(RuntimeRequest::GitAvailable).await?["result"]["available"],
+        true
     );
     let invite = fs::read_to_string(mobile)?;
     let pending = MobileProfile::prepare(&invite)?;
@@ -98,7 +139,7 @@ async fn pair_read_restart_revoke() -> Result<()> {
     drop(host);
 
     let new_runtime = home.join("next.link");
-    let _host = start(home, addr, &new_runtime, None, true)?;
+    let _host = start(home, addr, &new_runtime, None, true, &[])?;
     let chats = orca_sessions::Store::at(home)?.chats()?;
     chats.create(folder.path(), orca_sessions::chat::Provider::Codex)?;
     chats.create(home, orca_sessions::chat::Provider::Claude)?;
@@ -124,5 +165,760 @@ async fn pair_read_restart_revoke() -> Result<()> {
         .status()?;
     assert!(revoked.success());
     assert!(paired.inspect(Query::Status).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn runtime_file_grants_are_bounded_scoped_and_rechecked() -> Result<()> {
+    use orca_remote::{FileOperation, RuntimeRequest};
+    use serde_json::json;
+    let temp = tempdir()?;
+    let home = temp.path().join("profile");
+    let repo = temp.path().join("repo");
+    let linked = repo.join("nested-worktree");
+    let outside = temp.path().join("private");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&repo)?;
+    fs::create_dir_all(&outside)?;
+    fs::write(outside.join("secret"), "private content")?;
+    for argv in [
+        vec!["init", "-q"],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(argv)
+                .current_dir(&repo)
+                .status()?
+                .success()
+        );
+    }
+    let store = Store::new(home.clone());
+    let project = store.add(&repo)?;
+    let other = store.add_as(&outside, ProjectKind::Folder)?;
+    let worktree = store.create_worktree(&project, "topic", Some(&linked))?;
+    let text = "소스 코드\n";
+    for name in ["a10.txt", "a2.txt", "a02.txt"] {
+        fs::write(worktree.path.join(name), text)?;
+    }
+    fs::write(worktree.path.join("binary"), b"data\0bin")?;
+    let long = format!("{}가", "a".repeat(512 * 1024 - 1));
+    fs::write(worktree.path.join("large"), &long)?;
+    fs::create_dir(worktree.path.join("folder"))?;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, worktree.path.join("alias"))?;
+        std::os::unix::fs::symlink(outside.join("secret"), worktree.path.join("file-alias"))?;
+    }
+    let query = |token: String, operation, tree: String, path: &str| {
+        let req = RuntimeRequest::File {
+            operation,
+            worktree: tree,
+            relative_path: path.into(),
+        };
+        async move { inspect(Offer::read(token.as_bytes())?, req).await }
+    };
+    let selector = worktree.path.to_str().unwrap().to_owned();
+    let no_file_link = home.join("no-files.link");
+    let host = start(&home, "127.0.0.1:0", &no_file_link, None, false, &[])?;
+    let token = fs::read_to_string(no_file_link)?;
+    assert_eq!(
+        query(token, FileOperation::Read, selector.clone(), "a2.txt").await?["error"]["code"],
+        "permission_denied"
+    );
+    drop(host);
+
+    let link_path = home.join("files.link");
+    let mobile_path = home.join("mobile.link");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &link_path,
+        Some(&mobile_path),
+        false,
+        &[("--share-files", &repo), ("--share-files", &linked)],
+    )?;
+    let token = fs::read_to_string(link_path)?;
+    let catalog = inspect(Offer::read(token.as_bytes())?, Query::Worktrees).await?;
+    let rows = catalog["result"]["worktrees"].as_array().unwrap();
+    let id = rows.iter().find(|row| row["path"] == selector).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let request = |op, path: &str| query(token.clone(), op, format!("id:{id}"), path);
+    let page = request(
+        FileOperation::ReadDir {
+            limit: Some(1),
+            after: None,
+        },
+        "",
+    )
+    .await?;
+    assert_eq!(
+        page["result"]["entries"],
+        json!([{"name":"folder","isDirectory":true,"isSymlink":false}])
+    );
+    assert_eq!(page["result"]["hasMore"], true);
+    let next = request(
+        FileOperation::ReadDir {
+            limit: Some(3),
+            after: Some(("folder".into(), true)),
+        },
+        "",
+    )
+    .await?;
+    assert_eq!(
+        next["result"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["a02.txt", "a2.txt", "a10.txt"]
+    );
+    let read = request(FileOperation::Read, "a2.txt").await?;
+    assert_eq!(
+        read["result"],
+        json!({"worktree":id,"relativePath":"a2.txt","byteLength":text.len(),"truncated":false,"content":text})
+    );
+    let stat = request(FileOperation::Stat, "a2.txt").await?;
+    assert_eq!(stat["result"]["size"], text.len());
+    assert!(stat["result"]["mtime"].is_number());
+    let big = request(FileOperation::Read, "large").await?;
+    assert_eq!(big["result"]["truncated"], true);
+    assert_eq!(
+        big["result"]["content"].as_str().unwrap().len(),
+        512 * 1024 - 1
+    );
+    assert_eq!(
+        request(FileOperation::Read, "binary").await?["error"]["code"],
+        "binary_file"
+    );
+    for path in [
+        "../private/secret",
+        "/outside",
+        "C:\\other",
+        "a2.txt:stream",
+        ".git",
+    ] {
+        assert_eq!(request(FileOperation::Read, path).await?["ok"], false);
+    }
+    #[cfg(unix)]
+    for path in ["alias/secret", "file-alias"] {
+        assert_eq!(request(FileOperation::Read, path).await?["ok"], false);
+    }
+    assert_eq!(
+        query(
+            token.clone(),
+            FileOperation::Read,
+            other.path.to_str().unwrap().into(),
+            "secret"
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    // The wire link scope is a client hint. The host derives permissions from the authenticated credential.
+    let mobile = fs::read_to_string(mobile_path)?;
+    let mut wire: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD.decode(mobile.trim().strip_prefix("orca://pair?code=").unwrap())?,
+    )?;
+    wire["scope"] = json!("runtime");
+    let fake_runtime = format!(
+        "orca://pair?code={}",
+        URL_SAFE_NO_PAD.encode(wire.to_string())
+    );
+    assert_eq!(
+        query(fake_runtime, FileOperation::Read, id.clone(), "a2.txt").await?["error"]["code"],
+        "permission_denied"
+    );
+    let change = |expected: &str, content: &str| FileOperation::WriteIfUnchanged {
+        content: content.into(),
+        expected_signature: expected.into(),
+    };
+    assert_eq!(
+        request(change("old", "unauthorized"), "a2.txt").await?["error"]["code"],
+        "permission_denied"
+    );
+    let edit_link = home.join("edit.link");
+    let edit_mobile = home.join("edit-mobile.link");
+    let _editor = start(
+        &home,
+        "127.0.0.1:0",
+        &edit_link,
+        Some(&edit_mobile),
+        false,
+        &[
+            ("--edit-files", &repo),
+            ("--edit-files", &linked),
+            ("--share-files", &outside),
+        ],
+    )?;
+    let edits = fs::read_to_string(edit_link)?;
+    let edit = |op, name: &str| query(edits.clone(), op, selector.clone(), name);
+    let src = worktree.path.join("doc");
+    fs::write(&src, "기본😀\r\n")?;
+    let sig = "20dc224f-961116d5-6"; // upstream JavaScript UTF-16 hash
+    assert_eq!(
+        edit(FileOperation::Read, "doc").await?["result"]["diskSignature"],
+        sig
+    );
+    assert_eq!(
+        edit(change(sig, "기본😀\r\n"), "doc").await?["result"],
+        json!({"ok":true,"unchanged":true})
+    );
+    let (left, right) = tokio::try_join!(
+        edit(change(sig, "첫 번째"), "doc"),
+        edit(change(sig, "두 번째"), "doc")
+    )?;
+    let mut outcomes = [left["result"].clone(), right["result"].clone()];
+    outcomes.sort_by_key(|r| r["ok"] == true);
+    assert_eq!(
+        outcomes,
+        [
+            json!({"ok":false,"diskConflict":"changed"}),
+            json!({"ok":true})
+        ]
+    );
+    let result = edit(FileOperation::Read, "doc").await?["result"].clone();
+    let saved = fs::read_to_string(&src)?;
+    assert!(matches!(saved.as_str(), "첫 번째" | "두 번째"));
+    assert_eq!(result["content"], saved);
+    assert_eq!(
+        edit(change(sig, "late"), "doc").await?["result"]["diskConflict"],
+        "changed"
+    );
+    fs::write(&src, "written by another local editor")?;
+    assert_eq!(
+        edit(
+            change(result["diskSignature"].as_str().unwrap(), "late"),
+            "doc"
+        )
+        .await?["result"]["diskConflict"],
+        "changed"
+    );
+    assert_eq!(
+        edit(change(sig, "new"), "missing").await?["result"]["diskConflict"],
+        "missing"
+    );
+    assert!(!worktree.path.join("missing").exists());
+    for path in [
+        ".git",
+        "../other",
+        "doc:stream",
+        "folder/../doc",
+        "CON.txt",
+        "git~1/config",
+    ] {
+        assert_eq!(edit(change(sig, "new"), path).await?["ok"], false);
+    }
+    fs::create_dir_all(worktree.path.join("custom-admin/objects"))?;
+    fs::write(worktree.path.join("custom-admin/HEAD"), "sensitive")?;
+    assert_eq!(
+        edit(change(sig, "new"), "custom-admin/HEAD").await?["error"]["code"],
+        "permission_denied"
+    );
+    #[cfg(unix)]
+    for path in ["alias/secret", "file-alias"] {
+        assert_eq!(edit(change(sig, "new"), path).await?["ok"], false);
+    }
+    fs::create_dir(worktree.path.join("nested-checkout"))?;
+    fs::write(
+        worktree.path.join("nested-checkout/.git"),
+        "gitdir: ../foreign-admin",
+    )?;
+    fs::write(worktree.path.join("nested-checkout/doc"), "기본😀\r\n")?;
+    assert_eq!(
+        edit(change(sig, "new"), "nested-checkout/doc").await?["error"]["code"],
+        "permission_denied"
+    );
+    let outside_file = outside.join("alias-target.txt");
+    fs::write(&outside_file, "기본😀\r\n")?;
+    fs::hard_link(&outside_file, worktree.path.join("target-link.txt"))?;
+    assert_eq!(
+        edit(change(sig, "new"), "target-link.txt").await?["ok"],
+        false
+    );
+    assert_eq!(fs::read_to_string(&outside_file)?, "기본😀\r\n");
+    let path = outside.to_str().unwrap().to_owned();
+    assert_eq!(
+        query(edits.clone(), change(sig, "new"), path, "secret").await?["error"]["code"],
+        "permission_denied"
+    );
+    let mut forged: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD.decode(
+            fs::read_to_string(edit_mobile)?
+                .trim()
+                .strip_prefix("orca://pair?code=")
+                .unwrap(),
+        )?,
+    )?;
+    forged["scope"] = "runtime".into();
+    let link = format!(
+        "orca://pair?code={}",
+        URL_SAFE_NO_PAD.encode(forged.to_string())
+    );
+    assert_eq!(
+        query(link, change(sig, "new"), selector.clone(), "doc").await?["error"]["code"],
+        "permission_denied"
+    );
+    store.set_archived(&project, &linked, true)?;
+    assert_eq!(
+        edit(change(sig, "new"), "doc").await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        query(
+            edits.clone(),
+            change(sig, "new"),
+            project.path.to_str().unwrap().into(),
+            "nested-worktree/doc"
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+
+    assert_eq!(
+        request(FileOperation::Read, "a2.txt").await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        query(
+            token.clone(),
+            FileOperation::Read,
+            project.path.to_str().unwrap().into(),
+            "nested-worktree/a2.txt"
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    store.set_archived(&project, &linked, false)?;
+    assert_eq!(request(FileOperation::Read, "a2.txt").await?["ok"], true);
+    store.remove(&project.path)?;
+    assert_eq!(
+        request(FileOperation::Stat, "a2.txt").await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}
+
+// The integration-test binary can act as the real detached worker on a clean cargo test run.
+#[cfg(unix)]
+#[test]
+fn __orca_session_worker_v1() {
+    orca_sessions::run_worker_if_requested();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn paired_terminal_output_is_scoped_and_cursor_reads_only_completed_lines() -> Result<()> {
+    use orca_remote::RuntimeRequest;
+    use serde_json::json;
+    let temp = tempdir()?;
+    let home = temp.path().join("profile");
+    fs::create_dir(&home)?;
+    let project = temp.path().join("work");
+    let private = temp.path().join("other");
+    fs::create_dir(&project)?;
+    fs::create_dir(&private)?;
+    let catalog = Store::new(home.clone());
+    catalog.add_as(&project, ProjectKind::Folder)?;
+    catalog.add_as(&private, ProjectKind::Folder)?;
+    let sessions = orca_sessions::Store::at(&home)?;
+    let worker = std::env::current_exe()?;
+    let visible = sessions.start(
+        &project,
+        &[
+            "/bin/sh".into(),
+            "-c".into(),
+            "printf 'one\\n\\033[32m두 번째\\033[0m\\npartial'".into(),
+        ],
+        &worker,
+    )?;
+    let hidden = sessions.start(
+        &private,
+        &["/bin/sh".into(), "-c".into(), "printf private-only".into()],
+        &worker,
+    )?;
+    let end = Instant::now() + Duration::from_secs(10);
+    while visible.info()?.state != orca_sessions::State::Exited {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let previous = home.join("files-only.link");
+    let host = start(
+        &home,
+        "127.0.0.1:0",
+        &previous,
+        None,
+        true,
+        &[("--share-files", &project)],
+    )?;
+    let list = || RuntimeRequest::Terminals {
+        worktree: None,
+        limit: None,
+        preview: false,
+    };
+    let status = |id: orca_sessions::Uuid| RuntimeRequest::TerminalShow {
+        terminal: id.to_string(),
+    };
+    let denied = inspect(Offer::read_file(&previous)?, status(visible.id())).await?;
+    assert_eq!(denied["error"]["code"], "permission_denied");
+    drop(host);
+    let link = home.join("term.link");
+    let mobile = home.join("mobile-term.link");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &link,
+        Some(&mobile),
+        false,
+        &[("--share-terminals", &project)],
+    )?;
+    let query = |q| inspect(Offer::read_file(&link).unwrap(), q);
+    let listing = query(list()).await?;
+    assert_eq!(listing["result"]["totalCount"], 1);
+    let row = &listing["result"]["terminals"][0];
+    assert_eq!(row["handle"], visible.id().to_string());
+    assert_eq!(row["writable"], false);
+    assert!(row.get("preview").is_none());
+    let shown = query(status(visible.id())).await?;
+    assert_eq!(
+        shown["result"]["terminal"]["exitCause"],
+        json!({"kind":"exited","exitCode":0})
+    );
+    let hidden = query(status(hidden.id())).await?;
+    let absent = query(status(orca_sessions::Uuid::new_v4())).await?;
+    assert_eq!(hidden["error"], absent["error"]);
+    assert_eq!(hidden["error"]["code"], "permission_denied");
+    let read = |cursor, limit, screen| RuntimeRequest::TerminalRead {
+        terminal: visible.id().to_string(),
+        cursor,
+        limit,
+        screen,
+    };
+    let page = query(read(Some(0), Some(1), false)).await?;
+    assert_eq!(page["result"]["terminal"]["tail"], json!(["one"]));
+    assert_eq!(page["result"]["terminal"]["nextCursor"], "1");
+    assert_eq!(page["result"]["terminal"]["limited"], true);
+    let page = query(read(Some(1), None, false)).await?;
+    assert_eq!(page["result"]["terminal"]["tail"], json!(["두 번째"]));
+    assert_eq!(page["result"]["terminal"]["nextCursor"], "2");
+    let tail = query(read(None, None, false)).await?;
+    assert_eq!(
+        tail["result"]["terminal"]["tail"],
+        json!(["one", "두 번째", "partial"])
+    );
+    let frame = query(read(None, None, true)).await?;
+    assert_eq!(frame["result"]["terminal"]["source"], "screen");
+    assert!(
+        frame["result"]["terminal"]["tail"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s == "partial")
+    );
+    let mut wire: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD.decode(
+            fs::read_to_string(mobile)?
+                .trim()
+                .strip_prefix("orca://pair?code=")
+                .unwrap(),
+        )?,
+    )?;
+    wire["scope"] = json!("runtime");
+    let forged = format!(
+        "orca://pair?code={}",
+        URL_SAFE_NO_PAD.encode(wire.to_string())
+    );
+    assert_eq!(
+        inspect(Offer::read(forged.as_bytes())?, read(None, None, false)).await?["error"]["code"],
+        "permission_denied"
+    );
+    // A compacted journal starts partway through a line. Old cursors resume on the first whole line.
+    let db = rusqlite::Connection::open(
+        home.join("sessions")
+            .join(visible.id().to_string())
+            .join("session.sqlite3"),
+    )?;
+    db.execute_batch("DELETE FROM output; UPDATE journal_cursor SET completed=0")?;
+    let partial = vec![b'x'; 50_000];
+    db.execute("INSERT INTO output(end,data) VALUES(50000,?)", [&partial])?;
+    let long = query(read(None, None, false)).await?;
+    let window = &long["result"]["terminal"];
+    assert_eq!(window["truncated"], true);
+    assert_eq!(window["limited"], true);
+    assert_eq!(window["nextCursor"], "0");
+    assert_eq!(window["tail"][0].as_str().unwrap().len(), 32 * 1024);
+    db.execute_batch("DELETE FROM output; UPDATE journal_cursor SET completed=100")?;
+    db.execute(
+        "INSERT INTO output(end,data) VALUES(6000000,?)",
+        [b"suffix\nkept\npartial".as_slice()],
+    )?;
+    let retained = query(read(Some(0), Some(1), false)).await?;
+    let window = &retained["result"]["terminal"];
+    assert_eq!(window["oldestCursor"], "99");
+    assert_eq!(window["nextCursor"], "100");
+    assert_eq!(window["truncated"], true);
+    assert_eq!(window["tail"], json!(["kept"]));
+    db.execute("DROP TABLE journal_cursor", [])?;
+    let legacy = query(read(None, None, false)).await?;
+    assert_eq!(
+        legacy["result"]["terminal"]["tail"],
+        json!(["kept", "partial"])
+    );
+    assert!(legacy["result"]["terminal"]["nextCursor"].is_null());
+    assert_eq!(
+        query(read(Some(0), None, false)).await?["error"]["code"],
+        "cursor_unavailable"
+    );
+    catalog.remove(&project)?;
+    assert_eq!(
+        query(status(visible.id())).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn paired_control_is_bound_to_the_original_live_pty_and_replays_once() -> Result<()> {
+    use orca_remote::{RuntimeRequest, TerminalControl};
+    use orca_sessions::Uuid;
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    let repo = tmp.path().join("repo");
+    let work = tmp.path().join("agent-work");
+    fs::create_dir(&home)?;
+    fs::create_dir(&repo)?;
+    for args in [
+        vec!["init", "-q"],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        ],
+    ] {
+        anyhow::ensure!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()?
+                .success()
+        );
+    }
+    let store = Store::new(home.clone());
+    let project = store.add_as(&repo, ProjectKind::Git)?;
+    store.create_worktree(&project, "test-control", Some(&work))?;
+    let sessions = orca_sessions::Store::at(&home)?;
+    let worker = std::env::current_exe()?;
+    let args=["/bin/sh".into(),"-c".into(),r#"stty -echo; printf 'READY\n'; while IFS= read -r line; do printf 'line=<%s> size=<%s>\n' "$line" "$(stty size)"; done"#.into()];
+    let live = sessions.start(&work, &args, &worker)?;
+    let private = sessions.start(&repo, &args, &worker)?;
+    struct Cleanup<'a>(&'a orca_sessions::Session);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.stop();
+        }
+    }
+    let _cleanup = (Cleanup(&live), Cleanup(&private));
+    let wait = |needle: &str| -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !String::from_utf8_lossy(&live.transcript()?).contains(needle) {
+            anyhow::ensure!(Instant::now() < deadline, "missing {needle}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    };
+    wait("READY")?;
+    let send = |terminal: Uuid, text: &str, id: Uuid| RuntimeRequest::TerminalControl {
+        terminal: terminal.to_string(),
+        request_id: Some(id),
+        action: TerminalControl::Send {
+            text: Some(text.into()),
+            enter: true,
+            interrupt: false,
+        },
+    };
+    let resize =
+        |client: &str, size: Option<(u16, u16)>, id: Uuid| RuntimeRequest::TerminalControl {
+            terminal: live.id().to_string(),
+            request_id: Some(id),
+            action: TerminalControl::Resize {
+                client: client.into(),
+                size,
+            },
+        };
+    let show = || RuntimeRequest::TerminalShow {
+        terminal: live.id().to_string(),
+    };
+    let ro = home.join("readonly");
+    let host = start(
+        &home,
+        "127.0.0.1:0",
+        &ro,
+        None,
+        false,
+        &[("--share-terminals", &work)],
+    )?;
+    assert_eq!(
+        inspect(
+            Offer::read_file(&ro)?,
+            send(live.id(), "deny", Uuid::new_v4())
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    drop(host);
+    let link = home.join("control");
+    let mobile = home.join("mobile");
+    let host = start(
+        &home,
+        "127.0.0.1:0",
+        &link,
+        Some(&mobile),
+        false,
+        &[("--control-terminals", &work)],
+    )?;
+    let query = |op| inspect(Offer::read_file(&link).unwrap(), op);
+    assert_eq!(query(show()).await?["result"]["terminal"]["writable"], true);
+    let mut wire: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD.decode(
+            fs::read_to_string(&mobile)?
+                .trim()
+                .strip_prefix("orca://pair?code=")
+                .unwrap(),
+        )?,
+    )?;
+    wire["scope"] = "runtime".into();
+    let disguised = format!(
+        "orca://pair?code={}",
+        URL_SAFE_NO_PAD.encode(wire.to_string())
+    );
+    assert_eq!(
+        inspect(
+            Offer::read(disguised.as_bytes())?,
+            send(live.id(), "deny mobile", Uuid::new_v4())
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    let denied = query(send(private.id(), "deny foreign", Uuid::new_v4())).await?;
+    assert_eq!(
+        denied["error"],
+        query(send(Uuid::new_v4(), "unknown", Uuid::new_v4())).await?["error"]
+    );
+    let fit = Uuid::new_v4();
+    let framed = query(resize("client", Some((37, 100)), fit)).await?;
+    assert_eq!(framed["result"]["terminal"]["previousRows"], 24);
+    assert_eq!(framed["result"]["terminal"]["previousCols"], 80);
+    assert_eq!(
+        query(resize("another", None, Uuid::new_v4())).await?["error"]["code"],
+        "permission_denied"
+    );
+    let key = Uuid::new_v4();
+    let (a, b) = tokio::join!(
+        query(send(live.id(), "literal $HOME; 안녕", key)),
+        query(send(live.id(), "literal $HOME; 안녕", key))
+    );
+    assert_eq!(a?["result"], b?["result"]);
+    wait("line=<literal $HOME; 안녕> size=<37 100>")?;
+    assert_eq!(
+        query(send(live.id(), "conflict", key)).await?["error"]["code"],
+        "request_conflict"
+    );
+    let restored = query(resize("client", None, Uuid::new_v4())).await?;
+    assert_eq!(restored["result"]["terminal"]["mode"], "desktop-fit");
+    // Replay of the old resize receipt must not undo the restore.
+    assert_eq!(
+        query(resize("client", Some((37, 100)), fit)).await?["result"],
+        framed["result"]
+    );
+    assert_eq!(
+        query(send(live.id(), "restored", Uuid::new_v4())).await?["ok"],
+        true
+    );
+    wait("line=<restored> size=<24 80>")?;
+    assert_eq!(
+        String::from_utf8_lossy(&live.transcript()?)
+            .matches("line=<literal")
+            .count(),
+        1
+    );
+    store.set_archived(&project, &work, true)?;
+    assert_eq!(
+        query(send(live.id(), "deny archived", key)).await?["error"]["code"],
+        "permission_denied"
+    );
+    store.set_archived(&project, &work, false)?;
+    drop(host);
+    let next = home.join("restarted");
+    let host = start(
+        &home,
+        "127.0.0.1:0",
+        &next,
+        None,
+        false,
+        &[("--control-terminals", &work)],
+    )?;
+    assert_eq!(
+        inspect(
+            Offer::read_file(&next)?,
+            send(live.id(), "literal $HOME; 안녕", key)
+        )
+        .await?["ok"],
+        true
+    );
+    let moved = tmp.path().join("moved");
+    fs::rename(&work, &moved)?;
+    fs::create_dir(&work)?;
+    assert_eq!(
+        inspect(
+            Offer::read_file(&next)?,
+            send(live.id(), "deny replaced", Uuid::new_v4())
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    drop(host);
+    // A new host grant to a fresh folder at the same path cannot reach the moved process.
+    store.remove(&project.path)?;
+    store.add_as(&work, ProjectKind::Folder)?;
+    let fresh = home.join("fresh");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &fresh,
+        None,
+        false,
+        &[("--control-terminals", &work)],
+    )?;
+    assert_eq!(
+        inspect(Offer::read_file(&fresh)?, show()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        inspect(
+            Offer::read_file(&fresh)?,
+            send(live.id(), "foreign after restart", Uuid::new_v4())
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
     Ok(())
 }

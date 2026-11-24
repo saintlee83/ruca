@@ -2,6 +2,12 @@
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
+case "$#:${1:-}" in
+    0:) build_alias=desktop-release ;;
+    1:--headless) build_alias=headless-release ;;
+    1:--backend) build_alias=backend-release ;;
+    *) echo "usage: $0 [--headless|--backend]" >&2; exit 2 ;;
+esac
 target=x86_64-pc-windows-gnu
 vendor=$(cargo metadata --locked --format-version=1 --filter-platform "$target" | python3 -c '
 import json, pathlib, sys
@@ -31,4 +37,4 @@ if [ ! -f "$libdir/libsodium.a" ]; then
         make -j"${CARGO_BUILD_JOBS:-2}" install)
     mv "$stage/sodium/lib/libsodium.a" "$libdir/libsodium.a"
 fi
-SODIUM_LIB_DIR="$libdir" cargo desktop-release --target "$target"
+SODIUM_LIB_DIR="$libdir" cargo "$build_alias" --target "$target"

@@ -4,7 +4,7 @@ mod browser;
 mod chat;
 mod document;
 mod explorer;
-mod file_metadata;
+use orca_workspace::file_metadata;
 mod navigation;
 mod pulls;
 mod remote;

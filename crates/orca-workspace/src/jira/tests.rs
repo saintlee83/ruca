@@ -1,0 +1,337 @@
+use super::*;
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    thread::{self, JoinHandle},
+};
+
+const CLOUD: &str = "00000000-0000-4000-8000-000000000001";
+struct Step {
+    method: &'static str,
+    target: &'static str,
+    body: Option<Value>,
+    status: u16,
+    reply: Value,
+}
+fn get(target: &'static str, reply: Value) -> Step {
+    Step {
+        method: "GET",
+        target,
+        body: None,
+        status: 200,
+        reply,
+    }
+}
+fn write(
+    method: &'static str,
+    target: &'static str,
+    body: Value,
+    status: u16,
+    reply: Value,
+) -> Step {
+    Step {
+        method,
+        target,
+        body: Some(body),
+        status,
+        reply,
+    }
+}
+fn fake(cloud: Option<&str>, steps: Vec<Step>) -> (Jira, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut api = Jira::new(
+        "https://example.atlassian.net",
+        cloud,
+        "local@test".into(),
+        "x".into(),
+        None,
+    )
+    .unwrap();
+    api.site = format!("http://{addr}");
+    api.endpoint = format!("http://{addr}/rest/api/3");
+    let job = thread::spawn(move || {
+        for step in steps {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(
+                line,
+                format!("{} {} HTTP/1.1\r\n", step.method, step.target)
+            );
+            let mut length = 0;
+            let mut auth = None;
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                let (k, v) = line.split_once(':').unwrap();
+                let v = v.trim();
+                if k.eq_ignore_ascii_case("content-length") {
+                    length = v.parse::<usize>().unwrap()
+                }
+                if k.eq_ignore_ascii_case("authorization") {
+                    auth = Some(v.to_owned())
+                }
+            }
+            // Tenant discovery must not send the scoped API token.
+            if step.target == "/_edge/tenant_info" {
+                assert!(auth.is_none())
+            } else {
+                assert_eq!(auth.as_deref(), Some("Basic bG9jYWxAdGVzdDp4"))
+            }
+            let mut bytes = vec![0; length];
+            reader.read_exact(&mut bytes).unwrap();
+            if let Some(expected) = step.body {
+                let data: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(data, expected);
+            } else {
+                assert!(bytes.is_empty())
+            }
+            if step.status == 0 {
+                continue;
+            }
+            let body = if step.status == 204 {
+                String::new()
+            } else {
+                step.reply.to_string()
+            };
+            write!(
+                stream,
+                "HTTP/1.1 {} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                step.status,
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    (api, job)
+}
+#[test]
+fn scoped_token_tenant_binding_and_confirmed_mutations() {
+    for site in [
+        "http://tenant.atlassian.net",
+        "https://tenant.atlassian.net.example.com",
+        "https://tenant.atlassian.net@else.test",
+        "https://else.test@tenant.atlassian.net",
+        "https://name.tenant.atlassian.net",
+        "https://tenant.atlassian.net/path",
+        "https://tenant.atlassian.net:8443",
+    ] {
+        assert!(Jira::new(site, None, "local@test".into(), "x".into(), None).is_err());
+    }
+    let scope = Jira::new(
+        "https://tenant.atlassian.net",
+        Some(CLOUD),
+        "local@test".into(),
+        "x".into(),
+        Some("tenant"),
+    )
+    .unwrap();
+    assert_eq!(
+        scope.endpoint,
+        format!("https://api.atlassian.com/ex/jira/{CLOUD}/rest/api/3")
+    );
+    assert!(
+        Jira::new(
+            "https://tenant.atlassian.net",
+            Some(CLOUD),
+            "local@test".into(),
+            "x".into(),
+            Some("other")
+        )
+        .is_err()
+    );
+    let (wrong, job) = fake(
+        Some(CLOUD),
+        vec![get("/_edge/tenant_info", json!({"cloudId":"other"}))],
+    );
+    assert!(
+        wrong
+            .priority("QA-1", Some("2"))
+            .unwrap_err()
+            .to_string()
+            .contains("does not match")
+    );
+    job.join().unwrap();
+
+    let doc = json!({"version":1,"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"first"}]},{"type":"paragraph","content":[]},{"type":"paragraph","content":[{"type":"text","text":"second"}]}]});
+    let options =
+        json!({"transitions":[{"id":"12","name":"Begin","to":{"id":"10","name":"In Progress"}}]});
+    let (api, job) = fake(
+        Some(CLOUD),
+        vec![
+            get("/_edge/tenant_info", json!({"cloudId":CLOUD})),
+            write(
+                "POST",
+                "/rest/api/3/issue",
+                json!({"fields":{"project":{"key":"QA"},"issuetype":{"id":"5"},"summary":"Real confirmation","description":doc,"customfield_10":[{"accountId":"A"}]}}),
+                201,
+                json!({"id":"20","key":"QA-1"}),
+            ),
+            get("/rest/api/3/issue/QA-1/transitions", options),
+            write(
+                "POST",
+                "/rest/api/3/issue/QA-1/transitions",
+                json!({"transition":{"id":"12"}}),
+                204,
+                Value::Null,
+            ),
+            get(
+                "/rest/api/3/issue/QA-1?fields=status",
+                json!({"fields":{"status":{"id":"10"}}}),
+            ),
+            write(
+                "PUT",
+                "/rest/api/3/issue/QA-1/assignee",
+                json!({"accountId":null}),
+                204,
+                Value::Null,
+            ),
+            get(
+                "/rest/api/3/issue/QA-1?fields=assignee",
+                json!({"fields":{"assignee":null}}),
+            ),
+            write(
+                "PUT",
+                "/rest/api/3/issue/QA-1",
+                json!({"update":{"labels":[{"add":"backend"}]}}),
+                204,
+                Value::Null,
+            ),
+            get(
+                "/rest/api/3/issue/QA-1?fields=labels",
+                json!({"fields":{"labels":["prior","backend"]}}),
+            ),
+            write(
+                "POST",
+                "/rest/api/3/issue/QA-1/comment",
+                json!({"body":doc}),
+                201,
+                json!({"id":"42","body":doc}),
+            ),
+            write(
+                "PUT",
+                "/rest/api/3/issue/QA-1",
+                json!({"fields":{"priority":{"id":"3"}}}),
+                204,
+                Value::Null,
+            ),
+            get(
+                "/rest/api/3/issue/QA-1?fields=priority",
+                json!({"fields":{"priority":{"id":"5"}}}),
+            ),
+            write(
+                "POST",
+                "/rest/api/3/issue/QA-1/comment",
+                json!({"body":doc}),
+                0,
+                Value::Null,
+            ),
+        ],
+    );
+    let create = Create {
+        project: "qa",
+        kind: "5",
+        title: "Real confirmation",
+        body: "first\n\nsecond",
+        fields: json!({"customfield_10":["A"]}),
+        user_fields: &["customfield_10".to_owned()],
+    };
+    assert_eq!(api.create(create).unwrap()["key"], "QA-1");
+    assert_eq!(
+        api.transition("QA-1", Some("in progress"), None).unwrap()["ok"],
+        true
+    );
+    assert_eq!(api.assignee("QA-1", None).unwrap()["value"], Value::Null);
+    assert_eq!(
+        api.labels("QA-1", Labels::Add, &["backend".into(), "backend".into()])
+            .unwrap()["ok"],
+        true
+    );
+    assert_eq!(
+        api.add_comment("qa-1", "first\n\nsecond").unwrap()["id"],
+        "42"
+    );
+    assert!(
+        api.priority("QA-1", Some("3"))
+            .unwrap_err()
+            .to_string()
+            .contains("read-back")
+    );
+    assert!(
+        api.add_comment("QA-1", "first\n\nsecond")
+            .unwrap_err()
+            .to_string()
+            .contains("unverified")
+    );
+    job.join().unwrap();
+}
+#[test]
+fn paginated_projects_bound_all_issue_search_and_queries_use_encoded_parameters() {
+    let fields = json!([
+        "summary",
+        "status",
+        "assignee",
+        "reporter",
+        "updated",
+        "project",
+        "priority",
+        "labels",
+        "issuetype"
+    ]);
+    let request = json!({"jql":"project in (101,102) AND statusCategory != Done ORDER BY updated DESC","maxResults":7,"fields":fields,"nextPageToken":"token"});
+    let (api, job) = fake(
+        None,
+        vec![
+            get(
+                "/rest/api/3/project/search?startAt=0&maxResults=100",
+                json!({"startAt":0,"values":[{"id":"102"}],"isLast":false}),
+            ),
+            get(
+                "/rest/api/3/project/search?startAt=1&maxResults=100",
+                json!({"startAt":1,"values":[{"id":"101"}],"isLast":true}),
+            ),
+            write(
+                "POST",
+                "/rest/api/3/search/jql",
+                request,
+                200,
+                json!({"isLast":true,"issues":[{"key":"QA-1"}]}),
+            ),
+            get(
+                "/rest/api/3/issue/createmeta/QA/issuetypes?startAt=10&maxResults=50",
+                json!({"issueTypes":[]}),
+            ),
+            get(
+                "/rest/api/3/issue/createmeta/QA/issuetypes/3?startAt=0&maxResults=50",
+                json!({"fields":[]}),
+            ),
+            get(
+                "/rest/api/3/user/assignable/search?issueKey=QA-1&startAt=0&maxResults=50&query=A%26B",
+                json!([]),
+            ),
+            get(
+                "/rest/api/3/issue/QA-1/transitions",
+                json!({"transitions":[{"id":"1","name":"Done"},{"id":"2","name":"done"}]}),
+            ),
+        ],
+    );
+    assert_eq!(
+        api.list(Filter::All, 7, Some("token")).unwrap()["issues"][0]["key"],
+        "QA-1"
+    );
+    assert!(api.types("qa", 10, 50).unwrap()["issueTypes"].is_array());
+    assert!(api.fields("QA", "3", 0, 50).unwrap()["fields"].is_array());
+    assert!(
+        api.assignees("QA-1", Some("A&B"), 0, 50)
+            .unwrap()
+            .is_array()
+    );
+    assert!(api.transition("QA-1", Some("done"), None).is_err());
+    assert!(api.issue("QA-1?x=1").is_err());
+    job.join().unwrap();
+}

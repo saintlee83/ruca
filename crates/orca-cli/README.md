@@ -1,0 +1,148 @@
+# 앱 없이 사용하는 Orca CLI
+
+`cargo headless-release`로 만든 `orca`, `orca-host`, `orca-remote`, `orca-session`을 사용합니다. 로컬 테스트용 프로필은 `ORCA_RUST_HOME`에 별도의 절대 경로를 지정합니다. Git 명령의 기본 작업공간은 현재 디렉터리를 포함하는 등록된 워크트리입니다. [프로필과 빌드](../../BUILD.md)
+
+## Git 인덱스와 커밋
+
+```sh
+orca repo add --path .
+orca git status
+orca git diff
+orca git branches
+orca git history --limit 20 --path src/main.rs
+orca git blame src/main.rs --start 10 --end 15
+orca git commit-diff "$COMMIT_SHA" --path src/main.rs
+orca git stage -- 'src/array[1].rs' README.md
+orca git diff --staged
+orca git unstage -- README.md
+orca git commit -m 'Handle an empty array'
+```
+
+경로는 워크트리 루트 기준이며 대괄호와 별표도 파일 이름으로 취급합니다. 다른 등록 경로를 선택할 때는 `--worktree <경로>`를 지정합니다. 커밋은 현재 인덱스와 저장소의 Git 훅·서명 설정을 사용합니다. 여러 줄 메시지는 `-F <파일>` 또는 `-F -`로 전달합니다.
+
+## GitHub PR 생성, 리뷰와 병합
+
+```sh
+orca pr list
+orca pr create --base main --head feature/build --title 'Build headless tools' --body-file pr.md --draft
+orca pr show 42 --json
+orca pr edit 42 --title 'Build and test headless tools'
+orca pr diff 42
+orca pr reviews 42 --page 1
+orca pr comments 42 --json
+orca pr review 42 request-changes --commit "$PR_HEAD_SHA" --body-file review.md
+orca pr comment 42 --commit "$PR_HEAD_SHA" --path src/lib.rs --start-line 12 --line 15 --body-file note.md
+orca pr reply 42 123456 --body '다음 커밋에서 반영하겠습니다.'
+```
+
+`orca pr close 42`와 `orca pr reopen 42`로 열린 상태를 변경합니다. `orca pr merge 42 --commit "$PR_HEAD_SHA" --method squash`는 검토한 커밋을 지정해 일반 PR을 병합합니다. `show --json`의 `head.sha`에서 해당 값을 확인합니다. 병합 방식은 `merge`, `squash`, `rebase`입니다. [GitHub PR API](https://docs.github.com/en/rest/pulls/pulls)
+
+리뷰·댓글·답글은 선택한 GitHub.com origin의 PR에 게시됩니다. 리뷰 종류는 `approve`, `comment`, `request-changes`입니다. 인라인 댓글에는 대상 커밋의 전체 SHA와 diff의 파일 경로·줄 번호를 지정합니다. 삭제된 줄은 `--left`를 사용합니다. GitHub가 발급한 최상위 인라인 댓글 ID로 답글을 답니다. 리뷰·댓글 목록은 페이지당 최대 100개입니다. 인증은 해당 저장소 권한이 있는 `GH_TOKEN` 또는 `GITHUB_TOKEN`을 사용합니다. [GitHub 리뷰](https://docs.github.com/en/rest/pulls/reviews) · [GitHub 인라인 댓글](https://docs.github.com/en/rest/pulls/comments)
+
+## GitHub 이슈
+
+```sh
+orca issue list --state open --limit 25 --json
+orca issue show 12
+orca issue create --title 'Cache empty builds' --body-file issue.md
+orca issue edit 12 --title 'Cache empty release builds'
+orca issue comments 12 --page 2
+orca issue comment 12 --body-file comment.md
+orca issue close 12
+orca issue reopen 12
+```
+
+PR 명령과 같은 등록 워크트리와 GitHub 인증을 사용합니다. 목록은 GitHub가 준 한 페이지에서 이슈만 반환합니다. PR이 섞인 페이지에서는 항목 수가 `--limit`보다 작을 수 있습니다. JSON의 `nextPage`로 다음 페이지를 확인합니다. 수정이나 댓글 작성 전에 대상 번호가 실제 이슈인지 확인합니다. [GitHub 이슈 API](https://docs.github.com/en/rest/issues/issues) · [이슈 댓글 API](https://docs.github.com/en/rest/issues/comments)
+
+## Linear
+
+프로세스 환경의 `LINEAR_API_KEY`로 연결합니다. 이슈 키·UUID·Linear 이슈 URL로 조회할 수 있습니다.
+
+```sh
+orca linear issue ENG-23 --comments
+orca linear list --filter assigned --team ENG --limit 25 --json
+orca linear search 'build failure'
+orca linear team list
+orca linear team states --team ENG
+orca linear team members --team ENG
+orca linear team labels --team ENG
+orca linear project list --query Backend
+orca linear status set ENG-23 --to 'In Progress'
+orca linear comment add ENG-23 --body-file comment.md --write-id "$COMMENT_UUID"
+orca linear comment edit "$COMMENT_UUID" --body-file revised.md
+```
+
+목록·검색은 이전 응답의 `endCursor`를 `--cursor`로 전달해 이어 읽습니다. 상태 이름은 해당 이슈의 팀에서 하나로 결정돼야 합니다. 댓글에 답할 때는 `--reply-to <댓글 UUID>`를 지정합니다. 댓글 작성에 고정한 `--write-id`를 재사용하면 응답이 유실되었을 때 이슈·부모·본문을 대조해 기존 댓글을 확인할 수 있습니다. [Linear GraphQL API](https://linear.app/developers/graphql)
+
+## 실행형 플러그인
+
+```sh
+orca plugin worker install --path /path/to/hello-orca
+orca plugin worker show hello-orca
+orca plugin worker run hello-orca hello-ping
+orca plugin worker list
+orca plugin worker remove hello-orca
+```
+
+설치는 원본 v2 `orca-plugin.json`의 `execution: trusted-worker`와 그 폴더 안의 단일 ES 모듈을 프로필에 복사합니다. 명령을 실행할 때 Rust 호스트가 QuickJS를 시작합니다. `--args`에는 JSON을 받을 수 있습니다. `workspace:read`는 등록 프로젝트·워크트리 목록 조회, `storage:own`은 플러그인의 영구 키·값 저장소를 허용합니다. 명령 실패 시 저장소 변경을 되돌립니다. 제거하면 해당 플러그인의 상태도 삭제됩니다.
+
+매니페스트에 선언한 이벤트는 `orca plugin worker emit <플러그인> <이벤트> --payload '<JSON>'`으로 전달할 수 있습니다. `orca worktree create`는 워크트리가 생성된 뒤 권한을 가진 구독자에게 `workspace.created`를 전달합니다. 실행 시간은 호출당 2초, QuickJS 힙은 48 MiB, 저장소는 플러그인당 5 MiB입니다. 헤드리스 SDK가 제공하는 메서드는 `sdk.host.has`로 확인할 수 있습니다. Node.js 모듈, 네트워크, 파일시스템과 UI 패널을 요구하는 플러그인은 추가 이식이 필요합니다.
+
+원격 파일·터미널은 호스트의 공유 옵션을, 대화·예약·이벤트 트리거는 세션 CLI를 사용합니다. [원격 호스트](../orca-host/README.md) · [세션과 봇](../orca-sessions/README.md)
+
+## Jira Cloud
+
+한 프로세스에서 한 Jira Cloud 사이트를 사용합니다. `JIRA_SITE`에 `https://<tenant>.atlassian.net`, `JIRA_EMAIL`과 `JIRA_API_TOKEN`에 Atlassian 계정 이메일과 API 토큰을 설정하세요. 범위를 지정해 발급한 토큰에는 `JIRA_CLOUD_ID`도 설정합니다. CLI가 사이트에서 Cloud ID를 확인한 뒤 Atlassian 게이트웨이로 인증 요청을 보냅니다. `--site`로 구성한 사이트와 명령의 대상이 일치하는지 확인할 수 있습니다. [Atlassian API 토큰](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/)
+
+```sh
+orca jira connection --json
+orca jira list --filter assigned --limit 20 --json
+orca jira search 'project = ENG ORDER BY updated DESC'
+orca jira project list
+orca jira project types --project ENG
+orca jira project fields --project ENG --type 10001
+orca jira create --project ENG --type 10001 --title '로그인 오류' --body-file details.txt
+orca jira issue ENG-123 --json
+orca jira status list ENG-123
+orca jira status set ENG-123 --to 'In Progress'
+orca jira assignee list ENG-123 --query kim
+orca jira assignee set ENG-123 --to-id "$JIRA_ACCOUNT_ID"
+orca jira priority list
+orca jira priority set ENG-123 --to-id 2
+orca jira comment list ENG-123
+orca jira comment add ENG-123 --body-file -
+orca jira label add ENG-123 --label backend --label urgent
+```
+
+목록 필터는 `assigned`, `reported`, `done`, `all`입니다. `all`은 접근 가능한 프로젝트의 미완료 이슈를 조회합니다. 이슈 목록과 JQL 검색은 응답의 `nextPageToken`을 `--cursor`에 전달해 다음 페이지를 읽습니다. 프로젝트·메타데이터·댓글·사용자·우선순위 목록은 `--start`와 `--limit`을 사용합니다. `--json`은 `result` 아래에 Jira 응답을 담습니다. [Jira Cloud 이슈 검색](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/)
+
+생성 시 `--fields-json`으로 사이트별 추가 필드를 전달합니다. 계정 ID 또는 계정 ID 배열을 담은 항목은 `--user-field <필드 이름>`으로 지정하세요. 본문은 최대 64 KiB이며 줄 단위의 일반 텍스트를 Atlassian Document Format 문단으로 저장합니다. `status set --to-id`로 전환 ID를 직접 고를 수 있습니다. 담당자와 우선순위는 `clear`로 지웁니다. `label add`와 `label rm`은 지정한 항목만 수정합니다. `label set`은 목록 전체를 교체합니다.
+
+필드 변경과 상태 전환은 Jira에서 변경된 값을 다시 읽어 확인합니다. 이슈와 댓글 작성은 발급된 ID를 반환합니다. 전송 중 연결이 끊기거나 응답에서 변경을 확인할 수 없으면 명령이 실패합니다. 같은 쓰기를 다시 실행하기 전에 Jira에서 결과를 확인하세요. [Jira Cloud 이슈 API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/)
+
+## GitLab 이슈와 병합 요청
+
+`orca gitlab`은 선택한 등록 Git 작업 트리의 `origin`에서 GitLab.com 그룹/하위 그룹과 프로젝트를 읽습니다. 기본 작업 트리는 현재 디렉터리이며 `--worktree PATH`로 선택할 수 있습니다. 공개 API는 익명으로 조회할 수 있습니다. 비공개 프로젝트 조회와 쓰기에는 해당 작업 권한이 있는 `GITLAB_TOKEN` 환경 변수를 사용합니다.
+
+```sh
+orca gitlab issue list --state opened --page 1 --limit 20 --json
+orca gitlab issue show '#42'
+orca gitlab issue create --title '빌드 수정' --body-file ./description.md
+orca gitlab issue comment '#42' --body-file -
+orca gitlab issue discussions '#42' --page 1
+
+orca gitlab mr list --state merged --search release
+orca gitlab mr show '!37'
+orca gitlab mr comment '!37' --body-file ./comment.md
+orca gitlab mr discussions '!37' --page 1
+orca gitlab mr discuss '!37' --body-file ./discussion.md
+orca gitlab mr inline '!37' --base-sha "$base" --start-sha "$start" --head-sha "$head" \
+    --path src/lib.rs --line 12 --body-file ./review.md
+orca gitlab mr reply '!37' "$discussion_id" --body-file ./reply.md
+orca gitlab mr resolve '!37' "$discussion_id"
+orca gitlab mr merge '!37' --sha "$head" --squash
+```
+
+이슈와 병합 요청은 해당 프로젝트의 `iid`로 선택합니다. 같은 프로젝트의 HTTPS 이슈·work_items·merge_requests 링크도 사용할 수 있습니다. 목록과 토론 페이지는 `items`, `nextPage`, 그리고 GitLab이 제공한 `totalCount`와 `totalPages`를 반환합니다. 기본 20건, 최대 100건입니다. 페이지 헤더가 없을 때 가득 찬 페이지의 다음 번호를 제시합니다. 토론에는 GitLab 원본의 문자열 `id`와 개별 `notes`가 들어 있습니다. 답글과 해결에는 토론 ID를 사용하고 `--unresolve`로 토론을 다시 엽니다. [GitLab 토론 API](https://docs.gitlab.com/api/discussions/)
+
+줄 리뷰에는 `mr show`의 `diff_refs.base_sha`, `start_sha`, `head_sha` 세 값과 새 파일의 줄 번호를 전달합니다. 이름이 바뀐 파일에는 `--old-path`를 사용할 수 있습니다. 병합은 소스 커밋 SHA를 필수로 보내며, 소스 브랜치가 움직여 GitLab이 충돌을 반환하면 종료합니다. `--squash`는 squash를 요청하고 기본 병합 방식은 GitLab 프로젝트 설정을 따릅니다. 자체 호스팅, 별도 리베이스, 자동 병합 예약은 이 명령의 지원 범위 밖입니다. 요청 본문은 항목당 64 KiB, 응답은 8 MiB이며, 변경 요청을 자동 재시도하거나 다른 URL로 리디렉션하지 않습니다. [GitLab 병합 요청 API](https://docs.gitlab.com/api/merge_requests/)

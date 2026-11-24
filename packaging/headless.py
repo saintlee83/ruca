@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Archive the Rust host and its CLI tools for machines without a desktop."""
+"""Archive the Rust host tools or the complete non-app release for one target."""
 
 import argparse
 import json
@@ -17,6 +17,7 @@ TOOLS = ("orca", "orca-host", "orca-remote", "orca-session")
 def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("bin_dir", type=Path, help="Cargo release directory")
+    args.add_argument("--backend", action="store_true", help="include cloud services and the update CLI")
     args.add_argument("--target", help="Rust target triple of the binaries")
     args = args.parse_args()
     host = subprocess.check_output(["rustc", "-vV"], text=True)
@@ -37,10 +38,20 @@ def main():
     )
     workspace = json.loads(metadata)
     version = next(p["version"] for p in workspace["packages"] if p["name"] == "orca-host")
-    name = f"orca-headless-{version}-{platforms[target]}"
+    tools = TOOLS
+    label = "headless"
+    if args.backend:
+        label = "backend"
+        excluded = {"orca-desktop", "orca-mobile", "orca-web"}
+        tools = sorted(
+            t["name"]
+            for pkg in workspace["packages"] if pkg["name"] not in excluded
+            for t in pkg["targets"] if "bin" in t["kind"]
+        )
+    name = f"orca-{label}-{version}-{platforms[target]}"
     dist = Path(workspace["target_directory"]) / "dist"
     dist.mkdir(parents=True, exist_ok=True)
-    files = [args.bin_dir / (tool + (".exe" if windows else "")) for tool in TOOLS]
+    files = [args.bin_dir / (tool + (".exe" if windows else "")) for tool in tools]
     files.append(ROOT / "LICENSE")
     archive = dist / (name + (".zip" if windows else ".tar.gz"))
     with tempfile.TemporaryDirectory(dir=dist) as stage:

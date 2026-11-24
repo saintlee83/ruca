@@ -59,16 +59,28 @@ impl PtySession {
         mut record: impl FnMut(&[u8]) -> io::Result<()> + Send + 'static,
         updated: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
+        #[cfg(unix)]
+        let inherit_cwd = cwd == Path::new(".");
         let command = foreground_command(cwd, argv)?;
         let cwd = command.get_current_dir().unwrap_or(cwd);
         #[cfg(unix)]
         let mut builder = {
             // portable-pty falls back to HOME if cwd disappears. Fail closed in the child.
             let mut builder = CommandBuilder::new("/bin/sh");
-            builder.cwd("/");
-            builder.args(["-c", r#"cd "$1" || exit 1; shift; exec "$@""#, "orca"]);
-            builder.arg(cwd);
-            builder.arg(command.get_program());
+            if inherit_cwd {
+                // The detached worker already holds the launch directory, even across a rename.
+                builder.cwd(".");
+                builder.args(["-c", r#"exec "$@""#, "orca"]);
+                builder.arg(
+                    argv.first()
+                        .map_or(command.get_program(), |program| program.as_os_str()),
+                );
+            } else {
+                builder.cwd("/");
+                builder.args(["-c", r#"cd "$1" || exit 1; shift; exec "$@""#, "orca"]);
+                builder.arg(cwd);
+                builder.arg(command.get_program());
+            }
             builder
         };
         #[cfg(windows)]

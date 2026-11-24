@@ -47,26 +47,82 @@ pub enum BotAction {
         #[arg(long)]
         wait: bool,
     },
-    /// Register an interval job using a snapshot of a saved prompt.
+    /// Schedule a saved prompt on a fixed interval or a calendar.
     Schedule {
         id: Uuid,
         #[arg(long)]
         saved: String,
-        #[arg(long)]
-        every_seconds: u64,
-        #[arg(long)]
+        #[arg(
+            long,
+            required_unless_present = "schedule",
+            conflicts_with = "schedule"
+        )]
+        every_seconds: Option<u64>,
+        /// Hourly, daily, weekdays, weekly, a five-field cron expression, or an Orca RRULE.
+        #[arg(
+            long,
+            visible_aliases = ["rrule", "trigger"],
+            required_unless_present = "every_seconds"
+        )]
+        schedule: Option<String>,
+        /// 24-hour HH:MM for daily, weekdays and weekly presets (default 09:00).
+        #[arg(long, requires = "schedule", conflicts_with = "every_seconds")]
+        time: Option<String>,
+        /// Weekday for the weekly preset, from Sunday (0) to Saturday (6). Defaults to Monday.
+        #[arg(long, requires = "schedule", conflicts_with = "every_seconds", value_parser = clap::value_parser!(u8).range(0..=6))]
+        day: Option<u8>,
+        /// IANA timezone for a calendar schedule. Defaults to this host's current zone.
+        #[arg(long, requires = "schedule", conflicts_with = "every_seconds")]
+        timezone: Option<String>,
+        #[arg(long, requires = "every_seconds", conflicts_with = "schedule")]
         start_now: bool,
         #[arg(long)]
         disabled: bool,
     },
-    /// Show interval jobs, next due times, exact prompts and most recent chat IDs.
+    /// Bind a saved prompt to an explicitly submitted source event.
+    Trigger {
+        id: Uuid,
+        #[arg(long)]
+        saved: String,
+        /// Normalized source and event, such as github.pr_opened.
+        #[arg(long)]
+        on: String,
+        /// Limit this trigger to one exact source subject.
+        #[arg(long)]
+        subject: Option<String>,
+        #[arg(long)]
+        disabled: bool,
+    },
+    /// List event bindings and their saved prompts.
+    Triggers {
+        #[arg(long)]
+        bot: Option<Uuid>,
+    },
+    /// List normalized source and event names accepted by this host.
+    TriggerOptions,
+    /// Queue a normalized event from a local producer. Repeating an event key is idempotent.
+    Event {
+        trigger: Uuid,
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        event: String,
+        /// Stable ID from the event source.
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        subject: Option<String>,
+        #[arg(long)]
+        occurred_at_ms: Option<u64>,
+    },
+    /// Show schedules, next due times, exact prompts and most recent chat IDs.
     Schedules {
         #[arg(long)]
         bot: Option<Uuid>,
     },
     /// Disable future dispatches. Already started work remains available in chat.
     Disable { schedule: Uuid },
-    /// Enable a saved schedule. The first run is due one interval from now.
+    /// Enable a saved schedule at its next occurrence.
     Enable { schedule: Uuid },
     /// List recent task conversations and their latest states.
     Work {
@@ -76,6 +132,41 @@ pub enum BotAction {
     },
 }
 
+fn calendar_expression(raw: String, time: Option<String>, day: Option<u8>) -> io::Result<String> {
+    let bad = |s| io::Error::new(io::ErrorKind::InvalidInput, s);
+    if day.is_some() && raw != "weekly" {
+        return Err(bad("--day is used with the weekly preset"));
+    }
+    let frequency = match raw.as_str() {
+        "daily" => "FREQ=DAILY".to_owned(),
+        "weekdays" => "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR".to_owned(),
+        "weekly" => {
+            let day = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"][usize::from(day.unwrap_or(1))];
+            format!("FREQ=WEEKLY;BYDAY={day}")
+        }
+        _ if time.is_some() => {
+            return Err(bad("--time is used with daily, weekdays or weekly presets"));
+        }
+        "hourly" => return Ok("FREQ=HOURLY;BYMINUTE=0".into()),
+        _ => return Ok(raw),
+    };
+    let time = time.as_deref().unwrap_or("09:00");
+    let (hour, minute) = time
+        .split_once(':')
+        .filter(|(h, m)| h.len() <= 2 && m.len() == 2)
+        .ok_or_else(|| bad("expected a 24-hour time HH:MM"))?;
+    let digits = |s: &str, max: u8| {
+        s.bytes()
+            .all(|ch| ch.is_ascii_digit())
+            .then(|| s.parse::<u8>().ok())
+            .flatten()
+            .filter(|n| *n <= max)
+    };
+    let hour = digits(hour, 23).ok_or_else(|| bad("invalid calendar hour"))?;
+    let minute = digits(minute, 59).ok_or_else(|| bad("invalid calendar minute"))?;
+    Ok(format!("{frequency};BYHOUR={hour};BYMINUTE={minute}"))
+}
+
 pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
     let chats = store.chats()?;
     match action {
@@ -83,11 +174,71 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
             id,
             saved,
             every_seconds,
+            schedule,
+            timezone,
+            time,
+            day,
             start_now,
+            disabled,
+        } => {
+            let schedule = match (every_seconds, schedule) {
+                (Some(step), None) => chats.schedule(id, &saved, step, start_now, !disabled)?,
+                (None, Some(raw)) => {
+                    let expression = calendar_expression(raw, time, day)?;
+                    chats.schedule_calendar(
+                        id,
+                        &saved,
+                        &expression,
+                        timezone.as_deref(),
+                        !disabled,
+                    )?
+                }
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "choose one schedule cadence",
+                    ));
+                }
+            };
+            println!("{schedule}");
+        }
+        BotAction::Trigger {
+            id,
+            saved,
+            on,
+            subject,
             disabled,
         } => println!(
             "{}",
-            chats.schedule(id, &saved, every_seconds, start_now, !disabled)?
+            chats.register_event_trigger(id, &saved, &on, subject.as_deref(), !disabled)?
+        ),
+        BotAction::Triggers { bot } => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.event_triggers(bot)?)?
+        ),
+        BotAction::TriggerOptions => {
+            let kinds = std::collections::BTreeMap::from_iter(
+                orca_sessions::chat::events::KINDS.iter().copied(),
+            );
+            println!("{}", serde_json::to_string_pretty(&kinds)?);
+        }
+        BotAction::Event {
+            trigger,
+            source,
+            event,
+            key,
+            subject,
+            occurred_at_ms,
+        } => println!(
+            "{}",
+            serde_json::to_string(&chats.accept_event(
+                trigger,
+                &source,
+                &event,
+                &key,
+                subject.as_deref(),
+                occurred_at_ms
+            )?)?
         ),
         BotAction::Schedules { bot } => {
             println!("{}", serde_json::to_string_pretty(&chats.schedules(bot)?)?)

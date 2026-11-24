@@ -228,6 +228,7 @@ struct Active {
 }
 struct Config {
     director: String,
+    preferred_region: Option<String>,
     jwt: PathBuf,
     host_id: String,
     http: reqwest::Client,
@@ -235,11 +236,15 @@ struct Config {
 impl Config {
     async fn open(&self, host: &Host) -> Result<Active> {
         let (token, claims) = read_jwt(&self.jwt, &self.host_id)?;
+        let mut request = json!({"v":1,"relayHostId":self.host_id});
+        if let Some(region) = &self.preferred_region {
+            request["preferredRegion"] = json!(region);
+        }
         let mut response = self
             .http
             .post(format!("{}/v1/assign", self.director))
             .bearer_auth(&token)
-            .json(&json!({"v":1,"relayHostId":self.host_id}))
+            .json(&request)
             .send()
             .await?
             .error_for_status()?;
@@ -278,7 +283,12 @@ impl Config {
         })
     }
 }
-pub async fn start(host: Arc<Host>, director: String, jwt: PathBuf) -> Result<Control> {
+pub async fn start(
+    host: Arc<Host>,
+    director: String,
+    jwt: PathBuf,
+    preferred_region: Option<String>,
+) -> Result<Control> {
     relay::origin(&director)?;
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut http = reqwest::Client::builder()
@@ -290,6 +300,7 @@ pub async fn start(host: Arc<Host>, director: String, jwt: PathBuf) -> Result<Co
     }
     let config = Config {
         director,
+        preferred_region,
         jwt,
         host_id: relay::hash(host.key.public_key.as_bytes())[..16].into(),
         http: http.build()?,

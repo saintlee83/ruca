@@ -24,9 +24,30 @@ cargo run -p orca-sessions -- chat cancel CHAT_UUID
 
 프롬프트에 줄바꿈이나 셸 특수 문자가 있으면 `--prompt`를 생략하고 표준 입력으로 전달할 수 있습니다. `history`는 최근 25개 턴을 시간순으로 반환합니다. `--before TURN_NUMBER`로 이전 턴을 조회합니다.
 
+CLI의 `chat new`와 `bot register`는 `--provider gemini`도 지원합니다. 설치 및 인증한 Gemini CLI의 기본 승인 모드를 사용하며 저장된 Gemini 세션 ID로 다음 턴을 재개합니다. Gemini CLI 0.68.0으로 확인했습니다.
+
+OpenCode 2.x는 `--provider opencode`로 선택합니다. Rust 채팅과 봇은 설치된 `opencode2` 또는 `opencode`의 독립 실행 모드에서 입력을 표준 입력으로 전달합니다. 이어지는 턴은 OpenCode의 저장된 세션 ID를 확인한 뒤 재개합니다. `chat cancel`로 실행 중인 턴을 중단할 수 있습니다. OpenCode CLI 2.2.7에서 로컬 모델로 첫 응답·대화 재개·취소를 검증했습니다.
+
 프로필의 `sessions/` 디렉터리에 세션별 SQLite 파일과 채팅 데이터베이스를 저장합니다. 네트워크 리스너 없이 현재 사용자 전용 디렉터리와 OS 파일 잠금으로 소유권을 확인합니다. `ORCA_RUST_HOME`으로 별도 프로필을 지정할 수 있습니다. Windows에서는 사용자 프로필 안의 경로를 사용합니다.
 
 각 세션은 약 4 MiB의 최근 원본 출력과 마지막 화면을 보존합니다. 채팅은 턴마다 최대 128 KiB의 프롬프트와 1 MiB의 답변을 보존합니다. 운영체제 재시작이나 강제 종료 후에는 기록을 읽을 수 있고, 실행 중이던 로컬 프로세스는 종료됩니다. 공급자 CLI가 세션을 보존하고 있어야 기존 채팅을 이어갈 수 있습니다. 대화 기록에는 사용자 메시지와 에이전트 답변, 완료·실패 상태가 포함됩니다.
+
+**기존 대화 가져오기**
+
+`chat import`는 지정한 파일에서 대화 하나를 읽고 로컬 대화 ID를 출력합니다. `--cwd`는 가져온 대화를 표시할 작업공간이며 기본값은 현재 디렉터리입니다.
+
+```sh
+orca-session chat import rollout.jsonl --provider codex --cwd .
+orca-session chat import claude-session.jsonl --provider claude
+orca-session chat import gemini-session.jsonl --provider gemini
+orca-session chat import journal-backup.sqlite --journal-session ORIGINAL_ORCA_SESSION_ID
+orca-session chat history CHAT_UUID
+```
+
+- Codex는 세션 메타데이터가 포함된 rollout JSONL의 기존 메시지 형식과 페이지형 `item_completed` 형식을 지원합니다. Claude는 동일 `sessionId`를 가진 대화 JSONL을 읽습니다. Gemini는 `messages` 배열이 있는 기존 `.json`과 수정·순서 변경·되감기 레코드가 있는 `.jsonl`을 읽습니다.
+- Orca 네이티브 채팅은 현재 도메인 SQLite 저널에서 지정한 세션과 활성 epoch의 사용자·어시스턴트 텍스트를 읽습니다. `journal_text_tail`의 추가 텍스트도 복원합니다. 앱을 닫아 체크포인트가 끝난 저널이나 SQLite 백업을 사용하세요. 파일을 가져오는 동안 원본에 쓰지 않습니다.
+- 가져온 대화는 읽기 전용입니다. `chat list`의 `imported` 필드에서 원래 세션 ID를 확인합니다. 사용자·어시스턴트 메시지의 텍스트를 시간순 턴으로 저장합니다. 도구 데이터, 첨부 파일, 추론 블록, 계정 설정은 제외합니다. 공급자 파일은 Codex·Claude·Gemini를 지원하며 Orca 저널에서는 OpenCode 대화도 읽을 수 있습니다.
+- 같은 형식·세션 ID로 다시 가져오면 같은 로컬 ID를 반환합니다. 마지막 답변의 연장과 새 턴은 기존 기록에 추가합니다. 이전 내용이 변경되거나 파일이 잘리거나 손상되면 전체 가져오기를 취소합니다. 공급자 파일과 세션 텍스트는 각각 최대 64 MiB, JSONL 한 줄은 4 MiB, 대화는 50,000턴까지 지원합니다. 턴별 프롬프트·답변 한도는 로컬 채팅과 같습니다.
 
 **로컬 봇과 수동 작업**
 
@@ -41,18 +62,65 @@ orca-session bot work BOT_UUID
 orca-session chat history CHAT_UUID
 ```
 
-`bot list`는 등록된 봇을, `bot prompts BOT_UUID`는 저장된 작업을 조회합니다. 저장된 작업은 `run`으로 실행합니다. 원본의 달력 기반 RRULE과 이벤트 트리거, 공유 봇 패키지 및 Slack·Linear 등 연결 대상은 이 로컬 CLI에서 지원하지 않습니다.
+`bot list`는 등록된 봇을, `bot prompts BOT_UUID`는 저장된 작업을 조회합니다. 저장된 작업은 `run`으로 실행합니다. 시간에 따른 실행은 로컬 일정을, 정규화된 이벤트로 시작하는 작업은 이벤트 트리거를 사용합니다.
 
 **로컬 반복 일정**
 
 ```sh
 orca-session bot schedule BOT_UUID --saved draft --every-seconds 3600 --start-now
+orca-session bot schedule BOT_UUID --saved draft --schedule weekdays --time 09:30 --timezone Asia/Seoul
+orca-session bot schedule BOT_UUID --saved draft --rrule 'FREQ=WEEKLY;BYDAY=TU,TH;BYHOUR=10' --timezone Europe/Paris
+orca-session bot schedule BOT_UUID --saved draft --schedule '15 9 1,15 * *' --timezone UTC
 orca-session scheduler
 orca-session bot schedules --bot BOT_UUID
 orca-session bot disable SCHEDULE_UUID
 orca-session bot enable SCHEDULE_UUID
 ```
 
-일정은 등록 당시의 프롬프트를 보존합니다. `--disabled`로 등록 후 활성화할 수 있습니다. `scheduler`는 현재 터미널에서 1초마다 만기가 지난 일정을 확인합니다. `--once`는 최대 8개 만기 항목을 확인하고 종료합니다. 스케줄러를 닫으면 다음 작업의 시작이 중단되며 이미 실행 중인 대화는 계속됩니다.
+`--schedule`은 `hourly`, `daily`, `weekdays`, `weekly` 프리셋, 5필드 cron 또는 원본의 `FREQ=HOURLY|DAILY|WEEKLY` RRULE을 받습니다. 주간 프리셋에는 `--day 0..6`으로 일요일부터 토요일까지 지정할 수 있습니다. 주간 RRULE은 `BYDAY` 목록을 사용합니다. cron은 범위·목록·간격과 영문 월·요일을 받습니다. 일자와 요일 두 필드를 모두 제한하면 어느 한쪽이 일치할 때 실행합니다. `--timezone`을 생략하면 등록 시점의 호스트 IANA 시간대를 저장합니다.
+
+여름 시간으로 건너뛴 시각에 해당하는 일간·주간 RRULE은 시계가 앞으로 이동한 만큼 늦게 실행합니다. 시각이 반복되면 첫 번째에 실행합니다. cron과 시간별 RRULE은 실제로 존재하는 분마다 일치 여부를 확인하므로 건너뛴 분은 생략하고 반복된 분은 두 번 일치할 수 있습니다. `enable`은 재활성화한 시각 이후의 첫 일정을 계산합니다.
+
+일정은 등록 당시의 프롬프트를 보존합니다. `--disabled`로 등록 후 활성화할 수 있습니다. `scheduler`는 현재 터미널에서 1초마다 만기가 지난 일정을 확인합니다. `--once`는 만기 일정과 대기 중인 이벤트 작업을 각각 최대 8개씩 처리하고 종료합니다. 스케줄러를 닫으면 다음 작업의 시작이 중단되며 이미 실행 중인 대화는 계속됩니다.
 
 스케줄러를 다시 열 때 지나간 여러 주기는 가장 최근 주기 하나로 합칩니다. SQLite 트랜잭션이 시작 전에 주기와 대화 ID를 기록해 스케줄러가 두 개여도 같은 주기를 중복 실행하지 않습니다. 이전 작업이 진행 중이면 해당 주기를 건너뜁니다. 작업 시작이 확정되기 전에 종료된 스케줄러의 해당 주기는 자동 재시도하지 않습니다. `bot work`에서 주기·대화·상태를 확인할 수 있습니다.
+
+**로컬 이벤트 트리거**
+
+`bot trigger-options`는 원본 Orca의 Slack·GitHub·Linear·웹훅·Gmail·Calendar 이벤트 이름을 보여줍니다. 로컬 생산자가 식별한 이벤트를 CLI로 제출하면, 호스트가 등록 당시 보존한 작업 프롬프트를 스케줄러에서 실행합니다. 실제 서비스 구독과 자격 증명은 생산자가 관리합니다.
+
+```sh
+orca-session bot trigger BOT_UUID --saved draft --on github.pr_opened --subject owner/repo#42
+orca-session bot triggers --bot BOT_UUID
+orca-session bot event TRIGGER_UUID --source github --event pr_opened --subject owner/repo#42 --key DELIVERY_ID
+orca-session scheduler --once
+orca-session bot work BOT_UUID
+```
+
+`--key`는 각 이벤트에 대해 생산자가 부여한 고유 ID입니다. 동일 트리거에 같은 키를 재전송하면 기존 대화 ID를 돌려줍니다. `--occurred-at-ms`를 지정하면 발생 시각이 트리거 등록 이후이고 현재 시각 이전인지 확인합니다. `--subject`는 등록할 때 선택하는 정확 일치 필터입니다. 작업이 대기 중이거나 실행 중일 때 같은 주제의 후속 이벤트는 그 대화에 합칩니다. 주제와 키는 실행 기록에만 남습니다.
+
+스케줄러가 종료된 동안 받은 이벤트는 SQLite 큐에 남습니다. 여러 스케줄러가 같은 작업을 읽어도 첫 번째 턴이 생성되는 트랜잭션에서 해당 큐 항목을 제거합니다. 예약된 턴이 공급자 실행 전에 비정상 종료되면 기록에 실패를 표시합니다. `bot disable TRIGGER_UUID`는 접수와 대기 중인 작업을 중단합니다. 이미 실행한 대화와 이벤트 키는 보존됩니다.
+
+**GitHub 서명 웹훅 수신**
+
+이미 등록한 봇의 저장된 프롬프트를 GitHub 이벤트에 연결할 수 있습니다. 숫자 저장소 ID와 트리거 UUID가 수신기 하나의 범위를 정합니다. GitHub 웹훅 설정에서는 JSON 전송을 선택하고, GitHub에 설정한 시크릿을 호스트의 비공개 파일에 저장합니다. 파일 끝의 개행 한 개는 제거합니다.
+
+```sh
+orca-session bot trigger BOT_UUID --saved draft --on github.pr_opened --subject 'owner/repo#42'
+orca-session github-webhook --listen 127.0.0.1:8787 --trigger TRIGGER_UUID \
+    --repository-id 123456 --secret-file /private/github-hook.secret
+```
+
+기존 HTTPS 프록시가 `/github`의 POST 요청을 수신기의 루프백 주소로 전달하도록 설정합니다. 프록시는 원본 요청 본문과 `X-Hub-Signature-256`, `X-GitHub-Event`, `Content-Type` 헤더를 전달해야 합니다. GitHub 설정과 서명 형식은 공식 문서에 설명되어 있습니다. [GitHub 웹훅 서명 검증](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
+
+수신기는 본문을 최대 1 MiB까지 받고 HMAC-SHA256을 검증한 뒤 JSON을 읽습니다. 헤더와 본문 수신은 각각 8초, 연결 전체는 16초이며 동시에 16개 연결을 처리합니다. 서명이 확인된 저장소 ID와 이벤트 객체에서 `owner/repo#번호`를 구성합니다. 아래 이벤트 외의 액션, 설정한 트리거와 다른 이벤트 및 주제는 건너뜁니다. [GitHub 이벤트와 페이로드](https://docs.github.com/en/webhooks/webhook-events-and-payloads)
+
+| GitHub 이벤트 | 로컬 트리거 종류 |
+| --- | --- |
+| `issues` | `issue_opened`, `issue_closed`, `assigned`, `labeled` |
+| `pull_request` | `pr_opened`, `pr_pushed`(synchronize), `pr_closed`, `pr_merged`, `pr_ready`, `review_requested`, `assigned`, `labeled` |
+| `issue_comment` / created | `comment` |
+| `pull_request_review` / submitted | `review` |
+| `pull_request_review_comment` / created | `review_comment` |
+
+같은 트리거에 같은 원본 본문을 보내면 SHA-256 본문 키로 기존 접수를 찾습니다. 배달 ID가 바뀌거나 수신기가 재시작돼도 중복 작업은 생기지 않습니다. `orca-session scheduler`가 대기열을 처리하며, `--once`로 한 번만 처리할 수 있습니다. 봇에는 트리거 등록 시 저장한 프롬프트가 전달됩니다. 이슈 본문, 댓글 및 PR 제목은 프롬프트에 포함되지 않습니다.

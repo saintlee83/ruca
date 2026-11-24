@@ -1,12 +1,8 @@
+use crate::plugin::{PluginFolder, id, plugin_key};
 use crate::{Store, invalid};
-use cap_std::{ambient_authority, fs::Dir};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{
-    collections::BTreeMap,
-    io::{self, Read},
-    path::{Component, Path},
-};
+use std::{collections::BTreeMap, io, path::Path};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Theme {
@@ -38,47 +34,6 @@ impl Appearance {
     }
 }
 
-fn json(dir: &Dir, path: &str) -> io::Result<Value> {
-    if path.is_empty()
-        || path.len() > 1024
-        || path.contains(['\\', ':'])
-        || Path::new(path)
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
-    {
-        return Err(invalid("Invalid plugin artifact path"));
-    }
-    // The capability root also confines symlink targets while opening the file.
-    let mut opts = cap_std::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    cap_std::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NONBLOCK);
-    let file = dir.open_with(path, &opts)?;
-    if !file.metadata()?.is_file() {
-        return Err(invalid("Expected a regular plugin file"));
-    }
-    let mut bytes = Vec::new();
-    file.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > 1024 * 1024 {
-        return Err(invalid("Plugin artifact exceeds 1 MiB"));
-    }
-    Ok(serde_json::from_slice(&bytes)?)
-}
-
-fn id(value: &Value) -> io::Result<&str> {
-    value
-        .as_str()
-        .filter(|s| {
-            !s.is_empty()
-                && s.len() <= 128
-                && s.bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-                && !s.starts_with('-')
-                && !s.ends_with('-')
-        })
-        .ok_or_else(|| invalid("Invalid plugin identifier"))
-}
-
 fn label(value: &Value) -> io::Result<String> {
     value
         .as_str()
@@ -105,8 +60,8 @@ impl Store {
     }
 
     pub fn install_theme_pack(&self, dir: &Path) -> io::Result<String> {
-        let root = Dir::open_ambient_dir(dir, ambient_authority())?;
-        let manifest = json(&root, "orca-plugin.json")?;
+        let root = PluginFolder::open(dir)?;
+        let manifest = root.json("orca-plugin.json")?;
         if manifest["manifestVersion"] != 2
             || manifest["execution"] != "data"
             || manifest.get("main").is_some()
@@ -116,10 +71,7 @@ impl Store {
         {
             return Err(invalid("Expected an Orca v2 data-only theme pack"));
         }
-        let key = match manifest.get("publisher") {
-            None => id(&manifest["id"])?.to_owned(),
-            Some(publisher) => format!("{}.{}", id(publisher)?, id(&manifest["id"])?),
-        };
+        let key = plugin_key(&manifest)?;
         let items = manifest["contributes"]["themes"]
             .as_array()
             .filter(|a| (1..=64).contains(&a.len()))
@@ -131,8 +83,7 @@ impl Store {
         };
         for item in items {
             let key = id(&item["id"])?;
-            let palette = json(
-                &root,
+            let palette = root.json(
                 item["path"]
                     .as_str()
                     .ok_or_else(|| invalid("Missing theme path"))?,

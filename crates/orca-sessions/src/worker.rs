@@ -29,17 +29,30 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     #[cfg(windows)]
     bind_process_tree()?;
     let mut journal = connect(&session.directory.join("session.sqlite3"), false)?;
+    journal.execute_batch("CREATE TABLE IF NOT EXISTS journal_cursor(id INTEGER PRIMARY KEY CHECK(id=1), completed INTEGER NOT NULL); INSERT OR IGNORE INTO journal_cursor VALUES(1,0)").map_err(db_err)?;
     let dirty = Arc::new(AtomicBool::new(true));
     let notify = dirty.clone();
     let position = Arc::new(AtomicU64::new(0));
     let logged = position.clone();
+    if boot.interactive_workspace {
+        session.bind_control_workspace()?;
+    }
     let mut pty = PtySession::open_recording(
-        Path::new(&boot.cwd),
+        if boot.interactive_workspace {
+            Path::new(".")
+        } else {
+            Path::new(&boot.cwd)
+        },
         &boot.argv,
         move |bytes| {
             let tx = journal
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(db_err)?;
+            let lines = bytes.iter().filter(|&&b| b == b'\n').count();
+            if lines != 0 {
+                tx.execute("UPDATE journal_cursor SET completed=completed+?", [lines])
+                    .map_err(db_err)?;
+            }
             tx.execute("INSERT INTO output(end,data) SELECT coalesce(max(end),0)+length(?1),?1 FROM output",[bytes]).map_err(db_err)?;
             tx.execute(
                 "DELETE FROM output WHERE end <= (SELECT max(end) FROM output)-?",
@@ -91,20 +104,57 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             dirty.store(true, Ordering::Release);
         }
         for _ in 0..16 {
-            let input: Option<(u64, Vec<u8>)> = db
-                .query_row("SELECT id,data FROM input ORDER BY id LIMIT 1", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
+            // Both remote input and resize use the same FIFO as local keystrokes.
+            let sql = if boot.interactive_workspace {
+                "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols FROM input i
+                 LEFT JOIN control_pending c ON c.input_id=i.id ORDER BY i.id LIMIT 1"
+            } else {
+                "SELECT id,data,0,NULL,NULL FROM input ORDER BY id LIMIT 1"
+            };
+            let input = db
+                .query_row(sql, [], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Vec<u8>>(1)?,
+                        r.get::<_, bool>(2)?,
+                        r.get::<_, Option<u16>>(3)?.zip(r.get::<_, Option<u16>>(4)?),
+                    ))
                 })
                 .optional()
                 .map_err(db_err)?;
-            let Some((id, bytes)) = input else { break };
-            match pty.send(&bytes) {
-                Ok(()) => {
-                    db.execute("DELETE FROM input WHERE id=?", [id])
-                        .map_err(db_err)?;
+            let Some((id, bytes, remote, new_size)) = input else {
+                break;
+            };
+            if let Some((rows, cols)) = new_size {
+                pty.resize(rows, cols)?;
+                size = (rows, cols);
+                dirty.store(true, Ordering::Release);
+            } else {
+                match pty.send(&bytes) {
+                    Ok(()) => (),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => return Err(e),
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) => return Err(e),
+            }
+            if remote {
+                let tx = db
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(db_err)?;
+                if let Some((rows, cols)) = new_size {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO size(id,rows,cols) VALUES(1,?,?)",
+                        params![rows, cols],
+                    )
+                    .map_err(db_err)?;
+                }
+                tx.execute("DELETE FROM input WHERE id=?", [id])
+                    .map_err(db_err)?;
+                tx.execute("DELETE FROM control_pending WHERE input_id=?", [id])
+                    .map_err(db_err)?;
+                tx.commit().map_err(db_err)?;
+            } else {
+                db.execute("DELETE FROM input WHERE id=?", [id])
+                    .map_err(db_err)?;
             }
         }
         if exit.is_none()

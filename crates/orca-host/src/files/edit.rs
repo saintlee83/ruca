@@ -1,0 +1,301 @@
+use super::{
+    BINARY, DENIED, Fault, INVALID, MAX_EDIT_BYTES, Shares, UNREADABLE, binary_extension,
+    bounded_bytes, regular, safe_component,
+};
+use cap_std::fs::Dir;
+use orca_workspace::{Store, canonical_path};
+use same_file::Handle;
+use serde_json::{Value, json};
+use std::{
+    io::{Seek, Write},
+    path::Path,
+};
+
+/// Compare directories by handle so alternate casing and short names do not change containment.
+fn within(path: &Path, root: &Handle) -> anyhow::Result<bool> {
+    for parent in path.ancestors() {
+        if Handle::from_path(parent)? == *root {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn validate_edits(
+    edits: &Shares,
+    store: &Store,
+    credentials: [Option<&Path>; 4],
+) -> anyhow::Result<()> {
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let profile = canonical_path(store.profile_dir())?;
+    let profile_root = Handle::from_path(&profile)?;
+    let mut secret_dirs = Vec::new();
+    for file in credentials.into_iter().flatten() {
+        let abs = std::path::absolute(file)?;
+        // New pairing files do not exist yet. Existing credential symlinks also protect their target.
+        for path in std::iter::once(abs.clone()).chain(
+            abs.try_exists()?
+                .then(|| canonical_path(&abs))
+                .transpose()?,
+        ) {
+            let parent = path
+                .parent()
+                .ok_or_else(|| anyhow::anyhow!("Invalid host credential path"))?;
+            secret_dirs.push(canonical_path(parent)?);
+        }
+    }
+    for share in &edits.0 {
+        let id = Handle::from_path(&share.path)?;
+        anyhow::ensure!(
+            !within(&profile, &id)?,
+            "Editable workspace contains the Orca host profile"
+        );
+        if within(&share.path, &profile_root)? {
+            // A managed linked checkout is the only project data placed inside the profile.
+            let (row, _) = share
+                .active(store)
+                .map_err(|_| anyhow::anyhow!("Inactive worktree"))?;
+            let managed = Handle::from_path(profile.join("worktrees"))?;
+            anyhow::ensure!(
+                !row.is_main && within(&share.path, &managed)?,
+                "Cannot edit a private profile directory"
+            );
+        }
+        for parent in &secret_dirs {
+            anyhow::ensure!(
+                !within(parent, &id)?,
+                "Move host credentials outside the editable worktree"
+            );
+        }
+        for parent in share.path.ancestors() {
+            let dir = Dir::open_ambient_dir(parent, cap_std::ambient_authority())?;
+            anyhow::ensure!(
+                parent
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_none_or(valid_edit_name)
+                    && !git_admin(&dir)
+                        .map_err(|_| anyhow::anyhow!("Could not inspect worktree ancestry"))?,
+                "Cannot edit Git administrative directories"
+            );
+        }
+    }
+    Ok(())
+}
+
+// Refuse recognized Git stores even when the directory has a custom name (e.g. --separate-git-dir).
+pub(super) fn git_admin(dir: &Dir) -> Result<bool, Fault> {
+    let has = |name| match dir.symlink_metadata(name) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(DENIED),
+    };
+    Ok(has("HEAD")? && (has("objects")? || has("commondir")?))
+}
+pub(super) fn valid_edit_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        stem.as_str(),
+        "CON" | "AUX" | "PRN" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|s| {
+            matches!(
+                s,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        });
+    // Alternate DOS names and HFS-ignored characters can alias a protected entry.
+    safe_component(name)
+        && !reserved
+        && !name.contains(['<', '>', '"', '|', '?', '*'])
+        && !stem
+            .rsplit_once('~')
+            .is_some_and(|(_, s)| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        && !name.chars().any(|c| {
+            c.is_control()
+                || matches!(c,
+           '\u{200c}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{206a}'..='\u{206f}'|'\u{feff}')
+        })
+}
+// getDiskBaselineSignature in upstream uses two wrapping FNV lanes over JavaScript UTF-16 units.
+pub(super) fn disk_signature(text: &str) -> String {
+    let (mut a, mut b, mut len) = (2166136261u32, 84696351u32, 0usize);
+    for unit in text.encode_utf16() {
+        a = (a ^ u32::from(unit)).wrapping_mul(16777619);
+        b = (b ^ u32::from(unit)).wrapping_mul(1099511627);
+        len += 1;
+    }
+    format!("{a:x}-{b:x}-{len:x}")
+}
+fn conflict(kind: &str) -> Value {
+    json!({"ok":false,"diskConflict":kind})
+}
+
+pub(super) fn replace(
+    dir: &Dir,
+    name: &str,
+    params: &Value,
+    recheck: impl Fn() -> Result<(), Fault>,
+) -> Result<Value, Fault> {
+    let content = params["content"].as_str().ok_or(INVALID)?;
+    let pre = params["diskPrecondition"].as_object().ok_or(INVALID)?;
+    let signature = pre
+        .get("expectedSignature")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+        .ok_or(INVALID)?;
+    if params
+        .get("expectedExecutionHostId")
+        .is_some_and(|v| v != "local")
+        || params.get("expectedSshTargetId").is_some()
+        || params.get("expectedSshConnectionGeneration").is_some()
+        || pre.get("allowMissing").is_some_and(|v| !v.is_boolean())
+        || pre
+            .get("requireLosslessUtf8")
+            .is_some_and(|v| !v.is_boolean())
+        || content.len() > MAX_EDIT_BYTES
+        || content.as_bytes().contains(&0)
+        || binary_extension(name)
+    {
+        return Err(INVALID);
+    }
+    match dir.symlink_metadata(name) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(conflict("missing")),
+        Err(_) => return Err(UNREADABLE),
+        _ => (),
+    }
+    let current =
+        Handle::from_file(regular(dir, name, true)?.into_std()).map_err(|_| UNREADABLE)?;
+    let mut file = current.as_file();
+    let locked = file.try_lock();
+    if let Err(e) = locked {
+        return match e {
+            std::fs::TryLockError::WouldBlock => Ok(conflict("changed")),
+            _ => Err(UNREADABLE),
+        };
+    }
+    let check_name = || -> Result<bool, Fault> {
+        recheck()?;
+        let now = regular(dir, name, false)?;
+        Ok(Handle::from_file(now.into_std()).map_err(|_| UNREADABLE)? == current)
+    };
+    let bytes = bounded_bytes(&mut file, MAX_EDIT_BYTES)?;
+    if bytes.len() > MAX_EDIT_BYTES {
+        return Err(("file_too_large", "Edit limit is 128 KiB"));
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return Ok(conflict("not-utf8"));
+    };
+    if text.as_bytes().contains(&0) {
+        return Err(BINARY);
+    }
+    if text == content {
+        return Ok(if check_name()? {
+            json!({"ok":true,"unchanged":true})
+        } else {
+            conflict("changed")
+        });
+    }
+    if signature != disk_signature(text) {
+        return Ok(conflict("changed"));
+    }
+    let mut temp = cap_tempfile::TempFile::new(dir).map_err(|_| UNREADABLE)?;
+    orca_workspace::file_metadata::preserve(file, temp.as_file()).map_err(|_| UNREADABLE)?;
+    temp.write_all(content.as_bytes()).map_err(|_| UNREADABLE)?;
+    temp.as_file().sync_all().map_err(|_| UNREADABLE)?;
+    file.rewind().map_err(|_| UNREADABLE)?;
+    if bytes != bounded_bytes(file, MAX_EDIT_BYTES)? || !check_name()? {
+        return Ok(conflict("changed"));
+    }
+    temp.replace(name).map_err(|_| UNREADABLE)?;
+    Ok(json!({"ok":true}))
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use super::super::dir_id;
+    use super::*;
+    use orca_workspace::ProjectKind;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn edit_grants_exclude_profile_credentials_and_git_ancestry() -> anyhow::Result<()> {
+        let tmp = tempdir()?;
+        let profile = tmp.path().join("profile");
+        let project = tmp.path().join("project");
+        let nested = profile.join("private");
+        let admin = project.join(".git/hooks");
+        for p in [&nested, &admin] {
+            fs::create_dir_all(p)?;
+        }
+        let store = Store::new(profile.clone());
+        for p in [tmp.path(), &profile, &project, &nested, &admin] {
+            store.add_as(p, ProjectKind::Folder)?;
+        }
+        let check = |path: &Path, token: Option<&Path>| -> anyhow::Result<()> {
+            validate_edits(
+                &Shares::open(&store, &[path.to_owned()])?,
+                &store,
+                [token, None, None, None],
+            )
+        };
+        assert!(check(tmp.path(), None).is_err());
+        assert!(check(&profile, None).is_err());
+        assert!(check(&nested, None).is_err());
+        assert!(check(&admin, None).is_err());
+        assert!(check(&project, Some(&project.join("host.link"))).is_err());
+        check(&project, Some(&profile.join("host.link")))?;
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("outside.link");
+            fs::write(project.join("token"), "fake fixture")?;
+            std::os::unix::fs::symlink(project.join("token"), &link)?;
+            assert!(check(&project, Some(&link)).is_err());
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_parent_leaves_both_files_intact() -> anyhow::Result<()> {
+        let tmp = tempdir()?;
+        let parent = tmp.path().join("parent");
+        let moved = tmp.path().join("moved");
+        fs::create_dir(&parent)?;
+        fs::write(parent.join("file"), "before")?;
+        let dir = Dir::open_ambient_dir(&parent, cap_std::ambient_authority())?;
+        let save = json!({"content":"new","diskPrecondition":{"expectedSignature":disk_signature("before")}});
+        assert_eq!(
+            replace(&dir, "file", &json!({"content":"new"}), || Ok(())),
+            Err(INVALID)
+        );
+        let reparsed = || {
+            fs::rename(&parent, &moved).map_err(|_| DENIED)?;
+            fs::create_dir(&parent).map_err(|_| DENIED)?;
+            fs::write(parent.join("file"), "private").map_err(|_| DENIED)?;
+            let now =
+                Dir::open_ambient_dir(&parent, cap_std::ambient_authority()).map_err(|_| DENIED)?;
+            if dir_id(&now)? != dir_id(&dir)? {
+                return Err(DENIED);
+            }
+            Ok(())
+        };
+        {
+            assert_eq!(replace(&dir, "file", &save, reparsed), Err(DENIED));
+            assert_eq!(fs::read_to_string(moved.join("file"))?, "before");
+            assert_eq!(fs::read_to_string(parent.join("file"))?, "private");
+        }
+        Ok(())
+    }
+}

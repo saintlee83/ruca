@@ -224,6 +224,69 @@ printf '{"type":"turn.completed","usage":{}}\n'
 
 #[cfg(unix)]
 #[test]
+fn gemini_streams_assistant_deltas_and_resumes_the_same_thread() {
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    let tmp = tempfile::tempdir().unwrap();
+    let gemini = tmp.path().join("gemini");
+    fs::write(
+        &gemini,
+        r#"#!/bin/sh
+set -eu
+test "$NO_BROWSER" = true
+test "$1 $2 $3 $4" = "--output-format stream-json --approval-mode default"
+id=06bfdde7-a6b2-4dff-8f25-afb7eae5ca80
+prompt=$(cat)
+if [ "$prompt" = first ]; then
+  test "$#" = 4
+else
+  test "$#" = 6
+  test "$5 $6" = "--resume $id"
+fi
+printf '{"type":"init","session_id":"%s"}\n' "$id"
+if [ "$prompt" = fail ]; then
+  echo '{"type":"result","status":"error","error":{"message":"test diagnostic"}}'
+  exit 1
+fi
+echo '{"type":"message","role":"user","content":"ignored"}'
+echo '{"type":"message","role":"assistant","content":"first ","delta":true}'
+echo '{"type":"message","role":"assistant","content":"line","delta":true}'
+echo '{"type":"result","status":"success"}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&gemini, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(tmp.path().to_owned())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_orca-session"))
+            .current_dir(tmp.path())
+            .env("ORCA_RUST_HOME", tmp.path().join("profile"))
+            .env("PATH", &path)
+            .arg("chat")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let chat = run(&["new", "--provider", "gemini"]);
+    assert!(chat.status.success());
+    let id = std::str::from_utf8(&chat.stdout).unwrap().trim();
+    for prompt in ["first", "second", "fail"] {
+        let output = run(&["send", id, "--prompt", prompt, "--wait"]);
+        assert_eq!(output.status.success(), prompt != "fail");
+        let turn: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        if prompt == "fail" {
+            assert_eq!(turn["error"], "test diagnostic");
+        } else {
+            assert_eq!(turn["answer"], "first line");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn reusable_bot_task_runs_in_workspace_with_claude_and_can_be_continued() {
     use serde_json::Value;
     use std::{fs, os::unix::fs::PermissionsExt, process::Command};
@@ -239,8 +302,11 @@ tid=b5252e3e-5c3c-47a0-b154-142650a05e12
 [ "$1" = --print ] && [ "$2" = --output-format ] && [ "$3" = json ]
 [ -f workspace-marker ]
 if [ "$#" = 3 ]; then
- case "$prompt" in *'Your name is Test Bot.'*'Summarize the workspace.'*'Review "$HOME"; literally.'*) ;; *) exit 42 ;; esac
- result=initial
+ case "$prompt" in
+  *'Your name is Test Bot.'*'Summarize the workspace.'*'Review "$HOME"; literally.'*) result=initial ;;
+  *'Your name is Test Bot.'*'Summarize the workspace.'*'modified after scheduling'*) result=calendar ;;
+  *) exit 42 ;;
+ esac
 elif [ "$#" = 5 ] && [ "$4" = --resume ] && [ "$5" = "$tid" ]; then
  if [ "$prompt" = fail ]; then
   printf '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"provider diagnostic"}\n'
@@ -386,6 +452,117 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s",
         serde_json::from_str(&run(&["bot", "schedules", "--bot", bot], true)).unwrap();
     assert_eq!(schedules[0]["enabled"], false);
     assert_eq!(run(&["scheduler", "--once"], true).trim(), "[]");
+
+    // Persist the calendar at a due minute, as if both scheduler processes were offline.
+    let latest_slot = (jiff::Timestamp::now().as_millisecond() / 60_000 - 5) * 60_000;
+    let expression = format!("{} * * * *", latest_slot / 60_000 % 60);
+    let calendar = run(
+        &[
+            "bot",
+            "schedule",
+            bot,
+            "--saved",
+            "review",
+            "--schedule",
+            &expression,
+            "--timezone",
+            "Asia/Seoul",
+            "--disabled",
+        ],
+        true,
+    );
+    let calendar = calendar.trim();
+    run(&["bot", "enable", calendar], true);
+    let db = rusqlite::Connection::open(tmp.path().join("profile/sessions/chats.sqlite3")).unwrap();
+    let earlier = latest_slot - 3 * 3_600_000;
+    db.execute(
+        "UPDATE bot_schedules SET next_ms=?1,created=?1 WHERE id=?2",
+        rusqlite::params![earlier, calendar],
+    )
+    .unwrap();
+    drop(db);
+    let batches = std::thread::scope(|threads| {
+        let other = threads.spawn(|| run(&["scheduler", "--once"], true));
+        [run(&["scheduler", "--once"], true), other.join().unwrap()]
+    });
+    let events: Vec<Value> = batches
+        .iter()
+        .flat_map(|r| serde_json::from_str::<Vec<Value>>(r).unwrap())
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["schedule"], calendar);
+    assert!(events[0]["error"].is_null());
+    let slot = events[0]["slot_ms"].as_i64().unwrap();
+    assert_eq!(slot, latest_slot);
+    let jobs: Value =
+        serde_json::from_str(&run(&["bot", "schedules", "--bot", bot], true)).unwrap();
+    let row = jobs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == calendar)
+        .unwrap();
+    assert_eq!(row["schedule"], expression);
+    assert_eq!(row["timezone"], "Asia/Seoul");
+    assert!(row.get("every_seconds").is_none());
+    assert_eq!(row["next_ms"], slot + 3_600_000);
+    assert_eq!(row["last_chat"], events[0]["chat"]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    loop {
+        let turns: Value = serde_json::from_str(&run(
+            &["chat", "history", events[0]["chat"].as_str().unwrap()],
+            true,
+        ))
+        .unwrap();
+        if turns[0]["state"] == "completed" {
+            assert_eq!(turns[0]["prompt"], "modified after scheduling");
+            assert_eq!(turns[0]["answer"], "calendar");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{turns}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let weekly = run(
+        &[
+            "bot",
+            "schedule",
+            bot,
+            "--saved",
+            "review",
+            "--trigger",
+            "weekly",
+            "--day",
+            "0",
+            "--time",
+            "18:15",
+            "--timezone",
+            "UTC",
+        ],
+        true,
+    );
+    let jobs: Value =
+        serde_json::from_str(&run(&["bot", "schedules", "--bot", bot], true)).unwrap();
+    let row = jobs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == weekly.trim())
+        .unwrap();
+    assert_eq!(
+        row["schedule"],
+        "FREQ=WEEKLY;BYDAY=SU;BYHOUR=18;BYMINUTE=15"
+    );
+    for options in [
+        vec!["--schedule", "hourly", "--time", "12:00"],
+        vec!["--schedule", "daily", "--start-now"],
+        vec!["--every-seconds", "10", "--timezone", "UTC"],
+        vec!["--rrule", "FREQ=DAILY;COUNT=2"],
+        vec!["--schedule", "* * * * *", "--day", "2"],
+    ] {
+        let mut args = vec!["bot", "schedule", bot, "--saved", "review"];
+        args.extend(options);
+        run(&args, false);
+    }
 }
 
 #[cfg(windows)]

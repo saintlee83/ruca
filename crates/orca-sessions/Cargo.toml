@@ -10,14 +10,24 @@ name = "orca-session"
 path = "src/main.rs"
 
 [dependencies]
+hex = "0.4"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+ring = "0.17"
+tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
+zeroize = "1"
 orca-terminal = { workspace = true, features = ["pty"] }
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
 dirs = "6"
-rusqlite.workspace = true
+indexmap = "2"
+jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
+rusqlite = { workspace = true, features = ["limits"] }
 serde.workspace = true
 serde_json.workspace = true
 strip-ansi-escapes = "0.2"
+url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [target.'cfg(unix)'.dependencies]

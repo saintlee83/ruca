@@ -187,6 +187,7 @@ async fn rust_host_mobile_catalog_over_authenticated_tls_relay() -> Result<()> {
             .arg(&db)
             .arg("--relay-director")
             .arg(&origin)
+            .args(["--relay-region", "asia-east2"])
             .arg("--relay-token-file")
             .arg(&jwt);
         if new_link {
@@ -221,6 +222,27 @@ async fn rust_host_mobile_catalog_over_authenticated_tls_relay() -> Result<()> {
         .await
         .context("Recover interrupted acknowledgement")?;
     let persisted = serde_json::to_string(&session)?;
+    // A cached route can predate the director's current assignment. Reuse the same durable
+    // device secret and pinned host identity while resolving a stale cached origin.
+    let mut saved: Value = serde_json::from_str(&persisted)?;
+    let mut saved_offer: Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(saved["code"].as_str().unwrap())?)?;
+    saved_offer["relay"]["cellUrl"] = json!("https://127.0.0.1:1");
+    saved_offer["relay"]["assignmentEpoch"] = json!(0);
+    saved["code"] = json!(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&saved_offer)?));
+    let old_route: MobileProfile = serde_json::from_value(saved.clone())?;
+    assert_eq!(
+        old_route.inspect(Query::Repositories).await?["result"]["repos"][0]["displayName"],
+        "sample"
+    );
+    saved_offer["relay"]["assignmentEpoch"] = json!(2);
+    saved["code"] = json!(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&saved_offer)?));
+    assert!(
+        serde_json::from_value::<MobileProfile>(saved)?
+            .inspect(Query::Status)
+            .await
+            .is_err()
+    );
     let status = session.inspect(Query::Status).await?;
     let device = status["result"]["pairedDeviceId"]
         .as_str()

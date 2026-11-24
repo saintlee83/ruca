@@ -1,9 +1,9 @@
 name: Cloud image
 on:
   push:
-    paths: ['crates/orca-relay-*/**', 'crates/orca-push-*/**', 'Cargo.toml', 'Cargo.lock', 'packaging/smoke-cloud.sh', '.github/workflows/cloud.yml']
+    paths: ['crates/orca-relay-*/**', 'crates/orca-push-*/**', 'crates/orca-connector-wake/**', 'Cargo.toml', 'Cargo.lock', 'packaging/smoke-cloud.sh', 'packaging/build-cloud.sh', '.github/workflows/cloud.yml']
   pull_request:
-    paths: ['crates/orca-relay-*/**', 'crates/orca-push-*/**', 'Cargo.toml', 'Cargo.lock', 'packaging/smoke-cloud.sh', '.github/workflows/cloud.yml']
+    paths: ['crates/orca-relay-*/**', 'crates/orca-push-*/**', 'crates/orca-connector-wake/**', 'Cargo.toml', 'Cargo.lock', 'packaging/smoke-cloud.sh', 'packaging/build-cloud.sh', '.github/workflows/cloud.yml']
 permissions:
   contents: read
 jobs:
@@ -17,7 +17,7 @@ jobs:
       - name: Build and exercise the packaged services
         shell: bash
         run: |
-          git archive HEAD Cargo.toml Cargo.lock crates | docker build -f crates/orca-relay-edge/Dockerfile -t orca-rust-cloud:local -
+          ./packaging/build-cloud.sh -t orca-rust-cloud:local
           ./packaging/smoke-cloud.sh orca-rust-cloud:local
       - name: Save the local image
         shell: bash

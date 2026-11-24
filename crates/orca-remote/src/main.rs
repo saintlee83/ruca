@@ -1,6 +1,6 @@
 use anyhow::Result;
-use clap::{Parser, ValueEnum};
-use orca_remote::{Offer, Query, inspect};
+use clap::{Parser, Subcommand};
+use orca_remote::{FileOperation, Offer, Query, RuntimeRequest, TerminalControl, inspect};
 use std::{
     fs::File,
     io::{self, Read},
@@ -10,25 +10,168 @@ use std::{
 #[derive(Parser)]
 #[command(version, about = "Inspect a directly paired Orca runtime")]
 struct Cli {
-    #[arg(value_enum)]
+    #[command(subcommand)]
     query: Action,
     /// File containing the runtime pairing link or bare code. Use - to read stdin.
-    #[arg(long, default_value = "-")]
+    #[arg(long, global = true, default_value = "-")]
     pairing_file: PathBuf,
     /// Inspect a mobile-scoped relay invite through its assigned cell.
-    #[arg(long)]
+    #[arg(long, global = true)]
     relay_mobile: bool,
     /// Inspect a loopback runtime on an existing OpenSSH host.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    #[arg(long, conflicts_with = "relay_mobile")]
+    #[arg(long, global = true, conflicts_with = "relay_mobile")]
     ssh: Option<String>,
 }
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Subcommand)]
 enum Action {
     Status,
     Repositories,
     Worktrees,
     Activity,
+    Projects,
+    ProjectSetups,
+    GitAvailable,
+    GitStatus {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        ignored: bool,
+    },
+    GitBranches {
+        #[arg(long)]
+        worktree: String,
+    },
+    GitHistory {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long,value_parser=clap::value_parser!(u16).range(1..=200))]
+        limit: Option<u16>,
+        #[arg(long,value_parser=clap::value_parser!(u32).range(0..=10000))]
+        skip: Option<u32>,
+        #[arg(long = "ref", conflicts_with = "all")]
+        refs: Vec<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        token: Option<String>,
+    },
+    GitCommitDiff {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        commit: String,
+        #[arg(long)]
+        parent: Option<String>,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        old_path: Option<String>,
+    },
+    GitBlame {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        known_head: Option<String>,
+    },
+    Repository {
+        selector: String,
+    },
+    Worktree {
+        selector: String,
+    },
+    /// List sessions in explicitly shared terminal workspaces.
+    Terminals {
+        #[arg(long)]
+        worktree: Option<String>,
+        #[arg(long,value_parser=clap::value_parser!(u16).range(1..=1000))]
+        limit: Option<u16>,
+        #[arg(long)]
+        preview: bool,
+    },
+    /// Show the session state, title and most recent screen preview.
+    TerminalShow {
+        terminal: String,
+    },
+    /// Read completed terminal lines after a cursor, the latest tail, or the rendered screen.
+    TerminalRead {
+        terminal: String,
+        #[arg(long, conflicts_with = "screen")]
+        cursor: Option<u64>,
+        #[arg(long,value_parser=clap::value_parser!(u16).range(1..=2000))]
+        limit: Option<u16>,
+        #[arg(long)]
+        screen: bool,
+    },
+    /// Send literal text and optional Enter or Ctrl+C to an explicitly controllable terminal.
+    TerminalSend {
+        terminal: String,
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        enter: bool,
+        #[arg(long)]
+        interrupt: bool,
+        /// Reuse this UUID on a retry to prevent duplicate input.
+        #[arg(long)]
+        request_id: Option<uuid::Uuid>,
+    },
+    /// Set the visible grid size or restore the size preceding this client's override.
+    TerminalResize {
+        terminal: String,
+        #[arg(long, required_unless_present="restore", conflicts_with="restore", value_parser=clap::value_parser!(u16).range(8..=200))]
+        rows: Option<u16>,
+        #[arg(long, required_unless_present="restore", conflicts_with="restore", value_parser=clap::value_parser!(u16).range(20..=400))]
+        cols: Option<u16>,
+        #[arg(long)]
+        restore: bool,
+        #[arg(long, default_value = "orca-remote")]
+        client_id: String,
+        #[arg(long)]
+        request_id: Option<uuid::Uuid>,
+    },
+    /// List directories in a shared worktree. Use its catalog ID or absolute path.
+    ReadDir {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long, default_value = "")]
+        path: String,
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=5000))]
+        limit: Option<u16>,
+        #[arg(long)]
+        after_name: Option<String>,
+        #[arg(long, requires = "after_name")]
+        after_directory: bool,
+    },
+    /// Read a bounded UTF-8 file preview in a shared worktree.
+    ReadFile {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        path: String,
+    },
+    /// Atomically save existing text if its signature still matches a previous read.
+    WriteFile {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        path: String,
+        /// diskSignature from read-file.
+        #[arg(long)]
+        expected_signature: String,
+        /// Local UTF-8 input file (up to 128 KiB). Use - for stdin with --pairing-file.
+        #[arg(long)]
+        input: PathBuf,
+    },
+    /// Inspect the size, modification time and type of a shared path.
+    Stat {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long, default_value = "")]
+        path: String,
+    },
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -45,18 +188,190 @@ async fn main() {
 }
 
 async fn run(cli: Cli) -> Result<bool> {
-    let reader: Box<dyn Read> = if cli.pairing_file == std::path::Path::new("-") {
+    let pairing_stdin = cli.pairing_file == std::path::Path::new("-");
+    let reader: Box<dyn Read> = if pairing_stdin {
         Box::new(io::stdin().lock())
     } else {
         Box::new(File::open(cli.pairing_file)?)
     };
-    let query = match cli.query {
-        Action::Status => Query::Status,
-        Action::Repositories => Query::Repositories,
-        Action::Worktrees => Query::Worktrees,
-        Action::Activity => Query::Activity,
+    use orca_remote::GitOperation;
+    let request = match cli.query {
+        Action::Status => Query::Status.into(),
+        Action::Repositories => Query::Repositories.into(),
+        Action::Worktrees => Query::Worktrees.into(),
+        Action::Activity => Query::Activity.into(),
+        Action::Projects => RuntimeRequest::Projects,
+        Action::ProjectSetups => RuntimeRequest::ProjectSetups,
+        Action::GitStatus { worktree, ignored } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::Status { ignored },
+        },
+        Action::GitBranches { worktree } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::Branches,
+        },
+        Action::GitHistory {
+            worktree,
+            limit,
+            skip,
+            refs,
+            all,
+            token,
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::History {
+                limit,
+                skip,
+                refs,
+                all,
+                token,
+            },
+        },
+        Action::GitCommitDiff {
+            worktree,
+            commit,
+            parent,
+            path,
+            old_path,
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::CommitDiff {
+                commit,
+                parent,
+                path,
+                old_path,
+            },
+        },
+        Action::GitBlame {
+            worktree,
+            path,
+            known_head,
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::Blame { path, known_head },
+        },
+        Action::GitAvailable => RuntimeRequest::GitAvailable,
+        Action::Repository { selector } => RuntimeRequest::Repository { selector },
+        Action::Worktree { selector } => RuntimeRequest::Worktree { selector },
+        Action::Terminals {
+            worktree,
+            limit,
+            preview,
+        } => RuntimeRequest::Terminals {
+            worktree,
+            limit,
+            preview,
+        },
+        Action::TerminalShow { terminal } => RuntimeRequest::TerminalShow { terminal },
+        Action::TerminalRead {
+            terminal,
+            cursor,
+            limit,
+            screen,
+        } => RuntimeRequest::TerminalRead {
+            terminal,
+            cursor,
+            limit,
+            screen,
+        },
+        Action::TerminalSend {
+            terminal,
+            text,
+            enter,
+            interrupt,
+            request_id,
+        } => {
+            let len = text.as_deref().unwrap_or_default().len()
+                + usize::from(enter)
+                + usize::from(interrupt);
+            anyhow::ensure!(
+                (1..=128 * 1024).contains(&len),
+                "Supply terminal input between 1 byte and 128 KiB"
+            );
+            RuntimeRequest::TerminalControl {
+                terminal,
+                action: TerminalControl::Send {
+                    text,
+                    enter,
+                    interrupt,
+                },
+                request_id,
+            }
+        }
+        Action::TerminalResize {
+            terminal,
+            rows,
+            cols,
+            client_id,
+            request_id,
+            ..
+        } => RuntimeRequest::TerminalControl {
+            terminal,
+            action: TerminalControl::Resize {
+                client: client_id,
+                size: rows.zip(cols),
+            },
+            request_id,
+        },
+        Action::ReadDir {
+            worktree,
+            path,
+            limit,
+            after_name,
+            after_directory,
+        } => RuntimeRequest::File {
+            operation: FileOperation::ReadDir {
+                limit,
+                after: after_name.map(|name| (name, after_directory)),
+            },
+            worktree,
+            relative_path: path,
+        },
+        Action::ReadFile { worktree, path } => RuntimeRequest::File {
+            operation: FileOperation::Read,
+            worktree,
+            relative_path: path,
+        },
+        Action::WriteFile {
+            worktree,
+            path,
+            expected_signature,
+            input,
+        } => {
+            let input: Box<dyn Read> = if input == std::path::Path::new("-") {
+                anyhow::ensure!(
+                    !pairing_stdin,
+                    "Choose a pairing file when edit content comes from stdin"
+                );
+                Box::new(io::stdin().lock())
+            } else {
+                Box::new(File::open(input)?)
+            };
+            let mut content = String::new();
+            input.take(128 * 1024 + 1).read_to_string(&mut content)?;
+            anyhow::ensure!(
+                content.len() <= 128 * 1024 && !content.contains('\0'),
+                "Supply UTF-8 text up to 128 KiB without NUL bytes"
+            );
+            RuntimeRequest::File {
+                operation: FileOperation::WriteIfUnchanged {
+                    content,
+                    expected_signature,
+                },
+                worktree,
+                relative_path: path,
+            }
+        }
+        Action::Stat { worktree, path } => RuntimeRequest::File {
+            operation: FileOperation::Stat,
+            worktree,
+            relative_path: path,
+        },
     };
     let reply = if cli.relay_mobile {
+        let RuntimeRequest::Catalog(query) = request else {
+            anyhow::bail!("This inspection requires a runtime access link")
+        };
         let mut link = String::new();
         reader.take(132_097).read_to_string(&mut link)?;
         anyhow::ensure!(link.len() <= 132_096, "Access link is too long");
@@ -66,16 +381,16 @@ async fn run(cli: Cli) -> Result<bool> {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             match cli.ssh {
-                Some(alias) => orca_remote::ssh::inspect_via_ssh(&alias, offer, query).await?,
-                None => inspect(offer, query).await?,
+                Some(alias) => orca_remote::ssh::inspect_via_ssh(&alias, offer, request).await?,
+                None => inspect(offer, request).await?,
             }
         }
         #[cfg(any(target_os = "ios", target_os = "android"))]
         {
-            inspect(offer, query).await?
+            inspect(offer, request).await?
         }
     };
     serde_json::to_writer_pretty(io::stdout().lock(), &reply)?;
     println!();
-    Ok(reply["ok"] == true)
+    Ok(reply["ok"] == true && reply["result"]["ok"] != false)
 }

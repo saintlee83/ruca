@@ -1,0 +1,264 @@
+//! Explicit remote input on the original interactive PTY. Receipts survive host restarts.
+use super::*;
+use ring::digest;
+use std::fs::File;
+
+#[derive(Serialize)]
+pub enum Control<'a> {
+    Input(&'a str),
+    Fit {
+        client: &'a str,
+        rows: u16,
+        cols: u16,
+    },
+    Restore {
+        client: &'a str,
+    },
+}
+#[derive(Serialize, Deserialize)]
+pub enum Accepted {
+    Input(usize),
+    Size {
+        rows: u16,
+        cols: u16,
+        previous: Option<(u16, u16)>,
+    },
+}
+
+#[cfg(unix)]
+fn directory_id(dir: &File) -> io::Result<[u8; 16]> {
+    use std::os::unix::fs::MetadataExt;
+    let m = dir.metadata()?;
+    let mut id = [0; 16];
+    id[..8].copy_from_slice(&m.dev().to_le_bytes());
+    id[8..].copy_from_slice(&m.ino().to_le_bytes());
+    Ok(id)
+}
+#[cfg(windows)]
+fn directory_id(dir: &File) -> io::Result<[u8; 24]> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+    let mut info = FILE_ID_INFO::default();
+    if unsafe {
+        GetFileInformationByHandleEx(
+            dir.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let mut id = [0; 24];
+    id[..8].copy_from_slice(&info.VolumeSerialNumber.to_le_bytes());
+    id[8..].copy_from_slice(&info.FileId.Identifier);
+    Ok(id)
+}
+
+impl Session {
+    pub(super) fn bind_control_workspace(&self) -> io::Result<()> {
+        let mut options = File::options();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options
+                .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        self.db.execute_batch("CREATE TABLE control_workspace(id BLOB NOT NULL);
+            CREATE TABLE control_pending(input_id INTEGER PRIMARY KEY,request TEXT NOT NULL UNIQUE,rows INTEGER,cols INTEGER);
+            CREATE TABLE control_receipts(request TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result TEXT NOT NULL);
+            CREATE TABLE control_fit(id INTEGER PRIMARY KEY CHECK(id=1),client TEXT NOT NULL,rows INTEGER NOT NULL,cols INTEGER NOT NULL);").map_err(db_err)?;
+        let dir = match options.open(".") {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        // A filesystem without stable directory IDs can still host a local terminal.
+        let Ok(id) = directory_id(&dir) else {
+            return Ok(());
+        };
+        self.db
+            .execute("INSERT INTO control_workspace VALUES(?)", [id.as_slice()])
+            .map_err(db_err)?;
+        Ok(())
+    }
+    pub fn launch_directory_matches(&self, directory: &File) -> io::Result<Option<bool>> {
+        let bound:bool=self.db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='control_workspace' AND type='table')",[],|r|r.get(0)).map_err(db_err)?;
+        if !bound {
+            return Ok(None);
+        }
+        let id = directory_id(directory)?;
+        self.db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM control_workspace WHERE id=?)",
+                [id.as_slice()],
+                |r| r.get(0),
+            )
+            .map(Some)
+            .map_err(db_err)
+    }
+    pub fn control(
+        &mut self,
+        directory: &File,
+        request: &str,
+        action: Control<'_>,
+    ) -> io::Result<Accepted> {
+        if self.launch_directory_matches(directory)? != Some(true) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "different launch directory",
+            ));
+        }
+        if request.is_empty() || request.len() > 256 {
+            return Err(invalid("invalid control request ID"));
+        }
+        match &action {
+            Control::Input(text) if text.is_empty() || text.len() > INPUT_LIMIT => {
+                return Err(invalid("invalid terminal input size"));
+            }
+            Control::Fit { rows, cols, .. }
+                if !(8..=200).contains(rows) || !(20..=400).contains(cols) =>
+            {
+                return Err(invalid("unsupported terminal size"));
+            }
+            Control::Fit { client, .. } | Control::Restore { client }
+                if client.is_empty()
+                    || client.len() > 128
+                    || client.chars().any(char::is_control) =>
+            {
+                return Err(invalid("invalid terminal client ID"));
+            }
+            _ => {}
+        }
+        let fingerprint = digest::digest(&digest::SHA256, &serde_json::to_vec(&action)?);
+        let live = self.info()?.state == State::Running;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let receipt: Option<(Vec<u8>, String)> = tx
+            .query_row(
+                "SELECT fingerprint,result FROM control_receipts WHERE request=?",
+                [request],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        if let Some((saved, result)) = receipt {
+            if saved != fingerprint.as_ref() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "control request ID already used for a different operation",
+                ));
+            }
+            drop(tx);
+            return self.await_control(request, serde_json::from_str(&result)?);
+        }
+        let running: bool = tx
+            .query_row("SELECT state='running' AND stop=0 FROM session", [], |r| {
+                r.get(0)
+            })
+            .map_err(db_err)?;
+        if !live || !running {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "terminal is not running",
+            ));
+        }
+        let result = match action {
+            Control::Input(text) => {
+                Self::queue_input(&tx, text.as_bytes())?;
+                Accepted::Input(text.len())
+            }
+            Control::Fit { client, rows, cols } => {
+                tx.execute("INSERT INTO control_fit(id,client,rows,cols)
+                    SELECT 1,?1,coalesce(size.rows,session.rows),coalesce(size.cols,session.cols) FROM session LEFT JOIN size ON size.id=1
+                    WHERE session.id=1 ON CONFLICT(id) DO UPDATE SET client=excluded.client",[client]).map_err(db_err)?;
+                let previous = tx
+                    .query_row("SELECT rows,cols FROM control_fit WHERE id=1", [], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
+                    .map_err(db_err)?;
+                Accepted::Size {
+                    rows,
+                    cols,
+                    previous: Some(previous),
+                }
+            }
+            Control::Restore { client } => {
+                let base: Option<(u16, u16)> = tx
+                    .query_row(
+                        "SELECT rows,cols FROM control_fit WHERE id=1 AND client=?",
+                        [client],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(db_err)?;
+                let (rows, cols) = base.ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "no active fit for this terminal client",
+                    )
+                })?;
+                tx.execute("DELETE FROM control_fit WHERE id=1", [])
+                    .map_err(db_err)?;
+                Accepted::Size {
+                    rows,
+                    cols,
+                    previous: None,
+                }
+            }
+        };
+        let (rows, cols) = match &result {
+            Accepted::Input(_) => (None, None),
+            Accepted::Size { rows, cols, .. } => {
+                Self::queue_input(&tx, &[])?;
+                (Some(*rows), Some(*cols))
+            }
+        };
+        tx.execute(
+            "INSERT INTO control_pending(input_id,request,rows,cols) VALUES(?,?,?,?)",
+            params![tx.last_insert_rowid(), request, rows, cols],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "INSERT INTO control_receipts VALUES(?,?,?)",
+            params![
+                request,
+                fingerprint.as_ref(),
+                serde_json::to_string(&result)?
+            ],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        self.await_control(request, result)
+    }
+
+    fn await_control(&self, request: &str, result: Accepted) -> io::Result<Accepted> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let pending: bool = self
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM control_pending WHERE request=?)",
+                    [request],
+                    |r| r.get(0),
+                )
+                .map_err(db_err)?;
+            if !pending {
+                return Ok(result);
+            }
+            if Instant::now() >= deadline || self.info()?.state != State::Running {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "PTY worker did not confirm the operation",
+                ));
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+    }
+}

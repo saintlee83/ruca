@@ -1,7 +1,11 @@
 mod activity;
 mod catalog;
 mod devices;
+mod files;
+mod git_inspection;
 mod relay;
+mod shares;
+mod terminals;
 use devices::{Devices, random_token};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -45,6 +49,21 @@ struct Args {
     /// Share terminal state and chat provider names in active registered workspaces.
     #[arg(long)]
     share_activity: bool,
+    /// Share files in this active worktree with runtime clients. May be repeated.
+    #[arg(long, value_name = "WORKTREE")]
+    share_files: Vec<PathBuf>,
+    /// Share worktree status and this entire repository's Git history with runtime clients.
+    #[arg(long, value_name = "WORKTREE")]
+    share_git: Vec<PathBuf>,
+    /// Permit reading and guarded replacement of existing project text files. May be repeated.
+    #[arg(long, value_name = "WORKTREE")]
+    edit_files: Vec<PathBuf>,
+    /// Share read-only terminal output for this active worktree. May be repeated.
+    #[arg(long, value_name = "WORKTREE")]
+    share_terminals: Vec<PathBuf>,
+    /// Allow runtime credentials to read and control existing interactive PTYs in this worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    control_terminals: Vec<PathBuf>,
     /// New access-link file in a private directory. Restarting the host invalidates the link.
     #[arg(long)]
     pairing_file: Option<PathBuf>,
@@ -60,6 +79,9 @@ struct Args {
     /// File containing the short-lived host-control JWT issued for this host identity.
     #[arg(long, requires = "relay_director")]
     relay_token_file: Option<PathBuf>,
+    /// Preferred region for an initial relay assignment.
+    #[arg(long, requires = "relay_director", value_parser = ["us-central1", "asia-east2"])]
+    relay_region: Option<String>,
     #[command(subcommand)]
     action: Option<Action>,
 }
@@ -80,6 +102,11 @@ struct Host {
     id: String,
     store: Store,
     share_activity: bool,
+    files: shares::Shares,
+    git: git_inspection::Grants,
+    edits: shares::Shares,
+    terminals: shares::Shares,
+    terminal_controls: shares::Shares,
     devices: Mutex<Devices>,
 }
 
@@ -121,10 +148,16 @@ impl Host {
 
 type Socket = orca_relay_client::Socket;
 
-async fn receive(ws: &mut Socket) -> Result<String> {
+const SMALL_FRAME: usize = 64 * 1024;
+const EDIT_FRAME: usize = 2 * 1024 * 1024;
+
+async fn receive(ws: &mut Socket, limit: usize) -> Result<String> {
     loop {
         match ws.next().await.context("Disconnected")?? {
-            Message::Text(text) => return Ok(text.to_string()),
+            Message::Text(text) => {
+                ensure!(text.len() <= limit, "Runtime request is too large");
+                return Ok(text.to_string());
+            }
             Message::Ping(_) => ws.flush().await?,
             Message::Pong(_) => (),
             _ => bail!("Expected text"),
@@ -151,10 +184,11 @@ async fn authenticate(
         ),
         None => Transport::Direct,
     };
-    let hello: Value = serde_json::from_str(&receive(&mut ws).await?)?;
+    let hello: Value = serde_json::from_str(&receive(&mut ws, SMALL_FRAME).await?)?;
     let (ready, mut channel) = accept_hello(&hello, &host.key, transport)?;
     ws.send(Message::text(ready.to_string())).await?;
-    let auth: Value = serde_json::from_str(&channel.open_text(&receive(&mut ws).await?)?)?;
+    let auth: Value =
+        serde_json::from_str(&channel.open_text(&receive(&mut ws, SMALL_FRAME).await?)?)?;
     let hash = channel.transcript_hash_base64();
     ensure!(
         auth["type"] == "e2ee_auth" && auth["v"] == 2 && auth["transcriptHashB64"] == hash,
@@ -192,9 +226,15 @@ async fn authenticate(
 }
 
 async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
+    // A 128 KiB UTF-8 edit can expand sixfold in JSON and again under base64 encryption.
+    let limit = if host.edits.is_empty() {
+        SMALL_FRAME
+    } else {
+        EDIT_FRAME
+    };
     let config = WebSocketConfig::default()
-        .max_message_size(Some(64 * 1024))
-        .max_frame_size(Some(64 * 1024));
+        .max_message_size(Some(limit))
+        .max_frame_size(Some(limit));
     let ws = timeout(
         Duration::from_secs(5),
         accept_async_with_config(MaybeTlsStream::Plain(stream), Some(config)),
@@ -208,9 +248,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         authenticate(ws, &host, basis.as_ref()),
     )
     .await??;
+    let limit =
+        if device.is_none() && (!host.edits.is_empty() || !host.terminal_controls.is_empty()) {
+            EDIT_FRAME
+        } else {
+            SMALL_FRAME
+        };
     loop {
         let request: Value = serde_json::from_str(
-            &channel.open_text(&timeout(Duration::from_secs(60), receive(&mut ws)).await??)?,
+            &channel
+                .open_text(&timeout(Duration::from_secs(60), receive(&mut ws, limit)).await??)?,
         )?;
         ensure!(
             request["deviceToken"]
@@ -236,6 +283,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             .context("Missing RPC method")?
             .to_owned();
         let params = request.get("params").cloned().unwrap_or(json!({}));
+        let operation_id = id.to_owned();
         let worker = Arc::clone(&host);
         let caller = device.clone();
         let answer = if matches!(
@@ -272,6 +320,65 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             _ => ("internal_error", "Could not exchange the ticket"),
                         });
                 }
+                if matches!(
+                    method.as_str(),
+                    "git.status"
+                        | "git.history"
+                        | "git.localBranches"
+                        | "git.commitDiff"
+                        | "git.blame"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.git.query(&worker.store, &method, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "files.read"
+                        | "files.readDir"
+                        | "files.stat"
+                        | "files.write"
+                        | "files.writeIfUnchanged"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    let editable = params["worktree"]
+                        .as_str()
+                        .is_some_and(|s| worker.edits.0.iter().any(|g| g.matches(s)));
+                    if matches!(method.as_str(), "files.write" | "files.writeIfUnchanged")
+                        && !editable
+                    {
+                        return Err(shares::DENIED);
+                    }
+                    let grants = if editable {
+                        &worker.edits
+                    } else {
+                        &worker.files
+                    };
+                    return grants.query(&worker.store, &method, &params, editable);
+                }
+                if matches!(
+                    method.as_str(),
+                    "terminal.list"
+                        | "terminal.show"
+                        | "terminal.read"
+                        | "terminal.send"
+                        | "terminal.resizeForClient"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return terminals::query(
+                        &worker.terminals,
+                        &worker.terminal_controls,
+                        &worker.store,
+                        &method,
+                        &params,
+                        &operation_id,
+                    );
+                }
                 let probe = params["probe"] == true;
                 if method == "activity.list" {
                     if !params.as_object().is_some_and(|p| p.is_empty()) {
@@ -296,6 +403,40 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if let Some(id) = caller {
                         result["pairedDeviceId"] = json!(id);
                         result["capabilities"] = json!(["pairing.ticket-exchange.v1"]);
+                    }
+                    if !worker.git.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("git.readOnly.v1"));
+                    }
+                    if (!worker.files.is_empty() || !worker.edits.is_empty())
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("files.readOnly.v1"));
+                    }
+                    if !worker.edits.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!("files.write.disk-precondition.v1"),
+                            json!("files.write.identical-noop.v1"),
+                        ]);
+                    }
+                    if (!worker.terminals.is_empty() || !worker.terminal_controls.is_empty())
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("terminal.readOnly.v1"));
+                    }
+                    if !worker.terminal_controls.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("terminal.control.v1"));
                     }
                     if worker.share_activity {
                         result["capabilities"]
@@ -367,11 +508,32 @@ async fn main() -> Result<()> {
     let listener = TcpListener::bind(args.listen).await?;
     let addr = listener.local_addr()?;
     let (id, key) = devices.identity()?;
+    let store = Store::open_default()?;
+    let files = shares::Shares::open(&store, &args.share_files)?;
+    let git = git_inspection::Grants::open(&store, &args.share_git)?;
+    let edits = shares::Shares::open(&store, &args.edit_files)?;
+    files::validate_edits(
+        &edits,
+        &store,
+        [
+            args.identity_file.as_deref(),
+            args.pairing_file.as_deref(),
+            args.mobile_pairing_file.as_deref(),
+            args.relay_token_file.as_deref(),
+        ],
+    )?;
+    let terminals = shares::Shares::open(&store, &args.share_terminals)?;
+    let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
     let host = Arc::new(Host {
         key,
         token: random_token(),
         id,
-        store: Store::open_default()?,
+        store,
+        files,
+        git,
+        edits,
+        terminals,
+        terminal_controls,
         share_activity: args.share_activity,
         devices: Mutex::new(devices),
     });
@@ -380,7 +542,7 @@ async fn main() -> Result<()> {
         eprintln!("Runtime access link saved to {}.", path.display());
     }
     let relay = match (args.relay_director, args.relay_token_file) {
-        (Some(d), Some(t)) => Some(relay::start(host.clone(), d, t).await?),
+        (Some(d), Some(t)) => Some(relay::start(host.clone(), d, t, args.relay_region).await?),
         _ => None,
     };
     if let Some(path) = args.mobile_pairing_file {

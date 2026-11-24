@@ -16,6 +16,10 @@ tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 dunce = "1"
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_Storage_FileSystem"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+xattr = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

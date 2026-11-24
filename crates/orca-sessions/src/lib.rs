@@ -1,5 +1,6 @@
 //! Detached local PTY sessions with private, bounded transcripts.
 pub mod chat;
+pub mod control;
 mod private;
 mod worker;
 
@@ -94,6 +95,8 @@ struct Bootstrap {
     id: Uuid,
     cwd: OsString,
     argv: Vec<OsString>,
+    #[serde(default)]
+    interactive_workspace: bool,
 }
 
 impl Store {
@@ -161,6 +164,7 @@ impl Store {
         let worker_exe = worker_exe.canonicalize()?;
         let init = self.root.join(format!(".new-{id}"));
         private::directory(&init)?;
+        let interactive_workspace = title.is_none();
         let title = title.map(str::to_owned).unwrap_or_else(|| {
             argv.first()
                 .and_then(|s| Path::new(s).file_name())
@@ -194,11 +198,13 @@ impl Store {
             cwd: cwd.into_os_string(),
             id,
             argv: argv.to_vec(),
+            interactive_workspace,
         };
         let started = (|| {
             let mut command = Command::new(&worker_exe);
             command
                 .arg(WORKER)
+                .current_dir(&boot.cwd)
                 .env("ORCA_RUST_HOME", &boot.profile)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
@@ -386,6 +392,26 @@ impl Session {
             .map(|(_, data)| data)
     }
 
+    /// Retained PTY bytes and cumulative completed lines from the same SQLite snapshot.
+    /// Older workers only provide the line count while their entire journal is still retained.
+    pub fn transcript_with_cursor(&self) -> io::Result<(u64, Vec<u8>, Option<u64>)> {
+        let tx = self.db.unchecked_transaction().map_err(db_err)?;
+        let (first, data) = self.output_between(0, i64::MAX as u64)?;
+        let counted:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='journal_cursor')",[],|row|row.get(0)).map_err(db_err)?;
+        let completed = if counted {
+            Some(
+                tx.query_row("SELECT completed FROM journal_cursor", [], |row| row.get(0))
+                    .map_err(db_err)?,
+            )
+        } else if first == 0 {
+            Some(data.iter().filter(|&&b| b == b'\n').count() as u64)
+        } else {
+            None
+        };
+        tx.commit().map_err(db_err)?;
+        Ok((first, data, completed))
+    }
+
     /// (First retained byte offset, bytes) for journal positions in [after, through).
     pub fn output_between(&self, after: u64, through: u64) -> io::Result<(u64, Vec<u8>)> {
         let mut result = Vec::new();
@@ -431,14 +457,18 @@ impl Session {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        let changed=tx.execute("INSERT INTO input(data) SELECT ?1 WHERE EXISTS(SELECT 1 FROM session WHERE state='running' AND stop=0) AND (SELECT COUNT(*)<32 AND coalesce(sum(length(data)),0)+length(?1)<=2097152 FROM input)",[bytes]).map_err(db_err)?;
+        Self::queue_input(&tx, bytes)?;
+        tx.commit().map_err(db_err)
+    }
+    fn queue_input(db: &Connection, bytes: &[u8]) -> io::Result<()> {
+        let changed=db.execute("INSERT INTO input(data) SELECT ?1 WHERE EXISTS(SELECT 1 FROM session WHERE state='running' AND stop=0) AND (SELECT COUNT(*)<32 AND coalesce(sum(length(data)),0)+length(?1)<=2097152 FROM input)",[bytes]).map_err(db_err)?;
         if changed == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "session closed or input queue full",
             ));
         }
-        tx.commit().map_err(db_err)
+        Ok(())
     }
     pub fn resize(&self, rows: u16, cols: u16) -> io::Result<()> {
         self.db.execute("INSERT OR REPLACE INTO size SELECT 1,?1,?2 WHERE (SELECT state='running' FROM session)",params![rows.clamp(1,200),cols.clamp(1,400)]).map_err(db_err)?;

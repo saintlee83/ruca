@@ -1,0 +1,390 @@
+mod engine;
+
+use clap::Subcommand;
+use orca_workspace::{
+    ProjectKind, Store, canonical_path,
+    plugin::{PluginFolder, plugin_key},
+};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    fs, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+#[derive(Subcommand)]
+pub enum Action {
+    /// Snapshot a local v2 worker manifest and its self-contained ECMAScript module.
+    Install {
+        #[arg(long)]
+        path: PathBuf,
+    },
+    List,
+    /// Show a worker's declared commands, events and capabilities.
+    Show {
+        plugin: String,
+    },
+    /// Invoke one command declared by this plugin.
+    Run {
+        plugin: String,
+        command: String,
+        #[arg(long, default_value = "null")]
+        args: String,
+    },
+    /// Deliver one declared event with a JSON payload.
+    Emit {
+        plugin: String,
+        event: String,
+        #[arg(long, default_value = "null")]
+        payload: String,
+    },
+    /// Uninstall a worker and erase its private state.
+    Remove {
+        plugin: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Manifest {
+    manifest_version: u32,
+    execution: String,
+    plugin_api: u32,
+    main: String,
+    name: String,
+    version: String,
+    #[serde(default)]
+    capabilities: Vec<Capability>,
+    #[serde(default)]
+    contributes: Contributions,
+}
+#[derive(Deserialize)]
+struct Capability {
+    kind: String,
+}
+#[derive(Default, Deserialize)]
+struct Contributions {
+    #[serde(default)]
+    commands: Vec<Command>,
+    #[serde(default)]
+    events: Vec<Event>,
+}
+#[derive(Deserialize)]
+struct Command {
+    id: String,
+    title: String,
+}
+#[derive(Deserialize)]
+struct Event {
+    on: String,
+}
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+fn check_items<'a>(values: impl Iterator<Item = &'a str>) -> bool {
+    let mut seen = HashSet::new();
+    values.into_iter().all(|s| {
+        s.len() <= 128
+            && !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':'))
+            && seen.insert(s)
+    }) && seen.len() <= 128
+}
+
+impl Manifest {
+    fn parse(raw: &Value) -> io::Result<Self> {
+        let manifest: Self = serde_json::from_value(raw.clone())?;
+        let label =
+            |s: &str| !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control);
+        if manifest.manifest_version != 2
+            || manifest.execution != "trusted-worker"
+            || manifest.plugin_api != 1
+            || !label(&manifest.name)
+            || !label(&manifest.version)
+            || !manifest.main.ends_with(".mjs") && !manifest.main.ends_with(".js")
+            || !check_items(manifest.capabilities.iter().map(|v| v.kind.as_str()))
+            || !check_items(manifest.contributes.commands.iter().map(|v| v.id.as_str()))
+            || !manifest
+                .contributes
+                .commands
+                .iter()
+                .all(|v| label(&v.title))
+            || !check_items(manifest.contributes.events.iter().map(|v| v.on.as_str()))
+        {
+            return Err(invalid("Invalid Orca v2 trusted-worker manifest"));
+        }
+        Ok(manifest)
+    }
+}
+
+fn database(profile: &Path) -> io::Result<Connection> {
+    fs::create_dir_all(profile)?;
+    let file = canonical_path(profile)?.join("plugin-workers.sqlite3");
+    // Pre-create with private permissions; SQLite inherits them for its journal.
+    let mut opts = fs::OpenOptions::new();
+    opts.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if let Err(e) = opts.open(&file)
+        && e.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(e);
+    }
+    let db = Connection::open_with_flags(
+        file,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(io::Error::other)?;
+    db.busy_timeout(Duration::from_secs(5))
+        .map_err(io::Error::other)?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS workers (id TEXT PRIMARY KEY, origin TEXT NOT NULL, manifest TEXT NOT NULL, source TEXT NOT NULL, state TEXT NOT NULL DEFAULT '{}')").map_err(io::Error::other)?;
+    Ok(db)
+}
+
+fn install(db: &Connection, path: &Path) -> io::Result<Value> {
+    let path = canonical_path(path)?;
+    let origin = path
+        .to_str()
+        .ok_or_else(|| invalid("Worker directory must be UTF-8"))?;
+    let folder = PluginFolder::open(&path)?;
+    let raw = folder.json("orca-plugin.json")?;
+    let id = plugin_key(&raw)?;
+    let manifest = Manifest::parse(&raw)?;
+    let source = String::from_utf8(folder.read(&manifest.main)?)
+        .map_err(|_| invalid("Worker module must be UTF-8"))?;
+    let changed=db.execute("INSERT INTO workers(id,origin,manifest,source) VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET manifest=excluded.manifest,source=excluded.source WHERE workers.origin=excluded.origin",params![id,origin,raw.to_string(),source]).map_err(io::Error::other)?;
+    if changed == 0 {
+        return Err(invalid("This worker ID belongs to another directory"));
+    }
+    Ok(json!({"id":id,"name":manifest.name,"version":manifest.version}))
+}
+
+fn catalog(store: &Store) -> io::Result<(Value, Value)> {
+    let projects = store.list()?;
+    let mut repos = Vec::new();
+    let mut trees = Vec::new();
+    let mut truncated = false;
+    for p in projects.iter().take(512) {
+        let folder = p.kind == ProjectKind::Folder;
+        let id = p
+            .path
+            .to_str()
+            .ok_or_else(|| invalid("Plugin workspace path must be UTF-8"))?;
+        repos.push(json!({"id":id,"name":p.name,"kind":p.kind,"hostId":"local","path":p.path}));
+        if !p.path.try_exists()? {
+            continue;
+        }
+        for w in store.workspaces(p, false)? {
+            if trees.len() == 512 {
+                truncated = true;
+                break;
+            }
+            let name = if w.is_main {
+                &p.name
+            } else {
+                w.branch.as_deref().unwrap_or(&p.name)
+            };
+            trees.push(json!({"id":format!("{id}::{}",w.path.display()), "kind":if folder {"folder"}else{"worktree"},"name":name,"project":p.name,"projectId":id,"path":w.path,"branch":w.branch,"hostId":"local"}));
+        }
+    }
+    Ok((
+        json!({"projects":repos,"truncated":projects.len()>512}),
+        json!({"workspaces":trees,"truncated":truncated||projects.len()>512}),
+    ))
+}
+
+fn invoke(
+    db: &mut Connection,
+    store: &Store,
+    plugin: &str,
+    kind: &str,
+    name: &str,
+    args: &str,
+) -> io::Result<Value> {
+    if args.len() > 256 * 1024 {
+        return Err(invalid("Worker input exceeds 256 KiB"));
+    }
+    let args: Value = serde_json::from_str(args)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(io::Error::other)?;
+    let (raw, source, stored): (String, String, String) = tx
+        .query_row(
+            "SELECT manifest,source,state FROM workers WHERE id=?1",
+            [plugin],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(io::Error::other)?
+        .ok_or_else(|| invalid("Unknown worker"))?;
+    let m = Manifest::parse(&serde_json::from_str(&raw)?)?;
+    let commands: Vec<_> = m
+        .contributes
+        .commands
+        .iter()
+        .map(|c| c.id.as_str())
+        .collect();
+    let events: Vec<_> = m.contributes.events.iter().map(|e| e.on.as_str()).collect();
+    if !(if kind == "command" {
+        &commands
+    } else {
+        &events
+    })
+    .contains(&name)
+    {
+        return Err(invalid("This worker has no such declared command or event"));
+    }
+    let caps: Vec<_> = m.capabilities.iter().map(|c| c.kind.as_str()).collect();
+    if kind == "workspace-event" && !caps.contains(&"workspace:read") {
+        return Err(invalid(
+            "A workspace event subscription requires workspace:read",
+        ));
+    }
+    let (projects, workspaces) = if caps.contains(&"workspace:read") {
+        catalog(store)?
+    } else {
+        (Value::Null, Value::Null)
+    };
+    let writable = caps.contains(&"storage:own");
+    let state = if writable {
+        serde_json::from_str(&stored)?
+    } else {
+        json!({})
+    };
+    let reply = engine::run(
+        &source,
+        &json!({"commands":commands,"events":events,"capabilities":caps,"projects":projects,"workspaces":workspaces,"state":state,"kind":kind,"name":name,"args":args}),
+    )?;
+    let result = reply
+        .get("value")
+        .ok_or_else(|| invalid("Malformed worker result"))?;
+    if result.to_string().len() > 256 * 1024 {
+        return Err(invalid("Worker reply exceeds 256 KiB"));
+    }
+    if writable {
+        let entries = reply["state"]
+            .as_object()
+            .ok_or_else(|| invalid("Malformed worker state"))?;
+        if entries.len() > 1024
+            || entries.iter().any(|(k, v)| {
+                k.is_empty()
+                    || k.encode_utf16().count() > 256
+                    || matches!(k.as_str(), "__proto__" | "prototype" | "constructor")
+                    || v.to_string().len() > 256 * 1024
+            })
+        {
+            return Err(invalid("Worker storage key or value exceeds its limits"));
+        }
+        let text = reply["state"].to_string();
+        if text.len() > 5 * 1024 * 1024 {
+            return Err(invalid("Worker storage exceeds 5 MiB"));
+        }
+        tx.execute(
+            "UPDATE workers SET state=?1 WHERE id=?2",
+            params![text, plugin],
+        )
+        .map_err(io::Error::other)?;
+    }
+    tx.commit().map_err(io::Error::other)?;
+    Ok(json!({"value":result,"logs":reply["logs"]}))
+}
+
+pub fn workspace_created(
+    store: &Store,
+    project: &orca_workspace::Project,
+    worktree: &orca_workspace::Workspace,
+) -> io::Result<()> {
+    if !store
+        .profile_dir()
+        .join("plugin-workers.sqlite3")
+        .try_exists()?
+    {
+        return Ok(());
+    }
+    let mut db = database(store.profile_dir())?;
+    let ids = {
+        let mut q=db.prepare("SELECT id FROM workers WHERE EXISTS (SELECT 1 FROM json_each(manifest,'$.capabilities') WHERE value->>'kind'='workspace:read') AND EXISTS (SELECT 1 FROM json_each(manifest,'$.contributes.events') WHERE value->>'on'='workspace.created') ORDER BY id").map_err(io::Error::other)?;
+        q.query_map([], |r| r.get::<_, String>(0))
+            .map_err(io::Error::other)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(io::Error::other)?
+    };
+    let id = format!("{}::{}", project.path.display(), worktree.path.display());
+    let payload=json!({"workspaceId":id,"workspaceListId":id,"kind":"worktree","path":worktree.path,"branch":worktree.branch}).to_string();
+    for plugin in ids {
+        if let Err(e) = invoke(
+            &mut db,
+            store,
+            &plugin,
+            "workspace-event",
+            "workspace.created",
+            &payload,
+        ) {
+            eprintln!("orca: workspace.created handler for {plugin}: {e}");
+        }
+    }
+    Ok(())
+}
+
+pub fn run(store: &Store, action: Action, json_output: bool) -> io::Result<()> {
+    let mut db = database(store.profile_dir())?;
+    let result = match action {
+        Action::Install { path } => install(&db, &path)?,
+        Action::List => {
+            let mut q = db
+                .prepare("SELECT id FROM workers ORDER BY id")
+                .map_err(io::Error::other)?;
+            let ids = q
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(io::Error::other)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(io::Error::other)?;
+            json!(ids)
+        }
+        Action::Show { plugin } => {
+            let raw: String = db
+                .query_row("SELECT manifest FROM workers WHERE id=?1", [plugin], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .map_err(io::Error::other)?
+                .ok_or_else(|| invalid("Unknown worker"))?;
+            serde_json::from_str(&raw)?
+        }
+        Action::Remove { plugin } => {
+            if db
+                .execute("DELETE FROM workers WHERE id=?1", [&plugin])
+                .map_err(io::Error::other)?
+                == 0
+            {
+                return Err(invalid("Unknown worker"));
+            }
+            json!({"removed":plugin})
+        }
+        Action::Run {
+            plugin,
+            command,
+            args,
+        } => invoke(&mut db, store, &plugin, "command", &command, &args)?,
+        Action::Emit {
+            plugin,
+            event,
+            payload,
+        } => invoke(&mut db, store, &plugin, "event", &event, &payload)?,
+    };
+    super::print(
+        json_output,
+        "worker",
+        &result,
+        [serde_json::to_string_pretty(&result)?],
+    )
+}

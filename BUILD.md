@@ -8,9 +8,11 @@
 | --- | --- | --- |
 | 기본 CLI 개발 빌드 | `cargo build --locked` | `target/debug/orca` |
 | 데스크톱 개발 실행 | `cargo app` | 네이티브 IDE 실행 |
+| 앱 제외 테스트·린트 | `cargo backend-test`, `cargo backend-lint` | CLI·호스트·서비스 및 공유 라이브러리 테스트, 경고 검사 |
+| 앱 제외 릴리스 빌드 | `cargo backend-release` | 헤드리스 도구 4개, 업데이트 CLI 1개, 클라우드 실행 파일 5개 |
 | GUI 없는 호스트 빌드 | `cargo headless-release` | `target/release/`의 CLI·호스트·원격 조회·세션 도구 4개 |
 | 데스크톱 배포 빌드 | `cargo desktop-release` | `target/release/`의 데스크톱 도구 6개 |
-| 클라우드 서비스 빌드 | `cargo cloud-release` | `target/release/`의 서비스 3개 |
+| 클라우드 서비스 빌드 | `cargo cloud-release` | `target/release/`의 클라우드 실행 파일 5개 |
 | 브라우저 클라이언트 | Emscripten SDK를 활성화한 뒤 `crates/orca-web/build.sh` | `target/orca-web/`에 HTML·JavaScript·WebAssembly, `target/dist/orca-web-<버전>.zip` |
 | 워크스페이스 전체 빌드 | `cargo build --locked --workspace` | 호스트 OS에서 지원하는 바이너리·라이브러리 |
 | Rust API 문서 | `cargo doc --locked --workspace --no-deps` | `target/doc/<크레이트>/index.html` |
@@ -26,7 +28,7 @@ Windows 실행 파일에는 `.exe`가 붙습니다. 각 빌드 명령이 선택�
 | `orca-cli`, `orca-desktop` | `orca`, `orca-desktop` |
 | `orca-host`, `orca-remote` | `orca-host`, `orca-remote`와 클라이언트 라이브러리 |
 | `orca-sessions`, `orca-update` | `orca-session`, `orca-update`와 데스크톱이 공유하는 라이브러리 |
-| `orca-relay-ingress`, `orca-relay-edge`, `orca-push-gateway` | 같은 이름의 독립 서비스 |
+| `orca-relay-ingress`, `orca-relay-edge`, `orca-push-gateway`, `orca-connector-wake` | 인그레스·셀·디렉터·푸시·커넥터 깨우기 서비스와 펜스 브로커 |
 | `orca-workspace`, `orca-terminal` | 프로젝트 저장소, Git, PTY와 TUI 에이전트 |
 | `orca-transport`, `orca-relay-client`, `orca-push-contract` | 코덱, 암호화 프레임, 릴레이 클라이언트, 푸시 계약 |
 | `orca-mobile` | Android용 네이티브 공유 라이브러리, iOS용 정적 라이브러리 |
@@ -47,7 +49,7 @@ sudo apt-get install -y build-essential git pkg-config libwebkit2gtk-4.1-dev \
 
 Rustup의 `rustup target add`는 해당 타깃의 Rust 표준 라이브러리를 설치합니다. 다른 OS로 교차 빌드할 때는 타깃용 C 링커·SDK도 필요합니다. 패키지를 배포할 운영체제에서 네이티브로 빌드하는 경로를 CI에서 제공합니다. [데스크톱 CI](.github/workflows/rust.yml)
 
-헤드리스 서버에서는 Rust와 C/C++ 빌드 도구로 `cargo headless-release`를 실행합니다. 아카이브를 푼 뒤 `orca`로 프로젝트를 등록하고 `orca-host`로 페어링 링크를 발급합니다. Git 작업에는 서버의 Git 실행 파일을 사용합니다. [호스트 구동 방법](crates/orca-host/README.md)
+헤드리스 서버에서는 Rust와 C/C++ 빌드 도구로 `cargo headless-release`를 실행합니다. Rust CLI는 원본 플러그인의 ES 모듈 실행에 QuickJS를, Rust 호스트는 원격 Git 조회에 네트워크 전송 기능을 끈 libgit2를 링크합니다. 아카이브를 푼 뒤 `orca`로 프로젝트를 등록하고 `orca-host`로 페어링 링크를 발급합니다. Git 작업에는 서버의 Git 실행 파일을 사용합니다. [호스트 구동 방법](crates/orca-host/README.md)
 
 ## 검사
 
@@ -56,6 +58,21 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
+
+앱을 제외한 빌드와 검증은 다음 명령으로 실행합니다. `backend-release`는 17개 크레이트 중 데스크톱·모바일·웹을 제외한 대상의 실행 파일을 빌드합니다. Git과 OpenSSL CLI를 설치하면 임시 저장소와 로컬 TLS를 사용하는 통합 테스트도 실행할 수 있습니다.
+
+```sh
+cargo backend-lint
+cargo backend-test
+cargo backend-release
+CARGO_TARGET_DIR="$PWD/target/backend" python3 packaging/headless.py --backend target/release
+CARGO_TARGET_DIR="$PWD/target/backend" python3 docs/build.py
+# 현재 OS용 아카이브가 하나인 디렉터리에서 실행합니다.
+python3 packaging/smoke-backend.py target/backend/dist/orca-backend-*
+./packaging/checksums.sh target/backend/dist
+```
+
+위 예시는 비앱 실행 파일 10개를 담은 압축 파일과 가이드를 `target/backend/dist/`에 저장합니다. [헤드리스 명령](crates/orca-cli/README.md) · [호스트 권한](crates/orca-host/README.md) · [비앱 릴리스 CI](.github/workflows/backend.yml)
 
 Git·PTY·SQLite·WebSocket·TLS 통합 테스트는 임시 프로젝트와 프로필을 만듭니다. 일부 TLS 테스트는 OpenSSL CLI를 실행합니다. Linux 데스크톱과 브라우저를 격리된 X11 화면에서 확인하려면 `xvfb`, `xdotool`, `xauth`, Python 3을 설치한 뒤 다음을 실행합니다.
 
@@ -76,7 +93,7 @@ cargo desktop-release
 
 `package.sh`는 빌드와 패키지 생성을 함께 실행합니다. macOS에서는 codesign, pkgbuild, ditto, hdiutil을, Linux에서는 dpkg-deb를 사용합니다. 두 스크립트 환경 모두 Python 3이 필요합니다. macOS에서 Intel용 패키지를 만들려면 `rustup target add x86_64-apple-darwin` 후 `CARGO_BUILD_TARGET=x86_64-apple-darwin ./packaging/package.sh`를 실행합니다. Mac 앱과 포함된 도구에는 ad-hoc 서명을 적용합니다.
 
-Windows 설치 파일을 조립하는 Linux 빌더에는 Cargo, `wixl`, `msitools`, `nsis`, Python 3.11 이상이 필요합니다. 두 설치 프로그램은 Cargo에 고정된 Microsoft WebView2 로더 DLL과 라이선스를 포함합니다. 브라우저 창은 PC에 설치된 Edge WebView2 Runtime을 사용합니다. CI는 Windows의 MSVC 빌드를 패키징합니다. Linux에서 Windows용 실행 파일까지 만들려면 MinGW-w64 C/C++ 컴파일러·binutils·make를 설치한 뒤 아래 명령을 사용합니다. 이 경로는 Cargo에 고정된 libsodium 소스를 대상 Windows 런타임에 맞춰 컴파일합니다.
+Windows 설치 파일을 조립하는 Linux 빌더에는 Cargo, `wixl`, `msitools`, `nsis`, Python 3.11 이상이 필요합니다. 두 설치 프로그램은 Cargo에 고정된 Microsoft WebView2 로더 DLL과 라이선스를 포함합니다. 브라우저 창은 PC에 설치된 Edge WebView2 Runtime을 사용합니다. CI는 Windows의 MSVC 빌드를 패키징합니다. Linux에서 Windows용 실행 파일까지 만들려면 MinGW-w64 C/C++ 컴파일러·binutils·make를 설치한 뒤 아래 명령을 사용합니다. 이 경로는 Cargo에 고정된 libsodium 소스를 대상 Windows 런타임에 맞춰 컴파일합니다. Windows 헤드리스 도구 4개는 `./packaging/cross-windows.sh --headless`로, 전체 비앱 실행 파일은 `./packaging/cross-windows.sh --backend`로 빌드할 수 있습니다.
 
 ```sh
 rustup target add x86_64-pc-windows-gnu
@@ -105,11 +122,10 @@ xcrun --sdk iphonesimulator --show-sdk-path
 xcrun simctl list devices available
 ```
 
-클라우드 이미지는 인그레스·릴레이·푸시 서비스 3개를 담습니다. 서비스마다 같은 이미지에서 해당 명령을 실행합니다. CI는 Linux amd64와 arm64에서 이미지를 빌드하고 격리된 컨테이너로 검사합니다. `docker load -i orca-cloud-<버전>-linux-<아키텍처>.tar.gz`로 읽으면 `orca-rust-cloud:<버전>-<아키텍처>` 태그가 복원됩니다. [릴레이 컨테이너와 설정](crates/orca-relay-edge/README.md) · [푸시 공급자 설정](crates/orca-push-gateway/README.md) · [클라우드 이미지 CI](.github/workflows/cloud.yml)
+클라우드 이미지는 인그레스, 릴레이 셀·디렉터, 푸시, 커넥터 깨우기와 펜스 브로커를 담습니다. 서비스마다 같은 이미지에서 해당 명령을 실행합니다. CI는 Linux amd64와 arm64에서 이미지를 빌드하고 격리된 컨테이너로 검사합니다. `docker load -i orca-cloud-<버전>-linux-<아키텍처>.tar.gz`로 읽으면 `orca-rust-cloud:<버전>-<아키텍처>` 태그가 복원됩니다. [릴레이 컨테이너와 설정](crates/orca-relay-edge/README.md) · [푸시 공급자 설정](crates/orca-push-gateway/README.md) · [클라우드 이미지 CI](.github/workflows/cloud.yml)
 
 ```sh
-git archive HEAD Cargo.toml Cargo.lock crates |
-  docker build -f crates/orca-relay-edge/Dockerfile -t orca-rust-cloud:local -
+./packaging/build-cloud.sh -t orca-rust-cloud:local
 ./packaging/smoke-cloud.sh orca-rust-cloud:local
 ```
 
@@ -119,7 +135,7 @@ git archive HEAD Cargo.toml Cargo.lock crates |
 | --- | --- |
 | 데스크톱 설치 파일과 `orcad` 서버 배포본 | macOS·Linux·Windows 데스크톱 패키지와 헤드리스 호스트 도구. 원본 서버 템플릿, WSL 게스트 도구, 운영체제별 입력·알림 헬퍼의 호환 이식은 남아 있습니다. |
 | 브라우저 IDE, 모바일 웹 번들, 문서 사이트 | Rust WebAssembly 클라이언트는 런타임 상태·프로젝트·워크트리·활동을 조회합니다. 포크의 가이드는 rustdoc으로 HTML·ZIP을 생성합니다. 원본 브라우저 편집기·터미널, 별도 모바일 웹 및 원본 문서 전체 이식은 남아 있습니다. |
-| 클라우드 작업자·저장소 | Rust 이미지로 빌드하는 서비스는 인그레스·단일 셀 릴레이·푸시 게이트웨이입니다. 원본 커넥터 깨우기, 다중 셀 조정·경보 작업자와 PostgreSQL 배포본은 남아 있습니다. |
+| 클라우드 작업자·저장소 | 다중 셀 배정 디렉터, 셀, 인그레스, 푸시, 커넥터 깨우기와 자체 호스팅 펜스 브로커를 제공합니다. 관리형 인프라 자동화, 운영 중 세션 이전과 PostgreSQL 배포는 남아 있습니다. |
 | 공개 릴리스 채널 | 로컬 설치 파일과 업데이트 피드 서명 도구를 제공합니다. 원본 Homebrew 채널, 모바일 스토어 발행과 운영 클라우드 배포는 별도 운영 작업입니다. |
 
 원본 기준은 Orca 1.4.214입니다. [데스크톱 패키징](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/config/electron-builder.config.cjs) · [웹 빌드](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/vite.web.config.ts) · [원본 클라우드 앱](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015/cloud/apps)

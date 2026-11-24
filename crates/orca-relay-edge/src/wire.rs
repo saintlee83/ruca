@@ -173,10 +173,14 @@ pub async fn control(
             "invalid hello"
         );
         let hello: Hello = serde_json::from_value(value)?;
-        ensure!(
-            hello.assignment_epoch == 1 && cell.state.lock().unwrap().store.assigned(&claims)?,
-            "wrong assignment"
-        );
+        {
+            let state = cell.state.lock().unwrap();
+            ensure!(
+                state.store.assigned(&claims.host, &claims.sub)?
+                    && hello.assignment_epoch == state.store.epoch(&claims.host)?,
+                "wrong assignment"
+            );
+        }
         let rebind = can_rebind(&cell.state.lock().unwrap(), &claims, &hello)?;
         let (challenge, proof) = auth::challenge(proof_origin, &claims, &hello, rebind)?;
         send(&mut ws, &challenge).await?;
@@ -509,23 +513,24 @@ pub async fn phone(mut ws: Socket, cell: Arc<Cell>, host: String, director: bool
     let pending = if !valid {
         Err(4401)
     } else if director {
-        let valid = cell
-            .state
-            .lock()
-            .unwrap()
-            .store
-            .valid_invite(&host, &hash(raw.as_bytes()));
-        match valid {
-            Ok(true) => {
+        match cell
+            .verified_origin(
+                &host,
+                &hash(raw.as_bytes()),
+                crate::director::Credential::Invite,
+            )
+            .await
+        {
+            Ok(Some((origin, epoch))) => {
                 send(
                     &mut ws,
-                    &json!({"type":"relay-moved","v":1,"cellUrl":cell.origin,"assignmentEpoch":1}),
+                    &json!({"type":"relay-moved","v":1,"cellUrl":origin,"assignmentEpoch":epoch}),
                 )
                 .await?;
                 close(&mut ws, 4503, "connect to assigned cell").await;
                 return Ok(());
             }
-            Ok(false) => Err(4401),
+            Ok(None) => Err(4401),
             Err(_) => Err(4503),
         }
     } else {

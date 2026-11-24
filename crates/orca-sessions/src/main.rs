@@ -1,4 +1,5 @@
 mod bot_cli;
+mod github_webhook;
 use clap::{Parser, Subcommand};
 #[cfg(windows)]
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -20,7 +21,9 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
-    /// Run the local interval scheduler in this terminal. --once processes one batch and exits.
+    /// Admit signed GitHub deliveries for one local event trigger.
+    GithubWebhook(github_webhook::Args),
+    /// Dispatch due schedules and queued bot events in this terminal. --once processes one batch and exits.
     Scheduler {
         #[arg(long)]
         once: bool,
@@ -30,7 +33,7 @@ enum Action {
         #[command(subcommand)]
         command: bot_cli::BotAction,
     },
-    /// Create local Codex/Claude conversations, submit turns and read saved answers.
+    /// Create, import, and read local chats and submit provider turns.
     Chat {
         #[command(subcommand)]
         command: ChatAction,
@@ -67,6 +70,21 @@ enum Action {
 
 #[derive(Subcommand)]
 enum ChatAction {
+    /// Import a provider transcript or an Orca journal session as read-only history.
+    Import {
+        file: PathBuf,
+        #[arg(
+            long,
+            value_enum,
+            required_unless_present = "journal_session",
+            conflicts_with = "journal_session"
+        )]
+        provider: Option<orca_sessions::chat::Provider>,
+        #[arg(long)]
+        journal_session: Option<String>,
+        #[arg(long, default_value = ".")]
+        cwd: PathBuf,
+    },
     /// Create a conversation and print its ID.
     New {
         #[arg(long, default_value = ".")]
@@ -100,6 +118,17 @@ enum ChatAction {
 fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
     let chats = store.chats()?;
     match action {
+        ChatAction::Import {
+            file,
+            provider,
+            journal_session,
+            cwd,
+        } => {
+            println!(
+                "{}",
+                chats.import(&file, provider, journal_session.as_deref(), &cwd)?
+            )
+        }
         ChatAction::New { cwd, provider } => println!("{}", chats.create(&cwd, provider)?),
         ChatAction::List => println!("{}", serde_json::to_string_pretty(&chats.list()?)?),
         ChatAction::History { id, before, limit } => println!(
@@ -170,6 +199,7 @@ fn main() {
 fn run(cli: Cli) -> io::Result<()> {
     let store = Store::open_default()?;
     match cli.action {
+        Action::GithubWebhook(args) => github_webhook::run(store, args)?,
         Action::Scheduler { once } => {
             let chats = store.chats()?;
             let exe = env::current_exe()?;

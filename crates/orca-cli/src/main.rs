@@ -1,3 +1,11 @@
+mod body;
+mod git;
+mod gitlab;
+mod issue;
+mod jira;
+mod linear;
+mod pull;
+mod worker;
 use clap::{Parser, Subcommand, ValueEnum};
 use orca_terminal::agents;
 use orca_workspace::{
@@ -34,10 +42,20 @@ enum Command {
     /// Save named direct or SSH-backed remote runtimes.
     #[command(subcommand)]
     Environment(EnvironmentAction),
-    /// Read GitHub pull requests for the registered workspace's origin.
+    /// Read and review GitHub pull requests for the registered workspace.
+    Pr(pull::Pull),
+    /// Track GitHub issues for the registered worktree.
+    Issue(issue::Issues),
+    /// Inspect and update the index of a registered local Git worktree.
+    Git(git::Git),
+    /// Work with issues and merge requests of a registered GitLab.com worktree.
+    Gitlab(gitlab::Gitlab),
+    /// Read and update issues on the configured Jira Cloud site.
+    Jira(jira::Options),
+    /// Work with the Linear account selected by LINEAR_API_KEY.
     #[command(subcommand)]
-    Pr(Pull),
-    /// Install and manage local Orca v2 theme packs.
+    Linear(linear::Action),
+    /// Manage local v2 theme packs and headless worker plugins.
     #[command(subcommand)]
     Plugin(Plugin),
     /// List and select desktop color themes.
@@ -116,19 +134,10 @@ enum RemoteQuery {
 }
 
 #[derive(Subcommand)]
-enum Pull {
-    List {
-        #[arg(long, default_value = "active")]
-        worktree: PathBuf,
-    },
-    Diff {
-        number: u64,
-        #[arg(long, default_value = "active")]
-        worktree: PathBuf,
-    },
-}
-#[derive(Subcommand)]
 enum Plugin {
+    /// Install or invoke a local JavaScript worker in the embedded runtime.
+    #[command(subcommand)]
+    Worker(worker::Action),
     List,
     Install {
         #[arg(long)]
@@ -449,33 +458,19 @@ fn run(cli: Cli) -> io::Result<i32> {
                 return Ok(if reply["ok"] == true { 0 } else { 1 });
             }
         },
-        Command::Pr(action) => {
-            let worktree = match &action {
-                Pull::List { worktree } | Pull::Diff { worktree, .. } => worktree,
-            };
-            let (project, ws) = resolve_workspace(&store, worktree)?;
+        Command::Git(action) => action.run(&store, cli.json)?,
+        Command::Gitlab(action) => action.run(&store, cli.json)?,
+        Command::Jira(options) => jira::run(options, cli.json)?,
+        Command::Linear(action) => linear::run(action, cli.json)?,
+        Command::Issue(issues) => issues.run(&store, cli.json)?,
+        Command::Pr(pull) => {
+            let (project, ws) = resolve_workspace(&store, &pull.worktree)?;
             if project.kind != ProjectKind::Git {
                 return Err(io::Error::other("Pull requests require a Git project"));
             }
-            match action {
-                Pull::List { .. } => {
-                    let rows = orca_workspace::github::pulls(&ws.path)?;
-                    print(
-                        cli.json,
-                        "pullRequests",
-                        &rows,
-                        rows.iter().map(|r| format!("#{} {}", r.number, r.title)),
-                    )?;
-                }
-                Pull::Diff { number, .. } => {
-                    let changes = orca_workspace::github::pull_diff(&ws.path, number)?;
-                    if !cli.json && changes.truncated {
-                        eprintln!("orca: showing the first 256 KiB");
-                    }
-                    print(cli.json, "diff", &changes, [&changes.text])?;
-                }
-            }
+            pull.run(&ws.path, cli.json)?;
         }
+        Command::Plugin(Plugin::Worker(action)) => worker::run(&store, action, cli.json)?,
         Command::Plugin(Plugin::Install { path }) => {
             let key = store.install_theme_pack(&path)?;
             print(cli.json, "plugin", &key, [&key])?;
@@ -646,7 +641,11 @@ fn run(cli: Cli) -> io::Result<i32> {
                         Some(path) => repo_at(&store, &path)?,
                         None => resolve_workspace(&store, Path::new("active"))?.0,
                     };
-                    store.create_worktree(&project, &name, path.as_deref())?
+                    let worktree = store.create_worktree(&project, &name, path.as_deref())?;
+                    if let Err(e) = worker::workspace_created(&store, &project, &worktree) {
+                        eprintln!("orca: worktree created, plugin event delivery failed: {e}");
+                    }
+                    worktree
                 }
                 Worktree::List { .. } | Worktree::Archive { .. } | Worktree::Restore { .. } => {
                     unreachable!()

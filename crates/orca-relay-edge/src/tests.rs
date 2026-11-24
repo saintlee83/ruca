@@ -68,8 +68,18 @@ async fn hello(
     keys: &crypto_box::KeyPair,
     prior: Option<&Value>,
 ) -> Result<(Client, Value)> {
-    let mut ws = ws(addr, "/v1/host/control", Some(jwt)).await?;
-    let mut hello = json!({"type":"host-hello","v":1,"relayHostId":c.host,"assignmentEpoch":1,"hostPublicKeyB64":STANDARD.encode(keys.public_key.as_bytes()),"appVersion":"test"});
+    let socket = ws(addr, "/v1/host/control", Some(jwt)).await?;
+    hello_on(socket, ORIGIN, c, keys, prior, 1).await
+}
+async fn hello_on(
+    mut ws: Client,
+    origin: &str,
+    c: &Claims,
+    keys: &crypto_box::KeyPair,
+    prior: Option<&Value>,
+    epoch: i64,
+) -> Result<(Client, Value)> {
+    let mut hello = json!({"type":"host-hello","v":1,"relayHostId":c.host,"assignmentEpoch":epoch,"hostPublicKeyB64":STANDARD.encode(keys.public_key.as_bytes()),"appVersion":"test"});
     if let Some(prior) = prior {
         hello["previousGeneration"] = prior["generation"].clone();
         hello["controlResumeSecret"] = prior["controlResumeSecret"].clone()
@@ -90,7 +100,7 @@ async fn hello(
     )?;
     let expires = ch["expiresAt"].as_i64().unwrap();
     let transcript = Transcript {
-        origin: ORIGIN,
+        origin,
         ephemeral: &eph,
         nonce: &nonce,
         id: ch["challengeId"].as_str().unwrap(),
@@ -98,7 +108,7 @@ async fn hello(
         expires,
         claims: c,
         host_key: keys.public_key.as_bytes(),
-        epoch: 1,
+        epoch,
         previous: prior.and_then(|p| p["generation"].as_i64()),
         resume: prior.is_some(),
     }
@@ -356,7 +366,7 @@ fn store_restart_preserves_ownership_resume_family_and_control_fence() -> Result
     let one = hash(token().as_bytes());
     let two = hash(token().as_bytes());
     let mut s = store::Store::open(dir.path())?;
-    assert!(s.assign(&c)?);
+    assert!(s.assign(&c.host, &c.sub)?);
     let g = s.activate(&c, &secret, false)?;
     let install = |req, hash, basis, expected| store::Install {
         req,
@@ -394,8 +404,10 @@ fn store_restart_preserves_ownership_resume_family_and_control_fence() -> Result
     );
     let mut other = c.clone();
     other.sub = "other".into();
-    assert!(!s.assign(&other)?);
+    assert!(!s.assign(&other.host, &other.sub)?);
     assert_eq!(s.activate(&c, &token(), false)?, g + 1);
     assert!(!s.remembered(&c, Some(g), Some(&secret), millis())?);
     Ok(())
 }
+
+mod cluster;

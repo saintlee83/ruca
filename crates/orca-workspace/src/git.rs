@@ -36,7 +36,7 @@ pub(super) fn git(path: &Path) -> Command {
     command
 }
 
-fn checked(output: Output) -> io::Result<Vec<u8>> {
+pub(super) fn checked(output: Output) -> io::Result<Vec<u8>> {
     if !output.status.success() {
         return Err(io::Error::other(format!(
             "Git {}: {}",

@@ -1,0 +1,247 @@
+//! Runtime-scoped Git inspection. No network transports, external diff tools or filters are registered.
+mod history;
+mod objects;
+mod status;
+use crate::shares::{DENIED, Fault, INVALID, Share, Shares};
+use anyhow::{Result, ensure};
+use git2::{BranchType, ErrorCode, Oid, Repository, RepositoryOpenFlags};
+use history::{Snapshot, history};
+use objects::{blame, commit_diff};
+use orca_workspace::{ProjectKind, Store, canonical_path};
+use same_file::Handle;
+use serde_json::{Map, Value, json};
+use status::status;
+use std::{
+    collections::{BTreeSet, VecDeque},
+    fs,
+    path::{Path, PathBuf},
+};
+
+const BAD: Fault = (
+    "git_unavailable",
+    "Could not inspect the shared Git repository",
+);
+const LARGE: Fault = (
+    "result_too_large",
+    "Git inspection exceeds the remote size limit",
+);
+const MAX_BLOB: usize = 256 * 1024;
+const MAX_ROWS: usize = 2000;
+const MAX_REFS: usize = 1000;
+type Answer = Result<Value, Fault>;
+struct Pinned {
+    share: Share,
+    admin: Handle,
+    common: Handle,
+    objects: Handle,
+    snapshots: std::sync::Mutex<VecDeque<Snapshot>>,
+}
+pub(super) struct Grants(Vec<Pinned>);
+
+fn open(path: &Path) -> Result<Repository, Fault> {
+    Repository::open_ext(
+        path,
+        RepositoryOpenFlags::NO_SEARCH,
+        std::iter::empty::<&Path>(),
+    )
+    .map_err(|_| DENIED)
+}
+fn identity(p: &Path) -> Result<Handle, Fault> {
+    Handle::from_path(p).map_err(|_| DENIED)
+}
+fn directory(p: &Path) -> Result<Handle, Fault> {
+    if !fs::symlink_metadata(p).map_err(|_| DENIED)?.is_dir() {
+        return Err(DENIED);
+    }
+    identity(p)
+}
+fn reject_link(p: &Path) -> Result<(), Fault> {
+    match fs::symlink_metadata(p) {
+        Ok(m) if !m.is_symlink() => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(DENIED),
+    }
+}
+fn local_odb(objects: &Path) -> Result<(), Fault> {
+    // Alternates and symlinked object / pack directories can address a different repository.
+    match fs::symlink_metadata(objects.join("info/alternates")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        _ => return Err(DENIED),
+    }
+    for dir in [objects.to_owned(), objects.join("pack")] {
+        let entries = match fs::read_dir(dir) {
+            Ok(it) => it,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(DENIED),
+        };
+        for (i, entry) in entries.enumerate() {
+            if i >= 8192 {
+                return Err(LARGE);
+            }
+            if entry
+                .and_then(|e| e.file_type())
+                .map_err(|_| DENIED)?
+                .is_symlink()
+            {
+                return Err(DENIED);
+            }
+        }
+    }
+    Ok(())
+}
+impl Pinned {
+    fn repository(&self) -> Result<Repository, Fault> {
+        let r = open(&self.share.path)?;
+        let work = r.workdir().ok_or(DENIED)?;
+        let objects = r.commondir().join("objects");
+        if identity(work)? != identity(&self.share.path)?
+            || directory(r.path())? != self.admin
+            || directory(r.commondir())? != self.common
+            || directory(&self.share.project.join(".git"))? != self.common
+            || directory(&objects)? != self.objects
+        {
+            return Err(DENIED);
+        }
+        for name in ["HEAD", "index", "commondir", "gitdir", "config.worktree"] {
+            reject_link(&r.path().join(name))?;
+        }
+        for name in ["refs", "config", "packed-refs"] {
+            reject_link(&r.commondir().join(name))?;
+        }
+        local_odb(&objects)?;
+        Ok(r)
+    }
+}
+impl Grants {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn open(store: &Store, paths: &[PathBuf]) -> Result<Self> {
+        let mut grants = Vec::new();
+        for share in Shares::open(store, paths)?.0 {
+            ensure!(
+                store.get(&share.project)?.kind == ProjectKind::Git,
+                "Choose a registered Git worktree"
+            );
+            let r = open(&share.path)
+                .map_err(|_| anyhow::anyhow!("Could not open shared Git worktree"))?;
+            let admin = r.path().to_owned();
+            let common = canonical_path(r.commondir())?;
+            ensure!(
+                canonical_path(&admin)?.starts_with(&common),
+                "Git worktree administration is outside its repository"
+            );
+            let pin = Pinned {
+                admin: Handle::from_path(admin)?,
+                common: Handle::from_path(&common)?,
+                objects: Handle::from_path(common.join("objects"))?,
+                snapshots: Default::default(),
+                share,
+            };
+            pin.repository().map_err(|_| {
+                anyhow::anyhow!(
+                    "Select a local Git repository with its own object database and .git directory"
+                )
+            })?;
+            grants.push(pin);
+        }
+        Ok(Self(grants))
+    }
+    pub fn query(&self, store: &Store, method: &str, p: &Value) -> Answer {
+        let selector = p["worktree"].as_str().ok_or(INVALID)?;
+        let pin = self
+            .0
+            .iter()
+            .find(|g| g.share.matches(selector))
+            .ok_or(DENIED)?;
+        let (_, nested) = pin.share.active(store)?;
+        let repo = pin.repository()?;
+        let result = match method {
+            "git.status" => status(&repo, p, &pin.share.path, &nested),
+            "git.localBranches" => branches(&repo),
+            "git.history" => history(&repo, p, &pin.snapshots),
+            "git.commitDiff" => commit_diff(&repo, p),
+            "git.blame" => blame(&repo, p),
+            _ => Err(INVALID),
+        }?;
+        pin.share.active(store)?;
+        pin.repository()?;
+        if serde_json::to_vec(&result).map_err(|_| BAD)?.len() > 1024 * 1024 {
+            return Err(LARGE);
+        }
+        Ok(result)
+    }
+}
+
+fn path(s: &str) -> Result<&Path, Fault> {
+    if s.is_empty()
+        || s.len() > 4096
+        || s.contains(['\\', ':', '\0'])
+        || s.split('/')
+            .any(|v| matches!(v, "" | "." | "..") || v.eq_ignore_ascii_case(".git"))
+    {
+        return Err(INVALID);
+    }
+    Ok(Path::new(s))
+}
+fn oid(s: &str) -> Result<Oid, Fault> {
+    if s.len() != 40 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(INVALID);
+    }
+    Oid::from_str(s).map_err(|_| INVALID)
+}
+fn current(repo: &Repository) -> Result<Option<String>, Fault> {
+    let head = repo.find_reference("HEAD").map_err(|_| BAD)?;
+    Ok(head
+        .symbolic_target()
+        .map_err(|_| BAD)?
+        .and_then(|s| s.strip_prefix("refs/heads/"))
+        .map(str::to_owned))
+}
+fn head_id(repo: &Repository) -> Result<Option<Oid>, Fault> {
+    match repo.head() {
+        Ok(h) => Ok(Some(h.peel_to_commit().map_err(|_| BAD)?.id())),
+        Err(e) if e.code() == ErrorCode::UnbornBranch => Ok(None),
+        Err(_) => Err(BAD),
+    }
+}
+fn upstream(repo: &Repository, branch: Option<&str>, head: Option<Oid>) -> Result<Value, Fault> {
+    if let (Some(branch), Some(head)) = (branch, head)
+        && let Ok(local) = repo.find_branch(branch, BranchType::Local)
+        && let Ok(tracking) = local.upstream()
+        && let Some(tip) = tracking.get().target()
+    {
+        let (ahead, behind) = repo.graph_ahead_behind(head, tip).map_err(|_| BAD)?;
+        return Ok(
+            json!({"hasUpstream":true,"upstreamName":tracking.name().map_err(|_|BAD)?.unwrap_or(""),"ahead":ahead,"behind":behind}),
+        );
+    }
+    Ok(json!({"hasUpstream":false,"ahead":0,"behind":0}))
+}
+fn branches(repo: &Repository) -> Answer {
+    let current = current(repo)?;
+    let mut names = BTreeSet::new();
+    let mut times = Map::new();
+    for branch in repo.branches(Some(BranchType::Local)).map_err(|_| BAD)? {
+        if names.len() >= MAX_REFS {
+            return Err(LARGE);
+        }
+        let (branch, _) = branch.map_err(|_| BAD)?;
+        let name = branch.name().map_err(|_| BAD)?.ok_or(BAD)?.to_owned();
+        let time = branch
+            .get()
+            .peel_to_commit()
+            .map_err(|_| BAD)?
+            .time()
+            .seconds();
+        times.insert(name.clone(), json!(time.saturating_mul(1000)));
+        names.insert(name);
+    }
+    let mut branches = Vec::new();
+    if let Some(name) = &current {
+        names.remove(name);
+        branches.push(name.clone());
+    }
+    branches.extend(names);
+    Ok(json!({"current":current,"branches":branches,"committedAt":times}))
+}

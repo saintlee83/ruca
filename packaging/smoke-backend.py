@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Run the packaged command-line tools and a paired file round-trip on this OS."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import time
+import zipfile
+
+TOOLS = (
+    "orca", "orca-host", "orca-remote", "orca-session", "orca-update",
+    "orca-relay-edge", "orca-relay-ingress", "orca-relay-fence-broker",
+    "orca-connector-wake", "orca-push-gateway",
+)
+
+
+def unpack(archive, dest):
+    windows = os.name == "nt"
+    extension = ".zip" if windows else ".tar.gz"
+    if not archive.name.startswith("orca-backend-") or not archive.name.endswith(extension):
+        raise ValueError(f"Expected an Orca backend {extension} for this platform")
+    prefix = archive.name.removesuffix(extension) + "/"
+    names = ["LICENSE", *(name + (".exe" if windows else "") for name in TOOLS)]
+    with (zipfile.ZipFile(archive) if windows else tarfile.open(archive, "r:gz")) as package:
+        members = package.namelist() if windows else package.getnames()
+        if sorted(members) != sorted(prefix + name for name in names):
+            raise ValueError("Unexpected contents in backend archive")
+        for name in names:
+            record = prefix + name
+            if not windows and not package.getmember(record).isreg():
+                raise ValueError(f"Expected a regular file for {name}")
+            src = package.open(record) if windows else package.extractfile(record)
+            with src, (dest / name).open("wb") as out:
+                shutil.copyfileobj(src, out)
+            if not windows and name != "LICENSE":
+                mode = package.getmember(record).mode
+                if not mode & 0o100:
+                    raise ValueError(f"Missing executable mode for {name}")
+                (dest / name).chmod(0o700)
+
+
+def smoke(archive):
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp).resolve()
+        unpack(archive, root)
+        env = dict(os.environ, ORCA_RUST_HOME=str(root / "profile"))
+
+        def exe(tool):
+            return str(root / (tool + (".exe" if os.name == "nt" else "")))
+
+        def run(tool, *args, data=None, check=True):
+            return subprocess.run([exe(tool), *map(str, args)], cwd=root, env=env, input=data,
+                                  stdout=subprocess.PIPE, check=check, timeout=25)
+
+        tree = root / "checkout"
+        tree.mkdir()
+        note = tree / "note.txt"
+        note.write_bytes(b"before\n")
+        run("orca", "repo", "add", "--kind", "folder", "--path", tree)
+        run("orca-session", "--version")
+        run("orca-update", "--version")
+        link = root / "runtime.link"
+        host = subprocess.Popen([exe("orca-host"), "--listen", "127.0.0.1:0", "--pairing-file", str(link),
+                                 "--edit-files", str(tree)], cwd=root, env=env, stderr=subprocess.DEVNULL)
+        try:
+            until = time.monotonic() + 15
+            while not (link.is_file() and link.stat().st_size):
+                if host.poll() is not None or time.monotonic() > until:
+                    raise RuntimeError("Packaged host failed to publish a pairing link")
+                time.sleep(.05)
+            def remote(*args, **kwargs):
+                return run("orca-remote", *args, "--pairing-file", link, **kwargs)
+            repos = json.loads(remote("repositories").stdout)["result"]["repos"]
+            if len(repos) != 1:
+                raise RuntimeError("Paired catalog did not return the registered project")
+            path = ["--worktree", str(tree), "--path", note.name]
+            read = json.loads(remote("read-file", *path).stdout)["result"]
+            if read["content"] != "before\n":
+                raise RuntimeError("Packaged host returned different file contents")
+            write = ["write-file", *path, "--expected-signature", read["diskSignature"], "--input", "-"]
+            remote(*write, data=b"updated\n")
+            conflict = remote(*write, data=b"stale\n", check=False)
+            if conflict.returncode == 0 or note.read_bytes() != b"updated\n":
+                raise RuntimeError("Conflict check failed for the packaged remote editor")
+        finally:
+            host.terminate()
+            try:
+                host.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                host.kill()
+                host.wait()
+    print(f"{archive.name}: 10 executables, pairing, catalog, read, write and stale-write rejection passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    smoke(parser.parse_args().archive)

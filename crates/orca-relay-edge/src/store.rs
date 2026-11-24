@@ -57,6 +57,12 @@ impl Store {
         let db = Connection::open(dir.join("relay.sqlite3"))?;
         db.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS hosts(id TEXT PRIMARY KEY,user TEXT NOT NULL,generation INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS placements(host TEXT PRIMARY KEY,user TEXT NOT NULL,origin TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS cell_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1),origin TEXT NOT NULL,managed INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS source_fence(singleton INTEGER PRIMARY KEY CHECK(singleton=1),request TEXT NOT NULL,receipt TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS process_role(singleton INTEGER PRIMARY KEY CHECK(singleton=1),role TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS assignment_epochs(host TEXT PRIMARY KEY,epoch INTEGER NOT NULL CHECK(epoch BETWEEN 1 AND 9007199254740991));
+        CREATE TABLE IF NOT EXISTS evacuations(source TEXT PRIMARY KEY,proof TEXT NOT NULL,target TEXT NOT NULL,hosts INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS controls(host TEXT PRIMARY KEY,user TEXT NOT NULL,prof TEXT NOT NULL,org TEXT NOT NULL,generation INTEGER NOT NULL,hash TEXT NOT NULL,orphaned INTEGER);
         CREATE TABLE IF NOT EXISTS invites(host TEXT,device TEXT,hash TEXT NOT NULL UNIQUE,expires INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,available INTEGER NOT NULL DEFAULT 0,basis TEXT, PRIMARY KEY(host,device));
         CREATE TABLE IF NOT EXISTS devices(host TEXT,device TEXT,hash TEXT NOT NULL UNIQUE,version INTEGER NOT NULL,expires INTEGER NOT NULL,gracehash TEXT,grace INTEGER, PRIMARY KEY(host,device));
@@ -65,6 +71,41 @@ impl Store {
         CREATE TABLE IF NOT EXISTS used_direct(host TEXT,auth TEXT,expires INTEGER NOT NULL,PRIMARY KEY(host,auth));
         CREATE TABLE IF NOT EXISTS confirmations(host TEXT,req TEXT,basis TEXT NOT NULL,result TEXT NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(host,req));")?;
         Ok(Self { db, _lock: lock })
+    }
+    pub fn ensure_unfenced(&self) -> Result<()> {
+        let fenced: bool =
+            self.db
+                .query_row("SELECT EXISTS(SELECT 1 FROM source_fence)", [], |r| {
+                    r.get(0)
+                })?;
+        ensure!(!fenced, "source relay cell is durably fenced");
+        Ok(())
+    }
+    pub fn record_identity(&mut self, origin: &str, role: &str) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO cell_identity VALUES (1,?,?)",
+            params![origin, role == "managed"],
+        )?;
+        tx.execute("INSERT OR REPLACE INTO process_role VALUES (1,?)", [role])?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn epoch(&self, host: &str) -> Result<i64> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT epoch FROM assignment_epochs WHERE host=?",
+                [host],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(1))
+    }
+    pub fn retired(&self) -> Result<std::collections::HashSet<String>> {
+        let mut q = self.db.prepare("SELECT source FROM evacuations")?;
+        Ok(q.query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
     }
     pub fn ready(&self) -> bool {
         self.db
@@ -82,17 +123,72 @@ impl Store {
         )?;
         Ok(())
     }
-    pub fn assign(&self, c: &Claims) -> Result<bool> {
+    pub fn placement(&self, host: &str) -> Result<Option<(String, String)>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT user,origin FROM placements WHERE host=?",
+                [host],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+    pub fn place(&self, host: &str, user: &str, origin: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO placements(host,user,origin) VALUES(?,?,?)",
+            params![host, user, origin],
+        )?;
+        Ok(())
+    }
+    pub fn import_placements(&mut self, source: &Path, origin: &str) -> Result<usize> {
+        ensure!(
+            !self.retired()?.contains(origin),
+            "cannot import routes onto a retired cell"
+        );
+        // Releasing a single-cell installation requires an offline snapshot of all owners.
+        let lock = File::open(source.join("relay.lock"))?;
+        lock.try_lock()?;
+        let source = Connection::open_with_flags(
+            source.join("relay.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let mut hosts = source.prepare("SELECT id,user FROM hosts")?;
+        let mut rows = hosts.query([])?;
+        let tx = self.db.transaction()?;
+        let mut count = 0;
+        while let Some(row) = rows.next()? {
+            let host: String = row.get(0)?;
+            let user: String = row.get(1)?;
+            ensure!(
+                crate::auth::host_id(&host) && !user.is_empty(),
+                "invalid host in source database"
+            );
+            tx.execute(
+                "INSERT OR IGNORE INTO placements(host,user,origin) VALUES(?,?,?)",
+                params![host, user, origin],
+            )?;
+            let consistent: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM placements WHERE host=? AND user=? AND origin=?)",
+                params![host, user, origin],
+                |r| r.get(0),
+            )?;
+            ensure!(consistent, "conflicting assignment in director database");
+            count += 1;
+        }
+        tx.commit()?;
+        Ok(count)
+    }
+    pub fn assign(&self, host: &str, user: &str) -> Result<bool> {
         self.db.execute(
             "INSERT OR IGNORE INTO hosts(id,user) VALUES(?,?)",
-            [&c.host, &c.sub],
+            [host, user],
         )?;
-        self.assigned(c)
+        self.assigned(host, user)
     }
-    pub fn assigned(&self, c: &Claims) -> Result<bool> {
+    pub fn assigned(&self, host: &str, user: &str) -> Result<bool> {
         Ok(self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM hosts WHERE id=? AND user=?)",
-            [&c.host, &c.sub],
+            [host, user],
             |r| r.get(0),
         )?)
     }

@@ -153,3 +153,118 @@ fn stale_git_metadata_only_blocks_the_workspace_that_uses_it() {
     assert!(!error.status.success());
     assert!(String::from_utf8_lossy(&error.stderr).contains(stale.to_str().unwrap()));
 }
+
+#[test]
+fn index_commands_preserve_literal_paths_working_changes_and_git_hooks() {
+    let temp = tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for args in [
+        vec!["init", "-q"],
+        vec!["config", "user.name", "Fixture"],
+        vec!["config", "user.email", "fixture@example.invalid"],
+        vec!["config", "commit.gpgsign", "false"],
+    ] {
+        assert!(git(&args).status.success());
+    }
+    json(orca(
+        temp.path(),
+        &repo,
+        &["repo", "add", "--path", ".", "--json"],
+    ));
+    let literal = "bracket[12].txt";
+    fs::write(repo.join(literal), "staged content").unwrap();
+    fs::write(repo.join("bracket1.txt"), "untracked").unwrap();
+    let run = |args: &[&str]| orca(temp.path(), &repo, args);
+    json(run(&["git", "stage", "--json", "--", literal]));
+    assert_eq!(
+        String::from_utf8(git(&["ls-files"]).stdout).unwrap().trim(),
+        literal
+    );
+    json(run(&["git", "unstage", "--json", "--", literal]));
+    assert!(git(&["ls-files"]).stdout.is_empty());
+    assert!(!run(&["git", "stage", "../escape"]).status.success());
+    json(run(&["git", "stage", "--json", "--", literal]));
+    fs::write(repo.join(literal), "working changes").unwrap();
+    let body = temp.path().join("message");
+    fs::write(&body, "subject\n\nbody line\n").unwrap();
+    json(run(&[
+        "git",
+        "commit",
+        "--json",
+        "-F",
+        body.to_str().unwrap(),
+    ]));
+    assert_eq!(
+        git(&["show", &format!("HEAD:{literal}")]).stdout,
+        b"staged content"
+    );
+    assert_eq!(fs::read(repo.join(literal)).unwrap(), b"working changes");
+    assert!(
+        String::from_utf8(git(&["log", "-1", "--format=%B"]).stdout)
+            .unwrap()
+            .contains("subject\n\nbody line")
+    );
+    let hash = String::from_utf8(git(&["rev-parse", "HEAD"]).stdout).unwrap();
+    let sha = hash.trim();
+    for (command, key, expected) in [
+        (vec!["git", "branches", "--json"], "branches", sha),
+        (
+            vec!["git", "history", "--path", literal, "--json"],
+            "history",
+            sha,
+        ),
+        (
+            vec!["git", "commit-diff", sha, "--path", literal, "--json"],
+            "diff",
+            "+staged content",
+        ),
+        (
+            vec![
+                "git", "blame", literal, "--start", "1", "--end", "1", "--json",
+            ],
+            "blame",
+            "1)",
+        ),
+    ] {
+        let output = json(run(&command));
+        assert!(
+            output["result"][key]["text"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{command:?}: {output}"
+        );
+    }
+    assert!(!run(&["git", "blame", "../outside"]).status.success());
+    assert!(
+        !run(&["git", "commit-diff", "--help-malformed-revision"])
+            .status
+            .success()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let hooks = repo.join(".git/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        assert!(
+            git(&["config", "core.hooksPath", hooks.to_str().unwrap()])
+                .status
+                .success()
+        );
+        let hook = hooks.join("pre-commit");
+        fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+        json(run(&["git", "stage", "--json", literal]));
+        assert!(!run(&["git", "commit", "-m", "must fail"]).status.success());
+        assert_eq!(git(&["rev-list", "--count", "HEAD"]).stdout, b"1\n");
+        assert!(!git(&["diff", "--cached", "--name-only"]).stdout.is_empty());
+    }
+}

@@ -1,0 +1,84 @@
+fragment IssueSummary on Issue {
+  id identifier title url priority updatedAt
+  team { id key name }
+  state { id name type }
+  assignee { id name }
+}
+
+fragment Cursor on PageInfo { hasNextPage endCursor }
+
+query Viewer { viewer { id } }
+
+query Issue($id: String!, $comments: Boolean!) {
+  issue(id: $id) {
+    ...IssueSummary
+    description
+    comments(first: 100) @include(if: $comments) {
+      nodes { id body createdAt user { id name } }
+      pageInfo { ...Cursor }
+    }
+  }
+}
+
+query Issues($first: Int!, $after: String, $filter: IssueFilter) {
+  issues(first: $first, after: $after, filter: $filter) {
+    nodes { ...IssueSummary }
+    pageInfo { ...Cursor }
+  }
+}
+
+query Search($term: String!, $first: Int!, $after: String) {
+  searchIssues(term: $term, first: $first, after: $after) {
+    nodes { id identifier title url priority updatedAt team { id key name } state { id name type } assignee { id name } }
+    pageInfo { ...Cursor }
+  }
+}
+
+query Teams($first: Int!, $after: String) {
+  teams(first: $first, after: $after) { nodes { id name key } pageInfo { ...Cursor } }
+}
+
+query Projects($filter: ProjectFilter, $first: Int!, $after: String) {
+  projects(filter: $filter, first: $first, after: $after) {
+    nodes { id name url updatedAt status { id name } }
+    pageInfo { ...Cursor }
+  }
+}
+
+query TeamMembers($filter: TeamFilter!, $first: Int!, $after: String) {
+  teams(filter: $filter, first: 2) {
+    nodes { members(first: $first, after: $after) { nodes { id name displayName } pageInfo { ...Cursor } } }
+  }
+}
+
+query TeamLabels($filter: TeamFilter!, $first: Int!, $after: String) {
+  teams(filter: $filter, first: 2) {
+    nodes { labels(first: $first, after: $after) { nodes { id name color isGroup } pageInfo { ...Cursor } } }
+  }
+}
+
+query TeamStates($filter: TeamFilter!, $first: Int!, $after: String) {
+  teams(filter: $filter, first: 2) {
+    nodes { states(first: $first, after: $after) { nodes { id name type position color } pageInfo { ...Cursor } } }
+  }
+}
+
+query Target($id: String!) { issue(id: $id) { id team { id } } }
+
+query ResolveState($filter: WorkflowStateFilter!) {
+  workflowStates(filter: $filter, first: 2) { nodes { id } }
+}
+
+mutation Status($id: String!, $input: IssueUpdateInput!) {
+  issueUpdate(id: $id, input: $input) { success issue { id identifier state { id name } } }
+}
+
+mutation Comment($input: CommentCreateInput!) {
+  commentCreate(input: $input) { success comment { id body url } }
+}
+
+query CommentById($id: String!) { comment(id: $id) { id body url parent { id } issue { id } } }
+
+mutation Edit($id: String!, $input: CommentUpdateInput!) {
+  commentUpdate(id: $id, input: $input) { success comment { id body url } }
+}

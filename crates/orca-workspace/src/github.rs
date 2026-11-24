@@ -1,10 +1,13 @@
+pub mod issues;
+
+use crate::api::read_json;
 use crate::{canonical_path, git, invalid};
-use reqwest::{blocking::Client, header::ACCEPT, redirect::Policy};
+use reqwest::{Method, header::ACCEPT};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::{
     io::{self, Read},
     path::Path,
-    time::Duration,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -41,7 +44,7 @@ fn slug(remote: &str) -> Option<&str> {
         .then_some(name)
 }
 
-fn request(path: &Path, suffix: &str, accept: &str) -> io::Result<reqwest::blocking::Response> {
+fn repository_url(path: &Path) -> io::Result<String> {
     let path = canonical_path(path)?;
     let origin = git::git(&path)
         .args(["remote", "get-url", "origin"])
@@ -51,21 +54,45 @@ fn request(path: &Path, suffix: &str, accept: &str) -> io::Result<reqwest::block
         .and_then(|s| slug(s.trim_end_matches(['\r', '\n'])))
         .filter(|_| origin.status.success())
         .ok_or_else(|| invalid("This project needs a GitHub.com origin remote"))?;
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = Client::builder()
-        .timeout(Duration::from_secs(30))
-        .redirect(Policy::none())
-        .user_agent(concat!("orca-rust/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(io::Error::other)?;
-    let mut request = client
-        .get(format!("https://api.github.com/repos/{repo}/pulls{suffix}"))
-        .header(ACCEPT, accept)
-        .header("X-GitHub-Api-Version", "2022-11-28");
-    if let Some(token) = ["GH_TOKEN", "GITHUB_TOKEN"]
+    Ok(format!("https://api.github.com/repos/{repo}"))
+}
+
+fn repository(path: &Path) -> io::Result<String> {
+    Ok(format!("{}/pulls", repository_url(path)?))
+}
+
+fn token() -> Option<String> {
+    ["GH_TOKEN", "GITHUB_TOKEN"]
         .iter()
         .find_map(|name| std::env::var(name).ok().filter(|s| !s.is_empty()))
-    {
+}
+
+fn request(
+    method: Method,
+    base: &str,
+    suffix: &str,
+    accept: &str,
+    body: Option<Value>,
+    token: Option<&str>,
+) -> io::Result<reqwest::blocking::Response> {
+    if method != Method::GET && token.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Set GH_TOKEN or GITHUB_TOKEN to update this GitHub repository",
+        ));
+    }
+    let client = crate::api::client()?;
+    let url = format!("{base}{suffix}");
+    let mut request = client
+        .request(method, url)
+        .header(ACCEPT, accept)
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    if let Some(data) = body {
+        request = request
+            .header("Content-Type", "application/json")
+            .body(serde_json::to_vec(&data)?);
+    }
+    if let Some(token) = token {
         request = request.bearer_auth(token);
     }
     let response = request.send().map_err(io::Error::other)?;
@@ -93,18 +120,14 @@ struct Branch {
 }
 
 pub fn pulls(path: &Path) -> io::Result<Vec<PullRequest>> {
-    let response = request(
-        path,
+    let rows: Vec<ApiPull> = read_json(request(
+        Method::GET,
+        &repository(path)?,
         "?state=open&per_page=100",
         "application/vnd.github+json",
-    )?;
-    let mut data = Vec::new();
-    const LIMIT: u64 = 8 * 1024 * 1024;
-    response.take(LIMIT + 1).read_to_end(&mut data)?;
-    if data.len() as u64 > LIMIT {
-        return Err(invalid("GitHub list exceeds 8 MiB"));
-    }
-    let rows: Vec<ApiPull> = serde_json::from_slice(&data)?;
+        None,
+        token().as_deref(),
+    )?)?;
     Ok(rows
         .into_iter()
         .map(|row| PullRequest {
@@ -121,7 +144,14 @@ pub fn pull_diff(path: &Path, number: u64) -> io::Result<crate::Changes> {
     if number == 0 {
         return Err(invalid("Expected a positive pull request number"));
     }
-    let response = request(path, &format!("/{number}"), "application/vnd.github.diff")?;
+    let response = request(
+        Method::GET,
+        &repository(path)?,
+        &format!("/{number}"),
+        "application/vnd.github.diff",
+        None,
+        token().as_deref(),
+    )?;
     let mut data = Vec::new();
     const LIMIT: usize = 256 * 1024;
     response.take(LIMIT as u64 + 1).read_to_end(&mut data)?;
@@ -133,9 +163,475 @@ pub fn pull_diff(path: &Path, number: u64) -> io::Result<crate::Changes> {
     })
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ReviewEvent {
+    Approve,
+    Comment,
+    RequestChanges,
+}
+
+pub enum ReviewAction<'a> {
+    List {
+        comments: bool,
+        page: u32,
+    },
+    Submit {
+        event: ReviewEvent,
+        commit: &'a str,
+        body: &'a str,
+    },
+    Comment {
+        commit: &'a str,
+        file: &'a str,
+        line: u32,
+        start: Option<u32>,
+        left: bool,
+        body: &'a str,
+    },
+    Reply {
+        comment: u64,
+        body: &'a str,
+    },
+}
+
+impl ReviewAction<'_> {
+    fn payload(&self, number: u64) -> io::Result<(String, Option<Value>)> {
+        if number == 0 {
+            return Err(invalid("Expected a positive pull request number"));
+        }
+        let (suffix, data) = match *self {
+            Self::List { comments, page } => {
+                if page == 0 {
+                    return Err(invalid("Expected a positive page number"));
+                }
+                let kind = if comments { "comments" } else { "reviews" };
+                (format!("{kind}?per_page=100&page={page}"), None)
+            }
+            Self::Submit {
+                event,
+                commit,
+                body,
+            } => {
+                check_commit(commit)?;
+                check_body(body, matches!(event, ReviewEvent::Approve))?;
+                (
+                    "reviews".to_owned(),
+                    Some(json!({"commit_id":commit, "event":event, "body":body})),
+                )
+            }
+            Self::Comment {
+                commit,
+                file,
+                line,
+                start,
+                left,
+                body,
+            } => {
+                check_commit(commit)?;
+                check_body(body, false)?;
+                if file.is_empty()
+                    || file.starts_with('/')
+                    || file.contains('\0')
+                    || file.split('/').any(|s| matches!(s, "" | "." | ".."))
+                    || line == 0
+                    || start.is_some_and(|n| n == 0 || n >= line)
+                {
+                    return Err(invalid(
+                        "Expected a relative PR file path and positive diff lines in ascending order",
+                    ));
+                }
+                let side = if left { "LEFT" } else { "RIGHT" };
+                let mut data =
+                    json!({"commit_id":commit, "path":file, "line":line, "side":side, "body":body});
+                if let Some(start) = start {
+                    data["start_line"] = start.into();
+                    data["start_side"] = side.into();
+                }
+                ("comments".to_owned(), Some(data))
+            }
+            Self::Reply { comment, body } => {
+                if comment == 0 {
+                    return Err(invalid("Expected a positive review comment ID"));
+                }
+                check_body(body, false)?;
+                (
+                    format!("comments/{comment}/replies"),
+                    Some(json!({"body":body})),
+                )
+            }
+        };
+        Ok((format!("/{number}/{suffix}"), data))
+    }
+}
+
+fn check_commit(commit: &str) -> io::Result<()> {
+    if commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(invalid(
+            "Provide the full 40-character SHA of the reviewed commit",
+        ))
+    }
+}
+
+pub const MAX_REVIEW_BODY: usize = 65_536;
+fn check_body(body: &str, allow_empty: bool) -> io::Result<()> {
+    if (!allow_empty && body.trim().is_empty())
+        || body.len() > MAX_REVIEW_BODY
+        || body.contains('\0')
+    {
+        return Err(invalid("Invalid review body (maximum 64 KiB UTF-8)"));
+    }
+    Ok(())
+}
+
+pub fn review(path: &Path, number: u64, action: ReviewAction<'_>) -> io::Result<Value> {
+    let (suffix, data) = action.payload(number)?;
+    let method = if data.is_some() {
+        Method::POST
+    } else {
+        Method::GET
+    };
+    read_json(request(
+        method,
+        &repository(path)?,
+        &suffix,
+        "application/vnd.github+json",
+        data,
+        token().as_deref(),
+    )?)
+}
+
+/// A GitHub pull request action on an explicitly selected repository.
+pub enum PullAction<'a> {
+    Show(u64),
+    Create {
+        head: &'a str,
+        base: &'a str,
+        title: &'a str,
+        body: &'a str,
+        draft: bool,
+    },
+    Edit {
+        number: u64,
+        title: Option<&'a str>,
+        body: Option<&'a str>,
+        open: Option<bool>,
+    },
+    Merge {
+        number: u64,
+        commit: &'a str,
+        strategy: MergeStrategy,
+    },
+}
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MergeStrategy {
+    Merge,
+    Rebase,
+    Squash,
+}
+
+impl PullAction<'_> {
+    fn send(&self, base_url: &str, token: Option<&str>) -> io::Result<Value> {
+        let number = match self {
+            Self::Show(n) | Self::Edit { number: n, .. } | Self::Merge { number: n, .. } => {
+                Some(*n)
+            }
+            Self::Create { .. } => None,
+        };
+        if number == Some(0) {
+            return Err(invalid("Expected a positive pull request number"));
+        }
+        let suffix = number.map(|n| format!("/{n}")).unwrap_or_default();
+        let valid_title =
+            |v: &str| !v.trim().is_empty() && v.len() <= 1024 && !v.chars().any(char::is_control);
+        let (method, suffix, body) = match *self {
+            Self::Show(_) => (Method::GET, suffix, None),
+            Self::Create {
+                head,
+                base,
+                title,
+                body,
+                draft,
+            } => {
+                if !valid_title(title)
+                    || ![head, base].into_iter().all(|v| {
+                        !v.is_empty() && v.len() <= 1024 && !v.chars().any(char::is_whitespace)
+                    })
+                {
+                    return Err(invalid("Supply a title, head branch and base branch"));
+                }
+                check_body(body, true)?;
+                (
+                    Method::POST,
+                    suffix,
+                    Some(json!({"head":head,"base":base,"title":title,"body":body,"draft":draft})),
+                )
+            }
+            Self::Edit {
+                title, body, open, ..
+            } => {
+                let mut fields = json!({});
+                if let Some(v) = title {
+                    if !valid_title(v) {
+                        return Err(invalid("Invalid pull request title"));
+                    }
+                    fields["title"] = v.into();
+                }
+                if let Some(v) = body {
+                    check_body(v, true)?;
+                    fields["body"] = v.into();
+                }
+                if let Some(v) = open {
+                    fields["state"] = if v { "open" } else { "closed" }.into();
+                }
+                if fields.as_object().unwrap().is_empty() {
+                    return Err(invalid("Supply a pull request change"));
+                }
+                (Method::PATCH, suffix, Some(fields))
+            }
+            Self::Merge {
+                commit, strategy, ..
+            } => {
+                check_commit(commit)?;
+                (
+                    Method::PUT,
+                    format!("{suffix}/merge"),
+                    Some(json!({"sha":commit,"merge_method":strategy})),
+                )
+            }
+        };
+        let result: Value = read_json(request(
+            method,
+            base_url,
+            &suffix,
+            "application/vnd.github+json",
+            body,
+            token,
+        )?)?;
+        if matches!(self, Self::Merge { .. }) {
+            if result["merged"] != true
+                || result["sha"]
+                    .as_str()
+                    .is_none_or(|s| check_commit(s).is_err())
+            {
+                return Err(io::Error::other("GitHub did not confirm the merge"));
+            }
+        } else if result["number"]
+            .as_u64()
+            .is_none_or(|n| n == 0 || number.is_some_and(|expected| expected != n))
+        {
+            return Err(io::Error::other("Unexpected GitHub pull request response"));
+        }
+        Ok(result)
+    }
+}
+pub fn pull_action(path: &Path, action: PullAction<'_>) -> io::Result<Value> {
+    action.send(&repository(path)?, token().as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn merge_checks_the_expected_head_and_requires_a_confirmed_merge() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+        let commit = "3".repeat(40);
+        let action = PullAction::Merge {
+            number: 23,
+            commit: &commit,
+            strategy: MergeStrategy::Squash,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!(
+            "http://{}/repos/acme/repo/pulls",
+            listener.local_addr().unwrap()
+        );
+        let server = std::thread::spawn(move || {
+            for confirmed in [true, false] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                assert_eq!(first, "PUT /repos/acme/repo/pulls/23/merge HTTP/1.1\r\n");
+                let mut length = None;
+                for line in (&mut reader).lines() {
+                    let line = line.unwrap();
+                    if line.is_empty() {
+                        break;
+                    }
+                    let (k, v) = line.split_once(':').unwrap();
+                    if k.eq_ignore_ascii_case("content-length") {
+                        length = Some(v.trim().parse::<usize>().unwrap());
+                    }
+                }
+                let mut bytes = vec![0; length.unwrap()];
+                reader.read_exact(&mut bytes).unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&bytes).unwrap(),
+                    json!({"sha":"3".repeat(40),"merge_method":"squash"})
+                );
+                let reply = json!({"merged":confirmed,"sha":"4".repeat(40)}).to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+            }
+        });
+        assert!(action.send(&base, None).is_err());
+        assert_eq!(
+            action.send(&base, Some("local-test")).unwrap()["merged"],
+            true
+        );
+        assert!(action.send(&base, Some("local-test")).is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn inline_review_is_pinned_and_published_once_with_the_requested_range() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let commit = "a".repeat(40);
+        let inline = |start| ReviewAction::Comment {
+            commit: &commit,
+            file: "src/한 글.rs",
+            line: 8,
+            start,
+            left: true,
+            body: "first\nsecond",
+        };
+        assert!(inline(Some(8)).payload(12).is_err());
+        let (suffix, payload) = inline(Some(6)).payload(12).unwrap();
+        assert_eq!(suffix, "/12/comments");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!(
+            "http://{}/repos/local/test/pulls",
+            listener.local_addr().unwrap()
+        );
+        let expected = json!({"path":"src/한 글.rs","commit_id":commit,"line":8,"start_line":6,"side":"LEFT","start_side":"LEFT","body":"first\nsecond"});
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut conn);
+            let mut start = String::new();
+            reader.read_line(&mut start).unwrap();
+            assert_eq!(
+                start,
+                "POST /repos/local/test/pulls/12/comments HTTP/1.1\r\n"
+            );
+            let mut length = None;
+            let mut authorized = false;
+            loop {
+                let mut h = String::new();
+                assert!(reader.read_line(&mut h).unwrap() > 0);
+                if h == "\r\n" {
+                    break;
+                }
+                let (name, value) = h.split_once(':').unwrap();
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = Some(value.trim().parse::<usize>().unwrap());
+                }
+                if name.eq_ignore_ascii_case("authorization") {
+                    authorized = value.trim() == "Bearer local-test";
+                }
+            }
+            assert!(authorized);
+            let mut bytes = vec![0; length.unwrap()];
+            reader.read_exact(&mut bytes).unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+            conn.write_all(
+                b"HTTP/1.1 201 Created\r\nContent-Length: 8\r\nConnection: close\r\n\r\n{\"id\":7}",
+            )
+            .unwrap();
+        });
+        assert!(
+            request(
+                Method::POST,
+                &base,
+                &suffix,
+                "application/json",
+                payload.clone(),
+                None
+            )
+            .is_err()
+        );
+        let reply: Value = read_json(
+            request(
+                Method::POST,
+                &base,
+                &suffix,
+                "application/json",
+                payload,
+                Some("local-test"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reply["id"], 7);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn reviews_replies_and_pagination_validate_their_targets() {
+        let commit = "0".repeat(40);
+        assert!(
+            ReviewAction::Submit {
+                event: ReviewEvent::RequestChanges,
+                commit: &commit,
+                body: " "
+            }
+            .payload(2)
+            .is_err()
+        );
+        assert_eq!(
+            ReviewAction::Submit {
+                event: ReviewEvent::Approve,
+                commit: &commit,
+                body: ""
+            }
+            .payload(2)
+            .unwrap()
+            .1
+            .unwrap()["event"],
+            "APPROVE"
+        );
+        assert_eq!(
+            ReviewAction::Reply {
+                comment: 42,
+                body: "Fixed"
+            }
+            .payload(2)
+            .unwrap(),
+            (
+                "/2/comments/42/replies".into(),
+                Some(json!({"body":"Fixed"}))
+            )
+        );
+        assert_eq!(
+            ReviewAction::List {
+                comments: true,
+                page: 3
+            }
+            .payload(2)
+            .unwrap(),
+            ("/2/comments?per_page=100&page=3".into(), None)
+        );
+        assert!(
+            ReviewAction::List {
+                comments: false,
+                page: 0
+            }
+            .payload(2)
+            .is_err()
+        );
+    }
+
     #[test]
     fn only_a_github_origin_can_select_the_credential_destination() {
         for remote in [

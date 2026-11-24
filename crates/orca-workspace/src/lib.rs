@@ -1,9 +1,17 @@
+mod api;
 mod changes;
 mod environments;
+pub mod file_metadata;
+pub mod jira;
+pub mod linear;
 pub use environments::Environment;
 mod git;
 pub mod github;
+pub mod gitlab;
 mod import;
+mod index;
+pub use index::{GitInspect, commit_staged, inspect_git, stage_paths};
+pub mod plugin;
 mod themes;
 pub use themes::{Appearance, Theme, ThemePack};
 
@@ -83,6 +91,10 @@ fn directory(path: &Path) -> io::Result<PathBuf> {
 impl Store {
     pub fn new(directory: PathBuf) -> Self {
         Self { directory }
+    }
+
+    pub fn profile_dir(&self) -> &Path {
+        &self.directory
     }
 
     pub fn open_default() -> io::Result<Self> {

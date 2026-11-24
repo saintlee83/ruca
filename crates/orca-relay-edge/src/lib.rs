@@ -1,5 +1,9 @@
-//! Single-cell Orca relay and director. Host credentials and assignment generations are durable.
+//! Orca relay cells and director. Host credentials and assignment generations are durable.
 mod auth;
+mod director;
+mod evacuation;
+pub mod fence;
+pub mod jwt;
 mod store;
 mod wire;
 use anyhow::{Context, Result, ensure};
@@ -71,6 +75,7 @@ impl State {
 pub struct Cell {
     origin: String,
     region: String,
+    role: director::Role,
     verifier: Verifier,
     ingress_keys: Vec<ring::hmac::Key>,
     state: Mutex<State>,
@@ -87,11 +92,7 @@ impl Cell {
         audience: String,
         ingress_secrets: &[String],
     ) -> Result<Arc<Self>> {
-        let url = url::Url::parse(&origin)?;
-        ensure!(
-            url.scheme() == "https" && url.origin().ascii_serialization() == origin,
-            "cell URL must be a canonical HTTPS origin"
-        );
+        director::origin(&origin)?;
         ensure!(
             region == "us-central1" || region == "asia-east2",
             "unsupported region"
@@ -106,10 +107,12 @@ impl Cell {
         }
         libsodium_rs::ensure_init()?;
         let store = store::Store::open(dir)?;
+        store.ensure_unfenced()?;
         store.clean()?;
         Ok(Arc::new(Self {
             origin,
             region,
+            role: director::Role::Standalone,
             ingress_keys,
             verifier: Verifier::new(jwks, issuer, audience)?,
             state: Mutex::new(State {
@@ -146,10 +149,10 @@ fn bearer(req: &Request<Incoming>) -> Option<&str> {
         .ok()?
         .strip_prefix("Bearer ")
 }
-async fn body(req: Request<Incoming>) -> std::result::Result<Value, Reply> {
+async fn body(req: Request<Incoming>, limit: usize) -> std::result::Result<Value, Reply> {
     let raw = match timeout(
         Duration::from_secs(5),
-        Limited::new(req.into_body(), 4096).collect(),
+        Limited::new(req.into_body(), limit).collect(),
     )
     .await
     {
@@ -186,16 +189,21 @@ async fn route(mut req: Request<Incoming>, cell: Arc<Cell>, ip: IpAddr, director
         return reply(if ok { 200 } else { 503 }, json!({"ok":ok}));
     }
     if req.method() == "GET" && path == "/v1/regions" {
-        return reply(
-            200,
-            json!({"v":1,"regions":[{"region":cell.region,"probeOrigins":[cell.origin]}]}),
-        );
+        return reply(200, cell.region_catalog());
+    }
+    if req.method() == "POST"
+        && let Some(operation) = path.strip_prefix("/internal/director/")
+    {
+        return cell.internal(req, operation).await;
+    }
+    if req.method() == "POST" && matches!(cell.role, director::Role::Managed(_)) {
+        return error(404, "not_found");
     }
     if req.method() == "POST" && path == "/v1/assign" {
         let Some(c) = bearer(&req).and_then(|s| cell.verifier.verify(s)) else {
             return error(401, "invalid_token");
         };
-        let v = match body(req).await {
+        let v = match body(req, 4096).await {
             Ok(v) => v,
             Err(r) => return r,
         };
@@ -214,10 +222,10 @@ async fn route(mut req: Request<Incoming>, cell: Arc<Cell>, ip: IpAddr, director
         if v["relayHostId"] != c.host {
             return error(403, "host_identity_mismatch");
         }
-        return match cell.state.lock().unwrap().store.assign(&c) {
-            Ok(true) => reply(
+        return match cell.assign_origin(&c, v["preferredRegion"].as_str()).await {
+            Ok((origin, epoch)) => reply(
                 200,
-                json!({"v":1,"assignmentEpoch":1,"cellUrl":cell.origin,"lease":format!("edl1.{}",token())}),
+                json!({"v":1,"assignmentEpoch":epoch,"cellUrl":origin,"lease":format!("edl1.{}",token())}),
             ),
             _ => error(503, "assignment_temporarily_unavailable"),
         };
@@ -231,7 +239,7 @@ async fn route(mut req: Request<Incoming>, cell: Arc<Cell>, ip: IpAddr, director
         {
             return error(429, "rate_limited");
         }
-        let v = match body(req).await {
+        let v = match body(req, 4096).await {
             Ok(v) => v,
             Err(r) => return r,
         };
@@ -245,15 +253,12 @@ async fn route(mut req: Request<Incoming>, cell: Arc<Cell>, ip: IpAddr, director
             return error(400, "invalid_request");
         }
         return match cell
-            .state
-            .lock()
-            .unwrap()
-            .store
-            .resume(host, &hash(raw.as_bytes()))
+            .verified_origin(host, &hash(raw.as_bytes()), director::Credential::Resume)
+            .await
         {
-            Ok(Some(_)) => reply(
+            Ok(Some((origin, epoch))) => reply(
                 200,
-                json!({"v":1,"assignmentEpoch":1,"cellUrl":cell.origin,"leaseExpiresAt":millis()+90_000}),
+                json!({"v":1,"assignmentEpoch":epoch,"cellUrl":origin,"leaseExpiresAt":millis()+90_000}),
             ),
             Ok(None) => error(401, "invalid_credential"),
             Err(_) => error(503, "assignment_temporarily_unavailable"),
@@ -388,11 +393,15 @@ pub async fn serve(
             next=listener.accept()=>{
                 let (stream,peer)=next?;let Ok(permit)=cell.http.clone().try_acquire_owned()else{continue};
                 let cell=cell.clone();let tls=tls.clone();stream.set_nodelay(true)?;
+                let mut stopping=stop.clone();
                 tokio::spawn(async move{
                     let _permit=permit;
+                    let serve_connection=async {
                     if let Some(tls)=tls{
                         if let Ok(Ok(io))=timeout(Duration::from_secs(10),tls.accept(stream)).await{connection(io,cell,peer.ip(),director).await}
                     }else{connection(stream,cell,peer.ip(),director).await}
+                    };
+                    tokio::select!{_ = stopping.changed()=>{}, _ = serve_connection=>{}}
                 });
             }
         }
@@ -401,32 +410,62 @@ pub async fn serve(
 fn required(key: &str) -> Result<String> {
     env::var(key).with_context(|| format!("missing {key}"))
 }
+fn tls_from_env() -> Result<Option<TlsAcceptor>> {
+    match (env::var_os("TLS_CERT_FILE"), env::var_os("TLS_KEY_FILE")) {
+        (Some(cert), Some(key)) => Ok(Some(TlsAcceptor::from(Arc::new(
+            ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(
+                    CertificateDer::pem_file_iter(cert)?
+                        .collect::<std::result::Result<Vec<_>, _>>()?,
+                    PrivateKeyDer::from_pem_file(key)?,
+                )?,
+        )))),
+        (None, None) => Ok(None),
+        _ => anyhow::bail!("TLS_CERT_FILE and TLS_KEY_FILE must be supplied together"),
+    }
+}
 pub async fn run() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let tls = match (env::var_os("TLS_CERT_FILE"), env::var_os("TLS_KEY_FILE")) {
-        (Some(cert), Some(key)) => {
-            let cert =
-                CertificateDer::pem_file_iter(cert)?.collect::<std::result::Result<Vec<_>, _>>()?;
-            let key = PrivateKeyDer::from_pem_file(key)?;
-            Some(TlsAcceptor::from(Arc::new(
-                ServerConfig::builder()
-                    .with_no_client_auth()
-                    .with_single_cert(cert, key)?,
-            )))
-        }
-        (None, None) => None,
-        _ => anyhow::bail!("TLS_CERT_FILE and TLS_KEY_FILE must be supplied together"),
-    };
+    let dir = env::var_os("ORCA_RELAY_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("./data/relay-rust"));
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a| a == "evacuate") {
+        return evacuation::command(&dir, &args[1..]);
+    }
+    if !args.is_empty() {
+        ensure!(
+            args.len() == 3 && args[0] == "import-placements",
+            "usage: orca-relay-edge [import-placements <stopped-cell-data-dir> <cell-origin>]"
+        );
+        let origin = args[2].to_str().context("invalid cell origin")?;
+        let director::Role::Director(d) =
+            director::Role::from_env(&required("ORCA_RELAY_CELL_URL")?)?
+        else {
+            anyhow::bail!("import needs the director inventory")
+        };
+        d.require_cell(origin)?;
+        let count = store::Store::open(&dir)?.import_placements(Path::new(&args[1]), origin)?;
+        println!("{}", json!({"placementsChecked":count,"cellUrl":origin}));
+        return Ok(());
+    }
+    let tls = tls_from_env()?;
     let jwks = match env::var_os("ORCA_RELAY_JWKS_FILE") {
         Some(p) => fs::read_to_string(p)?,
         None => required("RELAY_JWKS")?,
     };
-    let dir = env::var_os("ORCA_RELAY_DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("./data/relay-rust"));
-    let cell = Cell::new(
+    let origin = required("ORCA_RELAY_CELL_URL")?;
+    let role = director::Role::from_env(&origin)?;
+    let director_only = matches!(role, director::Role::Director(_));
+    ensure!(
+        matches!(role, director::Role::Standalone)
+            || env::var_os("ORCA_RELAY_DIRECTOR_PORT").is_none(),
+        "managed deployments use a dedicated listener"
+    );
+    let mut cell = Cell::new(
         &dir,
-        required("ORCA_RELAY_CELL_URL")?,
+        origin,
         env::var("ORCA_RELAY_REGION").unwrap_or_else(|_| "us-central1".into()),
         &jwks,
         env::var("RELAY_AUTH_ISSUER").ok(),
@@ -438,6 +477,15 @@ pub async fn run() -> Result<()> {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .collect::<Vec<_>>(),
+    )?;
+    Arc::get_mut(&mut cell).unwrap().role = role;
+    cell.state.lock().unwrap().store.record_identity(
+        &cell.origin,
+        match cell.role {
+            director::Role::Standalone => "standalone",
+            director::Role::Managed(_) => "managed",
+            director::Role::Director(_) => "director",
+        },
     )?;
     let host = env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let port = env::var("PORT")
@@ -473,7 +521,7 @@ pub async fn run() -> Result<()> {
             serve(director, cell, tls, true, rx)
         )?;
     } else {
-        serve(listener, cell, tls, false, rx).await?
+        serve(listener, cell, tls, director_only, rx).await?
     }
     Ok(())
 }

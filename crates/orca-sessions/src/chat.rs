@@ -1,5 +1,8 @@
 //! User-initiated local provider turns. A resumed turn uses the provider's own native thread ID.
 pub mod bots;
+pub mod events;
+pub mod import;
+mod opencode;
 pub mod schedule;
 use super::*;
 use orca_terminal::agents::installed;
@@ -14,23 +17,36 @@ const RESULT_LIMIT: usize = 1024 * 1024;
 pub enum Provider {
     Codex,
     Claude,
+    Gemini,
+    #[value(name = "opencode", alias = "opencode2")]
+    OpenCode,
 }
 impl Provider {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::Gemini => "gemini",
+            Self::OpenCode => "opencode",
         }
     }
     pub(super) fn parse(value: &str) -> io::Result<Self> {
         match value {
             "codex" => Ok(Self::Codex),
             "claude" => Ok(Self::Claude),
+            "gemini" => Ok(Self::Gemini),
+            "opencode" | "opencode2" => Ok(Self::OpenCode),
             _ => Err(invalid("unsupported chat provider")),
         }
     }
     pub fn executable(self) -> io::Result<PathBuf> {
-        installed()
+        let agents = installed();
+        if self == Self::OpenCode
+            && let Some(cli) = agents.iter().find(|a| a.id == "opencode2")
+        {
+            return Ok(cli.executable.clone());
+        }
+        agents
             .into_iter()
             .find(|a| a.id == self.name())
             .map(|a| a.executable)
@@ -41,6 +57,12 @@ impl Provider {
                 )
             })
     }
+    fn valid_session(self, id: &str) -> bool {
+        match self {
+            Self::OpenCode => opencode::session_id(id),
+            _ => id.parse::<Uuid>().is_ok(),
+        }
+    }
 }
 #[derive(Debug, Serialize, Clone)]
 pub struct Conversation {
@@ -50,6 +72,8 @@ pub struct Conversation {
     #[serde(serialize_with = "crate::serialize_path")]
     pub cwd: PathBuf,
     pub created_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imported: Option<import::Source>,
 }
 #[derive(Debug, Serialize, Clone)]
 pub struct Turn {
@@ -61,6 +85,11 @@ pub struct Turn {
     pub error: Option<String>,
     pub created_ms: u64,
 }
+enum Admission {
+    Manual,
+    Schedule(Uuid),
+    Event,
+}
 pub struct Chats {
     store: Store,
     db: Connection,
@@ -69,19 +98,44 @@ pub struct Chats {
 impl Store {
     pub fn chats(&self) -> io::Result<Chats> {
         let db = connect(&self.root.join("chats.sqlite3"), true)?;
-        db.execute_batch("PRAGMA journal_mode=WAL;
+        // Two first-time openers may both hold a read lock while trying to switch to WAL.
+        // SQLite can return BUSY immediately during that upgrade, bypassing busy_timeout.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match db.execute_batch("PRAGMA journal_mode=WAL;") {
+                Ok(()) => break,
+                Err(e)
+                    if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                        && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(20))
+                }
+                Err(e) => return Err(db_err(e)),
+            }
+        }
+        db.execute_batch("
           CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, cwd BLOB NOT NULL, provider TEXT NOT NULL, thread TEXT, created INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS turns(number INTEGER PRIMARY KEY, chat TEXT NOT NULL, session TEXT NOT NULL UNIQUE, prompt TEXT NOT NULL,
           state TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', error TEXT, created INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS chat_imports(chat TEXT PRIMARY KEY,format TEXT NOT NULL,source_id TEXT NOT NULL,provider_id TEXT,title TEXT,
+              UNIQUE(format,source_id));
           CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY, cwd BLOB NOT NULL, provider TEXT NOT NULL, role TEXT NOT NULL, created INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS bot_prompts(bot TEXT NOT NULL,name TEXT NOT NULL,prompt TEXT NOT NULL,PRIMARY KEY(bot,name));
           CREATE TABLE IF NOT EXISTS bot_work(chat TEXT PRIMARY KEY,bot TEXT NOT NULL,title TEXT NOT NULL,created INTEGER NOT NULL,error TEXT);
-          CREATE TABLE IF NOT EXISTS bot_schedules(id TEXT PRIMARY KEY,bot TEXT NOT NULL,name TEXT NOT NULL,prompt TEXT NOT NULL,interval_ms INTEGER NOT NULL CHECK(interval_ms>=1000),next_ms INTEGER NOT NULL,enabled INTEGER NOT NULL,created INTEGER NOT NULL);
-          CREATE INDEX IF NOT EXISTS schedules_due ON bot_schedules(enabled,next_ms);
           CREATE TABLE IF NOT EXISTS scheduled_work(schedule TEXT NOT NULL,slot INTEGER NOT NULL,chat TEXT NOT NULL UNIQUE,PRIMARY KEY(schedule,slot));
+          CREATE TABLE IF NOT EXISTS bot_event_triggers(id TEXT PRIMARY KEY,bot TEXT NOT NULL,name TEXT NOT NULL,prompt TEXT NOT NULL,
+              source TEXT NOT NULL,event TEXT NOT NULL,subject TEXT,enabled INTEGER NOT NULL,created INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS bot_events(trigger_id TEXT NOT NULL,key TEXT NOT NULL,subject TEXT,occurred INTEGER NOT NULL,
+              chat TEXT NOT NULL,PRIMARY KEY(trigger_id,key));
+          CREATE TABLE IF NOT EXISTS bot_event_queue(chat TEXT PRIMARY KEY,trigger_id TEXT NOT NULL);
+          CREATE TRIGGER IF NOT EXISTS dequeue_bot_event AFTER INSERT ON turns
+              BEGIN DELETE FROM bot_event_queue WHERE chat=NEW.chat; END;
+          CREATE INDEX IF NOT EXISTS bot_events_chat ON bot_events(chat);
+          CREATE INDEX IF NOT EXISTS bot_events_subject ON bot_events(trigger_id,subject,occurred);
           CREATE INDEX IF NOT EXISTS bot_tasks ON bot_work(bot,created);
           CREATE INDEX IF NOT EXISTS chat_turns ON turns(chat,number);
           CREATE UNIQUE INDEX IF NOT EXISTS single_turn ON turns(chat) WHERE state IN ('queued','running');").map_err(db_err)?;
+        schedule::initialize(&db).map_err(db_err)?;
         Ok(Chats {
             db,
             store: self.clone(),
@@ -126,16 +180,24 @@ impl Chats {
             provider: Provider::parse(&provider).map_err(|e| decode(2, Box::new(e)))?,
             created_ms: r.get(3)?,
             title: r.get(4)?,
+            imported: match r.get(5)? {
+                Some(format) => Some(import::Source {
+                    format,
+                    session_id: r.get(6)?,
+                    provider_session_id: r.get(7)?,
+                }),
+                None => None,
+            },
         })
     }
     pub fn list(&self) -> io::Result<Vec<Conversation>> {
         let mut q = self
             .db
             .prepare(
-                "SELECT id,cwd,provider,created,coalesce(
+                "SELECT id,cwd,provider,created,coalesce(chat_imports.title,
                 (SELECT title FROM bot_work WHERE chat=chats.id),
-                (SELECT substr(prompt,1,60) FROM turns WHERE chat=chats.id ORDER BY number LIMIT 1))
-              FROM chats ORDER BY created DESC,id",
+                (SELECT substr(prompt,1,60) FROM turns WHERE chat=chats.id ORDER BY number LIMIT 1)),
+                format,source_id,provider_id FROM chats LEFT JOIN chat_imports ON chat_imports.chat=chats.id ORDER BY created DESC,id",
             )
             .map_err(db_err)?;
         q.query_map([], Self::row)
@@ -146,7 +208,7 @@ impl Chats {
     fn info(&self, id: Uuid) -> io::Result<Conversation> {
         self.db
             .query_row(
-                "SELECT id,cwd,provider,created,NULL FROM chats WHERE id=?",
+                "SELECT id,cwd,provider,created,title,format,source_id,provider_id FROM chats LEFT JOIN chat_imports ON chat_imports.chat=chats.id WHERE id=?",
                 [id.to_string()],
                 Self::row,
             )
@@ -225,34 +287,44 @@ impl Chats {
         }
     }
     pub fn send(&self, id: Uuid, prompt: &str, worker_exe: &Path) -> io::Result<u64> {
-        self.send_turn(id, prompt, worker_exe, None)
+        self.send_turn(id, prompt, worker_exe, Admission::Manual)
     }
     fn send_turn(
         &self,
         id: Uuid,
         prompt: &str,
         worker_exe: &Path,
-        schedule: Option<Uuid>,
+        admission: Admission,
     ) -> io::Result<u64> {
         if prompt.trim().is_empty() || prompt.len() > PROMPT_LIMIT {
             return Err(invalid("send a nonempty prompt up to 128 KiB"));
         }
         let info = self.info(id)?;
+        if info.imported.is_some() {
+            return Err(invalid("imported chat history is read-only"));
+        }
         info.provider.executable()?;
         self.reconcile(id)?;
         let worker = worker_exe.canonicalize()?;
         let sid = Uuid::new_v4();
+        let schedule = match admission {
+            Admission::Schedule(id) => Some(id.to_string()),
+            _ => None,
+        };
         // A suspended scheduler must not submit a stale reservation after a later slot has started.
         let changed=self.db.execute("INSERT INTO turns(chat,session,prompt,state,created)
             SELECT ?1,?2,?3,'queued',?4 WHERE NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running'))
             AND (?5 IS NULL OR EXISTS(SELECT 1 FROM scheduled_work sw JOIN bot_schedules s ON s.id=sw.schedule
-                 WHERE sw.chat=?1 AND s.id=?5 AND s.enabled=1 AND sw.slot=(SELECT max(slot) FROM scheduled_work WHERE schedule=?5)))",
-            params![id.to_string(),sid.to_string(),prompt,now(),schedule.map(|s|s.to_string())]).map_err(db_err)?;
+                 WHERE sw.chat=?1 AND s.id=?5 AND s.enabled=1 AND sw.slot=(SELECT max(slot) FROM scheduled_work WHERE schedule=?5)))
+            AND (NOT ?6 OR (NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1)
+                 AND EXISTS(SELECT 1 FROM bot_event_queue e JOIN bot_event_triggers t ON e.trigger_id=t.id
+                            JOIN bot_work w ON w.chat=e.chat WHERE e.chat=?1 AND t.enabled AND w.error IS NULL)))",
+            params![id.to_string(),sid.to_string(),prompt,now(),schedule,matches!(admission,Admission::Event)]).map_err(db_err)?;
         if changed == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                if schedule.is_some() {
-                    "scheduled slot is no longer eligible"
+                if !matches!(admission, Admission::Manual) {
+                    "triggered work is no longer eligible"
                 } else {
                     "conversation already has a running turn"
                 },
@@ -341,16 +413,22 @@ impl Chats {
             prompt
         };
         let provider = info.provider;
-        let mut cmd = Command::new(provider.executable()?);
+        let exe = provider.executable()?;
+        let mut cmd = Command::new(&exe);
         cmd.current_dir(&info.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(t) = &previous {
-            t.parse::<Uuid>()
-                .map_err(|_| invalid("invalid saved provider session ID"))?;
+        if previous
+            .as_deref()
+            .is_some_and(|id| !provider.valid_session(id))
+        {
+            return Err(invalid("invalid saved provider session ID"));
         }
         match provider {
+            Provider::OpenCode => {
+                opencode::command(&exe, &mut cmd, &info.cwd, previous.as_deref())?
+            }
             Provider::Codex => {
                 cmd.arg("exec");
                 if previous.is_some() {
@@ -364,6 +442,17 @@ impl Chats {
             }
             Provider::Claude => {
                 cmd.args(["--print", "--output-format", "json"]);
+                if let Some(id) = &previous {
+                    cmd.args(["--resume", id]);
+                }
+            }
+            Provider::Gemini => {
+                cmd.env("NO_BROWSER", "true").args([
+                    "--output-format",
+                    "stream-json",
+                    "--approval-mode",
+                    "default",
+                ]);
                 if let Some(id) = &previous {
                     cmd.args(["--resume", id]);
                 }
@@ -395,6 +484,17 @@ impl Chats {
         let mut completed = false;
         let mut thread_id = previous.clone();
         let mut answer = String::new();
+        let mut last_update: Option<Instant> = None;
+        let mut answer_dirty = false;
+        let mut open_code = opencode::Parts::default();
+        let store_answer = |answer: &str| {
+            self.db
+                .execute(
+                    "UPDATE turns SET answer=? WHERE session=?",
+                    params![answer, sid.to_string()],
+                )
+                .map_err(db_err)
+        };
         let parsed = (|| -> io::Result<()> {
             let mut line = Vec::new();
             loop {
@@ -415,6 +515,18 @@ impl Chats {
                 let e: serde_json::Value = serde_json::from_slice(&line)?;
                 let ty = e["type"].as_str().unwrap_or("");
                 let (new_id, text) = match (provider, ty) {
+                    (Provider::OpenCode, _) => {
+                        let session = e["sessionID"].as_str();
+                        if ty != "error" && session.is_none() {
+                            return Err(invalid("OpenCode event has no session ID"));
+                        }
+                        if let Some(part_session) = e["part"]["sessionID"].as_str()
+                            && Some(part_session) != session
+                        {
+                            return Err(invalid("OpenCode event has a different session ID"));
+                        }
+                        (session, None)
+                    }
                     (Provider::Codex, "thread.started") => (e["thread_id"].as_str(), None),
                     (Provider::Codex, "item.completed") if e["item"]["type"] == "agent_message" => {
                         (None, e["item"]["text"].as_str())
@@ -439,33 +551,61 @@ impl Chats {
                         completed = true;
                         (e["session_id"].as_str(), e["result"].as_str())
                     }
+                    (Provider::Gemini, "init") => (e["session_id"].as_str(), None),
+                    (Provider::Gemini, "message") if e["role"] == "assistant" => {
+                        (None, e["content"].as_str())
+                    }
+                    (Provider::Gemini, "result") => {
+                        if e["status"] != "success" {
+                            return Err(io::Error::other(
+                                e["error"]["message"]
+                                    .as_str()
+                                    .unwrap_or("Gemini turn failed"),
+                            ));
+                        }
+                        completed = true;
+                        (None, None)
+                    }
                     _ => (None, None),
                 };
                 if let Some(t) = new_id {
-                    t.parse::<Uuid>()
-                        .map_err(|_| invalid("invalid provider session ID"))?;
+                    if !provider.valid_session(t) {
+                        return Err(invalid("invalid provider session ID"));
+                    }
                     if thread_id.as_deref().is_some_and(|s| s != t) {
                         return Err(invalid("provider resumed a different conversation"));
                     }
-                    self.db
-                        .execute("UPDATE chats SET thread=? WHERE id=?", params![t, id])
-                        .map_err(db_err)?;
-                    thread_id = Some(t.into());
+                    if thread_id.is_none() {
+                        self.db
+                            .execute("UPDATE chats SET thread=? WHERE id=?", params![t, id])
+                            .map_err(db_err)?;
+                        thread_id = Some(t.into());
+                    }
+                }
+                if provider == Provider::OpenCode {
+                    answer_dirty |= open_code.update(&e, &mut answer, &mut completed)?;
                 }
                 if let Some(text) = text {
-                    if answer.len() + text.len() + 2 > RESULT_LIMIT {
+                    let separator = if provider == Provider::Gemini || answer.is_empty() {
+                        ""
+                    } else {
+                        "\n\n"
+                    };
+                    if answer.len() + text.len() + separator.len() > RESULT_LIMIT {
                         return Err(invalid("assistant response exceeds 1 MiB"));
                     }
-                    if !answer.is_empty() {
-                        answer.push_str("\n\n");
-                    }
+                    answer.push_str(separator);
                     answer.push_str(text);
-                    self.db
-                        .execute(
-                            "UPDATE turns SET answer=? WHERE session=?",
-                            params![answer, sid.to_string()],
-                        )
-                        .map_err(db_err)?;
+                    answer_dirty = true;
+                }
+                // Limit full-response writes while providers stream tokens or revise text parts.
+                if answer_dirty
+                    && (!matches!(provider, Provider::Gemini | Provider::OpenCode)
+                        || last_update.is_none_or(|at| at.elapsed() >= Duration::from_millis(200)))
+                {
+                    store_answer(&answer)?;
+                    answer_dirty = false;
+                    last_update = Some(Instant::now());
                 }
             }
             Ok(())
@@ -478,6 +618,9 @@ impl Chats {
         let wrote = writing
             .join()
             .map_err(|_| io::Error::other("prompt sender ended"))?;
+        if answer_dirty {
+            store_answer(&answer)?;
+        }
         parsed?;
         if !status.success() {
             return Err(io::Error::other(format!(

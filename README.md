@@ -4,7 +4,7 @@ Orca를 Rust로 다시 구현한 독립 IDE입니다. 네이티브 데스크톱�
 
 기준은 Orca 1.4.214의 커밋 `5340578cddee7aae140a9008ab41160cca1fd015`입니다. 포크는 새 Git 이력과 Cargo 워크스페이스를 사용합니다. 이 작업 폴더의 `orca/`는 원본 참조용 체크아웃이며, 포크를 복제한 뒤에는 그 디렉터리 없이도 빌드하고 테스트할 수 있습니다. [원본 소스](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015) · [MIT 라이선스](LICENSE)
 
-개발 도구, 타깃별 명령, 설치 파일 경로는 빌드 문서에서 확인할 수 있습니다. [Rust 빌드 가이드](BUILD.md)
+앱 없이 개발할 때는 `cargo backend-test`로 검사하고 `cargo backend-release`로 CLI·호스트·세션·클라우드 서비스를 빌드합니다. [Rust 빌드 가이드](BUILD.md) · [Git·리뷰·이슈·플러그인 CLI](crates/orca-cli/README.md)
 
 ## 실행
 
@@ -48,15 +48,15 @@ orca profile import --file /path/to/orca-data.json
 
 워크트리 보관은 파일·브랜치·세션을 유지하며 활성 목록에서 숨깁니다. CLI·데스크톱·원격 호스트에 같은 상태가 반영됩니다. 원본 프로필 가져오기는 로컬 프로젝트와 폴더 이름, 디스크에 남은 연결된 워크트리의 보관 상태를 옮깁니다. 원격 항목과 없어진 경로, 보관된 폴더 수를 결과에 표시합니다. 원본 계정 자격 증명은 가져오기 대상에서 제외됩니다.
 
-**Appearance**에서 원본의 `orca-plugin.json` v2 형식 테마 팩 폴더를 선택하고 테마를 적용할 수 있습니다. 설치된 팩과 선택은 포크의 프로필에 저장됩니다. CLI에서는 `orca plugin install --path <폴더>`, `orca theme list`, `orca theme use --id <팩>/<테마>`를 사용합니다. 현재 적용되는 기여 항목은 data 플러그인의 RGB 앱 테마입니다.
+**Appearance**에서 원본의 `orca-plugin.json` v2 형식 테마 팩 폴더를 선택하고 테마를 적용할 수 있습니다. 설치된 팩과 선택은 포크의 프로필에 저장됩니다. CLI에서는 `orca plugin install --path <폴더>`, `orca theme list`, `orca theme use --id <팩>/<테마>`를 사용합니다. 실행형 v2 플러그인은 CLI에서 모듈을 설치해 명령·이벤트를 실행하고 전용 저장소를 사용할 수 있습니다. [플러그인 명령과 권한](crates/orca-cli/README.md)
 
 ## 터미널, 채팅과 봇
 
-터미널은 작업공간별 백그라운드 PTY로 실행됩니다. 데스크톱을 다시 열거나 다른 CLI에서 같은 세션에 연결할 수 있습니다. 최근 출력과 마지막 화면은 로컬 사용자 전용 SQLite 저장소에 남습니다. **Chat**은 설치된 Codex·Claude CLI에 턴을 제출하고, 답변과 공급자 세션 ID를 저장합니다. 로컬 봇 작업은 직접 시작하거나 일정한 간격으로 예약할 수 있습니다. 예약한 작업은 `orca-session scheduler`가 실행 중일 때 시작됩니다. [세션·채팅·봇 명령과 보존 범위](crates/orca-sessions/README.md)
+터미널은 작업공간별 백그라운드 PTY로 실행됩니다. 데스크톱을 다시 열거나 다른 CLI에서 같은 세션에 연결할 수 있습니다. 최근 출력과 마지막 화면은 로컬 사용자 전용 SQLite 저장소에 남습니다. **Chat**은 설치된 Codex·Claude CLI에 턴을 제출하고, 답변과 공급자 세션 ID를 저장합니다. 세션 CLI는 Gemini와 OpenCode도 지원합니다. 봇은 수동 실행, 고정 간격, 시간대가 지정된 달력 일정, 이벤트 트리거를 지원합니다. `orca-session scheduler`가 저장된 작업을 가져와 실행합니다. [세션·채팅·봇 명령과 보존 범위](crates/orca-sessions/README.md)
 
 ## 원격 호스트와 모바일
 
-`orca-host`는 상태·프로젝트·워크트리 조회와 모바일 초대 교환을 제공합니다. 직접 연결 시 CLI는 `orca-remote status --pairing-file <링크 파일>`을 사용합니다. **Remote runtime**에서도 링크를 선택할 수 있습니다. OpenSSH 호스트는 해당 호스트에서 발급한 루프백 주소의 링크와 기존 SSH 별칭으로 접속합니다. 저장된 환경은 원래 호스트 키를 검증합니다. [호스트 설정·기기 권한 해제](crates/orca-host/README.md)
+`orca-host`는 상태·프로젝트·워크트리 조회와 모바일 초대 교환을 제공합니다. 호스트가 명시적으로 공유한 작업공간에서는 원격 CLI로 파일과 터미널 출력을 읽고, 편집 권한을 받은 UTF-8 파일은 읽을 때의 서명과 대조해 저장할 수 있습니다. 직접 연결 시 CLI는 `orca-remote status --pairing-file <링크 파일>`을 사용합니다. **Remote runtime**에서도 링크를 선택할 수 있습니다. OpenSSH 호스트는 해당 호스트에서 발급한 루프백 주소의 링크와 기존 SSH 별칭으로 접속합니다. 저장된 환경은 원래 호스트 키를 검증합니다. [호스트 설정·기기 권한 해제](crates/orca-host/README.md)
 
 ```sh
 orca environment add work --pairing-file /private/work.link --ssh my-work-host
@@ -70,7 +70,7 @@ Android와 iOS 앱은 같은 Rust 페어링·조회 코드를 사용합니다. �
 
 ## 클라우드와 패키지
 
-릴레이 진입 서비스는 TLS 종료와 서명된 요청 전달을 맡습니다. 단일 셀 릴레이 서비스는 호스트 제어 연결과 모바일 데이터 연결을 중계합니다. 푸시 게이트웨이는 기기 등록과 요청 검증, SQLite 전송 큐, APNs·FCM 전달을 처리합니다. [릴레이 인그레스](crates/orca-relay-ingress/README.md) · [릴레이 엣지](crates/orca-relay-edge/README.md) · [푸시 게이트웨이](crates/orca-push-gateway/README.md)
+릴레이 진입 서비스는 TLS 종료와 서명된 요청 전달을 맡습니다. 릴레이 디렉터는 호스트별 셀 배정을 저장하고 각 셀은 호스트 제어 연결과 모바일 데이터 연결을 중계합니다. 커넥터 깨우기 서비스는 인증한 구독자의 WebSocket으로 서명 검증을 마친 알림을 전달합니다. 푸시 게이트웨이는 기기 등록과 요청 검증, SQLite 전송 큐, APNs·FCM 전달을 처리합니다. [릴레이 인그레스](crates/orca-relay-ingress/README.md) · [릴레이 엣지](crates/orca-relay-edge/README.md) · [푸시 게이트웨이](crates/orca-push-gateway/README.md) · [커넥터 깨우기](crates/orca-connector-wake/README.md)
 
 macOS 또는 Debian 계열에서는 `./packaging/package.sh`로 패키지를 만듭니다. 설치 파일과 헤드리스 도구 아카이브는 `target/dist/`에 저장됩니다. Mac 앱의 CLI는 `Orca Rust.app/Contents/MacOS/orca`이고, Debian·RPM 패키지의 CLI 명령은 `orca-rust`입니다. Windows CI는 같은 네이티브 x64 실행 파일을 MSI와 NSIS 설치 프로그램으로 묶습니다. [플랫폼별 패키지와 검증 명령](BUILD.md)
 
@@ -78,14 +78,16 @@ macOS 또는 Debian 계열에서는 `./packaging/package.sh`로 패키지를 만
 
 ## 호환 범위
 
-기준 버전의 런타임에는 이름을 직접 선언한 RPC 메서드가 1,000개 이상 있습니다. 현재 Rust 호스트가 처리하는 범위는 상태·프로젝트·워크트리 조회와 페어링·릴레이 자격 증명 교환입니다. 활동 조회는 포크에서 추가한 선택 기능입니다. [원본 RPC 정의](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/rpc/methods) · [Rust 호스트](crates/orca-host/README.md)
+기준 버전의 생성된 매개변수 목록에는 런타임 RPC 이름이 1,159개 있습니다. Rust 호스트가 처리하는 원본 메서드 이름은 현재 26개이며 포크 자체 메서드로 `activity.list`가 있습니다. 원본 체크아웃이 있으면 `python3 docs/runtime-coverage.py /path/to/orca`로 Rust 호스트에서 발견한 메서드 이름과 남은 이름을 네임스페이스별 JSON으로 출력합니다. 아래 표는 사용자 작업 기준의 호환 범위입니다. 로컬 CLI에서 제공하는 명령과 페어링한 원격 클라이언트가 호출할 수 있는 RPC의 범위는 다릅니다. [원본 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트 권한과 명령](crates/orca-host/README.md)
 
-| 영역 | 구현한 범위 | 남은 원본 기능 |
+| 영역 | Rust에서 사용할 수 있는 기능 | 남은 원본 기능 예시 |
 | --- | --- | --- |
-| 작업공간과 편집기 | 로컬 Git·폴더, 보관·복원, 파일 탭, GitHub PR 읽기, 데이터 테마와 웹 미리보기 | 다중 창 레이아웃 호환, 리뷰 작성, 원본 설정과 대화 전부 가져오기 |
-| 에이전트 | 설치된 TUI 실행, PTY 재접속, Codex·Claude 채팅, 수동·주기적 로컬 봇 작업 | 원본의 전체 공급자별 채팅 API, 달력·이벤트 기반 예약, 위임 실행과 외부 서비스 봇 |
-| 모바일·원격 | 모바일 앱, 직접·릴레이 연결, SSH 포워딩, 티켓 교환·권한 해제, 원격 카탈로그와 선택적 활동 조회 | 원본 모바일 터미널·편집기와 전체 원격 RPC |
-| 플러그인·클라우드 | v2 테마, 단일 셀 릴레이, SQLite 푸시 게이트웨이 | 실행형 플러그인 SDK, 다중 셀 운영·이전, 외부 커넥터와 운영 배포 |
+| Git과 이슈 | 워크트리 등록·보관·복원, 인덱스·커밋, GitHub 이슈·PR 생성·리뷰·커밋 지정 병합, GitLab 이슈·MR·토론, Linear·Jira 이슈 관리 | 다중 계정 전환, 병합 대기열·스택 PR, 전체 호스팅 서비스별 작업 |
+| 세션과 봇 | PTY 재접속, Codex·Claude·Gemini·OpenCode 대화, 원본 SQLite와 공급자 기록 가져오기, 달력 예약, GitHub 서명 웹훅과 이벤트별 중복 제거 | 공급자별 전체 기록 및 도구 호출 재현, 봇 간 위임, Slack·Gmail 등 서비스별 이벤트 수집 |
+| 원격 호스트 | 직접·SSH·릴레이 연결, 카탈로그, 초대·권한 해제, 워크트리 파일 조회·조건부 저장, Git 상태·이력·blame, 지정된 PTY의 출력·입력·화면 크기 조정 | 원격 PTY 스트리밍 첨부, 전체 호스트 관리와 WSL 게스트 |
+| 플러그인 | v2 데이터 테마, 실행형 단일 모듈의 명령·이벤트, 프로젝트 조회와 플러그인별 저장소 | 전체 SDK 권한, 다중 모듈 로더와 패널 |
+| 클라우드 | 인그레스, 다중 셀 배정·드레인·오프라인 배정 가져오기·펜싱·다른 셀로 자격 증명 이전, 푸시 전송 큐, 커넥터 깨우기 | 운영 중 셀 간 세션 이전, 복제된 디렉터 저장소, 관리형 클라우드 배포 |
+| 앱 | 네이티브 데스크톱, 모바일·웹 조회 클라이언트 | 원본 다중 창 레이아웃, 모바일·웹 편집기와 터미널 |
 
 ## 검증
 

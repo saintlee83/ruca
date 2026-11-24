@@ -11,5 +11,19 @@ desktop-release = [
 ]
 cloud-release = [
     "build", "--locked", "--release", "--bins",
-    "-p", "orca-relay-ingress", "-p", "orca-relay-edge", "-p", "orca-push-gateway",
+    "-p", "orca-relay-ingress", "-p", "orca-relay-edge", "-p", "orca-push-gateway", "-p", "orca-connector-wake",
+]
+
+backend-test = [
+    "test", "--locked", "--workspace",
+    "--exclude", "orca-desktop", "--exclude", "orca-mobile", "--exclude", "orca-web",
+]
+backend-lint = [
+    "clippy", "--locked", "--workspace", "--all-targets",
+    "--exclude", "orca-desktop", "--exclude", "orca-mobile", "--exclude", "orca-web",
+    "--", "-D", "warnings",
+]
+backend-release = [
+    "build", "--locked", "--workspace", "--release", "--bins",
+    "--exclude", "orca-desktop", "--exclude", "orca-mobile", "--exclude", "orca-web",
 ]

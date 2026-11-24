@@ -45,15 +45,289 @@ async fn text<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-pub async fn inspect(offer: Offer, query: Query) -> Result<Value> {
-    tokio::time::timeout(Duration::from_secs(15), inspect_on_socket(offer, query))
-        .await
-        .context("Runtime request timed out")?
+/// One-shot operations available to directly paired runtime clients.
+pub enum RuntimeRequest {
+    Catalog(Query),
+    Projects,
+    ProjectSetups,
+    GitAvailable,
+    Git {
+        worktree: String,
+        operation: GitOperation,
+    },
+    Repository {
+        selector: String,
+    },
+    Worktree {
+        selector: String,
+    },
+    Terminals {
+        worktree: Option<String>,
+        limit: Option<u16>,
+        preview: bool,
+    },
+    TerminalShow {
+        terminal: String,
+    },
+    TerminalRead {
+        terminal: String,
+        cursor: Option<u64>,
+        limit: Option<u16>,
+        screen: bool,
+    },
+    TerminalControl {
+        terminal: String,
+        action: TerminalControl,
+        request_id: Option<uuid::Uuid>,
+    },
+    File {
+        operation: FileOperation,
+        worktree: String,
+        relative_path: String,
+    },
 }
 
-async fn inspect_on_socket(offer: Offer, query: Query) -> Result<Value> {
-    let mut conn = Connection::open(offer, true).await?;
-    conn.call(query.method(), None).await
+pub enum GitOperation {
+    Status {
+        ignored: bool,
+    },
+    Branches,
+    History {
+        limit: Option<u16>,
+        skip: Option<u32>,
+        refs: Vec<String>,
+        all: bool,
+        token: Option<String>,
+    },
+    CommitDiff {
+        commit: String,
+        parent: Option<String>,
+        path: String,
+        old_path: Option<String>,
+    },
+    Blame {
+        path: String,
+        known_head: Option<String>,
+    },
+}
+impl GitOperation {
+    fn rpc(self, worktree: String) -> (&'static str, Option<Value>) {
+        let mut p = serde_json::json!({"worktree":worktree});
+        let method = match self {
+            Self::Status { ignored } => {
+                p["includeIgnored"] = ignored.into();
+                "git.status"
+            }
+            Self::Branches => "git.localBranches",
+            Self::History {
+                limit,
+                skip,
+                refs,
+                all,
+                token,
+            } => {
+                if let Some(v) = limit {
+                    p["limit"] = v.into();
+                }
+                if let Some(v) = skip {
+                    p["skip"] = v.into();
+                }
+                if all {
+                    p["refs"] = "all".into();
+                } else if !refs.is_empty() {
+                    p["refs"] = serde_json::json!(refs);
+                }
+                if let Some(v) = token {
+                    p["historyToken"] = v.into();
+                }
+                "git.history"
+            }
+            Self::CommitDiff {
+                commit,
+                parent,
+                path,
+                old_path,
+            } => {
+                p["commitOid"] = commit.into();
+                p["filePath"] = path.into();
+                if let Some(v) = parent {
+                    p["parentOid"] = v.into();
+                }
+                if let Some(v) = old_path {
+                    p["oldPath"] = v.into();
+                }
+                "git.commitDiff"
+            }
+            Self::Blame { path, known_head } => {
+                p["filePath"] = path.into();
+                if let Some(v) = known_head {
+                    p["knownHeadOid"] = v.into();
+                }
+                "git.blame"
+            }
+        };
+        (method, Some(p))
+    }
+}
+
+pub enum TerminalControl {
+    Send {
+        text: Option<String>,
+        enter: bool,
+        interrupt: bool,
+    },
+    Resize {
+        client: String,
+        size: Option<(u16, u16)>,
+    },
+}
+
+pub enum FileOperation {
+    ReadDir {
+        limit: Option<u16>,
+        after: Option<(String, bool)>,
+    },
+    Read,
+    Stat,
+    WriteIfUnchanged {
+        content: String,
+        expected_signature: String,
+    },
+}
+
+impl From<Query> for RuntimeRequest {
+    fn from(query: Query) -> Self {
+        Self::Catalog(query)
+    }
+}
+
+impl RuntimeRequest {
+    fn rpc(self) -> (&'static str, Option<Value>) {
+        match self {
+            Self::Catalog(q) => (q.method(), None),
+            Self::Projects => ("project.list", None),
+            Self::ProjectSetups => ("projectHostSetup.list", None),
+            Self::Git {
+                worktree,
+                operation,
+            } => operation.rpc(worktree),
+            Self::GitAvailable => ("repo.gitAvailable", None),
+            Self::Repository { selector } => {
+                ("repo.show", Some(serde_json::json!({"repo":selector})))
+            }
+            Self::Worktree { selector } => (
+                "worktree.show",
+                Some(serde_json::json!({"worktree":selector,"matchFolderWorkspaces":true})),
+            ),
+            Self::Terminals {
+                worktree,
+                limit,
+                preview,
+            } => {
+                let mut p = serde_json::json!({"includePreview":preview});
+                if let Some(w) = worktree {
+                    p["worktree"] = w.into()
+                }
+                if let Some(n) = limit {
+                    p["limit"] = n.into()
+                }
+                ("terminal.list", Some(p))
+            }
+            Self::TerminalShow { terminal } => (
+                "terminal.show",
+                Some(serde_json::json!({"terminal":terminal})),
+            ),
+            Self::TerminalRead {
+                terminal,
+                cursor,
+                limit,
+                screen,
+            } => {
+                let mut p = serde_json::json!({"terminal":terminal});
+                if let Some(n) = cursor {
+                    p["cursor"] = n.into()
+                }
+                if let Some(n) = limit {
+                    p["limit"] = n.into()
+                }
+                if screen {
+                    p["screen"] = true.into()
+                }
+                ("terminal.read", Some(p))
+            }
+            Self::TerminalControl {
+                terminal, action, ..
+            } => {
+                let mut p =
+                    serde_json::json!({"terminal":terminal, "expectedIncarnationId":terminal});
+                match action {
+                    TerminalControl::Send {
+                        text,
+                        enter,
+                        interrupt,
+                    } => {
+                        if let Some(text) = text {
+                            p["text"] = text.into();
+                        }
+                        p["enter"] = enter.into();
+                        p["interrupt"] = interrupt.into();
+                        ("terminal.send", Some(p))
+                    }
+                    TerminalControl::Resize { client, size } => {
+                        p["clientId"] = client.into();
+                        if let Some((rows, cols)) = size {
+                            p["mode"] = "mobile-fit".into();
+                            p["rows"] = rows.into();
+                            p["cols"] = cols.into();
+                        } else {
+                            p["mode"] = "restore".into();
+                        }
+                        ("terminal.resizeForClient", Some(p))
+                    }
+                }
+            }
+            Self::File {
+                operation,
+                worktree,
+                relative_path,
+            } => {
+                let mut params =
+                    serde_json::json!({"worktree":worktree,"relativePath":relative_path});
+                let method = match operation {
+                    FileOperation::Read => "files.read",
+                    FileOperation::Stat => "files.stat",
+                    FileOperation::WriteIfUnchanged {
+                        content,
+                        expected_signature,
+                    } => {
+                        params["content"] = content.into();
+                        params["diskPrecondition"] = serde_json::json!({"expectedSignature":expected_signature,"requireLosslessUtf8":true});
+                        "files.writeIfUnchanged"
+                    }
+                    FileOperation::ReadDir { limit, after } => {
+                        if let Some(n) = limit {
+                            params["limit"] = n.into()
+                        }
+                        if let Some((name, is_directory)) = after {
+                            params["after"] =
+                                serde_json::json!({"name":name,"isDirectory":is_directory});
+                        }
+                        "files.readDir"
+                    }
+                };
+                (method, Some(params))
+            }
+        }
+    }
+}
+
+pub async fn inspect(offer: Offer, request: impl Into<RuntimeRequest>) -> Result<Value> {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let mut conn = Connection::open(offer, true).await?;
+        conn.request(request.into()).await
+    })
+    .await
+    .context("Runtime request timed out")?
 }
 
 struct Connection<S = MaybeTlsStream<TcpStream>> {
@@ -102,10 +376,30 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         })
     }
 
+    async fn request(&mut self, request: RuntimeRequest) -> Result<Value> {
+        let id = match &request {
+            RuntimeRequest::TerminalControl {
+                request_id: Some(id),
+                ..
+            } => *id,
+            _ => uuid::Uuid::new_v4(),
+        };
+        let (method, params) = request.rpc();
+        self.call_with_id(method, params, id).await
+    }
     async fn call(&mut self, method: &str, params: Option<Value>) -> Result<Value> {
+        self.call_with_id(method, params, uuid::Uuid::new_v4())
+            .await
+    }
+    async fn call_with_id(
+        &mut self,
+        method: &str,
+        params: Option<Value>,
+        id: uuid::Uuid,
+    ) -> Result<Value> {
         let socket = &mut self.socket;
         let channel = &mut self.channel;
-        let id = uuid::Uuid::new_v4().to_string();
+        let id = id.to_string();
         let rpc = rpc_request(&id, method, &self.token, params);
         socket
             .send(Message::text(channel.seal_text(&rpc.to_string())?))

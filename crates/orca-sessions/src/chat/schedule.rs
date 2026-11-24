@@ -1,5 +1,7 @@
-//! Opt-in local interval jobs. Each claimed slot owns one durable chat before dispatch.
+//! Local interval and calendar jobs. Each claimed slot owns one durable chat before dispatch.
 use super::*;
+mod calendar;
+use calendar::Calendar;
 
 #[derive(Serialize)]
 pub struct Schedule {
@@ -7,7 +9,12 @@ pub struct Schedule {
     pub bot: Uuid,
     pub name: String,
     pub prompt: String,
-    pub every_seconds: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub every_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
     pub next_ms: u64,
     pub enabled: bool,
     pub last_chat: Option<Uuid>,
@@ -17,12 +24,83 @@ pub struct Schedule {
 pub struct Dispatch {
     pub schedule: Uuid,
     pub slot_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<events::Event>,
     pub chat: Option<Uuid>,
     pub error: Option<String>,
 }
 struct Claim {
     dispatch: Dispatch,
     prompt: String,
+}
+
+pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
+    let schema = |db: &Connection| {
+        // A SQL read observes schema changes made by a concurrent first-time opener.
+        db.query_row(
+            "SELECT count(*),count(*) FILTER (WHERE name='expression')
+             FROM pragma_table_info('bot_schedules')",
+            [],
+            |row| Ok((row.get::<_, i64>(0)? > 0, row.get::<_, i64>(1)? > 0)),
+        )
+    };
+    if schema(db)?.1 {
+        return Ok(());
+    }
+    let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    let (legacy, current) = schema(&tx)?;
+    if !current {
+        if legacy {
+            tx.execute_batch("ALTER TABLE bot_schedules RENAME TO interval_schedules_v1;")?;
+        }
+        tx.execute_batch(
+            "CREATE TABLE bot_schedules (
+            id TEXT PRIMARY KEY, bot TEXT NOT NULL, name TEXT NOT NULL, prompt TEXT NOT NULL,
+            interval_ms INTEGER CHECK(interval_ms>=1000), expression TEXT, timezone TEXT,
+            next_ms INTEGER NOT NULL, enabled INTEGER NOT NULL, created INTEGER NOT NULL,
+            CHECK ((interval_ms IS NOT NULL AND expression IS NULL AND timezone IS NULL)
+                OR (interval_ms IS NULL AND expression IS NOT NULL AND timezone IS NOT NULL))
+        );",
+        )?;
+        if legacy {
+            tx.execute_batch("INSERT INTO bot_schedules(id,bot,name,prompt,interval_ms,next_ms,enabled,created)
+                SELECT id,bot,name,prompt,interval_ms,next_ms,enabled,created FROM interval_schedules_v1;
+                DROP TABLE interval_schedules_v1;")?;
+        }
+        tx.execute_batch("CREATE INDEX schedules_due ON bot_schedules(enabled,next_ms);")?;
+    }
+    tx.commit()
+}
+
+enum Cadence {
+    Interval(u64),
+    Calendar { expression: String, rule: Calendar },
+}
+
+impl Cadence {
+    fn stored(
+        interval: Option<u64>,
+        expression: Option<String>,
+        zone: Option<String>,
+    ) -> io::Result<Self> {
+        match (interval, expression, zone) {
+            (Some(n), None, None) if n >= 1000 => Ok(Self::Interval(n)),
+            (None, Some(expression), Some(zone)) => {
+                let rule = Calendar::parse(&expression, Some(&zone))?;
+                Ok(Self::Calendar { expression, rule })
+            }
+            _ => Err(invalid("invalid stored schedule cadence")),
+        }
+    }
+
+    fn next(&self, at: u64) -> io::Result<u64> {
+        match self {
+            Self::Interval(step) => at
+                .checked_add(*step)
+                .ok_or_else(|| invalid("schedule timestamp overflow")),
+            Self::Calendar { rule, .. } => rule.next(at),
+        }
+    }
 }
 
 impl Chats {
@@ -37,32 +115,100 @@ impl Chats {
         if !(1..=366 * 24 * 3600).contains(&every_seconds) {
             return Err(invalid("schedule interval must be 1 second to 366 days"));
         }
+        self.insert_schedule(
+            bot,
+            saved,
+            Cadence::Interval(every_seconds * 1000),
+            start_now,
+            enabled,
+        )
+    }
+
+    pub fn schedule_calendar(
+        &self,
+        bot: Uuid,
+        saved: &str,
+        expression: &str,
+        timezone: Option<&str>,
+        enabled: bool,
+    ) -> io::Result<Uuid> {
+        let rule = Calendar::parse(expression, timezone)?;
+        self.insert_schedule(
+            bot,
+            saved,
+            Cadence::Calendar {
+                expression: expression.trim().into(),
+                rule,
+            },
+            false,
+            enabled,
+        )
+    }
+
+    fn insert_schedule(
+        &self,
+        bot: Uuid,
+        saved: &str,
+        cadence: Cadence,
+        start_now: bool,
+        enabled: bool,
+    ) -> io::Result<Uuid> {
         let prompt = self.saved_prompt(bot, saved)?;
         let id = Uuid::new_v4();
         let created = now();
-        let interval = every_seconds * 1000;
         let next = if start_now {
             created
         } else {
-            created + interval
+            cadence.next(created)?
         };
-        self.db.execute("INSERT INTO bot_schedules(id,bot,name,prompt,interval_ms,next_ms,enabled,created) VALUES(?,?,?,?,?,?,?,?)",
-            params![id.to_string(),bot.to_string(),saved,prompt,interval,next,enabled,created]).map_err(db_err)?;
+        let (interval, expression, zone) = match &cadence {
+            Cadence::Interval(step) => (Some(*step), None, None),
+            Cadence::Calendar { expression, rule } => {
+                (None, Some(expression.as_str()), Some(rule.timezone()))
+            }
+        };
+        self.db.execute(
+            "INSERT INTO bot_schedules(id,bot,name,prompt,interval_ms,expression,timezone,next_ms,enabled,created)
+             VALUES(?,?,?,?,?,?,?,?,?,?)",
+            params![id.to_string(),bot.to_string(),saved,prompt,interval,expression,zone,next,enabled,created],
+        ).map_err(db_err)?;
         Ok(id)
     }
 
     pub fn set_schedule_enabled(&self, id: Uuid, enabled: bool) -> io::Result<()> {
-        let changed=self.db.execute("UPDATE bot_schedules SET next_ms=CASE WHEN ?1 AND NOT enabled THEN ?2+interval_ms ELSE next_ms END, enabled=?1 WHERE id=?3",
-            params![enabled,now(),id.to_string()]).map_err(db_err)?;
-        if changed == 0 {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "unknown schedule"));
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let id = id.to_string();
+        let time_job = tx
+            .query_row(
+                "SELECT interval_ms,expression,timezone,enabled FROM bot_schedules WHERE id=?",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, bool>(3)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let Some((interval, expression, zone, was_enabled)) = time_job else {
+            self.set_event_enabled(&id, enabled)?;
+            return tx.commit().map_err(db_err);
+        };
+        if enabled != was_enabled {
+            let next = if enabled {
+                Some(Cadence::stored(interval, expression, zone)?.next(now())?)
+            } else {
+                None
+            };
+            tx.execute(
+                "UPDATE bot_schedules SET next_ms=COALESCE(?1,next_ms),enabled=?2 WHERE id=?3",
+                params![next, enabled, id],
+            )
+            .map_err(db_err)?;
         }
-        Ok(())
+        tx.commit().map_err(db_err)
     }
 
     pub fn schedules(&self, bot: Option<Uuid>) -> io::Result<Vec<Schedule>> {
         let mut q=self.db.prepare("SELECT id,bot,name,prompt,interval_ms/1000,next_ms,enabled,
-            (SELECT chat FROM scheduled_work WHERE schedule=bot_schedules.id ORDER BY slot DESC LIMIT 1)
+            (SELECT chat FROM scheduled_work WHERE schedule=bot_schedules.id ORDER BY slot DESC LIMIT 1), expression, timezone
             FROM bot_schedules WHERE ?1 IS NULL OR bot=?1 ORDER BY created DESC,id").map_err(db_err)?;
         let mut rows = q.query([bot.map(|id| id.to_string())]).map_err(db_err)?;
         let mut jobs = vec![];
@@ -79,6 +225,8 @@ impl Chats {
                 name: r.get(2).map_err(db_err)?,
                 prompt: r.get(3).map_err(db_err)?,
                 every_seconds: r.get(4).map_err(db_err)?,
+                schedule: r.get(8).map_err(db_err)?,
+                timezone: r.get(9).map_err(db_err)?,
                 next_ms: r.get(5).map_err(db_err)?,
                 enabled: r.get(6).map_err(db_err)?,
                 last_chat: r
@@ -117,16 +265,38 @@ impl Chats {
     fn claim_due(&self, at: u64) -> io::Result<Option<Claim>> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        let due=tx.query_row("SELECT id,bot,name,prompt,interval_ms,next_ms FROM bot_schedules WHERE enabled=1 AND next_ms<=? ORDER BY next_ms,id LIMIT 1",
-            [at],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,u64>(4)?,r.get::<_,u64>(5)?))).optional().map_err(db_err)?;
-        let Some((id, bot, name, prompt, interval, next)) = due else {
+        let due = tx
+            .query_row(
+                "SELECT id,bot,name,prompt,interval_ms,next_ms,expression,timezone
+             FROM bot_schedules WHERE enabled=1 AND next_ms<=? ORDER BY next_ms,id LIMIT 1",
+                [at],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<u64>>(4)?,
+                        r.get::<_, u64>(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(db_err)?;
+        let Some((id, bot, name, prompt, interval, next, expression, zone)) = due else {
             return Ok(None);
         };
-        let slot = next + (at - next) / interval * interval;
+        let cadence = Cadence::stored(interval, expression, zone)?;
+        let slot = match &cadence {
+            Cadence::Interval(step) => next + (at - next) / step * step,
+            Cadence::Calendar { rule, .. } => rule.latest(at)?.max(next),
+        };
         let schedule = id.parse().map_err(io::Error::other)?;
         tx.execute(
             "UPDATE bot_schedules SET next_ms=? WHERE id=?",
-            params![slot + interval, id],
+            params![cadence.next(slot)?, id],
         )
         .map_err(db_err)?;
         let chat = if self.prior_job_active(&id, at)? {
@@ -146,6 +316,7 @@ impl Chats {
             dispatch: Dispatch {
                 schedule,
                 slot_ms: slot,
+                event: None,
                 chat,
                 error: None,
             },
@@ -153,7 +324,7 @@ impl Chats {
         }))
     }
 
-    /// Run at most eight due slots. A missing chat means the previous task was still active.
+    /// Dispatch up to eight time slots and eight pending event tasks. A missing chat means the previous task was still active.
     pub fn dispatch_due(&self, worker: &Path) -> io::Result<Vec<Dispatch>> {
         let at = now();
         let mut events = vec![];
@@ -172,6 +343,7 @@ impl Chats {
             }
             events.push(dispatch);
         }
+        events.extend(self.dispatch_pending_events(worker)?);
         Ok(events)
     }
 }
@@ -179,6 +351,44 @@ impl Chats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn migrates_interval_rows_and_preserves_dispatch_history() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE bot_schedules(id TEXT PRIMARY KEY,bot TEXT NOT NULL,name TEXT NOT NULL,prompt TEXT NOT NULL,interval_ms INTEGER NOT NULL CHECK(interval_ms>=1000),next_ms INTEGER NOT NULL,enabled INTEGER NOT NULL,created INTEGER NOT NULL);
+            CREATE INDEX schedules_due ON bot_schedules(enabled,next_ms);
+            CREATE TABLE scheduled_work(schedule TEXT,slot INTEGER,chat TEXT);
+            INSERT INTO bot_schedules VALUES('job','bot','notes','snapshot',1000,11000,1,10000);
+            INSERT INTO scheduled_work VALUES('job',10000,'chat');").unwrap();
+        initialize(&db).unwrap();
+        initialize(&db).unwrap();
+        let row = db
+            .query_row(
+                "SELECT interval_ms,next_ms,created,enabled,expression,timezone,sw.chat
+            FROM bot_schedules s JOIN scheduled_work sw ON s.id=sw.schedule WHERE id='job'",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, u64>(0)?,
+                        r.get::<_, u64>(1)?,
+                        r.get::<_, u64>(2)?,
+                        r.get::<_, bool>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, String>(6)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(row, (1000, 11000, 10000, true, None, None, "chat".into()));
+        assert!(
+            db.execute(
+                "UPDATE bot_schedules SET expression='* * * * *' WHERE id='job'",
+                []
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn scheduler_restart_preserves_claims_and_coalesces_missed_intervals() {
         // After claim_due returns, simulate process death before any provider was started.

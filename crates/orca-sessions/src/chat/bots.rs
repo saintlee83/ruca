@@ -66,6 +66,8 @@ pub struct Bot {
 pub struct Task {
     pub schedule: Option<Uuid>,
     pub slot_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<events::Event>,
     pub chat: Uuid,
     pub title: String,
     pub created_ms: u64,
@@ -218,7 +220,12 @@ impl Chats {
         worker: &Path,
         schedule: Option<Uuid>,
     ) -> io::Result<u64> {
-        match self.send_turn(chat, prompt, worker, schedule) {
+        match self.send_turn(
+            chat,
+            prompt,
+            worker,
+            schedule.map_or(Admission::Manual, Admission::Schedule),
+        ) {
             Ok(turn) => Ok(turn),
             Err(e) => {
                 self.db
@@ -243,6 +250,7 @@ impl Chats {
             let id: String = row.get(0).map_err(db_err)?;
             let chat = id.parse().map_err(io::Error::other)?;
             self.reconcile(chat)?;
+            let event = self.last_event(&id)?;
             let created_ms = row.get(2).map_err(db_err)?;
             let startup_error: Option<String> = row.get(3).map_err(db_err)?;
             let latest: Option<(String, Option<String>)> = self
@@ -257,7 +265,9 @@ impl Chats {
             let (state, error) = latest.unwrap_or_else(|| {
                 let fallback = if startup_error.is_some() {
                     "failed"
-                } else if now().saturating_sub(created_ms) > START_WAIT.as_millis() as u64 {
+                } else if event.is_none()
+                    && now().saturating_sub(created_ms) > START_WAIT.as_millis() as u64
+                {
                     "interrupted"
                 } else {
                     "queued"
@@ -272,6 +282,7 @@ impl Chats {
                     .transpose()
                     .map_err(io::Error::other)?,
                 slot_ms: row.get(5).map_err(db_err)?,
+                event,
                 chat,
                 title: row.get(1).map_err(db_err)?,
                 created_ms,

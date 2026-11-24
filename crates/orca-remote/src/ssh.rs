@@ -1,5 +1,5 @@
 //! Direct v2 read requests carried by OpenSSH stdio forwarding.
-use super::{Connection, Offer, Query, config};
+use super::{Connection, Offer, RuntimeRequest, config};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{
@@ -54,7 +54,11 @@ pub fn valid_alias(alias: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b))
 }
 
-pub async fn inspect_via_ssh(alias: &str, offer: Offer, query: Query) -> Result<Value> {
+pub async fn inspect_via_ssh(
+    alias: &str,
+    offer: Offer,
+    request: impl Into<RuntimeRequest>,
+) -> Result<Value> {
     ensure!(
         valid_alias(alias),
         "Expected an OpenSSH configuration alias or user@host"
@@ -115,7 +119,7 @@ pub async fn inspect_via_ssh(alias: &str, offer: Offer, query: Query) -> Result<
                 "SSH forwarding failed; check the known host key, SSH access and runtime port",
             )?;
         let mut conn = Connection::handshake(socket, offer, true).await?;
-        conn.call(query.method(), None).await
+        conn.request(request.into()).await
     })
     .await
     .context("SSH runtime query timed out")?

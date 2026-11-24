@@ -1,6 +1,6 @@
 # Orca relay edge
 
-A standalone Rust relay cell and director for Orca v1 mobile pairing. The director assigns a host and resolves a paired phone's credential. The cell connects an authenticated host and phone. Their paired v2 session encrypts its text and binary frames end to end.
+A Rust relay cell and director for Orca v1 mobile pairing. Run them together for a single site or deploy one director with independent regional cells. The director assigns a host and resolves a paired phone's credential. The cell connects an authenticated host and phone. Their paired v2 session encrypts its text and binary frames end to end.
 
 Run with an ES256 public JWKS supplied by the identity provider that issues your desktop host-control JWTs. A token must have the configured audience, a user and profile, the host ID derived from its Curve25519 public key, the host-control purpose and a future expiration. Setting the issuer binds verification to that issuer. The service reads keys at startup. Include both verification keys during an issuer rotation and restart after updating the file.
 
@@ -29,18 +29,51 @@ cargo run --locked -p orca-relay-edge
 
 The store preserves host ownership, control generations, invite attempt counts, resume credential hashes, previous-token grace periods and operation receipts. Live control rebinds preserve pending tickets and active sockets. A disconnected control has 30 seconds to rebind. A process restart closes network connections. The protocol limits each host to eight simultaneous pairs. This service caps concurrency at 128 upgraded WebSockets and 256 HTTP connections per process. Slow peers have bounded write deadlines. Separate mobile relay credentials from the desktop's encrypted device tokens when revoking access.
 
-This deployment runs one cell and one assignment epoch. Multi-cell migration, Cloudflare Durable Objects, Control Plane admin APIs, the Google Cloud fence broker, load-balancer token/CIDR claims and remote JWKS discovery require separate infrastructure. SIGTERM stops both listeners and releases connected hosts. There is no in-place certificate reload on this service.
+SIGTERM stops listeners and releases connected hosts. Restart the process to pick up configuration or certificate changes.
+
+## Multiple relay cells
+
+Run one `orca-relay-edge` process per cell with its own private data directory, `ORCA_RELAY_CELL_URL`, region, and `ORCA_RELAY_DIRECTOR_KEY_FILE`. Generate each cell’s private key with `openssl rand -hex 32` and mount a copy into the director. Each cell uses the same trusted host JWT issuer configuration and its own TLS certificate or terminating proxy.
+
+Run the director as a separate instance of the same binary with its own data directory, listener and host JWT verification keys. Set `ORCA_RELAY_CELL_URL` on this instance to the public **director** origin. Set `ORCA_RELAY_CELLS_FILE` to an inventory like the following. Key file paths are relative to the inventory file, or can be absolute. The director connects to the configured cell origins via HTTPS, with system certificate roots by default. Set `ORCA_RELAY_CELL_CA_FILE` to trust a private PEM CA bundle for those connections.
+
+```json
+[
+  {"cellUrl":"https://us.cell.example.test","region":"us-central1","probeOrigin":"https://us.probe.director.example.test","keyFile":"keys/us"},
+  {"cellUrl":"https://asia.cell.example.test","region":"asia-east2","probeOrigin":"https://asia.probe.director.example.test","keyFile":"keys/asia"}
+]
+```
+
+Start the Rust host with `--relay-director https://director.example.test --relay-token-file <private-jwt-file>`. Use `--relay-region asia-east2` to request that region for a new host. Route each probe hostname’s `/health` to a cell in that region. Original Orca clients require these hostnames to be subdomains of the director. The public catalog may advertise up to two distinct probe origins per region. Keep the director’s SQLite directory on persistent storage.
+
+- On the first authorized assignment, the director honors `preferredRegion` when available, otherwise preferring `us-central1`. For multiple cells in the chosen region, a hash of the host ID and cell origin breaks the tie. The director records the owner and origin in SQLite, then registers the owner on that cell through its authenticated internal endpoint. Registration is idempotent if a reply is lost.
+- Reconnects keep the recorded origin across restarts and inventory changes. Set `"draining":true` on a cell and restart the director to stop new placements there. Its existing host controls, invite redirects and resume lookups still work. If the recorded cell disappears or cannot serve a request, the director returns a retryable error. Restore its endpoint and data to recover the assignment.
+- The host still authenticates with its issuer token and key proof at the selected cell. The director sends credential hashes to that cell for invite and resume checks. A public request cannot supply a destination URL. Each managed cell serves the director API under `/internal/director/` with its own key. Allowing only the director to reach that path also works when using a reverse proxy.
+
+To adopt an existing Rust single-cell installation, stop both processes, mount the old cell data directory on the director host, and import its existing owners before allowing assignments. Use the director’s inventory configuration for this command. The destination origin must be listed there.
+
+```sh
+ORCA_RELAY_DATA_DIR=/var/lib/orca/director \
+ORCA_RELAY_CELL_URL=https://director.example.test \
+ORCA_RELAY_CELLS_FILE=/etc/orca/cells.json \
+orca-relay-edge import-placements /mnt/old-cell-data https://us.cell.example.test
+```
+
+The command takes the cell’s existing process lock, reads its SQLite database and commits the director’s routes together. Repeating the same import is safe. A conflicting owner or origin rolls back the import. Start the old cell as a managed cell using its original data directory and public origin. Its devices, control generations and credential grace periods remain in that directory.
+
+New assignments start at epoch 1. An offline evacuation advances the epochs of affected hosts and transfers their device credentials. Static inventory and a single director database remain operational prerequisites. Live migration, replicated director storage, automatic regional failover and GCE infrastructure control are separate workflows.
+
+The offline source fence broker can permanently retire a stopped managed cell and produce an independently verifiable receipt. Use the receipt to evacuate its hosts to an approved active cell and reconnect existing devices through the pinned director. [Configuration, requests and proof verification](FENCE.md)
 
 ## Tests and container
 
-`cargo test --locked -p orca-relay-edge` uses an ephemeral issuer and loopback sockets. It checks the original host-proof and signed-ingress vectors, director assignment and invite redirect, E2EE catalog transport frames, credential rotation, revocation, control rebinds and storage reopening.
+`cargo test --locked -p orca-relay-edge` uses an ephemeral issuer and loopback sockets. It checks the original host-proof and signed-ingress vectors, director assignment and invite redirect, E2EE catalog transport frames, credential rotation, revocation, control rebinds and storage reopening. The two-cell test generates a temporary TLS CA with OpenSSL, authenticates a host at its regional cell and exercises director and cell restarts, draining, stale credentials and an unavailable assigned cell.
 
-Build the three cloud service binaries in one non-root image. The build context uses the workspace manifests and crate files from the selected Git revision. Set `repo_root` to the path to the Rust fork from any directory.
+Build the five cloud service binaries in one non-root image. The build context uses the workspace manifests and crate files from the selected Git revision. Set `repo_root` to the path to the Rust fork from any directory.
 
 ```sh
 repo_root=/path/to/r-orca
-git -C "$repo_root" archive HEAD Cargo.toml Cargo.lock crates | \
-  docker build -f crates/orca-relay-edge/Dockerfile -t orca-cloud:local -
+"$repo_root/packaging/build-cloud.sh" -t orca-cloud:local
 docker run --rm -p 127.0.0.1:8080:8080 \
   --mount type=volume,src=orca-relay-data,dst=/data \
   --mount type=bind,src=/absolute/path/relay.jwks,dst=/config/relay.jwks,readonly \
@@ -50,4 +83,4 @@ docker run --rm -p 127.0.0.1:8080:8080 \
   orca-cloud:local
 ```
 
-The same image accepts `orca-relay-ingress` or `orca-push-gateway` as its command. Each service uses its own configuration and should run as a separate container.
+The same image accepts `orca-relay-ingress`, `orca-push-gateway`, `orca-connector-wake` or `orca-relay-fence-broker` as its command. Each service uses its own configuration and should run as a separate container.
