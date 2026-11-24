@@ -1360,3 +1360,5 @@ ruca-remote --environment my-ssh hosted-review-for-branch \
 등록된 포크에 직접 설정한 `upstream`의 PR·MR을 읽으려면 원본 프로젝트와 포크를 모두 `--share-hosted-review-branches`에 지정하고 양쪽에 같은 이름의 공급자 계정을 선택합니다. 공급자가 보고한 부모 프로젝트 번호, 리뷰의 원본·대상 번호, 브랜치를 확인합니다. 응답에 다른 프로젝트의 리뷰 본문이나 코멘트를 포함하지 않습니다.
 
 기본 조회는 요청이 겹칠 때만 결과를 공유합니다. 소유자는 `--hosted-review-branch-cache-seconds N`으로 성공한 조회의 재사용을 최대 900초까지 허용할 수 있습니다. 리뷰가 있거나 활성 브랜치이면 최대 60초입니다. 이 기간 중 외부 상태 변경이 늦게 표시될 수 있습니다. 캐시를 읽을 때도 프로젝트 접근을 재검증합니다. `--force`는 만료를 기다리지 않고, `--user-refresh`는 진행 중인 조회 뒤에 새로 요청합니다. 확인되지 않은 공급자 오류는 오류로 반환합니다.
+
+GitHub의 병합 정책 GraphQL 필드가 제공될 때는 승인 결정과 자동 병합 설정도 표시합니다. GitLab은 보류 중인 수동 파이프라인과 이미 병합 가능한 수동 파이프라인을 구분합니다. 암시적으로 찾은 병합 완료 리뷰와 로컬 HEAD가 다르면 해당 PR·MR의 커밋 목록에서 포함 여부를 확인합니다. GitHub가 반환하는 PR 커밋 수 한도 안에서 부재를 확정할 수 없으면 조회 오류를 반환합니다. 명시적 번호로 분리된 HEAD의 리뷰를 보려면 승인된 주 체크아웃의 커밋과 리뷰 HEAD가 일치해야 합니다. [GitHub PR 커밋 조회](https://docs.github.com/en/rest/pulls/pulls#list-commits-on-a-pull-request) · [GitLab MR API](https://docs.gitlab.com/api/merge_requests/)
