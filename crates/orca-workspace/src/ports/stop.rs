@@ -24,7 +24,16 @@ impl StopTarget {
                 .ok()
                 .and_then(Pid::from_raw)
                 .ok_or_else(|| io::Error::other("Invalid listener PID"))?;
-            pidfd_open(id, PidfdFlags::empty())?
+            pidfd_open(id, PidfdFlags::empty()).map_err(|error| {
+                if error == rustix::io::Errno::NOSYS {
+                    io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "This Linux runtime does not support pidfd_open for stopping listeners",
+                    )
+                } else {
+                    io::Error::from(error)
+                }
+            })?
         };
         #[cfg(target_os = "macos")]
         let identity = super::audit_token(i32::try_from(pid).map_err(io::Error::other)?)?;
