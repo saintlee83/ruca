@@ -1383,6 +1383,8 @@ async fn exclusive_creation_requires_its_own_active_grant_and_preserves_existing
 mod doc_preview;
 #[path = "paired/file_inspection.rs"]
 mod file_inspection;
+#[path = "paired/ports.rs"]
+mod ports;
 
 #[path = "paired/published_artifacts.rs"]
 mod published_artifacts;

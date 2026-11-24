@@ -137,6 +137,12 @@ pub enum RuntimeRequest {
     AutomaticWorkStatus,
     AutomaticWorkResume,
     HostPlatform,
+    WorkspacePorts {
+        repo: Option<String>,
+    },
+    WorkspaceHostPorts {
+        worktree: String,
+    },
     HostMemory,
     EnvironmentDoctor {
         path: String,
@@ -728,6 +734,17 @@ impl RuntimeRequest {
             }
             Self::AutomaticWorkStatus => ("runtime.automaticWork.status", None),
             Self::AutomaticWorkResume => ("runtime.automaticWork.resume", None),
+            Self::WorkspacePorts { repo } => {
+                let mut params = serde_json::json!({});
+                if let Some(repo) = repo {
+                    params["repoId"] = repo.into();
+                }
+                ("workspacePorts.scan", Some(params))
+            }
+            Self::WorkspaceHostPorts { worktree } => (
+                "workspacePorts.scanHost",
+                Some(serde_json::json!({"worktree":worktree})),
+            ),
             Self::HostMemory => ("diagnostics.memory", None),
             Self::HostPlatform => ("host.platform", None),
             Self::DetectAgents { refresh: true } => (

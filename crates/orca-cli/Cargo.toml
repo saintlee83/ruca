@@ -20,7 +20,7 @@ rusqlite.workspace = true
 orca-remote = { path = "../orca-remote" }
 tokio = { version = "1", features = ["rt", "net", "time", "process", "io-util", "macros"] }
 clap = { version = "4", features = ["derive"] }
-orca-workspace = { workspace = true, features = ["hook-sources"] }
+orca-workspace = { workspace = true, features = ["hook-sources","ports"] }
 orca-terminal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -35,5 +35,4 @@ tempfile.workspace = true
 rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Threading"] }
-sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

@@ -27,6 +27,8 @@ pub mod hook_inspection;
 pub mod lineage;
 pub mod manifest_tools;
 pub mod plugin;
+#[cfg(feature = "ports")]
+pub mod ports;
 mod provision;
 pub mod references;
 pub mod repo_hooks;

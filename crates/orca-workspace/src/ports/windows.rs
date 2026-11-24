@@ -1,7 +1,7 @@
 //! Local Windows IP Helper records provide the socket owner. Query cwd only for
 //! live candidate processes whose Windows user matches the CLI user's token.
-use super::{Action, Listener, http_status_line, print_list, print_status};
-use orca_workspace::{Store, canonical_path};
+use super::{Listener, http_status_line};
+use crate::{Store, canonical_path};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -215,14 +215,17 @@ fn read_cwds(system: &mut System, pids: &[Pid]) {
     );
 }
 
-pub(super) fn run(store: &Store, root: &Path, action: Action, output: bool) -> io::Result<()> {
+struct Snapshot {
+    scope: Scope,
+    owner: Uid,
+    handles: BTreeMap<u32, OwnedHandle>,
+    rows: BTreeSet<Listener>,
+}
+
+fn snapshot(store: &Store, root: &Path, wanted: Option<(u32, u16)>) -> io::Result<Snapshot> {
     let scope = Scope::new(store, root)?;
     let mut records = sockets(false, TCP_TABLE_OWNER_PID_LISTENER)?;
     records.extend(sockets(true, TCP_TABLE_OWNER_PID_LISTENER)?);
-    let wanted = match action {
-        Action::Check { pid, port } => Some((pid, port)),
-        Action::List => None,
-    };
     records.retain(|s| {
         s.pid != 0
             && s.state == MIB_TCP_STATE_LISTEN as u32
@@ -274,9 +277,31 @@ pub(super) fn run(store: &Store, root: &Path, action: Action, output: bool) -> i
             })
         })
         .collect();
-    let Some((pid, port)) = wanted else {
-        return print_list(output, &rows);
-    };
+    Ok(Snapshot {
+        rows,
+        handles,
+        owner,
+        scope,
+    })
+}
+
+pub(super) fn list(store: &Store, root: &Path) -> io::Result<BTreeSet<Listener>> {
+    Ok(snapshot(store, root, None)?.rows)
+}
+
+pub fn check(
+    store: &Store,
+    root: &Path,
+    pid: u32,
+    port: u16,
+    revalidate: impl FnOnce(&Path) -> io::Result<PathBuf>,
+) -> io::Result<(SocketAddr, Vec<u8>)> {
+    let Snapshot {
+        rows,
+        handles,
+        owner,
+        scope,
+    } = snapshot(store, root, Some((pid, port)))?;
     let handle = handles
         .get(&pid)
         .ok_or_else(|| io::Error::other("No matching worktree listener"))?;
@@ -335,8 +360,7 @@ pub(super) fn run(store: &Store, root: &Path, action: Action, output: bool) -> i
                     return Err(io::Error::other("Listener process owner changed"));
                 }
                 read_cwds(&mut fresh, &[id]);
-                let (_, active) = super::resolve_workspace(store, &scope.root)?;
-                let active = Scope::new(store, &active.path)?;
+                let active = Scope::new(store, &revalidate(&scope.root)?)?;
                 let dir = fresh
                     .process(Pid::from_u32(pid))
                     .and_then(|p| p.cwd())
@@ -353,7 +377,7 @@ pub(super) fn run(store: &Store, root: &Path, action: Action, output: bool) -> i
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Loopback HTTP probe timed out"))?
     })?;
-    print_status(output, pid, addr, &line)
+    Ok((addr, line))
 }
 
 #[cfg(test)]

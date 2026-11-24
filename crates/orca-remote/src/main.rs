@@ -96,6 +96,16 @@ impl DocPreview {
 
 #[derive(Subcommand)]
 enum Action {
+    /// List owned TCP listeners in explicitly shared worktrees, optionally filtering by repository ID.
+    WorkspacePorts {
+        #[arg(long, allow_hyphen_values = true)]
+        repo: Option<String>,
+    },
+    /// List owned TCP listeners for the execution host of this shared worktree.
+    WorkspaceHostPorts {
+        #[arg(long, allow_hyphen_values = true)]
+        worktree: String,
+    },
     /// Follow changed file names in an owner-selected directory. Ctrl-C unsubscribes.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     FileWatch {
@@ -1228,6 +1238,8 @@ async fn run(cli: Cli) -> Result<bool> {
         },
         Action::AutomaticWorkStatus => RuntimeRequest::AutomaticWorkStatus,
         Action::AutomaticWorkResume => RuntimeRequest::AutomaticWorkResume,
+        Action::WorkspacePorts { repo } => RuntimeRequest::WorkspacePorts { repo },
+        Action::WorkspaceHostPorts { worktree } => RuntimeRequest::WorkspaceHostPorts { worktree },
         Action::HostMemory => RuntimeRequest::HostMemory,
         Action::HostPlatform => RuntimeRequest::HostPlatform,
         Action::EnvironmentDoctor { path } => RuntimeRequest::EnvironmentDoctor { path },
@@ -1661,4 +1673,15 @@ fn read_edit_text(path: &std::path::Path, pairing_stdin: bool, max: u64) -> Resu
         "Supply UTF-8 text up to {max} bytes without NUL bytes"
     );
     Ok(content)
+}
+
+#[cfg(test)]
+mod port_arguments {
+    use super::*;
+    #[test]
+    fn workspace_ports_accepts_a_catalog_id_starting_with_a_dash() {
+        let cli =
+            Cli::try_parse_from(["ruca-remote", "workspace-ports", "--repo", "-zExample"]).unwrap();
+        assert!(matches!(cli.query,Action::WorkspacePorts{repo:Some(id)} if id=="-zExample"));
+    }
 }

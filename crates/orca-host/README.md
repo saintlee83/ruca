@@ -528,6 +528,19 @@ Whole previews return `content` and `isBinary`. Recognized images, fonts and PDF
 
 The host checks the entry, target and authorized roots again before returning a response. When assembling a sequence of pages, compare size, modification time and change time on every page and restart the preview if any field differs. Each request opens its own snapshot.
 
+## Workspace TCP listeners
+
+Start `ruca-host --share-ports WORKTREE` with the exact registered checkout that may expose listener observations. Repeat the option for additional checkouts. A runtime pairing can use either command directly or via `ruca-remote --ssh HOST --pairing-file LINK`.
+
+| After `ruca-remote --pairing-file LINK` | Result |
+| --- | --- |
+| `workspace-host-ports --worktree WORKTREE` | `workspacePorts.scanHost` returns `platform`, `scannedAt`, `ports` and the execution host ID `local` relative to this server. |
+| `workspace-ports [--repo REPO_ID]` | `workspacePorts.scan` returns rows across the owner's port grants. The optional catalog repo ID restricts the result. |
+
+Rows identify the listening PID, port, bound and connect addresses, and the selected worktree. Wildcard binds use `localhost` as their connect host. The protocol hint comes from the port number. The host compares two OS snapshots, filters by its own account and visible worktree cwd, and verifies the catalog registration, checkout identity and protected directories before returning results. Empty successful scans return `ports: []`. An unavailable OS observer adds `unavailableReason`. Limits are 16 worktree grants, one active scan and 512 response rows. Re-registering a removed project requires a new grant.
+
+On macOS and Linux the observer uses `lsof`. On Windows it uses the IPv4/IPv6 TCP owner tables and checks the Windows user and process cwd on local disks. Mobile credentials have no port scan grant. This read-only API omits external and container rows, process command lines and terminal-advertised URLs. The local owner CLI retains its `ruca ports list` and loopback HTTP check.
+
 ## Saved runtime environments and workspace references
 
 Save the runtime pairing file with `ruca environment add lab --pairing-file /private/lab.link --ssh lab-host`. Use `ruca-remote status --environment lab` or `ruca-remote worktrees --environment lab`. The saved host public key is checked every time. Inspect the configuration with `ruca environment show lab` and update it with `ruca environment edit lab --ssh new-alias` or `--direct`. Replacing a pairing file requires the same host key.

@@ -33,7 +33,7 @@ clap = { version = "4", features = ["derive"] }
 futures-util = { version = "0.3", features = ["sink"] }
 libsodium-rs = "0.3.1"
 orca-transport = { path = "../orca-transport" }
-orca-workspace = { workspace = true, features = ["hook-sources"] }
+orca-workspace = { workspace = true, features = ["hook-sources","ports"] }
 rusqlite.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

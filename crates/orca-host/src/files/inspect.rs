@@ -89,6 +89,31 @@ fn nested(share: &Share, store: &Store) -> Result<Vec<Handle>, Fault> {
         .map_err(|_| DENIED)
 }
 
+/// Match an OS-observed cwd against the same protected directory handles as file inspection.
+pub(crate) fn observed_cwd_filter<'a>(
+    store: &Store,
+    share: &'a Share,
+    protected: &'a [Handle],
+) -> Result<impl Fn(&Path) -> bool + 'a, Fault> {
+    let scope = Scope {
+        share,
+        nested: nested(share, store)?,
+        protected,
+    };
+    Ok(move |path: &Path| {
+        let Ok(suffix) = path.strip_prefix(&share.path) else {
+            return false;
+        };
+        let parts: Option<Vec<_>> = suffix
+            .iter()
+            .map(|part| part.to_str().filter(|s| valid_edit_name(s)))
+            .collect();
+        parts.is_some_and(|parts| {
+            parts.len() <= 64 && scope.directory(&parts).is_ok_and(|dir| dir.is_some())
+        })
+    })
+}
+
 fn parts(path: &str) -> Result<Vec<&str>, Fault> {
     let parts: Vec<_> = path.split(['/', '\\']).collect();
     if path.len() > 4096 || parts.len() > 64 || parts.iter().any(|s| !valid_edit_name(s)) {

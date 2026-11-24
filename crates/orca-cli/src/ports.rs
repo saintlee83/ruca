@@ -1,12 +1,10 @@
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod target;
-#[cfg(windows)]
-mod windows;
 use crate::print;
 use crate::resolve_workspace;
 use clap::{Args, Subcommand};
 use orca_workspace::Store;
-use serde::Serialize;
+use orca_workspace::ports::{self, Listener};
 use std::{collections::BTreeSet, io, net::SocketAddr, path::PathBuf};
 
 #[derive(Args)]
@@ -41,19 +39,19 @@ impl Options {
         let (_, w) = resolve_workspace(store, &self.worktree)?;
         #[cfg(unix)]
         {
-            local::run(&w.path, self.action, output)
+            local::run(store, &w.path, self.action, output)
         }
         #[cfg(windows)]
-        windows::run(store, &w.path, self.action, output)
+        match self.action {
+            Action::List => print_list(output, &ports::list(store, &w.path, None)?),
+            Action::Check { pid, port } => {
+                let (addr, line) = ports::check(store, &w.path, pid, port, |path| {
+                    Ok(resolve_workspace(store, path)?.1.path)
+                })?;
+                print_status(output, pid, addr, &line)
+            }
+        }
     }
-}
-
-#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
-struct Listener {
-    pid: u32,
-    port: u16,
-    address: String,
-    cwd: PathBuf,
 }
 
 fn print_list(output: bool, rows: &BTreeSet<Listener>) -> io::Result<()> {
@@ -64,26 +62,6 @@ fn print_list(output: bool, rows: &BTreeSet<Listener>) -> io::Result<()> {
         rows.iter()
             .map(|v| format!("{}:{} (PID {})", v.address, v.port, v.pid)),
     )
-}
-
-async fn http_status_line(
-    mut socket: tokio::net::TcpStream,
-    addr: SocketAddr,
-) -> io::Result<Vec<u8>> {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-    socket
-        .write_all(
-            format!("HEAD / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
-        )
-        .await?;
-    let mut line = Vec::new();
-    BufReader::new(socket.take(2048))
-        .read_until(b'\n', &mut line)
-        .await?;
-    if !line.ends_with(b"\n") {
-        return Err(io::Error::other("Missing or oversized HTTP status line"));
-    }
-    Ok(line)
 }
 
 fn print_status(output: bool, pid: u32, addr: SocketAddr, line: &[u8]) -> io::Result<()> {
@@ -104,117 +82,16 @@ mod local {
     use super::*;
 
     use std::{
-        collections::{BTreeMap, BTreeSet},
-        ffi::OsStr,
         net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-        os::unix::ffi::OsStrExt,
         path::Path,
-        process::Stdio,
         time::Duration,
     };
-    use tokio::{io::AsyncReadExt, net::TcpStream};
-
-    fn record(data: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
-        data.split(|&b| b == 0).filter_map(|f| {
-            let f = f.strip_prefix(b"\n").unwrap_or(f);
-            let (field, data) = f.split_first()?;
-            Some((*field, data))
-        })
-    }
-    async fn lsof(args: &[&str]) -> io::Result<Vec<u8>> {
-        let mut child = tokio::process::Command::new("lsof")
-            .args(["-w", "-nP", "-a"])
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
-        let pipe = child.stdout.take().expect("piped lsof output");
-        let query = async {
-            let mut data = Vec::new();
-            pipe.take(8 * 1024 * 1024 + 1)
-                .read_to_end(&mut data)
-                .await?;
-            if data.len() > 8 * 1024 * 1024 {
-                return Err(io::Error::other("Listening process snapshot exceeds 8 MiB"));
-            }
-            let status = child.wait().await?;
-            if !(status.success() || status.code() == Some(1) && data.is_empty()) {
-                return Err(io::Error::other(format!("lsof failed with {status}")));
-            }
-            Ok(data)
-        };
-        tokio::time::timeout(Duration::from_secs(8), query)
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "lsof request timed out"))?
-    }
-    pub(super) async fn processes(root: &Path, uid: &str) -> io::Result<BTreeMap<u32, PathBuf>> {
-        let dirs = lsof(&["-u", uid, "-d", "cwd", "-F0pn"]).await?;
-        let mut cwd = BTreeMap::new();
-        let mut current = None;
-        for (field, v) in record(&dirs) {
-            match field {
-                b'p' => {
-                    current = std::str::from_utf8(v)
-                        .ok()
-                        .and_then(|v| v.parse::<u32>().ok())
-                }
-                b'n' => {
-                    if let Some(pid) = current {
-                        let dir = Path::new(OsStr::from_bytes(v));
-                        if dir.starts_with(root) {
-                            cwd.insert(pid, dir.to_owned());
-                        }
-                    }
-                }
-                _ => (),
-            }
-        }
-        Ok(cwd)
-    }
-    async fn list(root: &Path) -> io::Result<BTreeSet<Listener>> {
-        let uid = unsafe { libc::getuid() }.to_string();
-        let cwd = processes(root, &uid).await?;
-        let pids: Vec<_> = cwd.keys().map(ToString::to_string).collect();
-        let mut rows = BTreeSet::new();
-        for group in pids.chunks(128) {
-            let pids = group.join(",");
-            let data = lsof(&["-p", &pids, "-u", &uid, "-iTCP", "-sTCP:LISTEN", "-F0pn"]).await?;
-            let mut selected = None;
-            for (field, v) in record(&data) {
-                match field {
-                    b'p' => {
-                        selected = std::str::from_utf8(v)
-                            .ok()
-                            .and_then(|v| v.parse::<u32>().ok())
-                    }
-                    b'n' => {
-                        if let Some((pid, dir)) =
-                            selected.and_then(|p| cwd.get(&p).map(|dir| (p, dir)))
-                            && let Some((host, port)) =
-                                std::str::from_utf8(v).ok().and_then(|v| v.rsplit_once(':'))
-                            && let Ok(port) = port.parse::<u16>()
-                        {
-                            rows.insert(Listener {
-                                pid,
-                                port,
-                                address: host.trim_matches(['[', ']']).to_owned(),
-                                cwd: dir.clone(),
-                            });
-                        }
-                    }
-                    _ => (),
-                }
-            }
-        }
-        Ok(rows)
-    }
-    pub(super) fn run(root: &Path, action: Action, output: bool) -> io::Result<()> {
+    use tokio::net::TcpStream;
+    pub(super) fn run(store: &Store, root: &Path, action: Action, output: bool) -> io::Result<()> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let rows = || runtime.block_on(list(root));
+        let rows = || ports::list(store, root, None);
         match action {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Action::Stop { pid, port } => {
@@ -271,7 +148,7 @@ mod local {
                     let (socket, addr) = connected.ok_or_else(|| {
                         io::Error::other("Loopback listener did not accept a connection")
                     })?;
-                    let line = http_status_line(socket, addr).await?;
+                    let line = ports::http_status_line(socket, addr).await?;
                     Ok::<_, io::Error>((addr, line))
                 };
                 let (addr, line) = runtime
@@ -292,8 +169,7 @@ pub fn processes(root: &std::path::Path, output: bool) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let uid = unsafe { libc::getuid() }.to_string();
-    let processes = runtime.block_on(local::processes(root, &uid))?;
+    let processes = runtime.block_on(ports::processes(root))?;
     let rows: Vec<_> = processes
         .iter()
         .map(|(pid, cwd)| serde_json::json!({"pid":pid,"cwd":cwd.to_string_lossy()}))

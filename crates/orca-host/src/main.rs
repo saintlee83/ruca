@@ -13,6 +13,7 @@ mod memory;
 mod nested_worktrees;
 mod peer_box;
 mod peer_mail;
+mod ports;
 mod relay;
 mod repo_settings;
 mod shares;
@@ -189,6 +190,9 @@ struct Args {
     /// Watch visible file metadata under one worktree-relative directory (use . for the root).
     #[arg(long, value_names = ["WORKTREE", "DIRECTORY"], num_args = 2)]
     watch_files: Vec<PathBuf>,
+    /// Share the current user's TCP listeners in this exact registered worktree with runtime clients.
+    #[arg(long, value_name = "WORKTREE")]
+    share_ports: Vec<PathBuf>,
     /// Permit bounded byte-range reads in this registered worktree. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_binary_files: Vec<PathBuf>,
@@ -322,6 +326,7 @@ struct Host {
     share_chat_attachments: Vec<uuid::Uuid>,
     sparse_edits: repo_settings::Grants,
     base_edits: repo_settings::Grants,
+    port_scans: ports::Grants,
     diagnostics: shares::Shares,
     removal_previews: nested_worktrees::Previews,
     detected_worktrees: repo_settings::Grants,
@@ -996,6 +1001,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.removal_previews.query(&worker.store, &params);
                 }
+                if matches!(
+                    method.as_str(),
+                    "workspacePorts.scan" | "workspacePorts.scanHost"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.port_scans.scan(&worker.store, &method, &params);
+                }
                 if method == "environment.doctor" {
                     if caller.is_some() || worker.diagnostics.is_empty() {
                         return Err(shares::DENIED);
@@ -1567,6 +1581,7 @@ async fn serve_host(
     credentials.extend(ssh_moves.credentials().map(Some));
     let credentials = credentials.as_slice();
     let watches = files::watch::Grants::open(&store, &args.watch_files, credentials)?;
+    let port_scans = ports::Grants::open(&store, &args.share_ports, credentials)?;
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
     let detected_worktrees =
         repo_settings::Grants::open(&store, &args.share_detected_worktrees, credentials)?;
@@ -1697,6 +1712,7 @@ async fn serve_host(
             .then(memory::Memory::new)
             .transpose()?,
         diagnostics,
+        port_scans,
         removal_previews,
         detected_worktrees,
         share_references: args.share_references,
