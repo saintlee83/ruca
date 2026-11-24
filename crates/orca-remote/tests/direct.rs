@@ -193,3 +193,101 @@ async fn jira_cli_outputs_only_correlated_events_and_fails_on_incomplete_transfe
     }
     Ok(())
 }
+
+#[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
+#[tokio::test]
+async fn ssh_terminal_create_checks_destination_approval_before_sending_the_mutation() -> Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let host = KeyPair::generate();
+    let dir = tempfile::tempdir()?;
+    let pairing = dir.path().join("runtime.link");
+    let wire = json!({"v":2,"scope":"runtime","endpoint":format!("ws://{}",listener.local_addr()?),
+        "publicKeyB64":STANDARD.encode(host.public_key.as_bytes()),"deviceToken":"test-only"});
+    std::fs::write(&pairing, link(&wire))?;
+    // Isolate the CLI transport using its loopback-only stdio bridge in place of OpenSSH.
+    let ssh = dir.path().join("ssh");
+    std::fs::write(
+        &ssh,
+        r#"#!/bin/sh
+while [ "$#" -gt 1 ]; do
+    if [ "$1" = "-W" ]; then exec "$RUCA_TEST_REMOTE" wsl-stdio "$2"; fi
+    shift
+done
+exit 1
+"#,
+    )?;
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700))?;
+    let binary = env!("CARGO_BIN_EXE_ruca-remote");
+    let id = uuid::Uuid::new_v4().to_string();
+    for approved in [false, true] {
+        let mut cmd = tokio::process::Command::new(binary);
+        cmd.env("PATH", dir.path())
+            .env("RUCA_TEST_REMOTE", binary)
+            .kill_on_drop(true)
+            .arg("--pairing-file")
+            .arg(&pairing)
+            .args([
+                "--ssh",
+                "test-target",
+                "terminal-create",
+                "/example",
+                "--request-id",
+                &id,
+            ]);
+        let peer = async {
+            let (mut ws, mut session, request) = accept_request(&listener, &host).await?;
+            assert_eq!(request["method"], "status.get");
+            let caps = if approved {
+                vec![orca_transport::catalog::APPROVED_TERMINAL_CREATE]
+            } else {
+                Vec::new()
+            };
+            let response = |req: &Value, result: Value| json!({"id":req["id"],"ok":true,"_meta":{"runtimeId":"test-host"},"result":result});
+            ws.send(Message::text(session.seal_text(
+                &response(&request, json!({"capabilities":caps})).to_string(),
+            )?))
+            .await?;
+            if approved {
+                let cipher = ws.next().await.unwrap()?.into_text()?;
+                let request: Value = serde_json::from_str(&session.open_text(&cipher)?)?;
+                assert_eq!(request["method"], "terminal.create");
+                assert_eq!(
+                    request["params"],
+                    json!({"worktree":"/example","clientMutationId":id})
+                );
+                ws.send(Message::text(session.seal_text(
+                    &response(&request, json!({"ptyId":id})).to_string(),
+                )?))
+                .await?;
+            } else {
+                assert!(!matches!(ws.next().await, Some(Ok(Message::Text(_)))));
+            }
+            anyhow::Ok(())
+        };
+        let (output, result) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            tokio::join!(cmd.output(), peer)
+        })
+        .await?;
+        result?;
+        let output = output?;
+        assert_eq!(
+            output.status.success(),
+            approved,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if approved {
+            assert_eq!(
+                serde_json::from_slice::<Value>(&output.stdout)?["result"]["ptyId"],
+                id
+            );
+        } else {
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("operator-approved PTY launch")
+            );
+        }
+    }
+    Ok(())
+}
