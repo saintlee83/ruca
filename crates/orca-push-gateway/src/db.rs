@@ -246,7 +246,7 @@ impl Store {
         tx.execute("DELETE FROM devices WHERE id=?", [id])?;
         if share > 0 {
             let stamp = now();
-            let payload = json!({"kind":"badge","badge":0,"notificationEpoch":format!("removed:{id}"),"notificationSeq":0,"source":"agent-task-complete","agentState":null,"title":"Orca","body":""});
+            let payload = json!({"kind":"badge","badge":0,"notificationEpoch":format!("removed:{id}"),"notificationSeq":0,"source":"agent-task-complete","agentState":null,"title":"ruca","body":""});
             tx.execute("INSERT INTO jobs(device,notification,due,expires) SELECT id,?,?,? FROM devices WHERE token=? AND platform='ios' AND dead=0 AND updated>? LIMIT 1",params![payload.to_string(),stamp,stamp+NOTIFICATION_TTL_SECONDS*1000,token,stamp.saturating_sub(REGISTRATION_LEASE_MS)])?;
         }
         tx.commit()?;
