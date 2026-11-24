@@ -5,10 +5,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::Command,
-};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 const FAILED: Fault = (
     "formatter_failed",
@@ -42,31 +39,6 @@ async fn drain(
     }
 }
 
-#[cfg(unix)]
-struct Group(rustix::process::Pid);
-#[cfg(unix)]
-impl Group {
-    fn stop(&self) {
-        let _ = rustix::process::kill_process_group(self.0, rustix::process::Signal::KILL);
-    }
-    async fn exit(&self) -> Result<bool, Fault> {
-        use rustix::process::{WaitId, WaitIdOptions as W, waitid};
-        loop {
-            // Leave the leader unreaped until its descendants have been terminated: the PGID stays pinned.
-            match waitid(WaitId::Pid(self.0), W::EXITED | W::NOHANG | W::NOWAIT) {
-                Ok(Some(status)) => {
-                    self.stop();
-                    return Ok(status.exit_status() == Some(0));
-                }
-                Ok(None) | Err(rustix::io::Errno::INTR) => {
-                    tokio::time::sleep(Duration::from_millis(10)).await
-                }
-                Err(_) => return Err(FAILED),
-            }
-        }
-    }
-}
-
 pub(super) async fn run(
     program: &Path,
     cwd: &Path,
@@ -74,18 +46,7 @@ pub(super) async fn run(
     args: &[String],
     input: &str,
 ) -> Result<String, Fault> {
-    #[cfg(windows)]
-    let mut command = {
-        let mut cmd = Command::new(std::env::current_exe().map_err(|_| FAILED)?);
-        cmd.arg("--ruca-format-worker").arg(program);
-        cmd
-    };
-    #[cfg(unix)]
-    let mut command = {
-        let mut cmd = Command::new(program);
-        cmd.process_group(0);
-        cmd
-    };
+    let mut command = crate::child_tree::command(program).map_err(|_| FAILED)?;
     command
         .args(args)
         .current_dir(cwd)
@@ -115,14 +76,9 @@ pub(super) async fn run(
     let stdout = child.stdout.take().ok_or(FAILED)?;
     let stderr = child.stderr.take().ok_or(FAILED)?;
     #[cfg(unix)]
-    let group = Group(
-        child
-            .id()
-            .and_then(|id| rustix::process::Pid::from_raw(id as i32))
-            .ok_or(FAILED)?,
-    );
+    let group = crate::child_tree::Group::of(&child).map_err(|_| FAILED)?;
     #[cfg(unix)]
-    let exit = group.exit();
+    let exit = async { group.exit().await.map_err(|_| FAILED) };
     #[cfg(windows)]
     let exit = async { child.wait().await.map(|s| s.success()).map_err(|_| FAILED) };
     let count = AtomicUsize::new(0);
@@ -157,20 +113,4 @@ pub(super) async fn run(
     let _ = child.start_kill();
     let _ = child.wait().await;
     result
-}
-
-// The supervisor joins its own kill-on-close job *before* starting the approved executable.
-// Terminating this process on timeout consequently terminates the formatter and its descendants.
-#[cfg(windows)]
-pub(crate) fn run_worker() -> anyhow::Result<bool> {
-    let mut args = std::env::args_os().skip(1);
-    if args.next().is_none_or(|arg| arg != "--ruca-format-worker") {
-        return Ok(false);
-    }
-    let program = args
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("Missing formatter executable"))?;
-    orca_sessions::bind_process_tree()?;
-    let status = std::process::Command::new(program).args(args).status()?;
-    std::process::exit(if status.success() { 0 } else { 1 })
 }

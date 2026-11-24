@@ -816,3 +816,112 @@ async fn a_granted_ssh_label_preserves_address_connection_id_and_removal_label()
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn login_shell_refresh_reuses_the_selected_path_and_keeps_old_clients_compatible()
+-> Result<()> {
+    use super::peer::Peer;
+    use std::os::unix::fs::PermissionsExt;
+    let data = tempdir()?;
+    let home = data.path();
+    let seed = home.join("seed");
+    let login = home.join("login");
+    for d in [&seed, &login] {
+        fs::create_dir(d)?;
+    }
+    let runnable = |path: &Path, script: &str| -> Result<()> {
+        fs::write(path, script)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        Ok(())
+    };
+    let shell = home.join("bash");
+    let mode = home.join("mode");
+    runnable(
+        &shell,
+        r#"#!/bin/sh
+test "$RUCA_SHELL_PATH_PROBE" = "1" && test "$1" = "-lic" || exit 2
+if test -f "$MODE"; then exit 3; fi
+printf 'banner\n\000RUCA_PATH\000%s:%s:relative:%s\000' "$LOGIN" "$LOGIN" "$PATH"
+"#,
+    )?;
+    for (dir, name) in [(&seed, "codex"), (&login, "cbc")] {
+        runnable(&dir.join(name), "#!/bin/sh\nexit 33\n")?;
+    }
+    let link = home.join("link");
+    let mobile = home.join("phone");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.arg("--share-host-diagnostics")
+        .arg("--agent-login-shell")
+        .arg(&shell)
+        .env("PATH", &seed)
+        .env("HOME", home)
+        .env("LOGIN", &login)
+        .env("MODE", &mode);
+    let _host = start_command(cmd, home, "127.0.0.1:0", &link, Some(&mobile), &[])?;
+    let mut peer = Peer::open(&link).await?;
+    let report = json!({"includePathReport":true,"userInitiated":true});
+    let refresh = "preflight.refreshAgents";
+    let current = "preflight.installedAgents";
+    assert_eq!(
+        peer.call(current, json!({})).await?["result"]["agents"],
+        json!(["codex"])
+    );
+    let first = peer.call(refresh, report.clone()).await?;
+    assert_eq!(
+        first["result"],
+        json!({"agents":["codebuddy","codex"],"addedPathSegments":[login],"shellHydrationOk":true,"pathSource":"shell_hydrate","pathFailureReason":"none"})
+    );
+    assert_eq!(
+        peer.call(current, json!({})).await?["result"]["agents"],
+        first["result"]["agents"]
+    );
+    assert_eq!(
+        peer.call(refresh, json!({"userInitiated":true})).await?["result"],
+        first["result"]["agents"]
+    );
+    assert_eq!(
+        peer.call(refresh, report.clone()).await?["result"]["addedPathSegments"],
+        json!([])
+    );
+    assert_eq!(
+        peer.call(
+            refresh,
+            json!({"repoId":"missing","includePathReport":true})
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(refresh, json!({"shell":"/bin/sh"})).await?["error"]["code"],
+        "invalid_params"
+    );
+    fs::write(mode, b"fail")?;
+    let failed = peer.call(refresh, report.clone()).await?;
+    assert_eq!(failed["result"]["pathFailureReason"], "spawn_error");
+    assert_eq!(failed["result"]["agents"], json!(["codex"]));
+    fs::rename(&shell, home.join("old-shell"))?;
+    runnable(&shell, "#!/bin/sh\nexit 0\n")?;
+    assert_eq!(
+        peer.call(refresh, report.clone()).await?["result"]["pathFailureReason"],
+        "spawn_error"
+    );
+    let mut phone = Peer::authenticate(
+        orca_transport::offer::ParsedOffer::read_for(fs::File::open(&mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    assert_eq!(
+        phone.call(refresh, report.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let other = home.join("no-shell");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.arg("--share-host-diagnostics").env("PATH", &seed);
+    let _off = start_command(cmd, home, "127.0.0.1:0", &other, None, &[])?;
+    assert_eq!(
+        Peer::open(&other).await?.call(refresh, report).await?["result"]["pathFailureReason"],
+        "no_shell"
+    );
+    Ok(())
+}

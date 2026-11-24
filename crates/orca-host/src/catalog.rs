@@ -245,14 +245,6 @@ pub(super) fn query(
     let p = params.as_object().ok_or(INVALID)?;
     match method {
         "host.platform" if p.is_empty() => Ok(json!({"platform":platform()})),
-        "preflight.refreshAgents" => {
-            if p.iter()
-                .any(|(key, value)| !(key == "userInitiated" && value.is_boolean()))
-            {
-                return Err(INVALID);
-            }
-            Ok(json!(orca_terminal::agents::installed_ids()))
-        }
         "ruca.host.terminalCapabilities" if p.is_empty() => {
             let unavailable = (
                 "inventory_unavailable",

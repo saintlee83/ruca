@@ -311,8 +311,13 @@ enum Action {
     },
     /// List agent IDs available on the host's PATH.
     HostAgents {
-        #[arg(long, conflicts_with_all=["worktree_id","repo_id","worktree_host_id"])]
+        #[arg(long)]
         refresh: bool,
+        #[command(flatten)]
+        scope: orca_remote::AgentScope,
+    },
+    /// Refresh launcher discovery and show where the executable search path came from.
+    RefreshAgents {
         #[command(flatten)]
         scope: orca_remote::AgentScope,
     },
@@ -1617,7 +1622,17 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::SessionTitles { agent, ids } => RuntimeRequest::SessionTitles { agent, ids },
         Action::BrowseServerDir { path } => RuntimeRequest::BrowseServerDir { path },
         Action::EnvironmentDoctor { path } => RuntimeRequest::EnvironmentDoctor { path },
-        Action::HostAgents { refresh: true, .. } => RuntimeRequest::DetectAgents { refresh: true },
+        Action::RefreshAgents { scope } => RuntimeRequest::RefreshWorkspaceAgents {
+            scope,
+            report: true,
+        },
+        Action::HostAgents {
+            refresh: true,
+            scope,
+        } => RuntimeRequest::RefreshWorkspaceAgents {
+            scope,
+            report: false,
+        },
         Action::HostAgents {
             refresh: false,
             scope,

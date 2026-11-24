@@ -231,6 +231,10 @@ pub enum RuntimeRequest {
         refresh: bool,
     },
     DetectWorkspaceAgents(AgentScope),
+    RefreshWorkspaceAgents {
+        scope: AgentScope,
+        report: bool,
+    },
     ProjectLaunchContext {
         repo: String,
     },
@@ -1022,6 +1026,14 @@ impl RuntimeRequest {
                     }
                 }
                 ("preflight.installedAgents", Some(params))
+            }
+            Self::RefreshWorkspaceAgents { scope, report } => {
+                let mut params = serde_json::json!(scope);
+                if report || params.as_object().is_some_and(|obj| !obj.is_empty()) {
+                    params["includePathReport"] = report.into();
+                }
+                params["userInitiated"] = true.into();
+                ("preflight.refreshAgents", Some(params))
             }
             Self::DetectWorkspaceAgents(scope) => {
                 ("preflight.detectAgents", Some(serde_json::json!(scope)))

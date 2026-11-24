@@ -16,7 +16,12 @@ fn native(share: &Share, store: &Store) -> Result<(), Fault> {
 }
 
 impl Shares {
-    pub fn project_launch_context(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+    pub fn project_launch_context(
+        &self,
+        store: &Store,
+        params: &Value,
+        inventory: &crate::agent_path::Inventory,
+    ) -> Result<Value, Fault> {
         let project = params
             .get("project")
             .and_then(Value::as_object)
@@ -53,7 +58,7 @@ impl Shares {
         };
         let (project, share) = select()?;
         native(share, store)?;
-        let agents = orca_terminal::agents::installed_ids();
+        let agents = inventory.ids();
         let (current, share) = select()?;
         if current != project {
             return Err(DENIED);
@@ -84,12 +89,7 @@ impl Shares {
         )
     }
 
-    pub fn installed_agents(
-        &self,
-        store: &Store,
-        params: &Value,
-        with_settings: bool,
-    ) -> Result<Value, Fault> {
+    pub fn agent_scope(&self, store: &Store, params: &Value) -> Result<Option<&Share>, Fault> {
         let fields = params.as_object().ok_or(INVALID)?;
         for (key, value) in fields {
             if !matches!(key.as_str(), "worktreeId" | "repoId" | "worktreeHostId")
@@ -113,37 +113,43 @@ impl Shares {
                 ));
             }
         }
-        let resolve = || -> Result<Option<&Share>, Fault> {
-            if tree.is_some() || repo.is_some() {
-                let share = self
-                    .0
-                    .iter()
-                    .find(|s| {
-                        let repo_id = s.id.split_once("::").map(|(repo, _)| repo);
-                        if repo.is_some() && repo_id != repo {
-                            return false;
+        if tree.is_some() || repo.is_some() {
+            let share = self
+                .0
+                .iter()
+                .find(|s| {
+                    let repo_id = s.id.split_once("::").map(|(repo, _)| repo);
+                    if repo.is_some() && repo_id != repo {
+                        return false;
+                    }
+                    match tree {
+                        None => true,
+                        Some(id) if id.starts_with("folder:") => {
+                            s.path == s.project
+                                && store.folder_registration(&s.path).is_ok_and(|r| {
+                                    Some(r.folder_workspace_id.as_str())
+                                        == id.strip_prefix("folder:")
+                                })
                         }
-                        match tree {
-                            None => true,
-                            Some(id) if id.starts_with("folder:") => {
-                                s.path == s.project
-                                    && store.folder_registration(&s.path).is_ok_and(|r| {
-                                        Some(r.folder_workspace_id.as_str())
-                                            == id.strip_prefix("folder:")
-                                    })
-                            }
-                            Some(id) => id.strip_prefix("worktree:").unwrap_or(id) == s.id,
-                        }
-                    })
-                    .ok_or(DENIED)?;
-                native(share, store)?;
-                Ok(Some(share))
-            } else {
-                Ok(None)
-            }
-        };
-        let grant = resolve()?;
-        let agents = orca_terminal::agents::installed_ids();
+                        Some(id) => id.strip_prefix("worktree:").unwrap_or(id) == s.id,
+                    }
+                })
+                .ok_or(DENIED)?;
+            native(share, store)?;
+            Ok(Some(share))
+        } else {
+            Ok(None)
+        }
+    }
+    pub fn installed_agents(
+        &self,
+        store: &Store,
+        params: &Value,
+        with_settings: bool,
+        inventory: &crate::agent_path::Inventory,
+    ) -> Result<Value, Fault> {
+        let grant = self.agent_scope(store, params)?;
+        let agents = inventory.ids();
         let result = if with_settings {
             let settings = store.agent_preferences().map_err(|_| {
                 (
@@ -156,7 +162,9 @@ impl Shares {
             json!(agents)
         };
         if let Some(share) = grant
-            && !resolve()?.is_some_and(|current| std::ptr::eq(current, share))
+            && !self
+                .agent_scope(store, params)?
+                .is_some_and(|current| std::ptr::eq(current, share))
         {
             return Err(DENIED);
         }

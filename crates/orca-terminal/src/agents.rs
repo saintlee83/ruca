@@ -263,15 +263,17 @@ pub fn installed_ids() -> Vec<&'static str> {
 /// List actual native launchers on absolute PATH directories without executing a discovery probe.
 pub fn installed() -> Vec<Agent> {
     env::var_os("PATH")
-        .map(|path| {
-            discover(
-                &path,
-                env::var_os("ORCA_OMP_FRESH_CONFIG")
-                    .as_deref()
-                    .map(Path::new),
-            )
-        })
+        .map(|path| installed_on(&path))
         .unwrap_or_default()
+}
+
+pub fn installed_on(path: &OsStr) -> Vec<Agent> {
+    discover(
+        path,
+        env::var_os("ORCA_OMP_FRESH_CONFIG")
+            .as_deref()
+            .map(Path::new),
+    )
 }
 
 #[cfg(all(test, unix))]

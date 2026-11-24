@@ -1,7 +1,9 @@
 mod activity;
+mod agent_path;
 mod artifacts;
 mod catalog;
 mod chat_upload;
+mod child_tree;
 mod devices;
 mod files;
 mod folders;
@@ -141,6 +143,9 @@ struct Args {
     /// Share local agent IDs and Windows shell availability with paired runtime clients.
     #[arg(long)]
     share_host_diagnostics: bool,
+    /// Allow an explicitly chosen login shell to refresh the shared agent inventory PATH.
+    #[arg(long, requires = "share_host_diagnostics", value_name = "SHELL")]
+    agent_login_shell: Option<PathBuf>,
     /// Share physical memory, CPU load and this headless host's resident memory history.
     #[arg(long)]
     share_runtime_memory: bool,
@@ -412,6 +417,7 @@ struct Host {
     memory: Option<Mutex<memory::Memory>>,
     share_host_targets: bool,
     share_host_diagnostics: bool,
+    agent_path: agent_path::Inventory,
     key: KeyPair,
     token: String,
     id: String,
@@ -732,6 +738,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             match (&mut presence, &caller) {
                 (Some(client), None) => client.query(&method, params),
                 _ => Err(shares::DENIED),
+            }
+        } else if method == "preflight.refreshAgents" {
+            if caller.is_some() || !worker.share_host_diagnostics {
+                Err(shares::DENIED)
+            } else {
+                agent_path::query(&worker, params).await
             }
         } else if matches!(
             method.as_str(),
@@ -1498,21 +1510,23 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return if method == "preflight.detectAgents" && params.get("project").is_some()
                     {
-                        worker
-                            .diagnostics
-                            .project_launch_context(&worker.store, &params)
+                        worker.diagnostics.project_launch_context(
+                            &worker.store,
+                            &params,
+                            &worker.agent_path,
+                        )
                     } else {
                         worker.diagnostics.installed_agents(
                             &worker.store,
                             &params,
                             method == "preflight.installedAgents",
+                            &worker.agent_path,
                         )
                     };
                 }
                 if matches!(
                     method.as_str(),
                     "ruca.host.terminalCapabilities"
-                        | "preflight.refreshAgents"
                         | "host.pwsh.isAvailable"
                         | "host.gitBash.isAvailable"
                 ) && (caller.is_some() || !worker.share_host_diagnostics)
@@ -1579,6 +1593,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         let caps = result["capabilities"].as_array_mut().unwrap();
                         if worker.share_host_diagnostics {
                             caps.push(json!("preflight.installedAgents.v1"));
+                            caps.push(json!("preflight.refreshAgents.report.v1"));
                             if !worker.diagnostics.is_empty() {
                                 caps.push(json!("preflight.detectAgents.project.v1"));
                             }
@@ -1863,7 +1878,7 @@ fn rpc_reply(runtime: &str, id: &str, answer: Result<Value, shares::Fault>) -> V
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     #[cfg(windows)]
-    if files::format::run_worker()? {
+    if child_tree::run_worker()? {
         return Ok(());
     }
     if orca_sessions::run_pty_worker_if_requested() {
@@ -2218,6 +2233,7 @@ async fn serve_host(
         ssh_additions,
         ssh_moves,
         share_host_diagnostics: args.share_host_diagnostics,
+        agent_path: agent_path::Inventory::open(args.agent_login_shell.as_deref())?,
         memory: args
             .share_runtime_memory
             .then(memory::Memory::new)

@@ -20,8 +20,6 @@ use std::{
 use tempfile::TempDir;
 use tokio::sync::Semaphore;
 mod process;
-#[cfg(windows)]
-pub(crate) use process::run_worker;
 
 // Allow an encrypted, base64-encoded frame containing up to the normal 4 MiB text payload.
 pub(crate) const FRAME: usize = 6 * 1024 * 1024;
