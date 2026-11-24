@@ -211,6 +211,46 @@ fn sparse_worktrees_use_a_pinned_base_and_keep_other_projects_unchanged() {
         )["refs"],
         json!(["refs/tags/baseline"])
     );
+    assert_eq!(
+        ok(r, &["worktree", "prepare-base", "--repo", "main"])["base"]["commit"],
+        base
+    );
+    git(&["branch", "offered", &base]);
+    let original_head = git(&["rev-parse", "HEAD"]);
+    git(&["remote", "add", "fixture", "."]);
+    let fetched = ok(
+        r,
+        &[
+            "worktree",
+            "prepare-base",
+            "--repo",
+            "main",
+            "--remote",
+            "fixture",
+            "--base",
+            "offered",
+        ],
+    );
+    assert_eq!(fetched["base"]["reference"], "refs/remotes/fixture/offered");
+    assert_eq!(fetched["base"]["commit"], base);
+    assert_eq!(git(&["rev-parse", "HEAD"]), original_head);
+    assert!(
+        !run(
+            r,
+            &[
+                "worktree",
+                "prepare-base",
+                "--repo",
+                "main",
+                "--remote",
+                "missing",
+                "--base",
+                "offered"
+            ]
+        )
+        .status
+        .success()
+    );
     let w = ok(
         r,
         &[
@@ -679,6 +719,10 @@ fn workspace_listeners_only_probe_a_listed_local_server() {
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(25));
         };
+        let data = ok(r, &["worktree", "ps", "--worktree", "app"]);
+        let rows = data["processes"].as_array().unwrap();
+        assert!(rows.iter().any(|row| row["pid"] == child.id()));
+        assert!(!rows.iter().any(|row| row["pid"] == std::process::id()));
         let data = ok(r, &["ports", "list", "--worktree", "app"]);
         assert!(
             data["listeners"]

@@ -50,6 +50,26 @@ impl Store {
         }
         Ok(c.repo_settings.get(&p.path).cloned().unwrap_or_default())
     }
+
+    pub fn prepare_worktree_base(
+        &self,
+        repo: &Path,
+        base: Option<&str>,
+        remote: Option<&str>,
+    ) -> io::Result<(String, String)> {
+        let project = self.get(repo)?;
+        let settings = self.repo_settings(&project.path)?;
+        let name = if let Some(remote) = remote {
+            let branch = base.ok_or_else(|| invalid("Choose the remote branch to fetch"))?;
+            crate::index::remote::fetch_base(&project.path, remote, branch)?
+        } else {
+            base.or(settings.base_ref.as_deref())
+                .unwrap_or("HEAD")
+                .to_owned()
+        };
+        let commit = resolve_base(&project, &name)?;
+        Ok((name, commit))
+    }
     pub fn set_base(&self, path: &Path, name: Option<&str>) -> io::Result<Settings> {
         self.change_catalog(|c| {
             let p = &c.projects[project_index(&c.projects, path)?];

@@ -1,13 +1,13 @@
 # ruca의 남은 기능
 
-**앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 10종은 전용 진입점을 찾지 못했고, 69종은 추가 구현이 필요하며, 8종은 아래에 정의한 범위로 사용할 수 있습니다. 3종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 79종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
+**앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 10종은 전용 진입점을 찾지 못했고, 70종은 추가 구현이 필요하며, 8종은 아래에 정의한 범위로 사용할 수 있습니다. 2종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 80종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
 원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 48개, 동일 이름의 분기가 없는 것은 1,111개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
 ## 계산 기준
 
 - 작업 표의 분모는 아래에 결과와 경계를 명시한 **130개 사용자 작업 묶음**입니다. 한 행은 사용자가 달성하려는 한 종류의 결과이며 여러 명령·RPC를 포함할 수 있습니다. 모든 원본 사용자 작업의 총수는 알려져 있지 않습니다.
-- 표에 배정한 원본 RPC 이름은 1,159개입니다. RPC 하나는 한 행에만 배정합니다. 미확인 행과 미배정 이름을 합쳐 99개 이름의 기능 대응을 보류했습니다. 정확한 이름은 JSON의 `unassessed_method_names`에 있습니다. 전체 행 중 25개는 RPC 밖 원본 경로로 확인한 작업이며, 그중 7개가 클라우드 운영입니다.
+- 표에 배정한 원본 RPC 이름은 1,159개입니다. RPC 하나는 한 행에만 배정합니다. 미확인 행과 미배정 이름을 합쳐 93개 이름의 기능 대응을 보류했습니다. 정확한 이름은 JSON의 `unassessed_method_names`에 있습니다. 전체 행 중 25개는 RPC 밖 원본 경로로 확인한 작업이며, 그중 7개가 클라우드 운영입니다.
 - **비앱**은 GUI 없이 수행하는 프로젝트·호스트·서비스 작업입니다. **공용**은 CLI를 포함해 앱·장치·원격 호스트가 같은 상태 또는 표시 대상을 이용하는 작업입니다. **앱**은 창·화면 자체가 결과인 작업입니다. 판단할 근거가 부족한 이름은 별도로 보류합니다.
 - **제공**은 해당 행에서 정의한 결과를 수행할 수 있다는 뜻입니다. **일부**는 지원되는 부분과 남은 부분을 함께 적습니다. **미제공**은 Rust 포크의 공개 진입점에서 그 작업을 찾지 못했다는 뜻입니다. **미확인**은 의미·옵션·호스트별 동등성을 확정할 근거가 부족한 경우입니다.
 - 외부 프로그램을 임의로 실행할 수 있는 셸, 공급자의 자체 CLI나 OAuth, 선언된 이벤트 이름만으로 포크가 그 서비스를 구현했다고 세지 않습니다. 연결된 테스트는 해당 경로의 근거입니다. 이 생성기는 제품 통합 테스트를 재실행하지 않습니다.
@@ -16,17 +16,17 @@
 
 | 범위 | 제공 | 일부 | 미제공 | 미확인 | 작업 수 |
 | --- | --- | --- | --- | --- | --- |
-| 비앱 | 8 | 69 | 10 | 3 | 90 |
+| 비앱 | 8 | 70 | 10 | 2 | 90 |
 | 공용 | 0 | 7 | 8 | 6 | 21 |
 | 앱 | 4 | 8 | 6 | 1 | 19 |
 | 미판정 | 0 | 0 | 0 | 0 | 0 |
-| 합계 | 12 | 84 | 24 | 10 | 130 |
+| 합계 | 12 | 85 | 24 | 9 | 130 |
 
 ### 비앱 작업의 영역별 잔여 수
 
 | 영역 | 조사한 비앱 작업 | 미제공 | 일부 | 미확인 |
 | --- | --- | --- | --- | --- |
-| 프로젝트·워크트리·파일 | 15 | 0 | 13 | 1 |
+| 프로젝트·워크트리·파일 | 15 | 0 | 14 | 0 |
 | Git과 호스팅 서비스 | 25 | 0 | 22 | 0 |
 | 에이전트·터미널·봇 | 27 | 3 | 23 | 1 |
 | 호스트·개발 도구·배포 | 16 | 4 | 11 | 1 |
@@ -56,7 +56,7 @@
 | 파일 업로드·청크 저장·바이너리 전송 | 비앱 | 일부 | 별도 바이너리 읽기 권한으로 파일을 청크 단위로 조회한다. 청크 쓰기·업로드 확정·취소가 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1551) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` |
 | 터미널 산출물·채팅 이미지·문서 미리보기 전송 | 공용 | 미제공 | 일반 파일 읽기와 별개인 산출물 경로·권한·미리보기 계약이 없다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1565) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` |
 | 프로젝트·워크트리 정렬·표시·활성 상태 설정 | 공용 | 일부 | 로컬 프로젝트 정렬, 워크트리별 순서·이름·메모·고정·읽음·상태 저장과 활성 작업공간 선택을 지원한다. 원본 전체 표시 속성과 원격 동기화가 남아 있다. | [원본 RPC 7](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2014) · `crates/orca-cli/tests/projects.rs` · `crates/orca-desktop/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
-| 워크트리 생성 전 준비와 백그라운드 활동 점검 | 비앱 | 미확인 | 기본 워크트리와 PTY 관리는 있다. 이러한 원본 준비·정리 의미를 각각 입증할 근거는 부족하다. | [원본 RPC 6](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2230) · `crates/orca-cli/tests/workflow.rs` · [orca-sessions](../crates/orca-sessions/README.md) |
+| 워크트리 생성 전 준비와 백그라운드 활동 점검 | 비앱 | 일부 | 새 워크트리의 기준 ref·커밋을 확인하고 지정한 원격 브랜치 하나를 가져온다. Unix에서는 이 체크아웃에서 실행 중인 소유자 프로세스를 조회한다. 원본의 수면·봇 홈 반납·누락 터미널 정리는 남아 있다. | [원본 RPC 6](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2230) · `crates/orca-cli/tests/workflow.rs` · [orca-sessions](../crates/orca-sessions/README.md) |
 | 서버 경로·문서 목록·텍스트 포맷과 열기·미리보기 | 공용 | 일부 | 허가된 워크트리의 경로 존재 확인, 재귀 파일·Markdown 문서 목록과 텍스트 미리보기를 지원한다. 서버 전체 탐색·서식 변환·UI 열기가 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1550) · [orca-host](../crates/orca-host/README.md) · `crates/orca-desktop/src/main.rs` |
 
 ### Git과 호스팅 서비스
@@ -279,8 +279,8 @@
 | `webhooks` | 11 | 0 | 11 | 0 |
 | `workspaceCleanup` | 7 | 0 | 7 | 1 |
 | `workspacePorts` | 5 | 0 | 5 | 0 |
-| `worktree` | 24 | 2 | 22 | 6 |
-| 합계 | 1159 | 48 | 1111 | 99 |
+| `worktree` | 24 | 2 | 22 | 0 |
+| 합계 | 1159 | 48 | 1111 | 93 |
 
 ## 재현
 

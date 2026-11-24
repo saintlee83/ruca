@@ -143,6 +143,28 @@ fn tracking(path: &Path, name: &str) -> io::Result<(Option<String>, Option<Strin
     Ok((remote, merge))
 }
 
+pub(crate) fn fetch_base(path: &Path, remote: &str, branch: &str) -> io::Result<String> {
+    checkout(path)?;
+    validate_remote(path, remote, false)?;
+    git::check_branch(path, branch)?;
+    let reference = format!("refs/remotes/{remote}/{branch}");
+    let refspec = format!("refs/heads/{branch}:{reference}");
+    run(
+        path,
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--refmap=",
+            "--",
+            remote,
+            &refspec,
+        ],
+    )?;
+    Ok(reference)
+}
+
 pub fn transfer(
     path: &Path,
     op: Operation,

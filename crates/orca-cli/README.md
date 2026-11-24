@@ -412,3 +412,7 @@ ruca gitlab issue attach '#42' ./build.log
 ## 브랜치 스택과 호스팅 리뷰
 
 `ruca review plan --base main part-one part-two`는 `main → part-one → part-two` 순서로 각 쌍의 커밋 ID, 앞선·뒤처진 커밋 수, 로컬 브랜치가 마지막으로 가져온 origin ref와 일치하는지를 보여 줍니다. `ruca review create --base main --head part-one --title "..." --body-file review.md`는 두 브랜치를 게시한 후 GitHub PR 또는 GitLab MR을 만듭니다. 여러 단계의 스택은 한 쌍씩 만들 수 있습니다. [GitLab MR 생성 API](https://docs.gitlab.com/api/merge_requests/#create-merge-request)
+
+`ruca worktree ps --worktree PATH` lists the current user’s process IDs and working directories inside a registered checkout on macOS and Linux with `lsof`. It includes processes in subdirectories. The list is a snapshot.
+
+`ruca worktree prepare-base --repo PATH` prints the effective local ref and its commit before creating a checkout. Use `--base BRANCH --remote NAME` to fetch that branch from a configured Git remote into its remote-tracking ref. Pass the returned commit to `ruca worktree create --base COMMIT` to use the reviewed version.

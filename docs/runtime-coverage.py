@@ -78,7 +78,7 @@ HP|공유 파일 복사·이름 변경·삭제와 내용 검색·감시|files:co
 HP|파일 업로드·청크 저장·바이너리 전송|files:commitUpload,readChunk,replaceWithUpload,saveAbort,saveBegin,saveChunk,saveCommit,writeBase64,writeBase64Chunk|host,paired|별도 바이너리 읽기 권한으로 파일을 청크 단위로 조회한다. 청크 쓰기·업로드 확정·취소가 남아 있다.
 SN|터미널 산출물·채팅 이미지·문서 미리보기 전송|files:readChatImage,readDocPreview*,*TerminalArtifact*,resolveTerminalPath|host,paired|일반 파일 읽기와 별개인 산출물 경로·권한·미리보기 계약이 없다.
 SP|프로젝트·워크트리 정렬·표시·활성 상태 설정|project:update repo:reorder,setHidden,update worktree:activate,persistSortOrder,set|projects,desktop|로컬 프로젝트 정렬, 워크트리별 순서·이름·메모·고정·읽음·상태 저장과 활성 작업공간 선택을 지원한다. 원본 전체 표시 속성과 원격 동기화가 남아 있다.
-HU|워크트리 생성 전 준비와 백그라운드 활동 점검|worktree:detectedList,prefetchCreateBase,ps,releaseBotHome,sleep,teardownMissingTerminals|local,session|기본 워크트리와 PTY 관리는 있다. 이러한 원본 준비·정리 의미를 각각 입증할 근거는 부족하다.
+HP|워크트리 생성 전 준비와 백그라운드 활동 점검|worktree:detectedList,prefetchCreateBase,ps,releaseBotHome,sleep,teardownMissingTerminals|local,session|새 워크트리의 기준 ref·커밋을 확인하고 지정한 원격 브랜치 하나를 가져온다. Unix에서는 이 체크아웃에서 실행 중인 소유자 프로세스를 조회한다. 원본의 수면·봇 홈 반납·누락 터미널 정리는 남아 있다.
 SP|서버 경로·문서 목록·텍스트 포맷과 열기·미리보기|files:browseServerDir,formatText,list,listAll,listMarkdownDocuments,open,openDiff,pathsExist,readPreview|host,desktop|허가된 워크트리의 경로 존재 확인, 재귀 파일·Markdown 문서 목록과 텍스트 미리보기를 지원한다. 서버 전체 탐색·서식 변환·UI 열기가 남아 있다.
 # Git과 호스팅 서비스
 HP|Git 상태·ref·blame·이력·커밋과 작업 파일 비교|git:status,upstreamStatus,checkIgnored,refs,branchCompare,diff,branchDiff,commitCompare,history,localBranches,commitDiff,blame|git-host,host|페어링 조회는 SHA-1·자체 객체 저장소와 크기 제한을 적용한다. 작업 파일에는 별도 파일 권한이 필요하다.

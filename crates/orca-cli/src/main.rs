@@ -345,6 +345,20 @@ enum Kind {
 
 #[derive(Subcommand)]
 enum Worktree {
+    /// Pin a worktree creation base, optionally fetching one branch from a configured remote.
+    PrepareBase {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long)]
+        base: Option<String>,
+        #[arg(long, requires = "base")]
+        remote: Option<String>,
+    },
+    /// List this user's processes with a working directory inside the checkout (Unix lsof).
+    Ps {
+        #[arg(long, default_value = "active")]
+        worktree: PathBuf,
+    },
     /// Show explicit parent-child links for a registered project.
     Lineage {
         #[arg(long)]
@@ -1002,6 +1016,16 @@ fn run(cli: Cli) -> io::Result<i32> {
             store.select_workspace(&p, &w)?;
             print(cli.json, "worktree", &w, [w.path.display()])?;
         }
+        Command::Worktree(Worktree::PrepareBase { repo, base, remote }) => {
+            let (reference, commit) =
+                store.prepare_worktree_base(&repo, base.as_deref(), remote.as_deref())?;
+            let result = serde_json::json!({"reference":reference,"commit":commit});
+            print(cli.json, "base", &result, [format!("{reference} {commit}")])?;
+        }
+        Command::Worktree(Worktree::Ps { worktree }) => {
+            let (_, w) = resolve_workspace(&store, &worktree)?;
+            ports::processes(&w.path, cli.json)?;
+        }
         Command::Worktree(Worktree::List { repo, archived }) => {
             let rows = match repo {
                 Some(path) => store.workspaces(&repo_at(&store, &path)?, archived)?,
@@ -1053,6 +1077,8 @@ fn run(cli: Cli) -> io::Result<i32> {
                     worktree
                 }
                 Worktree::Metadata { .. }
+                | Worktree::PrepareBase { .. }
+                | Worktree::Ps { .. }
                 | Worktree::Lineage { .. }
                 | Worktree::SetParent { .. }
                 | Worktree::Remove { .. }

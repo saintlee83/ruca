@@ -45,17 +45,19 @@ impl Options {
 mod local {
     use super::*;
     use serde::Serialize;
-    use std::io::{BufRead, BufReader, Read, Write};
     use std::{
         collections::{BTreeMap, BTreeSet},
         ffi::OsStr,
-        net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
+        net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
         os::unix::ffi::OsStrExt,
         path::Path,
         process::Stdio,
         time::Duration,
     };
-    use tokio::io::AsyncReadExt;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        net::TcpStream,
+    };
 
     #[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
     struct Listener {
@@ -99,9 +101,8 @@ mod local {
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "lsof request timed out"))?
     }
-    async fn list(root: &Path) -> io::Result<BTreeSet<Listener>> {
-        let uid = unsafe { libc::getuid() }.to_string();
-        let dirs = lsof(&["-u", &uid, "-d", "cwd", "-F0pn"]).await?;
+    pub(super) async fn processes(root: &Path, uid: &str) -> io::Result<BTreeMap<u32, PathBuf>> {
+        let dirs = lsof(&["-u", uid, "-d", "cwd", "-F0pn"]).await?;
         let mut cwd = BTreeMap::new();
         let mut current = None;
         for (field, v) in record(&dirs) {
@@ -122,6 +123,11 @@ mod local {
                 _ => (),
             }
         }
+        Ok(cwd)
+    }
+    async fn list(root: &Path) -> io::Result<BTreeSet<Listener>> {
+        let uid = unsafe { libc::getuid() }.to_string();
+        let cwd = processes(root, &uid).await?;
         let pids: Vec<_> = cwd.keys().map(ToString::to_string).collect();
         let mut rows = BTreeSet::new();
         for group in pids.chunks(128) {
@@ -189,27 +195,40 @@ mod local {
                             })?,
                     ],
                 };
-                let mut result = None;
-                for ip in ips {
-                    let addr = SocketAddr::new(ip, port);
-                    if let Ok(socket) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
-                        result = Some((socket, addr));
-                        break;
+                let read_status = async {
+                    let mut connected = None;
+                    for ip in ips {
+                        let addr = SocketAddr::new(ip, port);
+                        if let Ok(socket) = TcpStream::connect(addr).await {
+                            connected = Some((socket, addr));
+                            break;
+                        }
                     }
-                }
-                let (mut socket, addr) = result.ok_or_else(|| {
-                    io::Error::other("Loopback listener did not accept a connection")
-                })?;
-                socket.set_read_timeout(Some(Duration::from_secs(2)))?;
-                socket.set_write_timeout(Some(Duration::from_secs(2)))?;
-                write!(
-                    socket,
-                    "HEAD / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
-                )?;
-                let mut line = Vec::new();
-                BufReader::new(socket)
-                    .take(2048)
-                    .read_until(b'\n', &mut line)?;
+                    let (mut socket, addr) = connected.ok_or_else(|| {
+                        io::Error::other("Loopback listener did not accept a connection")
+                    })?;
+                    socket
+                        .write_all(
+                            format!("HEAD / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
+                                .as_bytes(),
+                        )
+                        .await?;
+                    let mut line = Vec::new();
+                    BufReader::new(socket.take(2048))
+                        .read_until(b'\n', &mut line)
+                        .await?;
+                    if !line.ends_with(b"\n") {
+                        return Err(io::Error::other("Missing or oversized HTTP status line"));
+                    }
+                    Ok((addr, line))
+                };
+                let (addr, line) = runtime
+                    .block_on(async {
+                        tokio::time::timeout(Duration::from_secs(2), read_status).await
+                    })
+                    .map_err(|_| {
+                        io::Error::new(io::ErrorKind::TimedOut, "Loopback HTTP probe timed out")
+                    })??;
                 let text = std::str::from_utf8(&line).map_err(io::Error::other)?;
                 let mut parts = text.split_ascii_whitespace();
                 let code = parts
@@ -225,4 +244,32 @@ mod local {
             }
         }
     }
+}
+
+#[cfg(unix)]
+pub fn processes(root: &std::path::Path, output: bool) -> io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let uid = unsafe { libc::getuid() }.to_string();
+    let processes = runtime.block_on(local::processes(root, &uid))?;
+    let rows: Vec<_> = processes
+        .iter()
+        .map(|(pid, cwd)| serde_json::json!({"pid":pid,"cwd":cwd.to_string_lossy()}))
+        .collect();
+    print(
+        output,
+        "processes",
+        &rows,
+        processes
+            .iter()
+            .map(|(pid, cwd)| format!("{pid} {}", cwd.display())),
+    )
+}
+#[cfg(not(unix))]
+pub fn processes(_: &std::path::Path, _: bool) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Workspace process inspection requires Unix lsof",
+    ))
 }
