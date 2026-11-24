@@ -1837,3 +1837,7 @@ async fn peer_desktop_presence_is_deduplicated_and_requires_an_authenticated_gra
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[path = "paired/formatter.rs"]
+mod formatter;

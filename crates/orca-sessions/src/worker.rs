@@ -216,7 +216,7 @@ fn snapshot(db: &Connection, pty: &PtySession, position: &AtomicU64) -> io::Resu
 
 /// A per-session job keeps a stopped or crashed Windows owner from orphaning its provider.
 #[cfg(windows)]
-fn bind_process_tree() -> io::Result<()> {
+pub fn bind_process_tree() -> io::Result<()> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
     use windows_sys::Win32::System::{JobObjects::*, Threading::GetCurrentProcess};
     unsafe {

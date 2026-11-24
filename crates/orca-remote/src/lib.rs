@@ -724,6 +724,9 @@ pub enum FileTransfer {
 }
 
 pub enum FileOperation {
+    Format {
+        content: String,
+    },
     ReadChatImage,
     DocPreview {
         entry: String,
@@ -1386,6 +1389,10 @@ impl RuntimeRequest {
                                 serde_json::json!({"expectedSignature":signature});
                         }
                         method
+                    }
+                    FileOperation::Format { content } => {
+                        params["content"] = content.into();
+                        "files.formatText"
                     }
                     FileOperation::CreateFile => "files.createFile",
                     FileOperation::CreateDir => "files.createDir",

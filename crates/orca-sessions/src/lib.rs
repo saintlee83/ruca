@@ -6,6 +6,8 @@ pub mod control;
 mod private;
 pub mod stop;
 mod worker;
+#[cfg(windows)]
+pub use worker::bind_process_tree;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};

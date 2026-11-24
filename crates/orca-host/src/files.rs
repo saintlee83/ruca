@@ -4,7 +4,8 @@ pub(crate) mod browse;
 mod create;
 mod inspect;
 pub(crate) use inspect::{
-    IndexFiles, SearchGrants, inspect, is_preview, is_search, observed_cwd_filter, upload, watch,
+    IndexFiles, SearchGrants, format, inspect, is_preview, is_search, observed_cwd_filter, upload,
+    watch,
 };
 mod edit;
 mod git_diff;

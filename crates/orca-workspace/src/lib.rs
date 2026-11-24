@@ -23,6 +23,7 @@ pub use index::{
     BranchAction, GitInspect, SequenceOperation, change_branch, commit_staged, inspect_git,
     stage_paths,
 };
+pub mod formatter;
 pub mod groups;
 pub mod history_usage;
 pub mod hook_inspection;

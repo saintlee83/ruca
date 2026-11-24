@@ -29,6 +29,18 @@ enum Action {
         #[arg(long)]
         clear: bool,
     },
+    /// Inspect, clear or select the owner-approved stdin/stdout formatter for this project.
+    Formatter {
+        #[arg(long, conflicts_with = "clear")]
+        program: Option<PathBuf>,
+        /// One literal argument; file and relativeFile placeholders are expanded after parsing.
+        #[arg(long = "arg", allow_hyphen_values = true, requires = "program")]
+        args: Vec<String>,
+        #[arg(long, requires = "program")]
+        include: Vec<String>,
+        #[arg(long)]
+        clear: bool,
+    },
     Show,
     SetBase {
         base: String,
@@ -127,6 +139,27 @@ impl Options {
                     "issueCommand",
                     &cmd,
                     cmd.as_ref().map(|c| c.content.as_str()),
+                );
+            }
+            Action::Formatter {
+                program,
+                args,
+                include,
+                clear,
+            } => {
+                if let Some(program) = program {
+                    let config =
+                        orca_workspace::formatter::Formatter::selected(&program, args, include)?;
+                    store.set_formatter(path, Some(config))?;
+                } else if clear {
+                    store.set_formatter(path, None)?;
+                }
+                let config = store.formatter(path)?;
+                return super::print(
+                    json,
+                    "formatter",
+                    &config,
+                    [serde_json::to_string_pretty(&config)?],
                 );
             }
             Action::SharedLinks { paths, .. } => store.set_shared_links(path, &paths)?,

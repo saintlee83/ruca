@@ -21,6 +21,8 @@ pub struct Settings {
 pub(super) struct StoredSettings {
     #[serde(flatten)]
     pub(super) settings: Settings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) formatter: Option<crate::formatter::Formatter>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     preset_metadata: BTreeMap<String, PresetMetadata>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

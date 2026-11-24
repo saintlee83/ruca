@@ -884,6 +884,15 @@ enum Action {
         #[arg(required = true, num_args = 1..=128)]
         paths: Vec<String>,
     },
+    /// Format UTF-8 text using the formatter selected by the host owner. Pass - for stdin.
+    FormatText {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        input: PathBuf,
+    },
     /// Read a bounded UTF-8 file preview in a shared worktree.
     ReadFile {
         #[arg(long)]
@@ -1915,6 +1924,22 @@ async fn run(cli: Cli) -> Result<bool> {
             relative_path: String::new(),
             operation: FileOperation::PathsExist(paths),
         },
+        Action::FormatText {
+            worktree,
+            path,
+            input,
+        } => {
+            let content = read_text_input(&input, pairing_stdin, 6 * 1024 * 1024)?;
+            anyhow::ensure!(
+                content.encode_utf16().count() <= 2 * 1024 * 1024,
+                "Formatter input exceeds two million UTF-16 units"
+            );
+            RuntimeRequest::File {
+                worktree,
+                relative_path: path,
+                operation: FileOperation::Format { content },
+            }
+        }
         Action::ReadFile {
             worktree,
             path,
@@ -2050,6 +2075,15 @@ async fn run(cli: Cli) -> Result<bool> {
 }
 
 fn read_edit_text(path: &std::path::Path, pairing_stdin: bool, max: u64) -> Result<String> {
+    let content = read_text_input(path, pairing_stdin, max)?;
+    anyhow::ensure!(
+        !content.contains('\0'),
+        "Supply UTF-8 text up to {max} bytes without NUL bytes"
+    );
+    Ok(content)
+}
+
+fn read_text_input(path: &std::path::Path, pairing_stdin: bool, max: u64) -> Result<String> {
     let input: Box<dyn Read> = if path == std::path::Path::new("-") {
         anyhow::ensure!(
             !pairing_stdin,
@@ -2062,8 +2096,8 @@ fn read_edit_text(path: &std::path::Path, pairing_stdin: bool, max: u64) -> Resu
     let mut content = String::new();
     input.take(max + 1).read_to_string(&mut content)?;
     anyhow::ensure!(
-        content.len() as u64 <= max && !content.contains('\0'),
-        "Supply UTF-8 text up to {max} bytes without NUL bytes"
+        content.len() as u64 <= max,
+        "Supply UTF-8 text up to {max} bytes"
     );
     Ok(content)
 }

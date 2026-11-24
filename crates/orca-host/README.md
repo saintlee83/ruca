@@ -1029,3 +1029,23 @@ ruca-remote --environment build github-assignees --owner my-org --repo example -
 ```
 
 Ruca requests up to 100 pages of 100 entries and reports an error when the provider list exceeds the page, time or response-size limit. It checks the approved repository and account before each page and before returning suggestions.
+
+### Formatting unsaved text
+
+Select a dedicated stdin/stdout formatter installed outside all shared or editable worktrees. The local profile records the absolute executable, its digest, the exact argument list and project-relative include patterns. For example, select the installed rustfmt executable in your Rust toolchain.
+
+```sh
+ruca repo settings --repo /work/sample formatter \
+  --program /opt/rust/bin/rustfmt --arg=--emit --arg=stdout --include '**/*.rs'
+ruca-host --listen 127.0.0.1:7700 --pairing-file /private/runtime.link --format-files /work/sample
+ruca-remote --pairing-file /private/runtime.link format-text --worktree /work/sample \
+  --path src/lib.rs --input draft.rs
+```
+
+Include patterns support `*`, `?`, character classes, brace alternatives within a component and recursive `**`. Spell hidden path components with a leading dot.
+
+The authenticated runtime method `files.formatText` takes `worktree`, `relativePath` and `content`. It returns `{"kind":"skipped"}` for an unconfigured project or unmatched path, or `{"kind":"formatted","text":"…"}`. A matching path can name an unsaved file in an existing, shared parent. Mobile credentials cannot invoke it. Specify `--input -` for stdin. Input is bounded to 2 Mi UTF-16 units and must fit the paired transport's 4 MiB JSON payload. Stdout and stderr share a 512 KiB budget, and the process tree has ten seconds. Errors omit the formatter's stderr.
+
+The host checks the selected executable's digest when starting and runs a private copy. Choose a standalone installation that can run from this copy. Each request gets a private working directory and a clean environment. Fixed arguments may contain `${file}` and `${relativeFile}`, which expand to a path hint in this directory and its relative spelling. The host sends only the unsaved buffer to stdin. It does not write the project file or load per-checkout plugins or configuration by changing into the worktree. Use fixed arguments for trusted configuration outside shared worktrees. Formatters still execute with the host owner's OS permissions, so select one intended for untrusted text.
+
+Omit the selection flags to inspect the private configuration. Use `formatter --clear` to disable it immediately, including results in flight. After changing the executable or its settings, restart the host to approve the new selection. Removing and re-registering a project also requires a new host grant.

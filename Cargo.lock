@@ -4335,6 +4335,7 @@ dependencies = [
  "dirs 6.0.0",
  "dunce",
  "git2",
+ "globset",
  "ignore",
  "jiff",
  "libc",

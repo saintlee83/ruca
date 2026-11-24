@@ -18,6 +18,7 @@ base64 = "0.22"
 sha2 = "0.10"
 ryu-js = "1"
 ignore = "0.4"
+globset = "0.4"
 regex-automata = "0.4"
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 percent-encoding = "2"

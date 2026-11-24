@@ -16,6 +16,7 @@ use std::{
     io::{ErrorKind, Read, Seek, SeekFrom},
     path::Path,
 };
+pub(crate) mod format;
 mod preview;
 pub(crate) use preview::is_preview;
 mod index;

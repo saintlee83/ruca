@@ -222,6 +222,9 @@ struct Args {
     /// Share locally published artifact snapshots in this active, registered worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_artifacts: Vec<PathBuf>,
+    /// Allow runtime clients to format unsaved text with this worktree's owner-selected formatter.
+    #[arg(long)]
+    format_files: Vec<PathBuf>,
     /// Share files in this active worktree with runtime clients. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_files: Vec<PathBuf>,
@@ -413,6 +416,7 @@ struct Host {
     search_grants: files::SearchGrants,
     file_links: files::LinkReads,
     watches: files::watch::Grants,
+    formatters: files::format::Grants,
     directory_pages: Arc<files::pages::Cache>,
     git: git_inspection::Grants,
     git_index: git_inspection::Grants,
@@ -581,7 +585,9 @@ async fn authenticate(
 
 async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
     // A 128 KiB UTF-8 edit can expand sixfold in JSON and again under base64 encryption.
-    let limit = if host.edits.is_empty()
+    let limit = if host.formatters.enabled() {
+        files::format::FRAME
+    } else if host.edits.is_empty()
         && host.uploads.is_empty()
         && !host.issue_edits.is_enabled()
         && host.receive_chat_attachments.is_empty()
@@ -607,7 +613,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         authenticate(ws, &host, basis.as_ref()),
     )
     .await??;
-    let limit = if device.is_none()
+    let ordinary_limit = if device.is_none()
         && (!host.edits.is_empty()
             || !host.terminal_controls.is_empty()
             || host.issue_edits.is_enabled()
@@ -618,6 +624,11 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         EDIT_FRAME
     } else {
         SMALL_FRAME
+    };
+    let limit = if device.is_none() && host.formatters.enabled() {
+        files::format::FRAME
+    } else {
+        ordinary_limit
     };
     let mut upload = files::upload::Session::default();
     let mut chat_upload = chat_upload::Session::default();
@@ -696,6 +707,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             .as_str()
             .context("Missing RPC method")?
             .to_owned();
+        ensure!(
+            method == "files.formatText" || frame.len() <= ordinary_limit,
+            "RPC frame too large"
+        );
         let params = request.get("params").cloned().unwrap_or(json!({}));
         let operation_id = id.to_owned();
         let worker = Arc::clone(&host);
@@ -718,6 +733,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 Err(shares::DENIED)
             } else {
                 host.ssh_targets.inspect(&method, &params).await
+            }
+        } else if method == "files.formatText" {
+            if caller.is_some() {
+                Err(shares::DENIED)
+            } else {
+                host.formatters.request(&host.store, &params).await
             }
         } else if matches!(method.as_str(), history::READ | history::RELEASE) {
             match (&host.history, caller.is_some()) {
@@ -1799,6 +1820,10 @@ fn rpc_reply(runtime: &str, id: &str, answer: Result<Value, shares::Fault>) -> V
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    #[cfg(windows)]
+    if files::format::run_worker()? {
+        return Ok(());
+    }
     if orca_sessions::run_pty_worker_if_requested() {
         return Ok(());
     }
@@ -1920,6 +1945,12 @@ async fn serve_host(
         credentials,
     )?;
     git.allow_submodules(&store, &args.share_git_submodule, credentials)?;
+    let formatters = files::format::Grants::open(
+        &store,
+        &args.format_files,
+        [&edits, &uploads, &transfers, &creates],
+        credentials,
+    )?;
     let watches = files::watch::Grants::open(&store, &args.watch_files, credentials)?;
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let page_probes = ports::page::Pages::open(
@@ -2112,6 +2143,7 @@ async fn serve_host(
         search_grants,
         file_links,
         watches,
+        formatters,
         directory_pages,
         git,
         git_index,
