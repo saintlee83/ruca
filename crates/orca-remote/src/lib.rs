@@ -212,6 +212,9 @@ pub enum RuntimeRequest {
 }
 
 pub enum GitOperation {
+    StageScope {
+        scope: String,
+    },
     Stage {
         paths: Vec<String>,
     },
@@ -296,6 +299,11 @@ impl GitOperation {
     fn rpc(self, worktree: String) -> (&'static str, Option<Value>) {
         let mut p = serde_json::json!({"worktree":worktree});
         let method = match self {
+            Self::StageScope { scope } => {
+                p["filePaths"] = serde_json::json!([]);
+                p["scope"] = scope.into();
+                "git.bulkStage"
+            }
             Self::Stage { paths } => git_index_method(&mut p, paths, "git.stage", "git.bulkStage"),
             Self::Unstage { paths } => {
                 git_index_method(&mut p, paths, "git.unstage", "git.bulkUnstage")
@@ -927,7 +935,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             );
         }
         let (method, params) = request.rpc();
+        let scope = if method == "git.bulkStage" {
+            params
+                .as_ref()
+                .and_then(|p| p["scope"].as_str())
+                .map(str::to_owned)
+        } else {
+            None
+        };
         let reply = self.call_with_id(method, params, id).await?;
+        if let Some(scope) = scope
+            && reply["ok"] == true
+        {
+            ensure!(
+                reply["result"]["stagedScope"].as_str() == Some(&scope),
+                "The host did not confirm the requested stage scope"
+            );
+        }
         if method == "ssh.listEditableTargets" && reply["error"]["code"] == "method_not_found" {
             // Earlier ruca hosts returned saved endpoints through the legacy target list.
             return self.call("ssh.listTargets", None).await;

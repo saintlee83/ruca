@@ -534,3 +534,5 @@ Ruca는 사용자, 연결 ID, 비공유 조건으로 조회한 뒤 하나의 계
 
 
 `ruca folder list --json` lists registered plain folders, including archived or currently missing entries. Pass an ID to `ruca folder update --id "$FOLDER_ID" --updates '{"comment":"Ready","isUnread":false}'` to edit the saved record. Paired access and supported fields are documented in the [host guide](../orca-host/README.md).
+
+소유자와 페어링 CLI의 `git stage --scope all|tracked`는 병합 중 미해결인 경로의 인덱스 단계를 보존합니다. `all`은 프로젝트에 설정된 미추적 공유 심볼릭 링크를 제외합니다. 주 저장소의 `orca.yaml`에 있는 `worktree.sharedDirectories`와 `ruca repo settings --repo PROJECT shared-links --path NAME`으로 저장한 경로를 함께 사용합니다. `--path`를 반복해 목록을 교체하고 `--clear`로 비울 수 있습니다. 같은 이름의 일반 파일은 정상적으로 스테이징합니다.

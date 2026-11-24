@@ -30,6 +30,17 @@ enum Action {
         base: String,
     },
     ResetBase,
+    /// Replace the owner-configured untracked symlinks excluded from whole-worktree staging.
+    SharedLinks {
+        #[arg(
+            long = "path",
+            required_unless_present = "clear",
+            conflicts_with = "clear"
+        )]
+        paths: Vec<String>,
+        #[arg(long)]
+        clear: bool,
+    },
     SavePreset {
         name: String,
         #[arg(required = true)]
@@ -86,6 +97,7 @@ impl Options {
                     cmd.as_ref().map(|c| c.content.as_str()),
                 );
             }
+            Action::SharedLinks { paths, .. } => store.set_shared_links(path, &paths)?,
             Action::Show => store.repo_settings(path)?,
             Action::SetBase { base } => store.set_base(path, Some(&base))?,
             Action::ResetBase => store.set_base(path, None)?,
@@ -106,6 +118,12 @@ impl Options {
             "Base: {}",
             settings.base_ref.as_deref().unwrap_or("HEAD")
         )];
+        rows.extend(
+            settings
+                .symlink_paths
+                .iter()
+                .map(|p| format!("Shared link: {p}")),
+        );
         rows.extend(
             settings
                 .sparse_presets

@@ -439,7 +439,12 @@ impl Git {
                 scope: Some(scope), ..
             } => {
                 let all = matches!(scope, StageScope::All);
-                ws::index::stage_worktree(&workspace.path, all)?;
+                let links = if all {
+                    store.shared_link_paths(&project)?
+                } else {
+                    Default::default()
+                };
+                ws::index::scoped::stage(&workspace.path, all, &links)?;
                 let label = if all { "all" } else { "tracked" };
                 super::print(json_output, "stagedScope", &label, [label])
             }

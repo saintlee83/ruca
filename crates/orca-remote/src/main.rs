@@ -178,8 +178,16 @@ enum Action {
     GitStage {
         #[arg(long)]
         worktree: String,
-        #[arg(long = "path", required = true, allow_hyphen_values = true)]
+        #[arg(
+            long = "path",
+            required_unless_present = "scope",
+            conflicts_with = "scope",
+            allow_hyphen_values = true
+        )]
         paths: Vec<String>,
+        /// Select all changes or only tracked working changes.
+        #[arg(long, value_parser=["all","tracked"])]
+        scope: Option<String>,
     },
     /// Unstage one or more exact files, leaving working file contents intact.
     GitUnstage {
@@ -768,9 +776,16 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::FolderPathStatus(args) => RuntimeRequest::FolderPathStatus(args.selector()),
         Action::Projects => RuntimeRequest::Projects,
         Action::ProjectSetups => RuntimeRequest::ProjectSetups,
-        Action::GitStage { worktree, paths } => RuntimeRequest::Git {
+        Action::GitStage {
             worktree,
-            operation: GitOperation::Stage { paths },
+            paths,
+            scope,
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: match scope {
+                Some(scope) => GitOperation::StageScope { scope },
+                None => GitOperation::Stage { paths },
+            },
         },
         Action::GitUnstage { worktree, paths } => RuntimeRequest::Git {
             worktree,

@@ -13,6 +13,8 @@ pub struct Settings {
     pub issue_command: Option<String>,
     pub base_ref: Option<String>,
     pub sparse_presets: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub symlink_paths: Vec<String>,
 }
 /// Disk-only additions keep the original owner settings output and pre-existing profiles compatible.
 #[derive(Default, Clone, Serialize, Deserialize)]

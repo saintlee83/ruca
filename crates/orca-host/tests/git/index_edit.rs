@@ -202,3 +202,140 @@ async fn paired_git_stage_and_unstage_before_the_first_commit() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn scoped_stage_is_atomic_and_preserves_conflicts_in_a_linked_checkout() -> Result<()> {
+    let t = tempdir()?;
+    let profile = t.path().join("profile");
+    let primary = t.path().join("primary");
+    let checkout = t.path().join("linked");
+    fs::create_dir(&primary)?;
+    git(&primary, &["init", "-qb", "main"])?;
+    git(&primary, &["config", "user.name", "Fixture"])?;
+    git(&primary, &["config", "user.email", "test@example.invalid"])?;
+    fs::write(primary.join("conflict"), "base\n")?;
+    fs::write(primary.join("tracked"), "old\n")?;
+    fs::write(primary.join("removed"), "base\n")?;
+    fs::write(primary.join(".gitignore"), "ignored*\n")?;
+    fs::write(
+        primary.join("orca.yaml"),
+        "worktree:\n  sharedDirectories: [shared-yaml, ordinary]\n",
+    )?;
+    git(&primary, &["add", "."])?;
+    git(&primary, &["commit", "-qm", "base"])?;
+    let store = Store::new(profile.clone());
+    let project = store.add(&primary)?;
+    store.create_worktree(&project, "linked", Some(&checkout))?;
+    store.set_shared_links(&primary, &["shared-profile".into()])?;
+    fs::write(primary.join("conflict"), "main\n")?;
+    git(&primary, &["commit", "-qam", "main"])?;
+    fs::write(checkout.join("conflict"), "linked\n")?;
+    git(&checkout, &["commit", "-qam", "linked"])?;
+    assert!(
+        !Command::new("git")
+            .arg("-C")
+            .arg(&checkout)
+            .args(["merge", "--no-edit", "main"])
+            .output()?
+            .status
+            .success()
+    );
+    let unmerged = git(&checkout, &["ls-files", "-u"])?;
+    assert!(!unmerged.is_empty());
+    let link = profile.join("write");
+    let mobile = profile.join("mobile");
+    let _host = start_with(&profile, &checkout, &link, &mobile, &["--edit-git-index"])?;
+    let request = |scope: &str| RuntimeRequest::Git {
+        worktree: checkout.to_str().unwrap().into(),
+        operation: Op::StageScope {
+            scope: scope.into(),
+        },
+    };
+    let stage = |scope: &str| inspect(Offer::read_file(&link).unwrap(), request(scope));
+    fs::write(checkout.join("tracked"), "tracked-new\n")?;
+    fs::remove_file(checkout.join("removed"))?;
+    fs::write(checkout.join("ordinary"), "regular even when configured")?;
+    fs::write(checkout.join("ignored-test"), "ignored")?;
+    for i in 0..140 {
+        fs::write(checkout.join(format!("change-{i}")), format!("file {i}"))?;
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&primary, checkout.join("shared-yaml"))?;
+        std::os::unix::fs::symlink(t.path().join("absent"), checkout.join("shared-profile"))?;
+    }
+    assert_eq!(
+        stage("tracked").await?["result"],
+        json!({"ok":true,"stagedScope":"tracked"})
+    );
+    assert_eq!(git(&checkout, &["show", ":tracked"])?, "tracked-new");
+    assert!(
+        git(
+            &checkout,
+            &["ls-files", "--", "removed", "ordinary", "change-1"]
+        )?
+        .is_empty()
+    );
+    assert_eq!(git(&checkout, &["ls-files", "-u"])?, unmerged);
+    let before = git(&checkout, &["ls-files", "--stage"])?;
+    fs::create_dir(checkout.join("private-folder"))?;
+    fs::write(checkout.join("private-folder/secret"), "other project")?;
+    store.add_as(&checkout.join("private-folder"), ProjectKind::Folder)?;
+    let refused = stage("all").await?;
+    assert_eq!(refused["error"]["code"], "permission_denied", "{refused}");
+    assert_eq!(git(&checkout, &["ls-files", "--stage"])?, before);
+    store.remove(&checkout.join("private-folder"))?;
+    fs::remove_dir_all(checkout.join("private-folder"))?;
+    fs::hard_link(checkout.join("ordinary"), checkout.join("unowned"))?;
+    assert_eq!(stage("all").await?["ok"], false);
+    assert_eq!(git(&checkout, &["ls-files", "--stage"])?, before);
+    fs::remove_file(checkout.join("unowned"))?;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&primary, checkout.join("unapproved-link"))?;
+        assert_eq!(stage("all").await?["ok"], false);
+        assert_eq!(git(&checkout, &["ls-files", "--stage"])?, before);
+        fs::remove_file(checkout.join("unapproved-link"))?;
+    }
+    let response = stage("all").await?;
+    assert_eq!(
+        response["result"],
+        json!({"ok":true,"stagedScope":"all"}),
+        "{response}"
+    );
+    assert_eq!(
+        git(&checkout, &["ls-files", "--", "change-*"])?
+            .lines()
+            .count(),
+        140
+    );
+    assert_eq!(
+        git(&checkout, &["show", ":ordinary"])?,
+        "regular even when configured"
+    );
+    assert!(
+        git(
+            &checkout,
+            &[
+                "ls-files",
+                "--",
+                "shared-yaml",
+                "shared-profile",
+                "ignored-test"
+            ]
+        )?
+        .is_empty()
+    );
+    assert_eq!(git(&checkout, &["ls-files", "-u"])?, unmerged);
+    assert!(git(&primary, &["diff", "--name-only", "--cached"])?.is_empty());
+    assert_eq!(stage("wrong").await?["error"]["code"], "invalid_params");
+    let read = profile.join("inspect");
+    let _read = start(&profile, &checkout, &read, &profile.join("inspect-mobile"))?;
+    assert_eq!(
+        inspect(Offer::read_file(&read)?, request("all")).await?["error"]["code"],
+        "permission_denied"
+    );
+    store.set_archived(&project, &checkout, true)?;
+    assert_eq!(stage("all").await?["error"]["code"], "permission_denied");
+    Ok(())
+}

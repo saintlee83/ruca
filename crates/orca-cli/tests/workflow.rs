@@ -526,3 +526,89 @@ fn sha256_branches_and_prefixes_cannot_replace_pinned_commit_ids() {
     ));
     assert_eq!(reply["result"]["git"]["commit"], oid);
 }
+
+#[cfg(unix)]
+#[test]
+fn scoped_stage_uses_owner_shared_paths_and_keeps_unmerged_index_entries() {
+    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+    let t = tempdir().unwrap();
+    let repo = t.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=user@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(git(&["init", "-qb", "main"]).status.success());
+    fs::write(repo.join("conflict"), "base").unwrap();
+    fs::write(
+        repo.join("orca.yaml"),
+        "worktree:\n  sharedDirectories: [yaml-link, regular]\n",
+    )
+    .unwrap();
+    for args in [
+        vec!["add", "."],
+        vec!["commit", "-qm", "base"],
+        vec!["switch", "-qc", "topic"],
+    ] {
+        assert!(git(&args).status.success());
+    }
+    fs::write(repo.join("conflict"), "topic").unwrap();
+    assert!(git(&["commit", "-qam", "topic"]).status.success());
+    assert!(git(&["switch", "-q", "main"]).status.success());
+    fs::write(repo.join("conflict"), "main").unwrap();
+    assert!(git(&["commit", "-qam", "main"]).status.success());
+    assert!(!git(&["merge", "--no-edit", "topic"]).status.success());
+    let conflict = git(&["ls-files", "-u"]).stdout;
+    assert!(!conflict.is_empty());
+    let run = |args: &[&str]| orca(t.path(), &repo, args);
+    json(run(&["repo", "add", "--json", "--path", "."]));
+    json(run(&[
+        "repo",
+        "settings",
+        "--repo",
+        ".",
+        "shared-links",
+        "--path",
+        "./owner-link/",
+        "--json",
+    ]));
+    assert!(
+        !run(&[
+            "repo",
+            "settings",
+            "--repo",
+            ".",
+            "shared-links",
+            "--path",
+            "../forbidden"
+        ])
+        .status
+        .success()
+    );
+    for name in ["owner-link", "yaml-link", "normal-link"] {
+        symlink("missing", repo.join(name)).unwrap();
+    }
+    fs::write(repo.join("regular"), "yes").unwrap();
+    let raw = std::ffi::OsStr::from_bytes(b"entry-\xff");
+    fs::write(repo.join(raw), "non-utf8").unwrap();
+    json(run(&["git", "stage", "--scope", "all", "--json"]));
+    assert_eq!(git(&["ls-files", "-u"]).stdout, conflict);
+    let names = git(&["ls-files", "-z"]).stdout;
+    let names: Vec<_> = names.split(|&b| b == 0).collect();
+    for name in [b"normal-link".as_slice(), b"regular", raw.as_bytes()] {
+        assert!(names.contains(&name));
+    }
+    for name in [b"yaml-link".as_slice(), b"owner-link"] {
+        assert!(!names.contains(&name));
+    }
+}

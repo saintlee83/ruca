@@ -46,7 +46,13 @@ impl Grants {
             "git.stage" | "git.unstage" => vec![params["filePath"].as_str().ok_or(INVALID)?],
             "git.bulkStage" | "git.bulkUnstage" => {
                 let values = params["filePaths"].as_array().ok_or(INVALID)?;
-                if values.len() > 128 {
+                if values.len()
+                    > if method == "git.bulkStage" && params.get("scope").is_some() {
+                        16_384
+                    } else {
+                        128
+                    }
+                {
                     return Err(INVALID);
                 }
                 values
@@ -56,22 +62,23 @@ impl Grants {
             }
             _ => return Err(INVALID),
         };
-        if params.get("scope").is_some() {
-            return Err(INVALID);
-        }
-        if paths.is_empty() {
-            return Ok(json!({"ok": true}));
-        }
-        let mut spellings = std::collections::HashMap::new();
+        let scope = match (method, params.get("scope")) {
+            (_, None) => None,
+            ("git.bulkStage", Some(v)) => Some(
+                v.as_str()
+                    .filter(|v| matches!(*v, "all" | "tracked"))
+                    .ok_or(INVALID)?,
+            ),
+            _ => return Err(INVALID),
+        };
+        // The scope selects the whole checkout. Older clients may also supply the visible path list.
         for name in &paths {
             path(name)?;
-            if spellings
-                .insert(name.to_ascii_lowercase(), name)
-                .is_some_and(|prior| prior != name)
-            {
-                return Err(INVALID);
-            }
         }
+        if paths.is_empty() && scope.is_none() {
+            return Ok(json!({"ok":true}));
+        }
+        let files = crate::files::IndexFiles::open(store, &pin.share, protected)?;
         let _activity =
             orca_workspace::index::activity::begin_in(store.profile_dir(), &pin.share.path)
                 .map_err(|_| BAD)?;
@@ -81,10 +88,63 @@ impl Grants {
                 .transpose()
                 .map_err(|_| BAD)?;
             let disk_index = repo.index().map_err(|_| UNSUPPORTED)?;
+            let scoped;
+            let selected = if let Some(scope) = scope {
+                let mut options = git2::DiffOptions::new();
+                options
+                    .include_typechange(true)
+                    .update_index(false)
+                    .include_unreadable(true);
+                // A staged-only change is already in the index. Leave unresolved index stages intact.
+                let diff = repo
+                    .diff_index_to_workdir(Some(&disk_index), Some(&mut options))
+                    .map_err(|_| BAD)?;
+                let mut changed = std::collections::BTreeSet::new();
+                for delta in diff.deltas() {
+                    if delta.status() == git2::Delta::Conflicted {
+                        continue;
+                    }
+                    let relative = delta.new_file().path().ok_or(UNSUPPORTED)?;
+                    if (1..=3).any(|s| disk_index.get_path(relative, s).is_some()) {
+                        continue;
+                    }
+                    let name = relative.to_str().ok_or(UNSUPPORTED)?;
+                    if changed.len() >= 16_384 {
+                        return Err((
+                            "git_index_scope_limit",
+                            "Too many changes for a scoped stage",
+                        ));
+                    }
+                    changed.insert(name.to_owned());
+                }
+                if scope == "all" {
+                    let project = store.get(&pin.share.project).map_err(|_| DENIED)?;
+                    let shared = store.shared_link_paths(&project).map_err(|_| UNSUPPORTED)?;
+                    changed.extend(files.untracked(&repo, &disk_index, &shared)?);
+                }
+                if changed.len() > 16_384 {
+                    return Err((
+                        "git_index_scope_limit",
+                        "Too many changes for a scoped stage",
+                    ));
+                }
+                scoped = changed;
+                scoped.iter().map(String::as_str).collect()
+            } else {
+                paths
+            };
             let mut remaining = MAX_BATCH_BYTES;
-            for name in paths {
+            let mut spellings = std::collections::HashMap::new();
+            for name in selected {
+                path(name)?;
+                if spellings
+                    .insert(name.to_ascii_lowercase(), name)
+                    .is_some_and(|old| old != name)
+                {
+                    return Err(INVALID);
+                }
                 check_entries(&disk_index, name)?;
-                let file = crate::files::index_file(store, &pin.share, protected, name)?;
+                let file = files.file(name)?;
                 edit_path(
                     &repo,
                     index,
@@ -95,11 +155,14 @@ impl Grants {
                     &mut remaining,
                 )?;
             }
-            pin.share.active(store)?;
+            files.recheck(store)?;
             pin.repository()?;
             Ok(())
         })?;
-        Ok(json!({"ok":true}))
+        Ok(match scope {
+            Some(scope) => json!({"ok":true,"stagedScope":scope}),
+            None => json!({"ok":true}),
+        })
     }
 }
 

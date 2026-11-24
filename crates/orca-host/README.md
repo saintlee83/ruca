@@ -283,9 +283,15 @@ The host owner can grant `--edit-git-index WORKTREE` for an active registered ch
 
 ```sh
 ruca-host --pairing-file /private/index.link --edit-git-index /projects/example
+ruca-remote git-stage --worktree /projects/example --scope tracked --pairing-file /private/index.link
+ruca-remote git-stage --worktree /projects/example --scope all --pairing-file /private/index.link
 ruca-remote git-stage --worktree /projects/example --path src/main.rs --path NOTES --pairing-file /private/index.link
 ruca-remote git-unstage --worktree /projects/example --path NOTES --pairing-file /private/index.link
 ```
+
+`git-stage --scope tracked` stages tracked working changes and deletions. `--scope all` includes unignored, untracked regular files. Both preserve unresolved index entries and require a matching `stagedScope` receipt. Direct, pinned SSH and WSL connections use the same permission. The host walks the pinned checkout independently of the displayed status page. It rejects a scan above 100,000 entries, a scope above 16,384 changes, and any unsupported or private path. The index is published once after all selected files pass the existing file, byte and grant checks. For example, an unignored nested private project or an unapproved symlink stops a whole-worktree stage.
+
+An untracked symlink configured by the owner in the project's `symlinkPaths` or `orca.yaml` under `worktree.sharedDirectories` is omitted. The host never reads the target. A regular file with the same name is staged normally. The owner can replace the catalog list with `ruca repo settings --repo PROJECT shared-links --path NAME` (repeat the flag), or empty it with `--clear`.
 
 One path calls `git.stage` or `git.unstage`. Repeated paths call `git.bulkStage` or `git.bulkUnstage` with an explicit list. All changes in a request share one Git index transaction. Staging takes the current contents of each regular file or records a tracked deletion. Unstaging restores its HEAD index entry, or removes a new entry before the first commit. Both leave the working files intact. On a busy index the host returns `git_index_locked`.
 

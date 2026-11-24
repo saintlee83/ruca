@@ -3,6 +3,7 @@ pub mod conflict;
 pub mod hosted;
 pub mod local_files;
 pub mod remote;
+pub mod scoped;
 pub mod stack;
 pub mod submodule;
 use super::{canonical_path, git, invalid};
@@ -117,22 +118,7 @@ pub fn stage_paths(worktree: &Path, paths: &[PathBuf], stage: bool) -> io::Resul
 
 /// Stage the worktree's tracked changes and optionally its untracked, unignored paths.
 pub fn stage_worktree(worktree: &Path, include_untracked: bool) -> io::Result<()> {
-    let mut cmd = checkout(worktree)?;
-    let _mutation = activity::begin(worktree)?;
-    git::checked(
-        cmd.args([
-            "add",
-            if include_untracked {
-                "--all"
-            } else {
-                "--update"
-            },
-            "--",
-            ".",
-        ])
-        .output()?,
-    )?;
-    Ok(())
+    scoped::stage(worktree, include_untracked, &Default::default())
 }
 
 pub fn commit_staged(worktree: &Path, message: &str) -> io::Result<String> {

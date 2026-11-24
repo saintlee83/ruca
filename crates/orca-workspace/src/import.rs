@@ -19,6 +19,8 @@ struct Repo {
     id: Option<String>,
     path: PathBuf,
     display_name: String,
+    #[serde(default)]
+    symlink_paths: Vec<String>,
     kind: Option<ProjectKind>,
     connection_id: Option<String>,
     execution_host_id: Option<String>,
@@ -32,7 +34,7 @@ impl Repo {
                 .as_deref()
                 .is_some_and(|id| id != "local")
     }
-    fn local(self) -> io::Result<Project> {
+    fn local(self) -> io::Result<(Project, Vec<String>)> {
         if !self.path.is_absolute() {
             return Err(invalid("Exported paths must be absolute"));
         }
@@ -41,8 +43,34 @@ impl Repo {
         if !self.display_name.trim().is_empty() {
             project.name = self.display_name;
         }
-        Ok(project)
+        Ok((project, self.symlink_paths))
     }
+}
+
+fn register_import(
+    catalog: &mut crate::Catalog,
+    project: Project,
+    links: &[String],
+) -> io::Result<()> {
+    let new = project.kind == ProjectKind::Git
+        && !catalog.projects.iter().any(|p| p.path == project.path);
+    let project = register(&mut catalog.projects, project)?;
+    if new && !links.is_empty() {
+        let names: std::collections::BTreeSet<_> = links
+            .iter()
+            .take(100)
+            .filter_map(|v| crate::index::scoped::normalized(v))
+            .collect();
+        if !names.is_empty() {
+            catalog
+                .repo_settings
+                .entry(project.path)
+                .or_default()
+                .settings
+                .symlink_paths = names.into_iter().collect();
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default, Serialize)]
@@ -68,13 +96,13 @@ impl Store {
             }
             local.push(repo.local()?);
         }
-        self.update(|catalog| {
-            let before = catalog.len();
+        self.change_catalog(|catalog| {
+            let before = catalog.projects.len();
             let total = local.len();
-            for project in local {
-                register(catalog, project)?;
+            for (project, links) in local {
+                register_import(catalog, project, &links)?;
             }
-            report.added = catalog.len() - before;
+            report.added = catalog.projects.len() - before;
             report.existing = total - report.added;
             Ok(report)
         })
@@ -143,6 +171,7 @@ impl Store {
                 id: None,
                 path: f.folder_path,
                 display_name: f.name,
+                symlink_paths: Vec::new(),
                 kind: Some(ProjectKind::Folder),
                 connection_id: f.connection_id,
                 execution_host_id: f.execution_host_id,
@@ -163,7 +192,7 @@ impl Store {
                 continue;
             }
             let id = row.id.clone();
-            let p = row.local()?;
+            let (p, links) = row.local()?;
             if let Some(id) = id
                 && repo_ids
                     .insert(id, p.clone())
@@ -172,7 +201,7 @@ impl Store {
             {
                 return Err(invalid("Conflicting project IDs in the upstream profile"));
             }
-            projects.push(p);
+            projects.push((p, links));
         }
         let mut archived = Vec::new();
         let mut scans = BTreeMap::new();
@@ -204,8 +233,8 @@ impl Store {
         self.change_catalog(|c| {
             let before = c.projects.len();
             let total = projects.len();
-            for p in projects {
-                register(&mut c.projects, p)?;
+            for (p, links) in projects {
+                register_import(c, p, &links)?;
             }
             report.projects.added = c.projects.len() - before;
             report.projects.existing = total - report.projects.added;
