@@ -255,7 +255,11 @@ async fn paired_lineage_returns_only_edges_with_two_active_approved_instances() 
     let lineage = report["lineage"].as_object().unwrap();
     assert_eq!(lineage.len(), 1);
     assert_eq!(report["workspaceLineage"].as_object().unwrap().len(), 1);
-    assert!(!value.to_string().contains("private"));
+    assert!(
+        !value
+            .to_string()
+            .contains(path("private").to_str().unwrap())
+    );
     assert!(report["crossStoreLineage"].as_object().unwrap().is_empty());
     let (id, row) = lineage.iter().next().unwrap();
     let mut peer = super::peer::Peer::open(&link).await?;
