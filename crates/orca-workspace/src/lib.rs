@@ -23,6 +23,7 @@ pub use index::{
     stage_paths,
 };
 pub mod groups;
+pub mod hook_inspection;
 pub mod lineage;
 pub mod manifest_tools;
 pub mod plugin;

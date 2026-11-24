@@ -154,7 +154,7 @@ fn runner_command(text: &str) -> Option<String> {
 }
 pub(super) fn copilot(src: &Source) -> Option<Value> {
     let path = ".github/workflows/copilot-setup-steps.yml";
-    let doc = formats::workflow(&src.text(path)?)?;
+    let doc = formats::bounded_yaml(&src.text(path)?)?;
     let job = &doc["jobs"]["copilot-setup-steps"];
     let rows = job["steps"].as_sequence().filter(|r| r.len() <= PARTS)?;
     let mut notes = skipped(job, &["services", "env", "container"], "");

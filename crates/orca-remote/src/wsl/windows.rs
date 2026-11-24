@@ -43,9 +43,7 @@ pub(super) fn running(distro: &str) -> Result<bool> {
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()?;
-    if !wait(&mut child)? {
-        return Ok(false);
-    }
+    ensure!(wait(&mut child)?, "WSL running list unavailable");
     let mut bytes = Vec::new();
     child
         .stdout
@@ -53,7 +51,8 @@ pub(super) fn running(distro: &str) -> Result<bool> {
         .context("Missing system WSL output")?
         .take(128 * 1024 + 1)
         .read_to_end(&mut bytes)?;
-    Ok(bytes.len() <= 128 * 1024 && super::running_list_contains(&bytes, distro))
+    ensure!(bytes.len() <= 128 * 1024, "WSL running list is too large");
+    super::running_list_contains(&bytes, distro).context("Invalid WSL running list encoding")
 }
 
 fn wait(child: &mut std::process::Child) -> Result<bool> {

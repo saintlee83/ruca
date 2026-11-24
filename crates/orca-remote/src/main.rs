@@ -340,6 +340,16 @@ enum Action {
         #[arg(long)]
         clear: bool,
     },
+    /// Inspect shared setup/archive commands and their review hashes for the installed checkout.
+    RepoHooks {
+        #[arg(long)]
+        repo: String,
+    },
+    /// Check whether this checkout contains a readable hook configuration.
+    RepoHooksCheck {
+        #[arg(long)]
+        repo: String,
+    },
     /// Read issue command sources explicitly shared by the project owner.
     RepoIssueCommand {
         #[arg(long)]
@@ -1067,6 +1077,14 @@ async fn run(cli: Cli) -> Result<bool> {
                 content,
             }
         }
+        Action::RepoHooks { repo } => RuntimeRequest::RepoHooks {
+            selector: repo,
+            check: false,
+        },
+        Action::RepoHooksCheck { repo } => RuntimeRequest::RepoHooks {
+            selector: repo,
+            check: true,
+        },
         Action::RepoIssueCommand { repo } => RuntimeRequest::RepoIssueCommand { selector: repo },
         Action::RepoSetBaseRef { repo, name } => RuntimeRequest::RepoSetBaseRef {
             selector: repo,

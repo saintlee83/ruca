@@ -104,6 +104,9 @@ struct Args {
     /// Permit runtime credentials to inspect setup suggestions, default Git base and sparse presets for this registered primary project.
     #[arg(long, value_name = "PROJECT")]
     share_repo_settings: Vec<PathBuf>,
+    /// Allow runtime credentials to inspect only the shared setup/archive configuration in this primary checkout.
+    #[arg(long, value_name = "PROJECT")]
+    share_repo_hooks: Vec<PathBuf>,
     /// Allow runtime clients to search this registered project’s local and remote-tracking branch names.
     #[arg(long, value_name = "PROJECT")]
     share_repo_refs: Vec<PathBuf>,
@@ -249,6 +252,7 @@ struct Host {
     folders: folders::Grants,
     ssh_targets: ssh_targets::Targets,
     repo_settings: repo_settings::Grants,
+    repo_hooks: repo_settings::Grants,
     repo_refs: repo_settings::Grants,
     issue_commands: repo_settings::Grants,
     issue_edits: repo_settings::Grants,
@@ -776,6 +780,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.issue_edits.query(&worker.store, &method, &params);
                 }
+                if matches!(method.as_str(), "repo.hooks" | "repo.hooksCheck") {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.repo_hooks.query(&worker.store, &method, &params);
+                }
                 if method == "repo.issueCommandRead" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -1042,6 +1052,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         result["pairedDeviceId"] = json!(id);
                         result["capabilities"] = json!(["pairing.ticket-exchange.v1"]);
                     }
+                    if worker.repo_hooks.is_enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::CHECKOUT_HOOKS));
+                    }
                     if worker.repo_refs.is_enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
                             json!(orca_transport::catalog::SEARCH_QUALIFIED_REFS),
@@ -1302,6 +1318,7 @@ async fn serve_host(
     let watches = files::watch::Grants::open(&store, &args.watch_files, credentials)?;
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
     files::validate_edits(&diagnostics.0, &store, credentials)?;
+    let repo_hooks = repo_settings::Grants::open(&store, &args.share_repo_hooks, credentials)?;
     let repo_refs = repo_settings::Grants::open(&store, &args.share_repo_refs, credentials)?;
     let repo_settings =
         repo_settings::Grants::open(&store, &args.share_repo_settings, credentials)?;
@@ -1346,6 +1363,7 @@ async fn serve_host(
         jira,
         folders,
         repo_settings,
+        repo_hooks,
         repo_refs,
         issue_commands,
         issue_edits,

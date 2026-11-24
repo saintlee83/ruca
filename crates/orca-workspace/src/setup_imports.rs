@@ -1,6 +1,7 @@
 //! Read setup suggestions from fixed repository paths. Candidates are data for owner review.
 mod ci;
 mod formats;
+pub(crate) use formats::bounded_yaml;
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -63,6 +64,22 @@ impl Source {
     }
 }
 
+pub(crate) fn checkout_root(path: &Path) -> io::Result<Dir> {
+    let volume = path
+        .ancestors()
+        .last()
+        .ok_or_else(|| crate::invalid("Missing repository root"))?;
+    let mut root = Dir::open_ambient_dir(volume, cap_std::ambient_authority())?;
+    for part in path.strip_prefix(volume).map_err(io::Error::other)?.iter() {
+        root = root.open_dir_nofollow(part)?;
+        #[cfg(windows)]
+        if cap_std::fs::MetadataExt::file_attributes(&root.dir_metadata()?) & 0x400 != 0 {
+            return Err(crate::invalid("Repository root contains a reparse point"));
+        }
+    }
+    Ok(root)
+}
+
 impl Store {
     /// Inspect the primary registered Git checkout without changing a hook or starting a process.
     pub fn setup_imports(&self, path: &Path) -> io::Result<Vec<Value>> {
@@ -70,24 +87,7 @@ impl Store {
         if project.kind != ProjectKind::Git {
             return Ok(Vec::new());
         }
-        let volume = project
-            .path
-            .ancestors()
-            .last()
-            .ok_or_else(|| crate::invalid("Missing repository root"))?;
-        let mut root = Dir::open_ambient_dir(volume, cap_std::ambient_authority())?;
-        for part in project
-            .path
-            .strip_prefix(volume)
-            .map_err(io::Error::other)?
-            .iter()
-        {
-            root = root.open_dir_nofollow(part)?;
-            #[cfg(windows)]
-            if cap_std::fs::MetadataExt::file_attributes(&root.dir_metadata()?) & 0x400 != 0 {
-                return Err(crate::invalid("Repository root contains a reparse point"));
-            }
-        }
+        let root = checkout_root(&project.path)?;
         self.setup_imports_at(root, &project.path)
     }
 

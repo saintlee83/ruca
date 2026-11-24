@@ -129,7 +129,7 @@ impl<'de> Visitor<'de> for &mut Budget {
         Ok(Node::Mapping(map))
     }
 }
-pub(super) fn workflow(text: &str) -> Option<Node> {
+pub(crate) fn bounded_yaml(text: &str) -> Option<Node> {
     let mut docs = serde_yaml_ng::Deserializer::from_str(text);
     let mut data = Budget {
         bytes: 4 * FILE,

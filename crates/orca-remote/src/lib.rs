@@ -181,6 +181,10 @@ pub enum RuntimeRequest {
         selector: String,
         content: String,
     },
+    RepoHooks {
+        selector: String,
+        check: bool,
+    },
     RepoIssueCommand {
         selector: String,
     },
@@ -682,6 +686,14 @@ impl RuntimeRequest {
                 "repo.issueCommandWrite",
                 Some(serde_json::json!({"repo":selector,"content":content})),
             ),
+            Self::RepoHooks { selector, check } => (
+                if check {
+                    "repo.hooksCheck"
+                } else {
+                    "repo.hooks"
+                },
+                Some(serde_json::json!({"repo":selector})),
+            ),
             Self::RepoIssueCommand { selector } => (
                 "repo.issueCommandRead",
                 Some(serde_json::json!({"repo":selector})),
@@ -1012,6 +1024,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             _ => uuid::Uuid::new_v4(),
         };
         let approval = match &request {
+            RuntimeRequest::RepoHooks { .. } => Some((
+                orca_transport::catalog::CHECKOUT_HOOKS,
+                "Host did not advertise read-only checkout hook inspection",
+            )),
             RuntimeRequest::TerminalCreate { .. } => Some((
                 orca_transport::catalog::APPROVED_TERMINAL_CREATE,
                 "Host did not advertise an operator-approved PTY launch",

@@ -9,6 +9,14 @@ use orca_transport::{
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 async fn wire(link: &Path, capabilities: Value, params: Value) -> Result<Value> {
+    wire_method(link, capabilities, "repo.searchRefs", params).await
+}
+pub(super) async fn wire_method(
+    link: &Path,
+    capabilities: Value,
+    method: &str,
+    params: Value,
+) -> Result<Value> {
     let uri = fs::read_to_string(link)?;
     let code = uri
         .trim()
@@ -30,7 +38,7 @@ async fn wire(link: &Path, capabilities: Value, params: Value) -> Result<Value> 
     ws.send(Message::text(channel.seal_text(&auth.to_string())?))
         .await?;
     channel.accept_token_auth(ws.next().await.context("authenticated")??.to_text()?)?;
-    let rpc = json!({"id": "search-refs", "method": "repo.searchRefs", "deviceToken":offer["deviceToken"], "params": params});
+    let rpc = json!({"id": "fixture", "method": method, "deviceToken":offer["deviceToken"], "params": params});
     ws.send(Message::text(channel.seal_text(&rpc.to_string())?))
         .await?;
     let reply = ws.next().await.context("reply")??;

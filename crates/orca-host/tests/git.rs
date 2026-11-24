@@ -875,3 +875,6 @@ mod repo_settings;
 
 #[path = "git/search_refs.rs"]
 mod search_refs;
+
+#[path = "git/hook_inspection.rs"]
+mod hook_inspection;

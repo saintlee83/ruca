@@ -22,6 +22,8 @@ use serde_json::Value;
 
 pub const SEARCH_CANONICAL_REFS: &str = "repo.search-canonical-refs.v1";
 pub const SEARCH_QUALIFIED_REFS: &str = "repo.search-qualified-refs.v1";
+/// An explicit checkout hook preview that keeps approvals and scripts inert.
+pub const CHECKOUT_HOOKS: &str = "repo.hooks.checkout.v1";
 
 pub fn rpc_request(id: &str, method: &str, token: &str, params: Option<Value>) -> Value {
     let mut rpc = serde_json::json!({"id":id,"method":method,"deviceToken":token});

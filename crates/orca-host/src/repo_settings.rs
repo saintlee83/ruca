@@ -1,4 +1,5 @@
 mod base;
+mod hooks;
 mod search;
 use crate::{
     catalog::repo_matches,
@@ -24,7 +25,7 @@ enum Root {
 }
 enum State {
     Ready(Option<Repository>),
-    Stopped(String),
+    Stopped(orca_remote::wsl::BlockedDistro),
 }
 struct Grant {
     project: Project,
@@ -46,7 +47,7 @@ impl Grant {
         {
             return Err(DENIED);
         }
-        if let Some(distro) = orca_remote::wsl::blocked_distro_for_path(&self.project.path) {
+        if let Some(distro) = orca_remote::wsl::distro_block(&self.project.path) {
             return Ok(State::Stopped(distro));
         }
         files::check_root(self.share())?;
@@ -135,6 +136,9 @@ impl Grants {
             return Err(INVALID);
         }
         let grant = self.select(store, params)?;
+        if matches!(method, "repo.hooks" | "repo.hooksCheck") {
+            return hooks::query(grant, store, method == "repo.hooksCheck", params);
+        }
         if method == "repo.issueCommandRead"
             && params.as_object().is_none_or(|obj| {
                 obj.iter()
@@ -153,14 +157,14 @@ impl Grants {
                             row["localFilePath"] =
                                 json!(grant.project.path.join(".orca").join("issue-command"));
                             row["status"] = "error".into();
-                            row["refusedWslDistro"] = distro.into();
+                            row["refusedWslDistro"] = distro.name.into();
                         }
                         Ok(row)
                     }
                     "repo.setupScriptImports" => Ok(json!([])),
-                    "repo.baseRefDefault" if grant.project.kind == ProjectKind::Git => {
-                        Ok(json!({"defaultBaseRef":null,"remoteCount":0,"refusedWslDistro":distro}))
-                    }
+                    "repo.baseRefDefault" if grant.project.kind == ProjectKind::Git => Ok(
+                        json!({"defaultBaseRef":null,"remoteCount":0,"refusedWslDistro":distro.name}),
+                    ),
                     "repo.baseRefDefault" => Ok(base::empty()),
                     _ => Err(DENIED),
                 };

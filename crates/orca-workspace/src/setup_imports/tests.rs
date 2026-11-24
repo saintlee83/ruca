@@ -33,8 +33,8 @@ fn commands_and_expanded_workflows_have_independent_size_limits() {
         "x".repeat(32768),
         vec!["*a"; 40].join(", ")
     );
-    assert!(formats::workflow(&hostile).is_none());
-    assert!(formats::workflow("a: 1\na: 2").is_none());
-    assert!(formats::workflow("a: 1\n---\nb: 2").is_none());
-    assert!(formats::workflow("a: !unknown x").is_none());
+    assert!(formats::bounded_yaml(&hostile).is_none());
+    assert!(formats::bounded_yaml("a: 1\na: 2").is_none());
+    assert!(formats::bounded_yaml("a: 1\n---\nb: 2").is_none());
+    assert!(formats::bounded_yaml("a: !unknown x").is_none());
 }

@@ -635,3 +635,24 @@ ruca-remote --environment build terminal-create /projects/demo --request-id "$RE
 Retry the follow command with the last observed byte position to continue from the retained journal. The normal profile-wide terminal capacity includes these workers. The operator may set or change it with `ruca-session capacity`. Input, output and stop access each require a separate grant. The process runs with the host OS account’s filesystem and environment access. Use an installed program outside the worktrees granted terminal start or file mutation, and approve its arguments and any scripts or configuration it loads as part of the command. A changed executable requires restarting the host to approve the new file. Host and worker verify the executable identity and SHA-256 and the identity of the active launch directory. On Windows the operator supplies an absolute path to a native `.exe`.
 
 The runtime CLI checks `terminal.create.approved.v1` on the authenticated destination for direct, OpenSSH and WSL routes before sending `terminal.create`. This implements the `worktree` and UUID `clientMutationId` subset. A raw request containing any other field is rejected, including command text, arguments, environment changes, shell, working directory overrides, SSH execution targets, agent launch or layout options. The reply identifies the local Rust PTY. Windows saves the child’s system ConPTY output to the same terminal journal. The detached worker opens a fresh console. Its child runs in the worker’s Windows job. [Pinned terminal-create parameters](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/terminal/terminal-unary-params.ts)
+
+## Inspect the installed checkout’s shared hooks
+
+Grant `--share-repo-hooks PROJECT` for each registered primary Git or folder project whose shared setup and archive configuration a paired runtime credential may inspect. Use the same environment or pairing file as other runtime queries.
+
+```sh
+ruca-host --pairing-file /private/hooks.link --share-repo-hooks /projects/example
+ruca-remote --pairing-file /private/hooks.link repo-hooks --repo name:example
+ruca-remote --pairing-file /private/hooks.link repo-hooks-check --repo name:example
+ruca --json repo settings --repo /projects/example hooks-read
+ruca --json repo settings --repo /projects/example hooks-check
+```
+
+| Request | Result |
+| --- | --- |
+| `repo.hooks` | `hasHooksFile`, effective checkout `hooks.scripts`, `source`, and `setupConfig` for the shared setup text and executable default-tab entries. Shared commands include the exact review text and its UTF-8 SHA-256 in `setupTrust` or `archiveTrust`. Ruca reports `setupRunPolicy: "ask"`. A read records no approval and runs no commands. |
+| `repo.hooksCheck` | `status`, `hasHooks`, the projected YAML `hooks`, and `mayNeedUpdate` for an unrecognized top-level key when there are no supported hooks. Git checkouts include normalized default tabs and a recognized setup agent startup policy. Folder projects omit default tabs. |
+
+The grant reads the fixed `orca.yaml` in the installed primary checkout, including uncommitted changes. A missing file returns an empty result. A present file whose YAML cannot be parsed has `hasHooks: true` and `hooks: null` in a check. Reads require a regular single-link file of at most 256 KiB. The host checks the registered project and pinned root before and after reading it. A moved or replaced checkout loses access. Removing and re-registering the project requires granting it again.
+
+Both commands require the authenticated host to advertise `repo.hooks.checkout.v1` for a runtime credential. Mobile credentials and other repository grants do not grant this access. The projection excludes issue command text, VM recipes and worktree defaults. Private issue commands have a separate owner grant. Historical branches, remote fetches, legacy local hook overrides and saved trust decisions are outside this inspection. A raw request containing `createSource` returns `hook_source_unavailable`. A stopped or unverifiable WSL distribution returns `status: "error"`, its name in `refusedWslDistro`, and `unavailable` set to `wsl-distro-stopped` or `wsl-distro-unverifiable`. The host keeps the distribution stopped even when `wakeWslDistro` is supplied. Start it locally before sharing a new WSL project. [Pinned Orca RPC contract](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/projects/repo-params.ts)
