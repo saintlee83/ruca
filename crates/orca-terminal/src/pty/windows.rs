@@ -104,6 +104,10 @@ impl Drop for Console {
 
 pub(super) struct Process(OwnedHandle);
 impl Process {
+    pub(super) fn process_id(&self) -> Option<u32> {
+        let pid = unsafe { GetProcessId(self.0.as_raw_handle()) };
+        (pid != 0).then_some(pid)
+    }
     fn status(&self, timeout: u32) -> io::Result<Option<ExitStatus>> {
         let handle = self.0.as_raw_handle();
         match unsafe { WaitForSingleObject(handle, timeout) } {

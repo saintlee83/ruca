@@ -256,3 +256,22 @@ mod tests {
         result
     }
 }
+
+#[cfg(all(test, windows))]
+#[test]
+fn resource_tree_windows_reads_creation_clock_working_set_and_cpu() -> io::Result<()> {
+    let pid = std::process::id();
+    let first = native::read(pid)?;
+    assert!(first.born > 116_444_736_000_000_000 && first.memory > 0);
+    let root = Root {
+        session: Uuid::new_v4(),
+        workspace: 0,
+        pid,
+        born: first.born,
+        chat: None,
+    };
+    let id = root.session;
+    let sampled = collect(&[root], &HashSet::new())?;
+    assert!(sampled[&id][&pid].cpu_ns >= first.cpu_ns);
+    Ok(())
+}
