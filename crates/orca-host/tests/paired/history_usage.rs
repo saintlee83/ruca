@@ -75,15 +75,15 @@ async fn codex_history_usage_is_aggregate_cached_and_revalidates_the_exact_selec
         Peer::open(&other_link).await?.call(READ, json!({})).await?["error"]["code"],
         "permission_denied"
     );
+    let moved = tmp.path().join("moved");
+    fs::rename(&root, &moved)?;
+    fs::create_dir(&root)?;
+    assert_eq!(
+        peer.call(READ, json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
     #[cfg(unix)]
     {
-        let moved = tmp.path().join("moved");
-        fs::rename(&root, &moved)?;
-        fs::create_dir(&root)?;
-        assert_eq!(
-            peer.call(READ, json!({})).await?["error"]["code"],
-            "permission_denied"
-        );
         fs::remove_dir(&root)?;
         std::os::unix::fs::symlink(&moved, &root)?;
         assert_eq!(

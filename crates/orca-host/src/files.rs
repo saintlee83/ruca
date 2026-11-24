@@ -229,6 +229,31 @@ fn dir_id(dir: &Dir) -> Result<Handle, Fault> {
         .map_err(|_| UNREADABLE)
 }
 
+/// A long-lived identity pin preserves the original directory while permitting owner renames.
+fn pin_directory(dir: &Dir) -> Result<Handle, Fault> {
+    #[cfg(windows)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let mut options = OpenOptions::new();
+        options
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .follow(FollowSymlinks::No);
+        // A literal dot opens this directory relative to its existing handle.
+        let opened = dir.open_with(".", &options).map_err(|_| UNREADABLE)?;
+        Handle::from_file(opened.into_std()).map_err(|_| UNREADABLE)
+    }
+    #[cfg(not(windows))]
+    {
+        dir_id(dir)
+    }
+}
+
 fn regular(dir: &Dir, name: &str, writable: bool) -> Result<File, Fault> {
     if !dir
         .symlink_metadata(name)

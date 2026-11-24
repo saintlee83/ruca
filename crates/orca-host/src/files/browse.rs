@@ -93,7 +93,7 @@ impl Grant {
                 "Choose an accessible directory without links or private administration data"
             )
         };
-        let root = dir_id(&open_root(&abs).map_err(denied)?).map_err(denied)?;
+        let root = super::pin_directory(&open_root(&abs).map_err(denied)?).map_err(denied)?;
         let path = orca_workspace::canonical_path(&abs)?;
         anyhow::ensure!(
             path.to_str().is_some_and(|s| s.len() <= LIMIT)

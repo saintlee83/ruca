@@ -116,32 +116,6 @@ impl Drop for Connection {
     }
 }
 
-/// The cache pins identity, but an idle page must not keep a Windows directory rename-locked.
-fn cached_directory(dir: &Dir) -> Result<Handle, Fault> {
-    #[cfg(windows)]
-    {
-        use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
-        use cap_std::fs::{OpenOptions, OpenOptionsExt};
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        };
-        let mut options = OpenOptions::new();
-        options
-            .access_mode(FILE_READ_ATTRIBUTES)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .follow(FollowSymlinks::No);
-        // A literal dot opens this directory relative to its existing handle.
-        let opened = dir.open_with(".", &options).map_err(|_| UNREADABLE)?;
-        Handle::from_file(opened.into_std()).map_err(|_| UNREADABLE)
-    }
-    #[cfg(not(windows))]
-    {
-        super::dir_id(dir)
-    }
-}
-
 fn collect(dir: &Dir, mut links: Option<&mut Links<'_>>) -> Result<Vec<Entry>, Fault> {
     let mut entries = Vec::new();
     for (i, item) in dir.entries().map_err(|_| UNREADABLE)?.enumerate() {
@@ -232,7 +206,7 @@ impl Connection {
         let relative = params["relativePath"].as_str().unwrap_or("");
         let paged = limit.is_some() || after.is_some();
         let follow = links.is_some();
-        let directory = cached_directory(dir)?;
+        let directory = super::pin_directory(dir)?;
         let (cached, generation) = {
             let mut state = self.cache.0.lock().unwrap();
             state.expire(Instant::now());
