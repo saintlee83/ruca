@@ -481,3 +481,118 @@ async fn sparse_edits_preserve_identity_and_require_current_project_write_grant(
     assert!(!repo.join("lib").exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn paired_base_change_uses_pinned_git_and_drives_the_next_owner_worktree() -> Result<()> {
+    let tmp = tempdir()?;
+    let profile = tmp.path().join("profile");
+    let repo = tmp.path().join("checkout");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "--object-format=sha256", "-qb", "main"])?;
+    let commit = |title: &str| {
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Owner",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                title,
+            ],
+        )
+    };
+    commit("original")?;
+    let first = git(&repo, &["rev-parse", "HEAD"])?;
+    git(&repo, &["branch", "release"])?;
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Owner",
+            "-c",
+            "user.email=test@example.invalid",
+            "tag",
+            "-a",
+            "release",
+            "-m",
+            "release",
+        ],
+    )?;
+    commit("newer")?;
+    git(&repo, &["pack-refs", "--all", "--prune"])?;
+    let store = Store::new(profile.clone());
+    let project = store.add(&repo)?;
+    let link = profile.join("base.link");
+    let _writer = start_with(
+        &profile,
+        &repo,
+        &link,
+        &profile.join("base.mobile"),
+        &["--edit-repo-base"],
+    )?;
+    let read = profile.join("read.link");
+    let _reader = start_with(
+        &profile,
+        &repo,
+        &read,
+        &profile.join("read.mobile"),
+        &["--share-repo-settings", "--edit-sparse-presets"],
+    )?;
+    let request = |name: &str| RuntimeRequest::RepoSetBaseRef {
+        selector: project.runtime_id(),
+        name: name.into(),
+    };
+    let set = |name: &str| inspect(Offer::read_file(&link).unwrap(), request(name));
+    assert_eq!(
+        inspect(Offer::read_file(&read)?, request("HEAD")).await?["error"]["code"],
+        "permission_denied"
+    );
+    for name in [
+        "-remote",
+        "HEAD~1",
+        "refs/notes/private",
+        "main:secret",
+        "does-not-exist",
+    ] {
+        assert_eq!(
+            set(name).await?["error"]["code"],
+            "invalid_params",
+            "{name}"
+        );
+    }
+    assert_eq!(set("release").await?["error"]["code"], "ref_ambiguous");
+    for name in ["HEAD", &first, "refs/tags/release", "refs/heads/release"] {
+        let response = set(name).await?;
+        assert_eq!(
+            response["result"]["repo"]["worktreeBaseRef"], name,
+            "{response}"
+        );
+        assert_eq!(response["result"]["repo"]["id"], project.runtime_id());
+    }
+    let wt = tmp.path().join("feature");
+    store.create_worktree(&project, "from-paired-base", Some(&wt))?;
+    assert_eq!(git(&wt, &["rev-parse", "HEAD"])?, first);
+    assert_ne!(git(&repo, &["rev-parse", "HEAD"])?, first);
+    #[cfg(unix)]
+    {
+        let external = tmp.path().join("outside");
+        fs::create_dir(&external)?;
+        fs::write(external.join("hidden"), &first)?;
+        std::os::unix::fs::symlink(&external, repo.join(".git/refs/heads/moved"))?;
+        assert_eq!(
+            set("moved/hidden").await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    assert_eq!(
+        store.repo_settings(&repo)?.base_ref.as_deref(),
+        Some("refs/heads/release")
+    );
+    store.remove(&repo)?;
+    store.add(&repo)?;
+    assert_eq!(set("HEAD").await?["error"]["code"], "permission_denied");
+    Ok(())
+}

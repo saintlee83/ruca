@@ -164,6 +164,10 @@ pub enum RuntimeRequest {
     RepoIssueCommand {
         selector: String,
     },
+    RepoSetBaseRef {
+        selector: String,
+        name: String,
+    },
     RepoBaseRefDefault {
         selector: String,
     },
@@ -629,6 +633,10 @@ impl RuntimeRequest {
             Self::RepoIssueCommand { selector } => (
                 "repo.issueCommandRead",
                 Some(serde_json::json!({"repo":selector})),
+            ),
+            Self::RepoSetBaseRef { selector, name } => (
+                "repo.setBaseRef",
+                Some(serde_json::json!({"repo":selector,"ref":name})),
             ),
             Self::RepoBaseRefDefault { selector } => (
                 "repo.baseRefDefault",

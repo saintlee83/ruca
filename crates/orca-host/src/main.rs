@@ -100,6 +100,9 @@ struct Args {
     /// Permit paired runtime clients to save and remove sparse presets on this Git project.
     #[arg(long, value_name = "PROJECT")]
     edit_sparse_presets: Vec<PathBuf>,
+    /// Allow changing the configured Git base for future worktrees in this primary project.
+    #[arg(long, value_name = "PROJECT")]
+    edit_repo_base: Vec<PathBuf>,
     /// Share locally published artifact snapshots in this active, registered worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_artifacts: Vec<PathBuf>,
@@ -202,6 +205,7 @@ struct Host {
     repo_settings: repo_settings::Grants,
     issue_commands: repo_settings::Grants,
     sparse_edits: repo_settings::Grants,
+    base_edits: repo_settings::Grants,
     diagnostics: shares::Shares,
     share_host_targets: bool,
     share_host_diagnostics: bool,
@@ -634,6 +638,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return worker.sparse_edits.query(&worker.store, &method, &params);
+                }
+                if method == "repo.setBaseRef" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.base_edits.query(&worker.store, &method, &params);
                 }
                 if method == "repo.issueCommandRead" {
                     if caller.is_some() {
@@ -1134,6 +1144,7 @@ async fn serve_host(
     files::validate_edits(&diagnostics.0, &store, credentials)?;
     let repo_settings =
         repo_settings::Grants::open(&store, &args.share_repo_settings, credentials)?;
+    let base_edits = repo_settings::Grants::open(&store, &args.edit_repo_base, credentials)?;
     let sparse_edits = repo_settings::Grants::open(&store, &args.edit_sparse_presets, credentials)?;
     let issue_commands =
         repo_settings::Grants::open(&store, &args.share_issue_command, credentials)?;
@@ -1163,6 +1174,7 @@ async fn serve_host(
         repo_settings,
         issue_commands,
         sparse_edits,
+        base_edits,
         key,
         token: random_token(),
         id,

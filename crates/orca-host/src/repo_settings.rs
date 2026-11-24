@@ -215,6 +215,25 @@ impl Grants {
                     .map_err(preset_error)?;
                 json!({"removed":true})
             }
+            "repo.setBaseRef" => {
+                if params
+                    .as_object()
+                    .is_none_or(|p| p.keys().any(|k| !matches!(k.as_str(), "repo" | "ref")))
+                {
+                    return Err(INVALID);
+                }
+                let name = params["ref"].as_str().ok_or(INVALID)?;
+                let Root::Git(pin) = &grant.root else {
+                    return Err(DENIED);
+                };
+                base::check_selected(repo.as_ref().ok_or(DENIED)?, pin.admin_dir()?, name)?;
+                store
+                    .set_shared_base(&grant.project, &grant.registration, name)
+                    .map_err(preset_error)?;
+                let mut row = crate::catalog::repository(&grant.project);
+                row["worktreeBaseRef"] = name.into();
+                json!({"repo":row})
+            }
             "repo.sparsePresets" => {
                 let mut presets = store
                     .sparse_preset_records(&grant.project)

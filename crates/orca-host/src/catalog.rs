@@ -19,7 +19,7 @@ pub(super) fn repo_id(project: &Project) -> String {
     project.runtime_id()
 }
 
-fn repository(project: &Project) -> Value {
+pub(super) fn repository(project: &Project) -> Value {
     json!({"id":repo_id(project),"path":project.path,"displayName":project.name,
            "kind":project.kind,"addedAt":0,"badgeColor":"#4285f4"})
 }

@@ -321,9 +321,9 @@ impl Store {
             Ok(settings.settings.clone())
         })
     }
-    // Read the grant and change the preset under the same catalog lock. A new project at the
+    // Read the grant and change the setting under the same catalog lock. A new project at the
     // same path must never inherit an earlier registration's write access.
-    fn edit_shared_presets<T>(
+    fn edit_shared_settings<T>(
         &self,
         project: &Project,
         registration: &str,
@@ -348,6 +348,17 @@ impl Store {
             edit(settings)
         })
     }
+    pub fn set_shared_base(
+        &self,
+        project: &Project,
+        registration: &str,
+        verified_ref: &str,
+    ) -> io::Result<()> {
+        self.edit_shared_settings(project, registration, |settings| {
+            settings.settings.base_ref = Some(verified_ref.to_owned());
+            Ok(())
+        })
+    }
     pub fn save_shared_sparse_preset(
         &self,
         project: &Project,
@@ -358,7 +369,7 @@ impl Store {
     ) -> io::Result<SparsePreset> {
         let name = preset_name(name)?;
         let dirs = preset_directories(dirs)?;
-        self.edit_shared_presets(project, registration, |settings| {
+        self.edit_shared_settings(project, registration, |settings| {
             let old = id
                 .map(|id| {
                     settings
@@ -389,7 +400,7 @@ impl Store {
         registration: &str,
         id: &str,
     ) -> io::Result<()> {
-        self.edit_shared_presets(project, registration, |settings| {
+        self.edit_shared_settings(project, registration, |settings| {
             if let Some(name) = settings.name_for_id(project, id) {
                 settings.settings.sparse_presets.remove(&name);
                 settings.preset_metadata.remove(&name);

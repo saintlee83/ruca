@@ -327,6 +327,13 @@ enum Action {
         #[arg(long)]
         repo: String,
     },
+    /// Set the default branch, tag or full commit used for new worktrees of an approved project.
+    RepoSetBaseRef {
+        #[arg(long)]
+        repo: String,
+        #[arg(value_name = "REF")]
+        name: String,
+    },
     /// Inspect the inferred Git base and number of configured remotes.
     RepoBaseRefDefault {
         #[arg(long)]
@@ -961,6 +968,10 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::RepoSetupScriptImports { selector: repo }
         }
         Action::RepoIssueCommand { repo } => RuntimeRequest::RepoIssueCommand { selector: repo },
+        Action::RepoSetBaseRef { repo, name } => RuntimeRequest::RepoSetBaseRef {
+            selector: repo,
+            name,
+        },
         Action::RepoBaseRefDefault { repo } => {
             RuntimeRequest::RepoBaseRefDefault { selector: repo }
         }

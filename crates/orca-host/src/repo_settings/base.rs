@@ -34,6 +34,15 @@ struct Refs {
     format: git2::ObjectFormat,
 }
 impl Refs {
+    fn open(repo: &Repository, admin: Dir) -> Result<Self, Fault> {
+        Ok(Self {
+            packed: read_single_config(&admin, "packed-refs", 4 * 1024 * 1024)
+                .map_err(|_| DENIED)?
+                .unwrap_or_default(),
+            admin,
+            format: repo.object_format(),
+        })
+    }
     fn read(&self, name: &str) -> Result<Option<String>, Fault> {
         if !name.starts_with("refs/")
             || !Reference::is_valid_name(name)
@@ -63,21 +72,24 @@ impl Refs {
             .map(|(oid, _)| oid.to_owned()))
     }
 
-    fn exists(&self, name: &str) -> Result<bool, Fault> {
+    fn oid(&self, value: &str) -> Option<git2::Oid> {
+        git2::Oid::from_str_ext(value, self.format)
+            .ok()
+            .filter(|id| id.to_string().eq_ignore_ascii_case(value))
+    }
+
+    fn target(&self, name: &str) -> Result<Option<git2::Oid>, Fault> {
         let mut next = name.to_owned();
         for _ in 0..10 {
             let Some(value) = self.read(&next)? else {
-                return Ok(false);
+                break;
             };
             match value.strip_prefix("ref: ") {
                 Some(target) => next = target.to_owned(),
-                None => {
-                    return Ok(git2::Oid::from_str_ext(&value, self.format)
-                        .is_ok_and(|oid| oid.to_string() == value.to_ascii_lowercase()));
-                }
+                None => return Ok(self.oid(&value)),
             }
         }
-        Ok(false)
+        Ok(None)
     }
 }
 
@@ -119,17 +131,11 @@ fn remote_count(repo: &Repository, admin: &Dir) -> Result<usize, Fault> {
 
 pub(super) fn read(repo: &Repository, admin: Dir) -> Result<Value, Fault> {
     let count = remote_count(repo, &admin)?;
-    let refs = Refs {
-        packed: read_single_config(&admin, "packed-refs", 4 * 1024 * 1024)
-            .map_err(|_| DENIED)?
-            .unwrap_or_default(),
-        admin,
-        format: repo.object_format(),
-    };
+    let refs = Refs::open(repo, admin)?;
     let mut base = None;
     if let Some(raw) = refs.read("refs/remotes/origin/HEAD")?
         && let Some(target) = raw.strip_prefix("ref: ")
-        && refs.exists(target)?
+        && refs.target(target)?.is_some()
     {
         base = Some(
             target
@@ -145,11 +151,56 @@ pub(super) fn read(repo: &Repository, admin: Dir) -> Result<Value, Fault> {
             ("refs/heads/main", "main"),
             ("refs/heads/master", "master"),
         ] {
-            if refs.exists(name)? {
+            if refs.target(name)?.is_some() {
                 base = Some(short.to_owned());
                 break;
             }
         }
     }
     Ok(json!({"defaultBaseRef":base,"remoteCount":count}))
+}
+
+/// Resolve only names in the primary's pinned ref storage. Never pass a remote revision expression
+/// to Git; worktree creation will resolve the stored branch or tag again when the owner uses it.
+pub(super) fn check_selected(repo: &Repository, admin: Dir, name: &str) -> Result<(), Fault> {
+    use crate::shares::INVALID;
+    if name.is_empty() || name.starts_with('-') || name.len() > 1024 {
+        return Err(INVALID);
+    }
+    let refs = Refs::open(repo, admin)?;
+    let id = if name == "HEAD" {
+        let head = read_single_config(&refs.admin, "HEAD", 2048)
+            .map_err(|_| DENIED)?
+            .ok_or(INVALID)?;
+        let head = head.trim_end();
+        match head.strip_prefix("ref: ") {
+            Some(target) => refs.target(target)?,
+            None => refs.oid(head),
+        }
+    } else if let Some(id) = refs.oid(name) {
+        Some(id)
+    } else if name.starts_with("refs/") {
+        if !["refs/heads/", "refs/tags/", "refs/remotes/"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        {
+            return Err(INVALID);
+        }
+        refs.target(name)?
+    } else {
+        let mut id = None;
+        for prefix in ["refs/heads/", "refs/remotes/", "refs/tags/"] {
+            if let Some(found) = refs.target(&format!("{prefix}{name}"))? {
+                if id.replace(found).is_some() {
+                    return Err(("ref_ambiguous", "Choose a fully qualified branch or tag"));
+                }
+            }
+        }
+        id
+    }
+    .ok_or(INVALID)?;
+    repo.find_object(id, None)
+        .and_then(|o| o.peel_to_commit())
+        .map_err(|_| INVALID)?;
+    Ok(())
 }
