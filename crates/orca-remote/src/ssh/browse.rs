@@ -69,12 +69,10 @@ fn parse(bytes: &[u8], windows: bool) -> Result<Listing> {
         );
         let (&kind, name) = raw.split_first().context("Missing entry kind")?;
         let name = std::str::from_utf8(name)?;
+        ensure!(matches!(kind, b'd' | b'f'), "Invalid remote entry kind");
+        let separator = name.contains('/') || (windows && name.contains('\\'));
         ensure!(
-            matches!(kind, b'd' | b'f')
-                && !name.is_empty()
-                && !matches!(name, "." | "..")
-                && !name.contains('/')
-                && !(windows && name.contains('\\')),
+            !matches!(name, "" | "." | "..") && !separator,
             "Invalid remote directory entry"
         );
         entries.push(Entry {

@@ -89,7 +89,7 @@ SP|서버 경로·문서 목록·텍스트 포맷과 열기·미리보기|files:
 # Git과 호스팅 서비스
 HP|Git 상태·ref·blame·이력·커밋과 작업 파일 비교|git:status,upstreamStatus,checkIgnored,refs,branchCompare,diff,branchDiff,commitCompare,history,localBranches,commitDiff,blame|git-host,host|페어링 조회는 SHA-1·자체 객체 저장소와 크기 제한을 적용한다. 작업 파일에는 별도 파일 권한이 필요하다.
 HY|선택한 파일 스테이징·해제와 인덱스 커밋|git:stage,unstage,commit|git,local|등록된 로컬 체크아웃에서 Git 훅과 파일별 경계를 유지한다.
-HP|브랜치·병합·리베이스·체리픽·되돌리기와 충돌 복구|git:abortMerge,abortRebase,checkout,cherryPick,completeMerge,createBranch,fastForward,rebaseFromBase,revert,sequencerAbort,sequencerContinue,switchBranch,resolveConflict|git,local|로컬 CLI는 고정 커밋과 충돌 후 계속·중단을 지원한다. 개별 충돌 해결 편집기와 원격 변경 RPC는 남아 있다.
+HP|브랜치·병합·리베이스·체리픽·되돌리기와 충돌 복구|git:abortMerge,abortRebase,checkout,cherryPick,completeMerge,createBranch,fastForward,rebaseFromBase,revert,sequencerAbort,sequencerContinue,switchBranch,resolveConflict|git,local|로컬 CLI는 고정 커밋과 충돌 후 계속·중단을 지원한다. 선택한 파일 한 개를 해결됨으로 표시하거나 파일 유지·삭제를 선택할 수 있고 다른 스테이징 항목을 보존한다. 원격 변경 RPC와 그래픽 충돌 편집기가 남아 있다.
 HY|Git 원격 동기화와 포크 동기화|git:fetch,pull,push,forkSync|git-remote,git|등록된 Git에서 fetch·pull·push와 GitHub 포크 기본 브랜치 동기화를 제공한다. 포크는 지정한 upstream을 검사하고 fast-forward 가능한 경우 갱신한다.
 HP|AI 커밋 메시지와 PR 필드 생성|git:*Generate*,generate*,discoverCommitMessageModels|projects,cli|로컬 Ollama 모델을 찾아 스테이징한 diff의 커밋 메시지 또는 기준 ref와 HEAD 차이의 PR 제목·본문을 생성한다. 호스팅 공급자별 선택, 스트리밍·전용 취소 API가 남아 있다.
 HP|변경 폐기와 위험 파일·서브모듈 점검|git:discard,bulkDiscard,atRiskLocalFiles,submoduleStatus|git-remote,git|로컬에서 경로별·일괄 폐기, 위험 파일 목록과 직접 서브모듈 상태를 확인한다. 원본 상세 위험 분류와 원격 변경은 남아 있다.
@@ -110,7 +110,7 @@ HP|Git 일괄 스테이징과 작업 중 상태 조회|git:bulkStage,bulkUnstage
 HY|커밋·파일의 호스팅 서비스 URL 만들기|git:remoteCommitUrl,remoteFileUrl|git-remote,git|원본이 지원하는 공개 GitHub·GitLab·Bitbucket에서 고정 커밋과 파일·줄 범위 링크를 만든다. HTTPS·SSH 별칭·SCP·단축 이름·Git 주소의 15개 입력에서 커밋·파일 결과 30개가 기준 구현과 일치했다. 체크아웃을 벗어난 경로는 거부한다.
 HP|GitHub 보조 조회와 첨부 업로드|github:listAssignableUsers,listLabels,prFileContents,prForBranch,rateLimit,uploadAttachment|github,gh-attachment|담당자·라벨·할당량, 브랜치별 PR과 원격 파일을 조회한다. 선택한 GitHub.com 저장소에 최대 10 MiB의 이미지 파일을 올리는 소유자 CLI가 있다. 실제 계정 업로드와 기업 전용 도메인·모바일 청크 연동은 미검증이다.
 HP|호스팅 서비스 통합 작업 항목 목록과 리포지터리 식별|github:countWorkItems,listWorkItems,repoSlug,repoUpstream,workItem,workItemByOwnerRepo,workItemDetails gitlab:listWorkItems|github,gitlab|선택한 GitHub 저장소·GitLab 프로젝트의 이슈와 리뷰를 함께 검색·집계하고 유형별로 조회한다. 서비스 간 집계, 전체 원본 쿼리 문법과 자동 upstream 대체가 남아 있다.
-HP|GitLab 이슈·MR 필드 수정과 담당자·라벨·할당량 조회|gitlab:listAssignableUsers,listLabels,rateLimit,updateIssue,updateMR,updateMRState|gitlab,gl-manage|이슈·MR 제목·본문·상태·라벨·담당자와 멤버·할당량을 처리한다. 담당자 변경은 숫자 ID 집합 기준이며 원본의 모든 변경 형식은 미검증이다.
+HP|GitLab 이슈·MR 필드 수정과 담당자·라벨·할당량 조회|gitlab:listAssignableUsers,listLabels,rateLimit,updateIssue,updateMR,updateMRState|gitlab,gl-manage|이슈·MR 제목·본문·상태·라벨·담당자와 멤버·할당량을 처리한다. 숫자 ID 집합을 지정하거나 사용자명으로 담당자를 추가·제거하며, MR 초안과 리뷰 준비 상태를 바꾼다. 서비스 응답은 로컬 HTTP 시험으로 검증했고 실제 계정에서의 변경은 미검증이다.
 HP|Jira 사용자·상태·요약 조회와 Linear 이슈 문맥·속성|jira:getProjectStatusOrder,lookupIssueSummary,readStatus,searchUsers,status linear:getProject,issueContext,issueUpdateTask,listProjectIssues,mcpListIssues,resolveCurrentIssue,saveIssue,status,updateIssue|jira,linear|Jira 사용자 검색·보드 상태 순서·이슈 요약, Linear 프로젝트와 이슈 조회·속성 변경을 지원한다. 전체 에이전트 문맥은 남아 있다.
 # 에이전트·터미널·봇
 HP|설치된 에이전트 찾기·실행과 로컬 세션 상태 조회|agent:* preflight:detectAgents,installedAgents,refreshAgents|ag,pty|로컬 바이너리를 탐색·실행하고 PTY 기록을 읽는다. 원본 원격 탐색·리플레이 전체는 미검증이다.
