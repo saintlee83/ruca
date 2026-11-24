@@ -2,7 +2,7 @@ use super::{peer::Peer, *};
 use orca_transport::offer::ParsedOffer;
 use orca_workspace::cleanup_policy::{Override, Rules};
 use serde_json::json;
-use std::{path::PathBuf, time::UNIX_EPOCH};
+use std::{os::unix::fs::PermissionsExt, path::PathBuf, time::UNIX_EPOCH};
 
 fn git(cwd: &Path, args: &[&str], home: &Path) -> Result<()> {
     let result = Command::new("git")
@@ -35,6 +35,7 @@ async fn workspace_cleanup_scopes_git_activity_policy_and_editor_reports() -> Re
     let tmp = tempdir()?;
     let profile = tempdir()?;
     let home = profile.path();
+    fs::set_permissions(home, fs::Permissions::from_mode(0o700))?;
     let root = tmp.path().join("main");
     fs::create_dir(&root)?;
     let gitcmd = |path: &Path, args: &[&str]| git(path, args, home);

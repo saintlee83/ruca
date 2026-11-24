@@ -151,8 +151,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn activity_accepts_a_trusted_profile_alias_but_refuses_a_linked_database() -> io::Result<()> {
-        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::{PermissionsExt, symlink};
         let tmp = tempfile::tempdir()?;
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700))?;
         let profile = tmp.path().join("profile");
         let alias = tmp.path().join("alias");
         let _store = Store::at(&profile)?;
