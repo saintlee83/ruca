@@ -1,4 +1,6 @@
+mod import_request;
 use super::{Catalog, Project, ProjectKind, Store, directory, git, invalid, project_index};
+pub use import_request::{ImportMode, ImportRequest, MAX_IMPORT_REQUEST};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -175,7 +177,14 @@ impl Store {
         if paths.is_empty() {
             return Err(invalid("Select at least one repository from the scan"));
         }
-        let scan = scan_nested(root)?;
+        self.import_scanned(scan_nested(root)?, paths, group_name)
+    }
+    fn import_scanned(
+        &self,
+        scan: Scan,
+        paths: &[PathBuf],
+        group_name: Option<&str>,
+    ) -> io::Result<Vec<Project>> {
         let discovered: BTreeSet<_> = scan.repositories.into_iter().collect();
         let mut selected = Vec::new();
         for path in paths {

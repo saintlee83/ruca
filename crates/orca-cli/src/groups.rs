@@ -1,7 +1,7 @@
 use clap::Subcommand;
 use orca_workspace::{
     Store,
-    groups::{Update, scan_nested},
+    groups::{ImportMode, ImportRequest, MAX_IMPORT_REQUEST, Update, scan_nested},
 };
 use std::{io, path::PathBuf};
 
@@ -60,11 +60,21 @@ pub enum Action {
     },
     /// Register the selected paths returned by scan. An optional group collects ungrouped projects.
     Import {
-        #[arg(long)]
-        root: PathBuf,
-        #[arg(long)]
+        #[arg(
+            long,
+            required_unless_present = "request_stdin",
+            conflicts_with = "request_stdin"
+        )]
+        root: Option<PathBuf>,
+        #[arg(long, conflicts_with = "request_stdin")]
         group: Option<String>,
-        #[arg(required = true)]
+        /// Register in the saved SSH login's Ruca catalog and group.
+        #[arg(long, conflicts_with = "request_stdin")]
+        environment: Option<String>,
+        /// Read a bounded JSON import selection from stdin on the target host.
+        #[arg(long, conflicts_with = "paths")]
+        request_stdin: bool,
+        #[arg(required_unless_present = "request_stdin")]
         paths: Vec<PathBuf>,
     },
 }
@@ -177,13 +187,60 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
                 }),
             )
         }
-        Action::Import { root, group, paths } => {
-            let rows = store.import_nested(&root, &paths, group.as_deref())?;
+        Action::Import {
+            root,
+            group,
+            paths,
+            environment,
+            request_stdin,
+        } => {
+            let remote = environment.is_some();
+            let rows = if request_stdin {
+                use std::io::Read;
+                let mut data = Vec::new();
+                io::stdin()
+                    .lock()
+                    .take(MAX_IMPORT_REQUEST as u64 + 1)
+                    .read_to_end(&mut data)?;
+                if data.len() > MAX_IMPORT_REQUEST {
+                    return Err(io::Error::other("Remote import input exceeds 256 KiB"));
+                }
+                serde_json::from_slice::<ImportRequest>(&data)?.import(store)?
+            } else {
+                let root = root.ok_or_else(|| io::Error::other("Select a repository scan root"))?;
+                if let Some(name) = environment {
+                    let ssh = super::ssh_target(store, &name)?;
+                    let mode = if group.is_some() {
+                        ImportMode::Group
+                    } else {
+                        ImportMode::Separate
+                    };
+                    let request = ImportRequest {
+                        parent_path: root,
+                        project_paths: paths,
+                        group_name: group.unwrap_or_default(),
+                        mode,
+                    };
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?
+                        .block_on(orca_remote::ssh::import_group(&ssh, &request))
+                        .map_err(io::Error::other)?
+                } else {
+                    store.import_nested(&root, &paths, group.as_deref())?
+                }
+            };
             super::print(
                 json,
                 "projects",
                 &rows,
-                rows.iter().map(|p| p.path.display()),
+                rows.iter().map(|p| {
+                    if remote {
+                        p.path.to_string_lossy().escape_debug().to_string()
+                    } else {
+                        p.path.display().to_string()
+                    }
+                }),
             )
         }
     }

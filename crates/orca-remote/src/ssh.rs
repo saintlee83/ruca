@@ -179,6 +179,55 @@ pub async fn scan_group(alias: &str, path: &str) -> Result<orca_workspace::group
     Ok(reply.result.scan)
 }
 
+/// Import selected nested repositories into the saved SSH login's own Ruca profile.
+pub async fn import_group(
+    alias: &str,
+    request: &orca_workspace::groups::ImportRequest,
+) -> Result<Vec<orca_workspace::Project>> {
+    use orca_workspace::groups::MAX_IMPORT_REQUEST;
+    request.validate()?;
+    let input = serde_json::to_vec(request)?;
+    anyhow::ensure!(
+        input.len() <= MAX_IMPORT_REQUEST,
+        "Remote import input exceeds 256 KiB"
+    );
+    let mut ssh = fixed_command(alias)?;
+    ssh.args([
+        "ruca",
+        "--json",
+        "project",
+        "group",
+        "import",
+        "--request-stdin",
+    ]);
+    let out = capture(ssh, &input).await.context(
+        "Check the SSH host key and login, selected scan results and remote ruca import support",
+    )?;
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        ok: bool,
+        result: Rows,
+    }
+    #[derive(serde::Deserialize)]
+    struct Rows {
+        projects: Vec<orca_workspace::Project>,
+    }
+    let reply: Reply =
+        serde_json::from_slice(&out).context("Invalid remote ruca import response")?;
+    anyhow::ensure!(
+        reply.ok
+            && !reply.result.projects.is_empty()
+            && reply.result.projects.len() <= request.project_paths.len()
+            && reply
+                .result
+                .projects
+                .iter()
+                .all(|p| p.kind == orca_workspace::ProjectKind::Git),
+        "Invalid remote repository import"
+    );
+    Ok(reply.result.projects)
+}
+
 pub(crate) async fn connect(alias: &str, offer: Offer) -> Result<Connection<Tunnel>> {
     let (mut ssh, alias) = command(alias)?;
     let target = stdio_tunnel::loopback_target(&offer)?;
