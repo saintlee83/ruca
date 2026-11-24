@@ -4,6 +4,8 @@ ruca는 Orca를 Rust로 다시 구현한 독립 IDE입니다. 네이티브 데�
 
 기준은 Orca 1.4.214의 커밋 `5340578cddee7aae140a9008ab41160cca1fd015`입니다. ruca는 원본 소스와 프로토콜을 참조해 별도의 Git 이력과 Cargo 워크스페이스에서 개발했습니다. 이 작업 폴더의 `orca/`는 원본 참조용 체크아웃이며, 포크를 복제한 뒤에는 그 디렉터리 없이도 빌드하고 테스트할 수 있습니다. [원본 소스](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015) · [MIT 라이선스](LICENSE)
 
+데스크톱과 모바일 런처는 ruca 전용 아이콘을 사용합니다. 같은 벡터 원본에서 Windows ICO, macOS ICNS와 플랫폼별 PNG를 만들었습니다. [ruca 아이콘 원본](packaging/ruca.svg)
+
 앱 없이 개발할 때는 `cargo backend-test`로 검사하고 `cargo backend-release`로 CLI·호스트·세션·클라우드 서비스를 빌드합니다. [Rust 빌드 가이드](BUILD.md) · [Git·리뷰·이슈·플러그인 CLI](crates/orca-cli/README.md)
 
 ## 실행

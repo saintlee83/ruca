@@ -36,7 +36,7 @@ fn main() -> eframe::Result {
     if orca_sessions::run_worker_if_requested() {
         return Ok(());
     }
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/orca.png"))
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/ruca.png"))
         .expect("embedded ruca icon must be a PNG");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

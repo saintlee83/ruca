@@ -45,7 +45,7 @@ Linux)
     bindir="$payload/usr/lib/ruca"
     mkdir -p "$bindir" "$payload/usr/bin" "$payload/usr/share/applications" \
         "$payload/usr/share/icons/hicolor/256x256/apps" "$payload/usr/share/doc/ruca" "$payload/DEBIAN"
-    install -m 644 crates/orca-desktop/assets/orca.png "$payload/usr/share/icons/hicolor/256x256/apps/ruca.png"
+    install -m 644 crates/orca-desktop/assets/ruca.png "$payload/usr/share/icons/hicolor/256x256/apps/ruca.png"
     install -m 644 LICENSE "$payload/usr/share/doc/ruca/copyright"
     install -m 644 crates/orca-desktop/assets/Geist-OFL.txt "$payload/usr/share/doc/ruca/"
     install -m 644 packaging/ruca.desktop "$payload/usr/share/applications/"

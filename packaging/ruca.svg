@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
+  <title>ruca</title>
+  <rect width="256" height="256" rx="48" fill="#153d40"/>
+  <path fill="#f6f4df" d="M61 78h31v17c12-14 27-20 48-20h29l-9 30h-19c-29 0-48 18-48 46v35H61z"/>
+  <path fill="#ffbd68" d="M123 160h70v26h-70z"/>
+</svg>
