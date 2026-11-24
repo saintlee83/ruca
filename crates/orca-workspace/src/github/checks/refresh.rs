@@ -10,8 +10,13 @@ use std::{
 };
 
 pub type Fingerprint = [u8; 32];
-pub(super) fn fingerprint(token: Option<&str>) -> Fingerprint {
-    Sha256::digest(token.unwrap_or("").as_bytes()).into()
+pub(super) fn fingerprint(token: Option<&str>, base: &str, blob: Option<&str>) -> Fingerprint {
+    let mut hash = Sha256::new();
+    for s in [base, blob.unwrap_or(""), token.unwrap_or("")] {
+        hash.update((s.len() as u64).to_be_bytes());
+        hash.update(s);
+    }
+    hash.finalize().into()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -54,6 +59,7 @@ impl Intent {
 }
 pub(super) enum Response {
     Unchanged,
+    ForgetAfterUse,
     Body(Vec<u8>, Option<HeaderValue>),
 }
 type Bytes = Arc<[u8]>;
@@ -159,9 +165,15 @@ impl Cache {
             old = tag.map(|t| (t, bytes));
         }
         let result = fetch(old.as_ref().map(|(tag, _)| tag)).and_then(|reply| match reply {
-            Response::Unchanged => old
+            Response::Unchanged | Response::ForgetAfterUse => old
                 .as_ref()
-                .map(|(tag, b)| (b.clone(), Some(tag.clone()), true))
+                .map(|(tag, b)| {
+                    if matches!(reply, Response::Unchanged) {
+                        (b.clone(), Some(tag.clone()), true)
+                    } else {
+                        (b.clone(), None, false)
+                    }
+                })
                 .ok_or_else(|| {
                     crate::invalid("Unexpected GitHub 304 without an authenticated validator")
                 }),
@@ -231,10 +243,16 @@ mod tests {
         let cache = Cache::default();
         let until = Instant::now() + Duration::from_secs(2);
         let read = |key: &str, token, intent, expected: bool, result: io::Result<Response>| {
-            cache.read(fingerprint(token), key.into(), intent, until, |v| {
-                assert_eq!(v.is_some(), expected);
-                result
-            })
+            cache.read(
+                fingerprint(token, "test", None),
+                key.into(),
+                intent,
+                until,
+                |v| {
+                    assert_eq!(v.is_some(), expected);
+                    result
+                },
+            )
         };
         read("1:head:job", Some("one"), Intent::Ordinary, false, body()).unwrap();
         assert_eq!(
@@ -293,7 +311,7 @@ mod tests {
         let (began, observed) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         let deadline = Instant::now() + Duration::from_secs(5);
-        let tok = fingerprint(Some("one"));
+        let tok = fingerprint(Some("one"), "test", None);
         thread::scope(|s| {
             let c = cache.clone();
             let producer = s.spawn(move || {

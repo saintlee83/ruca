@@ -137,7 +137,7 @@ impl<'a> Api<'a> {
             return json_response(self.response(path)?);
         };
         let body = cache.read(
-            refresh::fingerprint(self.token),
+            refresh::fingerprint(self.token, self.base, self.blob),
             format!("{scope}:{path}"),
             intent,
             self.deadline,
@@ -221,7 +221,7 @@ impl<'a> Api<'a> {
                     <sha2::Sha256 as sha2::Digest>::digest(object.as_bytes())
                 );
                 let body = cache.read(
-                    refresh::fingerprint(self.token),
+                    refresh::fingerprint(self.token, self.base, self.blob),
                     resource,
                     Intent::CompletedLog,
                     self.deadline,
@@ -246,7 +246,7 @@ impl<'a> Api<'a> {
         };
         let bytes = if let Some((cache, key)) = cache {
             cache.read(
-                refresh::fingerprint(self.token),
+                refresh::fingerprint(self.token, self.base, self.blob),
                 key.to_owned(),
                 Intent::LogAuthorization,
                 self.deadline,
@@ -255,14 +255,16 @@ impl<'a> Api<'a> {
         } else {
             match fetch(None)? {
                 Validated::Body(bytes, _) => bytes.into(),
-                Validated::Unchanged => return Err(invalid("Unexpected log HTTP 304")),
+                Validated::Unchanged | Validated::ForgetAfterUse => {
+                    return Err(invalid("Unexpected log HTTP 304"));
+                }
             }
         };
         String::from_utf8(bytes.to_vec()).map_err(|_| invalid("Invalid job log excerpt"))
     }
 }
-fn validator(response: &Response) -> Option<HeaderValue> {
-    if response
+fn no_store(response: &Response) -> bool {
+    response
         .headers()
         .get_all(CACHE_CONTROL)
         .iter()
@@ -271,7 +273,15 @@ fn validator(response: &Response) -> Option<HeaderValue> {
             s.split(',')
                 .any(|k| k.trim().eq_ignore_ascii_case("no-store"))
         })
-    {
+        || response
+            .headers()
+            .get_all(reqwest::header::VARY)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .any(|s| s.split(',').any(|v| v.trim() == "*"))
+}
+fn validator(response: &Response) -> Option<HeaderValue> {
+    if no_store(response) {
         return None;
     }
     response
@@ -306,7 +316,11 @@ fn not_modified(response: &Response, requested: Option<&HeaderValue>) -> io::Res
             "GitHub returned a different ETag during validation",
         ));
     }
-    Ok(Validated::Unchanged)
+    Ok(if no_store(response) {
+        Validated::ForgetAfterUse
+    } else {
+        Validated::Unchanged
+    })
 }
 fn log_body(response: Response, tag: Option<&HeaderValue>) -> io::Result<Validated> {
     if response.status() == StatusCode::NOT_MODIFIED {
