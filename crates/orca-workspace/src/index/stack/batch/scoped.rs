@@ -87,7 +87,6 @@ fn stack_failure(e: io::Error, created: bool) -> Value {
     match (status(&e), created) {
         (Some(404), false) => failure("stacks_unavailable", "validation"),
         (Some(404), true) => failure("stack_registration_unavailable", "validation"),
-        (Some(401 | 403), _) => failure("auth_required", "auth_required"),
         (_, true) => failure("stack_registration_failed", "unknown"),
         _ => failure("stack_parent_unverified", "unknown"),
     }
@@ -244,6 +243,10 @@ impl Grant {
             let next = membership::registration(a, parent.number, Some(child_review.number))
                 .map_err(|e| stack_failure(e, true))?;
             verify()?;
+            if self.repository_id().map_err(|e| stack_failure(e, true))? != id {
+                return Err(failure("stack_registration_failed", "unknown"));
+            }
+            verify()?;
             let number = match next {
                 Registration::Existing(n) => n,
                 _ => membership::apply(a, next, parent.number, child_review.number)
@@ -255,6 +258,9 @@ impl Grant {
         })();
         check()?;
         Ok(outcome.unwrap_or_else(|mut e| {
+            if e["reason"] == "base_not_on_remote" {
+                e["base"] = json!(p.base);
+            }
             if let Some(r) = confirmed {
                 e["createdReview"] = json!(r);
             }

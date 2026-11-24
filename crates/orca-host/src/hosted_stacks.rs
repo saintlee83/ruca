@@ -178,7 +178,7 @@ impl Grants {
                 ) {
                     failure("stack_github_only", "validation")
                 } else {
-                    json!({"ok":false,"code":"unsupported_provider","error":"Hosted review creation is unavailable for this provider."})
+                    json!({"ok":false,"code":"unsupported_provider","error":"Creating reviews for this provider is not supported yet.","reason":"provider_not_supported"})
                 },
             );
         }
