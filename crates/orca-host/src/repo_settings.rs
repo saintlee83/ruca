@@ -1,3 +1,4 @@
+mod base;
 use crate::{
     catalog::repo_matches,
     files,
@@ -124,7 +125,7 @@ impl Grants {
                     "repo.baseRefDefault" if grant.project.kind == ProjectKind::Git => {
                         Ok(json!({"defaultBaseRef":null,"remoteCount":0,"refusedWslDistro":distro}))
                     }
-                    "repo.baseRefDefault" => Ok(default_ref(None)),
+                    "repo.baseRefDefault" => Ok(base::empty()),
                     _ => Err(DENIED),
                 };
             }
@@ -141,7 +142,13 @@ impl Grants {
                 ),
                 None => json!([]),
             },
-            "repo.baseRefDefault" => default_ref(repo.as_ref()),
+            "repo.baseRefDefault" => match repo.as_ref() {
+                Some(repo) => match &grant.root {
+                    Root::Git(pin) => base::read(repo, pin.admin_dir()?)?,
+                    Root::Folder(_) => return Err(DENIED),
+                },
+                None => base::empty(),
+            },
             "repo.sparsePresets" => {
                 let mut presets = store
                     .sparse_preset_records(&grant.project)
@@ -167,34 +174,4 @@ impl Grants {
         }
         Ok(response)
     }
-}
-fn default_ref(repo: Option<&Repository>) -> Value {
-    let Some(repo) = repo else {
-        return json!({"defaultBaseRef":null,"remoteCount":0});
-    };
-    let origin = repo
-        .find_reference("refs/remotes/origin/HEAD")
-        .ok()
-        .and_then(|r| {
-            r.resolve().ok()?;
-            let target = r.symbolic_target().ok()??;
-            Some(
-                target
-                    .strip_prefix("refs/remotes/")
-                    .unwrap_or(target)
-                    .to_owned(),
-            )
-        });
-    let base = origin.or_else(|| {
-        [
-            ("refs/remotes/origin/main", "origin/main"),
-            ("refs/remotes/origin/master", "origin/master"),
-            ("refs/heads/main", "main"),
-            ("refs/heads/master", "master"),
-        ]
-        .into_iter()
-        .find(|(name, _)| repo.find_reference(name).is_ok_and(|r| r.resolve().is_ok()))
-        .map(|(_, short)| short.to_owned())
-    });
-    json!({"defaultBaseRef":base,"remoteCount":repo.remotes().map_or(0,|r|r.len())})
 }

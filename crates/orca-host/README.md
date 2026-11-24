@@ -219,7 +219,7 @@ All three RPCs take `{"repo":"SELECTOR"}`. Choose the registered name, path or I
 | RPC | Result |
 | --- | --- |
 | `repo.setupScriptImports` | Ordered array of setup suggestions, including source paths, proposed setup/archive command text and unsupported fields. The host reads the same fixed-size, link-checked input files as the owner CLI. Commands and hooks stay inert. |
-| `repo.baseRefDefault` | `{"defaultBaseRef":"origin/main","remoteCount":1}`. Reads local Git references in order of symbolic `origin/HEAD`, then `origin/main`, `origin/master`, `main`, `master`. Returns null when all are absent. The owner’s saved base override is independent of this inference. |
+| `repo.baseRefDefault` | `{"defaultBaseRef":"origin/main","remoteCount":1}`. Reads local Git references in order of symbolic `origin/HEAD`, then `origin/main`, `origin/master`, `main`, `master`. Returns null when all are absent. The count includes fetch-only remotes in the project’s own config. External includes and global settings stay private. Packed refs up to 4 MiB and project config up to 1 MiB are supported. The owner’s saved base override is independent of this inference. |
 | `repo.sparsePresets` | `{"presets":[...]}` containing entries sorted by name, each with `id`, `repoId`, `name`, `directories`, `createdAt` and `updatedAt` (milliseconds since Unix epoch). Old profiles have stable derived IDs and zero for unknown timestamps. |
 
 Plain folders return empty lists, a null base and zero remotes. On Windows, share a WSL UNC project while its distribution is running. If it later stops or Windows cannot verify its running state, setup inspection returns an empty list and the Git base result includes `refusedWslDistro`. Preset reads require successful root identity verification.

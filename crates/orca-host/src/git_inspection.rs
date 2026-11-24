@@ -116,6 +116,11 @@ impl Pinned {
         })?;
         Ok(pin)
     }
+    pub(super) fn admin_dir(&self) -> Result<cap_std::fs::Dir, Fault> {
+        Ok(cap_std::fs::Dir::from_std_file(
+            self.admin.as_file().try_clone().map_err(|_| DENIED)?,
+        ))
+    }
     pub(super) fn repository(&self) -> Result<Repository, Fault> {
         let r = open(&self.share.path)?;
         let work = r.workdir().ok_or(DENIED)?;

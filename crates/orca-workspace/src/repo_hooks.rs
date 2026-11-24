@@ -37,6 +37,11 @@ pub(crate) fn read(dir: &Dir, name: &str, limit: usize) -> io::Result<Option<Str
     read_config(dir, name, limit, false)
 }
 
+/// Bounded, no-follow text from a single-link regular file beneath an already opened directory.
+pub fn read_single_config(dir: &Dir, name: &str, limit: usize) -> io::Result<Option<String>> {
+    read_config(dir, name, limit, true)
+}
+
 pub(crate) fn read_config(
     dir: &Dir,
     name: &str,

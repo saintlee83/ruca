@@ -177,6 +177,40 @@ async fn repo_settings_uses_local_refs_pinned_imports_and_durable_owner_presets(
         json!({"defaultBaseRef":"origin/trunk","remoteCount":2})
     );
 
+    git(
+        &repo,
+        &[
+            "config",
+            "remote.fetchOnly.fetch",
+            "+refs/heads/*:refs/remotes/fetchOnly/*",
+        ],
+    )?;
+    let private_config = foreign.join("unshared-config");
+    fs::write(
+        &private_config,
+        "[remote \"private\"]\n url = https://private.invalid\n",
+    )?;
+    git(
+        &repo,
+        &["config", "include.path", private_config.to_str().unwrap()],
+    )?;
+    git(&repo, &["pack-refs", "--all", "--prune"])?;
+    assert_eq!(
+        query(&link, &id, 1).await?["result"],
+        json!({"defaultBaseRef":"origin/trunk","remoteCount":3})
+    );
+    #[cfg(unix)]
+    {
+        let origin = repo.join(".git/refs/remotes/origin");
+        let moved = repo.join(".git/refs/remotes/saved");
+        fs::rename(&origin, &moved)?;
+        std::os::unix::fs::symlink(&foreign, &origin)?;
+        let response = query(&link, &id, 1).await?;
+        assert_eq!(response["error"]["code"], "permission_denied", "{response}");
+        fs::remove_file(&origin)?;
+        fs::rename(&moved, &origin)?;
+    }
+
     store.sparse_preset(&project.path, "Alpha", Some(&["changed".into()]))?;
     let changed = query(&link, &id, 2).await?;
     let changed = &changed["result"]["presets"][0];
