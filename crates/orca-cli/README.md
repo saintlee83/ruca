@@ -210,6 +210,8 @@ ruca pr project fields 4 --owner my-org
 ruca pr project items 4 --owner my-org --view 2 --limit 25
 ruca pr project set-field 4 ITEM_ID FIELD_ID --owner my-org --value '{"number":3.5}'
 ruca pr project clear-field 4 ITEM_ID FIELD_ID --owner my-org
+ruca pr project labels --worktree /projects/example
+ruca pr project assignees --worktree /projects/example --seed-login current-assignee
 ruca pr project issue-types --worktree /projects/example
 ruca pr project set-issue-type 42 ISSUE_TYPE_ID --worktree /projects/example
 ruca pr project clear-issue-type 42 --worktree /projects/example

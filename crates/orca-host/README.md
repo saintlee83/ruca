@@ -884,3 +884,14 @@ ruca-remote --environment build github-issue-types --owner my-org --repo example
 ```
 
 The RPC is `github.project.listIssueTypesBySlug`. An optional host disambiguates identical slugs on different instances. Ambiguous approvals fail closed. Ruca verifies the account, checkout and origin again before returning results. Raw tokens, other GitHub read grants and issue edits stay outside this grant. Issue type assignment and clearing are available on the local owner CLI.
+
+## Share repository labels and assignees
+
+Start the host with `--share-github-field-options /projects/example` to share label names and assignable logins for that checkout. An assignee suggestion includes the avatar URL supplied by GitHub. Repeat `--seed-login` to include current assignees missing from the provider list. Both commands accept `--host` to select an instance and run over direct pairing or a saved SSH environment.
+
+```sh
+ruca-remote --pairing-file /private/host.link github-labels --owner my-org --repo example
+ruca-remote --environment build github-assignees --owner my-org --repo example --seed-login current-assignee
+```
+
+Ruca requests up to 100 pages of 100 entries and reports an error when the provider list exceeds the page, time or response-size limit. It checks the approved repository and account before each page and before returning suggestions.
