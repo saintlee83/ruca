@@ -20,6 +20,9 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo backend-lint
       - run: cargo backend-test
+      - name: Verify shared director routes with PostgreSQL 17
+        if: matrix.os == 'ubuntu-24.04'
+        run: ./packaging/test-director-postgres.sh
       - run: cargo backend-release
       - name: Package backend binaries
         shell: bash
