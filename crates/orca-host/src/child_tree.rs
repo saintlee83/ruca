@@ -62,6 +62,57 @@ impl Drop for Group {
     }
 }
 
+/// Collect bounded diagnostics and terminate the contained process tree on timeout or overflow.
+pub(super) async fn capture(
+    mut cmd: tokio::process::Command,
+    capture: bool,
+    limit: u64,
+    timeout: std::time::Duration,
+) -> io::Result<(Vec<u8>, Vec<u8>, bool)> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncRead, AsyncReadExt};
+    async fn read(pipe: Option<impl AsyncRead + Unpin>, limit: u64) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        if let Some(pipe) = pipe {
+            pipe.take(limit + 1).read_to_end(&mut bytes).await?;
+        }
+        if bytes.len() as u64 > limit {
+            return Err(io::Error::other("Command output limit exceeded"));
+        }
+        Ok(bytes)
+    }
+    let output = || {
+        if capture {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        }
+    };
+    let mut child = cmd
+        .stdout(output())
+        .stderr(output())
+        .kill_on_drop(true)
+        .spawn()?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    #[cfg(unix)]
+    let group = Group::of(&child)?;
+    #[cfg(unix)]
+    let exit = group.exit();
+    #[cfg(windows)]
+    let exit = async { child.wait().await.map(|s| s.success()) };
+    let out = tokio::time::timeout(timeout, async {
+        tokio::try_join!(read(stdout, limit), read(stderr, limit), exit)
+    })
+    .await;
+    #[cfg(unix)]
+    group.stop();
+    #[cfg(windows)]
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+    out.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Command timed out"))?
+}
+
 // The supervisor joins its own kill-on-close job *before* starting the approved executable.
 // Terminating this process on timeout terminates the command and its descendants.
 #[cfg(windows)]

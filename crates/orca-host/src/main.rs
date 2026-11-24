@@ -233,6 +233,9 @@ struct Args {
     /// Permit desktop runtime credentials to read GitHub check details and job log excerpts for this project's selected origin and account.
     #[arg(long, value_name = "PROJECT")]
     share_github_check_details: Vec<PathBuf>,
+    /// Share GitHub CLI account metadata for this registered project's origin host.
+    #[arg(long,num_args=3,value_names=["PROJECT","HOST","GH_EXECUTABLE"])]
+    share_github_accounts: Vec<String>,
     /// Permit desktop runtime credentials to list checks, commit statuses and approval blockers for this GitHub project.
     #[arg(long, value_name = "PROJECT")]
     share_github_checks: Vec<PathBuf>,
@@ -526,6 +529,7 @@ struct Host {
     hook_sources: repo_settings::Grants,
     repo_refs: repo_settings::Grants,
     github_check_details: repo_settings::github::CheckGrants,
+    github_accounts: repo_settings::github_accounts::Accounts,
     github_checks: repo_settings::github::CheckGrants,
     github_issue_types: repo_settings::github::CheckGrants,
     github_field_options: repo_settings::github::CheckGrants,
@@ -1531,6 +1535,17 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return worker.linear_views.teams(&worker.store, &method, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "github.listBindableAccounts" | "github.validateAccountBinding"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .github_accounts
+                        .query(&worker.store, &method, &params);
                 }
                 if matches!(method.as_str(), "linear.status" | "linear.testConnection") {
                     if caller.is_some() {
@@ -2736,6 +2751,11 @@ async fn serve_host(
         &args.share_github_issue_types,
         credentials,
     )?;
+    let github_accounts = repo_settings::github_accounts::Accounts::open(
+        &store,
+        &args.share_github_accounts,
+        credentials,
+    )?;
     let github_checks =
         repo_settings::github::CheckGrants::open(&store, &args.share_github_checks, credentials)?
             .with_cadence(args.github_check_refresh);
@@ -2924,6 +2944,7 @@ async fn serve_host(
         github_issue_types,
         github_field_options,
         github_checks,
+        github_accounts,
         issue_commands,
         issue_edits,
         require_server_introductions: args.require_server_introductions,

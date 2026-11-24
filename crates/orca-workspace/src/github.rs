@@ -59,6 +59,19 @@ fn remote_slug(name: &str) -> Option<&str> {
         .then_some(name)
 }
 
+pub fn valid_account_host(host: &str) -> bool {
+    crate::api::https_authority(host).is_ok()
+}
+
+/// Resolve an explicitly selected gh hostname against the registered checkout's direct origin.
+pub fn binding_repository(host: &str, remote: &str) -> io::Result<String> {
+    let authority = crate::api::https_authority(host)?;
+    crate::api::checkout_remote_path(&authority, remote)
+        .and_then(remote_slug)
+        .map(str::to_owned)
+        .ok_or_else(|| invalid("The GitHub host does not match the checkout origin"))
+}
+
 fn repository_url(path: &Path) -> io::Result<String> {
     remote_repository(path, "origin")
 }

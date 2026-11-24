@@ -1362,3 +1362,9 @@ ruca-remote --environment my-ssh hosted-review-for-branch \
 기본 조회는 요청이 겹칠 때만 결과를 공유합니다. 소유자는 `--hosted-review-branch-cache-seconds N`으로 성공한 조회의 재사용을 최대 900초까지 허용할 수 있습니다. 리뷰가 있거나 활성 브랜치이면 최대 60초입니다. 이 기간 중 외부 상태 변경이 늦게 표시될 수 있습니다. 캐시를 읽을 때도 프로젝트 접근을 재검증합니다. `--force`는 만료를 기다리지 않고, `--user-refresh`는 진행 중인 조회 뒤에 새로 요청합니다. 확인되지 않은 공급자 오류는 오류로 반환합니다.
 
 GitHub의 병합 정책 GraphQL 필드가 제공될 때는 승인 결정과 자동 병합 설정도 표시합니다. GitLab은 보류 중인 수동 파이프라인과 이미 병합 가능한 수동 파이프라인을 구분합니다. 암시적으로 찾은 병합 완료 리뷰와 로컬 HEAD가 다르면 해당 PR·MR의 커밋 목록에서 포함 여부를 확인합니다. GitHub가 반환하는 PR 커밋 수 한도 안에서 부재를 확정할 수 없으면 조회 오류를 반환합니다. 명시적 번호로 분리된 HEAD의 리뷰를 보려면 승인된 주 체크아웃의 커밋과 리뷰 HEAD가 일치해야 합니다. [GitHub PR 커밋 조회](https://docs.github.com/en/rest/pulls/pulls#list-commits-on-a-pull-request) · [GitLab MR API](https://docs.gitlab.com/api/merge_requests/)
+
+### GitHub CLI account binding
+
+Start the host with `--share-github-accounts PROJECT HOST GH_EXECUTABLE` to share login metadata for the GitHub host used by a registered project's direct `origin`. Supply the absolute path to the installed `gh` executable. Run `ruca-remote github-bindable-accounts PROJECT` to see logins, the active account and token scopes. `--refresh-capability` probes the installed CLI's support for per-user credentials again.
+
+`ruca-remote github-validate-account PROJECT HOST USER` checks that a stored login is available to that CLI. The response contains the host and login. The host discards the token command's output. Environment-token accounts appear in the inventory with `source` set to `env`. Changing the registered origin, replacing the executable or re-registering the project requires a new grant.

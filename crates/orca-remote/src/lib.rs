@@ -481,6 +481,15 @@ pub enum RuntimeRequest {
         /// None selects labels. Some selects assignees with optional current logins.
         seed_logins: Option<Vec<String>>,
     },
+    GithubBindableAccounts {
+        repo: String,
+        refresh_capability: bool,
+    },
+    GithubValidateAccount {
+        repo: String,
+        host: String,
+        user: String,
+    },
     GithubIssueTypes {
         owner: String,
         repo: String,
@@ -1052,6 +1061,8 @@ impl RuntimeRequest {
                     | Self::GithubPrCheckDetails { .. }
                     | Self::GithubPrChecks { .. }
                     | Self::GithubPrMergeQueue { .. }
+                    | Self::GithubBindableAccounts { .. }
+                    | Self::GithubValidateAccount { .. }
                     | Self::GithubIssueTypes { .. }
                     | Self::GithubFieldOptions { .. }
             ) {
@@ -1487,6 +1498,17 @@ impl RuntimeRequest {
                 };
                 (method, Some(p))
             }
+            Self::GithubBindableAccounts {
+                repo,
+                refresh_capability,
+            } => (
+                "github.listBindableAccounts",
+                Some(serde_json::json!({"repo":repo,"refreshCapability":refresh_capability})),
+            ),
+            Self::GithubValidateAccount { repo, host, user } => (
+                "github.validateAccountBinding",
+                Some(serde_json::json!({"repo":repo,"host":host,"user":user})),
+            ),
             Self::GithubIssueTypes { owner, repo, host } => {
                 let mut p = serde_json::json!({"owner":owner,"repo":repo});
                 if let Some(h) = host {

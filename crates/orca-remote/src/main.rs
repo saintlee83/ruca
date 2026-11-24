@@ -817,6 +817,20 @@ enum Action {
         #[arg(long = "seed-login")]
         seed_logins: Vec<String>,
     },
+    /// List GitHub CLI logins on the registered repository's host.
+    GithubBindableAccounts {
+        #[arg(allow_hyphen_values = true)]
+        repo: String,
+        #[arg(long)]
+        refresh_capability: bool,
+    },
+    /// Confirm that GitHub CLI can use a particular stored login for the registered repository.
+    GithubValidateAccount {
+        #[arg(allow_hyphen_values = true)]
+        repo: String,
+        host: String,
+        user: String,
+    },
     /// List issue types for an explicitly shared GitHub repository.
     GithubIssueTypes {
         #[arg(long)]
@@ -2182,6 +2196,16 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::LinearViews(q) => RuntimeRequest::LinearViews(q),
         Action::LinearTeams { action, workspace } => RuntimeRequest::LinearTeams(action, workspace),
+        Action::GithubBindableAccounts {
+            repo,
+            refresh_capability,
+        } => RuntimeRequest::GithubBindableAccounts {
+            repo,
+            refresh_capability,
+        },
+        Action::GithubValidateAccount { repo, host, user } => {
+            RuntimeRequest::GithubValidateAccount { repo, host, user }
+        }
         Action::GithubIssueTypes { owner, repo, host } => {
             RuntimeRequest::GithubIssueTypes { owner, repo, host }
         }

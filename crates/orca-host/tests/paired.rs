@@ -1415,6 +1415,9 @@ mod directory_pages;
 mod doc_preview;
 #[path = "paired/file_inspection.rs"]
 mod file_inspection;
+#[cfg(unix)]
+#[path = "paired/github_accounts.rs"]
+mod github_accounts;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[path = "paired/port_page.rs"]
 mod port_page;
@@ -2100,6 +2103,8 @@ async fn linear_status_and_view_contents_require_explicit_runtime_grants() -> Re
             "linear.status",
             "linear.testConnection",
             "linear.selectWorkspace",
+            "github.listBindableAccounts",
+            "github.validateAccountBinding",
             "linear.listTeams",
             "linear.teamStates",
             "linear.teamLabels",

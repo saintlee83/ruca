@@ -1,18 +1,4 @@
 use std::{env, io, path::Path, process::Stdio, time::Duration};
-use tokio::io::{AsyncRead, AsyncReadExt};
-
-async fn probe_output(pipe: Option<impl AsyncRead + Unpin>) -> io::Result<Vec<u8>> {
-    let Some(pipe) = pipe else {
-        return Ok(Vec::new());
-    };
-    const MAX: u64 = 8192;
-    let mut bytes = Vec::new();
-    pipe.take(MAX + 1).read_to_end(&mut bytes).await?;
-    if bytes.len() as u64 > MAX {
-        return Err(io::Error::other("Agent CLI output limit exceeded"));
-    }
-    Ok(bytes)
-}
 
 pub(super) async fn invoke(
     agent: &str,
@@ -57,33 +43,14 @@ pub(super) async fn invoke(
     cmd.env("PATH", env::join_paths(path).map_err(io::Error::other)?);
     let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .ok_or_else(|| io::Error::other("Owner home unavailable"))?;
-    let output = || if probe { Stdio::piped() } else { Stdio::null() };
-    let mut child = cmd
-        .current_dir(home)
-        .stdin(Stdio::null())
-        .stdout(output())
-        .stderr(output())
-        .kill_on_drop(true)
-        .spawn()?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    #[cfg(unix)]
-    let group = crate::child_tree::Group::of(&child)?;
-    #[cfg(unix)]
-    let exit = group.exit();
-    #[cfg(windows)]
-    let exit = async { child.wait().await.map(|s| s.success()) };
-    let out = tokio::time::timeout(Duration::from_secs(if probe { 5 } else { 600 }), async {
-        tokio::try_join!(probe_output(stdout), probe_output(stderr), exit)
-    })
-    .await;
-    #[cfg(unix)]
-    group.stop();
-    #[cfg(windows)]
-    let _ = child.start_kill();
-    let _ = child.wait().await;
-    let (out, err, success) =
-        out.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Agent CLI timed out"))??;
+    cmd.current_dir(home).stdin(Stdio::null());
+    let (out, err, success) = crate::child_tree::capture(
+        cmd,
+        probe,
+        8192,
+        Duration::from_secs(if probe { 5 } else { 600 }),
+    )
+    .await?;
     if !success {
         return Err(io::Error::other("Agent CLI exited unsuccessfully"));
     }
