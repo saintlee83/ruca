@@ -8,7 +8,7 @@ use crate::{
     shares::{Fault, Shares},
 };
 use anyhow::{anyhow, ensure};
-use git2::{ObjectType, Oid, Repository, StatusOptions};
+use git2::{Oid, Repository, StatusOptions};
 use orca_workspace::{Store, canonical_path, index::local_files::at_risk_entries};
 use same_file::Handle;
 use serde_json::{Value, json};
@@ -99,25 +99,13 @@ pub(super) struct Submodule {
 }
 
 fn gitlinks(repo: &Repository, path: &Path) -> Result<(Option<Oid>, Option<Oid>), Fault> {
-    let index = repo
-        .index()
-        .map_err(|_| BAD)?
-        .get_path(path, 0)
-        .filter(|e| e.mode == 0o160000)
-        .map(|e| e.id);
-    let head = head_id(repo)?
-        .map(|oid| repo.find_commit(oid).and_then(|c| c.tree()))
-        .transpose()
-        .map_err(|_| BAD)?;
-    let committed = match head.as_ref().map(|t| t.get_path(path)) {
-        Some(Ok(e)) if e.kind() == Some(ObjectType::Commit) => Some(e.id()),
-        Some(Err(e)) if e.code() != git2::ErrorCode::NotFound => return Err(BAD),
-        _ => None,
-    };
-    if index.is_none() && committed.is_none() {
-        return Err(DENIED);
-    }
-    Ok((committed, index))
+    orca_workspace::index::status::gitlinks::pointers(repo, path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            DENIED
+        } else {
+            BAD
+        }
+    })
 }
 
 fn child(

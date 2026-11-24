@@ -23,8 +23,14 @@ pub fn pointers(repo: &Repository, path: &Path) -> io::Result<Pointers> {
         Some(Err(e)) if e.code() != ErrorCode::NotFound => return Err(io::Error::other(e)),
         _ => None,
     };
-    if committed.is_none() && cached.is_none() {
-        return Err(invalid("Choose a tracked Git link"));
+    if committed.is_none()
+        && cached.is_none()
+        && !(1..=3).any(|s| index.get_path(path, s).is_some_and(|e| e.mode == 0o160000))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Choose a tracked Git link",
+        ));
     }
     Ok((committed, cached))
 }
