@@ -16,6 +16,36 @@ pub struct Source {
     pub format: String,
     pub session_id: String,
     pub provider_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lineage: Vec<Origin>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Origin {
+    Fork {
+        parent_session_id: String,
+        boundary: ForkBoundary,
+    },
+    Child {
+        parent_session_id: String,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ForkBoundary {
+    #[serde(rename = "type")]
+    pub cut: ForkCut,
+    #[serde(rename = "messageID")]
+    pub message_id: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ForkCut {
+    Before,
+    Through,
 }
 
 #[derive(Default)]
@@ -42,6 +72,7 @@ impl Archive {
                 format: format.into(),
                 session_id: String::new(),
                 provider_session_id: None,
+                lineage: vec![],
             },
             title: None,
             created: None,
@@ -171,6 +202,11 @@ impl Chats {
             rusqlite::TransactionBehavior::Immediate,
         )
         .map_err(db_err)?;
+        let lineage = if archive.source.lineage.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&archive.source.lineage)?)
+        };
         let prior: Option<(String, String, Option<String>)> = tx
             .query_row(
                 "SELECT c.id,c.provider,i.provider_id FROM chat_imports i JOIN chats c
@@ -185,6 +221,17 @@ impl Chats {
                 || native_id != archive.source.provider_session_id
             {
                 return Err(invalid("source session identity changed"));
+            }
+            let saved: Option<String> = tx
+                .query_row(
+                    "SELECT lineage FROM chat_import_lineage WHERE chat=?",
+                    [&id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(db_err)?;
+            if saved != lineage {
+                return Err(invalid("source session lineage changed"));
             }
             id
         } else {
@@ -204,6 +251,13 @@ impl Chats {
                 params![id, archive.source.format, archive.source.session_id,
                         archive.source.provider_session_id, archive.title],
             ).map_err(db_err)?;
+            if let Some(lineage) = &lineage {
+                tx.execute(
+                    "INSERT INTO chat_import_lineage(chat,lineage) VALUES(?,?)",
+                    params![id, lineage],
+                )
+                .map_err(db_err)?;
+            }
             id
         };
         let mut old = tx

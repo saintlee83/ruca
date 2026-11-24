@@ -546,3 +546,300 @@ fn opencode_bounds_include_filtered_rows_and_payloads() {
     .unwrap();
     failed(&f, &OPENCODE, "100000 rows");
 }
+
+fn opencode_event(db: &Connection, sid: &str, id: &str, seq: i64, role: &str, payload: Value) {
+    db.execute(
+        "INSERT INTO session_message VALUES(?,?,?,?,?,?)",
+        params![id, sid, seq, role, seq, payload.to_string()],
+    )
+    .unwrap();
+}
+
+fn fork_source(f: &Fixture) -> Connection {
+    let db = v2_source(f);
+    opencode_event(
+        &db,
+        OTHER,
+        "msg_first",
+        4,
+        "user",
+        json!({"text":"original"}),
+    );
+    opencode_event(
+        &db,
+        OTHER,
+        "msg_answer",
+        7,
+        "assistant",
+        json!({"content":[
+        {"type":"tool","text":"raw tool result"},{"type":"reasoning","text":"internal"},
+        {"type":"text","text":"visible answer"}]}),
+    );
+    opencode_event(
+        &db,
+        OTHER,
+        "msg_done",
+        10,
+        "idle",
+        json!({"outcome":"succeeded"}),
+    );
+    // Both branches may use the same sequence number after the boundary.
+    opencode_event(
+        &db,
+        OTHER,
+        "msg_followup",
+        14,
+        "user",
+        json!({"text":"parent only"}),
+    );
+    db.execute(
+        "UPDATE session_v2 SET fork_session_id=?,fork_boundary=? WHERE id=?",
+        params![
+            OTHER,
+            json!({"type":"before","messageID":"msg_followup"}).to_string(),
+            NATIVE
+        ],
+    )
+    .unwrap();
+    db.execute("INSERT INTO session_message SELECT 'msg_fork_'||seq,?,seq,type,time_created,data FROM session_message WHERE session_id=? AND seq<14",params![NATIVE,OTHER]).unwrap();
+    opencode_event(
+        &db,
+        NATIVE,
+        "msg_local",
+        14,
+        "user",
+        json!({"text":"own turn"}),
+    );
+    opencode_event(
+        &db,
+        NATIVE,
+        "msg_agent",
+        15,
+        "assistant",
+        json!({"text":"own answer"}),
+    );
+    opencode_event(
+        &db,
+        NATIVE,
+        "msg_idle",
+        22,
+        "idle",
+        json!({"outcome":"succeeded"}),
+    );
+    db
+}
+
+#[test]
+fn opencode_fork_validates_materialized_records_and_reimports_atomically() {
+    let f = Fixture::new();
+    let db = fork_source(&f);
+    let before = fs::read(f.path("provider.db")).unwrap();
+    let chat = f.run(&OPENCODE);
+    assert_eq!(chat, f.run(&OPENCODE));
+    assert_eq!(fs::read(f.path("provider.db")).unwrap(), before);
+    let turns = f.history(&chat);
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0]["prompt"], "original");
+    assert_eq!(turns[0]["answer"], "visible answer");
+    assert_eq!(turns[1]["prompt"], "own turn");
+    let list: Vec<Value> = serde_json::from_str(&f.run(&["list"])).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(
+        list[0]["imported"]["lineage"],
+        json!([{"kind":"fork","parent_session_id":OTHER,"boundary":{"type":"before","messageID":"msg_followup"}}])
+    );
+    // A later ancestor message can contain unfinished or unreadable data without changing the fork.
+    db.execute(
+        "UPDATE session_message SET data='bad json' WHERE id='msg_followup'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(f.run(&OPENCODE), chat);
+    drop(db);
+    let path = f.path("provider.db");
+    let baseline = fs::read(&path).unwrap();
+    for (change, problem) in [
+        (
+            "UPDATE session_message SET data='{}' WHERE id='msg_fork_7'",
+            "differs",
+        ),
+        (
+            "DELETE FROM session_message WHERE id='msg_fork_10'",
+            "lineage",
+        ),
+        (
+            "UPDATE session_message SET id='msg_another_7' WHERE id='msg_fork_7'",
+            "lineage",
+        ),
+        (
+            "UPDATE session_message SET time_created=99 WHERE id='msg_fork_7'",
+            "lineage",
+        ),
+        (
+            "UPDATE session_message SET id='msg_fork_14' WHERE id='msg_local'",
+            "boundary",
+        ),
+        (
+            "UPDATE session_v2 SET fork_boundary='{\"type\":\"through\",\"messageID\":\"msg_idle\"}' WHERE fork_session_id IS NOT NULL",
+            "lineage",
+        ),
+        (
+            "UPDATE session_v2 SET parent_id='ses_Fixture01' WHERE id='ses_Other02'",
+            "cyclic",
+        ),
+        (
+            r#"UPDATE session_v2 SET fork_boundary='{"type":"through","messageID":"msg_first"}' WHERE fork_session_id IS NOT NULL;
+             DELETE FROM session_message WHERE id IN ('msg_fork_7','msg_fork_10')"#,
+            "incomplete turn",
+        ),
+        (
+            "UPDATE session_v2 SET revert='{}' WHERE id='ses_Other02'",
+            "reverted",
+        ),
+    ] {
+        fs::write(&path, &baseline).unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(change).unwrap();
+        drop(db);
+        failed(&f, &OPENCODE, problem);
+        assert_eq!(f.history(&chat), turns);
+    }
+}
+
+#[test]
+fn nested_fork_and_delegated_child_keep_distinct_scoped_lineage() {
+    let f = Fixture::new();
+    let db = fork_source(&f);
+    let nested = "ses_Descendant";
+    let child = "ses_Child";
+    for sid in [nested, child] {
+        db.execute(
+            "INSERT INTO session_v2(id,title,time_created) VALUES(?,'selected',1)",
+            [sid],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "UPDATE session_v2 SET fork_session_id=?,fork_boundary=? WHERE id=?",
+        params![
+            NATIVE,
+            r#"{"type":"through","messageID":"msg_fork_10"}"#,
+            nested
+        ],
+    )
+    .unwrap();
+    db.execute("INSERT INTO session_message SELECT 'msg_again_'||seq,?,seq,type,time_created,data FROM session_message WHERE session_id=? AND seq<=10",params![nested,NATIVE]).unwrap();
+    db.execute(
+        "UPDATE session_v2 SET parent_id=? WHERE id=?",
+        params![nested, child],
+    )
+    .unwrap();
+    for (sid, prompt) in [(nested, "nested only"), (child, "child only")] {
+        opencode_event(
+            &db,
+            sid,
+            &format!("msg_u{sid}"),
+            20,
+            "user",
+            json!({"text":prompt}),
+        );
+        opencode_event(
+            &db,
+            sid,
+            &format!("msg_a{sid}"),
+            21,
+            "assistant",
+            json!({"text":"reply"}),
+        );
+        opencode_event(
+            &db,
+            sid,
+            &format!("msg_i{sid}"),
+            30,
+            "idle",
+            json!({"outcome":"succeeded"}),
+        );
+    }
+    let mut args = OPENCODE;
+    args[5] = child;
+    let child_chat = f.run(&args);
+    assert_eq!(child_chat, f.run(&args));
+    let turns = f.history(&child_chat);
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["prompt"], "child only");
+    args[5] = nested;
+    let nested_chat = f.run(&args);
+    assert_ne!(nested_chat, child_chat);
+    let turns = f.history(&nested_chat);
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0]["answer"], "visible answer");
+    assert_eq!(turns[1]["prompt"], "nested only");
+    let records: Vec<Value> = serde_json::from_str(&f.run(&["list"])).unwrap();
+    let origins = records.iter().find(|r| r["id"] == child_chat).unwrap()["imported"]["lineage"]
+        .as_array()
+        .unwrap();
+    assert_eq!(origins.len(), 3);
+    assert_eq!(
+        origins[0],
+        json!({"kind":"child","parent_session_id":nested})
+    );
+    assert_eq!(origins[1]["boundary"]["type"], "through");
+    assert_eq!(origins[2]["boundary"]["type"], "before");
+    db.execute(
+        "UPDATE session_v2 SET parent_id=? WHERE id=?",
+        params![OTHER, child],
+    )
+    .unwrap();
+    args[5] = child;
+    failed(&f, &args, "lineage changed");
+    assert_eq!(f.history(&child_chat).len(), 1);
+}
+
+#[test]
+fn empty_fork_prefix_preserves_parent_and_depth_is_bounded() {
+    let f = Fixture::new();
+    let db = fork_source(&f);
+    db.execute(
+        "DELETE FROM session_message WHERE session_id=? AND seq<14",
+        [NATIVE],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE session_v2 SET fork_boundary=? WHERE id=?",
+        params![r#"{"type":"before","messageID":"msg_first"}"#, NATIVE],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE session_message SET data='bad json' WHERE session_id=?",
+        [OTHER],
+    )
+    .unwrap();
+    let chat = f.run(&OPENCODE);
+    assert_eq!(f.history(&chat).len(), 1);
+    assert_eq!(f.history(&chat)[0]["prompt"], "own turn");
+    let records: Vec<Value> = serde_json::from_str(&f.run(&["list"])).unwrap();
+    assert_eq!(
+        records[0]["imported"]["lineage"][0]["parent_session_id"],
+        OTHER
+    );
+    for i in 0..32 {
+        let ancestor = format!("ses_Level{i}");
+        let child = if i == 0 {
+            OTHER.to_owned()
+        } else {
+            format!("ses_Level{}", i - 1)
+        };
+        db.execute(
+            "INSERT INTO session_v2(id,title,time_created) VALUES(?,'ancestor',1)",
+            [&ancestor],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE session_v2 SET parent_id=? WHERE id=?",
+            params![ancestor, child],
+        )
+        .unwrap();
+    }
+    failed(&f, &OPENCODE, "lineage");
+    assert_eq!(f.history(&chat).len(), 1);
+}

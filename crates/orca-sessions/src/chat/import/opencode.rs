@@ -1,4 +1,6 @@
 //! OpenCode SQLite archives. Select one physical session and copy only its visible text.
+mod lineage;
+
 use super::*;
 use rusqlite::Row;
 use std::collections::{HashMap, HashSet};
@@ -13,7 +15,7 @@ struct Budget {
     bytes: usize,
 }
 impl Budget {
-    fn record(&mut self, row: &Row<'_>, col: usize) -> io::Result<Value> {
+    fn raw<'r>(&mut self, row: &'r Row<'_>, col: usize) -> io::Result<&'r str> {
         self.rows += 1;
         if self.rows > MAX_ROWS {
             return Err(invalid("OpenCode session exceeds 100000 rows"));
@@ -27,7 +29,10 @@ impl Budget {
         if data.len() > MAX_RECORD || self.bytes > MAX_BYTES {
             return Err(invalid("OpenCode transcript exceeds its raw data limit"));
         }
-        let record: Value = serde_json::from_str(data)?;
+        Ok(data)
+    }
+    fn record(&mut self, row: &Row<'_>, col: usize) -> io::Result<Value> {
+        let record: Value = serde_json::from_str(self.raw(row, col)?)?;
         if !record.is_object() {
             return Err(invalid("invalid OpenCode message object"));
         }
@@ -189,12 +194,10 @@ impl Conversation {
 fn read_v2(
     db: &Connection,
     sid: &str,
+    fork_cutoff: Option<i64>,
     chat: &mut Conversation,
     budget: &mut Budget,
 ) -> io::Result<()> {
-    if !regular(db, "session_message")? {
-        return Err(invalid("missing OpenCode 2 session_message table"));
-    }
     let mut stmt = db
         .prepare(
             "SELECT seq,id,type,time_created,CASE WHEN length(CAST(data AS BLOB))<=?2 THEN data END
@@ -206,6 +209,7 @@ fn read_v2(
         .map_err(db_err)?;
     let mut previous = None;
     let mut seen = HashSet::new();
+    let mut previous_inherited = false;
     while let Some(row) = rows.next().map_err(db_err)? {
         let seq = row.get::<_, u64>(0).map_err(db_err)?;
         if previous.is_some_and(|prev| seq <= prev) {
@@ -213,6 +217,16 @@ fn read_v2(
         }
         previous = Some(seq);
         let msg = id(row, 1)?;
+        let inherited = fork_cutoff.is_some_and(|end| end >= 0 && seq <= end as u64);
+        if previous_inherited && !inherited && chat.pending.is_some() {
+            return Err(invalid("OpenCode fork boundary splits an incomplete turn"));
+        }
+        previous_inherited = inherited;
+        if inherited != lineage::copied_id(&msg).is_some() {
+            return Err(invalid(
+                "copied OpenCode message outside its verified fork boundary",
+            ));
+        }
         if !seen.insert(msg.clone()) {
             return Err(invalid("duplicate OpenCode message ID"));
         }
@@ -378,10 +392,7 @@ pub(super) fn read(path: &Path, sid: &str) -> io::Result<Archive> {
         let v2 = session_exists(db, "session_v2", sid)?;
         let classic = session_exists(db, "session", sid)?;
         let (table, branch_check) = match (v2, classic) {
-            (true, false) => (
-                "session_v2",
-                "parent_id IS NOT NULL OR fork_session_id IS NOT NULL OR fork_boundary IS NOT NULL OR revert IS NOT NULL",
-            ),
+            (true, false) => ("session_v2", "0"),
             (false, true) => ("session", "parent_id IS NOT NULL OR revert IS NOT NULL"),
             (false, false) => return Err(invalid("OpenCode source session was not found")),
             (true, true) => {
@@ -428,7 +439,12 @@ pub(super) fn read(path: &Path, sid: &str) -> io::Result<Archive> {
                     return Err(invalid(INCOMPLETE));
                 }
             }
-            read_v2(db, sid, &mut chat, &mut budget)?;
+            if !regular(db, "session_message")? {
+                return Err(invalid("missing OpenCode 2 session_message table"));
+            }
+            let (lineage, cutoff) = lineage::read(db, sid, &mut budget)?;
+            chat.archive.source.lineage = lineage;
+            read_v2(db, sid, cutoff, &mut chat, &mut budget)?;
         } else {
             read_classic(db, sid, &mut chat, &mut budget)?;
         }

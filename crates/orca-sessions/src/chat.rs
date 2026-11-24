@@ -120,6 +120,7 @@ impl Store {
           state TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', error TEXT, created INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS chat_imports(chat TEXT PRIMARY KEY,format TEXT NOT NULL,source_id TEXT NOT NULL,provider_id TEXT,title TEXT,
               UNIQUE(format,source_id));
+          CREATE TABLE IF NOT EXISTS chat_import_lineage(chat TEXT PRIMARY KEY,lineage TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY, cwd BLOB NOT NULL, provider TEXT NOT NULL, role TEXT NOT NULL, created INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS bot_prompts(bot TEXT NOT NULL,name TEXT NOT NULL,prompt TEXT NOT NULL,PRIMARY KEY(bot,name));
           CREATE TABLE IF NOT EXISTS bot_work(chat TEXT PRIMARY KEY,bot TEXT NOT NULL,title TEXT NOT NULL,created INTEGER NOT NULL,error TEXT);
@@ -191,6 +192,12 @@ impl Chats {
                     format,
                     session_id: r.get(6)?,
                     provider_session_id: r.get(7)?,
+                    lineage: r
+                        .get::<_, Option<String>>(8)?
+                        .map(|json| serde_json::from_str(&json))
+                        .transpose()
+                        .map_err(|e| decode(8, Box::new(e)))?
+                        .unwrap_or_default(),
                 }),
                 None => None,
             },
@@ -203,7 +210,7 @@ impl Chats {
                 "SELECT id,cwd,provider,created,coalesce(chat_imports.title,
                 (SELECT title FROM bot_work WHERE chat=chats.id),
                 (SELECT substr(prompt,1,60) FROM turns WHERE chat=chats.id ORDER BY number LIMIT 1)),
-                format,source_id,provider_id FROM chats LEFT JOIN chat_imports ON chat_imports.chat=chats.id ORDER BY created DESC,id",
+                format,source_id,provider_id,(SELECT lineage FROM chat_import_lineage WHERE chat=chats.id) FROM chats LEFT JOIN chat_imports ON chat_imports.chat=chats.id ORDER BY created DESC,id",
             )
             .map_err(db_err)?;
         q.query_map([], Self::row)
@@ -214,7 +221,7 @@ impl Chats {
     fn info(&self, id: Uuid) -> io::Result<Conversation> {
         self.db
             .query_row(
-                "SELECT id,cwd,provider,created,title,format,source_id,provider_id FROM chats LEFT JOIN chat_imports ON chat_imports.chat=chats.id WHERE id=?",
+                "SELECT id,cwd,provider,created,title,format,source_id,provider_id,(SELECT lineage FROM chat_import_lineage WHERE chat=chats.id) FROM chats LEFT JOIN chat_imports ON chat_imports.chat=chats.id WHERE id=?",
                 [id.to_string()],
                 Self::row,
             )
