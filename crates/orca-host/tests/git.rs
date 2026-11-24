@@ -1142,3 +1142,100 @@ async fn only_negotiated_clients_receive_revert_conflict_operation() -> Result<(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn commit_links_only_publish_the_granted_worktrees_direct_forge_origin() -> Result<()> {
+    let tmp = tempdir()?;
+    let profile = tmp.path().join("profile");
+    let repo = tmp.path().join("repo");
+    let linked = tmp.path().join("linked");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-q", "-b", "main"])?;
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=QA",
+            "-c",
+            "user.email=qa@localhost",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "First",
+        ],
+    )?;
+    let store = Store::new(profile.clone());
+    let project = store.add(&repo)?;
+    store.create_worktree(&project, "topic", Some(&linked))?;
+    let sha = git(&repo, &["rev-parse", "HEAD"])?;
+    let link = profile.join("runtime.link");
+    let mobile = profile.join("mobile.link");
+    let _host = start_with(&profile, &linked, &link, &mobile, &["--share-git-links"])?;
+    let query = |tree: &Path, commit: &str| {
+        inspect(
+            Offer::read_file(&link).unwrap(),
+            RuntimeRequest::Git {
+                worktree: tree.to_str().unwrap().into(),
+                operation: Op::RemoteCommitUrl {
+                    sha: commit.to_owned(),
+                },
+            },
+        )
+    };
+    let result = query(&linked, &sha).await?;
+    assert_eq!(result["ok"], true, "{result}");
+    assert!(result["result"].is_null());
+    let included = tmp.path().join("other.config");
+    fs::write(
+        &included,
+        "[remote \"origin\"]\n url = https://github.com/hidden/project.git\n",
+    )?;
+    git(
+        &repo,
+        &["config", "include.path", included.to_str().unwrap()],
+    )?;
+    assert!(query(&linked, &sha).await?["result"].is_null());
+    git(
+        &repo,
+        &[
+            "config",
+            "remote.origin.url",
+            "git+ssh://git@altssh.gitlab.com:443/engineering/one.git",
+        ],
+    )?;
+    assert_eq!(
+        query(&linked, &sha).await?["result"],
+        format!("https://gitlab.com/engineering/one/-/commit/{sha}")
+    );
+    assert_eq!(
+        query(&repo, &sha).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        query(&linked, "HEAD").await?["error"]["code"],
+        "invalid_params"
+    );
+    let other = inspect(
+        Offer::read_file(&link)?,
+        RuntimeRequest::Git {
+            worktree: linked.to_str().unwrap().into(),
+            operation: Op::Branches,
+        },
+    )
+    .await?;
+    assert_eq!(other["error"]["code"], "permission_denied");
+    git(
+        &repo,
+        &[
+            "config",
+            "--add",
+            "remote.origin.url",
+            "https://github.com/another/source.git",
+        ],
+    )?;
+    assert_eq!(
+        query(&linked, &sha).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}

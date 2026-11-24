@@ -104,11 +104,14 @@ fn encode(component: &str) -> String {
 
 pub fn commit_url(path: &Path, sha: &str) -> io::Result<Option<String>> {
     checkout(path)?;
+    let origin = lines(path, &["remote", "get-url", "origin"]).ok();
+    format_commit_url(origin.as_deref(), sha)
+}
+
+/// Make a source link using an origin already checked by the caller.
+pub fn format_commit_url(origin: Option<&str>, sha: &str) -> io::Result<Option<String>> {
     check_oid(sha)?;
-    let Some((host, slug)) = lines(path, &["remote", "get-url", "origin"])
-        .ok()
-        .and_then(|u| parse(&u))
-    else {
+    let Some((host, slug)) = origin.and_then(parse) else {
         return Ok(None);
     };
     let route = match host {

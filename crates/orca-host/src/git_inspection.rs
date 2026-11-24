@@ -8,6 +8,7 @@ mod index_edit;
 mod local;
 mod lockfile;
 mod objects;
+pub(crate) mod source_links;
 mod status;
 mod upstream;
 use crate::shares::{DENIED, Fault, INVALID, Share, Shares};

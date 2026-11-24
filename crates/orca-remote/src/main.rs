@@ -539,6 +539,12 @@ enum Action {
         #[arg(long = "path", allow_hyphen_values = true)]
         paths: Vec<String>,
     },
+    /// Print the public forge URL for a commit in a shared checkout.
+    GitRemoteCommitUrl {
+        #[arg(long)]
+        worktree: String,
+        sha: String,
+    },
     /// Search local branches, remote-tracking refs and commit tags.
     GitRefs {
         #[arg(long)]
@@ -1477,6 +1483,10 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::GitCheckIgnored { worktree, paths } => RuntimeRequest::Git {
             worktree,
             operation: GitOperation::CheckIgnored { paths },
+        },
+        Action::GitRemoteCommitUrl { worktree, sha } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::RemoteCommitUrl { sha },
         },
         Action::GitRefs { worktree, query } => RuntimeRequest::Git {
             worktree,

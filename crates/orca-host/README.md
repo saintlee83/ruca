@@ -522,6 +522,8 @@ Plain registered folders return `{"refs":[],"truncated":false}`. Git grants requ
 
 ## Inspect a Git worktree
 
+Use `ruca-host --share-git-links WORKTREE` to let a paired desktop resolve public forge commit links. Run `ruca-remote --pairing-file LINK git-remote-commit-url --worktree WORKTREE FULL_SHA`, optionally with `--ssh HOST`. The original `git.remoteCommitUrl` returns an HTTPS link for GitHub, GitLab or Bitbucket from the selected checkout's direct fetch origin. An unknown forge or missing origin returns JSON null. The host validates the hash length for the repository format and builds the URL locally. A checkout only needs this separate grant for links. Git credentials, URL query strings, includes and global remote settings stay private.
+
 Start the host with `--share-git WORKTREE` for each registered active Git worktree that a runtime client may inspect. This grants access to **the repository’s entire local object database**, including history from other branches, plus the selected worktree’s index and status. To read working file contents through `git.diff`, also grant `--share-files WORKTREE` or `--edit-files WORKTREE` on the same worktree. A separate worktree requires its own grant to inspect its status. Direct and OpenSSH runtime clients share the same RPCs.
 
 ```sh

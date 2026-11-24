@@ -279,6 +279,9 @@ struct Args {
     /// Share worktree status and this entire repository's Git history with runtime clients.
     #[arg(long, value_name = "WORKTREE")]
     share_git: Vec<PathBuf>,
+    /// Expose public forge commit links for this registered Git worktree to paired desktops.
+    #[arg(long, value_name = "WORKTREE")]
+    share_git_links: Vec<PathBuf>,
     /// Allow status inspection of this exact initialized submodule under a --share-git parent.
     #[arg(long)]
     share_git_submodule: Vec<PathBuf>,
@@ -482,6 +485,7 @@ struct Host {
     formatters: files::format::Grants,
     directory_pages: Arc<files::pages::Cache>,
     git: git_inspection::Grants,
+    git_links: git_inspection::Grants,
     git_index: git_inspection::Grants,
     branch_creates: git_inspection::BranchCreates,
     git_index_protected: Vec<same_file::Handle>,
@@ -1347,6 +1351,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.repo_settings.query(&worker.store, &method, &params);
                 }
+                if method == "git.remoteCommitUrl" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.git_links.commit_link(&worker.store, &params);
+                }
                 if method == "git.createBranch" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -1835,6 +1845,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!(orca_transport::catalog::SEARCH_CANONICAL_REFS),
                         ]);
                     }
+                    if !worker.git_links.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("git.remoteCommitUrl.v1"));
+                    }
                     if !worker.git.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -2207,6 +2223,7 @@ async fn serve_host(
     let files = shares::Shares::open(&store, &args.share_files)?;
     let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;
     let artifact_publishers = artifacts::publish::Grants::open(&store, &args.manage_artifact)?;
+    let git_links = git_inspection::Grants::open(&store, &args.share_git_links)?;
     let mut git = git_inspection::Grants::open(&store, &args.share_git)?;
     let edits = shares::Shares::open(&store, &args.edit_files)?;
     let uploads = shares::Shares::open(&store, &args.upload_files)?;
@@ -2454,6 +2471,7 @@ async fn serve_host(
         formatters,
         directory_pages,
         git,
+        git_links,
         git_index,
         branch_creates,
         git_index_protected,

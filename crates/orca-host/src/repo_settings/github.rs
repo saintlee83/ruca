@@ -1,5 +1,5 @@
 //! Bind GitHub check reads to the approved primary checkout, origin and GitHub account.
-use super::{DENIED, Fault, Grant, Grants, INVALID, Root, State, base};
+use super::{DENIED, Fault, Grant, Grants, INVALID, Root, State};
 use anyhow::{Result, ensure};
 use orca_workspace::{
     Store,
@@ -23,29 +23,7 @@ fn binding(grant: &Grant, store: &Store) -> Result<RuntimeBinding, Fault> {
     let (State::Ready(Some(repo)), Root::Git(pin)) = (grant.active(store)?, &grant.root) else {
         return Err(DENIED);
     };
-    let admin = pin.admin_dir()?;
-    let before = base::ref_file(&admin, "config", 1024 * 1024)?.ok_or(DENIED)?;
-    let cfg = repo
-        .config()
-        .and_then(|c| c.open_level(git2::ConfigLevel::Local))
-        .map_err(|_| DENIED)?;
-    let mut entries = cfg
-        .entries(Some("^remote\\.origin\\.url$"))
-        .map_err(|_| DENIED)?;
-    let mut url = None;
-    while let Some(entry) = entries.next() {
-        let entry = entry.map_err(|_| DENIED)?;
-        if entry.include_depth() != 0 {
-            continue;
-        }
-        let value = std::str::from_utf8(entry.value_bytes()).map_err(|_| DENIED)?;
-        if url.replace(value.to_owned()).is_some() {
-            return Err(DENIED);
-        }
-    }
-    if base::ref_file(&admin, "config", 1024 * 1024)?.as_ref() != Some(&before) {
-        return Err(DENIED);
-    }
+    let url = crate::git_inspection::source_links::direct_origin(&repo, &pin.admin_dir()?)?;
     RuntimeBinding::pin(store, &grant.project, url.as_deref().ok_or(DENIED)?).map_err(|_| DENIED)
 }
 impl CheckGrants {
