@@ -18,7 +18,7 @@ pub(super) fn name_order() -> Result<impl Fn(&str, &str) -> Ordering, Fault> {
     prefs.numeric_ordering = Some(CollationNumericOrdering::True);
     let col = Collator::try_new(prefs, Default::default())
         .map_err(|_| ("internal_error", "File collation unavailable"))?;
-    Ok(move |a, b| {
+    Ok(move |a: &str, b: &str| {
         col.compare(a, b)
             .then_with(|| a.encode_utf16().cmp(b.encode_utf16()))
     })
