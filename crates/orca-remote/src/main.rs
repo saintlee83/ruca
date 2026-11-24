@@ -107,6 +107,20 @@ struct GithubRepository {
 enum Action {
     /// List project groups shared by the paired host.
     ProjectGroups,
+    /// Create a child group in a managed group tree.
+    ProjectGroupCreate {
+        name: String,
+        #[arg(long)]
+        parent_group_id: String,
+        #[arg(long)]
+        parent_path: Option<String>,
+        #[arg(long,value_parser=["manual","folder-scan","migration"])]
+        created_from: Option<String>,
+    },
+    /// Ungroup repositories and remove the managed group and its child groups.
+    ProjectGroupDelete {
+        id: String,
+    },
     /// Inspect the effective setup configuration of a shared project group.
     ProjectGroupHooks {
         id: String,
@@ -1892,6 +1906,18 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::RepoHooks { repo, source } => source.request(repo, false),
         Action::RepoHooksCheck { repo, source } => source.request(repo, true),
         Action::ProjectGroups => RuntimeRequest::ProjectGroups,
+        Action::ProjectGroupCreate {
+            name,
+            parent_group_id,
+            parent_path,
+            created_from,
+        } => RuntimeRequest::ProjectGroupCreate {
+            name,
+            parent_group_id,
+            parent_path,
+            created_from,
+        },
+        Action::ProjectGroupDelete { id } => RuntimeRequest::ProjectGroupDelete { id },
         Action::ProjectGroupHooks { id, background } => {
             RuntimeRequest::ProjectGroupHooks { id, background }
         }

@@ -1187,3 +1187,10 @@ ruca-remote --pairing-file LINK project-group-update-many --mutations '[{"groupI
 ```
 
 The original `projectGroup.list`, `projectGroup.checkHooks`, `projectGroup.update` and `projectGroup.updateMany` methods share the owner's catalog with the CLI. The entire batch is committed together. Hook inspection shows the effective YAML or locally configured setup command and the setup decision. Inspecting or editing a policy executes no script.
+
+Use `--manage-project-group-tree GROUP_ID` to let a paired desktop list, create, update and delete groups in that subtree. New groups require a managed parent. An optional backing folder must already exist beneath the selected physical root, reached without symbolic links. Hook previews require a group selected when the host started. Deleting a subtree ungroups its projects and preserves their files. Repeating a deletion or selecting a group outside the managed tree returns `{"deleted":false}`.
+
+```sh
+ruca-remote --ssh HOST --pairing-file LINK project-group-create "Design" --parent-group-id GROUP_ID
+ruca-remote --ssh HOST --pairing-file LINK project-group-delete CHILD_GROUP_ID
+```

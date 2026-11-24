@@ -128,6 +128,15 @@ pub struct AgentScope {
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
     ProjectGroups,
+    ProjectGroupCreate {
+        name: String,
+        parent_group_id: String,
+        parent_path: Option<String>,
+        created_from: Option<String>,
+    },
+    ProjectGroupDelete {
+        id: String,
+    },
     ProjectGroupHooks {
         id: String,
         background: bool,
@@ -1199,6 +1208,25 @@ impl RuntimeRequest {
                 Some(serde_json::json!({"worktree":worktree})),
             ),
             Self::ProjectGroups => ("projectGroup.list", None),
+            Self::ProjectGroupCreate {
+                name,
+                parent_group_id,
+                parent_path,
+                created_from,
+            } => {
+                let mut params = serde_json::json!({"name":name,"parentGroupId":parent_group_id});
+                if let Some(path) = parent_path {
+                    params["parentPath"] = path.into();
+                }
+                if let Some(origin) = created_from {
+                    params["createdFrom"] = origin.into();
+                }
+                ("projectGroup.create", Some(params))
+            }
+            Self::ProjectGroupDelete { id } => (
+                "projectGroup.delete",
+                Some(serde_json::json!({"groupId":id})),
+            ),
             Self::ProjectGroupHooks { id, background } => (
                 "projectGroup.checkHooks",
                 Some(serde_json::json!({"groupId":id,"background":background})),

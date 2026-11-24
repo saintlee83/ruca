@@ -175,6 +175,9 @@ struct Args {
     /// Allow paired desktops to edit the selected group display and hook policy.
     #[arg(long, value_name = "GROUP_ID")]
     edit_project_group: Vec<String>,
+    /// Allow paired desktops to manage this project group's subtree and register child groups.
+    #[arg(long, value_name = "GROUP_ID")]
+    manage_project_group_tree: Vec<String>,
     /// Allow runtime credentials to inspect only the shared setup/archive configuration in this primary checkout.
     #[arg(long, value_name = "PROJECT")]
     share_repo_hooks: Vec<PathBuf>,
@@ -1455,6 +1458,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         | "projectGroup.checkHooks"
                         | "projectGroup.update"
                         | "projectGroup.updateMany"
+                        | "projectGroup.create"
+                        | "projectGroup.delete"
                 ) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -1898,6 +1903,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!("projectGroup.list.v1"),
                             json!("projectGroup.checkHooks.v1"),
                         ]);
+                        if worker.project_groups.manageable() {
+                            caps.extend([
+                                json!("projectGroup.create.v1"),
+                                json!("projectGroup.delete.v1"),
+                            ]);
+                        }
                         if worker.project_groups.editable() {
                             caps.extend([
                                 json!("projectGroup.update.v1"),
@@ -2376,8 +2387,12 @@ async fn serve_host(
         credentials,
     )?;
     let repo_refs = repo_settings::Grants::open(&store, &args.share_repo_refs, credentials)?;
-    let project_groups =
-        project_groups::Groups::open(&store, &args.share_project_group, &args.edit_project_group)?;
+    let project_groups = project_groups::Groups::open(
+        &store,
+        &args.share_project_group,
+        &args.edit_project_group,
+        &args.manage_project_group_tree,
+    )?;
     let repo_settings =
         repo_settings::Grants::open(&store, &args.share_repo_settings, credentials)?;
     let base_edits = repo_settings::Grants::open(&store, &args.edit_repo_base, credentials)?;

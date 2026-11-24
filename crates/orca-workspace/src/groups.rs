@@ -4,7 +4,7 @@ use super::{Catalog, Project, ProjectKind, Store, directory, git, invalid, proje
 pub use import_request::{ImportMode, ImportRequest, MAX_IMPORT_REQUEST};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -32,6 +32,14 @@ pub struct Group {
     pub updated_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_project_order: Option<f64>,
+}
+
+impl Group {
+    pub fn sidebar_order(&self, other: &Self) -> std::cmp::Ordering {
+        self.tab_order
+            .total_cmp(&other.tab_order)
+            .then_with(|| (&self.name, &self.id).cmp(&(&other.name, &other.id)))
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
@@ -124,13 +132,13 @@ fn create(
 }
 
 impl Store {
+    pub fn group_catalog(&self) -> io::Result<BTreeMap<String, Group>> {
+        Ok(self.catalog()?.groups)
+    }
+
     pub fn groups(&self) -> io::Result<Vec<Group>> {
-        let mut groups: Vec<_> = self.catalog()?.groups.into_values().collect();
-        groups.sort_by(|a, b| {
-            a.tab_order
-                .total_cmp(&b.tab_order)
-                .then_with(|| (&a.name, &a.id).cmp(&(&b.name, &b.id)))
-        });
+        let mut groups: Vec<_> = self.group_catalog()?.into_values().collect();
+        groups.sort_by(Group::sidebar_order);
         Ok(groups)
     }
     pub fn create_group(
@@ -139,27 +147,43 @@ impl Store {
         parent: Option<String>,
         path: Option<&Path>,
     ) -> io::Result<Group> {
-        let root = path.map(directory).transpose()?;
-        self.change_catalog(|c| create(c, name, parent, root, CreatedFrom::Manual))
+        self.create_group_checked(name, parent, CreatedFrom::Manual, |_| {
+            path.map(directory).transpose()
+        })
+    }
+
+    pub fn create_group_checked(
+        &self,
+        name: &str,
+        parent: Option<String>,
+        origin: CreatedFrom,
+        checked_path: impl FnOnce(&BTreeMap<String, Group>) -> io::Result<Option<PathBuf>>,
+    ) -> io::Result<Group> {
+        self.change_catalog(|c| {
+            let root = checked_path(&c.groups)?;
+            create(c, name, parent, root, origin)
+        })
     }
     pub fn update_groups(&self, changes: Vec<Update>) -> io::Result<Vec<Group>> {
-        self.update_groups_checked(changes, |_| true)
+        self.update_groups_checked(changes, |_, _| true)
     }
 
     /// Recheck group identity inside the catalog's write lock before applying any changes.
     pub fn update_groups_checked(
         &self,
         changes: Vec<Update>,
-        allowed: impl Fn(&Group) -> bool,
+        allowed: impl Fn(&BTreeMap<String, Group>, &str) -> bool,
     ) -> io::Result<Vec<Group>> {
         self.change_catalog(|c| {
             changes
                 .into_iter()
                 .map(|u| {
+                    if !allowed(&c.groups, &u.group_id) {
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
                     let g = c
                         .groups
                         .get_mut(&u.group_id)
-                        .filter(|row| allowed(row))
                         .ok_or_else(|| invalid("Unknown group"))?;
                     if let Some(s) = u.name {
                         g.name = label(&s)?;
@@ -216,9 +240,24 @@ impl Store {
         })
     }
     pub fn delete_group(&self, id: &str) -> io::Result<()> {
+        if self.delete_group_checked(id, |_| true)? {
+            Ok(())
+        } else {
+            Err(invalid("Unknown group"))
+        }
+    }
+
+    pub fn delete_group_checked(
+        &self,
+        id: &str,
+        allowed: impl FnOnce(&BTreeMap<String, Group>) -> bool,
+    ) -> io::Result<bool> {
         self.change_catalog(|c| {
+            if !allowed(&c.groups) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
             if !c.groups.contains_key(id) {
-                return Err(invalid("Unknown group"));
+                return Ok(false);
             }
             let mut remove = BTreeSet::from([id.to_owned()]);
             loop {
@@ -239,7 +278,7 @@ impl Store {
                 }
             }
             c.groups.retain(|id, _| !remove.contains(id));
-            Ok(())
+            Ok(true)
         })
     }
     pub fn import_nested(

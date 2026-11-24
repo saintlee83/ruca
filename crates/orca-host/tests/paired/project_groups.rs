@@ -102,3 +102,94 @@ async fn shared_project_group_edits_are_atomic_and_hook_previews_use_the_pinned_
     assert_eq!(list["result"]["groups"].as_array().unwrap().len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn tree_grant_registers_and_removes_only_descendant_group_metadata() -> Result<()> {
+    let tmp = tempdir()?;
+    let area = orca_workspace::canonical_path(tmp.path())?;
+    let store = Store::new(area.join("profile"));
+    let root = area.join("root");
+    let child = root.join("자료");
+    fs::create_dir_all(&child)?;
+    fs::write(child.join("notes"), "preserve")?;
+    let hidden = store.create_group("Hidden", None, None)?;
+    let shared = store.create_group("Team", Some(hidden.id.clone()), Some(&root))?;
+    let project = store.add_as(&child, orca_workspace::ProjectKind::Folder)?;
+    let link = area.join("tree.link");
+    let mut launch = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    launch.arg("--manage-project-group-tree").arg(&shared.id);
+    let _host = start_command(
+        launch,
+        &area.join("profile"),
+        "127.0.0.1:0",
+        &link,
+        None,
+        &[],
+    )?;
+    let mut peer = Peer::open(&link).await?;
+    let list = peer.call("projectGroup.list", json!({})).await?;
+    assert_eq!(list["result"]["groups"].as_array().unwrap().len(), 1);
+    assert!(!list.to_string().contains(&hidden.id));
+    let create = "projectGroup.create";
+    for invalid in [
+        json!({"name":"lost","parentGroupId":hidden.id}),
+        json!({"name":"lost","parentGroupId":shared.id,"parentPath":area}),
+        json!({"name":"lost","parentGroupId":shared.id,"connectionId":"other"}),
+        json!({"name":"lost","parentGroupId":shared.id,"parentPath":root.join("../root")}),
+    ] {
+        assert_eq!(
+            peer.call(create, invalid).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    #[cfg(unix)]
+    {
+        let linked = root.join("external");
+        std::os::unix::fs::symlink(&area, &linked)?;
+        assert_eq!(
+            peer.call(
+                create,
+                json!({"name":"lost","parentGroupId":shared.id,"parentPath":linked})
+            )
+            .await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    let made = peer.call(create,json!({"name":"Child","parentGroupId":shared.id,"parentPath":child,"createdFrom":"folder-scan"})).await?;
+    let row = &made["result"]["group"];
+    assert_eq!(row["createdFrom"], "folder-scan");
+    assert_eq!(row["parentGroupId"], shared.id);
+    let id = row["id"].as_str().unwrap();
+    let grandchild = peer
+        .call(create, json!({"name":"Nested","parentGroupId":id}))
+        .await?;
+    let nested = grandchild["result"]["group"]["id"].as_str().unwrap();
+    store.move_group_project(&child, Some(nested), None)?;
+    assert_eq!(
+        peer.call(
+            "projectGroup.update",
+            json!({"groupId":nested,"updates":{"name":"Renamed"}})
+        )
+        .await?["result"]["group"]["name"],
+        "Renamed"
+    );
+    assert_eq!(
+        peer.call("projectGroup.checkHooks", json!({"groupId":id}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    let list = peer.call("projectGroup.list", json!({})).await?;
+    assert_eq!(list["result"]["groups"].as_array().unwrap().len(), 3);
+    assert!(!list.to_string().contains(&hidden.id));
+    for (target, deleted) in [(&hidden.id[..], false), (id, true), (id, false)] {
+        assert_eq!(
+            peer.call("projectGroup.delete", json!({"groupId":target}))
+                .await?["result"]["deleted"],
+            deleted
+        );
+    }
+    assert_eq!(store.groups()?.len(), 2);
+    assert_eq!(store.list()?, [project]);
+    assert_eq!(fs::read(child.join("notes"))?, b"preserve");
+    Ok(())
+}
