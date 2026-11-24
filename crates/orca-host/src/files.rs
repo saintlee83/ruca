@@ -372,7 +372,7 @@ fn regular(dir: &Dir, name: &str, writable: bool) -> Result<File, Fault> {
     Ok(file)
 }
 /// A content grant must not read through another name for a protected file.
-fn single_regular(dir: &Dir, name: &str, writable: bool) -> Result<File, Fault> {
+pub(crate) fn single_regular(dir: &Dir, name: &str, writable: bool) -> Result<File, Fault> {
     use cap_fs_ext::MetadataExt;
     let file = regular(dir, name, writable)?;
     let meta = file.metadata().map_err(|_| UNREADABLE)?;

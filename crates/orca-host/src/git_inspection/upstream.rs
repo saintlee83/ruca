@@ -110,26 +110,6 @@ fn patch_ids(
     }
     Some(ids)
 }
-/// Only count a rewritten branch as landed when all its bounded patch IDs occur in the base,
-/// or its entire tree is identical. Network services are never consulted.
-pub(super) fn landed(repo: &Repository, head: Oid, base: Oid) -> Result<bool, Fault> {
-    let (ahead, behind) = repo.graph_ahead_behind(head, base).map_err(|_| BAD)?;
-    if ahead == 0 {
-        return Ok(true);
-    }
-    if repo.find_commit(head).map_err(|_| BAD)?.tree_id()
-        == repo.find_commit(base).map_err(|_| BAD)?.tree_id()
-    {
-        return Ok(true);
-    }
-    if behind == 0 || ahead.saturating_add(behind) > 32 {
-        return Ok(false);
-    }
-    let mut budget = 4 * 1024 * 1024;
-    Ok(patch_ids(repo, head, base, &mut budget)
-        .zip(patch_ids(repo, base, head, &mut budget))
-        .is_some_and(|(left, right)| !left.is_empty() && left.is_subset(&right)))
-}
 fn counts(repo: &Repository, head: Option<Oid>, tip: Oid, name: &str) -> Answer {
     let head = head.ok_or(BAD)?;
     let (ahead, behind) = repo.graph_ahead_behind(head, tip).map_err(|_| BAD)?;

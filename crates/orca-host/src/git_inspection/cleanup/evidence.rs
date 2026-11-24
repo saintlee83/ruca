@@ -46,15 +46,97 @@ fn base(repo: &Repository, store: &Store, p: &Project) -> Option<git2::Oid> {
         .or_else(|| exact("refs/heads/main"))
         .or_else(|| exact("refs/heads/master"))
 }
-// The checkout's HEAD reflog records local use independently of the shared commit author date.
+// Only the first and last complete reflog record are needed. History and identities stay private.
 pub(super) fn lifetime(pin: &Pinned) -> Option<(u64, u64)> {
-    let repo = pin.repository().ok()?;
-    let log = repo.reflog("HEAD").ok()?;
-    let stamp = |i| {
-        log.get(i)
-            .map(|r| (r.committer().when().seconds().max(0) as u64).saturating_mul(1000))
+    use cap_fs_ext::DirExt;
+    use std::io::{Read, Seek, SeekFrom};
+    let logs = pin.admin_dir().ok()?.open_dir_nofollow("logs").ok()?;
+    #[cfg(windows)]
+    {
+        use cap_std::fs::MetadataExt;
+        if logs.dir_metadata().ok()?.file_attributes() & 0x400 != 0 {
+            return None;
+        }
+    }
+    let mut file = crate::files::single_regular(&logs, "HEAD", false).ok()?;
+    let size = file.metadata().ok()?.len();
+    let mut first = Vec::new();
+    file.by_ref().take(16384).read_to_end(&mut first).ok()?;
+    let stamp = |line: &[u8]| {
+        let prefix = &line[..line.iter().position(|b| *b == b'\t')?];
+        let mut fields = prefix.rsplit(|b| *b == b' ');
+        let zone = fields.next()?;
+        if zone.len() != 5
+            || !matches!(zone[0], b'+' | b'-')
+            || !zone[1..].iter().all(u8::is_ascii_digit)
+        {
+            return None;
+        }
+        std::str::from_utf8(fields.next()?)
+            .ok()?
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1000)
     };
-    Some((stamp(log.len().checked_sub(1)?)?, stamp(0)?))
+    let oldest = stamp(&first[..first.iter().position(|b| *b == b'\n')?])?;
+    let mut tail = Vec::new();
+    file.seek(SeekFrom::Start(size.saturating_sub(16384)))
+        .ok()?;
+    file.by_ref().take(16384).read_to_end(&mut tail).ok()?;
+    let complete = tail.strip_suffix(b"\n")?;
+    let start = match complete.iter().rposition(|b| *b == b'\n') {
+        Some(i) => i + 1,
+        None if size <= 16384 => 0,
+        None => return None,
+    };
+    let latest = &complete[start..];
+    Some((oldest, stamp(latest)?))
+}
+
+// Compare the present contents of every changed path. A previously applied and later reverted
+// patch must not make an unpushed branch look landed. Tree inspection does not create Git objects.
+fn landed(repo: &Repository, head: git2::Oid, base: git2::Oid) -> Result<bool, Fault> {
+    let tip = repo
+        .find_commit(head)
+        .and_then(|c| c.tree())
+        .map_err(|_| BAD)?;
+    let target = repo
+        .find_commit(base)
+        .and_then(|c| c.tree())
+        .map_err(|_| BAD)?;
+    if tip.id() == target.id() {
+        return Ok(true);
+    }
+    let ancestor = match repo.merge_base(head, base) {
+        Ok(id) => repo
+            .find_commit(id)
+            .and_then(|c| c.tree())
+            .map_err(|_| BAD)?,
+        Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(false),
+        Err(_) => return Err(BAD),
+    };
+    let delta = repo
+        .diff_tree_to_tree(Some(&ancestor), Some(&tip), None)
+        .map_err(|_| BAD)?;
+    if !(1..=64).contains(&delta.deltas().len()) {
+        return Ok(false);
+    }
+    let entry = |tree: &git2::Tree<'_>, path: &Path| match tree.get_path(path) {
+        Ok(e) => Ok(Some((e.id(), e.filemode()))),
+        Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(None),
+        Err(_) => Err(BAD),
+    };
+    for d in delta.deltas() {
+        for f in [d.old_file(), d.new_file()] {
+            let Some(path) = f.path() else {
+                return Ok(false);
+            };
+            if entry(&tip, path)? != entry(&target, path)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 pub(super) fn git(
     grants: &Grants,
@@ -129,7 +211,7 @@ pub(super) fn git(
     let branch_base = base(&repo, store, &choice.project);
     if let Some(base) = branch_base {
         let (unique, _) = repo.graph_ahead_behind(head, base).map_err(|_| BAD)?;
-        let landed = unique == 0 || super::super::upstream::landed(&repo, head, base)?;
+        let landed = unique == 0 || landed(&repo, head, base)?;
         e.data["merge"] = json!({"aheadOfDefault":unique,"headInDefaultBranch":landed});
         if unique == 0 {
             e.reasons.push("unchanged");
@@ -177,4 +259,48 @@ pub(super) fn git(
         main.current(store)?;
     }
     Ok(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn landed_compares_current_contents_after_rewrites_and_reverts() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = Repository::init_bare(dir.path())?;
+        let sig = git2::Signature::now("Fixture", "test@localhost")?;
+        let commit = |name: &str,
+                      a: &[u8],
+                      b: &[u8],
+                      parent: Option<git2::Oid>|
+         -> anyhow::Result<git2::Oid> {
+            let mut tree = repo.treebuilder(None)?;
+            tree.insert("first", repo.blob(a)?, 0o100644)?;
+            tree.insert("second", repo.blob(b)?, 0o100644)?;
+            let parent = parent.map(|id| repo.find_commit(id)).transpose()?;
+            let tree = repo.find_tree(tree.write()?)?;
+            Ok(repo.commit(
+                None,
+                &sig,
+                &sig,
+                name,
+                &tree,
+                &parent.iter().collect::<Vec<_>>(),
+            )?)
+        };
+        let base = commit("base", b"old", b"base", None)?;
+        let feature = commit("topic", b"new", b"base", Some(base))?;
+        let rewritten = commit("elsewhere", b"new", b"independent", Some(base))?;
+        assert_eq!(landed(&repo, feature, rewritten), Ok(true));
+        let reverted = commit("revert", b"old", b"independent", Some(rewritten))?;
+        assert_eq!(landed(&repo, feature, reverted), Ok(false));
+        let altered = commit(
+            "different",
+            b"changed again",
+            b"independent",
+            Some(rewritten),
+        )?;
+        assert_eq!(landed(&repo, feature, altered), Ok(false));
+        Ok(())
+    }
 }
