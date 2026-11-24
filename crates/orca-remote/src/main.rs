@@ -85,6 +85,13 @@ enum Action {
     FolderPathStatus(orca_remote::FolderPathArgs),
     Projects,
     ProjectSetups,
+    /// Show the operating system of this authenticated runtime.
+    HostPlatform,
+    /// List agent IDs available on the host's PATH.
+    HostAgents {
+        #[arg(long)]
+        refresh: bool,
+    },
     /// Check WSL status on the paired host.
     HostWslAvailable,
     /// Read registered WSL distribution names from the paired host.
@@ -690,6 +697,8 @@ async fn run(cli: Cli) -> Result<bool> {
             archived: include_archived,
             limit,
         },
+        Action::HostPlatform => RuntimeRequest::HostPlatform,
+        Action::HostAgents { refresh } => RuntimeRequest::DetectAgents { refresh },
         Action::HostWslAvailable => RuntimeRequest::HostWslAvailable,
         Action::HostWslDistros => RuntimeRequest::HostWslDistros,
         Action::SshTargets => RuntimeRequest::SshTargets,

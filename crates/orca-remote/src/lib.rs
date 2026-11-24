@@ -98,6 +98,10 @@ pub enum RuntimeRequest {
     FolderPathStatus(orca_workspace::folders::Selector),
     Projects,
     ProjectSetups,
+    HostPlatform,
+    DetectAgents {
+        refresh: bool,
+    },
     /// Check WSL status on the paired host.
     HostWslAvailable,
     /// Read registered WSL distribution names from the paired host.
@@ -454,6 +458,12 @@ impl RuntimeRequest {
                 }
                 ("reference.find", Some(p))
             }
+            Self::HostPlatform => ("host.platform", None),
+            Self::DetectAgents { refresh: true } => (
+                "preflight.refreshAgents",
+                Some(serde_json::json!({"userInitiated":true})),
+            ),
+            Self::DetectAgents { refresh: false } => ("preflight.detectAgents", None),
             Self::HostWslAvailable => ("host.wsl.isAvailable", None),
             Self::HostWslDistros => ("host.wsl.listDistros", None),
             Self::SshTargets => ("ssh.listTargets", None),

@@ -79,3 +79,53 @@ async fn registered_targets_are_read_through_the_runtime_grant() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runtime_can_detect_and_refresh_installed_agent_ids_without_starting_any() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempdir()?;
+    let root = temp.path();
+    let no_grant = root.join("disabled.link");
+    let closed = start(root, "127.0.0.1:0", &no_grant, None, false, &[])?;
+    assert_eq!(
+        inspect(
+            Offer::read_file(&no_grant)?,
+            RuntimeRequest::DetectAgents { refresh: false }
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    drop(closed);
+    let tools = root.join("bin");
+    fs::create_dir(&tools)?;
+    let marker = root.join("ran");
+    let install = |name: &str| -> Result<()> {
+        let file = tools.join(name);
+        fs::write(
+            &file,
+            format!("#!/bin/sh\necho ran > '{}'\n", marker.display()),
+        )?;
+        fs::set_permissions(file, fs::Permissions::from_mode(0o700))?;
+        Ok(())
+    };
+    install("cbc")?;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    command.arg("--share-host-diagnostics").env("PATH", &tools);
+    let runtime = root.join("allowed.link");
+    let _host = start_command(command, root, "127.0.0.1:0", &runtime, None, &[])?;
+    let read = |req| inspect(Offer::read_file(&runtime).unwrap(), req);
+    let platform = read(RuntimeRequest::HostPlatform).await?["result"]["platform"].clone();
+    assert!(matches!(platform.as_str(), Some("linux" | "darwin")));
+    assert_eq!(
+        read(RuntimeRequest::DetectAgents { refresh: false }).await?["result"],
+        json!(["codebuddy"])
+    );
+    install("codex")?;
+    assert_eq!(
+        read(RuntimeRequest::DetectAgents { refresh: true }).await?["result"],
+        json!(["codebuddy", "codex"])
+    );
+    assert!(!marker.exists());
+    Ok(())
+}

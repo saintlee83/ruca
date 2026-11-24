@@ -165,6 +165,14 @@ fn reference_workspace(
     }
 }
 
+fn platform() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "win32",
+        "macos" => "darwin",
+        other => other,
+    }
+}
+
 pub(super) fn query(
     store: &Store,
     runtime: &str,
@@ -173,6 +181,20 @@ pub(super) fn query(
 ) -> Result<Value, Fault> {
     let p = params.as_object().ok_or(INVALID)?;
     match method {
+        "host.platform" if p.is_empty() => Ok(json!({"platform":platform()})),
+        "preflight.detectAgents" | "preflight.refreshAgents" => {
+            let refresh = method == "preflight.refreshAgents";
+            if p.iter()
+                .any(|(key, value)| !(refresh && key == "userInitiated" && value.is_boolean()))
+            {
+                return Err(INVALID);
+            }
+            let ids: Vec<_> = orca_terminal::agents::installed()
+                .into_iter()
+                .map(|agent| agent.id)
+                .collect();
+            Ok(json!(ids))
+        }
         "host.wsl.isAvailable" if p.is_empty() => orca_remote::wsl::is_available()
             .map(Value::Bool)
             .map_err(|_| ("internal_error", "Could not query system WSL status")),
@@ -201,7 +223,8 @@ pub(super) fn query(
             }
             Ok(json!({"targets":targets}))
         }
-        "host.wsl.isAvailable"
+        "host.platform"
+        | "host.wsl.isAvailable"
         | "host.wsl.listDistros"
         | "ssh.listTargets"
         | "ssh.listTargetSummaries" => Err(INVALID),
@@ -212,14 +235,9 @@ pub(super) fn query(
             if p.get("probe") == Some(&Value::Bool(true)) {
                 return Ok(json!({"runtimeId":runtime}));
             }
-            let platform = match std::env::consts::OS {
-                "windows" => "win32",
-                "macos" => "darwin",
-                other => other,
-            };
             Ok(
                 json!({"runtimeId":runtime,"rendererGraphEpoch":0,"graphStatus":"unavailable","authoritativeWindowId":null,
-                "liveTabCount":0,"liveLeafCount":0,"capabilities":[],"appVersion":env!("CARGO_PKG_VERSION"),"hostPlatform":platform}),
+                "liveTabCount":0,"liveLeafCount":0,"capabilities":[],"appVersion":env!("CARGO_PKG_VERSION"),"hostPlatform":platform()}),
             )
         }
         "repo.list" => {
