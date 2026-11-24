@@ -689,6 +689,8 @@ fn workspace_listeners_only_probe_a_listed_local_server() {
         incoming
             .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
             .unwrap();
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        thread::sleep(Duration::from_secs(30));
         return;
     }
     if Command::new("lsof").arg("-v").output().is_err() {
@@ -697,6 +699,11 @@ fn workspace_listeners_only_probe_a_listed_local_server() {
     let t = tempfile::tempdir().unwrap();
     let r = t.path();
     ok(r, &["repo", "create", "--kind", "folder", "--path", "app"]);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    ok(
+        r,
+        &["repo", "create", "--kind", "folder", "--path", "other"],
+    );
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -707,7 +714,7 @@ fn workspace_listeners_only_probe_a_listed_local_server() {
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let result = std::panic::catch_unwind(|| {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let deadline = Instant::now() + Duration::from_secs(5);
         let file = r.join("app/port");
         let port = loop {
@@ -748,7 +755,45 @@ fn workspace_listeners_only_probe_a_listed_local_server() {
             )["http"]["status"],
             204
         );
-    });
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            let pid = child.id().to_string();
+            assert!(
+                !run(
+                    r,
+                    &[
+                        "ports",
+                        "stop",
+                        "--worktree",
+                        "other",
+                        "--pid",
+                        &pid,
+                        "--port",
+                        &port
+                    ]
+                )
+                .status
+                .success()
+            );
+            assert!(child.try_wait().unwrap().is_none());
+            let stopped = ok(
+                r,
+                &[
+                    "ports",
+                    "stop",
+                    "--worktree",
+                    "app",
+                    "--pid",
+                    &pid,
+                    "--port",
+                    &port,
+                ],
+            );
+            assert_eq!(stopped["stop"]["signal"], "SIGTERM");
+            assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGTERM));
+        }
+    }));
     let _ = child.kill();
     let _ = child.wait();
     if let Err(p) = result {

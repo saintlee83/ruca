@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod target;
 #[cfg(unix)]
 use crate::print;
 use crate::resolve_workspace;
@@ -16,6 +18,14 @@ pub struct Options {
 enum Action {
     /// List local TCP listeners owned by this user whose process works in this checkout.
     List,
+    /// Request a graceful shutdown of this user's selected worktree listener.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Stop {
+        #[arg(long)]
+        pid: u32,
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        port: u16,
+    },
     /// Read the HTTP status of one listed loopback development server.
     Check {
         #[arg(long)]
@@ -166,16 +176,38 @@ mod local {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let rows = runtime.block_on(list(root))?;
+        let rows = || runtime.block_on(list(root));
         match action {
-            Action::List => print(
-                output,
-                "listeners",
-                &rows,
-                rows.iter()
-                    .map(|v| format!("{}:{} (PID {})", v.address, v.port, v.pid)),
-            ),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Action::Stop { pid, port } => {
+                let mut target = target::pin(pid)?;
+                if !rows()?.iter().any(|row| row.pid == pid && row.port == port) {
+                    return Err(io::Error::other(
+                        "Listener no longer belongs to this worktree",
+                    ));
+                }
+                target.terminate()?;
+                print(
+                    output,
+                    "stop",
+                    &serde_json::json!({"pid":pid,"port":port,"signal":"SIGTERM"}),
+                    [format!(
+                        "Sent SIGTERM to PID {pid} listening on port {port}"
+                    )],
+                )
+            }
+            Action::List => {
+                let rows = rows()?;
+                print(
+                    output,
+                    "listeners",
+                    &rows,
+                    rows.iter()
+                        .map(|v| format!("{}:{} (PID {})", v.address, v.port, v.pid)),
+                )
+            }
             Action::Check { pid, port } => {
+                let rows = rows()?;
                 let listener = rows
                     .iter()
                     .find(|l| l.pid == pid && l.port == port)
