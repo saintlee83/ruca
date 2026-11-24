@@ -1045,10 +1045,21 @@ fn structured_status_preserves_visible_rows_before_an_unrepresentable_path() {
     for n in ["a-visible", "z-later"] {
         fs::write(fixture.local.join(n), "data").unwrap();
     }
-    let bad = std::ffi::OsStr::from_bytes(b"m-name-\xff");
+    // The index can record these names even on filesystems that reject them on disk.
+    let oid = git(&fixture.local, &["rev-parse", "HEAD:file"]);
+    let add_index_path = |name: &[u8]| {
+        success(
+            Command::new("git")
+                .current_dir(&fixture.local)
+                .args(["update-index", "--add", "--cacheinfo", "100644", &oid])
+                .arg(std::ffi::OsStr::from_bytes(name))
+                .output()
+                .unwrap(),
+        );
+    };
     let private = fixture.local.join("hidden");
     fs::create_dir(&private).unwrap();
-    fs::write(private.join(bad), b"private").unwrap();
+    add_index_path(b"hidden/m-name-\xff");
     success(
         fixture
             .cli()
@@ -1059,7 +1070,7 @@ fn structured_status_preserves_visible_rows_before_an_unrepresentable_path() {
     );
     let baseline = fixture.result(&["status", "--line-stats"]);
     assert!(baseline["status"]["readError"].is_null());
-    fs::write(fixture.local.join(bad), b"data").unwrap();
+    add_index_path(b"m-name-\xff");
     let result = fixture.result(&["status", "--line-stats"]);
     let view = &result["status"];
     assert!(
