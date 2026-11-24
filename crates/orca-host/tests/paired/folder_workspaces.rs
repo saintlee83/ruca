@@ -278,6 +278,20 @@ async fn folder_update_is_scoped_atomic_and_preserves_effective_metadata_across_
         assert_eq!(&saved[k],v,"{k}");
     }
     assert_eq!(saved["linkedTask"], task);
+    let url = task["url"].as_str().unwrap();
+    let selected = store.references(&edit.path, &edit.path)?;
+    assert_eq!(selected.len(), 1);
+    assert!(selected[0].selected);
+    assert_eq!(
+        store
+            .find_references(url, None, Some(&edit.path), true, 1)?
+            .0
+            .len(),
+        1
+    );
+    let combined = store.edit_reference(edit, &ws, url, true)?;
+    assert_eq!(combined.len(), 1);
+    assert!(combined[0].selected);
     assert!(saved["updatedAt"].as_u64() > Some(0));
     assert_eq!(fs::read(edit.path.join("keep.txt"))?, b"workspace content");
     let hidden_row = store
@@ -304,6 +318,9 @@ async fn folder_update_is_scoped_atomic_and_preserves_effective_metadata_across_
         )
         .await?;
     assert!(reset["result"]["folderWorkspace"]["linkedTask"].is_null());
+    let manual = store.references(&edit.path, &edit.path)?;
+    assert_eq!(manual.len(), 1);
+    assert!(!manual[0].selected);
     assert_eq!(reset["result"]["folderWorkspace"]["sortOrder"], 17);
     assert_eq!(reset["result"]["folderWorkspace"]["manualOrder"], -1.5);
     assert_eq!(reset["result"]["folderWorkspace"]["isArchived"], false);

@@ -23,6 +23,10 @@ pub(crate) struct Fields {
     pub(super) updated_at: Option<u64>,
 }
 impl Fields {
+    pub(crate) fn primary_reference(&self) -> Option<crate::references::Reference> {
+        self.linked_task.as_ref()?.reference()
+    }
+
     pub(crate) fn touch(&mut self) -> io::Result<()> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)

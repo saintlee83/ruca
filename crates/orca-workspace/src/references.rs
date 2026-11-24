@@ -1,7 +1,7 @@
 use crate::{Project, Store, Workspace, invalid, project_index, workspaces};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use std::{io, path::Path};
+use std::{borrow::Cow, io, path::Path};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,6 +14,12 @@ pub struct Reference {
     pub identifier: Option<String>,
     pub url: String,
     pub key: String,
+    #[serde(
+        default,
+        skip_deserializing,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub selected: bool,
 }
 fn issue_key(s: &str) -> Option<String> {
     let (prefix, num) = s.split_once('-')?;
@@ -153,6 +159,7 @@ impl Reference {
             identifier: ident,
             url: u.to_string(),
             key,
+            selected: false,
         })
     }
 }
@@ -163,6 +170,28 @@ pub struct Hit {
     pub workspace: Workspace,
     pub archived: bool,
     pub reference: Reference,
+}
+
+impl crate::Catalog {
+    fn workspace_references(&self, repo: &Path, workspace: &Path) -> Cow<'_, [Reference]> {
+        let rows = self.references.get(repo).and_then(|all| all.get(workspace));
+        let mut view = Cow::Borrowed(rows.map(Vec::as_slice).unwrap_or_default());
+        if let Some(mut task) = self
+            .metadata
+            .get(repo)
+            .and_then(|m| m.get(workspace))
+            .and_then(|m| m.folder.primary_reference())
+        {
+            task.selected = true;
+            let items = view.to_mut();
+            if let Some(existing) = items.iter_mut().find(|r| r.key == task.key) {
+                existing.selected = true;
+            } else {
+                items.push(task);
+            }
+        }
+        view
+    }
 }
 
 impl Store {
@@ -195,17 +224,13 @@ impl Store {
             } else {
                 rows.retain(|r| r.key != item.key);
             }
-            Ok(rows.clone())
+            Ok(c.workspace_references(&p.path, &ws.path).into_owned())
         })
     }
     pub fn references(&self, repo: &Path, ws: &Path) -> io::Result<Vec<Reference>> {
         let c = self.catalog()?;
         let p = &c.projects[project_index(&c.projects, repo)?];
-        Ok(c.references
-            .get(&p.path)
-            .and_then(|entries| entries.get(ws))
-            .cloned()
-            .unwrap_or_default())
+        Ok(c.workspace_references(&p.path, ws).into_owned())
     }
     pub fn find_references(
         &self,
@@ -232,9 +257,9 @@ impl Store {
             if repo.is_some_and(|r| r != p.path) {
                 continue;
             }
-            let Some(entries) = c.references.get(&p.path) else {
+            if !c.references.contains_key(&p.path) && p.kind != crate::ProjectKind::Folder {
                 continue;
-            };
+            }
             if !p.path.try_exists()? {
                 continue;
             }
@@ -249,9 +274,7 @@ impl Store {
                 if hidden && !archived && ws.is_none() {
                     continue;
                 }
-                let Some(items) = entries.get(&row.path) else {
-                    continue;
-                };
+                let items = c.workspace_references(&p.path, &row.path);
                 let found: Vec<_> = items
                     .iter()
                     .filter(|r| {

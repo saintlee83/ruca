@@ -334,7 +334,7 @@ pub(super) fn query(
                 .into_iter()
                 .map(|i| {
                     let mut v = json!(i);
-                    v["selected"] = json!(false);
+                    v["selected"] = json!(i.selected);
                     v
                 })
                 .collect();

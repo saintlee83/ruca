@@ -1,5 +1,5 @@
 //! The primary issue or review displayed on a plain folder.
-use crate::invalid;
+use crate::{invalid, references::Reference};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 use std::io;
@@ -22,6 +22,29 @@ pub(super) struct LinkedTask {
 }
 
 impl LinkedTask {
+    pub(super) fn reference(&self) -> Option<Reference> {
+        let r = Reference::parse(&self.url).ok()?;
+        if self.provider != r.provider || self.kind != r.kind {
+            return None;
+        }
+        if let Some(key) = r.identifier.as_deref() {
+            let supplied = if r.provider == "jira" {
+                &self.jira_identifier
+            } else {
+                &self.linear_identifier
+            };
+            if supplied
+                .as_deref()
+                .is_some_and(|s| !s.eq_ignore_ascii_case(key))
+            {
+                return None;
+            }
+        } else if self.number.as_u64() != Some(r.number) {
+            return None;
+        }
+        Some(r)
+    }
+
     pub(super) fn normalize(&mut self) -> io::Result<()> {
         let err = || invalid("Invalid primary issue or review");
         self.title = self.title.trim().to_owned();
