@@ -152,6 +152,10 @@ pub(super) fn detailed(
             .collect::<Result<Vec<_>, _>>()
     };
     let blocked = restricted(nested)?;
+    if restricted(&pin.share.active(store)?.1)? != blocked {
+        return Err(crate::shares::DENIED);
+    }
+    pin.repository()?;
     let allowed = |d: &cap_std::fs::Dir| {
         d.try_clone()
             .ok()

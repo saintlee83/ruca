@@ -99,7 +99,7 @@ enum Action {
         /// Compare this local base commit to the working tree without double-counting staged lines.
         #[arg(long)]
         branch_line_total_merge_base: Option<String>,
-        #[arg(long, requires = "line_stats")]
+        #[arg(long)]
         ignored: bool,
     },
     Diff {
@@ -391,10 +391,11 @@ impl Git {
                 line_stats,
                 branch_line_total_merge_base,
                 ignored,
-            } if line_stats || branch_line_total_merge_base.is_some() => {
+            } if ignored || line_stats || branch_line_total_merge_base.is_some() => {
                 let report = ws::index::status::lines::owner(
                     store,
                     &workspace.path,
+                    line_stats || branch_line_total_merge_base.is_some(),
                     ws::index::status::lines::Options {
                         ignored,
                         base: branch_line_total_merge_base.as_deref(),

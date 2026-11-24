@@ -216,7 +216,7 @@ impl Grants {
                 let stats = boolean("includeLineStats")?;
                 boolean("reuseLineStats")?;
                 boolean("includeIgnored")?;
-                boolean("bypassEffectiveUpstreamNegativeCache")?;
+                let refresh_tracking = boolean("bypassEffectiveUpstreamNegativeCache")?;
                 let base = p
                     .get("branchLineTotalMergeBase")
                     .map(|v| {
@@ -225,7 +225,7 @@ impl Grants {
                             .ok_or(INVALID)
                     })
                     .transpose()?;
-                if stats || (base.is_some() && p.get("includeLineStats").is_none()) {
+                let mut view = if stats || (base.is_some() && p.get("includeLineStats").is_none()) {
                     status::detailed(
                         store,
                         pin,
@@ -239,7 +239,15 @@ impl Grants {
                     )
                 } else {
                     status(&repo, p, &pin.share.path, &nested, &[])
+                }?;
+                if refresh_tracking
+                    && view["didHitLimit"] != true
+                    && view["branch"].is_string()
+                    && let Ok(live) = upstream::status(&repo, None)
+                {
+                    view["upstreamStatus"] = live;
                 }
+                Ok(view)
             }
             "git.upstreamStatus" => upstream::status(&repo, p.get("pushTarget")),
             "git.checkIgnored" => status::check_ignored(&repo, p, &pin.share.path, &nested),

@@ -179,32 +179,82 @@ impl Inputs<'_> {
         self.objects.insert(id, value.clone());
         value
     }
-    fn compare(&self, path: &str, old: &Input, new: &Input) -> Result<Option<Counts>, ()> {
+    fn compare(
+        &self,
+        path: &str,
+        old: &Input,
+        new: &Input,
+        working: bool,
+    ) -> Result<Option<Counts>, ()> {
         use git2::{AttrCheckFlags, AttrValue};
         let a = old.data().ok_or(())?;
         let b = new.data().ok_or(())?;
         let flags = AttrCheckFlags::FILE_THEN_INDEX | AttrCheckFlags::NO_SYSTEM;
         let attr = |name| {
             self.repo
-                .get_attr_bytes(path, name, flags)
+                .get_attr_bytes(Path::new(path), name, flags)
                 .map(AttrValue::from_bytes)
                 .map_err(|_| ())
         };
-        if matches!(attr("diff")?, AttrValue::False) {
+        let diff = attr("diff")?;
+        if diff == AttrValue::False {
             return Ok(None);
         }
-        if matches!(attr("diff")?, AttrValue::Bytes(_) | AttrValue::String(_))
-            || matches!(attr("filter")?, AttrValue::Bytes(_) | AttrValue::String(_))
-            || matches!(
-                attr("working-tree-encoding")?,
-                AttrValue::Bytes(_) | AttrValue::String(_)
-            )
+        let custom = |v| matches!(v, AttrValue::String(_) | AttrValue::Bytes(_));
+        if custom(diff)
+            || (working
+                && (custom(attr("filter")?)
+                    || custom(attr("working-tree-encoding")?)
+                    || attr("ident")? == AttrValue::True))
         {
             return Err(());
         }
-        if binary(a) || binary(b) {
+        if diff != AttrValue::True && (binary(a) || binary(b)) {
             return Ok(None);
         }
+        let cleaned;
+        let b = if working && b.windows(2).any(|pair| pair == b"\r\n") {
+            let text = attr("text")?;
+            let eol = attr("eol")?;
+            let config = self.repo.config().map_err(|_| ())?;
+            let autocrlf = match config.get_string("core.autocrlf") {
+                Ok(v) => matches!(
+                    v.to_ascii_lowercase().as_str(),
+                    "true" | "on" | "yes" | "1" | "input"
+                ),
+                Err(e) if e.code() == ErrorCode::NotFound => false,
+                Err(_) => return Err(()),
+            };
+            let explicit = text == AttrValue::True
+                || (matches!(eol, AttrValue::String("lf" | "crlf"))
+                    && text == AttrValue::Unspecified);
+            let auto =
+                text == AttrValue::String("auto") || (text == AttrValue::Unspecified && autocrlf);
+            if !explicit
+                && auto
+                && (binary(b)
+                    || a.windows(2).any(|pair| pair == b"\r\n")
+                    || b.split(|x| *x == b'\n')
+                        .any(|line| line.strip_suffix(b"\r").unwrap_or(line).contains(&b'\r')))
+            {
+                // Git's auto classification also depends on the index version; avoid guessing.
+                return Err(());
+            }
+            if explicit || auto {
+                cleaned = b
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, c)| {
+                        (*c != b'\r' || b.get(i + 1) != Some(&b'\n')).then_some(*c)
+                    })
+                    .collect::<Vec<_>>();
+                &cleaned
+            } else {
+                b
+            }
+        } else {
+            b
+        };
         if a == b {
             return Ok(Some(Counts::default()));
         }
@@ -225,7 +275,9 @@ impl Inputs<'_> {
         {
             return Ok(Some(*n));
         }
-        let patch = git2::Patch::from_buffers(a, None, b, None, None).map_err(|_| ())?;
+        let mut opts = DiffOptions::new();
+        opts.force_text(diff == AttrValue::True);
+        let patch = git2::Patch::from_buffers(a, None, b, None, Some(&mut opts)).map_err(|_| ())?;
         let (_, add, remove) = patch.line_stats().map_err(|_| ())?;
         let n = Counts { add, remove };
         if let (Some(cache), Some(key)) = (self.cache, key) {
@@ -325,7 +377,9 @@ pub fn report(
         .ok_or_else(|| invalid("Missing Git status rows"))?;
     for row in entries.iter_mut() {
         let name = row["path"].as_str().unwrap_or_default();
-        if row["conflictKind"].is_string() {
+        if row["conflictKind"].is_string()
+            || (row["status"] == "renamed" && !row["oldPath"].is_string())
+        {
             continue;
         }
         if row["area"] == "untracked" {
@@ -349,7 +403,7 @@ pub fn report(
         } else {
             inputs.work(name)
         };
-        if let Ok(Some(n)) = inputs.compare(name, &left, &right) {
+        if let Ok(Some(n)) = inputs.compare(name, &left, &right, !staged) {
             row["added"] = n.add.into();
             row["removed"] = n.remove.into();
         }
@@ -533,7 +587,10 @@ fn total(
             .and_then(Path::to_str)
             .ok_or(())?;
         let before = a.path().and_then(Path::to_str).unwrap_or(name);
-        if !visible(name) || !visible(before) {
+        if visible(name) != visible(before) {
+            return Err(());
+        }
+        if !visible(name) {
             continue;
         }
         let original = (!a.id().is_zero()).then_some((a.id(), u32::from(a.mode())));
@@ -578,7 +635,7 @@ fn total(
         } else {
             inputs.object(index_file(index, &name))
         };
-        if let Some(n) = inputs.compare(&name, &old, &new)? {
+        if let Some(n) = inputs.compare(&name, &old, &new, dirty.contains(name.as_str()))? {
             sum.add(&name, n);
         }
     }
@@ -587,7 +644,7 @@ fn total(
     )
 }
 
-pub fn owner(store: &Store, worktree: &Path, opt: Options<'_>) -> io::Result<Value> {
+pub fn owner(store: &Store, worktree: &Path, measure: bool, opt: Options<'_>) -> io::Result<Value> {
     let repo = Repository::open_ext(
         worktree,
         git2::RepositoryOpenFlags::NO_SEARCH,
@@ -626,6 +683,9 @@ pub fn owner(store: &Store, worktree: &Path, opt: Options<'_>) -> io::Result<Val
         }
         true
     };
+    if !measure {
+        return rows(&repo, opt.ignored, visible).map_err(io::Error::other);
+    }
     report(
         &repo,
         opt,
