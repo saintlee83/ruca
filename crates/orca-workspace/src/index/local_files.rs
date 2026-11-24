@@ -91,12 +91,12 @@ pub(super) fn child_root(dir: &Dir) -> io::Result<bool> {
 }
 
 type FileId = (u64, u64);
-fn id(dir: &Dir) -> io::Result<FileId> {
+pub(super) fn id(dir: &Dir) -> io::Result<FileId> {
     use cap_fs_ext::MetadataExt;
     let m = dir.dir_metadata()?;
     Ok((m.dev(), m.ino()))
 }
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(crate) struct Protected {
     roots: std::collections::HashSet<FileId>,
     parents: std::collections::HashSet<FileId>,

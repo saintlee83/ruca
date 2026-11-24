@@ -101,6 +101,9 @@ enum Action {
         branch_line_total_merge_base: Option<String>,
         #[arg(long)]
         ignored: bool,
+        /// Include parent status flags for this initialized worktree-relative Git link. Repeatable.
+        #[arg(long = "submodule", value_name = "PATH")]
+        submodules: Vec<std::path::PathBuf>,
     },
     Diff {
         #[arg(long)]
@@ -391,11 +394,17 @@ impl Git {
                 line_stats,
                 branch_line_total_merge_base,
                 ignored,
-            } if ignored || line_stats || branch_line_total_merge_base.is_some() => {
+                submodules,
+            } if !submodules.is_empty()
+                || ignored
+                || line_stats
+                || branch_line_total_merge_base.is_some() =>
+            {
                 let report = ws::index::status::lines::owner(
                     store,
                     &workspace.path,
                     line_stats || branch_line_total_merge_base.is_some(),
+                    &submodules,
                     ws::index::status::lines::Options {
                         ignored,
                         base: branch_line_total_merge_base.as_deref(),

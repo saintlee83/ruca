@@ -329,7 +329,7 @@ pub fn append(
     Ok(())
 }
 
-pub fn select_dir(root: &Dir, rel: &Path, allowed: impl Fn(&Dir) -> bool) -> io::Result<Dir> {
+fn select_dir(root: &Dir, rel: &Path, allowed: impl Fn(&Dir) -> bool) -> io::Result<Dir> {
     let mut dir = root.try_clone()?;
     for part in local_files::components(rel)? {
         dir = local_files::real_dir(&dir, part)?;
@@ -338,4 +338,90 @@ pub fn select_dir(root: &Dir, rel: &Path, allowed: impl Fn(&Dir) -> bool) -> io:
         }
     }
     Ok(dir)
+}
+
+type Identity = [(u64, u64); 3];
+pub(super) fn owner_child(
+    parent: &Repository,
+    root: &Dir,
+    rel: &Path,
+    allowed: &dyn Fn(&Dir) -> bool,
+) -> io::Result<(Repository, Dir, Identity)> {
+    let dir = select_dir(root, rel, allowed)?;
+    let work = parent
+        .workdir()
+        .ok_or_else(|| invalid("Select a parent Git worktree"))?
+        .join(rel);
+    let marker = work.join(".git");
+    let meta = dir.symlink_metadata(".git")?;
+    if local_files::link(&meta) || !(meta.is_file() || meta.is_dir()) {
+        return Err(invalid("Unsupported submodule metadata"));
+    }
+    let admin = if meta.is_file() {
+        if meta.len() > 8192 {
+            return Err(invalid("Oversized Git pointer"));
+        }
+        let file = local_files::small_file(&dir, ".git", meta.len())?;
+        let target = std::str::from_utf8(&file)
+            .map_err(io::Error::other)?
+            .trim_end()
+            .strip_prefix("gitdir: ")
+            .ok_or_else(|| invalid("Invalid Git pointer"))?;
+        crate::canonical_path(&work.join(target))?
+    } else {
+        crate::canonical_path(&marker)?
+    };
+    if admin != marker
+        && ![parent.path(), parent.commondir()]
+            .iter()
+            .any(|p| crate::canonical_path(p).is_ok_and(|p| admin.starts_with(p.join("modules"))))
+    {
+        return Err(invalid(
+            "Submodule metadata lies outside the selected parent",
+        ));
+    }
+    let ad = Dir::open_ambient_dir(&admin, cap_std::ambient_authority())?;
+    for path in [
+        "HEAD",
+        "index",
+        "config",
+        "config.worktree",
+        "commondir",
+        "gitdir",
+        "refs",
+        "packed-refs",
+    ] {
+        match ad.symlink_metadata(path) {
+            Ok(m) if local_files::link(&m) => return Err(invalid("Redirected submodule metadata")),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => (),
+        }
+    }
+    let objects = local_files::real_dir(&ad, "objects")?;
+    if objects.symlink_metadata("info/alternates").is_ok() {
+        return Err(invalid("Alternate submodule object store"));
+    }
+    let child = Repository::open_ext(
+        &work,
+        git2::RepositoryOpenFlags::NO_SEARCH,
+        std::iter::empty::<&Path>(),
+    )
+    .map_err(io::Error::other)?;
+    if crate::canonical_path(child.path())? != admin
+        || crate::canonical_path(child.commondir())? != admin
+        || child
+            .workdir()
+            .map(crate::canonical_path)
+            .transpose()?
+            .as_ref()
+            != Some(&crate::canonical_path(&work)?)
+    {
+        return Err(invalid("Redirected submodule worktree or repository"));
+    }
+    let ids = [
+        local_files::id(&dir)?,
+        local_files::id(&ad)?,
+        local_files::id(&objects)?,
+    ];
+    Ok((child, dir, ids))
 }

@@ -225,9 +225,9 @@ impl Grants {
                             .ok_or(INVALID)
                     })
                     .transpose()?;
-                let mut view = if stats
-                    || ((reuse || base.is_some()) && p.get("includeLineStats").is_none())
-                {
+                let measure =
+                    stats || ((reuse || base.is_some()) && p.get("includeLineStats").is_none());
+                let mut view = if measure {
                     status::detailed(
                         store,
                         pin,
@@ -242,14 +242,7 @@ impl Grants {
                 } else {
                     status(&repo, p, &pin.share.path, &nested, &[])
                 }?;
-                local::parent_rows(
-                    store,
-                    pin,
-                    &repo,
-                    &mut view,
-                    stats || ((reuse || base.is_some()) && p.get("includeLineStats").is_none()),
-                    base,
-                )?;
+                local::parent_rows(store, pin, &repo, &mut view, measure, base)?;
                 if refresh_tracking
                     && view["didHitLimit"] != true
                     && view["branch"].is_string()

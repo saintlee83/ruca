@@ -657,7 +657,13 @@ fn total(
     )
 }
 
-pub fn owner(store: &Store, worktree: &Path, measure: bool, opt: Options<'_>) -> io::Result<Value> {
+pub fn owner(
+    store: &Store,
+    worktree: &Path,
+    measure: bool,
+    selected: &[std::path::PathBuf],
+    opt: Options<'_>,
+) -> io::Result<Value> {
     let repo = Repository::open_ext(
         worktree,
         git2::RepositoryOpenFlags::NO_SEARCH,
@@ -676,11 +682,11 @@ pub fn owner(store: &Store, worktree: &Path, measure: bool, opt: Options<'_>) ->
     let root = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
     let protected = local_files::Protected::load(&root, store)?;
     let allowed = |d: &Dir| protected.allows(d);
-    let visible = |name: &str| {
+    let visible = |base: &Dir, name: &str| {
         let Ok(parts) = local_files::components(Path::new(name.trim_end_matches('/'))) else {
             return false;
         };
-        let Ok(mut dir) = root.try_clone() else {
+        let Ok(mut dir) = base.try_clone() else {
             return false;
         };
         for part in parts {
@@ -696,16 +702,55 @@ pub fn owner(store: &Store, worktree: &Path, measure: bool, opt: Options<'_>) ->
         }
         true
     };
-    if !measure {
-        return rows(&repo, opt.ignored, visible).map_err(io::Error::other);
+    let show = |name: &str| visible(&root, name);
+    let base = opt.base;
+    let mut view = if measure {
+        report(
+            &repo,
+            opt,
+            &show,
+            &|name, remaining| working(&root, name, remaining, &allowed),
+            None,
+        )?
+    } else {
+        rows(&repo, opt.ignored, show).map_err(io::Error::other)?
+    };
+    if !selected.is_empty() && view["didHitLimit"] != true {
+        let rules = super::gitlinks::Rules::read(&root, &repo)?;
+        let mut added = Vec::new();
+        let mut seen = HashSet::new();
+        for rel in selected {
+            if !seen.insert(rel) {
+                continue;
+            }
+            let name = local_files::components(rel)?.join("/");
+            let open = || super::gitlinks::owner_child(&repo, &root, rel, &allowed);
+            let (child, dir, ids) = open()?;
+            let first = super::gitlinks::pointers(&repo, rel)?;
+            let head = head_id(&child).map_err(io::Error::other)?;
+            added.extend(super::gitlinks::entries(
+                &repo,
+                &name,
+                &child,
+                &rules,
+                first,
+                |n| visible(&dir, n),
+                measure,
+            )?);
+            let (last, _, after) = open()?;
+            if first != super::gitlinks::pointers(&repo, rel)?
+                || ids != after
+                || head != head_id(&last).map_err(io::Error::other)?
+            {
+                return Err(invalid("Selected submodule changed during status"));
+            }
+        }
+        if protected != local_files::Protected::load(&root, store)? {
+            return Err(invalid("Project selection changed during status"));
+        }
+        super::gitlinks::append(&repo, &mut view, added, base)?;
     }
-    report(
-        &repo,
-        opt,
-        &visible,
-        &|name, remaining| working(&root, name, remaining, &allowed),
-        None,
-    )
+    Ok(view)
 }
 
 #[cfg(test)]
