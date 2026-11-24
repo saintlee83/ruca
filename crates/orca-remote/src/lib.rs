@@ -81,6 +81,24 @@ async fn text<S: AsyncRead + AsyncWrite + Unpin>(
 mod artifacts;
 pub use artifacts::ArtifactQuery;
 
+/// A person’s decision on a pending introduction.
+#[derive(Clone, Copy, Debug, clap::ValueEnum, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerAskDecision {
+    Once,
+    Always,
+    Deny,
+}
+impl ServerAskDecision {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Once => "once",
+            Self::Always => "always",
+            Self::Deny => "deny",
+        }
+    }
+}
+
 /// An authenticated box between two pinned, persistent host identities.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -103,6 +121,13 @@ pub enum RuntimeRequest {
         operation: ArtifactQuery,
     },
     PeerMail(PeerEnvelope),
+    ServerAsks {
+        bot: Option<uuid::Uuid>,
+    },
+    ServerAskDecide {
+        message: uuid::Uuid,
+        decision: ServerAskDecision,
+    },
     ServerIntroduction {
         sender_key: String,
         nonce: String,
@@ -701,6 +726,17 @@ impl RuntimeRequest {
                 worktree,
                 operation,
             } => operation.rpc(worktree),
+            Self::ServerAsks { bot } => {
+                let params = match bot {
+                    Some(id) => serde_json::json!({"botId":id}),
+                    None => serde_json::json!({}),
+                };
+                ("pairedServerAsks.list", Some(params))
+            }
+            Self::ServerAskDecide { message, decision } => (
+                "pairedServerAsks.decide",
+                Some(serde_json::json!({"messageId":message,"decision":decision})),
+            ),
             Self::PeerMail(envelope) => ("ruca.peerMail", Some(serde_json::json!(envelope))),
             Self::ServerIntroduction {
                 sender_key,

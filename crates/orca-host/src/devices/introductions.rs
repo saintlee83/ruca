@@ -117,18 +117,35 @@ impl Devices {
         message_id: Uuid,
         decision: Decision,
     ) -> Result<Value> {
+        self.decide_scoped(message_id, decision, None)
+    }
+
+    pub(crate) fn decide_scoped(
+        &mut self,
+        message_id: Uuid,
+        decision: Decision,
+        bots: Option<&[Uuid]>,
+    ) -> Result<Value> {
         let message = message_id.to_string();
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (request, bot, peer, state): (String, String, String, String) = tx
+        let row: Option<(String, String, String, String)> = tx
             .query_row(
                 "SELECT request,bot,peer,status FROM server_introductions WHERE message=?",
                 [&message],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
-            .optional()?
-            .context("Unknown introduction message")?;
+            .optional()?;
+        if let Some(ids) = bots {
+            let allowed = row.as_ref().is_some_and(|(_, bot, _, state)| {
+                state == "pending" && bot.parse::<Uuid>().is_ok_and(|id| ids.contains(&id))
+            });
+            if !allowed {
+                return Ok(json!({"decided":false}));
+            }
+        }
+        let (request, bot, peer, state) = row.context("Unknown introduction message")?;
         let status = decision.label();
         if state != status {
             ensure!(
@@ -147,7 +164,51 @@ impl Devices {
             )?;
         }
         tx.commit()?;
-        Ok(receipt(&message, &request, status))
+        Ok(if bots.is_some() {
+            json!({"decided":true})
+        } else {
+            receipt(&message, &request, status)
+        })
+    }
+
+    pub(crate) fn pending_cards(
+        &self,
+        bots: &std::collections::BTreeMap<Uuid, String>,
+        environments: &std::collections::BTreeMap<String, orca_workspace::Environment>,
+    ) -> Result<Value> {
+        let ids = serde_json::to_string(&bots.keys().collect::<Vec<_>>())?;
+        let mut q = self.0.prepare(
+            "SELECT message,peer,environment,bot,root_session,subject,body,
+                strftime('%Y-%m-%dT%H:%M:%SZ',created,'unixepoch') FROM server_introductions
+                WHERE status='pending' AND bot IN (SELECT value FROM json_each(?))
+                ORDER BY created,message",
+        )?;
+        let mut rows = q.query([ids])?;
+        let mut cards = Vec::new();
+        let mut size = 0;
+        while let Some(row) = rows.next()? {
+            let peer: String = row.get(1)?;
+            let environment: String = row.get(2)?;
+            let bot: String = row.get(3)?;
+            let server = environments
+                .get(&environment)
+                .filter(|stored| stored.host_key == peer)
+                .map(|_| environment.as_str());
+            let card = json!({
+                "messageId":row.get::<_,String>(0)?, "environmentId":environment, "serverName":server,
+                "botId":bot,"botName":bots.get(&bot.parse::<Uuid>()?), "botChatSessionId":null,
+                "rootSession":format!("orca_session_id:{}",row.get::<_,String>(4)?),
+                "from":{"label":environment, "sender":null},"subject":row.get::<_,String>(5)?,
+                "body":row.get::<_,String>(6)?, "createdAt":row.get::<_,String>(7)?
+            });
+            size += serde_json::to_vec(&card)?.len() + 1;
+            ensure!(
+                size <= 4 * 1024 * 1024,
+                "Pending cards exceed the response limit"
+            );
+            cards.push(card);
+        }
+        Ok(json!({"cards":cards}))
     }
 
     pub(crate) fn allowances(&self, bot: Uuid) -> Result<Value> {

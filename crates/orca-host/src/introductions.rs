@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 #[cfg(test)]
 use base64::{Engine, engine::general_purpose::STANDARD};
-use clap::{Subcommand, ValueEnum};
+use clap::Subcommand;
 use libsodium_rs::crypto_box::{KeyPair, PublicKey};
 use orca_remote::{PeerEnvelope, RuntimeRequest};
 use serde::{Deserialize, Serialize};
@@ -69,22 +69,7 @@ pub enum Command {
     },
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-pub enum Decision {
-    Once,
-    Always,
-    Deny,
-}
-
-impl Decision {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Once => "once",
-            Self::Always => "always",
-            Self::Deny => "deny",
-        }
-    }
-}
+pub(crate) use orca_remote::ServerAskDecision as Decision;
 
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -139,6 +124,72 @@ fn open(key: &KeyPair, envelope: &PeerEnvelope) -> Result<Request> {
     let request: Request = peer_box::open(key, DOMAIN, envelope)?;
     request.validate()?;
     Ok(request)
+}
+
+pub(super) fn cards(
+    host: &Host,
+    method: &str,
+    params: Value,
+) -> std::result::Result<Value, shares::Fault> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Filter {
+        bot_id: Option<Uuid>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Answer {
+        message_id: Uuid,
+        decision: Decision,
+    }
+    let write = method == "pairedServerAsks.decide";
+    if host.decide_server_asks.is_empty() && (write || host.share_server_asks.is_empty()) {
+        return Err(shares::DENIED);
+    }
+    let failure = (
+        "server_ask_unavailable",
+        "Could not read the selected local request",
+    );
+    let chats = orca_sessions::Store::at(host.store.profile_dir())
+        .and_then(|s| s.chats())
+        .map_err(|_| failure)?;
+    if write {
+        let answer: Answer = serde_json::from_value(params).map_err(|_| shares::INVALID)?;
+        let mut active = Vec::new();
+        for &id in &host.decide_server_asks {
+            if chats.bot(id).is_ok() {
+                active.push(id);
+            }
+        }
+        return host
+            .devices
+            .lock()
+            .unwrap()
+            .decide_scoped(answer.message_id, answer.decision, Some(&active))
+            .map_err(|_| failure);
+    }
+    let filter: Filter = serde_json::from_value(params).map_err(|_| shares::INVALID)?;
+    let mut names = std::collections::BTreeMap::new();
+    for &id in host
+        .share_server_asks
+        .iter()
+        .chain(&host.decide_server_asks)
+    {
+        if filter.bot_id.is_none_or(|b| b == id)
+            && let Ok(bot) = chats.bot(id)
+        {
+            names.insert(id, bot.role.name);
+        }
+    }
+    if filter.bot_id.is_some_and(|b| !names.contains_key(&b)) {
+        return Err(shares::DENIED);
+    }
+    let environments = host.store.environments().map_err(|_| failure)?;
+    host.devices
+        .lock()
+        .unwrap()
+        .pending_cards(&names, &environments)
+        .map_err(|_| failure)
 }
 
 const FAILED: shares::Fault = ("introduction_failed", "Could not record this introduction");

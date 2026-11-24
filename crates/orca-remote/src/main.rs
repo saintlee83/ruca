@@ -212,6 +212,17 @@ enum Action {
     /// Read aggregate OS resources and the headless process's memory history.
     #[command(visible_alias = "diagnostics-memory")]
     HostMemory,
+    /// Read incoming requests waiting for a decision on the approved bots.
+    ServerAsks {
+        #[arg(long)]
+        bot: Option<uuid::Uuid>,
+    },
+    /// Decide an incoming request for a bot the host owner selected.
+    ServerAskDecide {
+        message: uuid::Uuid,
+        #[arg(value_enum)]
+        decision: orca_remote::ServerAskDecision,
+    },
     /// Inspect the paired host's scheduled and event work pause.
     AutomaticWorkStatus,
     /// Resume the scheduler on a host that grants this runtime permission.
@@ -1327,6 +1338,10 @@ async fn run(cli: Cli) -> Result<bool> {
             length,
             snapshot,
         },
+        Action::ServerAsks { bot } => RuntimeRequest::ServerAsks { bot },
+        Action::ServerAskDecide { message, decision } => {
+            RuntimeRequest::ServerAskDecide { message, decision }
+        }
         Action::AutomaticWorkStatus => RuntimeRequest::AutomaticWorkStatus,
         Action::AutomaticWorkResume => RuntimeRequest::AutomaticWorkResume,
         Action::ProbePortPage {

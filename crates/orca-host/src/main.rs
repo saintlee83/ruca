@@ -179,6 +179,12 @@ struct Args {
     /// Allow the paired runtime to save the private issue command text for this primary project.
     #[arg(long, value_name = "PROJECT")]
     edit_issue_command: Vec<PathBuf>,
+    /// Share incoming requests waiting for a decision for this local bot.
+    #[arg(long, value_name = "BOT_ID")]
+    share_server_asks: Vec<uuid::Uuid>,
+    /// Let runtime clients decide pending requests for this bot, including future approval of the sending host.
+    #[arg(long, value_name = "BOT_ID")]
+    decide_server_asks: Vec<uuid::Uuid>,
     /// Receive runtime attachment uploads into this local chat without starting a turn.
     #[arg(long, value_name = "CHAT_ID")]
     receive_chat_attachments: Vec<uuid::Uuid>,
@@ -346,6 +352,8 @@ struct Host {
     github_merge_queue: repo_settings::github::CheckGrants,
     issue_commands: repo_settings::Grants,
     issue_edits: repo_settings::Grants,
+    share_server_asks: Vec<uuid::Uuid>,
+    decide_server_asks: Vec<uuid::Uuid>,
     receive_chat_attachments: Vec<uuid::Uuid>,
     share_chat_attachments: Vec<uuid::Uuid>,
     sparse_edits: repo_settings::Grants,
@@ -979,6 +987,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return chat_upload::read(&worker, &method, &params);
                 }
+                if matches!(
+                    method.as_str(),
+                    "pairedServerAsks.list" | "pairedServerAsks.decide"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return introductions::cards(&worker, &method, params);
+                }
                 if method == "diagnostics.memory" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -1345,6 +1362,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .as_array_mut()
                             .unwrap()
                             .push(json!("github.prMergeQueueStatus.v1"));
+                    }
+                    if result["deviceScope"] == "runtime"
+                        && (!worker.share_server_asks.is_empty()
+                            || !worker.decide_server_asks.is_empty())
+                    {
+                        let caps = result["capabilities"].as_array_mut().unwrap();
+                        caps.push(json!("pairedServerAsks.list.v1"));
+                        if !worker.decide_server_asks.is_empty() {
+                            caps.push(json!("pairedServerAsks.decide.v1"));
+                        }
                     }
                     if worker.github_field_options.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
@@ -1774,6 +1801,22 @@ async fn serve_host(
         credentials,
     )?;
     let terminal_stops = shares::Shares::open(&store, &args.stop_terminals)?;
+    if !args.share_server_asks.is_empty() || !args.decide_server_asks.is_empty() {
+        ensure!(
+            args.share_server_asks.len() + args.decide_server_asks.len() <= 128,
+            "Select at most 128 bot grants for incoming server requests"
+        );
+        let chats = orca_sessions::Store::at(store.profile_dir())?.chats()?;
+        for id in args
+            .share_server_asks
+            .iter()
+            .chain(&args.decide_server_asks)
+        {
+            chats
+                .bot(*id)
+                .context("Choose a registered local bot for incoming requests")?;
+        }
+    }
     if !args.receive_chat_attachments.is_empty() || !args.share_chat_attachments.is_empty() {
         let chats = orca_sessions::Store::at(store.profile_dir())?.chats()?;
         for &id in &args.share_chat_attachments {
@@ -1812,6 +1855,8 @@ async fn serve_host(
         github_checks,
         issue_commands,
         issue_edits,
+        share_server_asks: args.share_server_asks,
+        decide_server_asks: args.decide_server_asks,
         receive_chat_attachments: args.receive_chat_attachments,
         share_chat_attachments: args.share_chat_attachments,
         sparse_edits,

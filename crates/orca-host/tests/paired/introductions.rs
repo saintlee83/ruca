@@ -441,3 +441,97 @@ fn paired_mail_owner_delivery_sequence_acknowledgment_and_revocation() -> Result
     assert!(chats.work(second.parse()?, 10)?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn pending_cards_and_first_decisions_are_bound_to_the_selected_bot() -> Result<()> {
+    use orca_remote::{
+        RuntimeRequest::{ServerAskDecide, ServerAsks},
+        ServerAskDecision::*,
+        inspect,
+    };
+    let sender = Peer::new()?;
+    let target = Peer::new()?;
+    sender.save("destination", &target)?;
+    target.save("origin", &sender)?;
+    let bot = target.bot("Reviewer")?;
+    let other = target.bot("Other")?;
+    let root = sender.chat()?;
+    let first = sender.send(&bot, &root, &uuid(), "Please review")?;
+    let message = first["messageId"].as_str().unwrap().parse()?;
+    let hidden = sender.send(&other, &root, &uuid(), "Private")?["messageId"]
+        .as_str()
+        .unwrap()
+        .parse()?;
+    let run = |name: &str, flag: &str| -> Result<_> {
+        let link = target.home.path().join(format!("{name}.link"));
+        Ok((
+            start(
+                target.home.path(),
+                "127.0.0.1:0",
+                &link,
+                None,
+                false,
+                &[(flag, Path::new(&bot))],
+            )?,
+            link,
+        ))
+    };
+    let (_read, read) = run("reader", "--share-server-asks")?;
+    let (_manage, manage) = run("manager", "--decide-server-asks")?;
+    let call = |p: &Path, req| inspect(Offer::read_file(p).unwrap(), req);
+    let list = || ServerAsks { bot: None };
+    let decide = |message, decision| ServerAskDecide { message, decision };
+    assert_eq!(
+        call(&target.home.path().join("runtime.link"), list()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let listed = call(&read, list()).await?;
+    let rows = listed["result"]["cards"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["messageId"], first["messageId"]);
+    assert_eq!(rows[0]["subject"], "Please review");
+    assert_eq!(rows[0]["body"], "Review the design.");
+    assert_eq!(rows[0]["botName"], "Reviewer");
+    assert_eq!(rows[0]["serverName"], "origin");
+    assert_eq!(rows[0]["rootSession"], format!("orca_session_id:{root}"));
+    assert!(rows[0]["createdAt"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(
+        call(
+            &read,
+            ServerAsks {
+                bot: Some(other.parse()?)
+            }
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        call(&read, decide(message, Always)).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        call(&manage, decide(hidden, Always)).await?["result"]["decided"],
+        false
+    );
+    assert_eq!(
+        call(&manage, decide(message, Always)).await?["result"]["decided"],
+        true
+    );
+    assert_eq!(
+        call(&manage, decide(message, Deny)).await?["result"]["decided"],
+        false
+    );
+    assert_eq!(
+        call(&read, list()).await?["result"]["cards"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        sender.send(&bot, &root, &uuid(), "Follow up")?["status"],
+        "allowed"
+    );
+    assert_eq!(
+        sender.send(&other, &root, &uuid(), "Follow up")?["status"],
+        "pending"
+    );
+    Ok(())
+}
