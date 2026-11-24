@@ -218,6 +218,28 @@ async fn paired_search_refs_obeys_paging_capabilities_and_grant_boundaries() -> 
             "unconfigured/main"
         ])
     );
+    git(&repo, &["branch", "ORIG_HEAD", &oid])?;
+    fs::write(repo.join(".git/ORIG_HEAD"), format!("{oid}\n"))?;
+    assert_eq!(
+        git(
+            &repo,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads/ORIG_HEAD"
+            ]
+        )?,
+        "heads/ORIG_HEAD"
+    );
+    let ambiguous = json!({"repo":id,"query":"ORIG_HEAD"});
+    assert_eq!(
+        wire(&link, json!([SEARCH_QUALIFIED_REFS]), ambiguous.clone()).await?["result"]["refs"],
+        json!(["refs/heads/ORIG_HEAD"])
+    );
+    assert_eq!(
+        wire(&link, json!([]), ambiguous).await?["result"]["refs"],
+        json!([])
+    );
     let mobile_deny = wire(&mobile, json!([SEARCH_CANONICAL_REFS]), params.clone()).await?;
     assert_eq!(mobile_deny["error"]["code"], "permission_denied");
     let settings = profile.join("settings.link");

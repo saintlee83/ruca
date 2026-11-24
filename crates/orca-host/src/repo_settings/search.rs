@@ -190,7 +190,50 @@ impl Refs {
         }
         None
     }
-    fn selector<'a>(&self, full: &'a str, label: &'a str, form: SelectorForm) -> &'a str {
+    /// Git's first abbreviation candidate lives directly under GIT_DIR (e.g. ORIG_HEAD).
+    /// An unreadable candidate keeps the selector qualified; its contents never leave the host.
+    fn admin_ref_may_exist(&self, admin: &Dir, label: &str, format: git2::ObjectFormat) -> bool {
+        let Ok(mut dir) = admin.try_clone() else {
+            return true;
+        };
+        let mut parts = label.split('/').peekable();
+        while let Some(part) = parts.next() {
+            if parts.peek().is_some() {
+                match base::subdir(&dir, part) {
+                    Ok(Some(d)) => dir = d,
+                    Ok(None) => return false,
+                    Err(_) => return true,
+                }
+                continue;
+            }
+            match dir.symlink_metadata(part) {
+                Ok(m) if m.is_dir() => return false,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+                Err(_) => return true,
+                Ok(_) => (),
+            }
+            let Ok(Some(text)) = read_single_config(&dir, part, 2048) else {
+                return true;
+            };
+            let value = text.trim_end();
+            return value
+                .strip_prefix("ref: ")
+                .is_some_and(|r| self.oid(r).is_some())
+                || value.split_whitespace().next().is_some_and(|s| {
+                    Oid::from_str_ext(s, format)
+                        .is_ok_and(|oid| oid.to_string().eq_ignore_ascii_case(s))
+                });
+        }
+        false
+    }
+    fn selector<'a>(
+        &self,
+        admin: &Dir,
+        full: &'a str,
+        label: &'a str,
+        form: SelectorForm,
+        format: git2::ObjectFormat,
+    ) -> &'a str {
         if form == SelectorForm::Canonical {
             return full;
         }
@@ -206,7 +249,8 @@ impl Refs {
                 format!("refs/remotes/{label}/HEAD"),
             ]
             .iter()
-            .any(|key| key != full && self.entries.contains_key(key));
+            .any(|key| key != full && self.entries.contains_key(key))
+            || self.admin_ref_may_exist(admin, label, format);
         if full_needed { full } else { label }
     }
 }
@@ -297,7 +341,7 @@ fn search(repo: &Repository, admin: &Dir, spec: Search<'_>) -> Result<Value, Fau
         if !groups.contains(&true) {
             continue;
         }
-        let selector = refs.selector(full, label, spec.form);
+        let selector = refs.selector(admin, full, label, spec.form, repo.object_format());
         let Some(oid) = refs.oid(full) else {
             continue;
         };
