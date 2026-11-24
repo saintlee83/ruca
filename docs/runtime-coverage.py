@@ -129,7 +129,7 @@ HP|봇 기억 편집·되돌리기와 공유 발행|bots:memory.*,share.*|sessio
 HN|봇 도구 카탈로그·Composio 연결·로그인|bots:tools.*,composio.*|session,usage|설치된 공급자 CLI로 작업을 실행한다. 도구 카탈로그와 Composio 연결 수명 주기는 없다.
 HN|조직 내 봇 채택·외부 기본 봇과 계정 권한 관리|bots:slack.*,github.*,linear.*,connect.*,access.*|hooks,session|서명 이벤트 수신은 가능하다. Slack 앱 이양·GitHub/Linear 기본 봇·초대 권한 운영은 없다.
 HP|Google Workspace에서 메일·일정·문서·시트·Drive 관리|google:* bots:googleSetup.*|google,cli|환경에 지정한 액세스 토큰으로 Gmail·Calendar·Drive·Docs·Sheets·연락처를 다루는 CLI가 있다. 원본의 전체 작업·대화형 OAuth·계정 갱신과 실제 테넌트 검증이 남아 있다.
-HN|외부 커넥터로 회신·반응·Slack 미러 전송|connector:*|wake,hooks|머신 깨우기와 서명된 수신 이벤트가 있다. 외부 계정에 대한 답장·반응·미러 발신 경로는 없다.
+HP|외부 커넥터로 회신·반응·Slack 미러 전송|connector:*|wake,hooks|로컬 소유자는 등록된 Slack 트리거의 내부 스레드에 답글을 보내거나 반응을 추가한다. Slack 미러, 다른 커넥터 발신과 실제 테넌트 검증이 남아 있다.
 HP|웹훅 수신과 트리거 운영|webhooks:*|hooks,events|세 서비스의 서명 이벤트를 사전 등록 작업으로 전달한다. 원본 사용자 웹훅 카드·호출 기록·비밀 회전 API는 남아 있다.
 HP|오케스트레이션 런·태스크와 구조화된 워커 수명 관리|orchestration:run,runCreate,runCurrent,runStop,runUse,sessionAddress,sessionWorkers,taskCreate,taskList,workerAbandon,workerAutoClose,workerKeepOpen,workerList,workerRead,workerRelease,workerRetain,workerShow,workerStart,workerStop,workerTranscript|session,run-tests|프로젝트별 런과 종속 태스크를 저장·전환하고 준비된 워커를 한 번 실행해 상태·대화·결과를 조회하거나 중단한다. 원격 임대·보유·해제 및 피어 제어는 남아 있다.
 SN|공유 워커 도크·승인 스트림과 참여자 공간|orchestration:crewSubscribe,partyLocation,partyOpen,workerApprovals*,workerChatTouch,workerDock*,workerTerminalUserInput|delegation,desktop|로컬 PTY 입력 외에 도크·참여자·승인 구독을 다루는 원본 흐름이 없다.

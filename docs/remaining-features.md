@@ -1,6 +1,6 @@
 # ruca의 남은 기능
 
-**앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 11종은 전용 진입점을 찾지 못했고, 68종은 추가 구현이 필요하며, 8종은 아래에 정의한 범위로 사용할 수 있습니다. 3종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 79종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
+**앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 10종은 전용 진입점을 찾지 못했고, 69종은 추가 구현이 필요하며, 8종은 아래에 정의한 범위로 사용할 수 있습니다. 3종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 79종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
 원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 48개, 동일 이름의 분기가 없는 것은 1,111개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
@@ -16,11 +16,11 @@
 
 | 범위 | 제공 | 일부 | 미제공 | 미확인 | 작업 수 |
 | --- | --- | --- | --- | --- | --- |
-| 비앱 | 8 | 68 | 11 | 3 | 90 |
+| 비앱 | 8 | 69 | 10 | 3 | 90 |
 | 공용 | 0 | 7 | 8 | 6 | 21 |
 | 앱 | 4 | 8 | 6 | 1 | 19 |
 | 미판정 | 0 | 0 | 0 | 0 | 0 |
-| 합계 | 12 | 83 | 25 | 10 | 130 |
+| 합계 | 12 | 84 | 24 | 10 | 130 |
 
 ### 비앱 작업의 영역별 잔여 수
 
@@ -28,7 +28,7 @@
 | --- | --- | --- | --- | --- |
 | 프로젝트·워크트리·파일 | 15 | 0 | 13 | 1 |
 | Git과 호스팅 서비스 | 25 | 0 | 22 | 0 |
-| 에이전트·터미널·봇 | 27 | 4 | 22 | 1 |
+| 에이전트·터미널·봇 | 27 | 3 | 23 | 1 |
 | 호스트·개발 도구·배포 | 16 | 4 | 11 | 1 |
 | RPC 바깥의 클라우드 운영 | 7 | 3 | 0 | 0 |
 
@@ -115,7 +115,7 @@
 | 봇 도구 카탈로그·Composio 연결·로그인 | 비앱 | 미제공 | 설치된 공급자 CLI로 작업을 실행한다. 도구 카탈로그와 Composio 연결 수명 주기는 없다. | [원본 RPC 35](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1248) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/src/main.rs` |
 | 조직 내 봇 채택·외부 기본 봇과 계정 권한 관리 | 비앱 | 미제공 | 서명 이벤트 수신은 가능하다. Slack 앱 이양·GitHub/Linear 기본 봇·초대 권한 운영은 없다. | [원본 RPC 24](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1233) · `crates/orca-sessions/tests/slack_linear_webhooks.rs` · [orca-sessions](../crates/orca-sessions/README.md) |
 | Google Workspace에서 메일·일정·문서·시트·Drive 관리 | 비앱 | 일부 | 환경에 지정한 액세스 토큰으로 Gmail·Calendar·Drive·Docs·Sheets·연락처를 다루는 CLI가 있다. 원본의 전체 작업·대화형 OAuth·계정 갱신과 실제 테넌트 검증이 남아 있다. | [원본 RPC 48](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1281) · `crates/orca-workspace/src/google/tests.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
-| 외부 커넥터로 회신·반응·Slack 미러 전송 | 비앱 | 미제공 | 머신 깨우기와 서명된 수신 이벤트가 있다. 외부 계정에 대한 답장·반응·미러 발신 경로는 없다. | [원본 RPC 6](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1515) · `crates/orca-connector-wake/tests/protocol.rs` · `crates/orca-sessions/tests/slack_linear_webhooks.rs` · [사용 가이드](../crates/orca-connector-wake/README.md) |
+| 외부 커넥터로 회신·반응·Slack 미러 전송 | 비앱 | 일부 | 로컬 소유자는 등록된 Slack 트리거의 내부 스레드에 답글을 보내거나 반응을 추가한다. Slack 미러, 다른 커넥터 발신과 실제 테넌트 검증이 남아 있다. | [원본 RPC 6](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1515) · `crates/orca-connector-wake/tests/protocol.rs` · `crates/orca-sessions/tests/slack_linear_webhooks.rs` · [사용 가이드](../crates/orca-connector-wake/README.md) |
 | 웹훅 수신과 트리거 운영 | 비앱 | 일부 | 세 서비스의 서명 이벤트를 사전 등록 작업으로 전달한다. 원본 사용자 웹훅 카드·호출 기록·비밀 회전 API는 남아 있다. | [원본 RPC 11](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2202) · `crates/orca-sessions/tests/slack_linear_webhooks.rs` · `crates/orca-sessions/tests/events.rs` · [사용 가이드](../crates/orca-sessions/README.md) |
 | 오케스트레이션 런·태스크와 구조화된 워커 수명 관리 | 비앱 | 일부 | 프로젝트별 런과 종속 태스크를 저장·전환하고 준비된 워커를 한 번 실행해 상태·대화·결과를 조회하거나 중단한다. 원격 임대·보유·해제 및 피어 제어는 남아 있다. | [원본 RPC 20](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1936) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/tests/groups.rs` |
 | 공유 워커 도크·승인 스트림과 참여자 공간 | 공용 | 미제공 | 로컬 PTY 입력 외에 도크·참여자·승인 구독을 다루는 원본 흐름이 없다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1908) · `crates/orca-sessions/tests/delegation.rs` · `crates/orca-desktop/src/main.rs` · [사용 가이드](../crates/orca-sessions/README.md) |
