@@ -411,6 +411,14 @@ pub enum GitOperation {
     Status {
         ignored: bool,
     },
+    StatusWithOptions {
+        ignored: bool,
+        line_stats: bool,
+        reuse: bool,
+        base: Option<String>,
+        bypass: bool,
+        tier: Option<String>,
+    },
     UpstreamStatus {
         push_target: Option<(String, String)>,
     },
@@ -505,6 +513,30 @@ impl GitOperation {
             Self::ConflictOperation => "git.conflictOperation",
             Self::Status { ignored } => {
                 p["includeIgnored"] = ignored.into();
+                "git.status"
+            }
+            Self::StatusWithOptions {
+                ignored,
+                line_stats,
+                reuse,
+                base,
+                bypass,
+                tier,
+            } => {
+                p["includeIgnored"] = ignored.into();
+                p["includeLineStats"] = line_stats.into();
+                if reuse {
+                    p["reuseLineStats"] = true.into();
+                }
+                if let Some(base) = base {
+                    p["branchLineTotalMergeBase"] = base.into();
+                }
+                if bypass {
+                    p["bypassEffectiveUpstreamNegativeCache"] = true.into();
+                }
+                if let Some(t) = tier {
+                    p["admissionTier"] = t.into();
+                }
                 "git.status"
             }
             Self::UpstreamStatus { push_target } => {

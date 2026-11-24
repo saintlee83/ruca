@@ -1,0 +1,636 @@
+//! Optional, bounded numstat projection. Working bytes always come from the caller's scoped reader.
+use super::{MAX_ROWS, current, head_id, rows};
+use crate::{Store, index::local_files, invalid};
+use cap_std::fs::Dir;
+use git2::{DiffFindOptions, DiffOptions, ErrorCode, Index, ObjectType, Oid, Repository};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashSet, VecDeque},
+    io,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+pub const FILE_LIMIT: usize = 2 * 1024 * 1024;
+#[derive(Clone)]
+pub enum Input {
+    Bytes(Arc<[u8]>),
+    Missing,
+    Symlink,
+    Large,
+    Unavailable,
+}
+impl Input {
+    fn data(&self) -> Option<&[u8]> {
+        match self {
+            Self::Missing => Some(&[]),
+            Self::Bytes(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+/// Inspect one literal file anchored to a directory handle, skipping linked prefixes, nested
+/// repositories, special files and aliases into a protected directory. Never follows the leaf.
+pub fn working(root: &Dir, path: &str, allowed: &dyn Fn(&Dir) -> bool) -> Input {
+    fn read(root: &Dir, path: &Path, allowed: &dyn Fn(&Dir) -> bool) -> io::Result<Input> {
+        let parts = local_files::components(path)?;
+        let (leaf, parents) = parts
+            .split_last()
+            .ok_or_else(|| invalid("Missing Git path"))?;
+        let mut dir = root.try_clone()?;
+        for name in parents {
+            dir = local_files::real_dir(&dir, name)?;
+            if !allowed(&dir) || local_files::child_root(&dir)? {
+                return Ok(Input::Unavailable);
+            }
+        }
+        let m = dir.symlink_metadata(leaf)?;
+        if local_files::link(&m) {
+            return Ok(Input::Symlink);
+        }
+        if !m.is_file() || cap_fs_ext::MetadataExt::nlink(&m) != 1 {
+            return Ok(Input::Unavailable);
+        }
+        if m.len() > FILE_LIMIT as u64 {
+            return Ok(Input::Large);
+        }
+        Ok(Input::Bytes(
+            local_files::small_file(&dir, leaf, m.len())?.into(),
+        ))
+    }
+    match read(root, Path::new(path), allowed) {
+        Ok(v) => v,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Input::Missing,
+        Err(_) => Input::Unavailable,
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Counts {
+    add: usize,
+    remove: usize,
+}
+#[derive(Default)]
+pub struct Cache {
+    counts: Mutex<VecDeque<([u8; 32], Counts)>>,
+    queue: Mutex<Queue>,
+    ready: std::sync::Condvar,
+}
+#[derive(Default)]
+struct Queue {
+    active: bool,
+    pending: [usize; 3],
+}
+pub struct Admission<'a>(&'a Cache);
+impl Drop for Admission<'_> {
+    fn drop(&mut self) {
+        self.0
+            .queue
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .active = false;
+        self.0.ready.notify_all();
+    }
+}
+impl Cache {
+    pub fn admit(&self, tier: Option<&str>) -> io::Result<Admission<'_>> {
+        let index = match tier {
+            Some("interactive") => 0,
+            Some("background") => 2,
+            _ => 1,
+        };
+        let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+        if q.pending.iter().sum::<usize>() >= 4 {
+            return Err(io::Error::other("Git statistics queue is full"));
+        }
+        q.pending[index] += 1;
+        let blocked = |q: &mut Queue| q.active || q.pending[..index].iter().any(|n| *n > 0);
+        let (mut q, _) = self
+            .ready
+            .wait_timeout_while(q, Duration::from_secs(6), blocked)
+            .unwrap_or_else(|p| p.into_inner());
+        q.pending[index] -= 1;
+        if blocked(&mut q) {
+            self.ready.notify_all();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Git statistics queue timed out",
+            ));
+        }
+        q.active = true;
+        Ok(Admission(self))
+    }
+}
+struct Inputs<'a> {
+    repo: &'a Repository,
+    read: &'a dyn Fn(&str) -> Input,
+    cache: Option<&'a Cache>,
+    files: BTreeMap<String, Input>,
+    objects: BTreeMap<Oid, Input>,
+    remaining: usize,
+    deadline: Instant,
+}
+impl Inputs<'_> {
+    fn accept(&mut self, data: Input) -> Input {
+        if let Input::Bytes(ref v) = data {
+            if v.len() > self.remaining {
+                return Input::Unavailable;
+            }
+            self.remaining -= v.len();
+        }
+        data
+    }
+    fn work(&mut self, name: &str) -> Input {
+        if let Some(v) = self.files.get(name) {
+            return v.clone();
+        }
+        if self.remaining == 0 || Instant::now() >= self.deadline {
+            return Input::Unavailable;
+        }
+        let v = self.accept((self.read)(name));
+        self.files.insert(name.into(), v.clone());
+        v
+    }
+    fn object(&mut self, id: Option<(Oid, u32)>) -> Input {
+        let Some((id, mode)) = id else {
+            return Input::Missing;
+        };
+        if !matches!(mode, 0o100644 | 0o100755 | 0o120000) {
+            return Input::Unavailable;
+        }
+        if let Some(v) = self.objects.get(&id) {
+            return v.clone();
+        }
+        if self.remaining == 0 || Instant::now() >= self.deadline {
+            return Input::Unavailable;
+        }
+        let value = match self.repo.odb().and_then(|odb| odb.read_header(id)) {
+            Ok((size, ObjectType::Blob)) if size > FILE_LIMIT => Input::Large,
+            Ok((size, ObjectType::Blob)) if size <= self.remaining => self
+                .repo
+                .find_blob(id)
+                .map(|b| Input::Bytes(Arc::from(b.content())))
+                .unwrap_or(Input::Unavailable),
+            _ => Input::Unavailable,
+        };
+        let value = self.accept(value);
+        self.objects.insert(id, value.clone());
+        value
+    }
+    fn compare(&self, path: &str, old: &Input, new: &Input) -> Result<Option<Counts>, ()> {
+        use git2::{AttrCheckFlags, AttrValue};
+        let a = old.data().ok_or(())?;
+        let b = new.data().ok_or(())?;
+        let flags = AttrCheckFlags::FILE_THEN_INDEX | AttrCheckFlags::NO_SYSTEM;
+        let attr = |name| {
+            self.repo
+                .get_attr_bytes(path, name, flags)
+                .map(AttrValue::from_bytes)
+                .map_err(|_| ())
+        };
+        if matches!(attr("diff")?, AttrValue::False) {
+            return Ok(None);
+        }
+        if matches!(attr("diff")?, AttrValue::Bytes(_) | AttrValue::String(_))
+            || matches!(attr("filter")?, AttrValue::Bytes(_) | AttrValue::String(_))
+            || matches!(
+                attr("working-tree-encoding")?,
+                AttrValue::Bytes(_) | AttrValue::String(_)
+            )
+        {
+            return Err(());
+        }
+        if binary(a) || binary(b) {
+            return Ok(None);
+        }
+        if a == b {
+            return Ok(Some(Counts::default()));
+        }
+        let key = self.cache.map(|_| {
+            let mut h = Sha256::new();
+            h.update((a.len() as u64).to_be_bytes());
+            h.update(a);
+            h.update(b);
+            <[u8; 32]>::from(h.finalize())
+        });
+        if let (Some(cache), Some(key)) = (self.cache, key)
+            && let Some((_, n)) = cache
+                .counts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .find(|(k, _)| *k == key)
+        {
+            return Ok(Some(*n));
+        }
+        let patch = git2::Patch::from_buffers(a, None, b, None, None).map_err(|_| ())?;
+        let (_, add, remove) = patch.line_stats().map_err(|_| ())?;
+        let n = Counts { add, remove };
+        if let (Some(cache), Some(key)) = (self.cache, key) {
+            let mut c = cache.counts.lock().unwrap_or_else(|e| e.into_inner());
+            if c.len() >= 256 {
+                c.pop_front();
+            }
+            c.push_back((key, n));
+        }
+        Ok(Some(n))
+    }
+}
+fn binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(8192).any(|b| *b == 0)
+}
+fn untracked(file: &Input) -> Result<Option<usize>, ()> {
+    match file {
+        Input::Symlink => Ok(Some(1)),
+        Input::Large => Ok(None),
+        Input::Bytes(b) if binary(b) => Ok(None),
+        Input::Bytes(b) => Ok(Some(
+            b.iter().filter(|b| **b == b'\n').count()
+                + usize::from(!b.is_empty() && b.last() != Some(&b'\n')),
+        )),
+        _ => Err(()),
+    }
+}
+fn tree_file(tree: Option<&git2::Tree<'_>>, path: &str) -> Result<Option<(Oid, u32)>, ()> {
+    match tree.map(|t| t.get_path(Path::new(path))) {
+        Some(Ok(e)) => Ok(Some((e.id(), e.filemode() as u32))),
+        Some(Err(e)) if e.code() != ErrorCode::NotFound => Err(()),
+        _ => Ok(None),
+    }
+}
+fn index_file(index: &Index, path: &str) -> Option<(Oid, u32)> {
+    index.get_path(Path::new(path), 0).map(|e| (e.id, e.mode))
+}
+fn index_state(repo: &Repository) -> io::Result<(Index, [u8; 32])> {
+    let mut idx = repo.index().map_err(io::Error::other)?;
+    idx.read(true).map_err(io::Error::other)?;
+    if idx.len() > 250000 {
+        return Err(invalid("Git index exceeds the status statistics limit"));
+    }
+    let mut h = Sha256::new();
+    for e in idx.iter() {
+        h.update((e.path.len() as u64).to_be_bytes());
+        h.update(&e.path);
+        h.update(e.id.as_bytes());
+        h.update(e.mode.to_be_bytes());
+        h.update(e.flags.to_be_bytes());
+        h.update(e.flags_extended.to_be_bytes());
+    }
+    Ok((idx, h.finalize().into()))
+}
+pub fn valid_base(s: &str) -> bool {
+    (7..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+pub struct Options<'a> {
+    pub ignored: bool,
+    pub base: Option<&'a str>,
+    pub reuse: bool,
+}
+pub fn report(
+    repo: &Repository,
+    opt: Options<'_>,
+    visible: &dyn Fn(&str) -> bool,
+    read: &dyn Fn(&str) -> Input,
+    cache: Option<&Cache>,
+) -> io::Result<Value> {
+    if opt.base.is_some_and(|b| !valid_base(b)) {
+        return Err(invalid("Expected a 7-64 digit lowercase Git object name"));
+    }
+    let head = head_id(repo).map_err(io::Error::other)?;
+    let branch = current(repo).map_err(io::Error::other)?;
+    let (index, stamp) = index_state(repo)?;
+    let mut result = rows(repo, opt.ignored, visible).map_err(io::Error::other)?;
+    if result["didHitLimit"] == true {
+        return Ok(result);
+    }
+    let from = head
+        .map(|id| repo.find_commit(id).and_then(|c| c.tree()))
+        .transpose()
+        .map_err(io::Error::other)?;
+    let mut inputs = Inputs {
+        repo,
+        read,
+        cache: if opt.reuse { cache } else { None },
+        files: BTreeMap::new(),
+        objects: BTreeMap::new(),
+        remaining: 32 * 1024 * 1024,
+        deadline: Instant::now() + Duration::from_secs(6),
+    };
+    let entries = result["entries"]
+        .as_array_mut()
+        .ok_or_else(|| invalid("Missing Git status rows"))?;
+    for row in entries.iter_mut() {
+        let name = row["path"].as_str().unwrap_or_default();
+        if row["conflictKind"].is_string() {
+            continue;
+        }
+        if row["area"] == "untracked" {
+            if let Ok(Some(n)) = untracked(&inputs.work(name)) {
+                row["added"] = n.into();
+            }
+            continue;
+        }
+        let staged = row["area"] == "staged";
+        let old = row["oldPath"].as_str().unwrap_or(name);
+        let left = if staged {
+            let Ok(id) = tree_file(from.as_ref(), old) else {
+                continue;
+            };
+            inputs.object(id)
+        } else {
+            inputs.object(index_file(&index, old))
+        };
+        let right = if staged {
+            inputs.object(index_file(&index, name))
+        } else {
+            inputs.work(name)
+        };
+        if let Ok(Some(n)) = inputs.compare(name, &left, &right) {
+            row["added"] = n.add.into();
+            row["removed"] = n.remove.into();
+        }
+    }
+    if let Some(base) = opt.base {
+        match total(&mut inputs, &index, entries, visible, base) {
+            Ok(sum) => result["branchLineTotal"] = sum,
+            Err(()) => result["branchLineTotalUnavailable"] = base.into(),
+        }
+    }
+    if head_id(repo).map_err(io::Error::other)? != head
+        || current(repo).map_err(io::Error::other)? != branch
+        || index_state(repo)?.1 != stamp
+    {
+        return Err(io::Error::other(
+            "Git HEAD or index changed during status statistics",
+        ));
+    }
+    Ok(result)
+}
+
+#[derive(Default)]
+struct Total {
+    all: Counts,
+    test: Counts,
+    generated: Counts,
+}
+impl Total {
+    fn add(&mut self, path: &str, n: Counts) {
+        self.all.add += n.add;
+        self.all.remove += n.remove;
+        let lower = path.to_ascii_lowercase();
+        let parts = lower.split('/').collect::<Vec<_>>();
+        let (name, dirs) = parts.split_last().unwrap();
+        let name = *name;
+        let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+        let generated = dirs.iter().any(|p| {
+            matches!(
+                *p,
+                "__generated__"
+                    | "__pycache__"
+                    | ".next"
+                    | ".nuxt"
+                    | "coverage"
+                    | "dist"
+                    | "generated"
+                    | "node_modules"
+                    | "vendor"
+            )
+        }) || matches!(
+            name,
+            "bun.lock"
+                | "bun.lockb"
+                | "cargo.lock"
+                | "composer.lock"
+                | "flake.lock"
+                | "gemfile.lock"
+                | "go.sum"
+                | "gradle.lockfile"
+                | "mix.lock"
+                | "npm-shrinkwrap.json"
+                | "package-lock.json"
+                | "packages.lock.json"
+                | "pipfile.lock"
+                | "pnpm-lock.yaml"
+                | "poetry.lock"
+                | "pubspec.lock"
+                | "uv.lock"
+                | "yarn.lock"
+        ) || (!ext.is_empty()
+            && [".generated", ".designer", ".gen", "_gen", "_generated"]
+                .iter()
+                .any(|s| stem.ends_with(s)))
+            || [".pb.", "_pb.", ".pb2.", "_pb2.", ".pb2_grpc.", "_pb2_grpc."]
+                .iter()
+                .any(|s| name.contains(s))
+            || [
+                ".g.dart",
+                ".freezed.dart",
+                ".min.js",
+                ".min.css",
+                ".min.mjs",
+                ".js.map",
+                ".css.map",
+                ".mjs.map",
+                ".snap",
+            ]
+            .iter()
+            .any(|s| name.ends_with(s));
+        let basename = path.rsplit('/').next().unwrap_or(path);
+        let java_suffix = basename.rsplit_once('.').is_some_and(|(n, e)| {
+            matches!(
+                e,
+                "java" | "kt" | "kts" | "scala" | "groovy" | "cs" | "swift" | "php" | "rb"
+            ) && ["Test", "Tests", "Spec"].iter().any(|s| n.ends_with(s))
+        });
+        let test = dirs.iter().any(|p| {
+            matches!(
+                *p,
+                "__mocks__"
+                    | "__snapshots__"
+                    | "__tests__"
+                    | "cypress"
+                    | "e2e"
+                    | "spec"
+                    | "test"
+                    | "tests"
+                    | "testdata"
+            )
+        }) || java_suffix
+            || (!ext.is_empty()
+                && [
+                    ".test", ".spec", "-test", "_test", "-tests", "_tests", "-spec", "_spec",
+                    "-specs", "_specs",
+                ]
+                .iter()
+                .any(|s| stem.ends_with(s)))
+            || name == "conftest.py"
+            || (name.starts_with("test_") && name.ends_with(".py"));
+        let bucket = if generated {
+            &mut self.generated
+        } else if test {
+            &mut self.test
+        } else {
+            return;
+        };
+        bucket.add += n.add;
+        bucket.remove += n.remove;
+    }
+}
+fn total(
+    inputs: &mut Inputs<'_>,
+    index: &Index,
+    entries: &[Value],
+    visible: &dyn Fn(&str) -> bool,
+    base: &str,
+) -> Result<Value, ()> {
+    let repo = inputs.repo;
+    let partial = Oid::from_str_ext(base, repo.object_format()).map_err(|_| ())?;
+    let oid = repo
+        .odb()
+        .and_then(|odb| odb.exists_prefix(partial, base.len()))
+        .map_err(|_| ())?;
+    let tree = repo
+        .find_commit(oid)
+        .and_then(|c| c.tree())
+        .map_err(|_| ())?;
+    let mut opts = DiffOptions::new();
+    opts.include_typechange(true).max_size(FILE_LIMIT as i64);
+    let mut diff = repo
+        .diff_tree_to_index(Some(&tree), Some(index), Some(&mut opts))
+        .map_err(|_| ())?;
+    if diff.deltas().len() > MAX_ROWS {
+        return Err(());
+    }
+    let mut rename_bytes = 0usize;
+    let odb = repo.odb().map_err(|_| ())?;
+    for f in diff.deltas().flat_map(|d| [d.old_file(), d.new_file()]) {
+        if f.id().is_zero() {
+            continue;
+        }
+        let (size, _) = odb.read_header(f.id()).map_err(|_| ())?;
+        rename_bytes = rename_bytes.saturating_add(size);
+        if rename_bytes > 32 * 1024 * 1024 || size > FILE_LIMIT {
+            return Err(());
+        }
+    }
+    let mut find = DiffFindOptions::new();
+    find.renames(true).rename_limit(512);
+    diff.find_similar(Some(&mut find)).map_err(|_| ())?;
+    let mut originals = BTreeMap::new();
+    let mut removed = HashSet::new();
+    let mut dirty = HashSet::new();
+    let mut new = Vec::new();
+    for delta in diff.deltas() {
+        let a = delta.old_file();
+        let b = delta.new_file();
+        let name = b
+            .path()
+            .or_else(|| a.path())
+            .and_then(Path::to_str)
+            .ok_or(())?;
+        let before = a.path().and_then(Path::to_str).unwrap_or(name);
+        if !visible(name) || !visible(before) {
+            continue;
+        }
+        let original = (!a.id().is_zero()).then_some((a.id(), u32::from(a.mode())));
+        originals.insert(name.to_owned(), original);
+        if delta.status() == git2::Delta::Renamed {
+            removed.insert(before.to_owned());
+        }
+    }
+    for e in entries {
+        let name = e["path"].as_str().ok_or(())?;
+        if e["conflictKind"].is_string() {
+            return Err(());
+        }
+        if e["area"] == "untracked" {
+            new.push(name);
+            continue;
+        }
+        if e["area"] == "unstaged" {
+            dirty.insert(name);
+            if !originals.contains_key(name) {
+                let before = e["oldPath"].as_str().unwrap_or(name);
+                originals.insert(name.to_owned(), tree_file(Some(&tree), before)?);
+            }
+        }
+    }
+    let mut sum = Total::default();
+    for name in new {
+        if originals.contains_key(name) || removed.contains(name) {
+            return Err(());
+        }
+        if let Some(add) = untracked(&inputs.work(name))? {
+            sum.add(name, Counts { add, remove: 0 });
+        }
+    }
+    for (name, oid) in originals {
+        if Instant::now() >= inputs.deadline {
+            return Err(());
+        }
+        let old = inputs.object(oid);
+        let new = if dirty.contains(name.as_str()) {
+            inputs.work(&name)
+        } else {
+            inputs.object(index_file(index, &name))
+        };
+        if let Some(n) = inputs.compare(&name, &old, &new)? {
+            sum.add(&name, n);
+        }
+    }
+    Ok(
+        json!({"mergeBase":base,"added":sum.all.add,"removed":sum.all.remove,"test":{"added":sum.test.add,"removed":sum.test.remove},"generated":{"added":sum.generated.add,"removed":sum.generated.remove}}),
+    )
+}
+
+pub fn owner(store: &Store, worktree: &Path, opt: Options<'_>) -> io::Result<Value> {
+    let repo = Repository::open_ext(
+        worktree,
+        git2::RepositoryOpenFlags::NO_SEARCH,
+        std::iter::empty::<&Path>(),
+    )
+    .map_err(io::Error::other)?;
+    if repo
+        .workdir()
+        .map(crate::canonical_path)
+        .transpose()?
+        .as_ref()
+        != Some(&crate::canonical_path(worktree)?)
+    {
+        return Err(invalid("Select a Git worktree root"));
+    }
+    let root = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
+    let protected = local_files::Protected::load(&root, store)?;
+    let allowed = |d: &Dir| protected.allows(d);
+    let visible = |name: &str| {
+        let Ok(parts) = local_files::components(Path::new(name.trim_end_matches('/'))) else {
+            return false;
+        };
+        let Ok(mut dir) = root.try_clone() else {
+            return false;
+        };
+        for part in parts {
+            match local_files::real_dir(&dir, part) {
+                Ok(child)
+                    if !allowed(&child) || local_files::child_root(&child).unwrap_or(true) =>
+                {
+                    return false;
+                }
+                Ok(child) => dir = child,
+                Err(_) => break,
+            }
+        }
+        true
+    };
+    report(
+        &repo,
+        opt,
+        &visible,
+        &|name| working(&root, name, &allowed),
+        None,
+    )
+}

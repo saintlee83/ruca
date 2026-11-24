@@ -74,14 +74,14 @@ pub(super) fn link(meta: &cap_std::fs::Metadata) -> bool {
     }
     meta.is_symlink()
 }
-fn real_dir(parent: &Dir, name: &str) -> io::Result<Dir> {
+pub(super) fn real_dir(parent: &Dir, name: &str) -> io::Result<Dir> {
     let child = parent.open_dir_nofollow(name)?;
     if link(&child.dir_metadata()?) {
         return Err(invalid("Refuse redirected directory"));
     }
     Ok(child)
 }
-fn child_root(dir: &Dir) -> io::Result<bool> {
+pub(super) fn child_root(dir: &Dir) -> io::Result<bool> {
     let has = |name| match dir.symlink_metadata(name) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -102,6 +102,11 @@ pub(crate) struct Protected {
     parents: std::collections::HashSet<FileId>,
 }
 impl Protected {
+    #[cfg(feature = "git-inspection")]
+    pub(super) fn allows(&self, dir: &Dir) -> bool {
+        id(dir).is_ok_and(|id| !self.roots.contains(&id))
+    }
+
     pub(crate) fn load(root: &Dir, store: &Store) -> io::Result<Self> {
         Self::load_matching(root, store, |_| true)
     }
@@ -326,7 +331,7 @@ impl Budget<'_> {
         Ok(())
     }
 }
-fn small_file(dir: &Dir, name: &str, size: u64) -> io::Result<Vec<u8>> {
+pub(super) fn small_file(dir: &Dir, name: &str, size: u64) -> io::Result<Vec<u8>> {
     let mut opts = OpenOptions::new();
     opts.read(true).follow(FollowSymlinks::No);
     #[cfg(unix)]

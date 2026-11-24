@@ -87,14 +87,21 @@ enum Action {
         end_line: Option<u32>,
     },
     /// Build a hosted commit URL for origin.
-    RemoteCommitUrl {
-        commit: String,
-    },
+    RemoteCommitUrl { commit: String },
     /// Check whether a Ruca process in this profile is mutating the selected worktree.
     MutationInFlight,
     /// Identify the current merge, rebase, cherry-pick or revert operation.
     ConflictOperation,
-    Status,
+    Status {
+        /// Include verified per-file added/removed line counts in structured status.
+        #[arg(long, alias = "include-line-stats")]
+        line_stats: bool,
+        /// Compare this local base commit to the working tree without double-counting staged lines.
+        #[arg(long)]
+        branch_line_total_merge_base: Option<String>,
+        #[arg(long, requires = "line_stats")]
+        ignored: bool,
+    },
     Diff {
         #[arg(long)]
         staged: bool,
@@ -108,33 +115,19 @@ enum Action {
         start: String,
     },
     /// Switch to an existing local branch. Git protects overlapping working changes.
-    Switch {
-        branch: String,
-    },
+    Switch { branch: String },
     /// Check out a pinned commit with a detached HEAD.
-    Detach {
-        commit: String,
-    },
+    Detach { commit: String },
     /// Advance HEAD only when the new commit is a fast-forward.
-    FastForward {
-        commit: String,
-    },
+    FastForward { commit: String },
     /// Merge a pinned commit into the current branch using Git's normal merge rules.
-    Merge {
-        commit: String,
-    },
+    Merge { commit: String },
     /// Replay the current branch on the supplied base commit.
-    Rebase {
-        base: String,
-    },
+    Rebase { base: String },
     /// Apply an existing commit; conflicting files remain available for resolution.
-    CherryPick {
-        commit: String,
-    },
+    CherryPick { commit: String },
     /// Create the opposite commit without rewriting history.
-    Revert {
-        commit: String,
-    },
+    Revert { commit: String },
     /// Finish or abort a conflicted merge, rebase, cherry-pick or revert.
     Sequencer {
         #[arg(value_enum)]
@@ -394,7 +387,28 @@ impl Git {
                 let operation = ws::index::activity::conflict_operation(&workspace.path)?;
                 super::print(json_output, "git", &operation, [operation])
             }
-            Action::Status => print_view(
+            Action::Status {
+                line_stats,
+                branch_line_total_merge_base,
+                ignored,
+            } if line_stats || branch_line_total_merge_base.is_some() => {
+                let report = ws::index::status::lines::owner(
+                    store,
+                    &workspace.path,
+                    ws::index::status::lines::Options {
+                        ignored,
+                        base: branch_line_total_merge_base.as_deref(),
+                        reuse: false,
+                    },
+                )?;
+                let display = if json_output {
+                    String::new()
+                } else {
+                    serde_json::to_string_pretty(&report)?
+                };
+                super::print(json_output, "status", &report, [display])
+            }
+            Action::Status { .. } => print_view(
                 "changes",
                 ws::read_changes(&workspace.path, ChangeView::Summary)?,
             ),

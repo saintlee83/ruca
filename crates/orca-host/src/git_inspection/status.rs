@@ -120,3 +120,74 @@ pub(super) fn status(
     })
     .map_err(|_| BAD)
 }
+
+pub(super) struct FileScopes<'a> {
+    pub grants: [&'a crate::shares::Shares; 2],
+    pub search: &'a crate::files::SearchGrants,
+}
+pub(super) fn detailed(
+    store: &orca_workspace::Store,
+    pin: &super::Pinned,
+    repo: &Repository,
+    p: &Value,
+    nested: &[PathBuf],
+    scopes: FileScopes<'_>,
+) -> Answer {
+    use orca_workspace::index::status::lines;
+    let FileScopes { grants, search } = scopes;
+    let share = grants
+        .iter()
+        .flat_map(|g| &g.0)
+        .find(|s| s.path == pin.share.path && search.allowed.contains(&s.id));
+    let _slot = pin.stats.admit(p["admissionTier"].as_str()).map_err(|_| {
+        (
+            "git_busy",
+            "The selected worktree's statistics queue is busy",
+        )
+    })?;
+    let restricted = |paths: &[PathBuf]| {
+        paths
+            .iter()
+            .map(|p| identity(p))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let blocked = restricted(nested)?;
+    let allowed = |d: &cap_std::fs::Dir| {
+        d.try_clone()
+            .ok()
+            .and_then(|d| Handle::from_file(d.into_std_file()).ok())
+            .is_some_and(|id| !blocked.contains(&id) && !search.protected.contains(&id))
+    };
+    let can_see = |name: &str| visible(&pin.share.path, name, nested, &blocked, &search.protected);
+    let read = |name: &str| {
+        if let Some(share) = share
+            && can_see(name)
+        {
+            lines::working(&share.root, name, &allowed)
+        } else {
+            lines::Input::Unavailable
+        }
+    };
+    if let Some(s) = share {
+        s.active(store)?;
+    }
+    let result = lines::report(
+        repo,
+        lines::Options {
+            ignored: p["includeIgnored"] == true,
+            base: p["branchLineTotalMergeBase"].as_str(),
+            reuse: p["reuseLineStats"] == true,
+        },
+        &can_see,
+        &read,
+        Some(&pin.stats),
+    )
+    .map_err(|_| BAD)?;
+    if let Some(s) = share {
+        s.active(store)?;
+    }
+    if restricted(&pin.share.active(store)?.1)? != blocked {
+        return Err(crate::shares::DENIED);
+    }
+    Ok(result)
+}

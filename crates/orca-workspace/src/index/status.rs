@@ -2,6 +2,7 @@
 use git2::{BranchType, ErrorCode, Oid, Repository, RepositoryState, Status, StatusOptions};
 use serde_json::{Value, json};
 use std::path::Path;
+pub mod lines;
 pub const MAX_ROWS: usize = 2000;
 pub fn rows(
     repo: &Repository,
@@ -170,7 +171,7 @@ fn upstream(
     {
         let (ahead, behind) = repo.graph_ahead_behind(head, tip)?;
         return Ok(
-            json!({"hasUpstream":true,"upstreamName":tracking.name().map_err(|_|BAD)?.unwrap_or(""),"ahead":ahead,"behind":behind}),
+            json!({"hasUpstream":true,"upstreamName":tracking.name()?.unwrap_or(""),"ahead":ahead,"behind":behind}),
         );
     }
     Ok(json!({"hasUpstream":false,"ahead":0,"behind":0}))

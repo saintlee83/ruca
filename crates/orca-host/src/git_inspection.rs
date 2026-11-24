@@ -40,6 +40,7 @@ pub(super) struct Pinned {
     objects: Handle,
     snapshots: std::sync::Mutex<VecDeque<Snapshot>>,
     submodules: Vec<local::Submodule>,
+    stats: orca_workspace::index::status::lines::Cache,
 }
 pub(super) struct Grants(Vec<Pinned>);
 
@@ -110,6 +111,7 @@ impl Pinned {
             objects: Handle::from_path(common.join("objects"))?,
             snapshots: Default::default(),
             submodules: Vec::new(),
+            stats: Default::default(),
             share,
         };
         pin.repository().map_err(|_| {
@@ -204,7 +206,41 @@ impl Grants {
                 Ok(json!({"inFlight": active}))
             }
             "git.conflictOperation" => Ok(json!(status::conflict_operation(&repo))),
-            "git.status" => status(&repo, p, &pin.share.path, &nested, &[]),
+            "git.status" => {
+                let boolean = |key: &str| {
+                    p.get(key)
+                        .map(|v| v.as_bool().ok_or(INVALID))
+                        .transpose()
+                        .map(|v| v.unwrap_or(false))
+                };
+                let stats = boolean("includeLineStats")?;
+                boolean("reuseLineStats")?;
+                boolean("includeIgnored")?;
+                boolean("bypassEffectiveUpstreamNegativeCache")?;
+                let base = p
+                    .get("branchLineTotalMergeBase")
+                    .map(|v| {
+                        v.as_str()
+                            .filter(|s| orca_workspace::index::status::lines::valid_base(s))
+                            .ok_or(INVALID)
+                    })
+                    .transpose()?;
+                if stats || (base.is_some() && p.get("includeLineStats").is_none()) {
+                    status::detailed(
+                        store,
+                        pin,
+                        &repo,
+                        p,
+                        &nested,
+                        status::FileScopes {
+                            grants: file_grants,
+                            search,
+                        },
+                    )
+                } else {
+                    status(&repo, p, &pin.share.path, &nested, &[])
+                }
+            }
             "git.upstreamStatus" => upstream::status(&repo, p.get("pushTarget")),
             "git.checkIgnored" => status::check_ignored(&repo, p, &pin.share.path, &nested),
             "git.localBranches" => branches(&repo),

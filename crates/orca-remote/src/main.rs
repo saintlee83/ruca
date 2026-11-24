@@ -403,6 +403,16 @@ enum Action {
         worktree: String,
         #[arg(long)]
         ignored: bool,
+        #[arg(long, alias = "include-line-stats")]
+        line_stats: bool,
+        #[arg(long)]
+        reuse_line_stats: bool,
+        #[arg(long)]
+        branch_line_total_merge_base: Option<String>,
+        #[arg(long)]
+        bypass_effective_upstream_negative_cache: bool,
+        #[arg(long,value_parser=["interactive","status","background"])]
+        admission_tier: Option<String>,
     },
     /// Compare HEAD to its locally known upstream or the specified remote-tracking branch.
     GitUpstreamStatus {
@@ -1267,9 +1277,35 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             operation: GitOperation::ConflictOperation,
         },
-        Action::GitStatus { worktree, ignored } => RuntimeRequest::Git {
+        Action::GitStatus {
             worktree,
-            operation: GitOperation::Status { ignored },
+            ignored,
+            line_stats,
+            reuse_line_stats,
+            branch_line_total_merge_base,
+            bypass_effective_upstream_negative_cache,
+            admission_tier,
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: if line_stats
+                || reuse_line_stats
+                || branch_line_total_merge_base.is_some()
+                || bypass_effective_upstream_negative_cache
+                || admission_tier.is_some()
+            {
+                GitOperation::StatusWithOptions {
+                    ignored,
+                    line_stats: line_stats
+                        || reuse_line_stats
+                        || branch_line_total_merge_base.is_some(),
+                    reuse: reuse_line_stats,
+                    base: branch_line_total_merge_base,
+                    bypass: bypass_effective_upstream_negative_cache,
+                    tier: admission_tier,
+                }
+            } else {
+                GitOperation::Status { ignored }
+            },
         },
         Action::GitUpstreamStatus {
             worktree,
