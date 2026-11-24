@@ -190,10 +190,10 @@ pub(super) fn check_selected(repo: &Repository, admin: Dir, name: &str) -> Resul
     } else {
         let mut id = None;
         for prefix in ["refs/heads/", "refs/remotes/", "refs/tags/"] {
-            if let Some(found) = refs.target(&format!("{prefix}{name}"))? {
-                if id.replace(found).is_some() {
-                    return Err(("ref_ambiguous", "Choose a fully qualified branch or tag"));
-                }
+            if let Some(found) = refs.target(&format!("{prefix}{name}"))?
+                && id.replace(found).is_some()
+            {
+                return Err(("ref_ambiguous", "Choose a fully qualified branch or tag"));
             }
         }
         id
