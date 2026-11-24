@@ -752,6 +752,9 @@ enum Action {
         worktree: String,
         #[arg(long, default_value = "")]
         path: String,
+        /// Resolve this path through owner-approved links inside the selected worktree.
+        #[arg(long)]
+        through_links: bool,
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..=5000))]
         limit: Option<u16>,
         #[arg(long)]
@@ -864,6 +867,9 @@ enum Action {
         worktree: String,
         #[arg(long)]
         path: String,
+        /// Resolve this path through owner-approved links inside the selected worktree.
+        #[arg(long)]
+        through_links: bool,
     },
     /// Read a PNG or JPEG by the opaque path from its upload receipt.
     ChatAttachmentPreview {
@@ -945,6 +951,9 @@ enum Action {
         worktree: String,
         #[arg(long, default_value = "")]
         path: String,
+        /// Resolve this path through owner-approved links inside the selected worktree.
+        #[arg(long)]
+        through_links: bool,
     },
 }
 
@@ -1742,9 +1751,16 @@ async fn run(cli: Cli) -> Result<bool> {
             after_name,
             after_directory,
             follow_symlinks,
+            through_links,
         } => {
             let after = after_name.map(|name| (name, after_directory));
-            let operation = if follow_symlinks {
+            let operation = if through_links {
+                FileOperation::ReadDirThroughLinks {
+                    limit,
+                    after,
+                    classify: follow_symlinks,
+                }
+            } else if follow_symlinks {
                 FileOperation::ReadDirWithLinkTypes { limit, after }
             } else {
                 FileOperation::ReadDir { limit, after }
@@ -1848,8 +1864,16 @@ async fn run(cli: Cli) -> Result<bool> {
             relative_path: String::new(),
             operation: FileOperation::PathsExist(paths),
         },
-        Action::ReadFile { worktree, path } => RuntimeRequest::File {
-            operation: FileOperation::Read,
+        Action::ReadFile {
+            worktree,
+            path,
+            through_links,
+        } => RuntimeRequest::File {
+            operation: if through_links {
+                FileOperation::ReadThroughLinks
+            } else {
+                FileOperation::Read
+            },
             worktree,
             relative_path: path,
         },
@@ -1898,8 +1922,16 @@ async fn run(cli: Cli) -> Result<bool> {
                 relative_path: path,
             }
         }
-        Action::Stat { worktree, path } => RuntimeRequest::File {
-            operation: FileOperation::Stat,
+        Action::Stat {
+            worktree,
+            path,
+            through_links,
+        } => RuntimeRequest::File {
+            operation: if through_links {
+                FileOperation::StatThroughLinks
+            } else {
+                FileOperation::Stat
+            },
             worktree,
             relative_path: path,
         },

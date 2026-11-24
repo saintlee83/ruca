@@ -188,6 +188,17 @@ A new `ruca-remote read-dir` process opens a new connection and lists the curren
 
 Use `ruca-remote read-dir --follow-symlinks` to group links to directories with other directories. This sends `followSymlinks: true` on `files.readDir`. The host resolves each link from the shared folder and returns only its existing `isSymlink` and `isDirectory` fields. A link can point to a directory inside the same approved worktree via a relative path, an absolute path or another link. Protected, nested, missing, external and unrecognized targets keep `isDirectory: false`. The host checks saved positive classifications again before returning later pages. Classification requires a share approved for recursive inspection. The CLI defaults to reporting every symlink as file-like and reads no desktop preference. [Pinned Orca link classification](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/filesystem/local-file-io/filesystem-symlink-directory-entries.ts)
 
+To open a path that passes through a link, add `--share-file-links WORKTREE` to the host's existing `--share-files WORKTREE` or `--edit-files WORKTREE` grant. The runtime client then opts in for each read.
+
+```sh
+ruca-remote read-file --pairing-file /private/host.link --worktree /projects/example --path docs-link/guide.md --through-links
+ruca-remote stat --pairing-file /private/host.link --worktree /projects/example --path docs-link/guide.md --through-links
+ruca-remote read-dir --pairing-file /private/host.link --worktree /projects/example --path docs-link --through-links --follow-symlinks
+```
+
+`--through-links` sends the Ruca extension `resolveSymlinks: true` on `files.read`, `files.stat` and `files.readDir`. These requests use the same workspace ID or path with paired and SSH connections. All resolved components must stay in that exact active worktree. Text preview limits still apply. The host checks the registration, directory and file identity, timestamps and link count before returning the result. Nested worktrees, external targets, special files, multi-link files, protected paths and unsupported Windows reparse tags are denied. A linked read returns no edit signature. The grant ends when the registration is removed, and the owner can restart the host without the grant to withdraw it. Orca authorizes the path before reading the local file or listing its directory. [Orca file reads](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/files/file-reads.ts) · [Orca local filesystem provider](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/providers/filesystem/local-provider.ts)
+
+
 Individual links can use up to 16 hops, 64 path components at a time and 4,096 bytes per target. A classified listing allows 16,384 component inspections in total. If that limit is reached the host returns `directory_link_limit`. Request the listing without the flag to obtain ordinary entry types.
 
 The runtime link grants access to ordinary files and dotfiles in the selected roots, including local configuration. File reads, stat and directory navigation require paths without symlinks. Git administrative paths, special files, nested Git checkouts and independently registered nested workspaces are excluded. Archiving or removing a worktree, or replacing its root directory, withdraws access on subsequent requests. Mobile-scoped credentials retain catalog permissions.

@@ -1406,6 +1406,9 @@ mod chat_image;
 #[path = "paired/directory_links.rs"]
 mod directory_links;
 
+#[path = "paired/linked_reads.rs"]
+mod linked_reads;
+
 #[path = "paired/directory_pages.rs"]
 mod directory_pages;
 #[path = "paired/doc_preview.rs"]

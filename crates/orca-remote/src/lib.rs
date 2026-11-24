@@ -749,6 +749,13 @@ pub enum FileOperation {
     },
     Read,
     Stat,
+    ReadThroughLinks,
+    StatThroughLinks,
+    ReadDirThroughLinks {
+        limit: Option<u16>,
+        after: Option<(String, bool)>,
+        classify: bool,
+    },
     WriteIfUnchanged {
         content: String,
         expected_signature: String,
@@ -1288,9 +1295,22 @@ impl RuntimeRequest {
             } => {
                 let allow_missing =
                     matches!(&operation, FileOperation::WriteOrRestoreIfUnchanged { .. });
-                let classify = matches!(&operation, FileOperation::ReadDirWithLinkTypes { .. });
+                let classify = matches!(
+                    &operation,
+                    FileOperation::ReadDirWithLinkTypes { .. }
+                        | FileOperation::ReadDirThroughLinks { classify: true, .. }
+                );
+                let through = matches!(
+                    &operation,
+                    FileOperation::ReadThroughLinks
+                        | FileOperation::StatThroughLinks
+                        | FileOperation::ReadDirThroughLinks { .. }
+                );
                 let mut params =
                     serde_json::json!({"worktree":worktree,"relativePath":relative_path});
+                if through {
+                    params["resolveSymlinks"] = true.into();
+                }
                 let method = match operation {
                     FileOperation::Transfer {
                         kind,
@@ -1398,8 +1418,8 @@ impl RuntimeRequest {
                         params["relativePaths"] = paths.into();
                         "files.pathsExist"
                     }
-                    FileOperation::Read => "files.read",
-                    FileOperation::Stat => "files.stat",
+                    FileOperation::Read | FileOperation::ReadThroughLinks => "files.read",
+                    FileOperation::Stat | FileOperation::StatThroughLinks => "files.stat",
                     FileOperation::WriteIfUnchanged {
                         content,
                         expected_signature,
@@ -1416,7 +1436,8 @@ impl RuntimeRequest {
                         "files.writeIfUnchanged"
                     }
                     FileOperation::ReadDir { limit, after }
-                    | FileOperation::ReadDirWithLinkTypes { limit, after } => {
+                    | FileOperation::ReadDirWithLinkTypes { limit, after }
+                    | FileOperation::ReadDirThroughLinks { limit, after, .. } => {
                         if classify {
                             params["followSymlinks"] = true.into();
                         }

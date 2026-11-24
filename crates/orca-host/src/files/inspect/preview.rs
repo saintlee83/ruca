@@ -1,6 +1,6 @@
 //! Scoped document entry and asset reads. All pins are rechecked before any bytes are returned.
 use super::{Fault, INVALID, Scope, UNREADABLE, dir_id, parts, single_file};
-use crate::files::stat::millis;
+use crate::files::stat::{Version, millis, version};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use same_file::Handle;
 use serde_json::{Value, json};
@@ -28,33 +28,6 @@ pub(crate) fn is_preview(method: &str) -> bool {
         method,
         "files.readDocPreview" | "files.readDocPreviewChunk" | "files.readChatImage"
     )
-}
-
-#[derive(Eq, PartialEq)]
-struct Version {
-    size: u64,
-    mtime_ns: i128,
-    ctime_ns: i128,
-}
-
-fn version(file: &File) -> Result<Version, Fault> {
-    let metadata = file.metadata().map_err(|_| UNREADABLE)?;
-    #[cfg(unix)]
-    let (mtime_ns, ctime_ns) = {
-        use std::os::unix::fs::MetadataExt;
-        let ns = |s: i64, n: i64| i128::from(s) * 1_000_000_000 + i128::from(n);
-        (
-            ns(metadata.mtime(), metadata.mtime_nsec()),
-            ns(metadata.ctime(), metadata.ctime_nsec()),
-        )
-    };
-    #[cfg(windows)]
-    let (mtime_ns, ctime_ns) = crate::files::stat::windows_times(file)?;
-    Ok(Version {
-        size: metadata.len(),
-        mtime_ns,
-        ctime_ns,
-    })
 }
 
 struct Pin<'a> {

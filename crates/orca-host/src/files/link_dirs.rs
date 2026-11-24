@@ -1,5 +1,7 @@
-//! Classify directory entries from link text and granted directory handles only.
-use super::{Dir, Fault, Handle, UNREADABLE, check_child, dir_id, valid_edit_name};
+//! Resolve link text component by component from granted directory handles.
+use super::{
+    Dir, Fault, File, Handle, UNREADABLE, check_child, dir_id, single_regular, valid_edit_name,
+};
 use crate::shares::{DENIED, Share};
 use cap_fs_ext::DirExt;
 use std::{collections::VecDeque, path::Component};
@@ -36,6 +38,7 @@ const LIMIT: Fault = (
 pub(super) struct Links<'a> {
     share: &'a Share,
     base: Vec<Dir>,
+    path: Vec<String>,
     nested: &'a [Handle],
     protected: &'a [Handle],
     steps: usize,
@@ -71,33 +74,43 @@ impl<'a> Links<'a> {
         Ok(Self {
             share,
             base,
+            path: path.iter().map(|name| (*name).to_owned()).collect(),
             nested,
             protected,
             steps: 0,
         })
     }
     pub fn directory(&mut self, name: &str) -> Result<bool, Fault> {
-        let result = self
-            .walk(name)
-            .is_some_and(|first| self.walk(name).as_ref() == Some(&first));
+        let probe = |this: &mut Self| match this.walk(&[name], true)? {
+            Resolved::Directory(dir, _) => dir_id(&dir).ok(),
+            Resolved::File(..) => None,
+        };
+        let result = probe(self).is_some_and(|first| probe(self).as_ref() == Some(&first));
         if self.steps > WORK {
             return Err(LIMIT);
         }
         Ok(result)
     }
 
-    fn walk(&mut self, name: &str) -> Option<Handle> {
-        if !valid_edit_name(name) {
+    pub(super) fn resolve(&mut self, path: &[&str]) -> Result<Resolved, Fault> {
+        self.walk(path, false).ok_or(DENIED)
+    }
+
+    fn walk(&mut self, path: &[&str], classify: bool) -> Option<Resolved> {
+        if path.len() > DEPTH || path.iter().any(|name| !valid_edit_name(name)) {
             return None;
         }
         let mut base_depth = self.base.len();
-        let mut stack: Vec<Dir> = Vec::new();
-        let mut pending = VecDeque::from([name.to_owned()]);
+        let mut stack: Vec<(String, Dir)> = Vec::new();
+        let mut pending: VecDeque<_> = path.iter().map(|name| (*name).to_owned()).collect();
         let mut links = 0;
         while let Some(part) = pending.pop_front() {
             self.steps += 1;
             if self.steps > WORK || base_depth + stack.len() > DEPTH + 1 {
                 return None;
+            }
+            if part == "." {
+                continue;
             }
             if part == ".." {
                 if stack.pop().is_none() {
@@ -108,13 +121,23 @@ impl<'a> Links<'a> {
                 }
                 continue;
             }
-            let parent = stack.last().unwrap_or(&self.base[base_depth - 1]);
+            let parent = stack
+                .last()
+                .map_or(&self.base[base_depth - 1], |(_, dir)| dir);
             let meta = parent.symlink_metadata(&part).ok()?;
             if !is_link(&meta) {
-                if links == 0 || !meta.is_dir() || base_depth + stack.len() > DEPTH {
+                if classify && links == 0 {
                     return None;
                 }
-                stack.push(subdir(parent, &part, self.nested, self.protected)?);
+                if meta.is_file() && !classify && pending.is_empty() {
+                    let file = single_regular(parent, &part, false).ok()?;
+                    return Some(Resolved::File(file, part));
+                }
+                if !meta.is_dir() || base_depth + stack.len() > DEPTH {
+                    return None;
+                }
+                let child = subdir(parent, &part, self.nested, self.protected)?;
+                stack.push((part, child));
                 continue;
             }
             links += 1;
@@ -125,6 +148,14 @@ impl<'a> Links<'a> {
             let target = target(parent, &part)?;
             if target.as_os_str().is_empty() || target.as_os_str().len() > 4096 {
                 return None;
+            }
+            // A trailing separator or "/." requires a directory even for a final link.
+            let text = target.to_str()?;
+            if text.ends_with('/')
+                || text.ends_with("/.")
+                || cfg!(windows) && (text.ends_with('\\') || text.ends_with("\\."))
+            {
+                pending.push_front(".".into());
             }
             let relative = if target.is_absolute() {
                 let inside = target
@@ -155,7 +186,36 @@ impl<'a> Links<'a> {
                 }
             }
         }
-        dir_id(stack.last().unwrap_or(&self.base[base_depth - 1])).ok()
+        let names = if classify {
+            Vec::new()
+        } else {
+            self.path[..base_depth - 1]
+                .iter()
+                .cloned()
+                .chain(stack.iter().map(|(name, _)| name.clone()))
+                .collect()
+        };
+        let dir = match stack.pop() {
+            Some((_, dir)) => dir,
+            None => self.base[base_depth - 1].try_clone().ok()?,
+        };
+        Some(Resolved::Directory(dir, names))
+    }
+}
+
+pub(super) enum Resolved {
+    Directory(Dir, Vec<String>),
+    File(File, String),
+}
+impl Resolved {
+    pub(super) fn identity(&self) -> Result<Handle, Fault> {
+        match self {
+            Self::Directory(dir, _) => dir_id(dir),
+            Self::File(file, _) => {
+                Handle::from_file(file.try_clone().map_err(|_| UNREADABLE)?.into_std())
+                    .map_err(|_| UNREADABLE)
+            }
+        }
     }
 }
 

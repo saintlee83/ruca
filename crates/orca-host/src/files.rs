@@ -9,6 +9,8 @@ pub(crate) use inspect::{
 mod edit;
 mod git_diff;
 mod link_dirs;
+mod linked_reads;
+pub(crate) use linked_reads::LinkReads;
 pub(crate) mod pages;
 mod read_baseline;
 mod stat;
@@ -223,25 +225,10 @@ impl Shares {
             return Err(INVALID);
         }
         let file = single_regular(&dir, leaf, false)?;
-        if binary_extension(leaf) {
-            return Err(BINARY);
-        }
-        let bytes = bounded_bytes(&file, MAX_BYTES)?;
-        let truncated = bytes.len() > MAX_BYTES;
-        let prefix = &bytes[..bytes.len().min(MAX_BYTES)];
-        if prefix.contains(&0) {
-            return Err(BINARY);
-        }
-        let content = match std::str::from_utf8(prefix) {
-            Ok(text) => text,
-            Err(e) if truncated && e.error_len().is_none() => {
-                std::str::from_utf8(&prefix[..e.valid_up_to()]).map_err(|_| BINARY)?
-            }
-            Err(_) => return Err(BINARY),
-        };
-        let mut result = json!({"worktree":share.id,"relativePath":rel,"content":content,"truncated":truncated,"byteLength":bytes.len()});
-        if editable && !truncated && bytes.len() <= MAX_EDIT_BYTES {
-            result["diskSignature"] = json!(disk_signature(content));
+        let (content, truncated, len) = read_text(&file, leaf)?;
+        let mut result = json!({"worktree":share.id,"relativePath":rel,"content":content,"truncated":truncated,"byteLength":len});
+        if editable && !truncated && len <= MAX_EDIT_BYTES {
+            result["diskSignature"] = json!(disk_signature(&content));
             if let Access::Edit(permissions, reads) = access
                 && permissions.current(store, share, false).is_ok()
             {
@@ -249,11 +236,38 @@ impl Shares {
                 if dir_id(&parent(parents, &nested()?)?)? != dir_id(&dir)? {
                     return Err(DENIED);
                 }
-                reads.record(&share.id, &normalized, &dir, leaf, &file, &bytes)?;
+                reads.record(
+                    &share.id,
+                    &normalized,
+                    &dir,
+                    leaf,
+                    &file,
+                    content.as_bytes(),
+                )?;
             }
         }
         Ok(result)
     }
+}
+
+fn read_text(file: &File, leaf: &str) -> Result<(String, bool, usize), Fault> {
+    if binary_extension(leaf) {
+        return Err(BINARY);
+    }
+    let bytes = bounded_bytes(file, MAX_BYTES)?;
+    let truncated = bytes.len() > MAX_BYTES;
+    let prefix = &bytes[..bytes.len().min(MAX_BYTES)];
+    if prefix.contains(&0) {
+        return Err(BINARY);
+    }
+    let content = match std::str::from_utf8(prefix) {
+        Ok(text) => text,
+        Err(e) if truncated && e.error_len().is_none() => {
+            std::str::from_utf8(&prefix[..e.valid_up_to()]).map_err(|_| BINARY)?
+        }
+        Err(_) => return Err(BINARY),
+    };
+    Ok((content.to_owned(), truncated, bytes.len()))
 }
 
 fn check_child(child: &Dir, blocked: &[Handle], protected: &[Handle]) -> Result<(), Fault> {

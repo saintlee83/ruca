@@ -80,7 +80,7 @@ struct Scope<'a> {
     protected: &'a [Handle],
 }
 
-fn nested(share: &Share, store: &Store) -> Result<Vec<Handle>, Fault> {
+pub(super) fn nested(share: &Share, store: &Store) -> Result<Vec<Handle>, Fault> {
     let (_, paths) = share.active(store)?;
     paths
         .iter()

@@ -30,6 +30,33 @@ pub(super) fn windows_times(file: &std::fs::File) -> Result<(i128, i128), Fault>
     Ok((ns(basic.LastWriteTime), ns(basic.ChangeTime)))
 }
 
+#[derive(Eq, PartialEq)]
+pub(super) struct Version {
+    pub(super) size: u64,
+    pub(super) mtime_ns: i128,
+    pub(super) ctime_ns: i128,
+}
+
+pub(super) fn version(file: &std::fs::File) -> Result<Version, Fault> {
+    let metadata = file.metadata().map_err(|_| UNREADABLE)?;
+    #[cfg(unix)]
+    let (mtime_ns, ctime_ns) = {
+        use std::os::unix::fs::MetadataExt;
+        let ns = |s: i64, n: i64| i128::from(s) * 1_000_000_000 + i128::from(n);
+        (
+            ns(metadata.mtime(), metadata.mtime_nsec()),
+            ns(metadata.ctime(), metadata.ctime_nsec()),
+        )
+    };
+    #[cfg(windows)]
+    let (mtime_ns, ctime_ns) = windows_times(file)?;
+    Ok(Version {
+        size: metadata.len(),
+        mtime_ns,
+        ctime_ns,
+    })
+}
+
 pub(super) fn stat(dir: &Dir, leaf: &str, meta: &Metadata) -> Result<Value, Fault> {
     let modified = meta.modified().map_err(|_| UNREADABLE)?.into_std();
     let mtime = modified

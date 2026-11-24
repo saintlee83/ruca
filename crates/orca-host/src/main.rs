@@ -222,6 +222,9 @@ struct Args {
     /// Share files in this active worktree with runtime clients. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_files: Vec<PathBuf>,
+    /// Permit explicit read-only traversal of contained links in this file share.
+    #[arg(long, value_name = "WORKTREE")]
+    share_file_links: Vec<PathBuf>,
     /// Watch visible file metadata under one worktree-relative directory (use . for the root).
     #[arg(long, value_names = ["WORKTREE", "DIRECTORY"], num_args = 2)]
     watch_files: Vec<PathBuf>,
@@ -404,6 +407,7 @@ struct Host {
     binary_files: shares::Shares,
     binary_protected: Vec<same_file::Handle>,
     search_grants: files::SearchGrants,
+    file_links: files::LinkReads,
     watches: files::watch::Grants,
     directory_pages: Arc<files::pages::Cache>,
     git: git_inspection::Grants,
@@ -1259,22 +1263,38 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     } else {
                         &worker.files
                     };
-                    let result = grants.query(
-                        &worker.store,
-                        &method,
-                        &params,
-                        if method == "files.readDir" {
-                            files::Access::Directory(
-                                &directory,
-                                &operation_id,
-                                &worker.search_grants,
-                            )
-                        } else if editable {
-                            files::Access::Edit(&worker.edit_permissions, &file_reads)
-                        } else {
-                            files::Access::Read
-                        },
-                    );
+                    let through = params
+                        .get("resolveSymlinks")
+                        .map(|v| v.as_bool().ok_or(shares::INVALID))
+                        .transpose()?
+                        .unwrap_or(false);
+                    let result = if through {
+                        worker.file_links.query(
+                            &worker.store,
+                            grants,
+                            &method,
+                            &params,
+                            &worker.search_grants,
+                            (&directory, &operation_id),
+                        )
+                    } else {
+                        grants.query(
+                            &worker.store,
+                            &method,
+                            &params,
+                            if method == "files.readDir" {
+                                files::Access::Directory(
+                                    &directory,
+                                    &operation_id,
+                                    &worker.search_grants,
+                                )
+                            } else if editable {
+                                files::Access::Edit(&worker.edit_permissions, &file_reads)
+                            } else {
+                                files::Access::Read
+                            },
+                        )
+                    };
                     if method == "files.readDir" && result.is_err() {
                         directory.forget(&params);
                     }
@@ -1877,6 +1897,13 @@ async fn serve_host(
     let create_protected = files::validate_edits(&creates.0, &store, credentials)?;
     let binary_protected = files::validate_edits(&binary_files.0, &store, credentials)?;
     let search_grants = files::SearchGrants::open(&files, &edits, &store, credentials);
+    let file_links = files::LinkReads::open(
+        &store,
+        &args.share_file_links,
+        &files,
+        &edits,
+        &search_grants,
+    )?;
     let worktree_ps = worktree_ps::Grants::open(&store, &args.share_worktree_ps, credentials)?;
     let terminals = shares::Shares::open(&store, &args.share_terminals)?;
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
@@ -1980,6 +2007,7 @@ async fn serve_host(
         binary_protected,
         artifacts,
         search_grants,
+        file_links,
         watches,
         directory_pages,
         git,
