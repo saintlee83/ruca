@@ -1,11 +1,13 @@
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod target;
-#[cfg(unix)]
+#[cfg(windows)]
+mod windows;
 use crate::print;
 use crate::resolve_workspace;
 use clap::{Args, Subcommand};
 use orca_workspace::Store;
-use std::{io, path::PathBuf};
+use serde::Serialize;
+use std::{collections::BTreeSet, io, net::SocketAddr, path::PathBuf};
 
 #[derive(Args)]
 pub struct Options {
@@ -41,20 +43,66 @@ impl Options {
         {
             local::run(&w.path, self.action, output)
         }
-        #[cfg(not(unix))]
-        {
-            let _ = (w, self.action, output);
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Workspace listener inspection requires Unix lsof",
-            ))
-        }
+        #[cfg(windows)]
+        windows::run(store, &w.path, self.action, output)
     }
 }
+
+#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
+struct Listener {
+    pid: u32,
+    port: u16,
+    address: String,
+    cwd: PathBuf,
+}
+
+fn print_list(output: bool, rows: &BTreeSet<Listener>) -> io::Result<()> {
+    print(
+        output,
+        "listeners",
+        rows,
+        rows.iter()
+            .map(|v| format!("{}:{} (PID {})", v.address, v.port, v.pid)),
+    )
+}
+
+async fn http_status_line(
+    mut socket: tokio::net::TcpStream,
+    addr: SocketAddr,
+) -> io::Result<Vec<u8>> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    socket
+        .write_all(
+            format!("HEAD / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await?;
+    let mut line = Vec::new();
+    BufReader::new(socket.take(2048))
+        .read_until(b'\n', &mut line)
+        .await?;
+    if !line.ends_with(b"\n") {
+        return Err(io::Error::other("Missing or oversized HTTP status line"));
+    }
+    Ok(line)
+}
+
+fn print_status(output: bool, pid: u32, addr: SocketAddr, line: &[u8]) -> io::Result<()> {
+    let text = std::str::from_utf8(line).map_err(io::Error::other)?;
+    let mut parts = text.split_ascii_whitespace();
+    let code = parts
+        .next()
+        .filter(|s| matches!(*s, "HTTP/1.0" | "HTTP/1.1"))
+        .and_then(|_| parts.next()?.parse::<u16>().ok())
+        .filter(|n| (100..600).contains(n))
+        .ok_or_else(|| io::Error::other("Listener did not return a valid HTTP status"))?;
+    let value = serde_json::json!({"pid":pid,"address":addr,"status":code});
+    print(output, "http", &value, [format!("{addr} HTTP {code}")])
+}
+
 #[cfg(unix)]
 mod local {
     use super::*;
-    use serde::Serialize;
+
     use std::{
         collections::{BTreeMap, BTreeSet},
         ffi::OsStr,
@@ -64,18 +112,8 @@ mod local {
         process::Stdio,
         time::Duration,
     };
-    use tokio::{
-        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-        net::TcpStream,
-    };
+    use tokio::{io::AsyncReadExt, net::TcpStream};
 
-    #[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
-    struct Listener {
-        pid: u32,
-        port: u16,
-        address: String,
-        cwd: PathBuf,
-    }
     fn record(data: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
         data.split(|&b| b == 0).filter_map(|f| {
             let f = f.strip_prefix(b"\n").unwrap_or(f);
@@ -198,13 +236,7 @@ mod local {
             }
             Action::List => {
                 let rows = rows()?;
-                print(
-                    output,
-                    "listeners",
-                    &rows,
-                    rows.iter()
-                        .map(|v| format!("{}:{} (PID {})", v.address, v.port, v.pid)),
-                )
+                print_list(output, &rows)
             }
             Action::Check { pid, port } => {
                 let rows = rows()?;
@@ -236,23 +268,11 @@ mod local {
                             break;
                         }
                     }
-                    let (mut socket, addr) = connected.ok_or_else(|| {
+                    let (socket, addr) = connected.ok_or_else(|| {
                         io::Error::other("Loopback listener did not accept a connection")
                     })?;
-                    socket
-                        .write_all(
-                            format!("HEAD / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
-                                .as_bytes(),
-                        )
-                        .await?;
-                    let mut line = Vec::new();
-                    BufReader::new(socket.take(2048))
-                        .read_until(b'\n', &mut line)
-                        .await?;
-                    if !line.ends_with(b"\n") {
-                        return Err(io::Error::other("Missing or oversized HTTP status line"));
-                    }
-                    Ok((addr, line))
+                    let line = http_status_line(socket, addr).await?;
+                    Ok::<_, io::Error>((addr, line))
                 };
                 let (addr, line) = runtime
                     .block_on(async {
@@ -261,18 +281,7 @@ mod local {
                     .map_err(|_| {
                         io::Error::new(io::ErrorKind::TimedOut, "Loopback HTTP probe timed out")
                     })??;
-                let text = std::str::from_utf8(&line).map_err(io::Error::other)?;
-                let mut parts = text.split_ascii_whitespace();
-                let code = parts
-                    .next()
-                    .filter(|s| matches!(*s, "HTTP/1.0" | "HTTP/1.1"))
-                    .and_then(|_| parts.next()?.parse::<u16>().ok())
-                    .filter(|n| (100..600).contains(n))
-                    .ok_or_else(|| {
-                        io::Error::other("Listener did not return a valid HTTP status")
-                    })?;
-                let value = serde_json::json!({"pid":pid,"address":addr,"status":code});
-                print(output, "http", &value, [format!("{addr} HTTP {code}")])
+                print_status(output, pid, addr, &line)
             }
         }
     }

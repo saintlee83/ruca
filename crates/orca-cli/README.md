@@ -473,6 +473,8 @@ ruca gitlab --worktree /work/source --host git.example.org:8443 --project-ref 89
 
 `ruca ports list --worktree <경로>`는 Unix에서 lsof를 사용해 작업공간 안에서 실행 중인 사용자 소유 TCP 리스너를 찾습니다. `ruca ports check --worktree <경로> --pid <PID> --port <포트>`는 조회 시점에 해당 작업공간에 속한 루프백 서버에 HTTP HEAD 요청을 보냅니다. macOS·Linux에서 개발 서버를 종료하려면 같은 PID·포트에 `ruca ports stop --worktree <경로> --pid <PID> --port <포트>`를 사용합니다. 명령은 운영체제의 프로세스 식별자를 확보하고 소유자·작업공간·리스너를 다시 확인한 뒤 SIGTERM을 보냅니다. 실제 종료 시점은 서버가 신호를 처리하는 방식에 따릅니다.
 
+Windows에서도 `ruca ports list --worktree <경로>`와 `ruca ports check --worktree <경로> --pid <PID> --port <포트>`를 사용할 수 있습니다. 목록은 Windows의 IPv4·IPv6 TCP 테이블에서 현재 사용자 SID에 속한 프로세스의 작업 디렉터리를 확인합니다. 읽을 수 없는 프로세스, 네트워크 드라이브, 재분석 지점 및 하위의 별도 등록 폴더·Git 체크아웃은 건너뜁니다. HTTP 확인은 루프백 연결을 연 뒤 서버 측 주소 쌍과 소유 PID, 작업 디렉터리를 다시 확인하고 `HEAD /`를 보냅니다. 서버 종료는 macOS·Linux의 `stop` 명령에서 지원합니다.
+
 `ruca repo settings --repo <경로> hooks`는 설정의 setup·archive 스크립트와 이슈 명령을 읽습니다. `issue-command --file <파일>`로 개인 프로필의 이슈 명령을 지정하고, `--clear`로 기존 `.orca/issue-command` 또는 `orca.yaml` 값으로 되돌립니다.
 
 소유자 CLI의 `ruca --json repo settings --repo <경로> setup-imports`는 등록된 Git 프로젝트의 설정을 읽어 `result.candidates`를 반환합니다. 후보의 `files`는 출처, `setup`과 선택 사항인 `archive`는 검토할 명령문, `unsupportedFields`는 건너뛴 필드 이름입니다. 조회 중 파일과 훅 설정은 읽기 전용으로 열며 명령문은 출력 데이터로만 취급합니다.
