@@ -98,6 +98,8 @@ pub(super) struct Repo {
     pub kind: Option<ProjectKind>,
     pub project_group_id: Option<String>,
     pub project_group_order: Option<i64>,
+    #[serde(default)]
+    pub symlink_paths: Vec<String>,
 }
 
 #[derive(Deserialize)]

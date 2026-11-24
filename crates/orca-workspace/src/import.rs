@@ -47,11 +47,11 @@ impl Repo {
     }
 }
 
-fn register_import(
+pub(super) fn register_import(
     catalog: &mut crate::Catalog,
     project: Project,
     links: &[String],
-) -> io::Result<()> {
+) -> io::Result<Project> {
     let new = project.kind == ProjectKind::Git
         && !catalog.projects.iter().any(|p| p.path == project.path);
     let project = register(&mut catalog.projects, project)?;
@@ -64,13 +64,13 @@ fn register_import(
         if !names.is_empty() {
             catalog
                 .repo_settings
-                .entry(project.path)
+                .entry(project.path.clone())
                 .or_default()
                 .settings
                 .symlink_paths = names.into_iter().collect();
         }
     }
-    Ok(())
+    Ok(project)
 }
 
 #[derive(Default, Serialize)]

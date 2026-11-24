@@ -289,7 +289,7 @@ Working-file comparisons read regular files through pinned directory handles, in
 
 Git data is read in-process through libgit2. The host registers no external diff drivers or filters and never fetches on behalf of a reader. Each blob is limited to 256 KiB and each response to 1 MiB of JSON. The grant supports SHA-1 and SHA-256 repositories using the pinned vendored libgit2 build with its experimental SHA-256 feature. Object selectors require the full 40 or 64 hexadecimal digits of the repository format. Normal linked worktrees are supported. The registered project needs its own `.git` directory and a self-contained object database. The host pins the filesystem identities of the worktree and its Git directories and rechecks registration, archive state and repository identity. Mobile pairings keep their existing permissions.
 
-## Stage and unstage named Git files
+## Stage and unstage Git changes
 
 The host owner can grant `--edit-git-index WORKTREE` for an active registered checkout. A desktop runtime pairing can then edit the checkout’s index over direct, SSH or WSL connections. Read access to history and write access to working files each require their own grant.
 

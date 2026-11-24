@@ -291,3 +291,45 @@ exit 1
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn scoped_stage_demands_the_exact_receipt_from_older_paired_hosts() -> Result<()> {
+    use orca_remote::{GitOperation, RuntimeRequest};
+    for (result, accepted) in [
+        (json!({"ok":true}), false),
+        (json!({"ok":true,"stagedScope":"tracked"}), false),
+        (json!({"ok":true,"stagedScope":"all"}), true),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let keys = KeyPair::generate();
+        let offer = link(
+            &json!({"v":2,"scope":"runtime","endpoint":format!("ws://{}",listener.local_addr()?),"publicKeyB64":STANDARD.encode(keys.public_key.as_bytes()),"deviceToken":"test-only"}),
+        );
+        let peer = tokio::spawn(async move {
+            let (mut socket, mut channel, request) = accept_request(&listener, &keys).await?;
+            assert_eq!(request["method"], "git.bulkStage");
+            assert_eq!(
+                request["params"],
+                json!({"worktree":"id:tree","filePaths":[],"scope":"all"})
+            );
+            let response = json!({"id":request["id"],"ok":true,"result":result,"_meta":{"runtimeId":"legacy-host"}});
+            socket
+                .send(Message::text(channel.seal_text(&response.to_string())?))
+                .await?;
+            Ok::<_, anyhow::Error>(())
+        });
+        let answer = inspect(
+            Offer::read(offer.as_bytes())?,
+            RuntimeRequest::Git {
+                worktree: "id:tree".into(),
+                operation: GitOperation::StageScope {
+                    scope: "all".into(),
+                },
+            },
+        )
+        .await;
+        peer.await??;
+        assert_eq!(answer.is_ok(), accepted);
+    }
+    Ok(())
+}

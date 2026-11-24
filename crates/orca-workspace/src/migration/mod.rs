@@ -3,7 +3,9 @@ mod capture;
 #[cfg(test)]
 mod tests;
 mod wire;
-use crate::{Catalog, Project, ProjectKind, Store, groups::Group, invalid, register};
+use crate::{
+    Catalog, Project, ProjectKind, Store, groups::Group, import::register_import, invalid,
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use capture::Capture;
 use serde::{Deserialize, Serialize};
@@ -135,6 +137,7 @@ fn activate(payload: &Payload, catalog: &mut Catalog, mapping: Option<&PathMap>)
             &r.id,
             r.project_group_id.as_deref(),
             r.project_group_order,
+            r.symlink_paths.as_slice(),
         )
     });
     let folders = payload
@@ -149,11 +152,12 @@ fn activate(payload: &Payload, catalog: &mut Catalog, mapping: Option<&PathMap>)
                 &f.id,
                 Some(f.project_group_id.as_str()),
                 f.sort_order,
+                &[][..],
             )
         });
     let mut paths = BTreeSet::new();
     let mut grouped = BTreeMap::<&str, Vec<(i64, &str, PathBuf)>>::new();
-    for (path, kind, name, id, group, order) in repos.chain(folders) {
+    for (path, kind, name, id, group, order, links) in repos.chain(folders) {
         let mut project = Project::from_path(&local_path(path, mapping)?, kind)?;
         if let Some(m) = mapping
             && !project.path.starts_with(&m.local_root)
@@ -170,7 +174,7 @@ fn activate(payload: &Payload, catalog: &mut Catalog, mapping: Option<&PathMap>)
         if !name.trim().is_empty() {
             project.name = name.to_owned();
         }
-        let registered = register(&mut catalog.projects, project)?;
+        let registered = register_import(catalog, project, links)?;
         if let Some(group) = group {
             if catalog
                 .groups

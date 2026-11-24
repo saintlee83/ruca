@@ -336,3 +336,22 @@ fn original_profile_import_preserves_local_data_and_omits_private_fields() -> io
     );
     Ok(())
 }
+
+#[test]
+fn scoped_stage_imports_new_project_shared_links_without_overwriting_owner_changes()
+-> io::Result<()> {
+    use serde_json::json;
+    let tmp = tempdir()?;
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let entry = json!({"id":"upstream","path":repo,"displayName":"project","kind":"git","symlinkPaths":["./cache/","../outside","cache"]});
+    let export = json!({"ok":true,"result":{"repos":[entry]}});
+    let store = Store::new(tmp.path().join("profile"));
+    store.import_repos(export.to_string().as_bytes())?;
+    assert_eq!(store.repo_settings(&repo)?.symlink_paths, ["cache"]);
+    store.set_shared_links(&repo, &["replacement".into()])?;
+    store.import_repos(export.to_string().as_bytes())?;
+    assert_eq!(store.repo_settings(&repo)?.symlink_paths, ["replacement"]);
+    Ok(())
+}
