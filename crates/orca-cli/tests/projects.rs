@@ -1090,3 +1090,44 @@ fn reads_hooks_only_from_the_registered_group_root() {
         assert!(!run(r, &args).status.success());
     }
 }
+
+#[test]
+fn scanning_a_json_path_on_stdin_preserves_its_literal_name() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("group $(literal) 한글");
+    fs::create_dir(&root).unwrap();
+    let child_repo = root.join("child");
+    assert!(
+        Command::new("git")
+            .args(["init", "--quiet"])
+            .arg(&child_repo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let call = |input: &[u8]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca"))
+            .current_dir(t.path())
+            .env("RUCA_HOME", t.path().join("profile"))
+            .args(["--json", "project", "group", "scan", "--path-stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        cmd.stdin.take().unwrap().write_all(input).unwrap();
+        cmd.wait_with_output().unwrap()
+    };
+    let output = call(&serde_json::to_vec(&root).unwrap());
+    assert!(output.status.success());
+    let data: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        data["result"]["scan"]["repositories"],
+        json!([orca_workspace::canonical_path(&child_repo).unwrap()])
+    );
+    for input in [b"null".as_slice(), br#""""#, br#""x" "y""#] {
+        assert!(!call(input).status.success());
+    }
+}

@@ -24,7 +24,7 @@ ruca doctor --worktree selected
 
 `ruca worktree remove --worktree <경로> --expect-head <전체 SHA>`는 미리 확인한 연결 체크아웃을 제거하고 Git 브랜치는 보존합니다. 기본 체크아웃, 분리된 HEAD, 미커밋·미추적·무시 파일 또는 하위 작업공간이 있으면 중단합니다. 폴더에 있는 파일을 유지하면서 목록에서만 숨기려면 `worktree archive`를 사용합니다.
 
-`ruca project group scan <루트>`로 하위 저장소를 찾고 `ruca project group import --root <루트> --group <이름> <상대경로>...`로 선택한 항목을 가져옵니다. `ruca project group check-hooks GROUP_ID`는 지정된 그룹의 상위 폴더에서 `orca.yaml`의 setup·archive·이슈 명령을 읽습니다. 명령은 실행하지 않습니다. `group move`와 `group update-many`는 같은 로컬 카탈로그를 변경합니다. `ruca repo reorder`에는 전체 프로젝트 경로를 원하는 순서로 지정합니다.
+`ruca project group scan <루트>`로 하위 저장소를 찾고 `ruca project group import --root <루트> --group <이름> <상대경로>...`로 선택한 항목을 가져옵니다. 원격 로그인에서도 ruca를 실행할 수 있으면 `ruca project group scan --environment lab -- /srv/projects`로 같은 검사를 SSH에서 수행합니다. 경로는 표준 입력으로 보내며 로컬 카탈로그에는 쓰지 않습니다. `ruca project group check-hooks GROUP_ID`는 지정된 그룹의 상위 폴더에서 `orca.yaml`의 setup·archive·이슈 명령을 읽습니다. 명령은 실행하지 않습니다. `group move`와 `group update-many`는 같은 로컬 카탈로그를 변경합니다. `ruca repo reorder`에는 전체 프로젝트 경로를 원하는 순서로 지정합니다.
 
 등록한 SSH 환경에서 폴더와 숨김 파일을 보려면 `ruca environment browse lab /work --json`을 실행합니다. 경로를 생략하면 원격 홈을 조회합니다. 원격 Windows에서는 `--windows`로 PowerShell을 선택합니다. 이 명령은 저장된 SSH 로그인과 OpenSSH의 호스트 키를 사용합니다. 한 디렉터리에서 UTF-8 항목 4,096개, 응답 1 MiB까지 읽습니다. 파일 이름에 줄바꿈이 있어도 JSON 항목 하나로 전달합니다.
 

@@ -2,7 +2,7 @@
 
 **앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 0종은 전용 진입점을 찾지 못했고, 81종은 추가 구현이 필요하며, 9종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 81종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
-원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 63개, 동일 이름의 분기가 없는 것은 1,096개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
+원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 65개, 동일 이름의 분기가 없는 것은 1,094개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
 ## 계산 기준
 
@@ -46,7 +46,7 @@
 | 연결 워크트리 생성·보관·복원 | 비앱 | 일부 | 로컬 CLI로 가능하다. 원본의 전체 생성 옵션과 페어링을 통한 변경이 남아 있다. | [원본 RPC 3](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2228) · `crates/orca-cli/tests/workflow.rs` · `crates/orca-workspace/tests/local.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 저장소 복제·초기화·원격 추가와 호스트 설정 | 비앱 | 일부 | 로컬 저장소와 일반 폴더 생성, 대상 검사, HTTPS·SSH·로컬 Git 복제와 등록을 제공한다. 관리 호스트 설치·연결은 남아 있다. | [원본 RPC 10](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2024) · `crates/orca-cli/tests/projects.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 저장소의 sparse 프리셋·기준 ref·훅·이슈 명령 구성 | 비앱 | 일부 | 기준 ref·sparse 프리셋을 저장하고 워크트리에 적용한다. 선택한 체크아웃의 YAML 훅을 읽고 이슈 명령의 프로필·레거시·공유 소스를 구분해 편집·조회한다. 스크립트 가져오기와 전체 실행 정책이 남아 있다. | [원본 RPC 11](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2034) · `crates/orca-cli/tests/projects.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
-| 프로젝트 그룹과 하위 저장소 일괄 관리 | 비앱 | 일부 | 로컬 그룹 생성·중첩·이동·삭제, 일괄 수정, ignore 규칙을 적용하는 하위 저장소 스캔·선택 가져오기가 있다. 그룹에 등록한 상위 경로의 setup·archive·이슈 명령을 실행하지 않고 읽는다. SSH 스캔, 그룹별 훅 실행 정책과 신뢰 설정이 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2015) · `crates/orca-cli/tests/projects.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
+| 프로젝트 그룹과 하위 저장소 일괄 관리 | 비앱 | 일부 | 로컬 그룹 생성·중첩·이동·삭제, 일괄 수정, ignore 규칙을 적용하는 하위 저장소 스캔·선택 가져오기가 있다. 그룹에 등록한 상위 경로의 setup·archive·이슈 명령을 실행하지 않고 읽는다. 저장한 SSH 환경에 ruca가 설치돼 있으면 동일한 ignore 규칙과 상한으로 원격 하위 저장소를 찾는다. 원격 항목 일괄 등록과 그룹별 훅 실행 정책·신뢰 설정이 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2015) · `crates/orca-cli/tests/projects.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 워크트리 계보·준비·종료 관리 | 비앱 | 일부 | 페어링한 런타임과 휴대폰에서 저장된 이름·고정·읽음 상태 및 활성 부모·자식 관계를 조회한다. 로컬에서는 순환을 거부하고 제거 미리보기와 HEAD 검사를 거쳐 깨끗한 연결 워크트리를 제거하고 브랜치를 보존한다. 준비된 루트 인수와 종료 훅은 남아 있다. | [원본 RPC 10](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2227) · `crates/orca-cli/tests/projects.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 리뷰·이슈 URL을 작업공간에 연결하고 역조회 | 비앱 | 일부 | 수동으로 연결한 리뷰·이슈 URL을 정규화하고 프로젝트·워크트리별로 검색한다. 별도 권한의 페어링 조회를 제공한다. 에이전트가 발견한 참조와 선택 상태는 남아 있다. | [원본 RPC 2](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2030) · `crates/orca-cli/tests/projects.rs` · `crates/orca-workspace/src/references.rs` · [orca-host](../crates/orca-host/README.md) |
 | 작업공간 포트 검색·HTTP 확인·프로세스 종료 | 비앱 | 일부 | Unix에서 작업공간의 사용자 소유 TCP 리스너를 찾아 루프백 HTTP 상태를 확인한다. macOS·Linux는 프로세스 식별자를 고정하고 작업공간·포트를 재검사한 뒤 SIGTERM을 보낸다. Windows와 원격 포트 관리는 남아 있다. | [원본 RPC 5](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2221) · `crates/orca-cli/tests/projects.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
@@ -234,7 +234,7 @@
 | `github` | 54 | 0 | 54 | 0 |
 | `gitlab` | 22 | 0 | 22 | 0 |
 | `google` | 43 | 0 | 43 | 0 |
-| `host` | 8 | 3 | 5 | 0 |
+| `host` | 8 | 5 | 3 | 0 |
 | `hostedReview` | 4 | 0 | 4 | 0 |
 | `jira` | 28 | 0 | 28 | 0 |
 | `layout` | 7 | 0 | 7 | 0 |
@@ -280,7 +280,7 @@
 | `workspaceCleanup` | 7 | 0 | 7 | 1 |
 | `workspacePorts` | 5 | 0 | 5 | 0 |
 | `worktree` | 24 | 2 | 22 | 0 |
-| 합계 | 1159 | 63 | 1096 | 77 |
+| 합계 | 1159 | 65 | 1094 | 77 |
 
 ## 재현
 

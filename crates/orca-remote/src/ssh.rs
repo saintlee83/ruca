@@ -95,6 +95,80 @@ fn command(input: &str) -> Result<(Command, String)> {
     Ok((ssh, alias))
 }
 
+fn fixed_command(alias: &str) -> Result<Command> {
+    let (mut ssh, destination) = command(alias)?;
+    ssh.args([
+        "-o",
+        "ClearAllForwardings=yes",
+        "-o",
+        "RemoteCommand=none",
+        "--",
+        &destination,
+    ]);
+    Ok(ssh)
+}
+
+async fn capture(mut ssh: Command, input: &[u8]) -> Result<Vec<u8>> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    const MAX: u64 = 1024 * 1024;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let mut child = ssh
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .context("Start OpenSSH")?;
+        let mut stdin = child.stdin.take().context("OpenSSH stdin")?;
+        stdin.write_all(input).await?;
+        drop(stdin);
+        let mut output = Vec::new();
+        child
+            .stdout
+            .take()
+            .context("OpenSSH stdout")?
+            .take(MAX + 1)
+            .read_to_end(&mut output)
+            .await?;
+        anyhow::ensure!(output.len() as u64 <= MAX, "Remote response exceeds 1 MiB");
+        anyhow::ensure!(
+            child.wait().await?.success(),
+            "OpenSSH or the remote command failed"
+        );
+        Ok(output)
+    })
+    .await
+    .context("SSH command timed out")?
+}
+
+/// Run ruca's bounded, read-only repository scan on the owner's saved SSH destination.
+pub async fn scan_group(alias: &str, path: &str) -> Result<orca_workspace::groups::Scan> {
+    anyhow::ensure!(
+        !path.is_empty() && path.len() <= 8192 && !path.contains('\0'),
+        "Invalid remote scan path"
+    );
+    let mut ssh = fixed_command(alias)?;
+    ssh.args(["ruca", "--json", "project", "group", "scan", "--path-stdin"]);
+    let out=capture(ssh,&serde_json::to_vec(path)?).await
+        .context("Check the SSH host key and login, remote directory and installed ruca CLI with --path-stdin support")?;
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        ok: bool,
+        result: ScanResult,
+    }
+    #[derive(serde::Deserialize)]
+    struct ScanResult {
+        scan: orca_workspace::groups::Scan,
+    }
+    let reply: Reply = serde_json::from_slice(&out).context("Invalid remote ruca scan response")?;
+    anyhow::ensure!(
+        reply.ok && reply.result.scan.repositories.len() <= 100,
+        "Invalid remote repository scan"
+    );
+    Ok(reply.result.scan)
+}
+
 pub(crate) async fn connect(alias: &str, offer: Offer) -> Result<Connection<Tunnel>> {
     let (mut ssh, alias) = command(alias)?;
     let target = stdio_tunnel::loopback_target(&offer)?;

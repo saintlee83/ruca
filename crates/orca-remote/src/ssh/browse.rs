@@ -1,12 +1,9 @@
 //! Browse a selected host with a fixed command; the requested path is supplied over stdin.
-use super::command;
+use super::{capture, fixed_command};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
-use std::{process::Stdio, time::Duration};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const MAX_OUTPUT: u64 = 1024 * 1024;
 const LIMIT: usize = 4096;
 const MARKER: &[u8] = b"ruca-dir-v1";
 const POSIX: &str = r#"sh -c 'IFS= read -r path || exit 2
@@ -93,15 +90,7 @@ pub async fn browse(alias: &str, path: &str, windows: bool) -> Result<Listing> {
         !path.is_empty() && path.len() <= 8192 && !path.contains(['\0', '\r', '\n']),
         "Supply a directory path on one line"
     );
-    let (mut ssh, destination) = command(alias)?;
-    ssh.args([
-        "-o",
-        "ClearAllForwardings=yes",
-        "-o",
-        "RemoteCommand=none",
-        "--",
-        &destination,
-    ]);
+    let mut ssh = fixed_command(alias)?;
     if windows {
         let bytes: Vec<_> = WINDOWS.encode_utf16().flat_map(u16::to_le_bytes).collect();
         ssh.args([
@@ -115,18 +104,10 @@ pub async fn browse(alias: &str, path: &str, windows: bool) -> Result<Listing> {
     } else {
         ssh.arg(POSIX);
     }
-    tokio::time::timeout(Duration::from_secs(15),async {
-        let mut child=ssh.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn().context("Start OpenSSH")?;
-        let mut stdin=child.stdin.take().context("OpenSSH stdin")?;
-        stdin.write_all(path.as_bytes()).await?;
-        stdin.write_all(b"\n").await?;
-        drop(stdin);
-        let mut output=Vec::new();
-        child.stdout.take().context("OpenSSH stdout")?.take(MAX_OUTPUT+1).read_to_end(&mut output).await?;
-        ensure!(output.len() as u64<=MAX_OUTPUT,"SSH directory listing exceeds 1 MiB");
-        ensure!(child.wait().await?.success(),"SSH directory listing failed; check the host key, login, path and remote operating system");
-        parse(&output,windows)
-    }).await.context("SSH directory listing timed out")?
+    let mut line = path.as_bytes().to_vec();
+    line.push(b'\n');
+    let output=capture(ssh, &line).await.context("Could not list the SSH directory; check the host key, login, path and remote operating system")?;
+    parse(&output, windows)
 }
 
 #[cfg(test)]

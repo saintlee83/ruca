@@ -33,7 +33,7 @@ pub struct Update {
     pub color: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Scan {
     pub root: PathBuf,
     pub repositories: Vec<PathBuf>,

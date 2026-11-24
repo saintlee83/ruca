@@ -609,6 +609,15 @@ fn resolve_workspace(store: &Store, selector: &Path) -> io::Result<(Project, Wor
     Ok((project, workspace))
 }
 
+fn ssh_target(store: &Store, name: &str) -> io::Result<String> {
+    store
+        .environments()?
+        .remove(name)
+        .ok_or_else(|| io::Error::other("Unknown environment"))?
+        .ssh
+        .ok_or_else(|| io::Error::other("Select an environment with an SSH login"))
+}
+
 fn account_checkout(store: &Store, worktree: Option<&Path>) -> io::Result<PathBuf> {
     let Some(selector) = worktree else {
         return Ok(PathBuf::from("."));
@@ -748,12 +757,7 @@ fn run(cli: Cli) -> io::Result<i32> {
                 path,
                 windows,
             } => {
-                let alias = store
-                    .environments()?
-                    .remove(&name)
-                    .ok_or_else(|| io::Error::other("Unknown environment"))?
-                    .ssh
-                    .ok_or_else(|| io::Error::other("Select an environment with an SSH login"))?;
+                let alias = ssh_target(&store, &name)?;
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?;
