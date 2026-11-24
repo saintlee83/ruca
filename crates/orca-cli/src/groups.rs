@@ -8,6 +8,10 @@ use std::{io, path::PathBuf};
 #[derive(Subcommand)]
 pub enum Action {
     List,
+    /// Read the setup and archive hooks configured at the registered group root.
+    CheckHooks {
+        id: String,
+    },
     Create {
         name: String,
         #[arg(long)]
@@ -105,6 +109,15 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
         Action::Delete { id } => {
             store.delete_group(&id)?;
             super::print(json, "deleted", &id, [&id])
+        }
+        Action::CheckHooks { id } => {
+            let hooks = store.group_hooks(&id)?;
+            super::print(
+                json,
+                "hooks",
+                &hooks,
+                [serde_json::to_string_pretty(&hooks)?],
+            )
         }
         Action::Scan { path } => {
             let result = scan_nested(&path)?;

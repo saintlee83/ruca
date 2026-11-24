@@ -1047,3 +1047,46 @@ fn saved_folder_list_and_path_status_survive_archival_and_missing_directories() 
             .success()
     );
 }
+
+#[test]
+fn reads_hooks_only_from_the_registered_group_root() {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    fs::create_dir(r.join("umbrella")).unwrap();
+    let group = ok(
+        r,
+        &[
+            "project", "group", "create", "Umbrella", "--path", "umbrella",
+        ],
+    );
+    let id = group["group"]["id"].as_str().unwrap();
+    let args = ["project", "group", "check-hooks", id];
+    assert!(ok(r, &args)["hooks"]["setup"].is_null());
+    let yaml = r.join("umbrella/orca.yaml");
+    fs::write(&yaml,"scripts:\n  setup: touch should-not-run\n  archive: echo archive\nissueCommand: echo issue\n").unwrap();
+    let hooks = &ok(r, &args)["hooks"];
+    assert_eq!(hooks["setup"]["content"], "touch should-not-run");
+    assert_eq!(hooks["archive"]["content"], "echo archive");
+    assert_eq!(hooks["issueCommand"]["content"], "echo issue");
+    assert!(!r.join("umbrella/should-not-run").exists() && !r.join("should-not-run").exists());
+    let unbound = ok(r, &["project", "group", "create", "Logical"]);
+    assert!(
+        !run(
+            r,
+            &[
+                "project",
+                "group",
+                "check-hooks",
+                unbound["group"]["id"].as_str().unwrap()
+            ]
+        )
+        .status
+        .success()
+    );
+    #[cfg(unix)]
+    {
+        fs::rename(r.join("umbrella"), r.join("moved")).unwrap();
+        std::os::unix::fs::symlink(r.join("moved"), r.join("umbrella")).unwrap();
+        assert!(!run(r, &args).status.success());
+    }
+}

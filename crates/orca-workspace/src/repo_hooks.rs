@@ -80,6 +80,32 @@ fn command(source: &'static str, value: Option<String>) -> io::Result<Option<Com
     }))
 }
 impl Store {
+    pub fn group_hooks(&self, id: &str) -> io::Result<Hooks> {
+        let path = self
+            .groups()?
+            .into_iter()
+            .find(|g| g.id == id)
+            .and_then(|g| g.parent_path)
+            .ok_or_else(|| invalid("Choose a registered project group with a local parent path"))?;
+        if !path.is_absolute() {
+            return Err(invalid("Expected an absolute group path"));
+        }
+        let root = path
+            .ancestors()
+            .last()
+            .ok_or_else(|| invalid("Invalid group root"))?;
+        let mut dir = Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+        for component in path.strip_prefix(root).map_err(io::Error::other)?.iter() {
+            dir = dir.open_dir_nofollow(component)?;
+        }
+        let cfg = config(&dir)?;
+        Ok(Hooks {
+            setup: command("orca.yaml", cfg.scripts.setup)?,
+            archive: command("orca.yaml", cfg.scripts.archive)?,
+            issue_command: command("orca.yaml", cfg.issue_command)?,
+        })
+    }
+
     pub fn repo_hooks(&self, project: &Project, target: Option<&Path>) -> io::Result<Hooks> {
         self.repo_settings(&project.path)?;
         let primary = Dir::open_ambient_dir(&project.path, cap_std::ambient_authority())?;
