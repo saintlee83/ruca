@@ -9,10 +9,7 @@ use orca_artifacts::{
 use orca_workspace::{Project, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    io,
-    path::{Path, PathBuf},
-};
+use std::{io, path::PathBuf};
 
 pub(crate) const WRITE: [&str; 3] = ["artifacts.publish", "artifacts.share", "artifacts.update"];
 pub(crate) fn managed(method: &str) -> bool {
@@ -47,11 +44,7 @@ impl Grants {
     pub(crate) fn enabled(&self) -> bool {
         !self.0.is_empty()
     }
-    pub(crate) fn open(
-        store: &Store,
-        args: &[String],
-        credentials: &[Option<&Path>],
-    ) -> Result<Self> {
+    pub(crate) fn open(store: &Store, args: &[String]) -> Result<Self> {
         ensure!(
             args.len().is_multiple_of(4) && args.len() <= 4 * 32,
             "Choose up to 32 artifact publishing grants"
@@ -70,7 +63,6 @@ impl Grants {
                 .parse::<u32>()
                 .context("Choose a positive link lifetime in seconds")?;
             let shares = Shares::open(store, &[PathBuf::from(path)])?;
-            files::validate_edits(&shares.0, store, credentials)?;
             let share = shares
                 .0
                 .into_iter()

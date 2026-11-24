@@ -199,6 +199,12 @@ impl Publication {
         if condition.or(self.initial.as_deref()) != Some(prior.condition.as_str()) {
             return Err(conflict());
         }
+        let expects_link = matches!(
+            action,
+            PublicationAction::Publish(_)
+                | PublicationAction::Share(_)
+                | PublicationAction::Update(_)
+        );
         let created = prior.link.is_none();
         let create_new = matches!(action, PublicationAction::Share(_))
             || (created && matches!(action, PublicationAction::Publish(_)));
@@ -228,18 +234,23 @@ impl Publication {
                     Some(old) => self.db.update_in(&tx, &old.slug, old.revision, &doc)?,
                     None => self.db.publish_in(&tx, &self.source, &doc)?,
                 };
-                self.db.share_in(
-                    &tx,
-                    &m.slug,
-                    m.revision,
-                    &self.origin,
-                    self.seconds,
-                    &self.registration,
-                )?;
+                if create_new || created {
+                    self.db.share_in(
+                        &tx,
+                        &m.slug,
+                        m.revision,
+                        &self.origin,
+                        self.seconds,
+                        &self.registration,
+                    )?;
+                }
             }
         }
-        let result = self.view(&tx, None)?;
         active()?;
+        let result = self.view(&tx, None)?;
+        if expects_link && result.link.is_none() {
+            return Err(conflict());
+        }
         tx.commit().map_err(sql)?;
         Ok((created, result))
     }

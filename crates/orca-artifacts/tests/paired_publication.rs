@@ -174,3 +174,32 @@ fn an_expired_link_cannot_authorize_an_update_or_reuse_its_slug_on_publish() {
     assert_ne!(fresh.metadata.unwrap().slug, first.metadata.unwrap().slug);
     assert_ne!(fresh.link.unwrap().share_url, first.link.unwrap().share_url);
 }
+
+#[test]
+fn expiry_during_a_live_update_rolls_back_without_reissuing_the_link() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let owner = || Artifacts::at(home.path(), root.path()).unwrap();
+    let g = Publication::open(
+        owner(),
+        "notes",
+        &uuid::Uuid::new_v4().to_string(),
+        PublicOrigin::parse("http://127.0.0.1").unwrap(),
+        1,
+    )
+    .unwrap();
+    let (_, live) = g.apply(A::Publish(doc("first")), None, || Ok(())).unwrap();
+    let first = Cell::new(true);
+    let update = g.apply(A::Update(doc("late")), Some(&live.condition), || {
+        if !first.replace(false) {
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+        }
+        Ok(())
+    });
+    assert!(update.is_err());
+    assert_eq!(
+        owner().show(&live.metadata.unwrap().slug).unwrap().revision,
+        1
+    );
+    assert!(g.status(None).unwrap().link.is_none());
+}

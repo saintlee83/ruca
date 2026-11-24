@@ -2115,6 +2115,7 @@ async fn serve_host(
     )?;
     let files = shares::Shares::open(&store, &args.share_files)?;
     let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;
+    let artifact_publishers = artifacts::publish::Grants::open(&store, &args.manage_artifact)?;
     let mut git = git_inspection::Grants::open(&store, &args.share_git)?;
     let edits = shares::Shares::open(&store, &args.edit_files)?;
     let uploads = shares::Shares::open(&store, &args.upload_files)?;
@@ -2125,8 +2126,6 @@ async fn serve_host(
     credentials.extend(pending_ssh.credentials().map(Some));
     credentials.extend(ssh_moves.credentials().map(Some));
     let credentials = credentials.as_slice();
-    let artifact_publishers =
-        artifacts::publish::Grants::open(&store, &args.manage_artifact, credentials)?;
     let cleanup =
         git_inspection::cleanup::Grants::open(&store, &args.share_cleanup_worktree, credentials)?;
     let folders = folders::Grants::open(

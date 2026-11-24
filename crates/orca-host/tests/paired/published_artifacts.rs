@@ -191,7 +191,8 @@ async fn publishing_raw_contract_requires_current_source_grant_and_condition() -
     let root = tempdir()?;
     let project = Store::new(home.path().into());
     project.add_as(root.path(), ProjectKind::Folder)?;
-    let runtime = home.path().join("link");
+    // The publisher accepts inline client bytes only, even when a pairing file is inside the worktree.
+    let runtime = root.path().join("link");
     let mobile = home.path().join("mobile");
     let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
     command.arg("--manage-artifact").arg(root.path()).args([
