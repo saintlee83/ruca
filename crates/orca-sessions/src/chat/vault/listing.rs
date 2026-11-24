@@ -75,14 +75,7 @@ impl Chats {
             }
         }
         let host = req.execution_host_id.as_deref().unwrap_or("local");
-        let scopes: Vec<_> = req
-            .scope_paths
-            .iter()
-            .map(Path::new)
-            .filter(|p| {
-                p.is_absolute() && !p.components().any(|c| c == std::path::Component::ParentDir)
-            })
-            .collect();
+        let scopes = scope_directories(&req.scope_paths);
         let grants = grants.map(serde_json::to_string).transpose()?;
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
         let mut list = tx.prepare(LIST).map_err(db_err)?;
@@ -103,7 +96,7 @@ impl Chats {
             let cwd = PathBuf::from(serde_json::from_slice::<OsString>(
                 &r.get::<_, Vec<u8>>(3).map_err(db_err)?,
             )?);
-            if !scopes.iter().any(|s| cwd.starts_with(s)) {
+            if !scopes.iter().any(|s| scope_path(&cwd).starts_with(s)) {
                 if req.scope_only && !req.scope_paths.is_empty() {
                     continue;
                 }

@@ -48,13 +48,7 @@ fn matching_cwds(db: &Connection, scopes: &[String]) -> io::Result<Option<String
     if scopes.is_empty() {
         return Ok(None);
     }
-    let dirs: Vec<_> = scopes
-        .iter()
-        .map(Path::new)
-        .filter(|p| {
-            p.is_absolute() && !p.components().any(|c| c == std::path::Component::ParentDir)
-        })
-        .collect();
+    let dirs = scope_directories(scopes);
     let mut stmt = db
         .prepare("SELECT DISTINCT cwd FROM chats")
         .map_err(db_err)?;
@@ -63,7 +57,10 @@ fn matching_cwds(db: &Connection, scopes: &[String]) -> io::Result<Option<String
     while let Some(row) = rows.next().map_err(db_err)? {
         let blob: Vec<u8> = row.get(0).map_err(db_err)?;
         let path: OsString = serde_json::from_slice(&blob)?;
-        if dirs.iter().any(|d| Path::new(&path).starts_with(d)) {
+        if dirs
+            .iter()
+            .any(|d| scope_path(Path::new(&path)).starts_with(d))
+        {
             allowed.push(String::from_utf8(blob).map_err(io::Error::other)?);
         }
     }

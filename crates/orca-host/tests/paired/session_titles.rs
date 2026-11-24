@@ -3,10 +3,22 @@ use orca_sessions::{Store as Sessions, chat::Provider};
 use serde_json::json;
 use uuid::Uuid;
 
+fn history_tempdir() -> std::io::Result<tempfile::TempDir> {
+    let temp = tempfile::Builder::new();
+    #[cfg(unix)]
+    let mut temp = temp;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temp.permissions(fs::Permissions::from_mode(0o700));
+    }
+    temp.tempdir()
+}
+
 #[tokio::test]
 async fn session_titles_use_only_granted_chats_and_treat_transcript_hints_as_untrusted()
 -> Result<()> {
-    let data = tempdir()?;
+    let data = history_tempdir()?;
     let profile = data.path().join("profile");
     let chats = Sessions::at(&profile)?.chats()?;
     let import = |file_name: &str, prompt: &str| -> Result<_> {
@@ -64,7 +76,7 @@ async fn session_titles_use_only_granted_chats_and_treat_transcript_hints_as_unt
 
 #[tokio::test]
 async fn session_search_consent_requires_an_independent_write_grant() -> Result<()> {
-    let data = tempdir()?;
+    let data = history_tempdir()?;
     let profile = data.path().join("profile");
     fs::create_dir(&profile)?;
     let mut children = Vec::new();
@@ -153,7 +165,7 @@ async fn session_search_consent_requires_an_independent_write_grant() -> Result<
 #[tokio::test]
 async fn session_search_paginates_once_per_conversation_and_revalidates_scopes_and_cursors()
 -> Result<()> {
-    let data = tempdir()?;
+    let data = history_tempdir()?;
     let home = data.path().join("profile");
     let chats = Sessions::at(&home)?.chats()?;
     let root = data.path().join("workspace");
@@ -278,7 +290,7 @@ async fn session_search_paginates_once_per_conversation_and_revalidates_scopes_a
 
 #[tokio::test]
 async fn session_history_limits_previews_and_tracks_only_the_shared_list() -> Result<()> {
-    let data = tempdir()?;
+    let data = history_tempdir()?;
     let profile = data.path().join("profile");
     let chats = Sessions::at(&profile)?.chats()?;
     let root = data.path().join("project");

@@ -40,4 +40,5 @@ libc = "0.2"
 signal-hook = "0.3"
 
 [target.'cfg(windows)'.dependencies]
+dunce = "1"
 windows-sys = {version = "0.61", features=["Win32_Security_Authorization","Win32_Storage_FileSystem","Win32_System_Threading","Win32_System_JobObjects","Win32_System_Diagnostics_ToolHelp","Win32_System_SystemServices"]}

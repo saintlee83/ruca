@@ -6,6 +6,36 @@ use super::*;
 use rusqlite::Transaction;
 use serde::ser::{Error as _, SerializeSeq};
 
+fn scope_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    #[cfg(target_os = "macos")]
+    for (short, real) in [
+        ("/var", "/private/var"),
+        ("/tmp", "/private/tmp"),
+        ("/etc", "/private/etc"),
+    ] {
+        // Only resolve fixed system links, never a directory supplied by a remote caller.
+        if let Ok(tail) = path.strip_prefix(short)
+            && std::fs::canonicalize(short).is_ok_and(|p| p == Path::new(real))
+        {
+            return Path::new(real).join(tail).into();
+        }
+    }
+    #[cfg(windows)]
+    let path = dunce::simplified(path);
+    path.into()
+}
+
+fn scope_directories(paths: &[String]) -> Vec<std::borrow::Cow<'_, Path>> {
+    paths
+        .iter()
+        .map(Path::new)
+        .filter(|p| {
+            p.is_absolute() && !p.components().any(|c| c == std::path::Component::ParentDir)
+        })
+        .map(scope_path)
+        .collect()
+}
+
 #[derive(Serialize)]
 pub struct Hit {
     pub chat: Uuid,
