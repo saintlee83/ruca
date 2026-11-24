@@ -113,7 +113,7 @@ pub struct Chats {
 
 impl Store {
     pub fn chats(&self) -> io::Result<Chats> {
-        let db = connect(&self.root.join("chats.sqlite3"), true)?;
+        let mut db = connect(&self.root.join("chats.sqlite3"), true)?;
         // Two first-time openers may both hold a read lock while trying to switch to WAL.
         // SQLite can return BUSY immediately during that upgrade, bypassing busy_timeout.
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -129,7 +129,36 @@ impl Store {
                 Err(e) => return Err(db_err(e)),
             }
         }
-        db.execute_batch("
+        initialize_schema(&mut db)?;
+        Ok(Chats {
+            db,
+            store: self.clone(),
+        })
+    }
+}
+// Earlier releases created chat tables without setting user_version.
+const CHAT_SCHEMA_VERSION: i64 = 1;
+fn initialize_schema(db: &mut Connection) -> io::Result<()> {
+    let version = |db: &Connection| {
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .map_err(db_err)
+    };
+    if version(db)? == CHAT_SCHEMA_VERSION {
+        return Ok(());
+    }
+    let schema = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_err)?;
+    match version(&schema)? {
+        CHAT_SCHEMA_VERSION => return Ok(()),
+        0 => (),
+        _ => {
+            return Err(invalid(
+                "This chat database was created by a different schema version",
+            ));
+        }
+    }
+    schema.execute_batch("
           CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, cwd BLOB NOT NULL, provider TEXT NOT NULL, thread TEXT, created INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS turns(number INTEGER PRIMARY KEY, chat TEXT NOT NULL, session TEXT NOT NULL UNIQUE, prompt TEXT NOT NULL,
           state TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', error TEXT, created INTEGER NOT NULL);
@@ -163,22 +192,21 @@ impl Store {
           CREATE INDEX IF NOT EXISTS bot_tasks ON bot_work(bot,created);
           CREATE INDEX IF NOT EXISTS chat_turns ON turns(chat,number);
           CREATE UNIQUE INDEX IF NOT EXISTS single_turn ON turns(chat) WHERE state IN ('queued','running');").map_err(db_err)?;
-        accounts::initialize(&db).map_err(db_err)?;
-        schedule::initialize(&db).map_err(db_err)?;
-        config::initialize(&db).map_err(db_err)?;
-        groups::initialize(&db).map_err(db_err)?;
-        gates::initialize(&db).map_err(db_err)?;
-        runs::initialize(&db).map_err(db_err)?;
-        items::initialize(&db).map_err(db_err)?;
-        memory::initialize(&db).map_err(db_err)?;
-        attachments::schema(&db)?;
-        queued::schema(&db)?;
-        options::schema(&db)?;
-        Ok(Chats {
-            db,
-            store: self.clone(),
-        })
-    }
+    accounts::initialize(&schema).map_err(db_err)?;
+    schedule::initialize(&schema).map_err(db_err)?;
+    config::initialize(&schema).map_err(db_err)?;
+    groups::initialize(&schema).map_err(db_err)?;
+    gates::initialize(&schema).map_err(db_err)?;
+    runs::initialize(&schema).map_err(db_err)?;
+    items::initialize(&schema).map_err(db_err)?;
+    memory::initialize(&schema).map_err(db_err)?;
+    attachments::schema(&schema)?;
+    queued::schema(&schema)?;
+    options::schema(&schema)?;
+    schema
+        .pragma_update(None, "user_version", CHAT_SCHEMA_VERSION)
+        .map_err(db_err)?;
+    schema.commit().map_err(db_err)
 }
 impl Chats {
     pub fn create(&self, cwd: &Path, provider: Provider) -> io::Result<Uuid> {
@@ -797,6 +825,41 @@ impl Chats {
                 "provider ended before confirming the turn and session ID",
             ));
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    #[test]
+    fn incomplete_schema_upgrades_roll_back_and_newer_databases_stay_intact() -> io::Result<()> {
+        let mut db = Connection::open_in_memory().map_err(db_err)?;
+        db.execute_batch("CREATE TABLE turns(unrelated TEXT);")
+            .map_err(db_err)?;
+        assert!(initialize_schema(&mut db).is_err());
+        let chats: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='chats')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        assert!(!chats);
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .map_err(db_err)?,
+            0
+        );
+        db.pragma_update(None, "user_version", CHAT_SCHEMA_VERSION + 1)
+            .map_err(db_err)?;
+        assert!(initialize_schema(&mut db).is_err());
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .map_err(db_err)?,
+            CHAT_SCHEMA_VERSION + 1
+        );
         Ok(())
     }
 }

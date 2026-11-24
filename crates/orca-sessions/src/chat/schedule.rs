@@ -34,21 +34,12 @@ struct Claim {
     prompt: String,
 }
 
-pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    let schema = |db: &Connection| {
-        // A SQL read observes schema changes made by a concurrent first-time opener.
-        db.query_row(
-            "SELECT count(*),count(*) FILTER (WHERE name='expression')
-             FROM pragma_table_info('bot_schedules')",
-            [],
-            |row| Ok((row.get::<_, i64>(0)? > 0, row.get::<_, i64>(1)? > 0)),
-        )
-    };
-    if schema(db)?.1 {
-        return Ok(());
-    }
-    let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
-    let (legacy, current) = schema(&tx)?;
+pub(super) fn initialize(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    let (legacy,current) = tx.query_row(
+        "SELECT count(*),count(*) FILTER (WHERE name='expression') FROM pragma_table_info('bot_schedules')",
+        [],
+        |row| Ok((row.get::<_, i64>(0)? > 0, row.get::<_, i64>(1)? > 0)),
+    )?;
     if !current {
         if legacy {
             tx.execute_batch("ALTER TABLE bot_schedules RENAME TO interval_schedules_v1;")?;
@@ -69,7 +60,7 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
         }
         tx.execute_batch("CREATE INDEX schedules_due ON bot_schedules(enabled,next_ms);")?;
     }
-    tx.commit()
+    Ok(())
 }
 
 enum Cadence {
@@ -391,8 +382,10 @@ mod tests {
             CREATE TABLE scheduled_work(schedule TEXT,slot INTEGER,chat TEXT);
             INSERT INTO bot_schedules VALUES('job','bot','notes','snapshot',1000,11000,1,10000);
             INSERT INTO scheduled_work VALUES('job',10000,'chat');").unwrap();
-        initialize(&db).unwrap();
-        initialize(&db).unwrap();
+        let tx = db.unchecked_transaction().unwrap();
+        initialize(&tx).unwrap();
+        initialize(&tx).unwrap();
+        tx.commit().unwrap();
         let row = db
             .query_row(
                 "SELECT interval_ms,next_ms,created,enabled,expression,timezone,sw.chat
