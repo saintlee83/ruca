@@ -112,12 +112,20 @@ impl Options {
                     },
                     |url| store.count_created_review(url),
                 )?;
-                print(
-                    json,
-                    "stack",
-                    &result,
-                    [serde_json::to_string_pretty(&result)?],
-                )?;
+                if json && !result.complete {
+                    use std::io::Write;
+                    let mut output = io::stdout().lock();
+                    let response = serde_json::json!({"ok":false,"error":{"message":"Review stack stopped before completion"},"result":{"stack":result}});
+                    serde_json::to_writer(&mut output, &response)?;
+                    writeln!(output)?;
+                } else {
+                    print(
+                        json,
+                        "stack",
+                        &result,
+                        [serde_json::to_string_pretty(&result)?],
+                    )?;
+                }
                 return Ok(if result.complete { 0 } else { 1 });
             }
             Action::Create {
