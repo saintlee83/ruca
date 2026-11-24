@@ -605,24 +605,15 @@ fn total(
     if diff.deltas().len() > MAX_ROWS {
         return Err(());
     }
-    let mut added_link = false;
-    let mut removed_link = false;
-    for d in diff.deltas() {
-        let a = d.old_file();
-        let b = d.new_file();
-        let old = a.mode() == git2::FileMode::Commit;
-        let new = b.mode() == git2::FileMode::Commit;
-        if old != new {
-            if !a.id().is_zero() && !b.id().is_zero() {
-                return Err(());
-            }
-            added_link |= new;
-            removed_link |= old;
+    for delta in diff.deltas() {
+        let a = delta.old_file();
+        let b = delta.new_file();
+        if (a.mode() == git2::FileMode::Commit) != (b.mode() == git2::FileMode::Commit)
+            && !a.id().is_zero()
+            && !b.id().is_zero()
+        {
+            return Err(());
         }
-    }
-    // A whole-link move may be represented as a zero-line rename by Git -M.
-    if added_link && removed_link {
-        return Err(());
     }
     let mut rename_bytes = 0usize;
     let odb = repo.odb().map_err(|_| ())?;
@@ -647,9 +638,6 @@ fn total(
         let a = delta.old_file();
         let b = delta.new_file();
         if a.mode() == git2::FileMode::Commit || b.mode() == git2::FileMode::Commit {
-            if delta.status() == git2::Delta::Renamed {
-                return Err(());
-            }
             continue;
         }
         let name = b

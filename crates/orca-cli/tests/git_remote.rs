@@ -583,6 +583,57 @@ fn submodule_status_expands_the_commit_range_and_unstaged_inner_changes() {
     for path in ["modules", "../inner", ".git", "file"] {
         assert!(!repo.run(&["submodule-status", path]).status.success());
     }
+    git(
+        &repo.local,
+        &["rm", "-q", "--cached", "-f", "modules/example"],
+    );
+    git(
+        &repo.local,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            sub.to_str().unwrap(),
+            "modules/other",
+        ],
+    );
+    let both = || {
+        repo.result(&[
+            "status",
+            "--submodule",
+            "modules/example",
+            "--submodule",
+            "modules/other",
+            "--branch-line-total-merge-base",
+            &base,
+        ])["status"]
+            .clone()
+    };
+    let other = repo.local.join("modules/other");
+    let measured = git(&repo.local, &["diff", "-M", "--numstat", &base]);
+    assert!(
+        measured.lines().any(|s| s == "0\t1\tmodules/example")
+            && measured.lines().any(|s| s == "1\t0\tmodules/other")
+    );
+    assert_eq!(both()["branchLineTotal"]["removed"], 1);
+    let old_tip = git(&source, &["rev-parse", "HEAD"]);
+    let new_tip = git(&sub, &["rev-parse", "HEAD"]);
+    let has_rename = || {
+        git(&repo.local, &["diff", "-M", "--name-status", &base])
+            .lines()
+            .any(|s| s.starts_with("R100\t"))
+    };
+    git(&other, &["checkout", "-q", &old_tip]);
+    assert!(!has_rename());
+    assert_eq!(both()["branchLineTotal"]["removed"], 1);
+    git(&repo.local, &["add", "modules/other"]);
+    assert!(has_rename());
+    assert_eq!(both()["branchLineTotal"]["removed"], 0);
+    git(&other, &["checkout", "-q", &new_tip]);
+    assert!(!has_rename());
+    assert_eq!(both()["branchLineTotal"]["removed"], 1);
 }
 
 #[test]

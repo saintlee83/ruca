@@ -188,26 +188,67 @@ enum Ignore {
     Dirty,
     All,
 }
+#[derive(Default)]
+struct Move {
+    sources: Vec<String>,
+    destinations: Vec<String>,
+}
+struct MeasuredPointer {
+    before: Option<Oid>,
+    after: Option<Oid>,
+    ignored: bool,
+}
+
 pub struct Baseline<'r> {
     base: String,
     tree: Option<git2::Tree<'r>>,
     complete: bool,
-    extra: lines::Total,
+    moves: BTreeMap<Oid, Move>,
+    pointers: BTreeMap<String, MeasuredPointer>,
 }
 impl<'r> Baseline<'r> {
     pub fn from_view(parent: &'r Repository, view: &Value) -> Option<Self> {
         let base = view["branchLineTotal"]["mergeBase"].as_str()?;
+        let tree = lines::base_tree(parent, base).ok();
+        let moves = tree
+            .as_ref()
+            .and_then(|tree| Self::possible_moves(parent, tree));
         Some(Self {
             base: base.into(),
-            tree: lines::base_tree(parent, base).ok(),
-            complete: true,
-            extra: Default::default(),
+            complete: moves.is_some(),
+            tree,
+            moves: moves.unwrap_or_default(),
+            pointers: BTreeMap::new(),
         })
     }
-    fn record(&mut self, name: &str, cached: Option<Oid>, tip: Option<Oid>, ignore: &Ignore) {
-        if *ignore == Ignore::All {
-            return;
+    fn possible_moves(parent: &Repository, tree: &git2::Tree<'_>) -> Option<BTreeMap<Oid, Move>> {
+        let d = parent.diff_tree_to_index(Some(tree), None, None).ok()?;
+        if d.deltas().len() > MAX_ROWS {
+            return None;
         }
+        let mut moves: BTreeMap<Oid, Move> = BTreeMap::new();
+        for entry in d.deltas() {
+            let a = entry.old_file();
+            let b = entry.new_file();
+            if a.mode() == git2::FileMode::Commit && b.id().is_zero() {
+                moves
+                    .entry(a.id())
+                    .or_default()
+                    .sources
+                    .push(a.path()?.to_str()?.to_owned());
+            }
+            if b.mode() == git2::FileMode::Commit && a.id().is_zero() {
+                moves
+                    .entry(b.id())
+                    .or_default()
+                    .destinations
+                    .push(b.path()?.to_str()?.to_owned());
+            }
+        }
+        moves.retain(|_, p| !p.sources.is_empty() && !p.destinations.is_empty());
+        Some(moves)
+    }
+    fn record(&mut self, name: &str, cached: Option<Oid>, tip: Option<Oid>, ignore: &Ignore) {
         let Some(tree) = &self.tree else {
             self.complete = false;
             return;
@@ -224,17 +265,62 @@ impl<'r> Baseline<'r> {
             self.complete = false;
             return;
         }
-        let after = cached.and(tip);
-        if before != after {
-            self.extra.pointer(name, before.is_some(), after.is_some());
-        }
+        self.pointers.insert(
+            name.into(),
+            MeasuredPointer {
+                before,
+                after: cached.and(tip),
+                ignored: *ignore == Ignore::All,
+            },
+        );
     }
-    fn apply(self, view: &mut Value) {
-        if self.complete && self.tree.is_some() {
-            self.extra.merge(&mut view["branchLineTotal"]);
+    fn counts(mut self) -> Option<lines::Total> {
+        if !self.complete {
+            return None;
+        }
+        for (id, pair) in self.moves {
+            let mut same = Vec::new();
+            for name in &pair.destinations {
+                let entry = self.pointers.get(name)?;
+                if !entry.ignored && entry.after == Some(id) {
+                    same.push(name);
+                }
+            }
+            if same.is_empty() {
+                continue;
+            }
+            // Git -M first pairs equal staged IDs. A changed final checkout breaks the
+            // pairing. A single still-identical and authorized pair contributes 0/0.
+            let mut source = Vec::new();
+            for name in &pair.sources {
+                if !self.pointers.get(name)?.ignored {
+                    source.push(name);
+                }
+            }
+            if source.is_empty() {
+                continue;
+            }
+            if source.len() != 1 || same.len() != 1 {
+                return None;
+            }
+            self.pointers.remove(source[0]);
+            self.pointers.remove(same[0]);
+        }
+        let mut sum = lines::Total::default();
+        for (name, data) in self.pointers {
+            if !data.ignored && data.before != data.after {
+                sum.pointer(&name, data.before.is_some(), data.after.is_some());
+            }
+        }
+        Some(sum)
+    }
+    fn apply(self, report: &mut Value) {
+        let base = self.base.clone();
+        if let Some(sum) = self.counts() {
+            sum.merge(&mut report["branchLineTotal"]);
         } else {
-            view.as_object_mut().unwrap().remove("branchLineTotal");
-            view["branchLineTotalUnavailable"] = self.base.into();
+            report.as_object_mut().unwrap().remove("branchLineTotal");
+            report["branchLineTotalUnavailable"] = base.into();
         }
     }
 }
