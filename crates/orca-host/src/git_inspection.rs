@@ -8,7 +8,7 @@ mod status;
 mod upstream;
 use crate::shares::{DENIED, Fault, INVALID, Share, Shares};
 use anyhow::{Result, ensure};
-use git2::{BranchType, ErrorCode, Oid, Repository, RepositoryOpenFlags};
+use git2::{BranchType, Oid, Repository, RepositoryOpenFlags};
 use history::{Snapshot, history};
 use objects::{blame, commit_diff};
 use orca_workspace::{ProjectKind, Store, canonical_path};
@@ -268,32 +268,10 @@ fn oid(repo: &Repository, s: &str) -> Result<Oid, Fault> {
 }
 
 fn current(repo: &Repository) -> Result<Option<String>, Fault> {
-    let head = repo.find_reference("HEAD").map_err(|_| BAD)?;
-    Ok(head
-        .symbolic_target()
-        .map_err(|_| BAD)?
-        .and_then(|s| s.strip_prefix("refs/heads/"))
-        .map(str::to_owned))
+    orca_workspace::index::status::current(repo).map_err(|_| BAD)
 }
 fn head_id(repo: &Repository) -> Result<Option<Oid>, Fault> {
-    match repo.head() {
-        Ok(h) => Ok(Some(h.peel_to_commit().map_err(|_| BAD)?.id())),
-        Err(e) if e.code() == ErrorCode::UnbornBranch => Ok(None),
-        Err(_) => Err(BAD),
-    }
-}
-fn upstream(repo: &Repository, branch: Option<&str>, head: Option<Oid>) -> Result<Value, Fault> {
-    if let (Some(branch), Some(head)) = (branch, head)
-        && let Ok(local) = repo.find_branch(branch, BranchType::Local)
-        && let Ok(tracking) = local.upstream()
-        && let Some(tip) = tracking.get().target()
-    {
-        let (ahead, behind) = repo.graph_ahead_behind(head, tip).map_err(|_| BAD)?;
-        return Ok(
-            json!({"hasUpstream":true,"upstreamName":tracking.name().map_err(|_|BAD)?.unwrap_or(""),"ahead":ahead,"behind":behind}),
-        );
-    }
-    Ok(json!({"hasUpstream":false,"ahead":0,"behind":0}))
+    orca_workspace::index::status::head_id(repo).map_err(|_| BAD)
 }
 fn branches(repo: &Repository) -> Answer {
     let current = current(repo)?;

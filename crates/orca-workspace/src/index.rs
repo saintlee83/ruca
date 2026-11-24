@@ -7,6 +7,8 @@ pub mod local_files;
 pub mod remote;
 pub mod scoped;
 pub mod stack;
+#[cfg(feature = "git-inspection")]
+pub mod status;
 pub mod submodule;
 use super::{canonical_path, git, invalid};
 use std::{

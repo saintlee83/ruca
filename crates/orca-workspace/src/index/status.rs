@@ -1,0 +1,177 @@
+//! Read a selected Git index and working tree without an index refresh or external helper.
+use git2::{BranchType, ErrorCode, Oid, Repository, RepositoryState, Status, StatusOptions};
+use serde_json::{Value, json};
+use std::path::Path;
+pub const MAX_ROWS: usize = 2000;
+pub fn rows(
+    repo: &Repository,
+    ignored: bool,
+    visible: impl Fn(&str) -> bool,
+) -> Result<Value, git2::Error> {
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(ignored)
+        .recurse_ignored_dirs(false)
+        .exclude_submodules(true)
+        .renames_head_to_index(true)
+        .renames_index_to_workdir(false)
+        .update_index(false);
+    let changes = repo.statuses(Some(&mut opts))?;
+    let mut entries = Vec::new();
+    let mut ignored_paths = Vec::new();
+    let mut count = 0usize;
+    let mut hit = false;
+    for e in changes.iter() {
+        if entries.len() + ignored_paths.len() >= MAX_ROWS {
+            hit = true;
+            break;
+        }
+        let flags = e.status();
+        let name = e.path()?;
+        if !visible(name) {
+            continue;
+        }
+        if flags.is_ignored() {
+            if ignored {
+                ignored_paths.push(name.to_owned());
+            }
+            continue;
+        }
+        if flags.is_conflicted() {
+            let c = repo.index().and_then(|i| i.conflict_get(Path::new(name)))?;
+            let kind = match (c.ancestor.is_some(), c.our.is_some(), c.their.is_some()) {
+                (true, true, true) => "both_modified",
+                (false, true, true) => "both_added",
+                (true, false, false) => "both_deleted",
+                (false, true, false) => "added_by_us",
+                (false, false, true) => "added_by_them",
+                (true, true, false) => "deleted_by_them",
+                (true, false, true) => "deleted_by_us",
+                _ => return Err(git2::Error::from_str("Invalid Git conflict stages")),
+            };
+            entries.push(json!({"path":name,"status":"modified","area":"unstaged","conflictKind":kind,"conflictStatus":"unresolved","conflictStatusSource":"git"}));
+            count += 1;
+            continue;
+        }
+        for (area, delta, kind) in [
+            (
+                "staged",
+                e.head_to_index(),
+                if flags.is_index_new() {
+                    Some("added")
+                } else if flags.is_index_deleted() {
+                    Some("deleted")
+                } else if flags.is_index_renamed() {
+                    Some("renamed")
+                } else if flags.intersects(Status::INDEX_MODIFIED | Status::INDEX_TYPECHANGE) {
+                    Some("modified")
+                } else {
+                    None
+                },
+            ),
+            (
+                if flags.is_wt_new() {
+                    "untracked"
+                } else {
+                    "unstaged"
+                },
+                e.index_to_workdir(),
+                if flags.is_wt_new() {
+                    Some("untracked")
+                } else if flags.is_wt_deleted() {
+                    Some("deleted")
+                } else if flags.intersects(Status::WT_MODIFIED | Status::WT_TYPECHANGE) {
+                    Some("modified")
+                } else {
+                    None
+                },
+            ),
+        ] {
+            let Some(kind) = kind else {
+                continue;
+            };
+            let new = delta
+                .as_ref()
+                .and_then(|d| d.new_file().path())
+                .and_then(Path::to_str)
+                .unwrap_or(name);
+            if !visible(new) {
+                continue;
+            }
+            let mut row = json!({"path":new,"area":area,"status":kind});
+            if kind == "renamed"
+                && let Some(old) = delta
+                    .as_ref()
+                    .and_then(|d| d.old_file().path())
+                    .and_then(Path::to_str)
+                && visible(old)
+            {
+                row["oldPath"] = old.into();
+            }
+            if entries.len() + ignored_paths.len() == MAX_ROWS {
+                hit = true;
+                break;
+            }
+            entries.push(row);
+            count += 1;
+        }
+    }
+    let head = head_id(repo)?;
+    let branch = current(repo)?;
+    let conflict = conflict_operation(repo);
+    let mut result = json!({"entries":entries,"conflictOperation":conflict,"upstreamStatus":upstream(repo,branch.as_deref(),head)?,"didHitLimit":hit,"statusLength":count+usize::from(hit)});
+    if let Some(id) = head {
+        result["head"] = id.to_string().into();
+    }
+    if let Some(name) = branch {
+        result["branch"] = name.into();
+    }
+    if ignored {
+        result["ignoredPaths"] = json!(ignored_paths);
+    }
+    Ok(result)
+}
+
+pub fn conflict_operation(repo: &Repository) -> &'static str {
+    match repo.state() {
+        RepositoryState::Merge => "merge",
+        RepositoryState::Revert | RepositoryState::RevertSequence => "revert",
+        RepositoryState::CherryPick | RepositoryState::CherryPickSequence => "cherry-pick",
+        RepositoryState::Rebase
+        | RepositoryState::RebaseInteractive
+        | RepositoryState::RebaseMerge => "rebase",
+        _ => "unknown",
+    }
+}
+pub fn current(repo: &Repository) -> Result<Option<String>, git2::Error> {
+    let head = repo.find_reference("HEAD")?;
+    Ok(head
+        .symbolic_target()?
+        .and_then(|s| s.strip_prefix("refs/heads/"))
+        .map(str::to_owned))
+}
+pub fn head_id(repo: &Repository) -> Result<Option<Oid>, git2::Error> {
+    match repo.head() {
+        Ok(h) => Ok(Some(h.peel_to_commit()?.id())),
+        Err(e) if e.code() == ErrorCode::UnbornBranch => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+fn upstream(
+    repo: &Repository,
+    branch: Option<&str>,
+    head: Option<Oid>,
+) -> Result<Value, git2::Error> {
+    if let (Some(branch), Some(head)) = (branch, head)
+        && let Ok(local) = repo.find_branch(branch, BranchType::Local)
+        && let Ok(tracking) = local.upstream()
+        && let Some(tip) = tracking.get().target()
+    {
+        let (ahead, behind) = repo.graph_ahead_behind(head, tip)?;
+        return Ok(
+            json!({"hasUpstream":true,"upstreamName":tracking.name().map_err(|_|BAD)?.unwrap_or(""),"ahead":ahead,"behind":behind}),
+        );
+    }
+    Ok(json!({"hasUpstream":false,"ahead":0,"behind":0}))
+}
