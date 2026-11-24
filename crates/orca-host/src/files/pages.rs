@@ -1,5 +1,5 @@
 //! Short-lived directory snapshots owned by one authenticated socket and one granted folder.
-use super::{Dir, Fault, Handle, INVALID, UNREADABLE, dir_id, safe_component};
+use super::{Dir, Fault, Handle, INVALID, UNREADABLE, safe_component};
 use icu_collator::{Collator, CollatorPreferences, preferences::CollationNumericOrdering};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -114,6 +114,24 @@ impl Drop for Connection {
     }
 }
 
+/// The cache pins identity, but an idle page must not keep a Windows directory rename-locked.
+fn cached_directory(dir: &Dir) -> Result<Handle, Fault> {
+    #[cfg(windows)]
+    {
+        use cap_fs_ext::Reopen;
+        use cap_std::fs::{OpenOptions, OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        let opened = dir.try_clone().map_err(|_| UNREADABLE)?.into_std_file();
+        let mut options = OpenOptions::new();
+        options.read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        Handle::from_file(opened.reopen(&options).map_err(|_| UNREADABLE)?).map_err(|_| UNREADABLE)
+    }
+    #[cfg(not(windows))]
+    {
+        super::dir_id(dir)
+    }
+}
+
 fn collect(dir: &Dir) -> Result<Vec<Entry>, Fault> {
     let mut entries = Vec::new();
     for (i, item) in dir.entries().map_err(|_| UNREADABLE)?.enumerate() {
@@ -186,7 +204,7 @@ impl Connection {
         let selector = params["worktree"].as_str().ok_or(INVALID)?;
         let relative = params["relativePath"].as_str().unwrap_or("");
         let paged = limit.is_some() || after.is_some();
-        let directory = dir_id(dir)?;
+        let directory = cached_directory(dir)?;
         let (cached, generation) = {
             let mut state = self.cache.0.lock().unwrap();
             state.expire(Instant::now());
