@@ -118,6 +118,12 @@ ruca-remote --environment build server-asks --bot "$BOT_ID"
 ruca-remote --environment build server-ask-decide "$MESSAGE_ID" once
 ```
 
+To accept a first request only from an introduced root chat, start the receiving host with `--require-server-introductions BOT_ID` and grant `--edit-server-allowance BOT_ID ENVIRONMENT` for the selected peer. Both hosts need a persistent identity. An operator can introduce the root using the peer's saved registration. The receiving host contacts the peer over its configured transport and checks the pinned key before saving the introduction. Repeating the command is safe. A newly introduced chat still needs a decision on its request. A peer whose standing approval was withdrawn can submit a new request for manual review.
+
+```sh
+ruca-remote --environment build server-introduce-chat --bot "$BOT_ID" --peer origin --root-session "$ROOT_CHAT_ID"
+```
+
 Use `--share-server-allowances BOT_ID` to share current approvals. Use `--edit-server-allowance BOT_ID ENVIRONMENT` to let a runtime grant or revoke one bot and peer pair. The host pins the saved registration and peer key. Revoking the old key still works after a registration moves. An older approval can have an unknown environment name until the owner reselects it.
 
 ```sh
