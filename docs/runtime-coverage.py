@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 """Audit the pinned Orca RPC catalog and a curated set of user-visible Rust workflows."""
 
 import argparse
@@ -115,7 +116,7 @@ HP|호스팅 서비스 통합 작업 항목 목록과 리포지터리 식별|git
 HP|GitLab 이슈·MR 필드 수정과 담당자·라벨·할당량 조회|gitlab:listAssignableUsers,listLabels,rateLimit,updateIssue,updateMR,updateMRState|gitlab,gl-manage|이슈·MR 제목·본문·상태·라벨·담당자와 멤버·할당량을 처리한다. 숫자 ID 집합을 지정하거나 사용자명으로 담당자를 추가·제거하며, MR 초안과 리뷰 준비 상태를 바꾼다. 서비스 응답은 로컬 HTTP 시험으로 검증했고 실제 계정에서의 변경은 미검증이다.
 HP|Jira 사용자·상태·요약 조회와 Linear 이슈 문맥·속성|jira:getProjectStatusOrder,lookupIssueSummary,readStatus,searchUsers,status linear:getProject,issueContext,issueUpdateTask,listProjectIssues,mcpListIssues,resolveCurrentIssue,saveIssue,status,updateIssue|jira,linear|Jira 사용자 검색·보드 상태 순서·이슈 요약, Linear 프로젝트와 이슈 조회·속성 변경을 지원한다. 전체 에이전트 문맥은 남아 있다.
 # 에이전트·터미널·봇
-HP|설치된 에이전트 찾기·실행과 로컬 세션 상태 조회|agent:* preflight:detectAgents,installedAgents,refreshAgents|ag,pty|로컬 바이너리를 탐색·실행하고 PTY 기록을 읽는다. 원본 원격 탐색·리플레이 전체는 미검증이다.
+HP|설치된 에이전트 찾기·실행과 로컬 세션 상태 조회|agent:* preflight:detectAgents,installedAgents,refreshAgents|ag,pty|로컬 바이너리를 탐색·실행하고 PTY 기록을 읽는다. 연결된 SSH 대상과 중계 호스트가 모두 진단을 허용하면 대상의 실제 실행 경로에서 설치된 에이전트 ID를 읽는다. 다른 실행 환경과 재생 옵션은 미검증이다.
 HP|에이전트 CLI 버전 확인·업데이트와 팀 tmux 준비|agentCliUpdate:* agentTeams:*|ag,cli|지정한 설치 에이전트에서 제한 시간과 출력 한도를 적용해 버전을 읽는다. 공급자별 업데이트 설치와 팀 tmux 준비가 남아 있다.
 HP|관리형 에이전트 개인 계정 가져오기·로그인·전환|accounts:*|agent-accounts,ag|로컬 Codex·Claude 전용 홈을 등록하고 대화 생성 시 선택해 재시작 뒤에도 같은 계정으로 이어간다. 계정 해제는 추가 실행을 막는다. OAuth 로그인·자동 갱신·사용량 조회가 남아 있다.
 HP|PTY 생성·종료·재접속, 출력 확인과 입력|terminal:create,stop,stopExact,list,show,read,send,wait session:readTerminalScrollback|pty,host,approved-pty|로컬 PTY를 시작·종료하고 기존 PTY에 원격 입력과 조회를 할 수 있다. 별도 권한을 받은 런타임은 고른 PTY와 살아 있는 세션 목록을 대조해 종료하며 기록을 보존한다. 원격에서도 호스트가 미리 지정한 실행 파일·인수·워크트리로 PTY를 만들고 같은 요청 UUID로 재접속해 같은 세션을 찾는다. 원격 셸·에이전트 선택과 종료한 패인의 수면·복원은 남아 있다.
@@ -150,7 +151,7 @@ SP|터미널 탭·색상·모드·패널 식별과 복원|terminal:clearBuffer,c
 SU|실행 중 터미널의 에이전트·프로세스·Claude 뷰 식별|terminal:agentId,agentStatus,createAgentSession,ensureAgentSession,inferCodexQuestionSkip,inspectProcess,isRunningAgent,readKittyFile,subscribeClaudeAgentViews,viewClaudeAgent agentHooks:* orcad:terminalCensus|ag,pty|Rust는 자체 PTY를 관리한다. 원본 에이전트 감지·후킹·뷰의 개별 의미 대응은 미확인이다.
 # 호스트·개발 도구·배포
 HP|호스트 상태와 암호화된 페어링·릴레이 자격 연결|status:get pairing:*|paired,relayed,edge|초대·기기 키·자격 철회·릴레이 연결을 제공한다. 모든 등록·위임 모바일 동기화 메서드는 처리하지 않는다.
-HP|SSH 대상 선택과 WSL 게스트 접근|ssh:* host:wsl.listDistros,wsl.isAvailable|host,targets,cli|저장된 이름으로 직접·OpenSSH 환경을 선택하고 고정 호스트 키 확인, 연결 설정 수정, WSL 게스트 연결을 수행한다. 터미널 출력 스트림은 연결이 끊기면 지정한 횟수 안에서 다시 인증하고 새 화면을 받는다. 보존된 PTY 출력은 바이트 위치에서 재개해 SSH 단절 중 출력도 복구한다. 보존 기간이 지난 위치는 오류로 알린다. 소유자 CLI는 등록 SSH 로그인을 사용해 원격 디렉터리를 탐색하고, 별도 권한을 받은 데스크톱은 등록 SSH 대상의 표시 목록, 저장한 접속 주소, 최근 제거한 SSH 대상 50개의 표시 이름과 WSL 가용성·배포판을 조회한다. WSL 자동 준비와 실제 Windows WSL 서비스 검증이 남아 있다.
+HP|SSH 대상 선택과 WSL 게스트 접근|ssh:* host:wsl.listDistros,wsl.isAvailable|host,targets,cli|저장된 이름으로 직접·OpenSSH 환경을 선택하고 고정 호스트 키 확인, 연결 설정 수정, WSL 게스트 연결을 수행한다. 터미널 출력 스트림은 연결이 끊기면 지정한 횟수 안에서 다시 인증하고 새 화면을 받는다. 보존된 PTY 출력은 바이트 위치에서 재개해 SSH 단절 중 출력도 복구한다. 보존 기간이 지난 위치는 오류로 알린다. 소유자 CLI는 등록 SSH 로그인을 사용해 원격 디렉터리를 탐색하고, 별도 권한을 받은 데스크톱은 등록 SSH 대상의 표시 목록, 저장한 접속 주소, 최근 제거한 SSH 대상 50개의 표시 이름과 WSL 가용성·배포판을 조회한다. 등록한 SSH 대상을 호스트 시작 시 승인하면 원격 런타임으로 연결을 유지하고 상태·원격 OS를 조회할 수 있다. 등록을 수정하거나 삭제한 뒤 같은 이름을 추가하면 새 승인이 필요하다. WSL 자동 준비와 실제 Windows WSL 서비스 검증이 남아 있다.
 HP|관리 런타임·서버 설치·업데이트·복구와 레시피 VM 깨우기|managedRuntime:* managedServer:* runtimeEnvironment:*|managed,build|지정한 게시자의 서명을 확인해 현재 플랫폼의 백엔드 10종을 설치·검사·업데이트·롤백하고 손상된 설치를 복구한다. 관리 서버의 상시 감독, 원격 업데이트와 레시피 VM 준비는 남아 있다.
 HP|기존 orcad 카탈로그·블롭·스냅샷의 트랜잭션 이전|orcad:migration.*|profiles,catalog-migration|원본 v1 이전 요청을 기록한 파일의 청크·매니페스트·해시를 검사해 등록된 프로젝트·그룹·활성 폴더를 한 번만 반영하고 블롭·스냅샷을 보관한다. 진행 중인 원본 호스트와의 라이브 이전, 보관 기록의 실행 상태 복원은 남아 있다.
 HP|서버 간 사용자 승인 요청과 허용 목록|pairedServerAsks:*|host,introductions|서로 키를 등록한 두 ruca 호스트는 봇·송신 세션을 지정해 소개를 주고받는다. 수신자는 한 번 승인·거절·봇별 허용과 철회를 저장한다. 원본 서버와의 요청 형식 호환성은 미검증이다.
