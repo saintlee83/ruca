@@ -27,6 +27,7 @@ STATES = {"Y": "제공", "P": "일부", "N": "미제공", "U": "미확인"}
 EVIDENCE = {
     "cli": "crates/orca-cli/src/main.rs", "local": "crates/orca-cli/tests/workflow.rs",
     "profiles": "crates/orca-workspace/tests/local.rs", "accounts": "crates/orca-cli/tests/accounts.rs",
+    "folder-update": "crates/orca-host/tests/paired/folder_workspaces.rs", "index-edit": "crates/orca-host/tests/git/index_edit.rs",
     "git": "crates/orca-cli/src/git.rs", "git-host": "crates/orca-host/tests/git.rs",
     "github": "crates/orca-cli/src/pull.rs", "gh-issue": "crates/orca-cli/src/issue.rs",
     "checks": "crates/orca-workspace/src/github/checks/tests.rs", "gitlab": "crates/orca-cli/src/gitlab.rs",
@@ -70,7 +71,7 @@ WORK = """
 # 프로젝트·워크트리·파일
 HP|등록한 저장소·워크트리 목록과 경로 조회|repo:list,show,gitAvailable project:list worktree:list,show projectHostSetup:list|local,paired|로컬 카탈로그와 권한에 따른 페어링 조회가 있다. 호스트 설정 목록은 등록한 로컬 항목으로 제한한다.
 HY|로컬 Git 프로젝트 등록·해제|repo:add,rm|local,profiles|기존 체크아웃의 기본 경로를 등록·해제하며 연결 워크트리를 같은 프로젝트로 묶는다.
-HP|일반 폴더 작업공간 관리|folderWorkspace:*|projects,desktop|일반 폴더의 보관·복원, 별명·메모·상태·고정과 선택을 저장한다. 소유자 CLI와 폴더를 명시적으로 공유한 런타임은 보관한 행을 포함한 목록과 정확한 등록 경로의 존재·이동 상태를 읽는다. 원격 변경과 전체 원본 상태 호환은 미검증이다.
+HP|일반 폴더 작업공간 관리|folderWorkspace:*|projects,folder-update,desktop|일반 폴더의 보관·복원, 별명·메모·상태·고정과 선택을 저장한다. 소유자 CLI와 폴더를 명시적으로 공유한 런타임은 보관한 행을 포함한 목록과 정확한 등록 경로의 존재·이동 상태를 읽는다. 쓰기 권한을 따로 부여하면 이름·메모·상태·보관·고정·읽지 않음·정렬·최근 활동을 한 번에 수정한다. 원격 생성·삭제와 폴더 이동, 첨부·리뷰 항목 편집이 남아 있다.
 HP|연결 워크트리 생성·보관·복원|worktree:create,archive,restore|local,profiles|로컬 CLI로 가능하다. 원본의 전체 생성 옵션과 페어링을 통한 변경이 남아 있다.
 HP|저장소 복제·초기화·원격 추가와 호스트 설정|repo:addRemote,clone,create,checkCloneTarget,defaultCreateParent projectHostSetup:clone,create,delete,setupExistingFolder,update|projects,cli|로컬 저장소와 일반 폴더 생성, 대상 검사, HTTPS·SSH·로컬 Git 복제와 등록을 제공한다. 관리 호스트 설치·연결은 남아 있다.
 HP|저장소의 sparse 프리셋·기준 ref·훅·이슈 명령 구성|repo:baseRefDefault,hooks,hooksCheck,issueCommandRead,issueCommandWrite,removeSparsePreset,saveSparsePreset,searchRefs,setBaseRef,setupScriptImports,sparsePresets|projects,cli|기준 ref·sparse 프리셋을 저장하고 워크트리에 적용한다. 선택한 체크아웃의 YAML 훅을 읽고 이슈 명령의 프로필·레거시·공유 소스를 구분해 편집·조회한다. 스크립트 가져오기와 전체 실행 정책이 남아 있다.
@@ -87,8 +88,8 @@ SP|프로젝트·워크트리 정렬·표시·활성 상태 설정|project:updat
 HP|워크트리 생성 전 준비와 백그라운드 활동 점검|worktree:detectedList,prefetchCreateBase,ps,releaseBotHome,sleep,teardownMissingTerminals|local,session|새 워크트리의 기준 ref·커밋을 확인하고 지정한 원격 브랜치 하나를 가져온다. Unix에서는 이 체크아웃에서 실행 중인 소유자 프로세스를 조회한다. 원본의 수면·봇 홈 반납·누락 터미널 정리는 남아 있다.
 SP|서버 경로·문서 목록·텍스트 포맷과 열기·미리보기|files:browseServerDir,formatText,list,listAll,listMarkdownDocuments,open,openDiff,pathsExist,readPreview|host,desktop|허가된 워크트리의 경로 존재 확인, 재귀 파일·Markdown 문서 목록과 텍스트 미리보기를 지원한다. 서버 전체 탐색·서식 변환·UI 열기가 남아 있다.
 # Git과 호스팅 서비스
-HP|Git 상태·ref·blame·이력·커밋과 작업 파일 비교|git:status,upstreamStatus,checkIgnored,refs,branchCompare,diff,branchDiff,commitCompare,history,localBranches,commitDiff,blame|git-host,host|페어링 조회는 SHA-1·SHA-256 저장소의 Git 객체 형식에 맞춰 상태·이력·파일·blame을 읽고 전체 객체 ID를 검사한다. 자체 객체 저장소와 응답 크기 제한을 적용한다. 작업 파일에는 별도 파일 권한이 필요하다.
-HY|선택한 파일 스테이징·해제와 인덱스 커밋|git:stage,unstage,commit|git,local|등록된 로컬 체크아웃에서 Git 훅과 파일별 경계를 유지한다.
+HP|Git 상태·ref·blame·이력·커밋과 작업 파일 비교|git:status,upstreamStatus,checkIgnored,refs,branchCompare,diff,branchDiff,commitCompare,history,localBranches,commitDiff,blame|git-host,host|페어링 조회는 SHA-1·SHA-256 저장소의 Git 객체 형식에 맞춰 상태·이력·파일·blame을 읽고 전체 객체 ID를 검사한다. 지정한 기준 브랜치에 없는 커밋을 페이지로 읽고 앞섬·뒤처짐, 미푸시 커밋과 제한 내 파일·줄 변경량을 표시한다. 자체 객체 저장소와 응답 크기 제한을 적용한다. 작업 파일에는 별도 파일 권한이 필요하다.
+HY|선택한 파일 스테이징·해제와 인덱스 커밋|git:stage,unstage,commit|git,local,index-edit|등록된 로컬 체크아웃에서 Git 훅과 파일별 경계를 유지한다. 별도 쓰기 권한을 가진 페어링 클라이언트도 선택한 일반 파일을 개별·일괄 스테이징 또는 해제할 수 있다. 커밋은 소유자 CLI에서 생성한다.
 HP|브랜치·병합·리베이스·체리픽·되돌리기와 충돌 복구|git:abortMerge,abortRebase,checkout,cherryPick,completeMerge,createBranch,fastForward,rebaseFromBase,revert,sequencerAbort,sequencerContinue,switchBranch,resolveConflict|git,local|로컬 CLI는 고정 커밋과 충돌 후 계속·중단을 지원한다. 선택한 파일 한 개를 해결됨으로 표시하거나 파일 유지·삭제를 선택할 수 있고 다른 스테이징 항목을 보존한다. 원격 변경 RPC와 그래픽 충돌 편집기가 남아 있다.
 HY|Git 원격 동기화와 포크 동기화|git:fetch,pull,push,forkSync|git-remote,git|등록된 Git에서 fetch·pull·push와 GitHub 포크 기본 브랜치 동기화를 제공한다. 포크는 지정한 upstream을 검사하고 fast-forward 가능한 경우 갱신한다.
 HP|AI 커밋 메시지와 PR 필드 생성|git:*Generate*,generate*,discoverCommitMessageModels|projects,cli|로컬 Ollama 모델을 찾아 스테이징한 diff의 커밋 메시지 또는 기준 ref와 HEAD 차이의 PR 제목·본문을 생성한다. 호스팅 공급자별 선택, 스트리밍·전용 취소 API가 남아 있다.
@@ -148,7 +149,7 @@ SP|터미널 탭·색상·모드·패널 식별과 복원|terminal:clearBuffer,c
 SU|실행 중 터미널의 에이전트·프로세스·Claude 뷰 식별|terminal:agentId,agentStatus,createAgentSession,ensureAgentSession,inferCodexQuestionSkip,inspectProcess,isRunningAgent,readKittyFile,subscribeClaudeAgentViews,viewClaudeAgent agentHooks:* orcad:terminalCensus|ag,pty|Rust는 자체 PTY를 관리한다. 원본 에이전트 감지·후킹·뷰의 개별 의미 대응은 미확인이다.
 # 호스트·개발 도구·배포
 HP|호스트 상태와 암호화된 페어링·릴레이 자격 연결|status:get pairing:*|paired,relayed,edge|초대·기기 키·자격 철회·릴레이 연결을 제공한다. 모든 등록·위임 모바일 동기화 메서드는 처리하지 않는다.
-HP|SSH 대상 선택과 WSL 게스트 접근|ssh:* host:wsl.listDistros,wsl.isAvailable|host,targets,cli|저장된 이름으로 직접·OpenSSH 환경을 선택하고 고정 호스트 키 확인, 연결 설정 수정, WSL 게스트 연결을 수행한다. 터미널 출력 스트림은 연결이 끊기면 지정한 횟수 안에서 다시 인증하고 새 화면을 받는다. 보존된 PTY 출력은 바이트 위치에서 재개해 SSH 단절 중 출력도 복구한다. 보존 기간이 지난 위치는 오류로 알린다. 소유자 CLI는 등록 SSH 로그인을 사용해 원격 디렉터리를 탐색하고, 별도 권한을 받은 데스크톱은 등록 SSH 대상 목록과 WSL 가용성·배포판을 조회한다. WSL 자동 준비와 실제 Windows WSL 서비스 검증이 남아 있다.
+HP|SSH 대상 선택과 WSL 게스트 접근|ssh:* host:wsl.listDistros,wsl.isAvailable|host,targets,cli|저장된 이름으로 직접·OpenSSH 환경을 선택하고 고정 호스트 키 확인, 연결 설정 수정, WSL 게스트 연결을 수행한다. 터미널 출력 스트림은 연결이 끊기면 지정한 횟수 안에서 다시 인증하고 새 화면을 받는다. 보존된 PTY 출력은 바이트 위치에서 재개해 SSH 단절 중 출력도 복구한다. 보존 기간이 지난 위치는 오류로 알린다. 소유자 CLI는 등록 SSH 로그인을 사용해 원격 디렉터리를 탐색하고, 별도 권한을 받은 데스크톱은 등록 SSH 대상의 표시 목록, 저장한 접속 주소, 최근 제거한 SSH 대상 50개의 표시 이름과 WSL 가용성·배포판을 조회한다. WSL 자동 준비와 실제 Windows WSL 서비스 검증이 남아 있다.
 HP|관리 런타임·서버 설치·업데이트·복구와 레시피 VM 깨우기|managedRuntime:* managedServer:* runtimeEnvironment:*|managed,build|지정한 게시자의 서명을 확인해 현재 플랫폼의 백엔드 10종을 설치·검사·업데이트·롤백하고 손상된 설치를 복구한다. 관리 서버의 상시 감독, 원격 업데이트와 레시피 VM 준비는 남아 있다.
 HP|기존 orcad 카탈로그·블롭·스냅샷의 트랜잭션 이전|orcad:migration.*|profiles,catalog-migration|원본 v1 이전 요청을 기록한 파일의 청크·매니페스트·해시를 검사해 등록된 프로젝트·그룹·활성 폴더를 한 번만 반영하고 블롭·스냅샷을 보관한다. 진행 중인 원본 호스트와의 라이브 이전, 보관 기록의 실행 상태 복원은 남아 있다.
 HP|서버 간 사용자 승인 요청과 허용 목록|pairedServerAsks:*|host,introductions|서로 키를 등록한 두 ruca 호스트는 봇·송신 세션을 지정해 소개를 주고받는다. 수신자는 한 번 승인·거절·봇별 허용과 철회를 저장한다. 원본 서버와의 요청 형식 호환성은 미검증이다.
