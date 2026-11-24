@@ -66,6 +66,12 @@ while True:
         let text = ws.next().await.unwrap()?.into_text()?;
         let auth: Value = serde_json::from_str(&channel.open_text(&text)?)?;
         assert_eq!(auth["deviceToken"], "fixture-owner-secret");
+        assert!(
+            auth["clientCapabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(orca_transport::catalog::SEARCH_CANONICAL_REFS))
+        );
         let reply = json!({"v":2,"type":"e2ee_authenticated","transcriptHashB64":channel.transcript_hash_base64()});
         ws.send(Message::text(channel.seal_text(&reply.to_string())?))
             .await?;
@@ -75,6 +81,17 @@ while True:
         assert_eq!(rpc["params"]["worktree"], repository);
         let denied = json!({"id":rpc["id"],"ok":false,"error":{"code":"permission_denied","message":"not shared"},"_meta":{"runtimeId":"guest"}});
         ws.send(Message::text(channel.seal_text(&denied.to_string())?))
+            .await?;
+        let frame = ws.next().await.unwrap()?.into_text()?;
+        let search: Value = serde_json::from_str(&channel.open_text(&frame)?)?;
+        assert_eq!(search["method"], "repo.searchRefs");
+        assert_eq!(
+            search["params"],
+            json!({"repo":repository,"query":"topic/Here","limit":2,"namespace":"remote"})
+        );
+        let row = json!({"refs":["refs/remotes/team/topic/Here"],"refDetails":[{"refName":"refs/remotes/team/topic/Here","localBranchName":"topic/Here"}],"namespace":"remote","truncated":false});
+        let reply = json!({"id":search["id"],"ok":true,"result":row,"_meta":{"runtimeId":"guest"}});
+        ws.send(Message::text(channel.seal_text(&reply.to_string())?))
             .await?;
         Ok::<_, anyhow::Error>(())
     });
@@ -87,6 +104,18 @@ while True:
         })
         .await?;
     assert_eq!(reply["error"]["code"], "permission_denied");
+    let search = connection
+        .request(RuntimeRequest::RepoSearchRefs {
+            selector: repository.into(),
+            query: "topic/Here".into(),
+            limit: Some(2),
+            remote: true,
+        })
+        .await?;
+    assert_eq!(
+        search["result"]["refs"],
+        json!(["refs/remotes/team/topic/Here"])
+    );
     peer.await??;
     let args: Vec<String> =
         serde_json::from_slice(&fs::read(temp.path().join("guest-argv.json"))?)?;
