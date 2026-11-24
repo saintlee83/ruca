@@ -2,6 +2,7 @@ mod account;
 mod artifact;
 mod body;
 mod cleanup;
+mod composio;
 mod doctor;
 mod git;
 mod gitlab;
@@ -83,6 +84,8 @@ enum Command {
     Gitlab(gitlab::Gitlab),
     /// Read and update issues on the configured Jira Cloud site.
     Jira(jira::Options),
+    /// Discover Composio tools and user-scoped connections with a project API key.
+    Composio(composio::Options),
     /// Use Google Workspace APIs with an explicit OAuth access token.
     Google(google::Options),
     /// Work with issues and teams in the selected Linear account.
@@ -747,6 +750,7 @@ fn run(cli: Cli) -> io::Result<i32> {
         Command::Review(r) => r.run(&store, cli.json)?,
         Command::Git(action) => action.run(&store, cli.json)?,
         Command::Gitlab(action) => action.run(&store, cli.json)?,
+        Command::Composio(options) => options.run(cli.json)?,
         Command::Google(options) => options.run(cli.json)?,
         Command::Jira(options) => jira::run(&store, options, cli.json)?,
         Command::Linear { worktree, action } => linear::run(

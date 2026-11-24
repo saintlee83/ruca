@@ -1,6 +1,7 @@
 pub mod accounts;
 mod api;
 mod changes;
+pub mod composio;
 mod environments;
 pub mod file_metadata;
 pub mod jira;
