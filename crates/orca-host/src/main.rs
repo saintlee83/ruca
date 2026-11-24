@@ -154,6 +154,9 @@ struct Args {
     /// Allow an explicitly chosen login shell to refresh the shared agent inventory PATH.
     #[arg(long, requires = "share_host_diagnostics", value_name = "SHELL")]
     agent_login_shell: Option<PathBuf>,
+    /// Share aggregate agent process lifetimes and confirmed review creation counts.
+    #[arg(long)]
+    share_activity_stats: bool,
     /// Share physical memory, CPU load and this headless host's resident memory history.
     #[arg(long)]
     share_runtime_memory: bool,
@@ -505,6 +508,7 @@ struct Host {
     memory: Option<Mutex<memory::Memory>>,
     worktree_memory: Option<memory::Worktrees>,
     share_host_targets: bool,
+    share_activity_stats: bool,
     share_host_diagnostics: bool,
     agent_path: agent_path::Inventory,
     key: KeyPair,
@@ -1375,6 +1379,22 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return introductions::cards(&worker, &method, params);
                 }
+                if method == "stats.summary" {
+                    if caller.is_some() || !worker.share_activity_stats {
+                        return Err(shares::DENIED);
+                    }
+                    if !(params.is_null() || params.as_object().is_some_and(|p| p.is_empty())) {
+                        return Err(shares::INVALID);
+                    }
+                    return orca_workspace::activity_stats::summary(worker.store.profile_dir())
+                        .map(|s| json!(s))
+                        .map_err(|_| {
+                            (
+                                "stats_unavailable",
+                                "Could not read the host activity counters",
+                            )
+                        });
+                }
                 if method == "diagnostics.memory" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -1863,6 +1883,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     if result["deviceScope"] == "runtime" {
                         let caps = result["capabilities"].as_array_mut().unwrap();
+                        if worker.share_activity_stats {
+                            caps.push(json!("stats.summary.v1"));
+                        }
                         if worker.share_host_diagnostics {
                             caps.push(json!("preflight.installedAgents.v1"));
                             caps.push(json!("preflight.refreshAgents.report.v1"));
@@ -2679,6 +2702,7 @@ async fn serve_host(
         ssh_additions,
         ssh_moves,
         share_host_diagnostics: args.share_host_diagnostics,
+        share_activity_stats: args.share_activity_stats,
         agent_path: agent_path::Inventory::open(args.agent_login_shell.as_deref())?,
         memory: (args.share_runtime_memory || worktree_memory.is_some())
             .then(memory::Memory::new)

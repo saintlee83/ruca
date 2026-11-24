@@ -451,9 +451,21 @@ impl From<Strategy> for github::MergeStrategy {
     }
 }
 
-fn show_pull(path: &Path, json: bool, action: PullAction<'_>) -> io::Result<()> {
+fn show_pull(
+    store: &orca_workspace::Store,
+    path: &Path,
+    json: bool,
+    action: PullAction<'_>,
+) -> io::Result<()> {
     let merged = matches!(action, PullAction::Merge { .. });
+    let created = matches!(action, PullAction::Create { .. });
     let data = github::pull_action(path, action)?;
+    if created
+        && data["number"].as_u64().is_some_and(|n| n > 0)
+        && let Some(url) = data["html_url"].as_str()
+    {
+        store.count_created_review(url);
+    }
     let summary = if merged {
         format!("Merged {}", data["sha"].as_str().unwrap_or(""))
     } else {
@@ -474,7 +486,7 @@ fn show_pull(path: &Path, json: bool, action: PullAction<'_>) -> io::Result<()> 
 }
 
 impl Pull {
-    pub fn run(self, path: &Path, json: bool) -> io::Result<()> {
+    pub fn run(self, store: &orca_workspace::Store, path: &Path, json: bool) -> io::Result<()> {
         use github::manage::{self, Change, Reviewers};
         let display = |label: &str, value: serde_json::Value| {
             super::print(json, label, &value, [serde_json::to_string_pretty(&value)?])
@@ -688,7 +700,9 @@ impl Pull {
                     std::iter::once(heading).chain(rows),
                 );
             }
-            Action::Show { number } => return show_pull(path, json, PullAction::Show(number)),
+            Action::Show { number } => {
+                return show_pull(store, path, json, PullAction::Show(number));
+            }
             Action::Create {
                 head,
                 base,
@@ -697,6 +711,7 @@ impl Pull {
                 draft,
             } => {
                 return show_pull(
+                    store,
                     path,
                     json,
                     PullAction::Create {
@@ -714,6 +729,7 @@ impl Pull {
                 text,
             } => {
                 return show_pull(
+                    store,
                     path,
                     json,
                     PullAction::Edit {
@@ -726,6 +742,7 @@ impl Pull {
             }
             Action::Close { number } | Action::Reopen { number } => {
                 return show_pull(
+                    store,
                     path,
                     json,
                     PullAction::Edit {
@@ -742,6 +759,7 @@ impl Pull {
                 method,
             } => {
                 return show_pull(
+                    store,
                     path,
                     json,
                     PullAction::Merge {

@@ -1,4 +1,6 @@
 pub mod accounts;
+#[cfg(feature = "activity-stats")]
+pub mod activity_stats;
 pub mod agent_preferences;
 mod api;
 mod changes;

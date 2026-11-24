@@ -24,7 +24,7 @@ zeroize = "1"
 orca-terminal = { workspace = true, features = ["pty"] }
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
-orca-workspace.workspace = true
+orca-workspace = { workspace = true, features = ["activity-stats"] }
 dirs = "6"
 indexmap = "2"
 jiff = { version = "0.2", features = ["tzdb-bundle-always"] }

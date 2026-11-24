@@ -237,6 +237,29 @@ const PICK_ORDER: &[&str] = &[
     "jcode",
 ];
 
+pub fn is_agent_program(program: &OsStr) -> bool {
+    let Some(name) = Path::new(program).file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    #[cfg(windows)]
+    let name = name
+        .rsplit_once('.')
+        .filter(|(_, ext)| {
+            ["exe", "cmd", "bat"]
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(ext))
+        })
+        .map(|(stem, _)| stem)
+        .unwrap_or(name);
+    CATALOG.iter().any(|s| {
+        if s.commands.is_empty() {
+            s.id == name
+        } else {
+            s.commands.contains(&name)
+        }
+    })
+}
+
 pub fn supported(id: &str) -> bool {
     PICK_ORDER.contains(&id)
 }

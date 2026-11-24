@@ -369,6 +369,8 @@ enum Action {
     /// Read aggregate OS resources and the headless process's memory history.
     #[command(visible_alias = "diagnostics-memory")]
     HostMemory,
+    /// Read aggregate provider and review counters from the paired host.
+    Stats,
     /// Introduce one chat on a verified peer to the selected local bot.
     ServerIntroduceChat {
         #[arg(long)]
@@ -1776,6 +1778,7 @@ async fn run(cli: Cli) -> Result<bool> {
         },
         Action::WorkspacePorts { repo } => RuntimeRequest::WorkspacePorts { repo },
         Action::WorkspaceHostPorts { worktree } => RuntimeRequest::WorkspaceHostPorts { worktree },
+        Action::Stats => RuntimeRequest::ActivityStats,
         Action::HostMemory => RuntimeRequest::HostMemory,
         Action::DeclareAccount {
             client_instance_id,

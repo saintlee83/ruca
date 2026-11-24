@@ -94,8 +94,13 @@ impl Options {
                         })
                         .collect()
                 };
-                let result =
-                    stack::batch::create(&ws.path, &base, &layers, dry_run, reviews_only, || {
+                let result = stack::batch::create_with_events(
+                    &ws.path,
+                    &base,
+                    &layers,
+                    dry_run,
+                    reviews_only,
+                    || {
                         let (current, workspace) = resolve_workspace(store, &ws.path)?;
                         if current.kind != ProjectKind::Git
                             || current.path != project.path
@@ -104,7 +109,9 @@ impl Options {
                             return Err(io::Error::other("The registered Git workspace changed"));
                         }
                         Ok(())
-                    })?;
+                    },
+                    |url| store.count_created_review(url),
+                )?;
                 print(
                     json,
                     "stack",
@@ -122,6 +129,16 @@ impl Options {
             } => {
                 let pairs = stack::plan(&ws.path, &base, &[head])?;
                 let result = stack::create(&ws.path, &pairs[0], &title, &text.read()?, draft)?;
+                if let Some(url) = result["html_url"]
+                    .as_str()
+                    .or_else(|| result["web_url"].as_str())
+                    && result["number"]
+                        .as_u64()
+                        .or_else(|| result["iid"].as_u64())
+                        .is_some_and(|n| n > 0)
+                {
+                    store.count_created_review(url);
+                }
                 print(
                     json,
                     "review",

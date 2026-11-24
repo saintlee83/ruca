@@ -103,6 +103,26 @@ pub fn create(
     reviews_only: bool,
     registered: impl Fn() -> io::Result<()>,
 ) -> io::Result<Report> {
+    create_with_events(
+        path,
+        base,
+        layers,
+        dry_run,
+        reviews_only,
+        registered,
+        |_| {},
+    )
+}
+
+pub fn create_with_events(
+    path: &Path,
+    base: &str,
+    layers: &[Layer],
+    dry_run: bool,
+    reviews_only: bool,
+    registered: impl Fn() -> io::Result<()>,
+    created: impl Fn(&str),
+) -> io::Result<Report> {
     let root = Dir::open_ambient_dir(path, cap_std::ambient_authority())?;
     let branches = layers.iter().map(|l| l.head.clone()).collect::<Vec<_>>();
     let pairs = plan(path, base, &branches)?;
@@ -220,6 +240,9 @@ pub fn create(
                     return Err(invalid(
                         "The new open review could not be confirmed; inspect it before retrying",
                     ));
+                }
+                if let Some(r) = &review {
+                    created(&r.url);
                 }
             }
             if native && let Forge::Github(a) = &s.api {

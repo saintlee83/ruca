@@ -81,6 +81,22 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         },
     )?;
     let worker_pid = std::process::id();
+    let _agent_time = if !boot.interactive_workspace
+        || boot
+            .argv
+            .first()
+            .is_some_and(|name| orca_terminal::agents::is_agent_program(name))
+    {
+        match orca_workspace::activity_stats::agent_started(Path::new(&boot.profile)) {
+            Ok(span) => Some(span),
+            Err(e) => {
+                eprintln!("Could not record provider start: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     if let Some(pid) = pty.process_id()
         && let Some(born) = crate::resources::birth(pid)
         && let Some(worker_born) = crate::resources::birth(worker_pid)

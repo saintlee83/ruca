@@ -925,3 +925,44 @@ printf 'banner\n\000RUCA_PATH\000%s:%s:relative:%s\000' "$LOGIN" "$LOGIN" "$PATH
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn activity_stats_share_only_the_summary_on_an_enabled_runtime() -> Result<()> {
+    use super::peer::Peer;
+    let tmp = tempdir()?;
+    let store = Store::new(tmp.path().to_owned());
+    let link = tmp.path().join("stats.link");
+    let disabled_home = tempdir()?;
+    let plain = disabled_home.path().join("plain.link");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.arg("--share-activity-stats");
+    let _host = start_command(cmd, tmp.path(), "127.0.0.1:0", &link, None, &[])?;
+    let _other = start_command(
+        Command::new(env!("CARGO_BIN_EXE_ruca-host")),
+        disabled_home.path(),
+        "127.0.0.1:0",
+        &plain,
+        None,
+        &[],
+    )?;
+    let mut allowed = Peer::open(&link).await?;
+    let mut denied = Peer::open(&plain).await?;
+    assert_eq!(
+        denied.call("stats.summary", json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    let init = allowed.call("stats.summary", json!({})).await?;
+    assert_eq!(
+        init["result"],
+        json!({"totalAgentsSpawned":0,"totalPRsCreated":0,"totalAgentTimeMs":0,"firstEventAt":null})
+    );
+    store.record_created_review("https://example.invalid/private/repo/pull/9")?;
+    let v = allowed.call("stats.summary", json!({})).await?;
+    assert_eq!(v["result"]["totalPRsCreated"], 1);
+    assert!(!v.to_string().contains("private"));
+    assert_eq!(
+        allowed.call("stats.summary", json!({"extra":true})).await?["error"]["code"],
+        "invalid_params"
+    );
+    Ok(())
+}

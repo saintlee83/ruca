@@ -274,6 +274,7 @@ pub enum RuntimeRequest {
         worktree: String,
     },
     HostMemory,
+    ActivityStats,
     EnvironmentDoctor {
         path: String,
     },
@@ -1059,6 +1060,7 @@ impl RuntimeRequest {
                 "workspacePorts.scanHost",
                 Some(serde_json::json!({"worktree":worktree})),
             ),
+            Self::ActivityStats => ("stats.summary", None),
             Self::HostMemory => ("diagnostics.memory", None),
             Self::SessionHandoff { params, prompts } => (
                 if prompts {

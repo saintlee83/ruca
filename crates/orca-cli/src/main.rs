@@ -62,6 +62,8 @@ enum Command {
     /// Review archived workspace and session disk usage.
     #[command(subcommand)]
     Cleanup(cleanup::Action),
+    /// Show lifetime provider process and created-review totals for this profile.
+    Stats,
     /// Inspect tools, host capabilities, and an optional registered checkout.
     Doctor {
         #[arg(long)]
@@ -680,6 +682,18 @@ fn run(cli: Cli) -> io::Result<i32> {
         Command::Reference(action) => references::run(&store, action, cli.json)?,
         Command::Ports(opts) => opts.run(&store, cli.json)?,
         Command::Cleanup(action) => cleanup::run(action, &store, cli.json)?,
+        Command::Stats => {
+            let s = orca_workspace::activity_stats::summary(store.profile_dir())?;
+            print(
+                cli.json,
+                "stats",
+                &s,
+                [format!(
+                    "Agents: {}  Reviews: {}  Agent time: {} ms",
+                    s.total_agents_spawned, s.total_prs_created, s.total_agent_time_ms
+                )],
+            )?;
+        }
         Command::Doctor { worktree } => doctor::report(&store, worktree.as_deref(), cli.json)?,
         Command::Agent(AgentCommand::Version { agent }) => doctor::agent_version(&agent, cli.json)?,
         Command::Account(action) => account::run(&store, action, cli.json)?,
@@ -890,7 +904,7 @@ fn run(cli: Cli) -> io::Result<i32> {
             if project.kind != ProjectKind::Git {
                 return Err(io::Error::other("Pull requests require a Git project"));
             }
-            pull.run(&ws.path, cli.json)?;
+            pull.run(&store, &ws.path, cli.json)?;
         }
         Command::Skills(command) => command.run(&store, cli.json)?,
         Command::Plugin(Plugin::System { action }) => {
