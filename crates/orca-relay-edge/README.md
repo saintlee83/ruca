@@ -61,7 +61,7 @@ ruca-relay-edge import-placements /mnt/old-cell-data https://us.cell.example.tes
 
 The command takes the cell’s existing process lock, reads its SQLite database and commits the director’s routes together. Repeating the same import is safe. A conflicting owner or origin rolls back the import. Start the old cell as a managed cell using its original data directory and public origin. Its devices, control generations and credential grace periods remain in that directory.
 
-New assignments start at epoch 1. An offline evacuation advances the epochs of affected hosts and transfers their device credentials. Static inventory and a single director database remain operational prerequisites. Live migration, replicated director storage, automatic regional failover and GCE infrastructure control are separate workflows.
+New assignments start at epoch 1. An offline evacuation advances the epochs of affected hosts and transfers their device credentials. This offline procedure uses a SQLite director and static inventory. Multiple directors can share PostgreSQL routes as described below. Live migration and automatic regional failover remain open.
 
 The offline source fence broker can permanently retire a stopped managed cell and produce an independently verifiable receipt. Use the receipt to evacuate its hosts to an approved active cell and reconnect existing devices through the pinned director. [Configuration, requests and proof verification](FENCE.md)
 

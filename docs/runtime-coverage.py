@@ -40,6 +40,7 @@ EVIDENCE = {
     "fence": "crates/orca-relay-edge/FENCE.md", "ingress": "crates/orca-relay-ingress/README.md",
     "wake": "crates/orca-connector-wake/tests/protocol.rs", "push": "crates/orca-push-gateway/README.md",
     "update": "crates/orca-update/tests/releases.rs", "build": "BUILD.md",
+    "peer-mail": "crates/orca-host/src/peer_mail.rs", "gce-cell": "deploy/gcp/relay-cell/README.md",
     "managed": "crates/orca-update/tests/managed.rs", "catalog-migration": "docs/legacy-migration.md",
     "git-activity": "crates/orca-cli/tests/git_remote.rs", "targets": "crates/orca-host/tests/paired/host_targets.rs", "gh-attachment": "crates/orca-workspace/src/github/attachments.rs",
     "desktop": "crates/orca-desktop/src/main.rs", "browser": "crates/orca-desktop/src/browser.rs",
@@ -126,7 +127,7 @@ HP|호스트 전체 대화 전문 검색과 세션 인계 준비|aiVault:*|sessi
 HP|활성 봇 등록과 저장 작업 실행·상태 조회|bots:create,list,update,delete,activity,session.start,work.list|session,events|로컬 봇 등록과 명명된 작업을 제공한다. 원본 봇 설정 전체·원격 관리 형태는 남아 있다.
 HP|달력·이벤트 자동화와 중복 방지|automation:*|session,events,hooks|시간대와 지원하는 RRULE, 명시적 이벤트, 서명된 GitHub·Slack·Linear를 지원한다. 수신 가능한 이벤트 소스와 예약 규칙에 범위가 있다.
 HP|허가된 봇 사이의 작업 인계와 결과 추적|orchestration:dispatch,dispatchShow,runList,runShow|delegation,session|같은 호스트의 허가된 대상에 저장 작업 하나를 전달한다. 다단계 위임과 자유 형식 에이전트 간 요청은 남아 있다.
-HN|분산 오케스트레이션 연합·피어 메시지와 원격 런 제어|orchestration:federation*,peer*|delegation,session|호스트 간 실행 전송·임대·메일 수신 확인·원격 중단을 제공하는 오케스트레이터가 없다.
+HP|분산 오케스트레이션 연합·피어 메시지와 원격 런 제어|orchestration:federation*,peer*|peer-mail,delegation|허가한 발신 호스트·수신 봇 사이에서 사용자가 메시지를 보내고 받은 순번까지 확인한다. 재전송·재시작·철회 때에도 발신자와 대화별 기록을 격리한다. 원격 런 임대·중단·첨부와 원본 피어와의 통신 호환성은 남아 있다.
 HP|오케스트레이션 승인 게이트·질의·응답|orchestration:approvalAnswer,ask,gate*,reply,inbox|delegation,session|저장된 로컬 태스크에 소유자 승인을 요청하고 승인·거절과 실행 결과를 기록한다. 원격 피어 게이트와 실행 중 공급자 도구 승인이 남아 있다.
 HP|봇 그룹·토론 스레드와 작업 항목 보드 관리|bots:groups.*,items.*|session,items|로컬 그룹·멤버·토론 스레드와 답장, 태스크 보드의 상태·링크·스누즈를 관리한다. 호스트 간 토론과 첨부는 남아 있다.
 HP|봇 기억 편집·되돌리기와 공유 발행|bots:memory.*,share.*|session,memory|봇 기억을 추가·수정·삭제하고 개정 이력을 조회·복원한다. 작업 실행의 프롬프트에 적용한다. 외부 공유 검토·발행은 남아 있다.
@@ -201,7 +202,7 @@ HY|정지한 셀을 펜싱하고 자격 증명과 배정을 이전|@cloud/apps/r
 HY|독립 푸시 큐와 머신 깨우기 서비스 운용|@cloud/apps/push/src @cloud/apps/connector-wake/src|push,wake|APNs·FCM 큐, 머신 소켓과 서명된 게시자 경로를 제공한다. 실제 클라우드 계정 접근은 검증 조건 밖이다.
 HP|운영 중인 셀에서 코호트별 호스트를 점진적으로 드레인|@cloud/apps/relay/src/edge-relay-evacuation.ts|edge,fence|관리 셀에서 선택한 호스트들의 새 연결을 함께 차단하고 기존 연결 수를 조회하거나 다시 열 수 있다. 기존 연결과 초대는 유지하고 셀을 재시작해도 차단 상태가 남는다. 다른 셀로 배정·자격을 이동할 때는 원본 셀의 정지와 펜싱이 필요하다.
 HP|PostgreSQL을 사용하는 다중 인스턴스 릴레이 운영|@cloud/README.md @cloud/apps/relay/src/database/database.ts|edge|여러 디렉터가 PostgreSQL의 동일한 호스트 소유자·셀 배정을 사용한다. PostgreSQL 17에서 동시 최초 배정, 두 디렉터의 실제 초대·자격 조회, 재시작과 다른 클러스터 거부를 검증했다. 셀의 소켓·자격은 해당 셀에 있고 데이터베이스 기반 셀 이전과 자동 리전 장애 전환은 남아 있다.
-HN|관리 클라우드의 인프라 제어·배포|@cloud/apps/relay-fence-broker/src/google-metadata.ts @cloud/apps/relay-edge/wrangler.jsonc|fence,build|자체 호스팅 바이너리·컨테이너가 있다. 관리형 GCE·Cloudflare 리소스를 만드는 전체 운영 절차가 남아 있다.
+HP|관리 클라우드의 인프라 제어·배포|@cloud/apps/relay-fence-broker/src/google-metadata.ts @cloud/apps/relay-edge/wrangler.jsonc|gce-cell,fence|OpenTofu로 선택한 GCE 프로젝트·존에 고정 이미지·영구 디스크·전용 계정과 TLS 검사를 갖춘 릴레이 셀을 배포할 수 있다. 모의 계획과 실제 로컬 OCI 재기동을 검증했다. 실제 GCP 배포, Cloudflare·Cloud Run과 자동 장애 전환은 남아 있다.
 """
 
 
