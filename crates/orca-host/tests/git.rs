@@ -866,3 +866,6 @@ async fn path_diff_compares_head_index_and_constrained_worktree_under_separate_g
     assert!(!tmp.path().join("external.called").exists());
     Ok(())
 }
+
+#[path = "git/index_edit.rs"]
+mod index_edit;

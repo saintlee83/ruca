@@ -137,6 +137,20 @@ enum Action {
         #[arg(long,default_value_t=50,value_parser=clap::value_parser!(u16).range(1..=1000))]
         limit: u16,
     },
+    /// Stage one or more exact worktree-relative files.
+    GitStage {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long = "path", required = true, allow_hyphen_values = true)]
+        paths: Vec<String>,
+    },
+    /// Unstage one or more exact files, leaving working file contents intact.
+    GitUnstage {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long = "path", required = true, allow_hyphen_values = true)]
+        paths: Vec<String>,
+    },
     /// Report Ruca mutations in progress in the shared worktree.
     GitMutationInFlight {
         #[arg(long)]
@@ -672,6 +686,14 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::FolderPathStatus(args) => RuntimeRequest::FolderPathStatus(args.selector()),
         Action::Projects => RuntimeRequest::Projects,
         Action::ProjectSetups => RuntimeRequest::ProjectSetups,
+        Action::GitStage { worktree, paths } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::Stage { paths },
+        },
+        Action::GitUnstage { worktree, paths } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::Unstage { paths },
+        },
         Action::GitMutationInFlight { worktree } => RuntimeRequest::Git {
             worktree,
             operation: GitOperation::MutationInFlight,

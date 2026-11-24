@@ -92,6 +92,9 @@ struct Args {
     /// Share worktree status and this entire repository's Git history with runtime clients.
     #[arg(long, value_name = "WORKTREE")]
     share_git: Vec<PathBuf>,
+    /// Allow a runtime credential to stage or unstage named files in this registered Git worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    edit_git_index: Vec<PathBuf>,
     /// Permit reading and guarded replacement of existing project text files. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     edit_files: Vec<PathBuf>,
@@ -177,6 +180,8 @@ struct Host {
     binary_protected: Vec<same_file::Handle>,
     search_grants: files::SearchGrants,
     git: git_inspection::Grants,
+    git_index: git_inspection::Grants,
+    git_index_protected: Vec<same_file::Handle>,
     edits: shares::Shares,
     creates: shares::Shares,
     uploads: shares::Shares,
@@ -495,6 +500,20 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             "not_a_ticket" => ("not_a_ticket", "Credential is not an invite"),
                             _ => ("internal_error", "Could not exchange the ticket"),
                         });
+                }
+                if matches!(
+                    method.as_str(),
+                    "git.stage" | "git.unstage" | "git.bulkStage" | "git.bulkUnstage"
+                ) {
+                    if caller.is_some() || worker.git_index.is_empty() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.git_index.edit_index(
+                        &worker.store,
+                        &method,
+                        &params,
+                        &worker.git_index_protected,
+                    );
                 }
                 if matches!(
                     method.as_str(),
@@ -903,6 +922,9 @@ async fn serve_host(
         args.mobile_pairing_file.as_deref(),
         args.relay_token_file.as_deref(),
     ];
+    let index_shares = shares::Shares::open(&store, &args.edit_git_index)?;
+    let git_index_protected = files::validate_edits(&index_shares.0, &store, credentials)?;
+    let git_index = git_inspection::Grants::from_shares(&store, index_shares)?;
     files::validate_edits(&edits.0, &store, credentials)?;
     let upload_protected = files::validate_edits(&uploads.0, &store, credentials)?;
     let transfer_protected = files::validate_edits(&transfers.0, &store, credentials)?;
@@ -925,6 +947,8 @@ async fn serve_host(
         artifacts,
         search_grants,
         git,
+        git_index,
+        git_index_protected,
         edits,
         creates,
         uploads,

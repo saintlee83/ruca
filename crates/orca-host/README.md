@@ -250,6 +250,20 @@ Working-file comparisons read regular files through pinned directory handles, in
 
 Git data is read in-process through libgit2. The host registers no external diff drivers or filters and never fetches on behalf of a reader. Each blob is limited to 256 KiB and each response to 1 MiB of JSON. The grant supports SHA-1 and SHA-256 repositories using the pinned vendored libgit2 build with its experimental SHA-256 feature. Object selectors require the full 40 or 64 hexadecimal digits of the repository format. Normal linked worktrees are supported. The registered project needs its own `.git` directory and a self-contained object database. The host pins the filesystem identities of the worktree and its Git directories and rechecks registration, archive state and repository identity. Mobile pairings keep their existing permissions.
 
+## Stage and unstage named Git files
+
+The host owner can grant `--edit-git-index WORKTREE` for an active registered checkout. A desktop runtime pairing can then edit the checkout’s index over direct, SSH or WSL connections. Read access to history and write access to working files each require their own grant.
+
+```sh
+ruca-host --pairing-file /private/index.link --edit-git-index /projects/example
+ruca-remote git-stage --worktree /projects/example --path src/main.rs --path NOTES --pairing-file /private/index.link
+ruca-remote git-unstage --worktree /projects/example --path NOTES --pairing-file /private/index.link
+```
+
+One path calls `git.stage` or `git.unstage`. Repeated paths call `git.bulkStage` or `git.bulkUnstage` with an explicit list. All changes in a request share one Git index transaction. Staging takes the current contents of each regular file or records a tracked deletion. Unstaging restores its HEAD index entry, or removes a new entry before the first commit. Both leave the working files intact. On a busy index the host returns `git_index_locked`.
+
+Use up to 128 literal file names, 4 MiB per file and 16 MiB of file content per request. The index limit is 64 MiB. Directories, links, nested projects, ignored new files, external clean filters, custom working-tree encodings and whole-worktree `scope` values require the owner’s local Git CLI. Mobile credentials cannot use this grant.
+
 ## Live terminal output
 
 Start the host with `--share-terminals WORKTREE` (or the existing `--control-terminals` permission) and take the terminal ID from `ruca-remote terminals`. The following command prints one JSON object per line until the PTY exits. It emits an initial screen and scrollback, raw output chunks and a final `end` event. JSON encoding preserves terminal control bytes as data. Direct, SSH and WSL connections use the same protocol.

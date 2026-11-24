@@ -1,0 +1,344 @@
+//! Apply explicit index changes under Git's per-worktree lock. No checkout or external Git filters.
+use super::{Answer, BAD, DENIED, Fault, Grants, INVALID, Pinned, head_id, identity, path};
+use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
+use cap_std::fs::{Dir, File, OpenOptions};
+use git2::{
+    AttrCheckFlags, AttrValue, ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Tree,
+};
+use orca_workspace::Store;
+use same_file::Handle;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{self, Read},
+    path::Path,
+};
+
+const MAX_INDEX: u64 = 64 * 1024 * 1024;
+const MAX_BATCH_BYTES: u64 = 16 * 1024 * 1024;
+const BUSY: Fault = (
+    "git_index_locked",
+    "Git's index is locked by another operation",
+);
+const UNSUPPORTED: Fault = (
+    "git_index_unsupported",
+    "This path or index requires the local Git client",
+);
+
+impl Grants {
+    pub fn edit_index(
+        &self,
+        store: &Store,
+        method: &str,
+        params: &Value,
+        protected: &[Handle],
+    ) -> Answer {
+        let selector = params["worktree"].as_str().ok_or(INVALID)?;
+        let pin = self
+            .0
+            .iter()
+            .find(|g| g.share.matches(selector))
+            .ok_or(DENIED)?;
+        pin.share.active(store)?;
+        let repo = pin.repository()?;
+        let stage = matches!(method, "git.stage" | "git.bulkStage");
+        let paths = match method {
+            "git.stage" | "git.unstage" => vec![params["filePath"].as_str().ok_or(INVALID)?],
+            "git.bulkStage" | "git.bulkUnstage" => {
+                let values = params["filePaths"].as_array().ok_or(INVALID)?;
+                if values.len() > 128 {
+                    return Err(INVALID);
+                }
+                values
+                    .iter()
+                    .map(|v| v.as_str().ok_or(INVALID))
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+            _ => return Err(INVALID),
+        };
+        if params.get("scope").is_some() {
+            return Err(INVALID);
+        }
+        if paths.is_empty() {
+            return Ok(json!({"ok": true}));
+        }
+        let mut spellings = std::collections::HashMap::new();
+        for name in &paths {
+            path(name)?;
+            if spellings
+                .insert(name.to_ascii_lowercase(), name)
+                .is_some_and(|prior| prior != name)
+            {
+                return Err(INVALID);
+            }
+        }
+        let _activity =
+            orca_workspace::index::activity::begin_in(store.profile_dir(), &pin.share.path)
+                .map_err(|_| BAD)?;
+        with_locked_index(pin, &repo, |index| {
+            let head = head_id(&repo)?
+                .map(|id| repo.find_commit(id)?.tree())
+                .transpose()
+                .map_err(|_| BAD)?;
+            let disk_index = repo.index().map_err(|_| UNSUPPORTED)?;
+            let mut remaining = MAX_BATCH_BYTES;
+            for name in paths {
+                check_entries(&disk_index, name)?;
+                let file = crate::files::index_file(store, &pin.share, protected, name)?;
+                edit_path(
+                    &repo,
+                    index,
+                    head.as_ref(),
+                    name,
+                    stage,
+                    file,
+                    &mut remaining,
+                )?;
+            }
+            pin.share.active(store)?;
+            pin.repository()?;
+            Ok(())
+        })?;
+        Ok(json!({"ok":true}))
+    }
+}
+
+// Index::write locks only the write itself. Take the standard Git lock before reading the old
+// index so an unrelated add by a local Git process cannot be lost to a stale read-modify-write.
+fn with_locked_index(
+    pin: &Pinned,
+    repo: &Repository,
+    edit: impl FnOnce(&mut Index) -> Result<(), Fault>,
+) -> Result<(), Fault> {
+    let admin =
+        Dir::open_ambient_dir(repo.path(), cap_std::ambient_authority()).map_err(|_| DENIED)?;
+    if Handle::from_file(admin.try_clone().map_err(|_| DENIED)?.into_std_file())
+        .map_err(|_| DENIED)?
+        != pin.admin
+    {
+        return Err(DENIED);
+    }
+    let mut opts = OpenOptions::new();
+    opts.create_new(true).write(true).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let lock = admin.open_with("index.lock", &opts).map_err(|e| {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            BUSY
+        } else {
+            BAD
+        }
+    })?;
+    struct IndexLock<'a> {
+        admin: &'a Dir,
+        file: File,
+        installed: bool,
+    }
+    impl Drop for IndexLock<'_> {
+        fn drop(&mut self) {
+            if !self.installed {
+                let _ = self.admin.remove_file("index.lock");
+            }
+        }
+    }
+    let mut lock = IndexLock {
+        admin: &admin,
+        file: lock,
+        installed: false,
+    };
+
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let tmp = builder.tempdir().map_err(|_| BAD)?;
+    let shadow = tmp.path().join("index");
+    let mut read = OpenOptions::new();
+    read.read(true).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_fs_ext::OpenOptionsSyncExt;
+        read.nonblock(true);
+    }
+    match admin.open_with("index", &read) {
+        Ok(file) => {
+            let meta = file.metadata().map_err(|_| BAD)?;
+            if !meta.is_file() || meta.nlink() != 1 || meta.len() > MAX_INDEX {
+                return Err(UNSUPPORTED);
+            }
+            let mut to = fs::File::create(&shadow).map_err(|_| BAD)?;
+            if io::copy(&mut file.take(MAX_INDEX + 1), &mut to).map_err(|_| BAD)? > MAX_INDEX {
+                return Err(UNSUPPORTED);
+            }
+            lock.file
+                .set_permissions(meta.permissions())
+                .map_err(|_| BAD)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(_) => return Err(DENIED),
+    }
+    let mut index = Index::open_ext(&shadow, repo.object_format()).map_err(|_| UNSUPPORTED)?;
+    edit(&mut index)?;
+    index.write().map_err(|_| BAD)?;
+    io::copy(
+        &mut fs::File::open(shadow).map_err(|_| BAD)?,
+        &mut lock.file,
+    )
+    .map_err(|_| BAD)?;
+    lock.file.sync_all().map_err(|_| BAD)?;
+    if identity(repo.path())? != pin.admin {
+        return Err(DENIED);
+    }
+    admin
+        .rename("index.lock", &admin, "index")
+        .map_err(|_| BAD)?;
+    lock.installed = true;
+    Ok(())
+}
+
+fn check_entries(index: &Index, name: &str) -> Result<(), Fault> {
+    let relative = Path::new(name);
+    // Updating a file over a directory (or vice versa) can implicitly remove OTHER index entries.
+    if relative
+        .ancestors()
+        .skip(1)
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .any(|p| (0..=3).any(|s| index.get_path(p, s).is_some()))
+        || match index.find_prefix(format!("{name}/")) {
+            Ok(_) => true,
+            Err(e) if e.code() == ErrorCode::NotFound => false,
+            Err(_) => return Err(BAD),
+        }
+    {
+        return Err(UNSUPPORTED);
+    }
+    if (0..=3)
+        .filter_map(|s| index.get_path(relative, s))
+        .any(|e| {
+            e.path != name.as_bytes()
+                || !matches!(e.mode, 0o100644 | 0o100755)
+                || git2::IndexEntryFlag::from_bits_retain(e.flags).is_valid()
+                || git2::IndexEntryExtendedFlag::from_bits_retain(e.flags_extended)
+                    .is_skip_worktree()
+        })
+    {
+        return Err(UNSUPPORTED);
+    }
+    Ok(())
+}
+
+fn edit_path(
+    repo: &Repository,
+    index: &mut Index,
+    head: Option<&Tree<'_>>,
+    name: &str,
+    stage: bool,
+    file: Option<File>,
+    remaining: &mut u64,
+) -> Result<(), Fault> {
+    let relative = Path::new(name);
+    check_entries(index, name)?;
+    let entry = index.get_path(relative, 0);
+    let tracked = entry.is_some() || (1..=3).any(|s| index.get_path(relative, s).is_some());
+    let value = if stage {
+        match file {
+            Some(file) => {
+                if !tracked && repo.status_should_ignore(relative).map_err(|_| BAD)? {
+                    return Err(UNSUPPORTED);
+                }
+                Some(stage_blob(repo, relative, file, entry.as_ref(), remaining)?)
+            }
+            None if tracked => None,
+            None => return Err(INVALID),
+        }
+    } else {
+        match head.map(|tree| tree.get_path(relative)).transpose() {
+            Ok(Some(item)) if matches!(item.filemode(), 0o100644 | 0o100755) => {
+                Some((item.id(), item.filemode() as u32))
+            }
+            Ok(Some(_)) => return Err(UNSUPPORTED),
+            Ok(None) => None,
+            Err(e) if e.code() == ErrorCode::NotFound => None,
+            Err(_) => return Err(BAD),
+        }
+    };
+    if tracked {
+        index.remove_path(relative).map_err(|_| BAD)?;
+    }
+    if let Some((id, mode)) = value {
+        index
+            .add(&IndexEntry {
+                ctime: IndexTime::new(0, 0),
+                mtime: IndexTime::new(0, 0),
+                dev: 0,
+                ino: 0,
+                mode,
+                uid: 0,
+                gid: 0,
+                file_size: 0,
+                id,
+                flags: 0,
+                flags_extended: 0,
+                path: name.as_bytes().to_vec(),
+            })
+            .map_err(|_| BAD)?;
+    }
+    Ok(())
+}
+
+fn stage_blob(
+    repo: &Repository,
+    path: &Path,
+    file: File,
+    previous: Option<&IndexEntry>,
+    remaining: &mut u64,
+) -> Result<(Oid, u32), Fault> {
+    for attr in ["filter", "working-tree-encoding"] {
+        let value = repo
+            .get_attr_bytes(path, attr, AttrCheckFlags::empty())
+            .map_err(|_| BAD)?;
+        if !matches!(
+            AttrValue::from_bytes(value),
+            AttrValue::False | AttrValue::Unspecified
+        ) {
+            return Err(UNSUPPORTED);
+        }
+    }
+    let meta = file.metadata().map_err(|_| BAD)?;
+    let mode = previous.map(|entry| entry.mode).unwrap_or(0o100644);
+    #[cfg(unix)]
+    let mode = {
+        use cap_std::fs::PermissionsExt;
+        if repo
+            .config()
+            .map_err(|_| BAD)?
+            .get_bool("core.filemode")
+            .unwrap_or(true)
+        {
+            if meta.permissions().mode() & 0o100 != 0 {
+                0o100755
+            } else {
+                0o100644
+            }
+        } else {
+            mode
+        }
+    };
+    let limit = (*remaining).min(4 * 1024 * 1024);
+    if meta.len() > limit {
+        return Err(UNSUPPORTED);
+    }
+    let mut writer = repo.blob_writer(Some(path)).map_err(|_| BAD)?;
+    let n = io::copy(&mut file.take(limit + 1), &mut writer).map_err(|_| BAD)?;
+    if n > limit {
+        return Err(UNSUPPORTED);
+    }
+    *remaining -= n;
+    let oid = writer.commit().map_err(|_| BAD)?;
+    Ok((oid, mode))
+}

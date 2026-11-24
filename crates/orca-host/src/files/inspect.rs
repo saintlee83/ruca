@@ -140,6 +140,32 @@ fn single_file(dir: &Dir, name: &str) -> Result<File, Fault> {
     Ok(file)
 }
 
+/// Stage only regular single-link files reached through the owner's pinned directory grant.
+pub(crate) fn index_file(
+    store: &Store,
+    share: &Share,
+    protected: &[Handle],
+    path: &str,
+) -> Result<Option<File>, Fault> {
+    let parts = parts(path)?;
+    let (name, parents) = parts.split_last().ok_or(INVALID)?;
+    let scope = Scope {
+        share,
+        nested: nested(share, store)?,
+        protected,
+    };
+    let Some(parent) = scope.directory(parents)? else {
+        return Ok(None);
+    };
+    let file = match parent.symlink_metadata(name) {
+        Ok(_) => Some(single_file(&parent, name)?),
+        Err(err) if err.kind() == ErrorKind::NotFound => None,
+        Err(_) => return Err(UNREADABLE),
+    };
+    scope.validate_dir(parents, &parent)?;
+    Ok(file)
+}
+
 fn chunk(scope: &Scope<'_>, params: &Value) -> Result<Value, Fault> {
     let offset = params["offset"].as_u64().ok_or(INVALID)?;
     let length = params["length"]

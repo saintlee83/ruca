@@ -56,7 +56,8 @@ pub(crate) fn begin(worktree: &Path) -> io::Result<File> {
     begin_in(&default_profile_dir()?, worktree)
 }
 
-pub(crate) fn begin_in(profile: &Path, worktree: &Path) -> io::Result<File> {
+/// Mark a mutation in this host profile for the lifetime of the returned file.
+pub fn begin_in(profile: &Path, worktree: &Path) -> io::Result<File> {
     let name = name(worktree)?;
     let dir = records(profile, true)?;
     // Publish the reader gate before a writer can take its shared activity lock.

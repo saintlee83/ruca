@@ -1,6 +1,7 @@
 //! Runtime-scoped Git inspection. No network transports, external diff tools or filters are registered.
 mod compare;
 mod history;
+mod index_edit;
 mod objects;
 mod status;
 mod upstream;
@@ -119,8 +120,11 @@ impl Grants {
         self.0.is_empty()
     }
     pub fn open(store: &Store, paths: &[PathBuf]) -> Result<Self> {
+        Self::from_shares(store, Shares::open(store, paths)?)
+    }
+    pub fn from_shares(store: &Store, shares: Shares) -> Result<Self> {
         let mut grants = Vec::new();
-        for share in Shares::open(store, paths)?.0 {
+        for share in shares.0 {
             ensure!(
                 store.get(&share.project)?.kind == ProjectKind::Git,
                 "Choose a registered Git worktree"

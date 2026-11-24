@@ -173,6 +173,12 @@ pub enum RuntimeRequest {
 }
 
 pub enum GitOperation {
+    Stage {
+        paths: Vec<String>,
+    },
+    Unstage {
+        paths: Vec<String>,
+    },
     MutationInFlight,
     ConflictOperation,
     Status {
@@ -233,10 +239,28 @@ pub enum GitOperation {
         known_head: Option<String>,
     },
 }
+fn git_index_method(
+    p: &mut Value,
+    mut paths: Vec<String>,
+    single: &'static str,
+    bulk: &'static str,
+) -> &'static str {
+    if paths.len() == 1 {
+        p["filePath"] = paths.remove(0).into();
+        single
+    } else {
+        p["filePaths"] = paths.into();
+        bulk
+    }
+}
 impl GitOperation {
     fn rpc(self, worktree: String) -> (&'static str, Option<Value>) {
         let mut p = serde_json::json!({"worktree":worktree});
         let method = match self {
+            Self::Stage { paths } => git_index_method(&mut p, paths, "git.stage", "git.bulkStage"),
+            Self::Unstage { paths } => {
+                git_index_method(&mut p, paths, "git.unstage", "git.bulkUnstage")
+            }
             Self::MutationInFlight => "git.mutationInFlight",
             Self::ConflictOperation => "git.conflictOperation",
             Self::Status { ignored } => {
