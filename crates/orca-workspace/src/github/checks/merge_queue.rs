@@ -141,3 +141,60 @@ fn project(repo: &Value, slug: &str, number: u64, branch: &str, head: &str) -> i
         json!({"number":number,"headSha":head.to_ascii_lowercase(),"baseRefName":branch,"mergeQueueRequired":required,"autoMergeAllowed":repo["autoMergeAllowed"].as_bool(),"autoMergeEnabled":!auto.is_null(),"mergeStateStatus":pr["mergeStateStatus"].as_str(),"mergeQueueEntry":entry}),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const SHA: &str = "1111111111111111111111111111111111111111";
+    fn repo() -> Value {
+        json!({"nameWithOwner":"Acme/Repo","autoMergeAllowed":false,"mergeQueue":null,"ref":{"name":"main","rules":{"nodes":[{"type":"PULL_REQUEST"},{"type":"MERGE_QUEUE"}],"pageInfo":{"hasNextPage":false}}},"pullRequest":{"number":6,"headRefOid":SHA,"baseRefName":"main","mergeStateStatus":"BLOCKED","autoMergeRequest":null,"mergeQueueEntry":{"id":"MQE_1","position":2,"state":"QUEUED","enqueuedAt":"2026-11-23T22:00:00Z","estimatedTimeToMerge":null,"pullRequest":{"number":6,"headRefOid":SHA,"repository":{"nameWithOwner":"acme/repo"}}}}})
+    }
+    fn run(r: &Value) -> io::Result<Value> {
+        project(r, "acme/repo", 6, "main", SHA)
+    }
+    #[test]
+    fn queue_requirement_distinguishes_branch_policy_membership_and_incomplete_rules() {
+        let mut r = repo();
+        let result = run(&r).unwrap();
+        assert_eq!(result["mergeQueueRequired"], true);
+        assert_eq!(result["mergeQueueEntry"]["position"], 2);
+        assert_eq!(result["autoMergeAllowed"], false);
+        assert!(result["mergeQueueEntry"].get("pullRequest").is_none());
+        r["pullRequest"]["mergeQueueEntry"] = Value::Null;
+        r["ref"]["rules"]["nodes"] = json!([]);
+        assert_eq!(run(&r).unwrap()["mergeQueueRequired"], false);
+        r["ref"]["rules"]["pageInfo"]["hasNextPage"] = true.into();
+        assert!(run(&r).unwrap()["mergeQueueRequired"].is_null());
+        r["mergeQueue"] = json!({"id":"MQ_A"});
+        r["ref"] = Value::Null;
+        assert_eq!(run(&r).unwrap()["mergeQueueRequired"], true);
+        r["mergeQueue"] = Value::Null;
+        assert!(run(&r).unwrap()["mergeQueueRequired"].is_null());
+    }
+    #[test]
+    fn rejects_unrelated_or_changed_graphql_repository_pr_head_base_and_entry() {
+        for (pointer, wrong) in [
+            ("/nameWithOwner", json!("other/repo")),
+            ("/pullRequest/number", json!(7)),
+            ("/pullRequest/headRefOid", json!("2".repeat(40))),
+            ("/pullRequest/baseRefName", json!("moved")),
+            ("/ref/name", json!("moved")),
+            (
+                "/pullRequest/mergeQueueEntry/pullRequest/repository/nameWithOwner",
+                json!("other/repo"),
+            ),
+            ("/pullRequest/mergeQueueEntry/pullRequest/number", json!(8)),
+            ("/pullRequest/mergeQueueEntry/enqueuedAt", json!("bad-date")),
+        ] {
+            let mut r = repo();
+            *r.pointer_mut(pointer).unwrap() = wrong;
+            assert!(run(&r).is_err(), "{pointer}");
+        }
+        let mut r = repo();
+        r["pullRequest"]
+            .as_object_mut()
+            .unwrap()
+            .remove("mergeQueueEntry");
+        assert!(run(&r).is_err());
+    }
+}

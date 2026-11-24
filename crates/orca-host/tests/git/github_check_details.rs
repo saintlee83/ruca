@@ -213,6 +213,42 @@ async fn github_check_list_and_details_have_independent_grants() -> Result<()> {
         super::search_refs::wire_method(path, json!(["caller.orca-cli.v1"]), method, params)
     };
     let good = json!({"repo":p,"prNumber":9});
+    let queue = home.join("queue.link");
+    let queue_mobile = home.join("queue.mobile");
+    let _queue = start_with(
+        &home,
+        &repo,
+        &queue,
+        &queue_mobile,
+        &["--share-github-merge-queue"],
+    )?;
+    for link in [&list, &details, &queue_mobile] {
+        assert_eq!(
+            call(link, "github.prMergeQueueStatus", good.clone()).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    for method in ["github.prChecks", "github.prCheckDetails"] {
+        assert_eq!(
+            call(&queue, method, good.clone()).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    for params in [
+        json!({"repo":p,"prNumber":7,"query":"arbitrary"}),
+        json!({"repo":p,"prNumber":2_147_483_648u64}),
+        json!({"repo":p,"prNumber":7,"headSha":false}),
+    ] {
+        assert_eq!(
+            call(&queue, "github.prMergeQueueStatus", params).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    let status = inspect(Offer::read_file(&queue)?, orca_remote::Query::Status).await?;
+    let caps = status["result"]["capabilities"].as_array().unwrap();
+    assert!(caps.contains(&json!("github.prMergeQueueStatus.v1")));
+    assert!(!caps.contains(&json!("github.prChecks.v1")));
+    assert!(!caps.contains(&json!("github.prCheckDetails.v1")));
     assert_eq!(
         call(&details, "github.prChecks", good.clone()).await?["error"]["code"],
         "permission_denied"
