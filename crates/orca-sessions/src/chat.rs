@@ -1,6 +1,6 @@
 //! User-initiated local provider turns. A resumed turn uses the provider's own native thread ID.
-pub mod attachments;
 pub mod accounts;
+pub mod attachments;
 pub mod bots;
 pub mod config;
 pub mod delegation;
@@ -11,6 +11,8 @@ pub mod import;
 pub mod items;
 pub mod memory;
 mod opencode;
+pub mod options;
+pub mod queued;
 pub mod runs;
 pub mod schedule;
 pub mod vault;
@@ -98,6 +100,7 @@ pub struct Turn {
     pub created_ms: u64,
 }
 enum Admission {
+    Queued(Uuid, u32),
     Manual,
     Schedule(Uuid),
     Event,
@@ -162,6 +165,8 @@ impl Store {
         items::initialize(&db).map_err(db_err)?;
         memory::initialize(&db).map_err(db_err)?;
         attachments::schema(&db)?;
+        queued::schema(&db)?;
+        options::schema(&db)?;
         Ok(Chats {
             db,
             store: self.clone(),
@@ -379,7 +384,7 @@ impl Chats {
             }
         }
     }
-    pub fn send(&self, id: Uuid, prompt: &str, worker_exe: &Path) -> io::Result<u64> {
+    fn check_manual(&self, id: Uuid) -> io::Result<()> {
         let managed: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM bot_group_chats WHERE chat=?1 UNION ALL SELECT 1 FROM run_workers WHERE chat=?1)",
             [id.to_string()],|r|r.get(0)).map_err(db_err)?;
         if managed {
@@ -387,6 +392,10 @@ impl Chats {
                 "Use the owning group or run to start a worker turn",
             ));
         }
+        Ok(())
+    }
+    pub fn send(&self, id: Uuid, prompt: &str, worker_exe: &Path) -> io::Result<u64> {
+        self.check_manual(id)?;
         self.send_turn(id, prompt, worker_exe, Admission::Manual)
     }
     fn send_turn(
@@ -409,7 +418,10 @@ impl Chats {
         info.provider.executable()?;
         self.reconcile(id)?;
         let worker = worker_exe.canonicalize()?;
-        let sid = Uuid::new_v4();
+        let (sid, revision) = match admission {
+            Admission::Queued(id, rev) => (id, Some(rev)),
+            _ => (Uuid::new_v4(), None),
+        };
         let schedule = match admission {
             Admission::Schedule(id) => Some(id.to_string()),
             _ => None,
@@ -417,13 +429,19 @@ impl Chats {
         // A suspended scheduler must not submit a stale reservation after a later slot has started.
         let changed=self.db.execute("INSERT INTO turns(chat,session,prompt,state,created)
             SELECT ?1,?2,?3,'queued',?4 WHERE NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running'))
+            AND (?7 IS NULL OR EXISTS(SELECT 1 FROM chat_prompts WHERE id=?2 AND chat=?1 AND revision=?7 AND prompt=?3))
             AND (?5 IS NULL OR EXISTS(SELECT 1 FROM scheduled_work sw JOIN bot_schedules s ON s.id=sw.schedule
                  WHERE sw.chat=?1 AND s.id=?5 AND s.enabled=1 AND sw.slot=(SELECT max(slot) FROM scheduled_work WHERE schedule=?5)))
             AND (NOT ?6 OR (NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1)
                  AND EXISTS(SELECT 1 FROM bot_event_queue e JOIN bot_event_triggers t ON e.trigger_id=t.id
                             JOIN bot_work w ON w.chat=e.chat WHERE e.chat=?1 AND t.enabled AND w.error IS NULL)))",
-            params![id.to_string(),sid.to_string(),prompt,now(),schedule,matches!(admission,Admission::Event)]).map_err(db_err)?;
+            params![id.to_string(),sid.to_string(),prompt,now(),schedule,matches!(admission,Admission::Event),revision]).map_err(db_err)?;
         if changed == 0 {
+            if revision.is_some()
+                && let Some(n) = self.queue_receipt(id, sid)?
+            {
+                return Ok(n);
+            }
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 if !matches!(admission, Admission::Manual) {
@@ -530,6 +548,12 @@ impl Chats {
         } else {
             prompt
         };
+        let options = self.stored_options(info.id)?;
+        let prompt = if let Some(goal) = options.goal {
+            format!("Conversation goal:\n{goal}\n\nMessage:\n{prompt}")
+        } else {
+            prompt
+        };
         let provider = info.provider;
         let exe = provider.executable()?;
         let mut cmd = Command::new(&exe);
@@ -556,6 +580,9 @@ impl Chats {
                     cmd.arg("resume");
                 }
                 cmd.args(["--json", "--skip-git-repo-check"]);
+                if let Some(model) = &options.model {
+                    cmd.arg("--model").arg(model);
+                }
                 if let Some(id) = &previous {
                     cmd.arg(id);
                 }
@@ -563,6 +590,9 @@ impl Chats {
             }
             Provider::Claude => {
                 cmd.args(["--print", "--output-format", "json"]);
+                if let Some(model) = &options.model {
+                    cmd.arg("--model").arg(model);
+                }
                 if let Some(id) = &previous {
                     cmd.args(["--resume", id]);
                 }

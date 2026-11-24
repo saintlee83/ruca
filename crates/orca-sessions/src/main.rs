@@ -1,5 +1,5 @@
-mod attachment_cli;
 mod account_cli;
+mod attachment_cli;
 mod bot_cli;
 mod config_cli;
 mod gate_cli;
@@ -8,6 +8,7 @@ mod group_cli;
 mod item_cli;
 mod linear_webhook;
 mod memory_cli;
+mod queue_cli;
 mod run_cli;
 mod slack_webhook;
 mod webhook;
@@ -104,6 +105,21 @@ enum Action {
 
 #[derive(Subcommand)]
 enum ChatAction {
+    /// Show or edit this conversation's persistent model and goal while it is idle.
+    Options {
+        id: Uuid,
+        #[arg(long, conflicts_with = "clear_model")]
+        model: Option<String>,
+        #[arg(long)]
+        clear_model: bool,
+        #[arg(long, conflicts_with = "clear_goal")]
+        goal: Option<String>,
+        #[arg(long)]
+        clear_goal: bool,
+    },
+    /// Save, edit, or explicitly send prompts waiting for this conversation.
+    #[command(subcommand)]
+    Queue(queue_cli::Action),
     /// Upload and read attachments in one private local chat.
     #[command(subcommand)]
     Attachment(attachment_cli::Action),
@@ -259,6 +275,29 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
         ChatAction::Cancel { id } => {
             chats.cancel(id)?;
         }
+        ChatAction::Options {
+            id,
+            model,
+            clear_model,
+            goal,
+            clear_goal,
+        } => {
+            let model = if clear_model {
+                Some(None)
+            } else {
+                model.map(Some)
+            };
+            let goal = if clear_goal {
+                Some(None)
+            } else {
+                goal.map(Some)
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&chats.options(id, model, goal)?)?
+            );
+        }
+        ChatAction::Queue(action) => queue_cli::run(&chats, action)?,
         ChatAction::Attachment(action) => attachment_cli::run(&chats, action)?,
         ChatAction::Send {
             id,

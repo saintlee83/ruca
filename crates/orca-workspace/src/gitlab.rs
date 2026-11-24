@@ -515,7 +515,8 @@ mod tests {
         assert_eq!(request.method, "POST");
         assert!(
             request
-                .url.path()
+                .url
+                .path()
                 .ends_with("/projects/team%2Fsub%2Fproject/merge_requests")
         );
         assert_eq!(request.body["title"], "Draft: Review this");

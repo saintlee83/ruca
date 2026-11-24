@@ -1,6 +1,6 @@
 # ruca의 남은 기능
 
-**앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 14종은 전용 진입점을 찾지 못했고, 65종은 추가 구현이 필요하며, 8종은 아래에 정의한 범위로 사용할 수 있습니다. 3종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 79종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
+**앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 11종은 전용 진입점을 찾지 못했고, 68종은 추가 구현이 필요하며, 8종은 아래에 정의한 범위로 사용할 수 있습니다. 3종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 79종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
 원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 48개, 동일 이름의 분기가 없는 것은 1,111개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
@@ -16,11 +16,11 @@
 
 | 범위 | 제공 | 일부 | 미제공 | 미확인 | 작업 수 |
 | --- | --- | --- | --- | --- | --- |
-| 비앱 | 8 | 65 | 14 | 3 | 90 |
+| 비앱 | 8 | 68 | 11 | 3 | 90 |
 | 공용 | 0 | 7 | 8 | 6 | 21 |
 | 앱 | 4 | 8 | 6 | 1 | 19 |
 | 미판정 | 0 | 0 | 0 | 0 | 0 |
-| 합계 | 12 | 80 | 28 | 10 | 130 |
+| 합계 | 12 | 83 | 25 | 10 | 130 |
 
 ### 비앱 작업의 영역별 잔여 수
 
@@ -28,7 +28,7 @@
 | --- | --- | --- | --- | --- |
 | 프로젝트·워크트리·파일 | 15 | 0 | 13 | 1 |
 | Git과 호스팅 서비스 | 25 | 0 | 22 | 0 |
-| 에이전트·터미널·봇 | 27 | 7 | 19 | 1 |
+| 에이전트·터미널·봇 | 27 | 4 | 22 | 1 |
 | 호스트·개발 도구·배포 | 16 | 4 | 11 | 1 |
 | RPC 바깥의 클라우드 운영 | 7 | 3 | 0 | 0 |
 
@@ -95,13 +95,13 @@
 | --- | --- | --- | --- | --- |
 | 설치된 에이전트 찾기·실행과 로컬 세션 상태 조회 | 비앱 | 일부 | 로컬 바이너리를 탐색·실행하고 PTY 기록을 읽는다. 원본 원격 탐색·리플레이 전체는 미검증이다. | [원본 RPC 8](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1136) · [orca-terminal](../crates/orca-terminal/README.md) · `crates/orca-sessions/tests/session.rs` |
 | 에이전트 CLI 버전 확인·업데이트와 팀 tmux 준비 | 비앱 | 일부 | 지정한 설치 에이전트에서 제한 시간과 출력 한도를 적용해 버전을 읽는다. 공급자별 업데이트 설치와 팀 tmux 준비가 남아 있다. | [원본 RPC 5](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1143) · [orca-terminal](../crates/orca-terminal/README.md) · `crates/orca-cli/src/main.rs` |
-| 관리형 에이전트 개인 계정 가져오기·로그인·전환 | 비앱 | 미제공 | Rust의 환경 변수 참조 계정은 이슈 서비스용이다. Claude·Codex 등 개별 에이전트 홈 가져오기·로그인·선택 흐름이 없다. | [원본 RPC 47](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1089) · `crates/orca-cli/tests/accounts.rs` · [orca-terminal](../crates/orca-terminal/README.md) |
+| 관리형 에이전트 개인 계정 가져오기·로그인·전환 | 비앱 | 일부 | 로컬 Codex·Claude 전용 홈을 등록하고 대화 생성 시 선택해 재시작 뒤에도 같은 계정으로 이어간다. 계정 해제는 추가 실행을 막는다. OAuth 로그인·자동 갱신·사용량 조회가 남아 있다. | [원본 RPC 47](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1089) · `crates/orca-sessions/tests/accounts.rs` · [orca-terminal](../crates/orca-terminal/README.md) |
 | PTY 생성·종료·재접속, 출력 확인과 입력 | 비앱 | 일부 | 로컬 PTY를 시작·종료할 수 있고 기존 PTY에 원격 입력과 조회가 가능하다. 원격 새 PTY 생성 등은 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2062) · `crates/orca-sessions/tests/session.rs` · [orca-host](../crates/orca-host/README.md) |
 | 기존 PTY 화면 크기 조정과 실시간 출력 구독 | 비앱 | 일부 | 데스크톱 자격의 JSON 초기 화면·출력·종료 이벤트, 크기 변경을 지원한다. 원본 공유 뷰포트·리스는 별도다. | [원본 RPC 3](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2163) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` |
 | 호스트에서 여러 터미널의 바이너리 출력·흐름 제어와 뷰포트 소유권 | 공용 | 미제공 | JSON 구독 및 명시적 입력까지 제공한다. 모바일 바이너리 다중화와 창별 전송 확인이 남아 있다. | [원본 RPC 4](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2138) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` |
 | 터미널 데몬 수용량·유실된 프로세스 인수·복구 | 비앱 | 일부 | 프로필별 PTY 한도를 저장하며 CLI·데스크톱·봇의 동시 시작에 적용한다. 시작·실행·유실 상태를 확인한다. 다른 데몬의 프로세스 인수·복구는 남아 있다. | [원본 RPC 6](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2139) · `crates/orca-sessions/src/capacity.rs` · `crates/orca-sessions/tests/session.rs` · [사용 가이드](../crates/orca-sessions/README.md) |
 | 구조화된 대화 생성·전송·중단·기록 확인과 공급자 세션 재개 | 비앱 | 일부 | Codex·Claude·Gemini·OpenCode 텍스트 턴을 다룬다. 각 공급자의 전체 이벤트·도구 상태를 복원하지 않는다. | [원본 RPC 8](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1151) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/tests/import.rs` |
-| 에이전트 승인·질문 응답과 대기 메시지 편집 | 비앱 | 미제공 | 실행 중 턴 취소가 가능하다. 원본 승인 답변과 대기열 편집·재정렬 인터페이스는 없다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1150) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/src/main.rs` |
+| 에이전트 승인·질문 응답과 대기 메시지 편집 | 비앱 | 일부 | 대기 프롬프트를 저장·수정·제거하고 검토한 개정만 전송한다. 재시도는 기존 턴을 반환한다. 공급자가 실행 도중 요청하는 도구 승인·질문 응답은 남아 있다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1150) · `crates/orca-sessions/tests/attachments.rs` · [orca-sessions](../crates/orca-sessions/README.md) |
 | 에이전트 첨부 파일 청크 업로드와 읽기 | 비앱 | 일부 | 채팅별 청크 업로드·재시도·해시 검증·확정·취소, 바이트·텍스트 읽기와 선택한 텍스트 첨부를 실제 프롬프트에 추가한다. 이미지 입력 어댑터와 페어링 업로드는 남아 있다. | [원본 RPC 6](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1202) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/tests/attachments.rs` |
 | 기존 대화 가져오기·출처와 분기 계보 확인 | 비앱 | 일부 | Orca 저널과 지원 공급자 기록을 읽는다. 가져온 기록은 조회 전용이며 원본 도구·첨부와 모든 공급자 기록 형식은 남아 있다. | [원본 소스 1](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/native-chat/agent-session-journal/database/journal-database-schema.ts) · [원본 소스 2](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/opencode/transcripts/opencode-session-history.ts) · `crates/orca-sessions/tests/import.rs` · [orca-sessions](../crates/orca-sessions/README.md) |
 | 호스트 전체 대화 전문 검색과 세션 인계 준비 | 비앱 | 일부 | SQLite 전문 검색으로 저장된 채팅을 찾고 특정 시점의 세션 인계본을 내보낸다. 모든 공급자 실행 상태의 이전은 미검증이다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1210) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/src/chat/vault.rs` |
@@ -122,7 +122,7 @@
 | 봇 설정 가져오기·추천·주변 탐색·정리·자동 제안 | 비앱 | 일부 | ruca 봇 프로필과 선택한 태스크를 내보내고, 해시를 확인한 미리보기에서 새 봇으로 가져온다. 외부 형식·추천·주변 탐색과 자동 정리 정책이 남아 있다. | [원본 RPC 13](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1295) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/src/chat/config.rs` |
 | 봇 채팅 목록·읽음·새 작업 표시와 아바타 관리 | 공용 | 일부 | 봇 홈의 이름 있는 스레드와 로컬 채팅 이력을 조회한다. 클라이언트 간 읽음 표시와 아바타 관리가 남아 있다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1238) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/tests/items.rs` |
 | 봇 인수·재실행·제안과 실행 요청의 상태 조회 | 비앱 | 미확인 | 일부 유사 상태가 로컬 DB에 있다. 개별 원본 계약과 같은 상태 전이를 판정하지 않았다. | [원본 RPC 14](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1237) · `crates/orca-sessions/tests/delegation.rs` · [orca-sessions](../crates/orca-sessions/README.md) |
-| 공급자 대화 옵션·모델·MCP·도구·목표·되감기 관리 | 비앱 | 미제공 | 클라이언트 내부의 공급자 CLI를 실행한다. 이 옵션·도구·목표를 관리하는 구조화 API는 없다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1154) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/src/main.rs` |
+| 공급자 대화 옵션·모델·MCP·도구·목표·되감기 관리 | 비앱 | 일부 | 소유자는 대화별 Codex·Claude 모델과 프롬프트 목표를 저장·해제할 수 있다. 새 실행과 재개에 적용한다. 모델 목록, MCP·도구 설정과 되감기가 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1154) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/src/main.rs` |
 | 에이전트 대화의 확장 세션 상태·주의 표시와 변경 구독 | 공용 | 미확인 | 기본 턴과 이력은 확인했다. 구독·재시작·시각 상태 등 각 확장 계약은 미확인이다. | [원본 RPC 28](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1141) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-desktop/src/main.rs` |
 | 터미널 탭·색상·모드·패널 식별과 복원 | 공용 | 일부 | 기본 PTY와 화면 스냅샷이 있다. 원본 탭·패널 상태와 복원 전체는 남아 있다. | [원본 RPC 16](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2142) · `crates/orca-sessions/tests/session.rs` · `crates/orca-desktop/src/main.rs` · [사용 가이드](../crates/orca-sessions/README.md) |
 | 실행 중 터미널의 에이전트·프로세스·Claude 뷰 식별 | 공용 | 미확인 | Rust는 자체 PTY를 관리한다. 원본 에이전트 감지·후킹·뷰의 개별 의미 대응은 미확인이다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1146) · [orca-terminal](../crates/orca-terminal/README.md) · `crates/orca-sessions/tests/session.rs` |

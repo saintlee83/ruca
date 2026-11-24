@@ -1,0 +1,61 @@
+use super::read_prompt;
+use clap::Subcommand;
+use orca_sessions::{Uuid, chat::Chats};
+use serde_json::json;
+use std::io;
+
+#[derive(Subcommand)]
+pub enum Action {
+    Add {
+        chat: Uuid,
+        #[arg(long)]
+        prompt: Option<String>,
+    },
+    List {
+        chat: Uuid,
+    },
+    Edit {
+        chat: Uuid,
+        id: Uuid,
+        #[arg(long)]
+        revision: u32,
+        #[arg(long)]
+        prompt: Option<String>,
+    },
+    Remove {
+        chat: Uuid,
+        id: Uuid,
+        #[arg(long)]
+        revision: u32,
+    },
+    Send {
+        chat: Uuid,
+        id: Uuid,
+        #[arg(long)]
+        revision: u32,
+    },
+}
+pub fn run(chats: &Chats, a: Action) -> io::Result<()> {
+    let result = match a {
+        Action::Add { chat, prompt } => json!(chats.queue_add(chat, read_prompt(prompt)?)?),
+        Action::List { chat } => json!(chats.queue_list(chat)?),
+        Action::Edit {
+            chat,
+            id,
+            revision,
+            prompt,
+        } => {
+            chats.queue_edit(chat, id, revision, Some(read_prompt(prompt)?))?;
+            json!({"edited":id})
+        }
+        Action::Remove { chat, id, revision } => {
+            chats.queue_edit(chat, id, revision, None)?;
+            json!({"removed":id})
+        }
+        Action::Send { chat, id, revision } => {
+            json!({"turn":chats.queue_send(chat,id,revision,&std::env::current_exe()?)?})
+        }
+    };
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(())
+}

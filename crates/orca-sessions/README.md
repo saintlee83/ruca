@@ -341,3 +341,9 @@ ruca-session bot config apply reviewer.json --cwd . --name '문서 검토 봇' -
 `ruca-session chat attachment upload CHAT ./notes.txt` imports a file into one local conversation and prints its attachment ID and SHA-256. `list CHAT` shows saved and pending files. `read CHAT ID --offset 0 --length 4096 --text` returns UTF-8 text and the next byte offset. The default read returns hex for arbitrary bytes. `ruca-session chat send CHAT --prompt "Review the changes" --attach-text ID --wait` includes the selected document's text in the provider prompt.
 
 For resumable transfer use `attachment start CHAT --name notes.txt --size BYTES [--sha256 HASH]`, `append CHAT ID --offset BYTES FILE`, then `commit CHAT ID`. The same chunk at the same offset can be retried. `abort` releases a pending upload, and `remove` deletes one saved attachment. Each file is limited to 8 MiB, each chunk to 64 KiB, and each profile to 128 MiB of reserved payload. Incomplete uploads expire after 24 hours when another upload starts.
+
+### Queued chat prompts
+
+Save text with `ruca-session chat queue add CHAT --prompt "…"`. The reply includes an ID and revision. Use `queue list CHAT`, `queue edit CHAT ID --revision N --prompt "…"` and `queue remove CHAT ID --revision N` while it is pending. `queue send CHAT ID --revision N` starts the reviewed revision when the chat is idle. If the chat is busy the message stays pending. Retrying a successful send returns the same turn number.
+
+Set a model and goal with `ruca-session chat options CHAT --model MODEL --goal "Preserve compatibility"`. Codex and Claude receive the model at launch and on resume. The provider receives the goal with each prompt. Run `chat options CHAT` to inspect the saved values or use `--clear-model` and `--clear-goal` to reset them while the conversation is idle.

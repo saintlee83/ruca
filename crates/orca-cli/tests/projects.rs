@@ -664,6 +664,7 @@ fn workspace_listeners_only_probe_a_listed_local_server() {
         ])
         .current_dir(r.join("app"))
         .env("RUCA_PORT_TEST_FIXTURE", "1")
+        .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
     let result = std::panic::catch_unwind(|| {
