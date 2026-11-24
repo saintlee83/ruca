@@ -12,6 +12,7 @@ use std::{
 #[serde(rename_all = "lowercase")]
 pub enum Service {
     Bitbucket,
+    Gitea,
     Github,
     Gitlab,
     Linear,
@@ -22,6 +23,7 @@ impl FromStr for Service {
     type Err = io::Error;
     fn from_str(s: &str) -> io::Result<Self> {
         match s {
+            "gitea" => Ok(Self::Gitea),
             "bitbucket" => Ok(Self::Bitbucket),
             "github" => Ok(Self::Github),
             "gitlab" => Ok(Self::Gitlab),
@@ -81,6 +83,12 @@ impl References {
             if self.site_env.is_none() || self.email_env.is_none() {
                 return Err(invalid(
                     "A Jira account requires --site-env and --email-env",
+                ));
+            }
+        } else if service == Service::Gitea {
+            if self.site_env.is_none() || self.email_env.is_some() || self.cloud_id_env.is_some() {
+                return Err(invalid(
+                    "A Gitea account requires --site-env for its HTTPS web root and --token-env",
                 ));
             }
         } else if self.site_env.is_some()

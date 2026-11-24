@@ -29,19 +29,18 @@ impl Grant {
         origin: &str,
         write: bool,
     ) -> io::Result<Self> {
-        let gh = github::ReviewStackApi::pinned(store, project, origin);
-        let gl = crate::gitlab::ReviewStackApi::pinned(store, project, origin);
-        let bb = super::bitbucket::Api::pinned(store, project, origin);
-        let forge = match (gh, gl, bb) {
-            (Ok(gh), Err(_), Err(_)) => Forge::Github(gh),
-            (Err(_), Err(_), Ok(bb)) => Forge::Bitbucket(bb),
-            (Err(_), Ok(gl), Err(_)) => Forge::Gitlab(gl),
-            _ => {
-                return Err(invalid(
-                    "Choose one forge account matching the direct origin",
-                ));
-            }
-        };
+        let mut candidates = [
+            github::ReviewStackApi::pinned(store, project, origin).map(Forge::Github),
+            crate::gitlab::ReviewStackApi::pinned(store, project, origin).map(Forge::Gitlab),
+            super::bitbucket::Api::pinned(store, project, origin).map(Forge::Bitbucket),
+            super::gitea::Api::pinned(store, project, origin).map(Forge::Gitea),
+        ]
+        .into_iter()
+        .flatten();
+        let forge = candidates
+            .next()
+            .filter(|_| candidates.next().is_none())
+            .ok_or_else(|| invalid("Choose one forge account matching the direct origin"))?;
         if write && !forge.authenticated() {
             return Err(invalid(
                 "Select an authenticated account before granting hosted review creation",
@@ -57,6 +56,7 @@ impl Grant {
     pub fn provider(&self) -> &'static str {
         match self.0 {
             Forge::Github(_) => "github",
+            Forge::Gitea(_) => "gitea",
             Forge::Bitbucket(_) => "bitbucket",
             Forge::Gitlab(_) => "gitlab",
         }
@@ -76,6 +76,7 @@ impl Grant {
     pub fn slug(&self) -> &str {
         match &self.0 {
             Forge::Github(a) => a.slug(),
+            Forge::Gitea(a) => &a.slug,
             Forge::Bitbucket(a) => &a.slug,
             Forge::Gitlab(a) => a.slug(),
         }

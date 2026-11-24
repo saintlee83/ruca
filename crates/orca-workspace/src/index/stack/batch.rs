@@ -12,6 +12,7 @@ use cap_std::fs::Dir;
 use membership::{Registration, registration};
 use provider::Forge;
 mod bitbucket;
+mod gitea;
 pub use provider::RepoId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

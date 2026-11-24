@@ -176,7 +176,9 @@ impl Options {
                 draft,
                 text,
             } => {
-                if owner::ordinary_provider(store, &project, &ws).is_ok_and(|p| p == "bitbucket") {
+                if owner::ordinary_provider(store, &project, &ws)
+                    .is_ok_and(|p| matches!(p, "bitbucket" | "gitea"))
+                {
                     return ordinary(
                         Some(&base),
                         owner::Action::Create(stack::batch::Layer {

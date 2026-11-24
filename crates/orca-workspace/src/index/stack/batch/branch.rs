@@ -29,6 +29,7 @@ impl BranchIdentity<'_> {
 impl Grant {
     pub fn same_named_account(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
+            (Forge::Gitea(a), Forge::Gitea(b)) => a.same_named_account(b),
             (Forge::Bitbucket(a), Forge::Bitbucket(b)) => a.same_named_account(b),
             (Forge::Github(a), Forge::Github(b)) => a.same_named_account(b),
             (Forge::Gitlab(a), Forge::Gitlab(b)) => a.same_named_account(b),
@@ -40,6 +41,13 @@ impl Grant {
     }
     fn project_meta(&self, expected: RepoId) -> io::Result<(Option<RepoId>, Option<String>)> {
         let (meta, key, slug) = match &self.0 {
+            Forge::Gitea(a) => {
+                let (id, parent, default) = a.project()?;
+                if id != expected {
+                    return Err(invalid("Selected Gitea repository changed"));
+                }
+                return Ok((parent, default));
+            }
             Forge::Bitbucket(a) => {
                 let (id, parent, default) = a.project()?;
                 if id != expected {
@@ -75,6 +83,7 @@ impl Grant {
     fn branch_list(&self, b: &BranchIdentity<'_>, state: &str, page: u8) -> io::Result<Value> {
         let page = page.to_string();
         match &self.0 {
+            Forge::Gitea(a) => a.list(b.name, state == "open", 30),
             Forge::Bitbucket(a) => a.list(b.name, state == "open", 30),
             Forge::Github(a) => {
                 let owner = b
@@ -156,6 +165,7 @@ impl Grant {
     fn branch_detail(&self, number: u64) -> io::Result<Option<Value>> {
         let n = number.to_string();
         let r = match &self.0 {
+            Forge::Gitea(a) => a.detail(number),
             Forge::Bitbucket(a) => a.detail(number),
             Forge::Github(a) => a.json(&["pulls", &n], &[], None),
             Forge::Gitlab(a) => a.get(
@@ -187,6 +197,7 @@ impl Grant {
     }
     fn belongs(&self, row: &Value, b: &BranchIdentity<'_>) -> bool {
         match &self.0 {
+            Forge::Gitea(a) => a.belongs(row, b.source_id, b.target_id, b.name),
             Forge::Bitbucket(a) => a.belongs(row, b.source_id, b.target_id, b.name),
             Forge::Github(_) => {
                 row["head"]["repo"]["id"] == b.source_id
@@ -204,6 +215,7 @@ impl Grant {
     }
     fn projected(&self, row: &Value, b: &BranchIdentity<'_>, n: u64) -> io::Result<Value> {
         let (web, path, url_key, sha, title, updated) = match &self.0 {
+            Forge::Gitea(a) => return a.projected(row, b, n),
             Forge::Bitbucket(a) => return a.projected(row, b, n),
             Forge::Github(a) => (
                 a.web(),
@@ -241,6 +253,7 @@ impl Grant {
         }
         let mut out = json!({"provider":self.provider(),"number":n,"title":title,"url":url,"updatedAt":updated,"headSha":sha});
         match &self.0 {
+            Forge::Gitea(_) => unreachable!("Gitea details projected above"),
             Forge::Bitbucket(_) => unreachable!("Bitbucket details projected above"),
             Forge::Github(a) => {
                 b.check_time()?;
@@ -332,7 +345,7 @@ impl Grant {
             let index = page.to_string();
             let q = [("per_page", "100"), ("page", &index)];
             let (data, key) = match &self.0 {
-                Forge::Bitbucket(_) => {
+                Forge::Gitea(_) | Forge::Bitbucket(_) => {
                     return Err(invalid("Implicit merged Bitbucket PRs are hidden"));
                 }
                 Forge::Github(a) => (a.json(&["pulls", &number, "commits"], &q, None)?, "sha"),
@@ -387,6 +400,9 @@ impl Grant {
         b.check_time()?;
         if self.repository_id()? != b.target_id {
             return Err(invalid("Approved target repository changed"));
+        }
+        if let Forge::Gitea(a) = &self.0 {
+            return a.branch(b, hints);
         }
         if let Forge::Bitbucket(a) = &self.0 {
             return a.branch(b, hints);

@@ -221,10 +221,10 @@ impl Grants {
             }
         } else {
             Hints {
-                linked: if t.auth.provider() == "bitbucket" {
-                    p.bitbucket
-                } else {
-                    p.gitlab
+                linked: match t.auth.provider() {
+                    "gitea" => p.gitea,
+                    "bitbucket" => p.bitbucket,
+                    _ => p.gitlab,
                 },
                 fallback: None,
             }
