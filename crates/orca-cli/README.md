@@ -145,6 +145,16 @@ orca plugin worker remove hello-orca
 
 명령을 실행할 때 Rust 호스트가 QuickJS를 시작합니다. `--args`에는 JSON을 받을 수 있습니다. `workspace:read`는 등록 프로젝트·워크트리 목록 조회, `storage:own`은 플러그인의 영구 키·값 저장소를 허용합니다. 명령 실패 시 저장소 변경을 되돌립니다. 제거하면 해당 플러그인의 상태도 삭제됩니다.
 
+워커가 `settings:own` 권한을 선언하면 `orca.settings.get()`과 `set(key, value)`로 설정을 읽고 저장합니다. `contributes.settings`에 선언한 키에는 매니페스트의 기본값, 자료형, 열거 값, 숫자 범위, 문자열 길이를 적용합니다. 운영자도 CLI에서 선언된 키를 조회·변경·복원할 수 있습니다.
+
+```sh
+orca plugin worker setting hello-worker-panel
+orca plugin worker setting hello-worker-panel suggestionOrder --value '"reversed"'
+orca plugin worker setting hello-worker-panel suggestionOrder --reset
+```
+
+설정은 플러그인별로 일반 저장소와 별도로 보관합니다. 같은 플러그인을 재설치하면 설정이 유지되고, 실패한 워커 호출은 설정과 저장소의 변경을 함께 되돌립니다. 워커가 직접 저장한 미선언 키는 워커 내부에서 읽을 수 있습니다. `settings.onDidChange`와 `storage.onDidChange`는 같은 실행 중 발생한 변경을 전달합니다.
+
 매니페스트에 선언한 이벤트는 `orca plugin worker emit <플러그인> <이벤트> --payload '<JSON>'`으로 전달할 수 있습니다. `orca worktree create`는 워크트리가 생성된 뒤 권한을 가진 구독자에게 `workspace.created`를 전달합니다. 실행 시간은 호출당 2초, QuickJS 힙은 48 MiB, 저장소는 플러그인당 5 MiB입니다. 헤드리스 SDK가 제공하는 메서드는 `sdk.host.has`로 확인할 수 있습니다. Node.js 모듈, 네트워크, 파일시스템과 UI 패널을 요구하는 플러그인은 추가 이식이 필요합니다.
 
 원격 파일·터미널은 호스트의 공유 옵션을, 대화·예약·이벤트 트리거는 세션 CLI를 사용합니다. [원격 호스트](../orca-host/README.md) · [세션과 봇](../orca-sessions/README.md)

@@ -81,6 +81,27 @@ def smoke(archive):
         run("orca", "repo", "add", "--kind", "folder", "--path", tree)
         run("orca-session", "--version")
         run("orca-update", "--version")
+        plugin = root / "preferences"
+        plugin.mkdir()
+        manifest = {
+            "manifestVersion": 2, "execution": "trusted-worker", "pluginApi": 1,
+            "id": "preferences", "name": "Preferences", "version": "1.0", "main": "main.mjs",
+            "capabilities": [{"kind": "settings:own"}],
+            "contributes": {
+                "commands": [{"id": "read", "title": "Read"}],
+                "settings": [{"key": "enabled", "title": "Enabled", "type": "boolean", "default": True}],
+            },
+        }
+        (plugin / "orca-plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (plugin / "main.mjs").write_text("export default s=>s.commands.register('read',()=>s.settings.get('enabled'))", encoding="utf-8")
+        def worker(*args):
+            return json.loads(run("orca", "--json", "plugin", "worker", *args).stdout)["result"]["worker"]
+        worker("install", "--path", plugin)
+        worker("setting", "preferences", "enabled", "--value", "false")
+        if worker("run", "preferences", "read")["value"] is not False:
+            raise RuntimeError("Packaged worker did not read the saved setting")
+        if worker("setting", "preferences", "enabled", "--reset") is not True:
+            raise RuntimeError("Packaged worker setting did not return to its default")
         link = root / "runtime.link"
         host = subprocess.Popen([exe("orca-host"), "--listen", "127.0.0.1:0", "--pairing-file", str(link),
                                  "--edit-files", str(tree), "--create-files", str(tree)], cwd=root, env=env, stderr=subprocess.DEVNULL)
@@ -122,7 +143,7 @@ def smoke(archive):
             except subprocess.TimeoutExpired:
                 host.kill()
                 host.wait()
-    print(f"{archive.name}: 10 executables, pairing, catalog, exclusive create, read, write and stale-write rejection passed")
+    print(f"{archive.name}: 10 executables, worker settings, pairing, catalog, exclusive create, read, write and stale-write rejection passed")
 
 
 if __name__ == "__main__":
