@@ -145,6 +145,13 @@ struct Args {
     /// Permit desktop runtime credentials to list checks, commit statuses and approval blockers for this GitHub project.
     #[arg(long, value_name = "PROJECT")]
     share_github_checks: Vec<PathBuf>,
+    /// Cadence for conditional validation of timer-driven PR checks on this host.
+    #[arg(
+        long,
+        default_value = "default",
+        value_name = "default|reduced|minimal|off"
+    )]
+    github_check_refresh: orca_workspace::github::checks::refresh::Cadence,
     /// Permit desktop credentials to read PR merge queue status for this GitHub project.
     #[arg(long, value_name = "PROJECT")]
     share_github_merge_queue: Vec<PathBuf>,
@@ -1504,7 +1511,8 @@ async fn serve_host(
         credentials,
     )?;
     let github_checks =
-        repo_settings::github::CheckGrants::open(&store, &args.share_github_checks, credentials)?;
+        repo_settings::github::CheckGrants::open(&store, &args.share_github_checks, credentials)?
+            .with_cadence(args.github_check_refresh);
     let github_check_details = repo_settings::github::CheckGrants::open(
         &store,
         &args.share_github_check_details,

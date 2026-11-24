@@ -1,0 +1,213 @@
+//! In-memory HTTP validators for one approved project and grant. A completed entry always requires
+//! an authenticated provider response before its contents can be returned to another request.
+use reqwest::header::HeaderValue;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, VecDeque},
+    io,
+    sync::{Arc, Condvar, Mutex},
+    time::{Duration, Instant},
+};
+
+pub type Fingerprint = [u8; 32];
+pub(super) fn fingerprint(token: Option<&str>) -> Fingerprint {
+    Sha256::digest(token.unwrap_or("").as_bytes()).into()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Cadence {
+    #[default]
+    Default,
+    Reduced,
+    Minimal,
+    Off,
+}
+impl std::str::FromStr for Cadence {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "default" => Ok(Self::Default),
+            "reduced" => Ok(Self::Reduced),
+            "minimal" => Ok(Self::Minimal),
+            "off" => Ok(Self::Off),
+            _ => Err("Expected default, reduced, minimal or off".into()),
+        }
+    }
+}
+#[derive(Clone, Copy)]
+pub enum Intent {
+    Ordinary,
+    Fresh,
+    Timed(Cadence),
+    CompletedLog,
+}
+impl Intent {
+    fn accepts(self, age: Duration) -> bool {
+        match self {
+            Self::CompletedLog | Self::Timed(Cadence::Off) => true,
+            Self::Timed(Cadence::Reduced) => age < Duration::from_secs(300),
+            Self::Timed(Cadence::Minimal) => age < Duration::from_secs(600),
+            _ => false,
+        }
+    }
+}
+pub(super) enum Response {
+    Unchanged,
+    Body(Vec<u8>, Option<HeaderValue>),
+}
+type Bytes = Arc<[u8]>;
+type Shared = Result<Bytes, (io::ErrorKind, String)>;
+struct Flight {
+    deadline: Instant,
+    result: Mutex<Option<Shared>>,
+    ready: Condvar,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
+    credential: Fingerprint,
+    resource: String,
+}
+struct Saved {
+    key: Key,
+    etag: HeaderValue,
+    data: Bytes,
+    started: Instant,
+    sequence: u64,
+}
+#[derive(Default)]
+struct State {
+    entries: VecDeque<Saved>,
+    flights: HashMap<(Key, bool), Arc<Flight>>,
+    sequence: u64,
+    bytes: usize,
+}
+/// Owned by a single host grant. No token, signed URL or response is serialized to disk.
+#[derive(Default)]
+pub struct Cache {
+    state: Mutex<State>,
+}
+impl Cache {
+    pub(super) fn read(
+        &self,
+        credential: Fingerprint,
+        resource: String,
+        intent: Intent,
+        deadline: Instant,
+        fetch: impl FnOnce(Option<&HeaderValue>) -> io::Result<Response>,
+    ) -> io::Result<Bytes> {
+        let key = Key {
+            credential,
+            resource,
+        };
+        let now = Instant::now();
+        // Different conditional and ordinary intents do not share a network request.
+        let flight_key = (
+            key.clone(),
+            matches!(intent, Intent::Timed(_) | Intent::CompletedLog),
+        );
+        let fresh = matches!(intent, Intent::Fresh);
+        let (wait_for, flight, old, sequence) = {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let old = state
+                .entries
+                .iter()
+                .find(|e| e.key == key && intent.accepts(now.saturating_duration_since(e.started)))
+                .map(|e| (e.etag.clone(), e.data.clone()));
+            let wait_for = (!fresh)
+                .then(|| {
+                    state
+                        .flights
+                        .get(&flight_key)
+                        .filter(|f| f.deadline > now)
+                        .cloned()
+                })
+                .flatten();
+            let flight = if fresh || wait_for.is_some() {
+                None
+            } else {
+                let f = Arc::new(Flight {
+                    deadline,
+                    result: Default::default(),
+                    ready: Default::default(),
+                });
+                state.flights.insert(flight_key.clone(), f.clone());
+                Some(f)
+            };
+            state.sequence += 1;
+            (wait_for, flight, old, state.sequence)
+        };
+        if let Some(running) = wait_for {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            let (answer, _) = running
+                .ready
+                .wait_timeout_while(
+                    running.result.lock().unwrap_or_else(|p| p.into_inner()),
+                    wait,
+                    |v| v.is_none(),
+                )
+                .unwrap_or_else(|p| p.into_inner());
+            return answer
+                .as_ref()
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::TimedOut, "Timed out waiting for GitHub read")
+                })?
+                .clone()
+                .map_err(|(kind, message)| io::Error::new(kind, message));
+        }
+        let result = fetch(old.as_ref().map(|(tag, _)| tag)).and_then(|reply| match reply {
+            Response::Unchanged => old
+                .as_ref()
+                .map(|(_, b)| (b.clone(), None, true))
+                .ok_or_else(|| {
+                    crate::invalid("Unexpected GitHub 304 without an authenticated validator")
+                }),
+            Response::Body(bytes, tag) => Ok((Arc::<[u8]>::from(bytes), tag, false)),
+        });
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let existing = state.entries.iter().position(|e| e.key == key);
+        if existing.is_none_or(|index| state.entries[index].sequence <= sequence)
+            && !matches!(&result, Ok((_, _, true)))
+        {
+            if let Some(index) = existing {
+                state.bytes -= state.entries.remove(index).unwrap().data.len();
+            }
+            if let Ok((body, Some(tag), _)) = &result
+                && body.len() <= 1024 * 1024
+            {
+                while state.entries.len() >= 128 || state.bytes + body.len() > 1024 * 1024 {
+                    if let Some(e) = state.entries.pop_front() {
+                        state.bytes -= e.data.len()
+                    } else {
+                        break;
+                    }
+                }
+                state.entries.push_back(Saved {
+                    key,
+                    etag: tag.clone(),
+                    data: body.clone(),
+                    started: now,
+                    sequence,
+                });
+                state.bytes += body.len();
+            }
+        }
+        let result = result.map(|(body, _, _)| body);
+        if let Some(f) = flight {
+            if state
+                .flights
+                .get(&flight_key)
+                .is_some_and(|current| Arc::ptr_eq(current, &f))
+            {
+                state.flights.remove(&flight_key);
+            }
+            *f.result.lock().unwrap_or_else(|p| p.into_inner()) = Some(
+                result
+                    .as_ref()
+                    .cloned()
+                    .map_err(|e| (e.kind(), e.to_string())),
+            );
+            f.ready.notify_all();
+        }
+        result
+    }
+}

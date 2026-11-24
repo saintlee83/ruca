@@ -3,6 +3,7 @@ pub mod details;
 mod instance;
 mod list;
 pub mod merge_queue;
+pub mod refresh;
 mod rerun;
 use super::{PullAction, check_commit, invalid, read_json, repository_url, request, token};
 pub use rerun::rerun;
@@ -248,6 +249,7 @@ fn observe_with(
     if expected.is_some_and(|v| !sha.eq_ignore_ascii_case(v)) {
         return Err(invalid("PR head differs from the expected commit"));
     }
+    api.set_list_head(number, &sha);
     let slug = api.slug()?;
     let mut checks = Vec::new();
     let mut represented = HashSet::new();

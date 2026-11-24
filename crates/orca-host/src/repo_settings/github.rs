@@ -3,18 +3,21 @@ use super::{DENIED, Fault, Grant, Grants, INVALID, Root, State, base};
 use anyhow::{Result, ensure};
 use orca_workspace::{
     Store,
-    github::checks::details::{RunSelection, RuntimeBinding},
+    github::checks::{
+        details::{RunSelection, RuntimeBinding},
+        refresh::{Cache, Cadence, Intent},
+    },
 };
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Mutex,
 };
 
 pub(crate) struct CheckGrants {
     projects: Grants,
-    bindings: BTreeMap<PathBuf, (RuntimeBinding, Mutex<()>)>,
+    bindings: BTreeMap<PathBuf, (RuntimeBinding, Cache, tokio::sync::Semaphore)>,
+    cadence: Cadence,
 }
 fn binding(grant: &Grant, store: &Store) -> Result<RuntimeBinding, Fault> {
     let (State::Ready(Some(repo)), Root::Git(pin)) = (grant.active(store)?, &grant.root) else {
@@ -55,20 +58,36 @@ impl CheckGrants {
         let mut bindings = BTreeMap::new();
         for project in &projects.0 {
             let pinned=binding(project,store).map_err(|_|anyhow::anyhow!("Choose a registered primary Git checkout with one direct GitHub origin matching the selected account"))?;
-            bindings.insert(project.project.path.clone(), (pinned, Mutex::new(())));
+            bindings.insert(
+                project.project.path.clone(),
+                (pinned, Cache::default(), tokio::sync::Semaphore::new(4)),
+            );
         }
-        Ok(Self { projects, bindings })
+        Ok(Self {
+            projects,
+            bindings,
+            cadence: Cadence::Default,
+        })
+    }
+    pub fn with_cadence(mut self, cadence: Cadence) -> Self {
+        self.cadence = cadence;
+        self
     }
     pub fn enabled(&self) -> bool {
         self.projects.is_enabled()
     }
     pub fn query(&self, store: &Store, method: &str, params: &Value) -> Result<Value, Fault> {
         let project = self.projects.select(store, params)?;
-        let (pinned, lock) = self.bindings.get(&project.project.path).ok_or(DENIED)?;
-        let _slot = lock.try_lock().map_err(|_| {
+        let (pinned, cache, slots) = self.bindings.get(&project.project.path).ok_or(DENIED)?;
+        let permits = if method == "github.prMergeQueueStatus" {
+            4
+        } else {
+            1
+        };
+        let _slot = slots.try_acquire_many(permits).map_err(|_| {
             (
                 "github_busy",
-                "A GitHub check inspection is already running for this project",
+                "This project is at its GitHub read concurrency limit",
             )
         })?;
         if binding(project, store)? != *pinned {
@@ -142,14 +161,28 @@ impl CheckGrants {
                 if head.is_some_and(|s| !orca_workspace::github::checks::valid_check_head(s)) {
                     return Err(INVALID);
                 }
-                pinned.list(number("prNumber")?.ok_or(INVALID)?, head)
+                let intent = if params["noCache"] == true || params["userRefresh"] == true {
+                    Intent::Fresh
+                } else if params["reason"] == "swr" {
+                    Intent::Timed(self.cadence)
+                } else {
+                    Intent::Ordinary
+                };
+                pinned.list_shared(
+                    number("prNumber")?.ok_or(INVALID)?,
+                    head,
+                    Some((cache, intent)),
+                )
             }
-            "github.prCheckDetails" => pinned.read(RunSelection {
-                check_run: number("checkRunId")?,
-                workflow_run: number("workflowRunId")?,
-                name: optional("checkName", 4096)?,
-                url: optional("url", 8192)?,
-            }),
+            "github.prCheckDetails" => pinned.read_shared(
+                RunSelection {
+                    check_run: number("checkRunId")?,
+                    workflow_run: number("workflowRunId")?,
+                    name: optional("checkName", 4096)?,
+                    url: optional("url", 8192)?,
+                },
+                cache,
+            ),
             _ => return Err(INVALID),
         }
         .map_err(|e| {

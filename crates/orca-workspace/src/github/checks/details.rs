@@ -3,11 +3,13 @@ mod excerpt;
 #[cfg(test)]
 mod tests;
 
+use super::refresh::{self, Cache, Intent, Response as Validated};
 use super::{
     instance::{self, Target},
     invalid, read_json, require_head,
 };
 use crate::github::api_request;
+use reqwest::header::{CACHE_CONTROL, ETAG, HeaderValue, IF_NONE_MATCH};
 use reqwest::{
     Method, StatusCode, Url,
     blocking::{Client, Response},
@@ -58,6 +60,8 @@ pub(super) struct Api<'a> {
     blob: Option<&'a str>,
     token: Option<&'a str>,
     client: Client,
+    shared: Option<(&'a Cache, Intent)>,
+    list_head: std::cell::OnceCell<String>,
     deadline: Instant,
 }
 impl<'a> Api<'a> {
@@ -71,6 +75,8 @@ impl<'a> Api<'a> {
             web: instance::PUBLIC,
             blob: None,
             token,
+            shared: None,
+            list_head: Default::default(),
             client: crate::api::client()?,
             deadline: Instant::now() + timeout,
         })
@@ -100,25 +106,57 @@ impl<'a> Api<'a> {
             .ok_or_else(deadline_error)
     }
     fn response(&self, path: &str) -> io::Result<Response> {
-        api_request(
+        self.conditional(path, None)
+    }
+    fn conditional(&self, path: &str, validator: Option<&HeaderValue>) -> io::Result<Response> {
+        let request = api_request(
             &self.client,
             Method::GET,
             &format!("{}{path}", self.base),
             "application/vnd.github+json",
             self.token,
-        )
-        .timeout(self.remaining()?.min(Duration::from_secs(30)))
-        .send()
-        .map_err(|e| {
-            if e.is_timeout() {
-                deadline_error()
-            } else {
-                io::Error::other("Could not read GitHub check details")
-            }
-        })
+        );
+        let request = if let Some(tag) = validator {
+            request.header(IF_NONE_MATCH, tag)
+        } else {
+            request
+        };
+        request
+            .timeout(self.remaining()?.min(Duration::from_secs(30)))
+            .send()
+            .map_err(|e| {
+                if e.is_timeout() {
+                    deadline_error()
+                } else {
+                    io::Error::other("Could not read GitHub check details")
+                }
+            })
     }
     pub(super) fn json(&self, path: &str) -> io::Result<Value> {
-        json_response(self.response(path)?)
+        let (Some((cache, intent)), Some(scope)) = (self.shared, self.list_head.get()) else {
+            return json_response(self.response(path)?);
+        };
+        let body = cache.read(
+            refresh::fingerprint(self.token),
+            format!("{scope}:{path}"),
+            intent,
+            self.deadline,
+            |old| {
+                let response = self.conditional(path, old)?;
+                if response.status() == StatusCode::NOT_MODIFIED {
+                    return Ok(Validated::Unchanged);
+                }
+                let tag = validator(&response);
+                Ok(Validated::Body(
+                    serde_json::to_vec(&json_response(response)?)?,
+                    tag,
+                ))
+            },
+        )?;
+        Ok(serde_json::from_slice(&body)?)
+    }
+    pub(super) fn set_list_head(&self, number: u64, sha: &str) {
+        let _ = self.list_head.set(format!("{number}:{sha}"));
     }
     pub(super) fn require_account(&self) -> io::Result<&str> {
         self.token.ok_or_else(|| {
@@ -145,7 +183,7 @@ impl<'a> Api<'a> {
         crate::github::manage::graph_data(json_response(reply)?)
     }
     pub(super) fn head(&self, number: u64) -> io::Result<String> {
-        let pr = self.json(&format!("/pulls/{number}"))?;
+        let pr = json_response(self.response(&format!("/pulls/{number}"))?)?;
         if id(&pr["number"]) != Some(number) {
             return Err(invalid("GitHub returned a different pull request"));
         }
@@ -154,35 +192,113 @@ impl<'a> Api<'a> {
         require_head(sha)?;
         Ok(sha.to_ascii_lowercase())
     }
-    fn log(&self, job: u64) -> io::Result<String> {
-        let response = self.response(&format!("/actions/jobs/{job}/logs"))?;
-        let response = if response.status() == StatusCode::FOUND {
+    fn log(&self, job: u64, completed: Option<&str>, head: &str) -> io::Result<String> {
+        let path = format!("/actions/jobs/{job}/logs");
+        let scope = completed
+            .filter(|t| t.parse::<jiff::Timestamp>().is_ok())
+            .map(|t| format!("log:{job}:{head}:{t}"));
+        let cache = self.shared.map(|s| s.0).zip(scope.as_deref());
+        let fetch = |tag: Option<&HeaderValue>| {
+            let response = self.conditional(&path, tag)?;
+            if response.status() != StatusCode::FOUND {
+                return log_body(response);
+            }
             let location = response
                 .headers()
                 .get(LOCATION)
                 .and_then(|v| v.to_str().ok())
-                .and_then(|raw| signed_url(self.web, self.blob, raw))
+                .and_then(|v| signed_url(self.web, self.blob, v))
                 .ok_or_else(|| invalid("Unsupported GitHub log download location"))?;
-            // A signed blob URL is its own credential. Never forward the GitHub request or its headers.
-            fetch_signed_log(&self.client, location, self.remaining()?)?
-        } else {
-            response
+            // Always obtain a newly authorized location. Its query is a credential and stays out of the cache.
+            if let Some((cache, key)) = cache {
+                let resource = format!(
+                    "{key}:{}{}",
+                    location.origin().ascii_serialization(),
+                    location.path()
+                );
+                let body = cache.read(
+                    refresh::fingerprint(self.token),
+                    resource,
+                    Intent::CompletedLog,
+                    self.deadline,
+                    |old| {
+                        log_body(fetch_signed_log_conditional(
+                            &self.client,
+                            location,
+                            self.remaining()?,
+                            old,
+                        )?)
+                    },
+                )?;
+                return Ok(Validated::Body(body.to_vec(), None));
+            }
+            log_body(fetch_signed_log(&self.client, location, self.remaining()?)?)
         };
-        if !response.status().is_success()
-            || response.content_length().is_some_and(|n| n > LOG_LIMIT)
-        {
-            return Err(invalid("GitHub job log is unavailable or too large"));
-        }
-        let mut bytes = Vec::new();
-        response
-            .take(LOG_LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| io::Error::other("Could not read GitHub job log"))?;
-        if bytes.len() as u64 > LOG_LIMIT {
-            return Err(invalid("GitHub job log exceeds 64 MiB"));
-        }
-        Ok(excerpt::tail(&String::from_utf8_lossy(&bytes)))
+        let bytes = if let Some((cache, key)) = cache {
+            cache.read(
+                refresh::fingerprint(self.token),
+                key.to_owned(),
+                Intent::CompletedLog,
+                self.deadline,
+                fetch,
+            )?
+        } else {
+            match fetch(None)? {
+                Validated::Body(bytes, _) => bytes.into(),
+                Validated::Unchanged => return Err(invalid("Unexpected log HTTP 304")),
+            }
+        };
+        String::from_utf8(bytes.to_vec()).map_err(|_| invalid("Invalid job log excerpt"))
     }
+}
+fn validator(response: &Response) -> Option<HeaderValue> {
+    if response
+        .headers()
+        .get_all(CACHE_CONTROL)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|s| {
+            s.split(',')
+                .any(|k| k.trim().eq_ignore_ascii_case("no-store"))
+        })
+    {
+        return None;
+    }
+    response
+        .headers()
+        .get(ETAG)
+        .filter(|v| {
+            v.as_bytes().len() <= 512
+                && v.to_str().is_ok_and(|tag| {
+                    let tag = tag.strip_prefix("W/").unwrap_or(tag);
+                    tag.len() >= 2
+                        && tag.starts_with('"')
+                        && tag.ends_with('"')
+                        && !tag[1..tag.len() - 1].contains('"')
+                })
+        })
+        .cloned()
+}
+fn log_body(response: Response) -> io::Result<Validated> {
+    if response.status() == StatusCode::NOT_MODIFIED {
+        return Ok(Validated::Unchanged);
+    }
+    if !response.status().is_success() || response.content_length().is_some_and(|n| n > LOG_LIMIT) {
+        return Err(invalid("GitHub job log is unavailable or too large"));
+    }
+    let tag = validator(&response);
+    let mut bytes = Vec::new();
+    response
+        .take(LOG_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| io::Error::other("Could not read GitHub job log"))?;
+    if bytes.len() as u64 > LOG_LIMIT {
+        return Err(invalid("GitHub job log exceeds 64 MiB"));
+    }
+    Ok(Validated::Body(
+        excerpt::tail(&String::from_utf8_lossy(&bytes)).into_bytes(),
+        tag,
+    ))
 }
 fn json_response(response: Response) -> io::Result<Value> {
     if response.status() == StatusCode::FORBIDDEN {
@@ -234,8 +350,21 @@ fn signed_url(web: &str, blob: Option<&str>, raw: &str) -> Option<Url> {
     .then_some(url)
 }
 fn fetch_signed_log(client: &Client, url: Url, timeout: Duration) -> io::Result<Response> {
-    client
-        .get(url)
+    fetch_signed_log_conditional(client, url, timeout, None)
+}
+fn fetch_signed_log_conditional(
+    client: &Client,
+    url: Url,
+    timeout: Duration,
+    tag: Option<&HeaderValue>,
+) -> io::Result<Response> {
+    let request = client.get(url);
+    let request = if let Some(tag) = tag {
+        request.header(IF_NONE_MATCH, tag)
+    } else {
+        request
+    };
+    request
         .timeout(timeout)
         .send()
         .map_err(|_| io::Error::other("Could not download the signed GitHub job log"))
@@ -349,22 +478,44 @@ impl RuntimeBinding {
         crate::api::https_authority(host)
             .is_ok_and(|url| url.origin().ascii_serialization() == self.target.web)
     }
-    fn with_api(&self, read: impl FnOnce(&Api<'_>) -> io::Result<Value>) -> io::Result<Value> {
+    fn with_api(
+        &self,
+        shared: Option<(&Cache, Intent)>,
+        read: impl FnOnce(&Api<'_>) -> io::Result<Value>,
+    ) -> io::Result<Value> {
         let token = instance::token(self.account.as_ref().map(|(_, key)| key.as_str()))?;
-        read(&Api::for_target(
-            &self.target,
-            token.as_deref(),
-            Duration::from_secs(25),
-        )?)
+        let mut api = Api::for_target(&self.target, token.as_deref(), Duration::from_secs(25))?;
+        api.shared = shared;
+        let result = read(&api)?;
+        if instance::token(self.account.as_ref().map(|(_, key)| key.as_str()))? != token {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "GitHub credentials changed during the read",
+            ));
+        }
+        Ok(result)
     }
     pub fn read(&self, s: RunSelection<'_>) -> io::Result<Value> {
-        self.with_api(|api| run_details(api, s, None))
+        self.with_api(None, |api| run_details(api, s, None))
     }
     pub fn merge_queue(&self, number: u64, head: Option<&str>) -> io::Result<Value> {
-        self.with_api(|api| super::merge_queue::read_at(api, number, head))
+        self.with_api(None, |api| super::merge_queue::read_at(api, number, head))
+    }
+    pub fn read_shared(&self, s: RunSelection<'_>, cache: &Cache) -> io::Result<Value> {
+        self.with_api(Some((cache, Intent::CompletedLog)), |api| {
+            run_details(api, s, None)
+        })
     }
     pub fn list(&self, number: u64, head: Option<&str>) -> io::Result<Value> {
-        self.with_api(|api| {
+        self.list_shared(number, head, None)
+    }
+    pub fn list_shared(
+        &self,
+        number: u64,
+        head: Option<&str>,
+        shared: Option<(&Cache, Intent)>,
+    ) -> io::Result<Value> {
+        self.with_api(shared, |api| {
             Ok(super::observe_with(api, number, head, super::View::Paired)?
                 .runtime(api.web, api.slug()?))
         })
@@ -515,7 +666,13 @@ fn workflow_jobs(
         );
         let (state, tail) = if failure && logs < 5 {
             logs += 1;
-            match api.log(job) {
+            match api.log(
+                job,
+                (row["status"] == "completed")
+                    .then(|| text(&row["completed_at"]))
+                    .flatten(),
+                sha,
+            ) {
                 Ok(s) if s.is_empty() => ("empty", None),
                 Ok(s) => ("available", Some(s)),
                 Err(_) => ("error", None),
