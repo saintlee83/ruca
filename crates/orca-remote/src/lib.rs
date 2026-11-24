@@ -558,6 +558,13 @@ pub enum RuntimeRequest {
         draft: bool,
         use_template: bool,
     },
+    GitlabWorkItemByPath {
+        repo: String,
+        host: String,
+        path: String,
+        kind: String,
+        iid: u64,
+    },
     GithubPrMergeQueue {
         selector: String,
         number: u64,
@@ -1105,6 +1112,7 @@ impl RuntimeRequest {
                 Self::CleanupPreview { .. }
                     | Self::CleanupScan(_)
                     | Self::GithubPrCheckDetails { .. }
+                    | Self::GitlabWorkItemByPath { .. }
                     | Self::GithubPrChecks { .. }
                     | Self::GithubPrMergeQueue { .. }
                     | Self::GithubBindableAccounts { .. }
@@ -1656,6 +1664,16 @@ impl RuntimeRequest {
                 }
                 ("github.prMergeQueueStatus", Some(p))
             }
+            Self::GitlabWorkItemByPath {
+                repo,
+                host,
+                path,
+                kind,
+                iid,
+            } => (
+                "gitlab.workItemByPath",
+                Some(json!({"repo":repo,"host":host,"path":path,"type":kind,"iid":iid})),
+            ),
             Self::GithubPrChecks {
                 selector,
                 number,

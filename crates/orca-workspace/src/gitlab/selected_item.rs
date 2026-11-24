@@ -1,0 +1,155 @@
+//! Project-bound GitLab work item cards and details.
+use super::{GitLab, Method, Resource, ReviewStackApi, Value, json};
+use crate::{Project, Store, invalid};
+use std::io;
+
+pub struct Binding(ReviewStackApi);
+impl Binding {
+    pub fn local(store: &Store, p: &Project, origin: &str) -> io::Result<Self> {
+        let api = ReviewStackApi::pinned(store, p, origin)?;
+        if !api.authenticated() {
+            return Err(invalid("Select an authenticated GitLab account"));
+        }
+        Ok(Self(api))
+    }
+    pub fn pin(&mut self) -> io::Result<u64> {
+        let id = self.0.api.project_id()?;
+        self.0.pin_project(id);
+        Ok(id)
+    }
+    pub fn same(&self, other: &Self) -> bool {
+        self.0.same(&other.0)
+    }
+    pub fn matches(&self, host: &str, path: &str) -> bool {
+        self.0.api.matches_item_project(host, path)
+    }
+    pub fn query(&self, id: u64, r: Resource, iid: u64) -> io::Result<Value> {
+        self.0.api.selected_card(id, r, iid)
+    }
+}
+fn string(v: &Value, max: usize) -> io::Result<&str> {
+    v.as_str()
+        .filter(|s| !s.is_empty() && s.len() <= max && !s.chars().any(char::is_control))
+        .ok_or_else(|| invalid("Invalid GitLab work-item metadata"))
+}
+impl GitLab {
+    pub fn matches_item_project(&self, host: &str, path: &str) -> bool {
+        crate::api::https_authority(host).is_ok_and(|v| v.origin() == self.instance.origin())
+            && path.eq_ignore_ascii_case(&self.project)
+    }
+    pub fn owner_card(
+        &mut self,
+        host: &str,
+        path: &str,
+        r: Resource,
+        iid: u64,
+    ) -> io::Result<Value> {
+        if !self.matches_item_project(host, path) {
+            return Err(invalid("Choose the selected GitLab project and host"));
+        }
+        let id = self.project_id()?;
+        self.base
+            .path_segments_mut()
+            .unwrap()
+            .pop()
+            .push(&id.to_string());
+        self.selected_card(id, r, iid)
+    }
+    fn selected_card(&self, id: u64, r: Resource, iid: u64) -> io::Result<Value> {
+        if iid == 0 || iid > 9_007_199_254_740_991 || self.project_id()? != id {
+            return Err(invalid("Selected GitLab project or IID changed"));
+        }
+        let value = match self.object(Method::GET, &[r.segment(), &iid.to_string()], None) {
+            Ok(v) => self.card(&v, id, r, iid)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Value::Null,
+            Err(e) => return Err(e),
+        };
+        if self.project_id()? != id {
+            return Err(invalid("Selected GitLab project changed"));
+        }
+        Ok(value)
+    }
+    fn card(&self, v: &Value, id: u64, r: Resource, iid: u64) -> io::Result<Value> {
+        let number = v["id"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| invalid("Missing GitLab item identity"))?;
+        let url = format!(
+            "{}/{}/-/{}/{iid}",
+            self.instance.as_str().trim_end_matches('/'),
+            self.project,
+            r.segment()
+        );
+        if v["iid"] != iid
+            || v["project_id"] != id
+            || r == Resource::MergeRequest && v["target_project_id"] != id
+            || v["web_url"]
+                .as_str()
+                .is_none_or(|s| !s.trim_end_matches('/').eq_ignore_ascii_case(&url))
+        {
+            return Err(invalid("GitLab returned an unrelated work item"));
+        }
+        let title = string(&v["title"], 8192)?;
+        let labels = v["labels"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .map(|l| string(l.get("name").unwrap_or(l), 256))
+            .collect::<io::Result<Vec<_>>>()?;
+        let mr = r == Resource::MergeRequest;
+        let kind = if mr { "mr" } else { "issue" };
+        let state = match v["state"].as_str() {
+            Some("merged") if mr => "merged",
+            Some("locked") if mr => "locked",
+            Some("closed" | "locked") => "closed",
+            Some("opened")
+                if mr
+                    && (v["draft"] == true
+                        || title.to_ascii_lowercase().starts_with("draft:")
+                        || title.to_ascii_lowercase().starts_with("wip:")) =>
+            {
+                "draft"
+            }
+            Some("opened") => "opened",
+            _ => return Err(invalid("Unknown GitLab work-item state")),
+        };
+        let authority = self
+            .instance
+            .as_str()
+            .strip_prefix("https://")
+            .unwrap_or("")
+            .trim_end_matches('/');
+        let mut item = json!({"id":format!("gitlab-{kind}-{number}"),"type":kind,"number":iid,"title":title,"state":state,"url":url,"labels":labels,"updatedAt":v["updated_at"].as_str().unwrap_or(""),"author":v["author"]["username"].as_str(),"projectRef":{"host":authority,"path":self.project},"repoId":self.project});
+        if mr {
+            for (key, out) in [
+                ("source_branch", "branchName"),
+                ("target_branch", "baseRefName"),
+            ] {
+                if let Some(s) = v[key].as_str() {
+                    item[out] = json!(s);
+                }
+            }
+            item["isCrossRepository"] = json!(v["source_project_id"] != v["target_project_id"]);
+            if v.get("has_conflicts").is_some() || v.get("detailed_merge_status").is_some() {
+                let diff = v.get("changes_count").is_none_or(|c| !c.is_null());
+                item["mergeable"] = json!(if diff
+                    && (v["has_conflicts"] == true
+                        || matches!(
+                            v["detailed_merge_status"].as_str(),
+                            Some("broken_status" | "conflict")
+                        )) {
+                    "CONFLICTING"
+                } else if v["detailed_merge_status"] == "mergeable"
+                    || v.get("detailed_merge_status").is_none()
+                        && v["merge_status"] == "can_be_merged"
+                {
+                    "MERGEABLE"
+                } else {
+                    "UNKNOWN"
+                });
+            }
+        }
+        Ok(item)
+    }
+}

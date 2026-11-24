@@ -290,6 +290,9 @@ struct Args {
     /// Allow runtime clients to list issue types for this registered repository and GitHub account.
     #[arg(long, value_name = "PROJECT")]
     share_github_issue_types: Vec<PathBuf>,
+    /// Read issue and MR cards for one selected GitLab project and account.
+    #[arg(long, value_name = "PROJECT")]
+    share_gitlab_work_items: Vec<PathBuf>,
     /// Share GitHub label and assignable-user suggestions for this registered project.
     #[arg(long, value_name = "PROJECT")]
     share_github_field_options: Vec<PathBuf>,
@@ -566,6 +569,7 @@ struct Host {
     repo_refs: repo_settings::Grants,
     github_check_details: repo_settings::github::CheckGrants,
     github_accounts: repo_settings::github_accounts::Accounts,
+    gitlab_items: repo_settings::gitlab_items::Projects,
     github_checks: repo_settings::github::CheckGrants,
     github_issue_types: repo_settings::github::CheckGrants,
     github_field_options: repo_settings::github::CheckGrants,
@@ -1428,6 +1432,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::INVALID);
                     }
                     return scheduler_state(&worker, resume);
+                }
+                if method == "gitlab.workItemByPath" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.gitlab_items.by_path(&worker.store, &params);
                 }
                 if matches!(
                     method.as_str(),
@@ -2338,6 +2348,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!("github.project.listAssignableUsersBySlug.v1"),
                         ]);
                     }
+                    if worker.gitlab_items.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("gitlab.workItemByPath.v1"));
+                    }
                     if worker.github_issue_types.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -2922,6 +2938,12 @@ async fn serve_host(
         &args.share_github_issue_types,
         credentials,
     )?;
+    let gitlab_items = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.share_gitlab_work_items,
+        credentials,
+    )
+    .await?;
     let github_accounts = repo_settings::github_accounts::Accounts::open(
         &store,
         &args.share_github_accounts,
@@ -3117,6 +3139,7 @@ async fn serve_host(
         hosted_branches,
         hosted_branch_ttl: args.hosted_review_branch_cache_seconds,
         github_issue_types,
+        gitlab_items,
         github_field_options,
         github_checks,
         github_accounts,

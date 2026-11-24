@@ -67,6 +67,16 @@ enum Action {
 }
 #[derive(Subcommand)]
 enum WorkItem {
+    /// Read the card identified by a GitLab host, project path and local IID.
+    ByPath {
+        #[arg(long)]
+        host: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long,value_parser=["issue","mr"])]
+        kind: String,
+        iid: u64,
+    },
     /// Pass a #issue IID or !MR IID, quoted in shells.
     Show {
         reference: String,
@@ -339,7 +349,7 @@ impl Gitlab {
                 "GitLab requires a registered Git worktree",
             ));
         }
-        let api =
+        let mut api =
             GitLab::for_selection(&ws.path, self.host.as_deref(), self.project_ref.as_deref())?;
         let issue = Resource::Issue;
         let mr = Resource::MergeRequest;
@@ -362,6 +372,24 @@ impl Gitlab {
             ),
             Action::Members(p) => ("members", api.members(p.into())?),
             Action::Todos { done, page } => ("todos", api.todos(done, page.into())?),
+            Action::WorkItem(WorkItem::ByPath {
+                host,
+                path,
+                kind,
+                iid,
+            }) => (
+                "workItem",
+                api.owner_card(
+                    &host,
+                    &path,
+                    if kind == "issue" {
+                        Resource::Issue
+                    } else {
+                        Resource::MergeRequest
+                    },
+                    iid,
+                )?,
+            ),
             Action::WorkItem(WorkItem::Show { reference }) => {
                 ("workItem", api.work_item(&reference)?)
             }

@@ -936,6 +936,19 @@ enum Action {
         #[arg(long)]
         pr_repo: Option<String>,
     },
+    /// Read one GitLab issue or MR card by host, project and IID.
+    GitlabWorkItemByPath {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        host: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long,value_parser=["issue","mr"])]
+        kind: String,
+        #[arg(long)]
+        iid: u64,
+    },
     /// List an approved GitHub project's checks for the current head of a pull request.
     GithubPrChecks {
         #[arg(long)]
@@ -2369,6 +2382,19 @@ async fn run(cli: Cli) -> Result<bool> {
             number: pr_number,
             sha: head_sha,
             pr_repo: github_target(pr_repo.as_deref())?,
+        },
+        Action::GitlabWorkItemByPath {
+            repo,
+            host,
+            path,
+            kind,
+            iid,
+        } => RuntimeRequest::GitlabWorkItemByPath {
+            repo,
+            host,
+            path,
+            kind,
+            iid,
         },
         Action::GithubPrChecks {
             repo,
