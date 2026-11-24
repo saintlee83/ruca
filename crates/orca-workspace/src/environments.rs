@@ -1,4 +1,4 @@
-use crate::{Store, canonical_path, invalid};
+use crate::{Catalog, Store, canonical_path, invalid};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::PathBuf};
 
@@ -10,7 +10,32 @@ pub struct Environment {
     pub ssh: Option<String>,
 }
 
+impl Catalog {
+    fn forget_environment(&mut self, name: &str) -> io::Result<()> {
+        let env = self
+            .environments
+            .remove(name)
+            .ok_or_else(|| invalid("Unknown environment"))?;
+        if env.ssh.is_some() {
+            self.removed_ssh_targets.retain(|s| s != name);
+            self.removed_ssh_targets.push(name.to_owned());
+            if self.removed_ssh_targets.len() > 50 {
+                self.removed_ssh_targets.remove(0);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Store {
+    pub fn removed_ssh_labels(&self) -> io::Result<BTreeMap<String, String>> {
+        Ok(self
+            .catalog()?
+            .removed_ssh_targets
+            .into_iter()
+            .map(|name| (name.clone(), name))
+            .collect())
+    }
     pub fn environments(&self) -> io::Result<BTreeMap<String, Environment>> {
         Ok(self.catalog()?.environments)
     }
@@ -46,25 +71,60 @@ impl Store {
             return Err(invalid("Expected a regular pairing file"));
         }
         self.change_catalog(|c| {
-            if let Some((old,expected))=old {
-                let current=c.environments.get(old).ok_or_else(||invalid("Unknown environment"))?;
-                if current != expected {return Err(invalid("Environment changed during edit; read it again"));}
-                if current.host_key!=env.host_key {return Err(invalid("The pairing file identifies a different host. Add it as a new environment."));}
+            if let Some((key, expected)) = old {
+                let current = c.environments.get(key).ok_or_else(|| invalid("Unknown environment"))?;
+                if current != expected {
+                    return Err(invalid("Environment changed during edit; read it again"));
+                }
+                if current.host_key != env.host_key {
+                    return Err(invalid("The pairing file identifies a different host. Add it as a new environment."));
+                }
             }
-            if Some(name)!=old.map(|(key,_)|key) && c.environments.contains_key(name) {
+            if Some(name) != old.map(|(key, _)| key) && c.environments.contains_key(name) {
                 return Err(invalid("An environment with this name already exists"));
             }
-            if let Some((key,_))=old { c.environments.remove(key); }
+            if let Some((key, _)) = old && (key != name || env.ssh.is_none()) {
+                c.forget_environment(key)?;
+            }
+            if env.ssh.is_some() { c.removed_ssh_targets.retain(|s| s != name); }
             c.environments.insert(name.to_owned(), env);
             Ok(())
         })
     }
     pub fn remove_environment(&self, name: &str) -> io::Result<()> {
-        self.change_catalog(|c| {
-            c.environments
-                .remove(name)
-                .ok_or_else(|| invalid("Unknown environment"))?;
-            Ok(())
-        })
+        self.change_catalog(|c| c.forget_environment(name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removal_history_is_bounded_and_an_in_place_ssh_edit_preserves_all_labels() -> io::Result<()>
+    {
+        let tmp = tempfile::tempdir()?;
+        let store = Store::new(tmp.path().join("profile"));
+        let link = tmp.path().join("pairing");
+        fs::write(&link, "")?;
+        let env = Environment {
+            pairing_file: canonical_path(&link)?,
+            host_key: "fixture".into(),
+            ssh: Some("qa".into()),
+        };
+        for i in 0..51 {
+            let name = format!("lab {i}");
+            store.add_environment(&name, env.clone())?;
+            store.remove_environment(&name)?;
+        }
+        let labels = store.removed_ssh_labels()?;
+        assert_eq!(labels.len(), 50);
+        assert!(!labels.contains_key("lab 0"));
+        store.add_environment("Active", env.clone())?;
+        store.edit_environment("Active", &env, "Active", env.clone())?;
+        assert_eq!(labels, store.removed_ssh_labels()?);
+        store.add_environment("lab 1", env)?;
+        assert!(!store.removed_ssh_labels()?.contains_key("lab 1"));
+        Ok(())
     }
 }

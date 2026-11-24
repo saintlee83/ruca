@@ -207,15 +207,22 @@ pub(super) fn query(
         "host.wsl.listDistros" if p.is_empty() => orca_remote::wsl::registered_names()
             .map(|names| json!(names))
             .map_err(|_| ("internal_error", "Could not read WSL registrations")),
-        "ssh.listTargets" | "ssh.listTargetSummaries" if p.is_empty() => {
+        "ssh.listRemovedTargetLabels" if p.is_empty() => store
+            .removed_ssh_labels()
+            .map(|labels| json!({"labels":labels}))
+            .map_err(|_| ("internal_error", "Could not read removed SSH labels")),
+        "ssh.listTargets" | "ssh.listTargetSummaries" | "ssh.listEditableTargets"
+            if p.is_empty() =>
+        {
             let mut targets = Vec::new();
             for (name, env) in store
                 .environments()
                 .map_err(|_| ("internal_error", "Could not read registered environments"))?
             {
                 let Some(address) = env.ssh else { continue };
-                let mut target = json!({"id":name, "label":name});
-                if method == "ssh.listTargets" {
+                let mut target = json!({"id":name, "label":name, "connected":false});
+                if method == "ssh.listEditableTargets" {
+                    target["allowRemoteCliControl"] = false.into();
                     let (host, port, username) = orca_remote::ssh::registered_address(&address)
                         .ok_or(("internal_error", "Invalid registered SSH destination"))?;
                     target["username"] = username.into();
@@ -234,6 +241,8 @@ pub(super) fn query(
         | "host.gitBash.isAvailable"
         | "host.wsl.isAvailable"
         | "host.wsl.listDistros"
+        | "ssh.listEditableTargets"
+        | "ssh.listRemovedTargetLabels"
         | "ssh.listTargets"
         | "ssh.listTargetSummaries" => Err(INVALID),
         "status.get" => {

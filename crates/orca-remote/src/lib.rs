@@ -120,6 +120,8 @@ pub enum RuntimeRequest {
     SshTargets,
     /// Read the names and IDs of registered SSH destinations.
     SshTargetSummaries,
+    /// Read the last displayed labels for removed SSH destinations.
+    SshRemovedTargetLabels,
     GitAvailable,
     References {
         worktree: String,
@@ -539,7 +541,8 @@ impl RuntimeRequest {
             Self::HostGitBashAvailable => ("host.gitBash.isAvailable", None),
             Self::HostWslAvailable => ("host.wsl.isAvailable", None),
             Self::HostWslDistros => ("host.wsl.listDistros", None),
-            Self::SshTargets => ("ssh.listTargets", None),
+            Self::SshTargets => ("ssh.listEditableTargets", None),
+            Self::SshRemovedTargetLabels => ("ssh.listRemovedTargetLabels", None),
             Self::SshTargetSummaries => ("ssh.listTargetSummaries", None),
             Self::GitAvailable => ("repo.gitAvailable", None),
             Self::Repository { selector } => {
@@ -817,7 +820,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             _ => uuid::Uuid::new_v4(),
         };
         let (method, params) = request.rpc();
-        self.call_with_id(method, params, id).await
+        let reply = self.call_with_id(method, params, id).await?;
+        if method == "ssh.listEditableTargets" && reply["error"]["code"] == "method_not_found" {
+            // Earlier ruca hosts returned saved endpoints through the legacy target list.
+            return self.call("ssh.listTargets", None).await;
+        }
+        Ok(reply)
     }
     async fn call(&mut self, method: &str, params: Option<Value>) -> Result<Value> {
         self.call_with_id(method, params, uuid::Uuid::new_v4())

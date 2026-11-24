@@ -118,9 +118,12 @@ enum Action {
     /// Read registered WSL distribution names from the paired host.
     HostWslDistros,
     /// Read explicitly registered SSH destinations on the paired host.
+    #[command(visible_alias = "ssh-editable-targets")]
     SshTargets,
     /// Read the names and IDs of registered SSH destinations.
     SshTargetSummaries,
+    /// Read the last displayed labels for removed SSH destinations.
+    SshRemovedTargetLabels,
     GitAvailable,
     References {
         #[arg(long)]
@@ -832,6 +835,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::HostWslDistros => RuntimeRequest::HostWslDistros,
         Action::SshTargets => RuntimeRequest::SshTargets,
         Action::SshTargetSummaries => RuntimeRequest::SshTargetSummaries,
+        Action::SshRemovedTargetLabels => RuntimeRequest::SshRemovedTargetLabels,
         Action::GitAvailable => RuntimeRequest::GitAvailable,
         Action::Repository { selector } => RuntimeRequest::Repository { selector },
         Action::Worktree { selector } => RuntimeRequest::Worktree { selector },

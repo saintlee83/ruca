@@ -683,6 +683,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     method.as_str(),
                     "host.wsl.isAvailable"
                         | "host.wsl.listDistros"
+                        | "ssh.listEditableTargets"
+                        | "ssh.listRemovedTargetLabels"
                         | "ssh.listTargets"
                         | "ssh.listTargetSummaries"
                 ) && (caller.is_some() || !worker.share_host_targets)

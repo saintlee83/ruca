@@ -373,15 +373,16 @@ Start `ruca-host --pairing-file /private/path/runtime.link --share-host-targets`
 ```sh
 ruca-remote --pairing-file /private/path/runtime.link ssh-targets
 ruca-remote --pairing-file /private/path/runtime.link ssh-target-summaries
+ruca-remote --pairing-file /private/path/runtime.link ssh-removed-target-labels
 ruca-remote --pairing-file /private/path/runtime.link host-wsl-available
 ruca-remote --pairing-file /private/path/runtime.link host-wsl-distros
 ```
 
-`ssh.listTargets` reports environments saved with `ruca environment add --ssh`. Each environment name is its selector and label. Rows include the saved host or OpenSSH alias, the explicit port or default 22, and the saved username, if specified. OpenSSH can override defaults when it subsequently connects. `ssh.listTargetSummaries` returns just the IDs and labels. The queries read the current registry without contacting any SSH server.
+The `ssh-targets` CLI reads `ssh.listEditableTargets` for environments saved with `ruca environment add --ssh`. Each environment name is its selector and label. Rows include the saved host or OpenSSH alias, the explicit port or default 22, and the saved username, if specified. OpenSSH can override defaults when it subsequently connects. The original `ssh.listTargets` and `ssh.listTargetSummaries` wire methods return display IDs, labels and connection state. ruca starts OpenSSH per request and reports no persistent connection. `ssh.listRemovedTargetLabels` retains the latest 50 removed SSH selectors and their last display names, including renames and switches to direct transport. Restoring the same SSH selector clears its removed label. Profiles created before this feature collect labels from their next edit or removal. The queries read the current registry without contacting any SSH server.
 
 `host.wsl.isAvailable` returns a boolean from the Windows system WSL status command. `host.wsl.listDistros` reads the current user's registered distribution names, filtering internal Docker entries. On macOS and Linux the responses are `false` and `[]`. The existing `ruca-remote wsl-list` command reads registrations on the Windows client itself. Mobile credentials and hosts started without the sharing option cannot list these targets.
 
-The paired integration test exercises the four queries, live catalog edits, disabled sharing and mobile credential scope. The Windows registry and status functions also ran under Wine against an isolated Lxss registry and a System32 test executable. That fixture covered distribution filtering, a missing executable, successful and failed status, and timeout. Native WSL service behavior still needs verification on Windows.
+The paired integration test exercises target and WSL queries, live catalog edits, disabled sharing and mobile credential scope. The Windows registry and status functions also ran under Wine against an isolated Lxss registry and a System32 test executable. That fixture covered distribution filtering, a missing executable, successful and failed status, and timeout. Native WSL service behavior still needs verification on Windows.
 
 ## Paired host mail
 

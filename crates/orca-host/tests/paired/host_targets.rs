@@ -10,7 +10,11 @@ async fn registered_targets_are_read_through_the_runtime_grant() -> Result<()> {
     let runtime = home.join("runtime.link");
     let mobile = home.join("mobile.link");
     let disabled = start(home, "127.0.0.1:0", &runtime, None, false, &[])?;
-    for request in [RuntimeRequest::SshTargets, RuntimeRequest::HostWslDistros] {
+    for request in [
+        RuntimeRequest::SshTargets,
+        RuntimeRequest::SshRemovedTargetLabels,
+        RuntimeRequest::HostWslDistros,
+    ] {
         assert_eq!(
             inspect(Offer::read_file(&runtime)?, request).await?["error"]["code"],
             "permission_denied"
@@ -40,18 +44,51 @@ async fn registered_targets_are_read_through_the_runtime_grant() -> Result<()> {
     assert_eq!(
         read(RuntimeRequest::SshTargets).await?["result"]["targets"],
         json!([
-            {"id":"Dev","label":"Dev","host":"::1","port":2202,"username":"alice"},
-            {"id":"Office","label":"Office","host":"office-alias","port":22,"username":"","configHost":"office-alias"}
+            {"id":"Dev","label":"Dev","connected":false,"allowRemoteCliControl":false,"host":"::1","port":2202,"username":"alice"},
+            {"id":"Office","label":"Office","connected":false,"allowRemoteCliControl":false,"host":"office-alias","port":22,"username":"","configHost":"office-alias"}
         ])
     );
     assert_eq!(
         read(RuntimeRequest::SshTargetSummaries).await?["result"]["targets"],
-        json!([{"id":"Dev","label":"Dev"},{"id":"Office","label":"Office"}])
+        json!([{"id":"Dev","label":"Dev","connected":false},{"id":"Office","label":"Office","connected":false}])
+    );
+    let mut wire = super::peer::Peer::open(&link).await?;
+    assert_eq!(
+        wire.call("ssh.listTargets", json!({})).await?["result"],
+        read(RuntimeRequest::SshTargetSummaries).await?["result"]
+    );
+    assert_eq!(
+        wire.call("ssh.listRemovedTargetLabels", json!({"unexpected":true}))
+            .await?["error"]["code"],
+        "invalid_params"
+    );
+    let saved = store.environments()?["Office"].clone();
+    assert_eq!(
+        read(RuntimeRequest::SshRemovedTargetLabels).await?["result"],
+        json!({"labels":{}})
     );
     store.remove_environment("Office")?;
+    store.remove_environment("Local")?;
+    assert_eq!(
+        read(RuntimeRequest::SshRemovedTargetLabels).await?["result"],
+        json!({"labels":{"Office":"Office"}})
+    );
+    store.add_environment("New office", saved.clone())?;
+    store.edit_environment("New office", &saved, "Office", saved.clone())?;
+    assert_eq!(
+        read(RuntimeRequest::SshRemovedTargetLabels).await?["result"],
+        json!({"labels":{"New office":"New office"}})
+    );
+    let mut direct = saved.clone();
+    direct.ssh = None;
+    store.edit_environment("Office", &saved, "Office", direct)?;
+    assert_eq!(
+        read(RuntimeRequest::SshRemovedTargetLabels).await?["result"],
+        json!({"labels":{"Office":"Office", "New office":"New office"}})
+    );
     assert_eq!(
         read(RuntimeRequest::SshTargetSummaries).await?["result"]["targets"],
-        json!([{"id":"Dev","label":"Dev"}])
+        json!([{"id":"Dev","label":"Dev","connected":false}])
     );
     let availability = read(RuntimeRequest::HostWslAvailable).await?;
     let distributions = read(RuntimeRequest::HostWslDistros).await?;
@@ -71,7 +108,11 @@ async fn registered_targets_are_read_through_the_runtime_grant() -> Result<()> {
         "ruca://pair?code={}",
         URL_SAFE_NO_PAD.encode(offer.to_string())
     );
-    for req in [RuntimeRequest::SshTargets, RuntimeRequest::HostWslAvailable] {
+    for req in [
+        RuntimeRequest::SshTargets,
+        RuntimeRequest::SshRemovedTargetLabels,
+        RuntimeRequest::HostWslAvailable,
+    ] {
         assert_eq!(
             inspect(Offer::read(mobile_as_runtime.as_bytes())?, req).await?["error"]["code"],
             "permission_denied"
