@@ -19,7 +19,8 @@ pub(super) fn fingerprint(token: Option<&str>, base: &str, blob: Option<&str>) -
     hash.finalize().into()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Cadence {
     #[default]
     Default,
@@ -37,6 +38,54 @@ impl std::str::FromStr for Cadence {
             "off" => Ok(Self::Off),
             _ => Err("Expected default, reduced, minimal or off".into()),
         }
+    }
+}
+/// Owner-selected timer policy. Zero seconds keeps every paired observation live-verified.
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct Policy {
+    pub cadence: Option<Cadence>,
+    pub reuse_seconds: u8,
+    pub(crate) generation: u64,
+}
+impl crate::Store {
+    pub fn github_check_policy(&self) -> io::Result<Policy> {
+        let p = self.catalog()?.github_check_policy.unwrap_or_default();
+        if p.reuse_seconds > 60 {
+            return Err(crate::invalid(
+                "GitHub check reuse is limited to 60 seconds",
+            ));
+        }
+        Ok(p)
+    }
+    pub fn set_github_check_policy(
+        &self,
+        cadence: Option<Cadence>,
+        reuse: Option<u8>,
+    ) -> io::Result<Policy> {
+        if reuse.is_some_and(|s| s > 60) {
+            return Err(crate::invalid(
+                "GitHub check reuse is limited to 60 seconds",
+            ));
+        }
+        self.change_catalog(|c| {
+            let p = c.github_check_policy.get_or_insert_with(Policy::default);
+            if let Some(cadence) = cadence {
+                p.cadence = Some(cadence);
+            }
+            if let Some(seconds) = reuse {
+                p.reuse_seconds = seconds;
+            }
+            Ok(())
+        })?;
+        self.github_check_policy()
+    }
+    /// A locally submitted GitHub write can change checks before the provider replies.
+    pub(crate) fn invalidate_github_checks(&self) -> io::Result<()> {
+        if self.github_check_policy()?.reuse_seconds > 0 {
+            self.change_catalog(|_| Ok(()))?;
+        }
+        Ok(())
     }
 }
 #[derive(Clone, Copy)]

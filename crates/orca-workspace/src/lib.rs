@@ -84,6 +84,8 @@ pub struct Store {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Catalog {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    github_check_policy: Option<github::checks::refresh::Policy>,
     version: u32,
     projects: Vec<Project>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -480,6 +482,13 @@ impl Store {
         lock.lock()?;
         let mut catalog = self.catalog()?;
         let result = change(&mut catalog)?;
+        // Catalog writes can replace an account or repository registration, including away and back.
+        if let Some(policy) = &mut catalog.github_check_policy {
+            policy.generation = policy
+                .generation
+                .checked_add(1)
+                .ok_or_else(|| invalid("GitHub check policy generation exhausted"))?;
+        }
         let mut temp = NamedTempFile::new_in(&self.directory)?;
         serde_json::to_writer_pretty(&mut temp, &catalog)?;
         temp.as_file().sync_all()?;

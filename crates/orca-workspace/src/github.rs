@@ -117,6 +117,15 @@ fn request(
             "Set GH_TOKEN or GITHUB_TOKEN to update this GitHub repository",
         ));
     }
+    let write = method != Method::GET
+        && body
+            .as_ref()
+            .and_then(|v| v["query"].as_str())
+            .is_none_or(|q| q.trim_start().starts_with("mutation"));
+    let catalog = write.then(crate::Store::open_default).transpose()?;
+    if let Some(store) = &catalog {
+        store.invalidate_github_checks()?;
+    }
     let client = crate::api::client()?;
     let url = format!("{base}{suffix}");
     let mut request = api_request(&client, method, &url, accept, token);
@@ -125,7 +134,11 @@ fn request(
             .header("Content-Type", "application/json")
             .body(serde_json::to_vec(&data)?);
     }
-    let response = request.send().map_err(io::Error::other)?;
+    let response = request.send();
+    if let Some(store) = catalog {
+        store.invalidate_github_checks()?;
+    }
+    let response = response.map_err(io::Error::other)?;
     if !response.status().is_success() {
         return Err(io::Error::other(format!(
             "GitHub returned HTTP {}. Check repository access and API rate limits.",

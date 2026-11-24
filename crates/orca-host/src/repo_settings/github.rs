@@ -219,7 +219,13 @@ impl CheckGrants {
                 let intent = if params["noCache"] == true || params["userRefresh"] == true {
                     Intent::Fresh
                 } else if params["reason"] == "swr" {
-                    Intent::Timed(self.cadence)
+                    Intent::Timed(
+                        store
+                            .github_check_policy()
+                            .map_err(|_| DENIED)?
+                            .cadence
+                            .unwrap_or(self.cadence),
+                    )
                 } else {
                     Intent::Ordinary
                 };

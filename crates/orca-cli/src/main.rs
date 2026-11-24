@@ -150,6 +150,14 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ProfileAction {
+    /// Read or change this host's PR check timer settings, effective for running hosts.
+    GithubCheckRefresh {
+        #[arg(long)]
+        cadence: Option<orca_workspace::github::checks::refresh::Cadence>,
+        /// Allow timer reads to reuse a result while provider-only revocations or pushes may be unseen (0-60 seconds).
+        #[arg(long,value_parser=clap::value_parser!(u8).range(0..=60))]
+        reuse_seconds: Option<u8>,
+    },
     Import {
         #[arg(long)]
         file: PathBuf,
@@ -660,6 +668,22 @@ fn run(cli: Cli) -> io::Result<i32> {
         Command::Agent(AgentCommand::Version { agent }) => doctor::agent_version(&agent, cli.json)?,
         Command::Account(action) => account::run(&store, action, cli.json)?,
         Command::Migration(action) => migration::run(&store, action, cli.json)?,
+        Command::Profile(ProfileAction::GithubCheckRefresh {
+            cadence,
+            reuse_seconds,
+        }) => {
+            let policy = if cadence.is_some() || reuse_seconds.is_some() {
+                store.set_github_check_policy(cadence, reuse_seconds)?
+            } else {
+                store.github_check_policy()?
+            };
+            print(
+                cli.json,
+                "githubCheckRefresh",
+                &policy,
+                [serde_json::to_string(&policy)?],
+            )?;
+        }
         Command::Profile(ProfileAction::Import { file }) => {
             let data = store.import_profile(io::BufReader::new(std::fs::File::open(file)?))?;
             let summary = format!(
