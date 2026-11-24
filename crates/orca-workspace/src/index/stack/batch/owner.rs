@@ -31,7 +31,7 @@ fn origin(r: &Repository) -> io::Result<String> {
     remote
         .url()
         .map(str::to_owned)
-        .ok_or_else(|| invalid("The checkout has no direct origin URL"))
+        .map_err(|_| invalid("The checkout has no direct origin URL"))
 }
 pub fn ordinary_provider(store: &Store, p: &Project, w: &Workspace) -> io::Result<&'static str> {
     Ok(Grant::for_reviews(store, p, &origin(&repo(&w.path)?)?, false)?.provider())
@@ -58,7 +58,8 @@ fn snapshot(p: &Project, w: &Workspace, base: Option<&str>) -> io::Result<(Strin
     let head = r.head().map_err(io::Error::other)?;
     let branch = head
         .name()
-        .and_then(|s| s.strip_prefix("refs/heads/"))
+        .map_err(io::Error::other)?
+        .strip_prefix("refs/heads/")
         .unwrap_or("HEAD");
     let local = head.peel_to_commit().map_err(io::Error::other)?.id();
     let tip = |name: &str| -> io::Result<Option<git2::Oid>> {
@@ -78,6 +79,7 @@ fn snapshot(p: &Project, w: &Workspace, base: Option<&str>) -> io::Result<(Strin
         if let Ok(s) = r.find_reference("refs/remotes/origin/HEAD")
             && let Some(b) = s
                 .symbolic_target()
+                .map_err(io::Error::other)?
                 .and_then(|v| v.strip_prefix("refs/remotes/origin/"))
             && tip(name(b)?)?.is_some()
         {
@@ -93,7 +95,11 @@ fn snapshot(p: &Project, w: &Workspace, base: Option<&str>) -> io::Result<(Strin
     let upstream = r
         .find_branch(branch, BranchType::Local)
         .and_then(|v| v.upstream())
-        .is_ok_and(|v| v.get().name() == Some(&format!("refs/remotes/origin/{branch}")));
+        .is_ok_and(|v| {
+            v.get()
+                .name()
+                .is_ok_and(|n| n == format!("refs/remotes/origin/{branch}"))
+        });
     let tracked = tip(branch)?;
     let (ahead, behind) = match tracked {
         Some(oid) if upstream && oid != local => {
