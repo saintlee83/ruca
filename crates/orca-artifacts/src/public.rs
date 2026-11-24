@@ -1,5 +1,5 @@
 //! Public read tokens have a lifetime and registration independent of the paired artifact ID.
-use super::{Artifacts, bad, conflict, missing, slug, source_key, sql};
+use super::{Artifacts, bad, conflict, slug, source_key, sql};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use std::{
@@ -95,6 +95,9 @@ impl Artifacts {
         seconds: u32,
         registration: &str,
     ) -> io::Result<PublicLink> {
+        if slug(registration).is_err() {
+            return Err(bad("A current project registration is required"));
+        }
         if seconds == 0 {
             return Err(bad("Supply a positive link lifetime in seconds"));
         }
@@ -103,15 +106,7 @@ impl Artifacts {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
-        let actual = tx
-            .query_row(
-                "SELECT revision FROM artifacts WHERE scope=?1 AND slug=?2 AND source IS NOT NULL",
-                params![self.scope, id],
-                |r| r.get::<_, u64>(0),
-            )
-            .optional()
-            .map_err(sql)?
-            .ok_or_else(missing)?;
+        let actual = self.get(&tx, id)?.revision;
         if revision != actual {
             return Err(conflict());
         }
@@ -161,15 +156,7 @@ impl Artifacts {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
-        let actual = tx
-            .query_row(
-                "SELECT revision FROM artifacts WHERE scope=?1 AND slug=?2 AND source IS NOT NULL",
-                params![self.scope, id],
-                |r| r.get::<_, u64>(0),
-            )
-            .optional()
-            .map_err(sql)?
-            .ok_or_else(missing)?;
+        let actual = self.get(&tx, id)?.revision;
         if revision != actual {
             return Err(conflict());
         }
@@ -197,7 +184,7 @@ impl Artifacts {
         let Some(c) = self.link_reader()? else {
             return Ok(None);
         };
-        let clause = " FROM artifact_public_links l JOIN artifacts a ON l.slug=a.slug WHERE l.token=?1 AND l.origin=?2 AND l.registration=?3 AND a.scope=?4 AND l.expires_ms>?5 AND a.source IS NOT NULL";
+        let clause = " FROM artifact_public_links l JOIN artifacts a ON l.slug=a.slug WHERE l.token=?1 AND l.origin=?2 AND l.registration=?3 AND a.scope=?4 AND l.expires_ms>?5 AND a.source IS NOT NULL AND a.bytes BETWEEN 1 AND 10485760 AND length(a.content)=a.bytes";
         let allowed: bool = c
             .query_row(
                 &format!("SELECT EXISTS(SELECT 1{clause})"),

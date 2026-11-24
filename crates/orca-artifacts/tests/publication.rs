@@ -103,3 +103,126 @@ fn snapshots_are_bounded_and_document_selection_does_not_follow_links() {
             .is_err()
     );
 }
+
+#[test]
+fn concurrent_public_links_reuse_one_token_and_remain_separate_from_the_paired_artifact() {
+    use orca_artifacts::PublicOrigin;
+    let profile = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let db = Arc::new(Artifacts::at(profile.path(), root.path()).unwrap());
+    let foreign = Artifacts::at(profile.path(), second.path()).unwrap();
+    let epoch = uuid::Uuid::new_v4().to_string();
+    let next = uuid::Uuid::new_v4().to_string();
+    let origin = PublicOrigin::parse("https://guest.example.invalid").unwrap();
+    let other = PublicOrigin::parse("https://other.example.invalid").unwrap();
+    let id = db.publish("key", &doc("alpha")).unwrap().slug;
+    let barrier = Barrier::new(6);
+    let issued = std::thread::scope(|s| {
+        let handles = (0..6)
+            .map(|_| {
+                s.spawn(|| {
+                    barrier.wait();
+                    db.share(&id, 1, &origin, 80, &epoch).unwrap().share_url
+                })
+            })
+            .collect::<Vec<_>>();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert!(issued.iter().all(|u| u == &issued[0]));
+    let token = issued[0].rsplit_once('/').unwrap().1;
+    assert_ne!(token, id);
+    assert!(db.share(&id, 1, &other, 100, &epoch).is_err());
+    assert!(
+        foreign
+            .public_document(token, &origin, &epoch, || panic!("foreign scope"))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        db.public_document(token, &other, &epoch, || panic!("foreign origin"))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        db.public_document(token, &origin, &next, || panic!("foreign registration"))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        db.public_document(token, &origin, &epoch, || Ok(false))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        db.public_document(token, &origin, &epoch, || Ok(true))
+            .unwrap()
+            .unwrap()
+            .body,
+        b"alpha"
+    );
+    db.update(&id, 1, &doc("beta")).unwrap();
+    assert!(db.unshare(&id, 1, &epoch).is_err());
+    assert_eq!(db.shared_link("key", &epoch).unwrap().unwrap().revision, 2);
+    // Revocation which lands between token lookup and document retrieval must win.
+    assert!(
+        db.public_document(token, &origin, &epoch, || {
+            db.unshare(&id, 2, &epoch)?;
+            Ok(true)
+        })
+        .unwrap()
+        .is_none()
+    );
+    let fresh = db.share(&id, 2, &origin, 30, &next).unwrap();
+    assert_ne!(issued[0], fresh.share_url);
+    db.unpublish(&id, 2).unwrap();
+    assert!(db.shared_link("key", &next).unwrap().is_none());
+    let id2 = db.publish("key", &doc("new")).unwrap().slug;
+    assert_ne!(id, id2);
+    assert!(
+        db.public_document(
+            fresh.share_url.rsplit_once('/').unwrap().1,
+            &origin,
+            &next,
+            || panic!("retired document")
+        )
+        .unwrap()
+        .is_none()
+    );
+    for s in [
+        "http://public.example.invalid",
+        "https://user:secret@guest.invalid",
+        "https://guest.invalid/x",
+        "file:///tmp",
+        "https://guest.invalid/#private",
+    ] {
+        assert!(PublicOrigin::parse(s).is_err(), "{s}");
+    }
+}
+
+#[test]
+fn existing_snapshot_database_is_readable_before_public_link_migration() {
+    let profile = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let db = Artifacts::at(profile.path(), root.path()).unwrap();
+    let id = db.publish("legacy", &doc("retained")).unwrap().slug;
+    let c = rusqlite::Connection::open(profile.path().join("published-artifacts.sqlite3")).unwrap();
+    c.execute("DROP TABLE artifact_public_links", []).unwrap();
+    let epoch = uuid::Uuid::new_v4().to_string();
+    assert_eq!(db.show(&id).unwrap().revision, 1);
+    assert!(db.shared_link("legacy", &epoch).unwrap().is_none());
+    let found: bool = c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='artifact_public_links')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!found);
+    let origin = orca_artifacts::PublicOrigin::parse("http://[::1]:8754").unwrap();
+    assert!(origin.matches_authority("[::1]:8754"));
+    assert!(db.share(&id, 1, &origin, 30, &epoch).is_ok());
+}
