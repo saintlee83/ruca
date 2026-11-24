@@ -1082,6 +1082,12 @@ enum Action {
         /// Stage through this absolute byte count and leave the destination unpublished.
         #[arg(long, requires = "resumable")]
         stage_bytes: Option<u64>,
+        /// Replace a regular destination only if its original bytes have this SHA-256.
+        #[arg(long, requires = "resumable")]
+        replace_sha256: Option<String>,
+        /// Restore an absent destination if the host also granted resumable creation.
+        #[arg(long, requires = "replace_sha256")]
+        allow_missing: bool,
     },
     /// Copy a regular file into an absent destination in the same shared worktree.
     CopyFile(TransferFile),
@@ -1313,20 +1319,26 @@ async fn run(cli: Cli) -> Result<bool> {
             sha256,
             resumable,
             stage_bytes,
+            replace_sha256,
+            allow_missing,
         } => {
             anyhow::ensure!(
                 !cli.relay_mobile,
                 "Uploading a file requires a runtime pairing"
             );
             let reply = if resumable {
-                orca_remote::upload::resume::create(
+                orca_remote::upload::resume::submit(
                     runtime_offer()?,
                     route(),
                     &worktree,
                     &path,
                     &input,
-                    sha256.as_deref(),
-                    stage_bytes,
+                    orca_remote::upload::resume::Options {
+                        expected: sha256.as_deref(),
+                        stage_bytes,
+                        replace_sha256: replace_sha256.as_deref(),
+                        allow_missing,
+                    },
                 )
                 .await?
             } else {

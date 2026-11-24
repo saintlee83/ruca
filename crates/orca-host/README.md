@@ -1175,6 +1175,14 @@ Repeat the same command after disconnecting. The CLI hashes the local input, aut
 
 The host implements `files.writeBase64Chunk` and `files.commitUpload`. Original calls identify a hidden sibling using the form `builds/.report.bin.orca-upload-NONCE`; the host allocates a private unnamed spool. A legacy stage belongs to its encrypted socket. The Ruca CLI uses `ruca.files.uploadProgress` and a separate proof derived locally from the pairing and exact source/destination. The host keeps a private stage or completed receipt for ten minutes after last use. Restarting the host discards these records. There are at most eight incoming files, 128 total records and 50 MiB per file; chunks carry up to 384 KiB of decoded bytes. An active checkout registration, its original directory and its parent must still match when the full verified payload is published exclusively. An existing destination is preserved. The replay of a prior commit checks the same published file identity and bytes. Mobile credentials cannot use this grant. Socket-only text edits and their disk-signature checks keep their own upload protocol.
 
+To replace an existing binary, grant `--replace-upload-files /work/demo` on the host. Supply the SHA-256 of the destination as you last read it. The candidate input may have a different hash.
+
+```sh
+ruca-remote --pairing-file /private/runtime.link upload-file --resumable --worktree /work/demo --path builds/report.bin --input ./new-report.bin --replace-sha256 "$ORIGINAL_SHA256"
+```
+
+The original replacement temporary name is `builds/.report.bin.orca-save-NONCE`. The runtime RPC `files.replaceWithUpload` requires `bytesPrecondition.expectedSha256`. The host pins the original file at the first chunk and checks its identity, bytes and version during the guarded save. A changed or missing destination yields `diskConflict`. To restore a missing destination, the host must also grant `--resumable-upload-files` on that checkout and the client must specify `--allow-missing`. Regular-file, metadata-preservation and exclusive-creation checks apply to the final publication. A platform error during guarded replacement leaves the original in place.
+
 ## Project groups
 
 Pass `--share-project-group GROUP_ID` to share a group's metadata and setup preview with paired desktops. Use `--edit-project-group GROUP_ID` to also allow changes to its name, color, collapsed state, ordering and hook settings. A group grant is tied to its catalog identity. The hook preview also pins the backing directory, so replacing it suspends hook reads. The host omits membership paths and parent IDs outside the selection.

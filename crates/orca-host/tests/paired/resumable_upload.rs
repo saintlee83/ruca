@@ -215,3 +215,183 @@ async fn resumable_binary_import_scopes_offsets_reconnect_and_exclusive_publicat
     assert!(!dir.join("pending").exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn resumable_binary_replacement_requires_grant_and_pinned_original_sha() -> Result<()> {
+    let home = tempdir()?;
+    let data = tempdir()?;
+    let both = data.path().join("both");
+    let replace_only = data.path().join("replace");
+    let create_only = data.path().join("create");
+    let store = Store::new(home.path().into());
+    for root in [&both, &replace_only, &create_only] {
+        fs::create_dir(root)?;
+        store.add_as(root, ProjectKind::Folder)?;
+    }
+    let link = home.path().join("runtime");
+    let mobile = home.path().join("mobile");
+    let _host = start(
+        home.path(),
+        "127.0.0.1:0",
+        &link,
+        Some(&mobile),
+        false,
+        &[
+            ("--resumable-upload-files", &both),
+            ("--replace-upload-files", &both),
+            ("--replace-upload-files", &replace_only),
+            ("--resumable-upload-files", &create_only),
+        ],
+    )?;
+    let mut peer = Peer::open(&link).await?;
+    let mut device = Peer::authenticate(
+        ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let before = b"before\0\xff";
+    let after = b"after\0\xfe";
+    let sha = |s: &[u8]| {
+        ring::digest::digest(&ring::digest::SHA256, s)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let t = ".dest.bin.orca-save-x";
+    let write = "files.writeBase64Chunk";
+    let commit = "files.replaceWithUpload";
+    let finish = |root: &Path, tag: &str, basis: &str, allow: bool| json!({"worktree":root,"tempRelativePath":tag,"finalRelativePath":"dest.bin","bytesPrecondition":{"expectedSha256":basis,"allowMissing":allow}});
+    let original = sha(before);
+    let dest = both.join("dest.bin");
+    fs::write(&dest, before)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o640))?;
+    }
+    assert_eq!(
+        peer.call(write, payload(&both, t, after, false)).await?["result"],
+        json!({"ok":true})
+    );
+    assert_eq!(
+        device
+            .call(commit, finish(&both, t, &original, false))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(commit, finish(&create_only, t, &original, false))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    let mut blind = finish(&both, t, &original, false);
+    blind["bytesPrecondition"] = json!({"allowMissing":true});
+    assert_eq!(
+        peer.call(commit, blind).await?["error"]["code"],
+        "invalid_params"
+    );
+    assert_eq!(
+        peer.call(commit, finish(&both, t, &sha(after), false))
+            .await?["result"],
+        json!({"ok":false,"diskConflict":"changed"})
+    );
+    assert_eq!(fs::read(&dest)?, before);
+    let mut create = finish(&both, t, &original, false);
+    create.as_object_mut().unwrap().remove("bytesPrecondition");
+    assert_eq!(
+        peer.call("files.commitUpload", create).await?["error"]["code"],
+        "invalid_params"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            peer.call(commit, finish(&both, t, &original, false))
+                .await?["result"],
+            json!({"ok":true})
+        );
+        assert_eq!(fs::read(&dest)?, after);
+        assert_eq!(fs::metadata(&dest)?.permissions().mode() & 0o777, 0o640);
+        assert_eq!(
+            peer.call(commit, finish(&both, t, &original, false))
+                .await?["result"],
+            json!({"ok":true})
+        );
+        assert_eq!(
+            peer.call(commit, finish(&both, t, &sha(after), false))
+                .await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    // Replacing a file identity after the first chunk invalidates even a byte-identical baseline.
+    let t2 = ".dest.bin.orca-save-swap";
+    fs::write(&dest, before)?;
+    assert_eq!(
+        peer.call(write, payload(&both, t2, before, false)).await?["result"]["ok"],
+        true
+    );
+    assert_eq!(
+        peer.call(commit, finish(&both, t2, &sha(after), false))
+            .await?["result"]["diskConflict"],
+        "changed"
+    );
+    fs::rename(&dest, both.join("pinned.bin"))?;
+    fs::write(&dest, before)?;
+    assert_eq!(
+        peer.call(commit, finish(&both, t2, &original, false))
+            .await?["result"]["diskConflict"],
+        "changed"
+    );
+    assert_eq!(fs::read(&dest)?, before);
+    fs::remove_file(&dest)?;
+    assert_eq!(
+        peer.call(commit, finish(&both, t2, &original, false))
+            .await?["result"]["diskConflict"],
+        "missing"
+    );
+    assert_eq!(
+        peer.call(commit, finish(&both, t2, &original, true))
+            .await?["result"],
+        json!({"ok":true})
+    );
+    assert_eq!(fs::read(&dest)?, before);
+    assert_eq!(
+        peer.call(write, payload(&replace_only, t, after, false))
+            .await?["result"]["ok"],
+        true
+    );
+    assert_eq!(
+        peer.call(commit, finish(&replace_only, t, &original, false))
+            .await?["result"]["diskConflict"],
+        "missing"
+    );
+    assert_eq!(
+        peer.call(commit, finish(&replace_only, t, &original, true))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert!(!replace_only.join("dest.bin").exists());
+    #[cfg(unix)]
+    {
+        let alias = both.join("alias");
+        std::os::unix::fs::symlink(&dest, &alias)?;
+        assert_eq!(
+            peer.call(write, payload(&both, ".alias.orca-save-new", after, false))
+                .await?["ok"],
+            false
+        );
+        fs::remove_file(&alias)?;
+        fs::hard_link(&dest, &alias)?;
+        assert_eq!(
+            peer.call(
+                write,
+                payload(&both, ".dest.bin.orca-save-hardlink", after, false)
+            )
+            .await?["ok"],
+            false
+        );
+        assert_eq!(fs::read(&alias)?, before);
+    }
+    Ok(())
+}

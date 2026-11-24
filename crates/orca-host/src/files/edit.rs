@@ -1,3 +1,4 @@
+pub(super) mod bytes;
 pub(super) mod staged;
 use super::{
     BINARY, DENIED, Fault, INVALID, MAX_EDIT_BYTES, UNREADABLE, binary_extension, bounded_bytes,

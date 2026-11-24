@@ -1,6 +1,6 @@
 //! Match a private stage to this pairing, destination and exact local content on each invocation.
 use super::*;
-use orca_transport::catalog::RESUMABLE_UPLOAD;
+use orca_transport::catalog::{BINARY_REPLACE, RESUMABLE_UPLOAD};
 use ring::hmac;
 
 fn hex(data: &[u8]) -> String {
@@ -27,6 +27,54 @@ pub async fn create(
     expected: Option<&str>,
     stage_bytes: Option<u64>,
 ) -> Result<Value> {
+    submit(
+        offer,
+        route,
+        worktree,
+        path,
+        input,
+        Options {
+            expected,
+            stage_bytes,
+            replace_sha256: None,
+            allow_missing: false,
+        },
+    )
+    .await
+}
+
+#[derive(Default)]
+pub struct Options<'a> {
+    pub expected: Option<&'a str>,
+    pub stage_bytes: Option<u64>,
+    pub replace_sha256: Option<&'a str>,
+    pub allow_missing: bool,
+}
+
+pub async fn submit(
+    offer: Offer,
+    route: Route<'_>,
+    worktree: &str,
+    path: &str,
+    input: &Path,
+    options: Options<'_>,
+) -> Result<Value> {
+    let Options {
+        expected,
+        stage_bytes,
+        replace_sha256,
+        allow_missing,
+    } = options;
+    ensure!(
+        replace_sha256.is_none_or(|s| s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
+        "Supply a lowercase SHA-256 of the original destination"
+    );
+    ensure!(
+        !allow_missing || replace_sha256.is_some(),
+        "Restoring a missing destination requires its expected SHA-256"
+    );
     let mut file = File::open(input)?;
     let m = file.metadata()?;
     let size = m.len();
@@ -48,20 +96,38 @@ pub async fn create(
         "The stage byte count exceeds the file size"
     );
     let key = hmac::Key::new(hmac::HMAC_SHA256, offer.token.as_bytes());
-    let context = serde_json::to_vec(&(
-        "ruca-resumable-upload-v1",
-        offer.key,
-        worktree,
-        path,
-        size,
-        &sha,
-    ))?;
+    let context = if let Some(original) = replace_sha256 {
+        serde_json::to_vec(&(
+            "ruca-guarded-binary-replace-v1",
+            offer.key,
+            worktree,
+            path,
+            size,
+            &sha,
+            original,
+            allow_missing,
+        ))?
+    } else {
+        serde_json::to_vec(&(
+            "ruca-resumable-upload-v1",
+            offer.key,
+            worktree,
+            path,
+            size,
+            &sha,
+        ))?
+    };
     let proof = hex(hmac::sign(&key, &context).as_ref());
     let nonce = hex(ring::digest::digest(&SHA256, proof.as_bytes()).as_ref());
     let (dir, leaf) = path
         .rsplit_once('/')
         .map_or(("", path), |(d, n)| (&path[..d.len() + 1], n));
-    let temp = format!("{dir}.{leaf}.orca-upload-{nonce}");
+    let purpose = if replace_sha256.is_some() {
+        "save"
+    } else {
+        "upload"
+    };
+    let temp = format!("{dir}.{leaf}.orca-{purpose}-{nonce}");
     let stage = Transfer {
         worktree,
         path,
@@ -70,6 +136,8 @@ pub async fn create(
         sha,
         proof,
         stop: stage_bytes,
+        replace_sha256,
+        allow_missing,
     };
     file.rewind()?;
     match route {
@@ -104,6 +172,8 @@ struct Transfer<'a> {
     sha: String,
     proof: String,
     stop: Option<u64>,
+    replace_sha256: Option<&'a str>,
+    allow_missing: bool,
 }
 impl Transfer<'_> {
     async fn send<S: AsyncRead + AsyncWrite + Unpin>(
@@ -118,6 +188,14 @@ impl Transfer<'_> {
                 .is_some_and(|v| v.iter().any(|v| v == RESUMABLE_UPLOAD)),
             "Host did not grant resumable uploads"
         );
+        if self.replace_sha256.is_some() {
+            ensure!(
+                status["capabilities"]
+                    .as_array()
+                    .is_some_and(|v| v.iter().any(|c| c == BINARY_REPLACE)),
+                "Host did not grant guarded binary replacement"
+            );
+        }
         let params = json!({"worktree":self.worktree,"relativePath":self.temp,"resumeProof":self.proof,"totalBytes":self.size,"sha256":self.sha});
         let progress = accepted(
             timeout(
@@ -183,7 +261,19 @@ impl Transfer<'_> {
         obj.remove("relativePath");
         obj.insert("tempRelativePath".into(), self.temp.clone().into());
         obj.insert("finalRelativePath".into(), self.path.into());
-        let reply = accepted(timeout(WAIT, conn.call("files.commitUpload", Some(finish))).await??)?;
+        let method = if let Some(expected) = self.replace_sha256 {
+            obj.insert(
+                "bytesPrecondition".into(),
+                json!({"expectedSha256": expected, "allowMissing": self.allow_missing}),
+            );
+            "files.replaceWithUpload"
+        } else {
+            "files.commitUpload"
+        };
+        let reply = accepted(timeout(WAIT, conn.call(method, Some(finish))).await??)?;
+        if let Some(reason) = reply["diskConflict"].as_str() {
+            anyhow::bail!("Destination conflict: {reason}");
+        }
         ensure!(reply["ok"] == true, "Publication was not acknowledged");
         Ok(
             json!({"ok":true,"result":{"state":"committed","bytesWritten":self.size,"sha256":self.sha,"resumedFrom":start}}),

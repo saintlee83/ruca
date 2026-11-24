@@ -319,6 +319,9 @@ struct Args {
     /// Allow create-only chunked imports and verified resumption in this active worktree.
     #[arg(long, value_name = "WORKTREE")]
     resumable_upload_files: Vec<PathBuf>,
+    /// Permit replacing regular binary files in this worktree only with their verified original SHA-256.
+    #[arg(long, value_name = "WORKTREE")]
+    replace_upload_files: Vec<PathBuf>,
     /// Share read-only terminal output for this active worktree. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_terminals: Vec<PathBuf>,
@@ -1973,6 +1976,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!(orca_transport::catalog::CHAT_UPLOAD));
                     }
+                    if worker.resumable_uploads.can_replace() && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::BINARY_REPLACE));
+                    }
                     if worker.resumable_uploads.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -2410,6 +2420,7 @@ async fn serve_host(
     let resumable_uploads = files::resume::Service::open(
         &store,
         shares::Shares::open(&store, &args.resumable_upload_files)?,
+        shares::Shares::open(&store, &args.replace_upload_files)?,
         credentials,
     )?;
     let transfer_protected = files::validate_edits(&transfers.0, &store, credentials)?;

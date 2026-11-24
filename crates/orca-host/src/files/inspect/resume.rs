@@ -1,5 +1,6 @@
-//! Resumable create-only imports. Temporary names are protocol identifiers, never filesystem paths.
+//! Resumable imports and explicitly granted, SHA-guarded replacements. Temporary names are protocol identifiers, never filesystem paths.
 use super::{Scope, nested, parts};
+use crate::files::edit::{bytes, staged::Input};
 use crate::{
     files::{DENIED, EditPermissions, Fault, INVALID, UNREADABLE, create, dir_id},
     shares::{Share, Shares},
@@ -8,14 +9,13 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
 };
-use cap_fs_ext::MetadataExt;
 use cap_std::fs::Dir;
 use orca_transport::catalog::{UPLOAD_CHUNK_BYTES, UPLOAD_MAX_BYTES};
 use orca_workspace::Store;
 use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     io::{Read, Seek, Write},
     path::Path,
@@ -48,6 +48,8 @@ struct Stage {
     parent: Dir,
     file: Option<File>,
     identity: Option<same_file::Handle>,
+    original: Option<same_file::Handle>,
+    committed_as: Option<(String, bool)>,
     received: u64,
     hash: Context,
     total: Option<u64>,
@@ -57,12 +59,17 @@ struct Stage {
 pub(crate) struct Service {
     roots: Shares,
     permissions: EditPermissions,
+    create: HashSet<String>,
+    replace: HashSet<String>,
     stages: Mutex<HashMap<(String, String), Stage>>,
 }
 pub(crate) fn is_method(m: &str) -> bool {
     matches!(
         m,
-        "files.writeBase64Chunk" | "files.commitUpload" | "ruca.files.uploadProgress"
+        "files.writeBase64Chunk"
+            | "files.commitUpload"
+            | "files.replaceWithUpload"
+            | "ruca.files.uploadProgress"
     )
 }
 fn hex(b: &[u8]) -> String {
@@ -73,17 +80,22 @@ fn hash(v: &str) -> bool {
         && v.bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
-fn destination(temp: &str) -> Result<String, Fault> {
+fn destination(temp: &str) -> Result<(String, bool), Fault> {
     if temp.len() > 4096 {
         return Err(INVALID);
     }
     let (dir, leaf) = temp
         .rsplit_once('/')
         .map_or(("", temp), |(dir, name)| (&temp[..dir.len() + 1], name));
-    let (name, nonce) = leaf
+    let (name, kind_nonce) = leaf
         .strip_prefix('.')
-        .and_then(|s| s.rsplit_once(".orca-upload-"))
+        .and_then(|s| s.rsplit_once(".orca-"))
         .ok_or(INVALID)?;
+    let (nonce, save) = if let Some(nonce) = kind_nonce.strip_prefix("save-") {
+        (nonce, true)
+    } else {
+        (kind_nonce.strip_prefix("upload-").ok_or(INVALID)?, false)
+    };
     if name.is_empty()
         || nonce.is_empty()
         || nonce.len() > 96
@@ -97,16 +109,46 @@ fn destination(temp: &str) -> Result<String, Fault> {
     if parts(&path)?.iter().any(|c| c.starts_with('.')) {
         return Err(DENIED);
     }
-    Ok(path)
+    Ok((path, save))
 }
 impl Service {
-    pub fn open(store: &Store, roots: Shares, creds: &[Option<&Path>]) -> anyhow::Result<Self> {
+    pub fn open(
+        store: &Store,
+        mut roots: Shares,
+        replacements: Shares,
+        creds: &[Option<&Path>],
+    ) -> anyhow::Result<Self> {
+        let create = roots.0.iter().map(|s| s.id.clone()).collect::<HashSet<_>>();
+        let replace = replacements
+            .0
+            .iter()
+            .map(|s| s.id.clone())
+            .collect::<HashSet<_>>();
+        for share in replacements.0 {
+            if let Some(existing) = roots.0.iter().find(|s| s.id == share.id) {
+                anyhow::ensure!(
+                    dir_id(&existing.root)
+                        .ok()
+                        .zip(dir_id(&share.root).ok())
+                        .is_some_and(|(a, b)| a == b)
+                        && existing.supplied_path == share.supplied_path,
+                    "Upload grants must name the same checkout"
+                );
+            } else {
+                roots.0.push(share);
+            }
+        }
         let permissions = EditPermissions::open(store, &roots, &roots, creds)?;
         Ok(Self {
             roots,
+            create,
+            replace,
             permissions,
             stages: Mutex::new(HashMap::new()),
         })
+    }
+    pub fn can_replace(&self) -> bool {
+        !self.replace.is_empty()
     }
     pub fn enabled(&self) -> bool {
         !self.roots.is_empty()
@@ -155,9 +197,15 @@ impl Service {
             | "resumeProof"
             | "sha256"
             | "totalBytes" => true,
-            "relativePath" => method != "files.commitUpload",
+            "relativePath" => matches!(
+                method,
+                "files.writeBase64Chunk" | "ruca.files.uploadProgress"
+            ),
+            "bytesPrecondition" => method == "files.replaceWithUpload",
             "contentBase64" | "append" | "offset" => method == "files.writeBase64Chunk",
-            "tempRelativePath" | "finalRelativePath" => method == "files.commitUpload",
+            "tempRelativePath" | "finalRelativePath" => {
+                matches!(method, "files.commitUpload" | "files.replaceWithUpload")
+            }
             _ => false,
         };
         if !p.as_object().is_some_and(|o| o.keys().all(|k| allowed(k))) {
@@ -170,6 +218,35 @@ impl Service {
             .iter()
             .find(|s| p["worktree"].as_str().is_some_and(|id| s.matches(id)))
             .ok_or(DENIED)?;
+        let replace = method == "files.replaceWithUpload";
+        let intent = if replace {
+            if !self.replace.contains(&share.id) {
+                return Err(DENIED);
+            }
+            let pre = p["bytesPrecondition"].as_object().ok_or(INVALID)?;
+            if pre
+                .keys()
+                .any(|k| k != "expectedSha256" && k != "allowMissing")
+            {
+                return Err(INVALID);
+            }
+            let expected = pre
+                .get("expectedSha256")
+                .and_then(Value::as_str)
+                .filter(|v| hash(v))
+                .ok_or(INVALID)?;
+            let allow = pre
+                .get("allowMissing")
+                .map(|v| v.as_bool().ok_or(INVALID))
+                .transpose()?
+                .unwrap_or(false);
+            Some((expected.to_owned(), allow))
+        } else {
+            None
+        };
+        if method == "files.commitUpload" && !self.create.contains(&share.id) {
+            return Err(DENIED);
+        }
         let write = method == "files.writeBase64Chunk";
         let status = method == "ruca.files.uploadProgress";
         let temp = str_field(if write || status {
@@ -177,7 +254,13 @@ impl Service {
         } else {
             "tempRelativePath"
         })?;
-        let dest = destination(temp)?;
+        let (dest, save) = destination(temp)?;
+        if save && !self.replace.contains(&share.id) || !save && !self.create.contains(&share.id) {
+            return Err(DENIED);
+        }
+        if !write && !status && save != replace {
+            return Err(INVALID);
+        }
         if !write && !status && str_field("finalRelativePath")? != dest {
             return Err(INVALID);
         }
@@ -257,15 +340,19 @@ impl Service {
             if all.len() >= 128 || all.values().filter(|s| s.file.is_some()).count() >= 8 {
                 return Err(BUSY);
             }
-            match parent.symlink_metadata(name) {
+            let original = match parent.symlink_metadata(name) {
+                Ok(_) if save => {
+                    let file = super::single_file(&parent, name)?;
+                    Some(crate::files::read_baseline::pin(&parent, name, &file)?)
+                }
                 Ok(_) => {
                     return Err(create::creation_fault(
                         std::io::ErrorKind::AlreadyExists.into(),
                     ));
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(_) => return Err(UNREADABLE),
-            }
+            };
             all.insert(
                 key.clone(),
                 Stage {
@@ -273,6 +360,8 @@ impl Service {
                     parent: parent.try_clone().map_err(|_| UNREADABLE)?,
                     file: Some(tempfile::tempfile().map_err(|_| UNREADABLE)?),
                     identity: None,
+                    original,
+                    committed_as: None,
                     received: 0,
                     hash: Context::new(&SHA256),
                     total,
@@ -292,6 +381,9 @@ impl Service {
         let check = || self.scope(store, share)?.validate_dir(parents, &s.parent);
         check()?;
         if let Some(id) = &s.identity {
+            if !status && !write && s.committed_as != intent {
+                return Err(DENIED);
+            }
             if write {
                 return Err(OFFSET);
             }
@@ -358,22 +450,72 @@ impl Service {
         // Leave the exclusive Windows publication handle with its short-lived staging owner.
         // A clone held past publication can keep the temporary link alive and block normal opens.
         let mut published = None;
-        create::publish(
-            &parent,
-            name,
-            |to| {
-                copy_checked(&mut *file, to, s.received, digest.as_ref())?;
-                let meta = cap_std::fs::File::from_std(to.try_clone()?).metadata()?;
-                published = Some((meta.dev(), meta.ino(), meta.created().ok()));
-                Ok(())
-            },
-            check,
-        )?;
+        let prior = parent.symlink_metadata(name);
+        if let Some((basis, allow_missing)) = intent.as_ref() {
+            match prior {
+                Ok(_) => {
+                    let Some(original) = s.original.as_ref() else {
+                        return Ok(json!({"ok":false,"diskConflict":"changed"}));
+                    };
+                    let (reply, key) = bytes::replace(
+                        &parent,
+                        name,
+                        original,
+                        basis,
+                        Input {
+                            file,
+                            size: s.received,
+                            hash: digest.as_ref(),
+                        },
+                        check,
+                    )?;
+                    if reply["ok"] != true {
+                        return Ok(reply);
+                    }
+                    published = Some(key.ok_or(UNREADABLE)?);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if !allow_missing {
+                        return Ok(json!({"ok":false,"diskConflict":"missing"}));
+                    }
+                    if !self.create.contains(&share.id) {
+                        return Err(DENIED);
+                    }
+                }
+                Err(_) => return Err(UNREADABLE),
+            }
+        } else if s.original.is_some() {
+            return Err(create::creation_fault(
+                std::io::ErrorKind::AlreadyExists.into(),
+            ));
+        }
+        if published.is_none() {
+            let result = create::publish(
+                &parent,
+                name,
+                |to| {
+                    copy_checked(&mut *file, to, s.received, digest.as_ref())?;
+                    published = Some(bytes::key(to)?);
+                    Ok(())
+                },
+                check,
+            );
+            if replace && matches!(result, Err(("already_exists", _))) {
+                return Ok(json!({"ok":false,"diskConflict":"changed"}));
+            }
+            result?;
+        }
+        s.committed_as = intent;
         s.file = None;
+        s.original = None;
         check()?;
         let file = super::single_file(&parent, name)?;
-        let meta = file.metadata().map_err(|_| UNREADABLE)?;
-        if published != Some((meta.dev(), meta.ino(), meta.created().ok())) {
+        if published
+            != Some(
+                bytes::key(&file.try_clone().map_err(|_| UNREADABLE)?.into_std())
+                    .map_err(|_| UNREADABLE)?,
+            )
+        {
             return Err(DENIED);
         }
         s.identity = Some(crate::files::read_baseline::pin(&parent, name, &file)?);
