@@ -61,3 +61,84 @@ async fn session_titles_use_only_granted_chats_and_treat_transcript_hints_as_unt
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn session_search_consent_requires_an_independent_write_grant() -> Result<()> {
+    let data = tempdir()?;
+    let profile = data.path().join("profile");
+    let mut children = Vec::new();
+    let mut links = Vec::new();
+    for (name, grant) in [
+        ("closed", None),
+        ("reader", Some("--share-session-search")),
+        ("manager", Some("--manage-session-search")),
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+        if let Some(g) = grant {
+            cmd.arg(g);
+        }
+        let link = data.path().join(name);
+        let mobile = data.path().join(format!("{name}.phone"));
+        children.push(start_command(
+            cmd,
+            &profile,
+            "127.0.0.1:0",
+            &link,
+            Some(&mobile),
+            &[],
+        )?);
+        links.push((link, mobile));
+    }
+    let mut closed = Peer::open(&links[0].0).await?;
+    let mut reader = Peer::open(&links[1].0).await?;
+    let mut manager = Peer::open(&links[2].0).await?;
+    let mut phone = Peer::authenticate(
+        orca_transport::offer::ParsedOffer::read_for(fs::File::open(&links[2].1)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let status = "aiVault.searchStatus";
+    let write = "aiVault.setSearchEnabled";
+    for peer in [&mut phone, &mut closed] {
+        assert_eq!(
+            peer.call(status, json!({})).await?["error"]["code"],
+            "permission_denied"
+        );
+        assert_eq!(
+            peer.call(write, json!({"enabled":true})).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    assert_eq!(
+        reader.call(write, json!({"enabled":true})).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        reader.call(status, json!({})).await?["result"]["enabled"],
+        false
+    );
+    for bad in [
+        json!({}),
+        json!({"enabled":"yes"}),
+        json!({"enabled":true,"root":"elsewhere"}),
+    ] {
+        assert_eq!(
+            manager.call(write, bad).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    assert_eq!(
+        manager.call(write, json!({"enabled":true})).await?["result"]["phase"],
+        "current"
+    );
+    assert_eq!(
+        reader.call(status, json!({})).await?["result"]["enabled"],
+        true
+    );
+    let off = manager.call(write, json!({"enabled":false})).await?;
+    assert_eq!(
+        reader.call(status, json!({})).await?["result"],
+        off["result"]
+    );
+    Ok(())
+}

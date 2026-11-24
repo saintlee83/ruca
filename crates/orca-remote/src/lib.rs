@@ -196,6 +196,8 @@ pub enum RuntimeRequest {
     AutomaticWorkStatus,
     AutomaticWorkResume,
     HostPlatform,
+    SessionSearchStatus,
+    SetSessionSearchEnabled(bool),
     SessionTitles {
         agent: String,
         ids: Vec<String>,
@@ -961,6 +963,11 @@ impl RuntimeRequest {
                 Some(serde_json::json!({"worktree":worktree})),
             ),
             Self::HostMemory => ("diagnostics.memory", None),
+            Self::SessionSearchStatus => ("aiVault.searchStatus", Some(serde_json::json!({}))),
+            Self::SetSessionSearchEnabled(enabled) => (
+                "aiVault.setSearchEnabled",
+                Some(serde_json::json!({"enabled":enabled})),
+            ),
             Self::SessionTitles { agent, ids } => {
                 let requests = ids
                     .iter()

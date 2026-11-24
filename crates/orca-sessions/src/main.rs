@@ -211,6 +211,13 @@ enum ChatAction {
         #[arg(long, default_value_t = 25)]
         limit: u16,
     },
+    /// Inspect session indexing consent and counts or enable or disable search.
+    SearchConsent {
+        #[arg(long, conflicts_with = "disable")]
+        enable: bool,
+        #[arg(long)]
+        disable: bool,
+    },
     /// Inspect the derived text index or remove it until the next search.
     SearchIndex {
         #[arg(long)]
@@ -309,6 +316,14 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
                 limit
             )?)?
         ),
+        ChatAction::SearchConsent { enable, disable } => {
+            let status = if enable || disable {
+                chats.configure_vault_search(enable)?
+            } else {
+                chats.vault_search_status()?
+            };
+            println!("{}", serde_json::to_string_pretty(&status)?);
+        }
         ChatAction::SearchIndex { clear } => {
             if clear {
                 chats.clear_search_index()?;

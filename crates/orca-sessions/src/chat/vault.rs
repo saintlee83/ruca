@@ -1,4 +1,5 @@
 //! Owner-only search and handoff of text already stored in this profile.
+mod search_control;
 use super::*;
 use rusqlite::Transaction;
 use serde::ser::{Error as _, SerializeSeq};
@@ -34,7 +35,22 @@ fn index_exists(db: &Connection) -> io::Result<bool> {
     .map_err(db_err)
 }
 
+fn drop_index(tx: &Transaction<'_>) -> io::Result<()> {
+    tx.execute_batch(
+        "
+            DROP TRIGGER IF EXISTS chat_search_insert;
+            DROP TRIGGER IF EXISTS chat_search_update;
+            DROP TRIGGER IF EXISTS chat_search_delete;
+            DROP TABLE IF EXISTS chat_search_fts;
+            DROP TABLE IF EXISTS chat_search_dirty;
+        ",
+    )
+    .map_err(db_err)?;
+    search_control::changed(tx, None)
+}
+
 fn refresh_index(tx: &Transaction<'_>) -> io::Result<()> {
+    search_control::refresh_allowed(tx)?;
     if !index_exists(tx)? {
         tx.execute_batch(
             "
@@ -51,6 +67,16 @@ fn refresh_index(tx: &Transaction<'_>) -> io::Result<()> {
         )
         .map_err(db_err)?;
     } else {
+        if !tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM chat_search_dirty)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(db_err)?
+        {
+            return Ok(());
+        }
         // Workers may stream the same answer repeatedly. Index its latest text once per search.
         tx.execute_batch(
             "
@@ -62,7 +88,7 @@ fn refresh_index(tx: &Transaction<'_>) -> io::Result<()> {
         )
         .map_err(db_err)?;
     }
-    Ok(())
+    search_control::changed(tx, Some(now()))
 }
 
 pub enum HandoffScope {
@@ -100,16 +126,9 @@ impl Chats {
     pub fn clear_search_index(&self) -> io::Result<()> {
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
-        tx.execute_batch(
-            "
-            DROP TRIGGER IF EXISTS chat_search_insert;
-            DROP TRIGGER IF EXISTS chat_search_update;
-            DROP TRIGGER IF EXISTS chat_search_delete;
-            DROP TABLE IF EXISTS chat_search_fts;
-            DROP TABLE IF EXISTS chat_search_dirty;
-        ",
-        )
-        .map_err(db_err)?;
+        if index_exists(&tx)? {
+            drop_index(&tx)?;
+        }
         tx.commit().map_err(db_err)
     }
 

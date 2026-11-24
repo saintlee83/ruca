@@ -207,6 +207,12 @@ struct Args {
     /// Receive runtime attachment uploads into this local chat without starting a turn.
     #[arg(long, value_name = "CHAT_ID")]
     receive_chat_attachments: Vec<uuid::Uuid>,
+    /// Share aggregate search status for the stored sessions in this profile.
+    #[arg(long)]
+    share_session_search: bool,
+    /// Allow paired runtimes to enable or disable indexing of the profile's stored history.
+    #[arg(long)]
+    manage_session_search: bool,
     /// Share the title of one recorded Claude or Codex chat with paired runtime clients.
     #[arg(long, value_name = "CHAT_ID")]
     share_session_title: Vec<uuid::Uuid>,
@@ -384,6 +390,8 @@ struct Host {
     require_server_introductions: Vec<uuid::Uuid>,
     share_server_allowances: Vec<uuid::Uuid>,
     server_allowance_edits: Vec<introductions::allowances::Edit>,
+    share_session_search: bool,
+    manage_session_search: bool,
     share_session_titles: Vec<uuid::Uuid>,
     share_server_asks: Vec<uuid::Uuid>,
     decide_server_asks: Vec<uuid::Uuid>,
@@ -1060,6 +1068,42 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     };
                     return grants.query(&worker.store, &method, &params);
                 }
+                if matches!(
+                    method.as_str(),
+                    "aiVault.searchStatus" | "aiVault.setSearchEnabled"
+                ) {
+                    let write = method == "aiVault.setSearchEnabled";
+                    if caller.is_some()
+                        || if write {
+                            !worker.manage_session_search
+                        } else {
+                            !(worker.share_session_search || worker.manage_session_search)
+                        }
+                    {
+                        return Err(shares::DENIED);
+                    }
+                    let object = params.as_object().ok_or(shares::INVALID)?;
+                    if object.len() != usize::from(write) {
+                        return Err(shares::INVALID);
+                    }
+                    let set = if write {
+                        Some(params["enabled"].as_bool().ok_or(shares::INVALID)?)
+                    } else {
+                        None
+                    };
+                    let unavailable = (
+                        "session_search_unavailable",
+                        "Could not access the session search index",
+                    );
+                    let chats = orca_sessions::Store::at(worker.store.profile_dir())
+                        .and_then(|s| s.chats())
+                        .map_err(|_| unavailable)?;
+                    return match set {
+                        Some(enabled) => chats.configure_vault_search(enabled),
+                        None => chats.vault_search_status(),
+                    }
+                    .map_err(|_| unavailable);
+                }
                 if method == "aiVault.resolveSessionTitles" {
                     if caller.is_some() || worker.share_session_titles.is_empty() {
                         return Err(shares::DENIED);
@@ -1554,6 +1598,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             if !worker.diagnostics.is_empty() {
                                 caps.push(json!("preflight.detectAgents.project.v1"));
                             }
+                        }
+                        if worker.share_session_search || worker.manage_session_search {
+                            caps.push(json!("aiVault.searchStatus.v1"));
+                        }
+                        if worker.manage_session_search {
+                            caps.push(json!("aiVault.setSearchEnabled.v1"));
                         }
                         if !worker.share_session_titles.is_empty() {
                             caps.push(json!("aiVault.resolveSessionTitles.v1"));
@@ -2133,6 +2183,8 @@ async fn serve_host(
         share_server_asks: args.share_server_asks,
         decide_server_asks: args.decide_server_asks,
         receive_chat_attachments: args.receive_chat_attachments,
+        share_session_search: args.share_session_search,
+        manage_session_search: args.manage_session_search,
         share_session_titles: args.share_session_title,
         share_chat_attachments: args.share_chat_attachments,
         sparse_edits,

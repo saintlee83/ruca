@@ -219,6 +219,13 @@ enum Action {
     },
     /// Show the operating system of this authenticated runtime.
     HostPlatform,
+    /// Read the host's consent and index counts or change consent when authorized.
+    SessionSearchStatus {
+        #[arg(long, conflicts_with = "disable")]
+        enable: bool,
+        #[arg(long)]
+        disable: bool,
+    },
     /// Resolve the titles of sessions approved by this host.
     SessionTitles {
         #[arg(long, value_parser = ["claude", "codex"])]
@@ -1537,6 +1544,13 @@ async fn run(cli: Cli) -> Result<bool> {
             id: client_instance_id,
         },
         Action::HostPlatform => RuntimeRequest::HostPlatform,
+        Action::SessionSearchStatus { enable, disable } => {
+            if enable || disable {
+                RuntimeRequest::SetSessionSearchEnabled(enable)
+            } else {
+                RuntimeRequest::SessionSearchStatus
+            }
+        }
         Action::SessionTitles { agent, ids } => RuntimeRequest::SessionTitles { agent, ids },
         Action::BrowseServerDir { path } => RuntimeRequest::BrowseServerDir { path },
         Action::EnvironmentDoctor { path } => RuntimeRequest::EnvironmentDoctor { path },

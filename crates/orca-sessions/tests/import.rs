@@ -1016,3 +1016,44 @@ fn title_lookup_ranks_names_refreshes_on_reimport_and_keeps_user_fallbacks_short
     let out: Value = serde_json::from_str(&f.run(&["titles", "--agent", "codex", ID])).unwrap();
     assert_eq!(out["titles"][0]["title"], "Codex name");
 }
+
+#[test]
+fn saved_search_consent_drops_only_derived_text_and_reports_reconciled_counts() {
+    let f = Fixture::new();
+    let status = |args: &[&str]| serde_json::from_str::<Value>(&f.run(args)).unwrap();
+    assert_eq!(status(&["search-consent"])["enabled"], false);
+    let file = f.path("one.jsonl");
+    let mut rows = vec![
+        json!({"sessionId":ID,"timestamp":START,"type":"user","message":{"content":"one query"}}),
+    ];
+    jsonl(&file, &rows);
+    let import = ["import", "one.jsonl", "--provider", "claude"];
+    let chat = f.run(&import);
+    assert_eq!(status(&["search", "query"])["hits"][0]["chat"], chat);
+    assert_eq!(status(&["search-consent"])["filesIndexed"], 0);
+    let enabled = status(&["search-consent", "--enable"]);
+    assert_eq!(enabled["enabled"], true);
+    assert_eq!(enabled["phase"], "current");
+    assert_eq!(enabled["filesIndexed"], 1);
+    assert_eq!(enabled["messagesIndexed"], 1);
+    assert_eq!(enabled["sessionsByAgent"]["claude"], 1);
+    assert_eq!(status(&["search-consent", "--enable"]), enabled);
+    rows.push(json!({"sessionId":ID,"timestamp":START,"type":"assistant","message":{"content":"use the index"}}));
+    jsonl(&file, &rows);
+    f.run(&import);
+    assert_eq!(status(&["search-consent"])["filesDue"], 1);
+    assert_eq!(status(&["search", "index"])["hits"][0]["chat"], chat);
+    let fresh = status(&["search-consent"]);
+    assert_eq!(fresh["messagesIndexed"], 2);
+    assert!(fresh["generation"].as_u64() > enabled["generation"].as_u64());
+    let off = status(&["search-consent", "--disable"]);
+    assert_eq!(off["messagesIndexed"], 0);
+    assert_eq!(off["lastReconcileAt"], Value::Null);
+    assert_eq!(status(&["search-consent", "--disable"]), off);
+    assert_eq!(status(&["search-index"])["initialized"], false);
+    assert!(!f.output(&["search", "index"]).status.success());
+    assert_eq!(f.history(&chat)[0]["answer"], "use the index");
+    let next = status(&["search-consent", "--enable"]);
+    assert_eq!(next["messagesIndexed"], 2);
+    assert!(next["generation"].as_u64() > fresh["generation"].as_u64());
+}
