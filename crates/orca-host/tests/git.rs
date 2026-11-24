@@ -32,6 +32,9 @@ fn start_with(
     for grant in grants {
         command.arg(grant).arg(root);
     }
+    start_command(profile, link, mobile, command)
+}
+fn start_command(profile: &Path, link: &Path, mobile: &Path, mut command: Command) -> Result<Host> {
     let mut child = Host(
         command
             .env("RUCA_HOME", profile)
@@ -1008,5 +1011,85 @@ async fn ignored_risk_requires_file_read_and_works_before_the_first_commit() -> 
             "permission_denied"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn parent_gitlink_rows_require_the_selected_child_grant_and_drop_after_registration()
+-> Result<()> {
+    let tmp = tempdir()?;
+    let src = tmp.path().join("source");
+    let parent = tmp.path().join("parent");
+    let profile = tmp.path().join("profile");
+    for path in [&src, &parent] {
+        fs::create_dir(path)?;
+        git(path, &["init", "-q", "-b", "main"])?;
+        git(path, &["config", "user.name", "Fixture"])?;
+        git(path, &["config", "user.email", "qa@example.invalid"])?;
+    }
+    fs::write(src.join("doc"), "first\n")?;
+    git(&src, &["add", "doc"])?;
+    git(&src, &["commit", "-qm", "initial"])?;
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            src.to_str().unwrap(),
+            "module",
+        ],
+    )?;
+    git(&parent, &["commit", "-qm", "add module"])?;
+    let module = parent.join("module");
+    fs::write(module.join("draft"), "working-only\n")?;
+    let store = Store::new(profile.clone());
+    store.add(&parent)?;
+    let basic = profile.join("parent-only.link");
+    let _basic = start(
+        &profile,
+        &parent,
+        &basic,
+        &profile.join("basic-mobile.link"),
+    )?;
+    let selected = profile.join("selected.link");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    command
+        .arg("--share-git")
+        .arg(&parent)
+        .arg("--share-git-submodule")
+        .arg(&module);
+    let _selected = start_command(
+        &profile,
+        &selected,
+        &profile.join("selected-mobile.link"),
+        command,
+    )?;
+    let get = |link: &Path| {
+        inspect(
+            Offer::read_file(link).unwrap(),
+            RuntimeRequest::Git {
+                worktree: parent.to_string_lossy().into(),
+                operation: Op::Status { ignored: false },
+            },
+        )
+    };
+    let basic_rows = get(&basic).await?;
+    assert!(
+        basic_rows["result"]["entries"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let selection = get(&selected).await?;
+    assert_eq!(
+        selection["result"]["entries"],
+        json!([{"path":"module","area":"unstaged","status":"modified","submodule":{"commitChanged":false,"trackedChanges":false,"untrackedChanges":true}}])
+    );
+    store.add(&module)?;
+    let after = get(&selected).await?;
+    assert!(after["result"]["entries"].as_array().unwrap().is_empty());
     Ok(())
 }
