@@ -170,9 +170,13 @@ impl Api {
     }
     pub fn belongs(&self, v: &Value, src: RepoId, dst: RepoId, head: &str) -> bool {
         fn side(v: &Value, id: RepoId) -> bool {
-            (v["repo_id"] == id || v["repo"]["id"] == id)
-                && (v["repo_id"].is_null() || v["repo_id"] == id)
-                && (v["repo"]["id"].is_null() || v["repo"]["id"] == id)
+            let explicit = &v["repo_id"];
+            let embedded = &v["repo"]["id"];
+            if explicit.is_null() {
+                embedded == &id
+            } else {
+                explicit == &id && (embedded.is_null() || embedded == &id)
+            }
         }
         side(&v["head"], src)
             && side(&v["base"], dst)
