@@ -222,6 +222,8 @@ async fn runtime_file_grants_are_bounded_scoped_and_rechecked() -> Result<()> {
     for name in ["a10.txt", "a2.txt", "a02.txt"] {
         fs::write(worktree.path.join(name), text)?;
     }
+    fs::write(worktree.path.join("header.PdF"), b"%PDF-1.5")?;
+    fs::write(worktree.path.join(".pdf"), b"plain hidden text")?;
     fs::write(worktree.path.join("binary"), b"data\0bin")?;
     let long = format!("{}가", "a".repeat(512 * 1024 - 1));
     fs::write(worktree.path.join("large"), &long)?;
@@ -325,6 +327,14 @@ async fn runtime_file_grants_are_bounded_scoped_and_rechecked() -> Result<()> {
     assert_eq!(
         request(FileOperation::Read, "binary").await?["error"]["code"],
         "binary_file"
+    );
+    assert_eq!(
+        request(FileOperation::Read, "header.PdF").await?["error"]["code"],
+        "binary_file"
+    );
+    assert_eq!(
+        request(FileOperation::Read, ".pdf").await?["result"]["content"],
+        "plain hidden text"
     );
     for path in [
         "../private/secret",

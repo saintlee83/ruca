@@ -181,6 +181,20 @@ impl Shares {
         if !meta.is_file() || method != "files.read" {
             return Err(INVALID);
         }
+        if std::path::Path::new(leaf)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                [
+                    "avif", "bmp", "gif", "heic", "ico", "jpeg", "jpg", "mov", "mp3", "mp4", "pdf",
+                    "png", "webp", "zip",
+                ]
+                .iter()
+                .any(|e| ext.eq_ignore_ascii_case(e))
+            })
+        {
+            return Err(BINARY);
+        }
         let file = regular(&dir, leaf, false)?;
         let bytes = bounded_bytes(file, MAX_BYTES)?;
         let truncated = bytes.len() > MAX_BYTES;
