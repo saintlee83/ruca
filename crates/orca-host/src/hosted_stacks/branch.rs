@@ -96,14 +96,32 @@ fn branch_oid(t: &Target, repo: &Repository, name: &str) -> Result<String, Fault
         .ok_or(DENIED)
 }
 impl Grants {
-    pub(crate) fn after_create(&self, answer: &Value) {
+    pub(crate) fn after_create(&self, params: &Value, answer: &Value) {
         if answer["ok"] == true
             || answer.get("createdReview").is_some()
             || answer.get("existingReview").is_some()
             || answer["code"] == "unknown_completion"
         {
+            let Some(selector) = params["repo"].as_str() else {
+                return;
+            };
+            let mut changed = self.0.iter().filter(|t| repo_matches(&t.project, selector));
+            let Some(project) = changed.next() else {
+                return;
+            };
+            if changed.next().is_some() {
+                return;
+            }
             for t in &self.0 {
-                t.branch_cache.clear();
+                if std::ptr::eq(t, project)
+                    || t.auth.same_named_account(&project.auth)
+                        && t.branch_cache
+                            .entries
+                            .lock()
+                            .is_ok_and(|map| map.keys().any(|k| k.target_id == project.remote_id))
+                {
+                    t.branch_cache.clear();
+                }
             }
         }
     }

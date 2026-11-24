@@ -250,6 +250,7 @@ impl Grant {
     fn contains(&self, b: &BranchIdentity<'_>, review: &Value, n: u64) -> io::Result<bool> {
         let number = n.to_string();
         let mut found = false;
+        let mut scanned = 0;
         for page in 1..=10 {
             let index = page.to_string();
             let q = [("per_page", "100"), ("page", &index)];
@@ -261,6 +262,7 @@ impl Grant {
                 .as_array()
                 .filter(|r| r.len() <= 100)
                 .ok_or_else(|| invalid("Invalid review commit page"))?;
+            scanned += rows.len();
             for row in rows {
                 let oid = row[key]
                     .as_str()
@@ -287,7 +289,8 @@ impl Grant {
                 }
                 if !found
                     && self.provider() == "github"
-                    && row["commits"].as_u64().is_some_and(|c| c > 250)
+                    && (row["commits"].as_u64().is_some_and(|c| c > 250)
+                        || scanned >= 250 && row["commits"].is_null())
                 {
                     return Err(invalid(
                         "Commit membership exceeds the GitHub pull request endpoint's limit",

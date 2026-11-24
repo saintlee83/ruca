@@ -1336,7 +1336,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return if method == "hostedReview.create" {
                         let answer = worker.hosted_reviews.create_one(&worker.store, &params)?;
-                        worker.hosted_branches.after_create(&answer);
+                        worker.hosted_branches.after_create(&params, &answer);
                         Ok(answer)
                     } else {
                         worker.hosted_eligibility.preview(&worker.store, &params)
@@ -1347,7 +1347,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     let answer = worker.hosted_stacks.create(&worker.store, &params)?;
-                    worker.hosted_branches.after_create(&answer);
+                    worker.hosted_branches.after_create(&params, &answer);
                     return Ok(answer);
                 }
                 if method == "repo.setBaseRef" {
