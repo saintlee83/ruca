@@ -270,25 +270,34 @@ fn worktree_creation_dispatches_to_capability_scoped_installed_workers() {
     ));
     let added = call(&profile, &["repo", "add", "--path", repo.to_str().unwrap()]);
     assert!(added.status.success());
-    let tree = temp.path().join("tree");
-    let created = call(
-        &profile,
-        &[
-            "worktree",
-            "create",
-            "--repo",
-            repo.to_str().unwrap(),
-            "--name",
-            "feature-fixture",
-            "--path",
-            tree.to_str().unwrap(),
-        ],
-    );
-    assert!(
-        created.status.success(),
-        "{}",
-        String::from_utf8_lossy(&created.stderr)
-    );
+    let create = |branch: &str| {
+        let path = temp.path().join(branch);
+        let out = call(
+            &profile,
+            &[
+                "worktree",
+                "create",
+                "--repo",
+                repo.to_str().unwrap(),
+                "--name",
+                branch,
+                "--path",
+                path.to_str().unwrap(),
+            ],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        orca_workspace::canonical_path(&path).unwrap()
+    };
+    let tree = create("feature-fixture");
     let read = || {
         result(call(
             &profile,
@@ -296,13 +305,31 @@ fn worktree_creation_dispatches_to_capability_scoped_installed_workers() {
         ))["value"][0]
             .clone()
     };
-    assert_eq!(
-        read().as_str().unwrap(),
-        orca_workspace::canonical_path(&tree)
-            .unwrap()
-            .to_str()
-            .unwrap()
-    );
+    assert_eq!(read(), tree.to_str().unwrap());
+    assert!(system(&profile, &[]));
+    assert!(!system(&profile, &["disable"]));
+    assert!(!system(&profile, &["status"]));
+    assert!(system(&temp.path().join("other-profile"), &[]));
+    for args in [
+        vec!["run", "counter", "read"],
+        vec![
+            "emit",
+            "counter",
+            "workspace.created",
+            "--payload",
+            r#"{"path":"denied"}"#,
+        ],
+    ] {
+        let out = worker(&profile, &args);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Plugin system is disabled"));
+    }
+    create("globally-disabled");
+    assert!(system(&profile, &["enable"]));
+    assert_eq!(read(), tree.to_str().unwrap());
+    let tree = create("resumed");
+    assert_eq!(read(), tree.to_str().unwrap());
+
     write_plugin(&pkg, json!([{"kind":"storage:own"}]));
     result(call(
         &profile,
@@ -314,31 +341,8 @@ fn worktree_creation_dispatches_to_capability_scoped_installed_workers() {
             pkg.to_str().unwrap(),
         ],
     ));
-    let other = temp.path().join("other");
-    assert!(
-        call(
-            &profile,
-            &[
-                "worktree",
-                "create",
-                "--repo",
-                repo.to_str().unwrap(),
-                "--name",
-                "second",
-                "--path",
-                other.to_str().unwrap()
-            ]
-        )
-        .status
-        .success()
-    );
-    assert_eq!(
-        read().as_str().unwrap(),
-        orca_workspace::canonical_path(&tree)
-            .unwrap()
-            .to_str()
-            .unwrap()
-    );
+    create("no-workspace-capability");
+    assert_eq!(read(), tree.to_str().unwrap());
 }
 
 fn worker(profile: &Path, args: &[&str]) -> Output {
@@ -616,6 +620,18 @@ fn snapshot_limits_total_bytes_and_walk_depth_and_skips_unshipped_sources() {
     assert!(String::from_utf8_lossy(&deep.stderr).contains("24 directory levels"));
 }
 
+fn system(profile: &Path, args: &[&str]) -> bool {
+    let out = call(profile, &[&["plugin", "system"], args].concat());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"]["enabled"]
+        .as_bool()
+        .unwrap()
+}
+
 fn lifecycle(profile: &Path, args: &[&str]) -> Value {
     let out = call(profile, &[&["plugin"], args].concat());
     assert!(
@@ -747,6 +763,17 @@ fn lifecycle_blocks_commands_events_and_stale_approvals_without_erasing_state() 
         lifecycle(&profile, &["inspect", "counter"])["enabled"],
         false
     );
+    assert!(!system(&profile, &["disable"]));
+    assert!(system(&profile, &["enable"]));
+    assert_eq!(
+        lifecycle(&profile, &["status", "counter"])["enabled"],
+        false
+    );
+    assert!(
+        !worker(&profile, &["run", "counter", "read"])
+            .status
+            .success()
+    );
     assert!(
         !call(&profile, &["plugin", "enable", "counter"])
             .status
@@ -835,6 +862,28 @@ fn lifecycle_preserves_legacy_theme_state_and_disambiguates_an_existing_worker_k
     );
     let store = orca_workspace::Store::new(profile.clone());
     assert!(store.select_theme(Some("counter/dawn")).is_ok());
+    let list_themes = || {
+        let out = call(&profile, &["theme", "list"]);
+        assert!(out.status.success());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"]["themes"].clone()
+    };
+    assert!(system(&profile, &[]));
+    assert!(!system(&profile, &["disable"]));
+    assert_eq!(list_themes(), json!([]));
+    assert!(store.appearance().unwrap().selected_theme().is_none());
+    assert!(store.select_theme(Some("counter/dawn")).is_err());
+    assert_eq!(
+        lifecycle(&profile, &["status", "counter", "--kind", "theme"])["enabled"],
+        true
+    );
+    assert!(system(&profile, &["enable"]));
+    assert_eq!(list_themes()[0]["selected"], true);
+    assert!(store.appearance().unwrap().selected_theme().is_some());
+    assert!(!system(&profile, &["disable"]));
+    assert!(call(&profile, &["theme", "reset"]).status.success());
+    assert!(system(&profile, &["enable"]));
+    assert_eq!(list_themes()[0]["selected"], false);
+    store.select_theme(Some("counter/dawn")).unwrap();
     assert_eq!(
         lifecycle(&profile, &["disable", "counter", "--kind", "theme"])["enabled"],
         false

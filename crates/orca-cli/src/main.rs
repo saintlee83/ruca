@@ -209,6 +209,11 @@ enum RemoteQuery {
 
 #[derive(Subcommand)]
 enum Plugin {
+    /// Show or change whether installed plugins can run or contribute themes in this profile.
+    System {
+        #[arg(value_enum, default_value_t = PluginSystem::Status)]
+        action: PluginSystem,
+    },
     /// Install or invoke a local JavaScript worker in the embedded runtime.
     #[command(subcommand)]
     Worker(worker::Action),
@@ -262,6 +267,13 @@ enum Plugin {
         plugin: String,
     },
 }
+#[derive(Clone, Copy, ValueEnum)]
+enum PluginSystem {
+    Status,
+    Enable,
+    Disable,
+}
+
 #[derive(Subcommand)]
 enum ThemeAction {
     List,
@@ -816,6 +828,22 @@ fn run(cli: Cli) -> io::Result<i32> {
             pull.run(&ws.path, cli.json)?;
         }
         Command::Skills(command) => command.run(&store, cli.json)?,
+        Command::Plugin(Plugin::System { action }) => {
+            let enabled = match action {
+                PluginSystem::Status => store.plugin_system_enabled()?,
+                PluginSystem::Enable | PluginSystem::Disable => {
+                    let enabled = matches!(action, PluginSystem::Enable);
+                    store.set_plugin_system_enabled(enabled)?;
+                    enabled
+                }
+            };
+            print(
+                cli.json,
+                "enabled",
+                &enabled,
+                [if enabled { "enabled" } else { "disabled" }],
+            )?;
+        }
         Command::Plugin(Plugin::Worker(action)) => worker::run(&store, action, cli.json)?,
         Command::Plugin(Plugin::Status { plugin, kind }) => {
             worker::status(&store, &plugin, kind, cli.json)?

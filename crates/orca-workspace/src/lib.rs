@@ -95,6 +95,8 @@ struct Catalog {
     archived: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     #[serde(default, skip_serializing_if = "Appearance::is_empty")]
     appearance: Appearance,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    plugins_disabled: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     environments: BTreeMap<String, Environment>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -171,6 +173,7 @@ impl Store {
                     selected: None,
                     archived: BTreeMap::new(),
                     appearance: Appearance::default(),
+                    plugins_disabled: false,
                     environments: BTreeMap::new(),
                     accounts: BTreeMap::new(),
                 });
@@ -393,18 +396,22 @@ impl Store {
             .partition(|w| !hidden.is_some_and(|paths| paths.contains(&w.path))))
     }
 
-    fn change_catalog<T>(
-        &self,
-        change: impl FnOnce(&mut Catalog) -> io::Result<T>,
-    ) -> io::Result<T> {
+    fn catalog_lock(&self) -> io::Result<File> {
         fs::create_dir_all(&self.directory)?;
         // Lock a stable inode, since each commit replaces the catalog file.
-        let lock = File::options()
+        File::options()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(self.directory.join("projects.lock"))?;
+            .open(self.directory.join("projects.lock"))
+    }
+
+    fn change_catalog<T>(
+        &self,
+        change: impl FnOnce(&mut Catalog) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let lock = self.catalog_lock()?;
         lock.lock()?;
         let mut catalog = self.catalog()?;
         let result = change(&mut catalog)?;

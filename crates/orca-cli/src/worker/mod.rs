@@ -373,21 +373,23 @@ fn invoke(
     name: &str,
     args: &str,
 ) -> io::Result<Value> {
-    let mut tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(io::Error::other)?;
-    let reply = {
-        let save = tx.savepoint().map_err(io::Error::other)?;
-        let reply = activate(&save, store, plugin, kind, name, args);
-        if reply.is_ok() {
-            save.commit().map_err(io::Error::other)?;
-        }
-        // Otherwise Drop rolls back every settings or storage write from this activation.
+    store.with_plugins_enabled(|| {
+        let mut tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(io::Error::other)?;
+        let reply = {
+            let save = tx.savepoint().map_err(io::Error::other)?;
+            let reply = activate(&save, store, plugin, kind, name, args);
+            if reply.is_ok() {
+                save.commit().map_err(io::Error::other)?;
+            }
+            // Otherwise Drop rolls back every settings or storage write from this activation.
+            reply
+        };
+        logs::record(&tx, plugin, kind, name, &reply)?;
+        tx.commit().map_err(io::Error::other)?;
         reply
-    };
-    logs::record(&tx, plugin, kind, name, &reply)?;
-    tx.commit().map_err(io::Error::other)?;
-    reply
+    })
 }
 
 fn activate(
@@ -505,6 +507,7 @@ pub fn workspace_created(
         .profile_dir()
         .join("plugin-workers.sqlite3")
         .try_exists()?
+        || !store.plugin_system_enabled()?
     {
         return Ok(());
     }

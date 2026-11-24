@@ -35,7 +35,10 @@ fn is_enabled(value: &bool) -> bool {
 }
 
 impl Appearance {
-    fn available(mut self) -> Self {
+    fn available(mut self, plugins_disabled: bool) -> Self {
+        if plugins_disabled {
+            return Self::default();
+        }
         self.packs.retain(|_, pack| pack.enabled);
         self
     }
@@ -70,7 +73,8 @@ fn color(val: &Value) -> Option<[u8; 3]> {
 
 impl Store {
     pub fn appearance(&self) -> io::Result<Appearance> {
-        Ok(self.catalog()?.appearance.available())
+        let catalog = self.catalog()?;
+        Ok(catalog.appearance.available(catalog.plugins_disabled))
     }
 
     pub fn installed_theme_packs(&self) -> io::Result<BTreeMap<String, ThemePack>> {
@@ -186,11 +190,17 @@ impl Store {
 
     pub fn select_theme(&self, theme: Option<&str>) -> io::Result<Appearance> {
         self.change_catalog(|c| {
+            if theme.is_some() && c.plugins_disabled {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Plugin system is disabled",
+                ));
+            }
             c.appearance.selected = theme.map(str::to_owned);
             if theme.is_some() && c.appearance.selected_theme().is_none() {
                 return Err(invalid("Unknown theme"));
             }
-            Ok(c.appearance.clone().available())
+            Ok(c.appearance.clone().available(c.plugins_disabled))
         })
     }
 }

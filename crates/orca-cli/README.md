@@ -264,6 +264,10 @@ ruca skills --worktree "$repo" remove release-notes --expected "$new"
 
 ## 실행형 플러그인
 
+`ruca plugin system` 또는 `ruca plugin system status`는 현재 프로필의 전역 활성 상태를 표시합니다. 기존 프로필과 새 프로필의 기본값은 `enabled`입니다. `ruca plugin system disable`은 실행 중인 워커 호출이 끝날 때까지 기다리고 이후 워커 명령, 수동 이벤트와 자동 워크트리 이벤트를 중지합니다. 테마 목록은 비워지고 외관을 다시 읽으면 시스템 기본 테마가 적용됩니다. 이 상태에서 `theme reset`으로 저장된 테마 선택을 직접 지울 수 있습니다.
+
+`ruca plugin system enable`을 실행하면 이전에 활성화된 플러그인과 저장해 둔 테마가 다시 적용됩니다. 스냅샷 승인, 개별 활성 상태, 설정과 저장소는 프로필에 남습니다. `ruca plugin status <키>`는 개별 플러그인의 설정을 표시합니다.
+
 ```sh
 ruca plugin worker install --path /path/to/hello-orca
 ruca plugin worker show hello-orca

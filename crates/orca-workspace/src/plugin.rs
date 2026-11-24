@@ -1,4 +1,4 @@
-use crate::invalid;
+use crate::{Store, invalid};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{
     ambient_authority,
@@ -11,6 +11,35 @@ use std::{
     io::{self, Read},
     path::{Component, Path, PathBuf},
 };
+
+impl Store {
+    pub fn plugin_system_enabled(&self) -> io::Result<bool> {
+        Ok(!self.catalog()?.plugins_disabled)
+    }
+
+    pub fn set_plugin_system_enabled(&self, enabled: bool) -> io::Result<()> {
+        self.change_catalog(|catalog| {
+            catalog.plugins_disabled = !enabled;
+            Ok(())
+        })
+    }
+
+    /// Hold admission through the worker's commit so a completed disable also drains active calls.
+    pub fn with_plugins_enabled<T>(
+        &self,
+        activate: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        let lock = self.catalog_lock()?;
+        lock.lock_shared()?;
+        if !self.plugin_system_enabled()? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Plugin system is disabled",
+            ));
+        }
+        activate()
+    }
+}
 
 pub struct PluginFolder(Dir);
 impl PluginFolder {
@@ -185,4 +214,31 @@ pub(crate) fn id(value: &Value) -> io::Result<&str> {
                 && !s.ends_with('-')
         })
         .ok_or_else(|| invalid("Invalid plugin identifier"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_activation_and_catalog_changes_share_one_process_lock() -> io::Result<()> {
+        let profile = tempfile::tempdir()?;
+        let store = Store::new(profile.path().to_owned());
+        let writer = store.catalog_lock()?;
+        store.with_plugins_enabled(|| {
+            assert!(matches!(
+                writer.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            Ok(())
+        })?;
+        writer.try_lock()?;
+        writer.unlock()?;
+        store.set_plugin_system_enabled(false)?;
+        let denied = store.with_plugins_enabled(|| -> io::Result<()> {
+            panic!("worker admitted while disabled")
+        });
+        assert_eq!(denied.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        Ok(())
+    }
 }
