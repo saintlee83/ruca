@@ -1441,6 +1441,9 @@ mod introductions;
 #[path = "paired/host_targets.rs"]
 mod host_targets;
 
+#[path = "paired/session_titles.rs"]
+mod session_titles;
+
 #[path = "paired/chat_attachments.rs"]
 mod chat_attachments;
 #[path = "paired/peer.rs"]

@@ -182,6 +182,10 @@ pub enum RuntimeRequest {
     AutomaticWorkStatus,
     AutomaticWorkResume,
     HostPlatform,
+    SessionTitles {
+        agent: String,
+        ids: Vec<String>,
+    },
     BrowseServerDir {
         path: String,
     },
@@ -939,6 +943,16 @@ impl RuntimeRequest {
                 Some(serde_json::json!({"worktree":worktree})),
             ),
             Self::HostMemory => ("diagnostics.memory", None),
+            Self::SessionTitles { agent, ids } => {
+                let requests = ids
+                    .iter()
+                    .map(|id| serde_json::json!({"agent":agent,"sessionId":id}))
+                    .collect::<Vec<_>>();
+                (
+                    "aiVault.resolveSessionTitles",
+                    Some(serde_json::json!({"requests":requests})),
+                )
+            }
             Self::BrowseServerDir { path } => (
                 "files.browseServerDir",
                 Some(serde_json::json!({"path":path})),

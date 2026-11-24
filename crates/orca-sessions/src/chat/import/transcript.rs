@@ -109,6 +109,10 @@ fn codex(a: &mut Archive, bytes: &[u8]) -> io::Result<()> {
         if kind == "session_meta" && a.source.session_id.is_empty() {
             identity(a, &p["id"])?;
             a.created = Some(timestamp(&r["timestamp"])?);
+            a.title = ["thread_name", "threadName"]
+                .iter()
+                .filter_map(|key| p[key].as_str())
+                .find_map(super::super::vault_titles::display_title);
             paginated = p["history_mode"] == "paginated";
             return Ok(());
         }
@@ -154,6 +158,7 @@ fn codex(a: &mut Archive, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn claude(a: &mut Archive, bytes: &[u8]) -> io::Result<()> {
+    let mut generated_title = None;
     lines(bytes, |r| {
         if !r["sessionId"].is_null() {
             identity(a, &r["sessionId"])?;
@@ -162,7 +167,13 @@ fn claude(a: &mut Archive, bytes: &[u8]) -> io::Result<()> {
         if kind == "custom-title" {
             a.title = r["customTitle"]
                 .as_str()
-                .map(|s| s.chars().take(512).collect());
+                .and_then(super::super::vault_titles::display_title);
+        } else if kind == "ai-title"
+            && let Some(title) = r["aiTitle"]
+                .as_str()
+                .and_then(super::super::vault_titles::display_title)
+        {
+            generated_title = Some(title);
         }
         if !matches!(kind, "user" | "assistant") || r["isSidechain"] == true || r["isMeta"] == true
         {
@@ -180,7 +191,11 @@ fn claude(a: &mut Archive, bytes: &[u8]) -> io::Result<()> {
             content(&message["content"], false)?,
             timestamp(&r["timestamp"])?,
         )
-    })
+    })?;
+    if a.title.is_none() {
+        a.title = generated_title;
+    }
+    Ok(())
 }
 
 fn gemini_message(row: &Value) -> io::Result<Option<Message>> {

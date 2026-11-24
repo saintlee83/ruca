@@ -319,6 +319,13 @@ impl Chats {
                     .map_err(db_err)?;
             }
         }
+        if matches!(archive.source.format.as_str(), "claude" | "codex") {
+            tx.execute(
+                "UPDATE chat_imports SET title=?1 WHERE chat=?2 AND title IS NOT ?1",
+                params![archive.title, chat],
+            )
+            .map_err(db_err)?;
+        }
         tx.commit().map_err(db_err)?;
         chat.parse().map_err(io::Error::other)
     }

@@ -192,6 +192,13 @@ enum ChatAction {
         #[arg(long)]
         wait: bool,
     },
+    /// Read the names or first visible prompts of recorded Claude or Codex sessions.
+    Titles {
+        #[arg(long, value_parser = ["claude", "codex"])]
+        agent: String,
+        #[arg(required = true, num_args=1..=64)]
+        ids: Vec<String>,
+    },
     /// Search stored user and assistant text in the owner's profile.
     Search {
         query: String,
@@ -262,6 +269,21 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
             "{}",
             chats.create_with_account(&cwd, provider, account.as_deref())?
         ),
+        ChatAction::Titles { agent, ids } => {
+            use orca_sessions::chat::vault_titles::TitleRequest;
+            let requests = ids
+                .into_iter()
+                .map(|session_id| TitleRequest {
+                    agent: agent.clone(),
+                    session_id,
+                    transcript_path: None,
+                })
+                .collect::<Vec<_>>();
+            println!(
+                "{}",
+                serde_json::json!({"titles":chats.session_titles(&requests,None)?})
+            );
+        }
         ChatAction::List => println!("{}", serde_json::to_string_pretty(&chats.list()?)?),
         ChatAction::References { id, turn, attach } => println!(
             "{}",

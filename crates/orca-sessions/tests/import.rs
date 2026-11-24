@@ -973,3 +973,46 @@ fn owner_vault_indexes_stored_text_and_writes_an_isolated_static_handoff() {
     assert_eq!(hits(&["search", "common"]).len(), 3);
     assert_eq!(fs::read_to_string(path).unwrap(), saved);
 }
+
+#[test]
+fn title_lookup_ranks_names_refreshes_on_reimport_and_keeps_user_fallbacks_short() {
+    let f = Fixture::new();
+    let file = f.path("titles.jsonl");
+    let mut rows = vec![
+        json!({"type":"user","timestamp":START,"sessionId":ID,"message":{"content":format!("<current_datetime>hidden</current_datetime>{}","🐟".repeat(52))}}),
+    ];
+    let args = ["import", "titles.jsonl", "--provider", "claude"];
+    jsonl(&file, &rows);
+    let chat = f.run(&args);
+    let titles = || {
+        serde_json::from_str::<Value>(&f.run(&["titles","--agent","claude",ID,ID])).unwrap()["titles"].clone()
+    };
+    assert_eq!(
+        titles(),
+        json!([{"agent":"claude","sessionId":ID,"title":format!("{}...","🐟".repeat(46)),"kind":"fallback"}])
+    );
+    rows.push(json!({"type":"ai-title","aiTitle":"generated"}));
+    jsonl(&file, &rows);
+    assert_eq!(f.run(&args), chat);
+    assert_eq!(titles()[0]["title"], "generated");
+    rows.extend([
+        json!({"type":"custom-title","customTitle":"  사용자  제목 "}),
+        json!({"type":"ai-title","aiTitle":"later suggestion"}),
+    ]);
+    jsonl(&file, &rows);
+    f.run(&args);
+    assert_eq!(
+        titles(),
+        json!([{"agent":"claude","sessionId":ID,"title":"사용자 제목","kind":"named"}])
+    );
+    jsonl(
+        &file,
+        &[
+            json!({"timestamp":START,"type":"session_meta","payload":{"id":ID,"thread_name":"", "threadName":"Codex name"}}),
+            json!({"timestamp":START,"type":"event_msg","payload":{"type":"user_message","message":"fallback"}}),
+        ],
+    );
+    f.run(&["import", "titles.jsonl", "--provider", "codex"]);
+    let out: Value = serde_json::from_str(&f.run(&["titles", "--agent", "codex", ID])).unwrap();
+    assert_eq!(out["titles"][0]["title"], "Codex name");
+}

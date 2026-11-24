@@ -207,6 +207,9 @@ struct Args {
     /// Receive runtime attachment uploads into this local chat without starting a turn.
     #[arg(long, value_name = "CHAT_ID")]
     receive_chat_attachments: Vec<uuid::Uuid>,
+    /// Share the title of one recorded Claude or Codex chat with paired runtime clients.
+    #[arg(long, value_name = "CHAT_ID")]
+    share_session_title: Vec<uuid::Uuid>,
     /// Share committed attachment previews and byte ranges in this exact chat.
     #[arg(long, value_name = "CHAT_ID")]
     share_chat_attachments: Vec<uuid::Uuid>,
@@ -378,6 +381,7 @@ struct Host {
     require_server_introductions: Vec<uuid::Uuid>,
     share_server_allowances: Vec<uuid::Uuid>,
     server_allowance_edits: Vec<introductions::allowances::Edit>,
+    share_session_titles: Vec<uuid::Uuid>,
     share_server_asks: Vec<uuid::Uuid>,
     decide_server_asks: Vec<uuid::Uuid>,
     receive_chat_attachments: Vec<uuid::Uuid>,
@@ -1013,6 +1017,38 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     };
                     return grants.query(&worker.store, &method, &params);
                 }
+                if method == "aiVault.resolveSessionTitles" {
+                    if caller.is_some() || worker.share_session_titles.is_empty() {
+                        return Err(shares::DENIED);
+                    }
+                    let rows = params["requests"]
+                        .as_array()
+                        .filter(|v| v.len() <= 64)
+                        .ok_or(shares::INVALID)?;
+                    let requests = rows
+                        .iter()
+                        .cloned()
+                        .map(serde_json::from_value)
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|_| shares::INVALID)?;
+                    let unavailable = (
+                        "session_unavailable",
+                        "Could not read stored session titles",
+                    );
+                    let chats = orca_sessions::Store::at(worker.store.profile_dir())
+                        .and_then(|s| s.chats())
+                        .map_err(|_| unavailable)?;
+                    let titles = chats
+                        .session_titles(&requests, Some(&worker.share_session_titles))
+                        .map_err(|e| {
+                            if e.kind() == std::io::ErrorKind::InvalidInput {
+                                shares::INVALID
+                            } else {
+                                unavailable
+                            }
+                        })?;
+                    return Ok(json!({"titles":titles}));
+                }
                 if method == "repo.searchRefs" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -1467,6 +1503,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             if !worker.diagnostics.is_empty() {
                                 caps.push(json!("preflight.detectAgents.project.v1"));
                             }
+                        }
+                        if !worker.share_session_titles.is_empty() {
+                            caps.push(json!("aiVault.resolveSessionTitles.v1"));
                         }
                         if worker.browse_root.is_some() {
                             caps.push(json!("files.browseServerDir.v1"));
@@ -1971,8 +2010,22 @@ async fn serve_host(
                 .context("Choose a registered local bot for incoming requests")?;
         }
     }
-    if !args.receive_chat_attachments.is_empty() || !args.share_chat_attachments.is_empty() {
+    if !args.receive_chat_attachments.is_empty()
+        || !args.share_chat_attachments.is_empty()
+        || !args.share_session_title.is_empty()
+    {
         let chats = orca_sessions::Store::at(store.profile_dir())?.chats()?;
+        ensure!(
+            args.share_session_title.len() <= 64,
+            "Share at most 64 session titles"
+        );
+        for &id in &args.share_session_title {
+            use orca_sessions::chat::Provider;
+            ensure!(
+                matches!(chats.info(id)?.provider, Provider::Claude | Provider::Codex),
+                "Choose a Claude or Codex chat for title sharing"
+            );
+        }
         for &id in &args.share_chat_attachments {
             chats.info(id)?;
         }
@@ -2019,6 +2072,7 @@ async fn serve_host(
         share_server_asks: args.share_server_asks,
         decide_server_asks: args.decide_server_asks,
         receive_chat_attachments: args.receive_chat_attachments,
+        share_session_titles: args.share_session_title,
         share_chat_attachments: args.share_chat_attachments,
         sparse_edits,
         base_edits,

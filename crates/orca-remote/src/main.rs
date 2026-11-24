@@ -219,6 +219,13 @@ enum Action {
     },
     /// Show the operating system of this authenticated runtime.
     HostPlatform,
+    /// Resolve the titles of sessions approved by this host.
+    SessionTitles {
+        #[arg(long, value_parser = ["claude", "codex"])]
+        agent: String,
+        #[arg(required=true, num_args=1..=64)]
+        ids: Vec<String>,
+    },
     /// Browse names and directory types under the remote host's approved starting directory.
     BrowseServerDir {
         #[arg(default_value = "~")]
@@ -1523,6 +1530,7 @@ async fn run(cli: Cli) -> Result<bool> {
             id: client_instance_id,
         },
         Action::HostPlatform => RuntimeRequest::HostPlatform,
+        Action::SessionTitles { agent, ids } => RuntimeRequest::SessionTitles { agent, ids },
         Action::BrowseServerDir { path } => RuntimeRequest::BrowseServerDir { path },
         Action::EnvironmentDoctor { path } => RuntimeRequest::EnvironmentDoctor { path },
         Action::HostAgents { refresh } => RuntimeRequest::DetectAgents { refresh },

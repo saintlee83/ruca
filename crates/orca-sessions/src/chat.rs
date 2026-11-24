@@ -21,6 +21,7 @@ pub use references::ReferenceWorkers;
 pub mod runs;
 pub mod schedule;
 pub mod vault;
+pub mod vault_titles;
 use super::*;
 use orca_terminal::agents::installed;
 use std::io::{BufRead, BufReader, Write};
