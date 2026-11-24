@@ -19,6 +19,7 @@ pub struct Account {
     viewer: String,
     pub workspace: String,
     pub label: String,
+    identity: std::sync::Mutex<Value>,
 }
 
 impl Account {
@@ -27,6 +28,7 @@ impl Account {
         let client = Linear::new(&accounts::required(&token_env)?)?;
         let identity = client.test_connection()?;
         Ok(Self {
+            identity: std::sync::Mutex::new(public_identity(&identity)),
             name: name.into(),
             token_env,
             viewer: identity["id"].as_str().unwrap().into(),
@@ -43,6 +45,29 @@ impl Account {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Ok(())
+    }
+    pub fn connection_status(&self, store: &Store, refresh: bool) -> io::Result<Value> {
+        self.check(store)?;
+        if refresh {
+            let client = Linear::new(&accounts::required(&self.token_env)?)?;
+            let fresh = client.test_connection()?;
+            if fresh["id"] != self.viewer || fresh["organization"]["id"] != self.workspace {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            self.check(store)?;
+            let row = public_identity(&fresh);
+            *self
+                .identity
+                .lock()
+                .map_err(|_| io::Error::other("Linear account metadata unavailable"))? =
+                row.clone();
+            return Ok(row);
+        }
+        Ok(self
+            .identity
+            .lock()
+            .map_err(|_| io::Error::other("Linear account metadata unavailable"))?
+            .clone())
     }
     pub fn read(&self, store: &Store, operation: Read<'_>) -> io::Result<Value> {
         self.check(store)?;
@@ -168,6 +193,16 @@ impl Account {
             after = json!(cursor);
         }
     }
+}
+fn public_identity(identity: &Value) -> Value {
+    let org = &identity["organization"];
+    let mut row = json!({"id":org["id"],"organizationId":org["id"],
+        "organizationName":org["name"].as_str().unwrap_or(""),
+        "displayName":identity["displayName"].as_str().unwrap_or(""),"email":null});
+    if let Some(s) = org["urlKey"].as_str() {
+        row["organizationUrlKey"] = s.into();
+    }
+    row
 }
 fn token_env(store: &Store, name: &str) -> io::Result<String> {
     store
@@ -374,6 +409,7 @@ mod tests {
                     viewer: VIEWER.into(),
                     workspace: ORG.into(),
                     label: "Test org".into(),
+                    identity: std::sync::Mutex::new(Value::Null),
                 };
                 account.fetch(&client, operation)
             },

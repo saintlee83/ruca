@@ -61,9 +61,9 @@ impl Linear {
     }
     fn query(&self, operation: &str, variables: Value, field: &str) -> io::Result<Value> {
         self.request(DOCUMENTS, operation, variables)?
-            .get(field)
+            .get_mut(field)
             .filter(|v| !v.is_null())
-            .cloned()
+            .map(Value::take)
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
@@ -88,7 +88,7 @@ impl Linear {
                 response.status().as_u16()
             )));
         }
-        let reply: Value = api::read_json(response)?;
+        let mut reply: Value = api::read_json(response)?;
         if reply
             .get("errors")
             .is_some_and(|e| e.as_array().is_none_or(|a| !a.is_empty()))
@@ -102,9 +102,9 @@ impl Linear {
             )));
         }
         reply
-            .get("data")
+            .get_mut("data")
             .filter(|v| v.is_object())
-            .cloned()
+            .map(Value::take)
             .ok_or_else(|| invalid("Missing Linear response data"))
     }
     pub fn issue(&self, id: &str, comments: bool) -> io::Result<Value> {

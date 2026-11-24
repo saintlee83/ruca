@@ -105,6 +105,13 @@ struct GithubRepository {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Read shared Linear organizations and the active viewer display name.
+    LinearStatus,
+    /// Check the existing credentials for a shared Linear organization.
+    LinearTestConnection {
+        #[arg(long)]
+        workspace: Option<String>,
+    },
     /// Read Linear views and their contents from shared organizations.
     #[command(subcommand)]
     LinearViews(orca_remote::linear_views::Views),
@@ -2063,6 +2070,10 @@ async fn run(cli: Cli) -> Result<bool> {
             host,
             seed_logins: Some(seed_logins),
         },
+        Action::LinearStatus => RuntimeRequest::LinearStatus,
+        Action::LinearTestConnection { workspace } => {
+            RuntimeRequest::LinearTestConnection(workspace)
+        }
         Action::LinearViews(q) => RuntimeRequest::LinearViews(q),
         Action::GithubIssueTypes { owner, repo, host } => {
             RuntimeRequest::GithubIssueTypes { owner, repo, host }

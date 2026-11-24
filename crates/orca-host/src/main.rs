@@ -111,6 +111,9 @@ struct Args {
     /// Share saved views and their issue/project contents from this named Linear account. May be repeated.
     #[arg(long, value_name = "ACCOUNT")]
     share_linear_views: Vec<String>,
+    /// Share cached account display names and organization IDs and allow a live Linear connection check.
+    #[arg(long, value_name = "ACCOUNT")]
+    share_linear_status: Vec<String>,
     /// Canonical HTTPS Jira Cloud site for the explicitly shared issue keys.
     #[arg(long, requires = "share_jira_issue")]
     share_jira_site: Option<String>,
@@ -1407,6 +1410,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.linear_views.query(&worker.store, &method, &params);
                 }
+                if matches!(method.as_str(), "linear.status" | "linear.testConnection") {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.status(
+                        &worker.store,
+                        &params,
+                        method == "linear.testConnection",
+                    );
+                }
                 if method == "stats.summary" {
                     if caller.is_some() || !worker.share_activity_stats {
                         return Err(shares::DENIED);
@@ -2647,7 +2660,9 @@ async fn serve_host(
             );
         }
     }
-    let linear_views = linear_views::Grants::open(&store, &args.share_linear_views).await?;
+    let linear_views =
+        linear_views::Grants::open(&store, &args.share_linear_views, &args.share_linear_status)
+            .await?;
     let ssh_additions = pending_ssh.activate(&store)?;
     let directory_pages = files::pages::Cache::new(!files.is_empty() || !edits.is_empty());
     let host = Arc::new(Host {

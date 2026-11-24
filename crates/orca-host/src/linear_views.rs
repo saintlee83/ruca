@@ -6,17 +6,24 @@ use orca_workspace::{
     linear::shared_views::{Account, Read},
 };
 use serde_json::{Value, json};
-use std::io;
+use std::{collections::BTreeSet, io};
 
 pub(super) struct Grants {
     accounts: Vec<Account>,
+    view_names: BTreeSet<String>,
+    status_names: BTreeSet<String>,
     slots: tokio::sync::Semaphore,
 }
 impl Grants {
-    pub async fn open(store: &Store, names: &[String]) -> Result<Self> {
-        ensure!(names.len() <= 8, "Choose up to eight Linear accounts");
+    pub async fn open(store: &Store, names: &[String], status: &[String]) -> Result<Self> {
+        let view_names: BTreeSet<_> = names.iter().cloned().collect();
+        let status_names: BTreeSet<_> = status.iter().cloned().collect();
+        ensure!(
+            view_names.union(&status_names).count() <= 8,
+            "Choose up to eight Linear accounts"
+        );
         let mut accounts: Vec<Account> = vec![];
-        for name in names {
+        for name in view_names.union(&status_names) {
             let store = store.clone();
             let name = name.clone();
             let account =
@@ -29,12 +36,81 @@ impl Grants {
         }
         Ok(Self {
             accounts,
+            view_names,
+            status_names,
             slots: tokio::sync::Semaphore::new(2),
         })
     }
 
+    pub fn status(&self, store: &Store, params: &Value, refresh: bool) -> Result<Value, Fault> {
+        if self.status_names.is_empty() {
+            return Err(DENIED);
+        }
+        let requested = match params {
+            Value::Null => None,
+            Value::Object(p) if p.is_empty() => None,
+            Value::Object(p) if refresh && p.len() == 1 => Some(
+                p.get("workspaceId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.len() <= 128)
+                    .ok_or(INVALID)?,
+            ),
+            _ => return Err(INVALID),
+        };
+        let active: Vec<_> = self
+            .accounts
+            .iter()
+            .filter(|a| self.status_names.contains(&a.name) && a.check(store).is_ok())
+            .collect();
+        let selected = store
+            .accounts()
+            .map_err(|_| DENIED)?
+            .get(&Service::Linear)
+            .and_then(|a| a.selected.clone());
+        let default = active
+            .iter()
+            .find(|a| Some(a.name.as_str()) == selected.as_deref())
+            .or_else(|| active.first())
+            .copied();
+        if refresh {
+            let account = match requested {
+                None | Some("all") => default,
+                Some(id) => Some(*active.iter().find(|a| a.workspace == id).ok_or(DENIED)?),
+            };
+            let Some(account) = account else {
+                return Ok(json!({"ok":false,"error":"No shared Linear account is available"}));
+            };
+            let _slot = self
+                .slots
+                .try_acquire()
+                .map_err(|_| ("busy", "Linear checks are currently busy"))?;
+            return match account.connection_status(store, true) {
+                Ok(row) => Ok(json!({"ok":true,"viewer":row,"workspace":row})),
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(DENIED),
+                Err(_) => {
+                    Ok(json!({"ok":false,"error":"Linear could not verify the selected account"}))
+                }
+            };
+        }
+        let rows: Vec<_> = active
+            .iter()
+            .map(|a| a.connection_status(store, false).map_err(|_| DENIED))
+            .collect::<Result<_, _>>()?;
+        let id = default.map(|a| &a.workspace);
+        let viewer = rows
+            .iter()
+            .find(|v| v["id"].as_str() == id.map(String::as_str));
+        for a in active {
+            a.check(store).map_err(|_| DENIED)?;
+        }
+        Ok(
+            json!({"connected":!rows.is_empty(),"viewer":viewer,"workspaces":rows,"activeWorkspaceId":id,"selectedWorkspaceId":id,"credentialProtection":null}),
+        )
+    }
+
     pub fn query(&self, store: &Store, method: &str, params: &Value) -> Result<Value, Fault> {
-        if self.accounts.is_empty() {
+        if self.view_names.is_empty() {
             return Err(DENIED);
         }
         let p = params.as_object().ok_or(INVALID)?;
@@ -87,7 +163,7 @@ impl Grants {
         if !list && (workspace.is_none() || workspace == Some("all")) {
             return Err(INVALID);
         }
-        let default = if workspace.is_none() && self.accounts.len() > 1 {
+        let default = if workspace.is_none() && self.view_names.len() > 1 {
             store
                 .accounts()
                 .map_err(|_| DENIED)?
@@ -114,9 +190,12 @@ impl Grants {
             let a = self
                 .accounts
                 .iter()
+                .filter(|a| self.view_names.contains(&a.name))
                 .find(|a| match workspace {
                     Some(id) => id == a.workspace,
-                    None => self.accounts.len() == 1 || default.as_deref() == Some(a.name.as_str()),
+                    None => {
+                        self.view_names.len() == 1 || default.as_deref() == Some(a.name.as_str())
+                    }
                 })
                 .ok_or(DENIED)?;
             return bounded(read(a)?);
@@ -127,7 +206,7 @@ impl Grants {
         let mut size = 0;
         let mut queried = vec![];
         for a in &self.accounts {
-            if a.check(store).is_err() {
+            if !self.view_names.contains(&a.name) || a.check(store).is_err() {
                 continue;
             }
             match read(a) {

@@ -128,6 +128,8 @@ pub struct AgentScope {
 }
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
+    LinearStatus,
+    LinearTestConnection(Option<String>),
     LinearViews(linear_views::Views),
     ProjectGroups,
     ProjectGroupMove {
@@ -928,7 +930,7 @@ impl RuntimeRequest {
         if matches!(self, Self::HostedReviewCreateStacked { .. }) {
             return Duration::from_secs(125);
         }
-        if matches!(self, Self::LinearViews(_)) {
+        if matches!(self, Self::LinearViews(_) | Self::LinearTestConnection(_)) {
             return Duration::from_secs(180);
         }
         Duration::from_secs(
@@ -952,6 +954,11 @@ impl RuntimeRequest {
     fn rpc(self) -> (&'static str, Option<Value>) {
         match self {
             Self::LinearViews(q) => q.rpc(),
+            Self::LinearStatus => ("linear.status", None),
+            Self::LinearTestConnection(workspace) => (
+                "linear.testConnection",
+                workspace.map(|w| serde_json::json!({"workspaceId":w})),
+            ),
             Self::Artifact {
                 worktree,
                 operation,
