@@ -12,17 +12,44 @@ const RENAMED_CHANGED: Fault = (
     "rename_identity_changed",
     "Rename completed, but newRelativePath does not identify the verified source. Inspect newRelativePath and oldRelativePath before retrying.",
 );
-const CHANGED: Fault = ("disk_conflict", "The source file changed");
+pub(super) const CHANGED: Fault = ("disk_conflict", "The source file changed");
 
-struct Snapshot {
+pub(super) struct Snapshot {
     digest: [u8; 32],
     text_signature: Option<String>,
 }
 
-fn snapshot(source: &std::fs::File, mut output: impl Write, text: bool) -> io::Result<Snapshot> {
+impl Snapshot {
+    pub(super) fn matches(&self, expected: &str) -> bool {
+        if let Some(hex) = expected.strip_prefix("sha256:") {
+            self.digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+                == hex
+        } else {
+            self.text_signature.as_deref() == Some(expected)
+        }
+    }
+    pub(super) fn same_bytes(&self, other: &Self) -> bool {
+        self.digest == other.digest
+    }
+}
+fn snapshot(source: &std::fs::File, output: impl Write, text: bool) -> io::Result<Snapshot> {
+    snapshot_limit(source, output, text, u64::MAX)
+}
+pub(super) fn snapshot_limit(
+    source: &std::fs::File,
+    mut output: impl Write,
+    text: bool,
+    limit: u64,
+) -> io::Result<Snapshot> {
     let mut source = source;
     source.rewind()?;
     let before = source.metadata()?;
+    if before.len() > limit {
+        return Err(io::Error::other("Selected file exceeds the size limit"));
+    }
     let mut hash = Context::new(&SHA256);
     let mut bytes = if text && before.len() <= MAX_EDIT_BYTES as u64 {
         Some(Vec::with_capacity(before.len() as usize))
@@ -51,7 +78,7 @@ fn snapshot(source: &std::fs::File, mut output: impl Write, text: bool) -> io::R
     })
 }
 
-fn source_handle(dir: &Dir, name: &str, rename: bool) -> Result<Handle, Fault> {
+pub(super) fn source_handle(dir: &Dir, name: &str, rename: bool) -> Result<Handle, Fault> {
     let file = single_file(dir, name)?;
     #[cfg(windows)]
     let file = {
@@ -149,7 +176,7 @@ fn move_new(_: &Handle, _: &Dir, _: &str, _: &Dir, _: &str) -> io::Result<()> {
     ))
 }
 
-fn source_matches(file: &Handle, dir: &Dir, name: &str) -> Result<(), Fault> {
+pub(super) fn source_matches(file: &Handle, dir: &Dir, name: &str) -> Result<(), Fault> {
     let named = Handle::from_file(single_file(dir, name)?.into_std()).map_err(|_| UNREADABLE)?;
     if &named == file { Ok(()) } else { Err(CHANGED) }
 }
@@ -211,16 +238,8 @@ pub(super) fn apply(
     let file = source_handle(&from_dir, from, rename)?;
     let needs_text = expected.is_some_and(|s| !s.starts_with("sha256:"));
     let original = snapshot(file.as_file(), io::sink(), needs_text).map_err(|_| CHANGED)?;
-    if let Some(expected) = expected {
-        let same = if let Some(hex) = expected.strip_prefix("sha256:") {
-            let actual: String = original.digest.iter().map(|b| format!("{b:02x}")).collect();
-            hex == actual
-        } else {
-            original.text_signature.as_deref() == Some(expected)
-        };
-        if !same {
-            return Err(CHANGED);
-        }
+    if expected.is_some_and(|s| !original.matches(s)) {
+        return Err(CHANGED);
     }
     let recheck = || {
         if snapshot(file.as_file(), io::sink(), false)

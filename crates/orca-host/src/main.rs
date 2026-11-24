@@ -407,6 +407,9 @@ struct Args {
     /// Allow runtime clients to copy or rename regular files within this active worktree.
     #[arg(long, value_name = "WORKTREE")]
     transfer_files: Vec<PathBuf>,
+    /// Allow permanent deletion of this one currently registered regular file, preserving an identity and bytes check.
+    #[arg(long, num_args = 2, value_names = ["WORKTREE","RELATIVE_FILE"], action = clap::ArgAction::Append)]
+    allow_delete_file: Vec<String>,
     /// Permit a paired runtime to upload new binary files into this registered worktree.
     #[arg(long, value_name = "WORKTREE")]
     upload_files: Vec<PathBuf>,
@@ -635,6 +638,7 @@ struct Host {
     upload_protected: Vec<same_file::Handle>,
     upload_slots: Arc<Semaphore>,
     resumable_uploads: files::resume::Service,
+    exact_deletions: files::delete::Grants,
     transfers: shares::Shares,
     transfer_protected: Vec<same_file::Handle>,
     create_protected: Vec<same_file::Handle>,
@@ -1901,6 +1905,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         &operation_id,
                     );
                 }
+                if method == "files.delete" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.exact_deletions.apply(&worker.store, &params);
+                }
                 if matches!(method.as_str(), "files.copy" | "files.rename") {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -2893,6 +2903,8 @@ async fn serve_host(
         shares::Shares::open(&store, &args.replace_upload_files)?,
         credentials,
     )?;
+    let exact_deletions =
+        files::delete::Grants::open(&store, &args.allow_delete_file, credentials)?;
     let transfer_protected = files::validate_edits(&transfers.0, &store, credentials)?;
     let create_protected = files::validate_edits(&creates.0, &store, credentials)?;
     let binary_protected = files::validate_edits(&binary_files.0, &store, credentials)?;
@@ -3083,6 +3095,7 @@ async fn serve_host(
         resumable_uploads,
         upload_slots: Arc::new(Semaphore::new(8)),
         transfers,
+        exact_deletions,
         transfer_protected,
         create_protected,
         terminals,

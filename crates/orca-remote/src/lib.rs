@@ -982,6 +982,9 @@ pub enum FileTransfer {
 }
 
 pub enum FileOperation {
+    Delete {
+        expected_signature: Option<String>,
+    },
     Format {
         content: String,
     },
@@ -1861,6 +1864,13 @@ impl RuntimeRequest {
                     params["resolveSymlinks"] = true.into();
                 }
                 let method = match operation {
+                    FileOperation::Delete { expected_signature } => {
+                        if let Some(signature) = expected_signature {
+                            params["diskPrecondition"] =
+                                serde_json::json!({"expectedSignature":signature});
+                        }
+                        "files.delete"
+                    }
                     FileOperation::Transfer {
                         kind,
                         destination,

@@ -249,6 +249,19 @@ impl Store {
         Ok(self.repo_settings_registration(project)?.as_deref() == Some(registration))
     }
 
+    /// Keep this registration and the catalog's nested worktree boundaries stable during a file mutation.
+    pub fn hold_repo_settings_grant(
+        &self,
+        project: &Project,
+        registration: &str,
+    ) -> io::Result<Option<std::fs::File>> {
+        let guard = self.catalog_lock()?;
+        guard.lock_shared()?;
+        Ok(self
+            .repo_settings_grant_active(project, registration)?
+            .then_some(guard))
+    }
+
     /// Read the existing sharing generation without granting access or updating the catalog.
     pub fn repo_settings_registration(&self, project: &Project) -> io::Result<Option<String>> {
         let c = self.catalog()?;

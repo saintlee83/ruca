@@ -1268,6 +1268,16 @@ enum Action {
     },
     /// Copy a regular file into an absent destination in the same shared worktree.
     CopyFile(TransferFile),
+    /// Permanently remove one regular file explicitly approved at host startup.
+    DeleteFile {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        path: String,
+        /// Additional diskSignature or sha256:HEX; the host always checks its own captured bytes.
+        #[arg(long)]
+        expected_signature: Option<String>,
+    },
     /// Rename a regular file into an absent destination in the same shared worktree.
     RenameFile(TransferFile),
     /// Create a new file, including missing parent directories. Never replaces an existing path.
@@ -2652,6 +2662,15 @@ async fn run(cli: Cli) -> Result<bool> {
             } else {
                 FileOperation::CreateDir
             },
+            worktree,
+            relative_path: path,
+        },
+        Action::DeleteFile {
+            worktree,
+            path,
+            expected_signature,
+        } => RuntimeRequest::File {
+            operation: FileOperation::Delete { expected_signature },
             worktree,
             relative_path: path,
         },

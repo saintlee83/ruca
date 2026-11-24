@@ -2131,3 +2131,7 @@ mod agent_cli_update;
 #[cfg(unix)]
 #[path = "paired/agent_teams.rs"]
 mod agent_teams;
+
+#[cfg(unix)]
+#[path = "paired/file_delete.rs"]
+mod file_delete;
