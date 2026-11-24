@@ -2,7 +2,7 @@
 
 **앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 0종은 전용 진입점을 찾지 못했고, 79종은 추가 구현이 필요하며, 11종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 79종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
-원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 105개, 동일 이름의 분기가 없는 것은 1,054개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
+원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 108개, 동일 이름의 분기가 없는 것은 1,051개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
 ## 계산 기준
 
@@ -203,7 +203,7 @@
 
 ## 페어링 RPC 전체 집계
 
-‘작업 판정 보류’는 미확인 행에 속하거나 작업 행에 배정되지 않은 이름 수입니다. 페어링 이름 일치 여부와 독립적으로 셉니다. 포크 고유 호스트 분기는 `activity.list`, `artifacts.readChunk`, `artifacts.show`, `ruca.host.terminalCapabilities`, `ruca.jira.cancelStream`, `ruca.peerMail`, `terminal.subscribeBytes`입니다.
+‘작업 판정 보류’는 미확인 행에 속하거나 작업 행에 배정되지 않은 이름 수입니다. 페어링 이름 일치 여부와 독립적으로 셉니다. 포크 고유 호스트 분기는 `activity.list`, `artifacts.readChunk`, `artifacts.show`, `ruca.host.terminalCapabilities`, `ruca.jira.cancelStream`, `ruca.peerMail`, `ruca.ssh.readDirectory`, `terminal.subscribeBytes`입니다.
 
 | 원본 네임스페이스 | 전체 이름 | 페어링 이름 있음 | 페어링 이름 없음 | 작업 판정 보류 |
 | --- | --- | --- | --- | --- |
@@ -259,7 +259,7 @@
 | `projectGroup` | 9 | 0 | 9 | 0 |
 | `projectHostSetup` | 6 | 1 | 5 | 0 |
 | `reference` | 2 | 2 | 0 | 0 |
-| `repo` | 24 | 12 | 12 | 0 |
+| `repo` | 24 | 14 | 10 | 0 |
 | `runtime` | 5 | 2 | 3 | 3 |
 | `runtimeEnvironment` | 1 | 0 | 1 | 0 |
 | `session` | 16 | 0 | 16 | 0 |
@@ -268,7 +268,7 @@
 | `sidebarSession` | 1 | 0 | 1 | 1 |
 | `skills` | 18 | 0 | 18 | 0 |
 | `speech` | 11 | 0 | 11 | 0 |
-| `ssh` | 10 | 7 | 3 | 0 |
+| `ssh` | 10 | 8 | 2 | 0 |
 | `stats` | 1 | 0 | 1 | 0 |
 | `status` | 1 | 1 | 0 | 0 |
 | `terminal` | 47 | 9 | 38 | 10 |
@@ -280,7 +280,7 @@
 | `workspaceCleanup` | 7 | 0 | 7 | 1 |
 | `workspacePorts` | 5 | 0 | 5 | 0 |
 | `worktree` | 24 | 2 | 22 | 0 |
-| 합계 | 1159 | 105 | 1054 | 77 |
+| 합계 | 1159 | 108 | 1051 | 77 |
 
 ## 재현
 
