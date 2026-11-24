@@ -69,16 +69,16 @@ fragment ProjectRow on Project {
   labels(first: 20) { nodes { id name color } }
 }
 
-query ProjectCatalog($first: Int!, $after: String) {
+query ProjectCatalog($first: Int!, $after: String, $summary: Boolean!) {
   viewer { ...Workspace }
   projects(first: $first, after: $after, orderBy: updatedAt) {
-    nodes { ...ProjectRow } pageInfo { ...PageCursor }
+    nodes { id name url teams(first: 10) { nodes { id key name } } ...ProjectRow @skip(if: $summary) } pageInfo { ...PageCursor }
   }
 }
-query SearchProjectCatalog($first: Int!, $after: String, $term: String!) {
+query SearchProjectCatalog($first: Int!, $after: String, $term: String!, $summary: Boolean!) {
   viewer { ...Workspace }
   projects: searchProjects(term: $term, first: $first, after: $after) {
-    nodes { ...ProjectRow } pageInfo { ...PageCursor }
+    nodes { id name url teams(first: 10) { nodes { id key name } } ...ProjectRow @skip(if: $summary) } pageInfo { ...PageCursor }
   }
 }
 query ProjectDetail($id: String!) {

@@ -127,7 +127,7 @@ impl Account {
             Read::View { model, .. } => (model, 1),
             Read::Issues { limit, .. } => ("issue", limit.min(216)),
             Read::Projects { limit, .. } => ("project", limit.min(50)),
-            Read::ProjectCatalog { limit, .. } => ("project", limit.min(50)),
+            Read::ProjectCatalog { limit, .. } => ("project", limit),
             Read::ProjectDetail { .. } => ("project", 1),
             Read::ProjectIssues { limit, .. } => ("issue", limit.min(216)),
         };
@@ -171,14 +171,17 @@ impl Account {
                     ("SharedIssues", json!({"id":id,"first":first,"after":after}))
                 }
                 Read::ProjectCatalog {
-                    query: Some(term), ..
+                    query: Some(term),
+                    summary,
+                    ..
                 } => (
                     "SearchProjectCatalog",
-                    json!({"term":term,"first":first,"after":after}),
+                    json!({"term":term,"first":first,"after":after,"summary":summary}),
                 ),
-                Read::ProjectCatalog { .. } => {
-                    ("ProjectCatalog", json!({"first":first,"after":after}))
-                }
+                Read::ProjectCatalog { summary, .. } => (
+                    "ProjectCatalog",
+                    json!({"first":first,"after":after,"summary":summary}),
+                ),
                 Read::ProjectDetail { id } => ("ProjectDetail", json!({"id":id})),
                 Read::ProjectIssues { id, .. } => (
                     "ProjectIssueList",
@@ -254,6 +257,16 @@ impl Account {
                         map_view(node, org, model)?
                     }
                     Read::Issues { .. } | Read::ProjectIssues { .. } => map_issue(node, org)?,
+                    Read::ProjectCatalog { summary: true, .. } => {
+                        let mut project = map_project(node, org)?;
+                        project.as_object_mut().unwrap().retain(|k, _| {
+                            matches!(
+                                k.as_str(),
+                                "id" | "name" | "url" | "teams" | "workspaceId" | "workspaceName"
+                            )
+                        });
+                        project
+                    }
                     Read::Projects { .. } | Read::ProjectCatalog { .. } => map_project(node, org)?,
                     _ => return Err(invalid("Invalid Linear view model")),
                 };
@@ -311,6 +324,7 @@ pub enum Read<'a> {
     ProjectCatalog {
         query: Option<&'a str>,
         limit: usize,
+        summary: bool,
     },
     ProjectDetail {
         id: &'a str,
@@ -593,6 +607,7 @@ mod tests {
         let list = json!({"viewer":viewer(),"projects":{"nodes":[project],"pageInfo":{"hasNextPage":true,"endCursor":"two"}}});
         let op = Read::ProjectCatalog {
             query: Some("Ship"),
+            summary: false,
             limit: 15,
         };
         let last =
@@ -602,9 +617,24 @@ mod tests {
         assert_eq!(row["workspaceId"], ORG);
         assert!(row.get("milestones").is_none());
         assert_eq!(req[0].payload["operationName"], "SearchProjectCatalog");
+        let compact = Read::ProjectCatalog {
+            query: None,
+            limit: usize::MAX,
+            summary: true,
+        };
+        let mut first = list.clone();
+        first["projects"]["nodes"][0]["description"] = "private project details".into();
+        let (all, reqs) = fetch(compact, vec![first, last.clone()]);
+        let row = &all.unwrap()["items"][0];
+        assert_eq!(row["name"], "Ship");
+        assert!(row.get("description").is_none());
+        assert_eq!(
+            reqs[1].payload["variables"],
+            json!({"first":50,"after":"two","summary":true})
+        );
         assert_eq!(
             req[1].payload["variables"],
-            json!({"first":14,"term":"Ship","after":"two"})
+            json!({"first":14,"term":"Ship","after":"two","summary":false})
         );
         let mut wrong = last;
         wrong["viewer"]["organization"]["id"] = ITEM.into();

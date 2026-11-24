@@ -1574,7 +1574,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 }
                 if matches!(
                     method.as_str(),
-                    "linear.listProjects" | "linear.getProject" | "linear.listProjectIssues"
+                    "linear.listProjects"
+                        | "linear.agentProjectList"
+                        | "linear.getProject"
+                        | "linear.listProjectIssues"
                 ) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -1589,9 +1592,18 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         | "linear.teamStates"
                         | "linear.teamLabels"
                         | "linear.teamMembers"
+                        | "linear.agentTeamList"
+                        | "linear.agentTeamMembers"
+                        | "linear.agentTeamStates"
+                        | "linear.agentTeamLabels"
                 ) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
+                    }
+                    if method.starts_with("linear.agent") {
+                        return worker
+                            .linear_views
+                            .agent_teams(&worker.store, &method, &params);
                     }
                     return worker.linear_views.teams(&worker.store, &method, &params);
                 }

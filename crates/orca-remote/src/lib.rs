@@ -216,7 +216,7 @@ pub enum RuntimeRequest {
     LinearSelectWorkspace(String),
     LinearTestConnection(Option<String>),
     LinearViews(linear_views::Views),
-    LinearTeams(linear_views::Teams, Option<String>),
+    LinearTeams(linear_views::Teams, Option<String>, bool),
     LinearProjects(linear_views::Projects),
     ProjectGroups,
     ProjectGroupMove {
@@ -1101,7 +1101,7 @@ impl RuntimeRequest {
     fn rpc(self) -> (&'static str, Option<Value>) {
         match self {
             Self::LinearViews(q) => q.rpc(),
-            Self::LinearTeams(q, workspace) => q.rpc(workspace),
+            Self::LinearTeams(q, workspace, agent) => q.rpc(workspace, agent),
             Self::LinearProjects(q) => q.rpc(),
             Self::LinearSelectWorkspace(id) => (
                 "linear.selectWorkspace",

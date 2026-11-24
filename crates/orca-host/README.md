@@ -1283,6 +1283,8 @@ Grant `--share-linear-projects ACCOUNT` to let a paired desktop browse projects 
 
 The independent `--share-linear-teams ACCOUNT` grant exposes the organization's teams, workflow states, issue labels and member directory, including members' email addresses. List teams with `ruca-remote linear-teams list --workspace all` or choose one organization by UUID. Use `linear-teams states TEAM_UUID`, `labels TEAM_UUID` or `members TEAM_UUID` with the same workspace selector for a specific team. The host follows pagination, verifies the selected viewer and team on each page, sorts states by position and omits label groups. A directory larger than the RPC size limit returns an error.
 
+For agent-facing results, use `linear-teams --agent list --workspace all` or `linear-teams --agent members TEAM_KEY --workspace ORG_UUID`. A lookup by ID or key searches the approved organizations when the workspace is omitted and reports an ambiguous key. Member summaries contain the display name and avatar. Use `linear-projects list --agent` to read project summaries across pages. An explicit limit applies to the combined result. The response includes per-organization errors, a returned count and a truncation flag.
+
 ### Update an owner's installed agent CLI
 
 Start the host with one flag per installation. A check runs the selected executable's version probe and compares it with the provider's public release metadata. The update grant also permits a paired desktop to request that installation's fixed self-update command.

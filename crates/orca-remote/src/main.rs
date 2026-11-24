@@ -128,6 +128,9 @@ enum Action {
     LinearProjects(orca_remote::linear_views::Projects),
     /// Read a shared Linear team directory.
     LinearTeams {
+        /// Resolve team IDs or keys and return compact agent-facing results.
+        #[arg(long, global = true)]
+        agent: bool,
         #[arg(long, global = true)]
         workspace: Option<String>,
         #[command(subcommand)]
@@ -2270,7 +2273,11 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::LinearViews(q) => RuntimeRequest::LinearViews(q),
         Action::LinearProjects(q) => RuntimeRequest::LinearProjects(q),
-        Action::LinearTeams { action, workspace } => RuntimeRequest::LinearTeams(action, workspace),
+        Action::LinearTeams {
+            action,
+            workspace,
+            agent,
+        } => RuntimeRequest::LinearTeams(action, workspace, agent),
         Action::GithubBindableAccounts {
             repo,
             refresh_capability,

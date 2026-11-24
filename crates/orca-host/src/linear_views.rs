@@ -1,3 +1,5 @@
+mod agent;
+
 use crate::shares::{DENIED, Fault, INVALID};
 use anyhow::{Result, ensure};
 use orca_workspace::{
@@ -224,7 +226,8 @@ impl Grants {
         if self.project_names.is_empty() {
             return Err(DENIED);
         }
-        let list = method == "linear.listProjects";
+        let agent = method == "linear.agentProjectList";
+        let list = agent || method == "linear.listProjects";
         let detail = method == "linear.getProject";
         match params {
             Value::Null if list => (),
@@ -249,7 +252,15 @@ impl Grants {
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            Read::ProjectCatalog { query, limit }
+            Read::ProjectCatalog {
+                query,
+                limit: if agent && params.get("limit").is_none() {
+                    usize::MAX
+                } else {
+                    limit.min(50)
+                },
+                summary: agent,
+            }
         } else {
             if workspace.is_none() || workspace == Some("all") {
                 return Err(INVALID);
@@ -265,7 +276,35 @@ impl Grants {
                 Read::ProjectIssues { id, limit }
             }
         };
-        self.read(store, &self.project_names, workspace, op)
+        let mut result = self.read(store, &self.project_names, workspace, op)?;
+        if !agent {
+            return Ok(result);
+        }
+        let limit = params.get("limit").map(|_| limit.min(50));
+        let provider_more = result["hasMore"] == true;
+        let mut projects = result["items"].take();
+        let rows = projects.as_array_mut().ok_or(INVALID)?;
+        let more = provider_more || limit.is_some_and(|cap| rows.len() > cap);
+        if let Some(cap) = limit {
+            rows.truncate(cap);
+        }
+        let errors: Vec<_> = result["errors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|e| {
+                json!({
+            "workspace":{"id":e["workspaceId"],"name":e["workspaceName"]},
+            "code":"linear_write_failed","message":e["message"]})
+            })
+            .collect();
+        let mut meta = json!({"limit":limit,"returned":rows.len(),"hasMore":more,"partial":!errors.is_empty(),"workspaceErrors":errors});
+        for key in ["query", "workspaceId"] {
+            if let Some(v) = params.get(key) {
+                meta[key] = v.clone();
+            }
+        }
+        bounded(json!({"projects":projects,"truncated":more,"meta":meta}))
     }
 
     fn read(
@@ -398,17 +437,42 @@ impl Grants {
             .try_acquire()
             .map_err(|_| ("busy", "Linear requests are currently busy"))?;
         let multiple = list && workspace == Some("all");
-        let approved = if multiple {
-            self.accounts
+        let approved = self.team_accounts(store, workspace, multiple)?;
+        let (rows, _) = Self::team_rows(store, &approved, op, multiple)?;
+        bounded(Value::Array(rows))
+    }
+
+    fn team_accounts(
+        &self,
+        store: &Store,
+        workspace: Option<&str>,
+        all: bool,
+    ) -> Result<Vec<&Account>, Fault> {
+        if all {
+            Ok(self
+                .accounts
                 .iter()
                 .filter(|a| self.team_names.contains(&a.name) && a.check(store).is_ok())
-                .collect()
+                .collect())
         } else {
-            vec![self.account(store, &self.team_names, workspace.filter(|id| *id != "all"))?]
-        };
+            Ok(vec![self.account(
+                store,
+                &self.team_names,
+                workspace.filter(|id| *id != "all"),
+            )?])
+        }
+    }
+
+    fn team_rows(
+        store: &Store,
+        approved: &[&Account],
+        op: TeamRead<'_>,
+        partial: bool,
+    ) -> Result<(Vec<Value>, Vec<Value>), Fault> {
+        let mut errors = Vec::new();
         let mut rows = Vec::new();
         let mut bytes = 0;
-        for a in &approved {
+        for a in approved {
             match a.teams(store, op) {
                 Ok(mut page) => {
                     bytes += page.iter().map(|r| r.to_string().len() + 1).sum::<usize>();
@@ -419,7 +483,8 @@ impl Grants {
                 }
                 Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(DENIED),
                 Err(e) if e.kind() == io::ErrorKind::FileTooLarge => return Err(TOO_LARGE),
-                Err(_) if multiple => (),
+                Err(_) if partial => errors.push(json!({"workspace":{"id":a.workspace,"name":a.label},
+                    "code":"linear_write_failed","message":"Could not read the selected Linear workspace"})),
                 Err(_) => {
                     return Err((
                         "linear_unavailable",
@@ -431,10 +496,10 @@ impl Grants {
         for a in approved {
             a.check(store).map_err(|_| DENIED)?;
         }
-        if list {
+        if matches!(op, TeamRead::List) {
             rows.sort_by_cached_key(|r| r["name"].as_str().unwrap_or("").to_lowercase());
         }
-        bounded(Value::Array(rows))
+        Ok((rows, errors))
     }
 }
 const TOO_LARGE: Fault = ("result_too_large", "Reduce the Linear view limit");

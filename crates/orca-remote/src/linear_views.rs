@@ -10,8 +10,11 @@ pub enum Projects {
         query: Option<String>,
         #[arg(long)]
         workspace: Option<String>,
-        #[arg(long, default_value_t = 20)]
-        limit: u16,
+        #[arg(long)]
+        limit: Option<u16>,
+        /// List every project by default and return agent summaries and per-workspace errors.
+        #[arg(long)]
+        agent: bool,
     },
     /// Show milestones, resources and the most recent project update.
     Show {
@@ -35,15 +38,26 @@ impl Projects {
                 query,
                 workspace,
                 limit,
+                agent,
             } => {
-                let mut p = json!({"limit":limit});
+                let mut p = json!({});
+                if let Some(limit) = limit {
+                    p["limit"] = limit.into();
+                }
                 if let Some(q) = query {
                     p["query"] = q.into();
                 }
                 if let Some(w) = workspace {
                     p["workspaceId"] = w.into();
                 }
-                ("linear.listProjects", p)
+                (
+                    if agent {
+                        "linear.agentProjectList"
+                    } else {
+                        "linear.listProjects"
+                    },
+                    p,
+                )
             }
             Self::Show { id, workspace } => (
                 "linear.getProject",
@@ -70,21 +84,33 @@ pub enum Teams {
     Members { team_id: String },
 }
 impl Teams {
-    pub(super) fn rpc(self, workspace: Option<String>) -> (&'static str, Option<Value>) {
-        let (method, id) = match self {
-            Self::List => ("linear.listTeams", None),
-            Self::States { team_id } => ("linear.teamStates", Some(team_id)),
-            Self::Labels { team_id } => ("linear.teamLabels", Some(team_id)),
-            Self::Members { team_id } => ("linear.teamMembers", Some(team_id)),
+    pub(super) fn rpc(
+        self,
+        workspace: Option<String>,
+        agent: bool,
+    ) -> (&'static str, Option<Value>) {
+        let (direct, compact, id) = match self {
+            Self::List => ("linear.listTeams", "linear.agentTeamList", None),
+            Self::States { team_id } => {
+                ("linear.teamStates", "linear.agentTeamStates", Some(team_id))
+            }
+            Self::Labels { team_id } => {
+                ("linear.teamLabels", "linear.agentTeamLabels", Some(team_id))
+            }
+            Self::Members { team_id } => (
+                "linear.teamMembers",
+                "linear.agentTeamMembers",
+                Some(team_id),
+            ),
         };
         let mut params = json!({});
         if let Some(id) = id {
-            params["teamId"] = id.into();
+            params[if agent { "teamInput" } else { "teamId" }] = id.into();
         }
         if let Some(id) = workspace {
             params["workspaceId"] = id.into();
         }
-        (method, Some(params))
+        (if agent { compact } else { direct }, Some(params))
     }
 }
 
