@@ -639,6 +639,10 @@ pub enum FileOperation {
         limit: Option<u16>,
         after: Option<(String, bool)>,
     },
+    ReadDirWithLinkTypes {
+        limit: Option<u16>,
+        after: Option<(String, bool)>,
+    },
     Read,
     Stat,
     WriteIfUnchanged {
@@ -1106,6 +1110,7 @@ impl RuntimeRequest {
                 worktree,
                 relative_path,
             } => {
+                let classify = matches!(&operation, FileOperation::ReadDirWithLinkTypes { .. });
                 let mut params =
                     serde_json::json!({"worktree":worktree,"relativePath":relative_path});
                 let method = match operation {
@@ -1225,7 +1230,11 @@ impl RuntimeRequest {
                         params["diskPrecondition"] = serde_json::json!({"expectedSignature":expected_signature,"requireLosslessUtf8":true});
                         "files.writeIfUnchanged"
                     }
-                    FileOperation::ReadDir { limit, after } => {
+                    FileOperation::ReadDir { limit, after }
+                    | FileOperation::ReadDirWithLinkTypes { limit, after } => {
+                        if classify {
+                            params["followSymlinks"] = true.into();
+                        }
                         if let Some(n) = limit {
                             params["limit"] = n.into()
                         }

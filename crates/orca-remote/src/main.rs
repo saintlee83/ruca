@@ -662,6 +662,9 @@ enum Action {
         after_name: Option<String>,
         #[arg(long, requires = "after_name")]
         after_directory: bool,
+        /// Classify links to accessible directories in the same shared worktree.
+        #[arg(long)]
+        follow_symlinks: bool,
     },
     /// Read a page of a byte stream in a worktree with a binary sharing grant.
     ReadChunk {
@@ -1538,14 +1541,20 @@ async fn run(cli: Cli) -> Result<bool> {
             limit,
             after_name,
             after_directory,
-        } => RuntimeRequest::File {
-            operation: FileOperation::ReadDir {
-                limit,
-                after: after_name.map(|name| (name, after_directory)),
-            },
-            worktree,
-            relative_path: path,
-        },
+            follow_symlinks,
+        } => {
+            let after = after_name.map(|name| (name, after_directory));
+            let operation = if follow_symlinks {
+                FileOperation::ReadDirWithLinkTypes { limit, after }
+            } else {
+                FileOperation::ReadDir { limit, after }
+            };
+            RuntimeRequest::File {
+                operation,
+                worktree,
+                relative_path: path,
+            }
+        }
         Action::ReadChunk {
             worktree,
             path,

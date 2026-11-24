@@ -1179,7 +1179,11 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         &method,
                         &params,
                         if method == "files.readDir" {
-                            files::Access::Directory(&directory, &operation_id)
+                            files::Access::Directory(
+                                &directory,
+                                &operation_id,
+                                &worker.search_grants,
+                            )
                         } else if editable {
                             files::Access::Edit
                         } else {

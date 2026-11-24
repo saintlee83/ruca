@@ -8,6 +8,7 @@ pub(crate) use inspect::{
 };
 mod edit;
 mod git_diff;
+mod link_dirs;
 pub(crate) mod pages;
 mod stat;
 pub(crate) use create::{check_root, is_create};
@@ -36,7 +37,7 @@ pub(crate) enum Access<'a> {
     Read,
     Edit,
     Create(&'a [Handle]),
-    Directory(&'a pages::Connection, &'a str),
+    Directory(&'a pages::Connection, &'a str, &'a SearchGrants),
 }
 
 impl Shares {
@@ -53,9 +54,14 @@ impl Shares {
         let selector = params["worktree"].as_str().ok_or(INVALID)?;
         let share = self.0.iter().find(|s| s.matches(selector)).ok_or(DENIED)?;
         let rel = params["relativePath"].as_str().unwrap_or("");
+        let follow = params
+            .get("followSymlinks")
+            .map(|v| v.as_bool().ok_or(INVALID))
+            .transpose()?
+            .unwrap_or(false);
         if params.get("relativePath").is_some_and(|v| !v.is_string())
             || rel.len() > 4096
-            || params.get("followSymlinks").is_some_and(|v| v != false)
+            || follow && !matches!(access, Access::Directory(..))
         {
             return Err(INVALID);
         }
@@ -72,6 +78,7 @@ impl Shares {
         let editable = matches!(access, Access::Edit);
         let protected = match access {
             Access::Create(dirs) => dirs,
+            Access::Directory(.., grants) if follow => &grants.protected,
             _ => &[],
         };
         if creating != matches!(access, Access::Create(_))
@@ -125,14 +132,31 @@ impl Shares {
                 Ok(())
             });
         }
-        if let Access::Directory(connection, request_id) = access {
+        if let Access::Directory(connection, request_id, grants) = access {
             create::check_root(share)?;
             if !leaf.is_empty() {
                 dir = enter(&dir, leaf, &blocked)?;
             }
-            let reply = connection.read(&dir, &share.id, params, request_id)?;
+            let mut links = if follow {
+                if !grants.allowed.contains(&share.id) {
+                    return Err(DENIED);
+                }
+                Some(link_dirs::Links::new(
+                    share,
+                    &parts,
+                    &dir,
+                    &blocked,
+                    &grants.protected,
+                )?)
+            } else {
+                None
+            };
+            let reply = connection.read(&dir, &share.id, params, request_id, links.as_mut())?;
             create::check_root(share)?;
-            if dir_id(&parent(&parts, &nested()?)?)? != dir_id(&dir)? {
+            let current = nested()?;
+            if follow && current.iter().any(|d| !blocked.contains(d))
+                || dir_id(&parent(&parts, &current)?)? != dir_id(&dir)?
+            {
                 return Err(DENIED);
             }
             return Ok(reply);
@@ -180,18 +204,21 @@ impl Shares {
 }
 
 fn check_child(child: &Dir, blocked: &[Handle], protected: &[Handle]) -> Result<(), Fault> {
-    let nested_checkout = match child.symlink_metadata(".git") {
-        Ok(_) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(_) => return Err(DENIED),
-    };
     let blocked_dir = if blocked.is_empty() && protected.is_empty() {
         false
     } else {
         let id = dir_id(child)?;
         blocked.contains(&id) || protected.contains(&id)
     };
-    if nested_checkout || private_stage(child)? || git_admin(child)? || blocked_dir {
+    if blocked_dir {
+        return Err(DENIED);
+    }
+    let nested_checkout = match child.symlink_metadata(".git") {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return Err(DENIED),
+    };
+    if nested_checkout || private_stage(child)? || git_admin(child)? {
         return Err(DENIED);
     }
     Ok(())

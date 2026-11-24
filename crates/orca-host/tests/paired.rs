@@ -1392,6 +1392,10 @@ async fn exclusive_creation_requires_its_own_active_grant_and_preserves_existing
 
 #[path = "paired/chat_image.rs"]
 mod chat_image;
+#[cfg(unix)]
+#[path = "paired/directory_links.rs"]
+mod directory_links;
+
 #[path = "paired/directory_pages.rs"]
 mod directory_pages;
 #[path = "paired/doc_preview.rs"]

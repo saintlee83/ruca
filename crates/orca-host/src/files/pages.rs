@@ -1,4 +1,5 @@
 //! Short-lived directory snapshots owned by one authenticated socket and one granted folder.
+use super::link_dirs::Links;
 use super::{Dir, Fault, Handle, INVALID, UNREADABLE, safe_component};
 use icu_collator::{Collator, CollatorPreferences, preferences::CollationNumericOrdering};
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,7 @@ struct Listing {
     selector: String,
     relative: String,
     directory: Handle,
+    follow: bool,
     listed: Instant,
     entries: Vec<Entry>,
     bytes: usize,
@@ -132,7 +134,7 @@ fn cached_directory(dir: &Dir) -> Result<Handle, Fault> {
     }
 }
 
-fn collect(dir: &Dir) -> Result<Vec<Entry>, Fault> {
+fn collect(dir: &Dir, mut links: Option<&mut Links<'_>>) -> Result<Vec<Entry>, Fault> {
     let mut entries = Vec::new();
     for (i, item) in dir.entries().map_err(|_| UNREADABLE)?.enumerate() {
         if i >= MAX_ENTRIES {
@@ -149,10 +151,26 @@ fn collect(dir: &Dir) -> Result<Vec<Entry>, Fault> {
             continue;
         }
         let typ = item.file_type().map_err(|_| UNREADABLE)?;
+        #[cfg(not(windows))]
+        let is_symlink = typ.is_symlink();
+        #[cfg(windows)]
+        let is_symlink = if links.is_some() {
+            super::link_dirs::is_link(&dir.symlink_metadata(&name).map_err(|_| UNREADABLE)?)
+        } else {
+            typ.is_symlink()
+        };
+        let is_directory = if is_symlink {
+            match links.as_deref_mut() {
+                Some(check) => check.directory(&name)?,
+                None => false,
+            }
+        } else {
+            typ.is_dir()
+        };
         entries.push(Entry {
             name,
-            is_directory: typ.is_dir(),
-            is_symlink: typ.is_symlink(),
+            is_directory,
+            is_symlink,
         });
     }
     Ok(entries)
@@ -176,12 +194,13 @@ impl Connection {
             });
         }
     }
-    pub fn read(
+    pub(super) fn read(
         &self,
         dir: &Dir,
         workspace: &str,
         params: &Value,
         request_id: &str,
+        mut links: Option<&mut Links<'_>>,
     ) -> Result<Value, Fault> {
         let limit = params
             .get("limit")
@@ -204,6 +223,7 @@ impl Connection {
         let selector = params["worktree"].as_str().ok_or(INVALID)?;
         let relative = params["relativePath"].as_str().unwrap_or("");
         let paged = limit.is_some() || after.is_some();
+        let follow = links.is_some();
         let directory = cached_directory(dir)?;
         let (cached, generation) = {
             let mut state = self.cache.0.lock().unwrap();
@@ -213,7 +233,10 @@ impl Connection {
                     .held
                     .iter()
                     .position(|s| {
-                        s.connection == self.id && s.selector == selector && s.relative == relative
+                        s.connection == self.id
+                            && s.selector == selector
+                            && s.relative == relative
+                            && s.follow == follow
                     })
                     .and_then(|i| state.held.remove(i))
             } else {
@@ -236,10 +259,24 @@ impl Connection {
                 .then_with(|| col.compare(&a.name, &b.name))
                 .then_with(|| a.name.encode_utf16().cmp(b.name.encode_utf16()))
         };
+        // A saved positive classification cannot outlive a link that now points outside its grant.
+        let mut cached = cached;
+        if let (Some(previous), Some(check)) = (&cached, links.as_deref_mut()) {
+            for entry in previous
+                .entries
+                .iter()
+                .filter(|e| e.is_symlink && e.is_directory)
+            {
+                if !check.directory(&entry.name)? {
+                    cached = None;
+                    break;
+                }
+            }
+        }
         let listing = if let Some(cached) = cached {
             cached
         } else {
-            let mut entries = collect(dir)?;
+            let mut entries = collect(dir, links)?;
             entries.sort_unstable_by(compare);
             let bytes = entries.capacity() * size_of::<Entry>()
                 + entries.iter().map(|e| e.name.capacity()).sum::<usize>();
@@ -249,6 +286,7 @@ impl Connection {
                 selector: selector.into(),
                 relative: relative.into(),
                 directory,
+                follow,
                 listed: Instant::now(),
                 entries,
                 bytes,
@@ -298,6 +336,7 @@ mod tests {
                 selector: "s".into(),
                 relative: "p".into(),
                 directory: Handle::from_file(file.try_clone()?)?,
+                follow: false,
                 listed: Instant::now(),
                 entries: vec![],
                 bytes,
