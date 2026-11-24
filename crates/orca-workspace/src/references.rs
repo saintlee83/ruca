@@ -24,11 +24,7 @@ pub struct Reference {
     pub identifier: Option<String>,
     pub url: String,
     pub key: String,
-    #[serde(
-        default,
-        skip_deserializing,
-        skip_serializing_if = "std::ops::Not::not"
-    )]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub selected: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub origins: Vec<Origin>,
@@ -363,7 +359,13 @@ impl Store {
             if repo.is_some_and(|r| r != p.path) {
                 continue;
             }
-            if !c.references.contains_key(&p.path) && p.kind != crate::ProjectKind::Folder {
+            if !c.references.contains_key(&p.path)
+                && c.metadata
+                    .get(&p.path)
+                    .and_then(|rows| rows.get(&p.path))
+                    .and_then(|m| m.folder.primary_reference())
+                    .is_none()
+            {
                 continue;
             }
             if !p.path.try_exists()? {
