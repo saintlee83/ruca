@@ -71,6 +71,9 @@ impl Devices {
         tx.execute_batch("CREATE TABLE IF NOT EXISTS identity (id INTEGER PRIMARY KEY CHECK(id=1), seed BLOB NOT NULL CHECK(length(seed)=32), runtime TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, credential BLOB UNIQUE NOT NULL, proposal BLOB UNIQUE, ticket INTEGER NOT NULL, first_seen INTEGER);")?;
         tx.execute_batch(introductions::SCHEMA)?;
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('server_allowances') WHERE name='environment')", [], |r| r.get::<_,bool>(0))? {
+            tx.execute("ALTER TABLE server_allowances ADD COLUMN environment TEXT", [])?;
+        }
         tx.execute_batch(mail::SCHEMA)?;
         tx.execute_batch(hosted::SCHEMA)?;
         let mut seed = [0; 32];

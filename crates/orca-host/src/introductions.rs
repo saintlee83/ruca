@@ -1,4 +1,5 @@
 //! Owner-mediated introductions between two reciprocally pinned runtime hosts.
+pub(crate) mod allowances;
 use crate::{
     Devices, Host,
     peer_box::{self, public_key},
@@ -281,11 +282,11 @@ pub(super) async fn run(action: Command, mut devices: Devices) -> Result<Value> 
                 key != devices.identity()?.1.public_key,
                 "Choose a different host"
             );
-            devices.set_allowance(bot, &env.host_key, true)
+            devices.set_allowance(bot, &env.host_key, Some(&environment))
         }
         Command::Disallow { bot, server_key } => {
             public_key(&server_key)?;
-            devices.set_allowance(bot, &server_key, false)
+            devices.set_allowance(bot, &server_key, None)
         }
     }
 }

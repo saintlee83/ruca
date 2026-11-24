@@ -121,6 +121,17 @@ pub enum RuntimeRequest {
         operation: ArtifactQuery,
     },
     PeerMail(PeerEnvelope),
+    ServerAllowances {
+        bot: uuid::Uuid,
+    },
+    ServerAllow {
+        bot: uuid::Uuid,
+        environment: String,
+    },
+    ServerDisallow {
+        bot: uuid::Uuid,
+        server_key: String,
+    },
     ServerAsks {
         bot: Option<uuid::Uuid>,
     },
@@ -726,6 +737,18 @@ impl RuntimeRequest {
                 worktree,
                 operation,
             } => operation.rpc(worktree),
+            Self::ServerAllowances { bot } => (
+                "pairedServerAsks.allowances",
+                Some(serde_json::json!({"botId":bot})),
+            ),
+            Self::ServerAllow { bot, environment } => (
+                "pairedServerAsks.allow",
+                Some(serde_json::json!({"botId":bot,"environmentId":environment})),
+            ),
+            Self::ServerDisallow { bot, server_key } => (
+                "pairedServerAsks.disallow",
+                Some(serde_json::json!({"botId":bot,"serverKey":server_key})),
+            ),
             Self::ServerAsks { bot } => {
                 let params = match bot {
                     Some(id) => serde_json::json!({"botId":id}),

@@ -535,3 +535,85 @@ async fn pending_cards_and_first_decisions_are_bound_to_the_selected_bot() -> Re
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_peer_allowance_grant_matches_one_bot_and_one_saved_host_key() -> Result<()> {
+    use orca_remote::{
+        RuntimeRequest::{ServerAllow, ServerAllowances, ServerDisallow},
+        inspect,
+    };
+    let sender = Peer::new()?;
+    let alternate = Peer::new()?;
+    let target = Peer::new()?;
+    let bot = target.bot("Owner")?.parse::<Uuid>()?;
+    let other = target.bot("Other")?.parse::<Uuid>()?;
+    target.save("origin", &sender)?;
+    target.save("other", &alternate)?;
+    sender.save("destination", &target)?;
+    let root = sender.chat()?;
+    let key = Offer::read_file(&sender.home.path().join("runtime.link"))?.pinned_host_key();
+    let link = target.home.path().join("operator.link");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.args([
+        "--edit-server-allowance",
+        &bot.to_string(),
+        "origin",
+        "--share-server-allowances",
+        &bot.to_string(),
+    ]);
+    let _operator = super::start_command(cmd, target.home.path(), "127.0.0.1:0", &link, None, &[])?;
+    let read = |req| inspect(Offer::read_file(&link).unwrap(), req);
+    let allow = |id, name: &str| ServerAllow {
+        bot: id,
+        environment: name.into(),
+    };
+    let disallow = |id, k: &str| ServerDisallow {
+        bot: id,
+        server_key: k.into(),
+    };
+    assert_eq!(
+        read(allow(bot, "other")).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        read(allow(other, "origin")).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        read(ServerAllowances { bot: other }).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(read(allow(bot, "origin")).await?["result"]["allowed"], true);
+    assert_eq!(read(allow(bot, "origin")).await?["result"]["allowed"], true);
+    assert_eq!(
+        read(ServerAllowances { bot }).await?["result"]["servers"],
+        serde_json::json!([{"environmentId":"origin","serverName":"origin","serverKey":key}])
+    );
+    assert_eq!(
+        sender.send(&bot.to_string(), &root, &uuid(), "Allowed")?["status"],
+        "allowed"
+    );
+    let profile = Store::new(target.home.path().to_owned());
+    profile.remove_environment("origin")?;
+    target.save("origin", &alternate)?;
+    assert_eq!(
+        read(allow(bot, "origin")).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        read(ServerAllowances { bot }).await?["result"]["servers"][0]["serverName"],
+        Value::Null
+    );
+    assert_eq!(
+        read(disallow(other, &key)).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(read(disallow(bot, &key)).await?["result"]["removed"], true);
+    profile.remove_environment("origin")?;
+    target.save("origin", &sender)?;
+    assert_eq!(
+        sender.send(&bot.to_string(), &root, &uuid(), "Withdrawn")?["status"],
+        "pending"
+    );
+    Ok(())
+}

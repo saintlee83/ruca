@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS server_introductions (
     status TEXT NOT NULL CHECK(status IN ('pending','once','always','deny','allowed')),
     UNIQUE(peer,request));
 CREATE INDEX IF NOT EXISTS server_introductions_pending ON server_introductions(peer,status);
-CREATE TABLE IF NOT EXISTS server_allowances (bot TEXT NOT NULL, peer TEXT NOT NULL, PRIMARY KEY(bot,peer));
+CREATE TABLE IF NOT EXISTS server_allowances (bot TEXT NOT NULL, peer TEXT NOT NULL, environment TEXT, PRIMARY KEY(bot,peer));
 ";
 
 fn unavailable<T>(_: T) -> Fault {
@@ -145,7 +145,7 @@ impl Devices {
                 return Ok(json!({"decided":false}));
             }
         }
-        let (request, bot, peer, state) = row.context("Unknown introduction message")?;
+        let (request, _, _, state) = row.context("Unknown introduction message")?;
         let status = decision.label();
         if state != status {
             ensure!(
@@ -154,8 +154,8 @@ impl Devices {
             );
             if matches!(decision, Decision::Always) {
                 tx.execute(
-                    "INSERT OR IGNORE INTO server_allowances(bot,peer) VALUES(?,?)",
-                    params![bot, peer],
+                    "INSERT INTO server_allowances(bot,peer,environment) SELECT bot,peer,environment FROM server_introductions WHERE message=? ON CONFLICT(bot,peer) DO UPDATE SET environment=excluded.environment",
+                    [&message],
                 )?;
             }
             tx.execute(
@@ -221,14 +221,48 @@ impl Devices {
         Ok(json!({"bot":bot,"serverKeys":keys}))
     }
 
-    pub(crate) fn set_allowance(&self, bot: Uuid, peer: &str, allowed: bool) -> Result<Value> {
-        let sql = if allowed {
-            "INSERT OR IGNORE INTO server_allowances(bot,peer) VALUES(?,?)"
+    pub(crate) fn allowed_servers(
+        &self,
+        bot: Uuid,
+        environments: &std::collections::BTreeMap<String, orca_workspace::Environment>,
+    ) -> Result<Value> {
+        let mut query = self.0.prepare("SELECT peer,coalesce(environment,(SELECT i.environment FROM server_introductions i WHERE i.bot=a.bot AND i.peer=a.peer ORDER BY i.rowid DESC LIMIT 1)) FROM server_allowances a WHERE bot=? ORDER BY peer LIMIT 10001")?;
+        let mut rows = query.query([bot.to_string()])?;
+        let mut servers = Vec::new();
+        while let Some(row) = rows.next()? {
+            ensure!(servers.len() < 10000, "Too many allowed servers");
+            let peer: String = row.get(0)?;
+            let saved: Option<String> = row.get(1)?;
+            let current = saved
+                .as_ref()
+                .filter(|name| environments.get(*name).is_some_and(|e| e.host_key == peer))
+                .or_else(|| {
+                    environments
+                        .iter()
+                        .find(|(_, e)| e.host_key == peer)
+                        .map(|(name, _)| name)
+                });
+            servers.push(json!({"serverKey":peer,"environmentId":current.or(saved.as_ref()), "serverName":current}));
+        }
+        Ok(json!({"servers":servers}))
+    }
+
+    pub(crate) fn set_allowance(
+        &self,
+        bot: Uuid,
+        peer: &str,
+        environment: Option<&str>,
+    ) -> Result<Value> {
+        let id = bot.to_string();
+        if let Some(name) = environment {
+            self.0.execute("INSERT INTO server_allowances(bot,peer,environment) VALUES(?,?,?) ON CONFLICT(bot,peer) DO UPDATE SET environment=excluded.environment", params![id, peer, name])?;
         } else {
-            "DELETE FROM server_allowances WHERE bot=? AND peer=?"
-        };
-        self.0.execute(sql, params![bot.to_string(), peer])?;
-        Ok(json!({"bot":bot,"serverKey":peer,"allowed":allowed}))
+            self.0.execute(
+                "DELETE FROM server_allowances WHERE bot=? AND peer=?",
+                params![id, peer],
+            )?;
+        }
+        Ok(json!({"bot":bot,"serverKey":peer,"allowed":environment.is_some()}))
     }
 }
 
@@ -236,6 +270,35 @@ impl Devices {
 mod tests {
     use super::*;
 
+    #[test]
+    fn legacy_allowances_keep_their_key_across_database_upgrade() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("identity.db");
+        let bot = Uuid::new_v4();
+        // Use the usual owner-only database creation before restoring the original two-column table.
+        let devices = Devices::open(Some(&path))?;
+        devices.0.execute_batch("DROP TABLE server_allowances; CREATE TABLE server_allowances(bot TEXT NOT NULL,peer TEXT NOT NULL,PRIMARY KEY(bot,peer));")?;
+        devices.0.execute(
+            "INSERT INTO server_allowances VALUES(?,?)",
+            params![bot.to_string(), "known-key"],
+        )?;
+        drop(devices);
+        let migrated = Devices::open(Some(&path))?;
+        assert_eq!(
+            migrated.allowances(bot)?["serverKeys"],
+            json!(["known-key"])
+        );
+        assert_eq!(
+            migrated.allowed_servers(bot, &Default::default())?["servers"],
+            json!([{"serverKey":"known-key","serverName":null,"environmentId":null}])
+        );
+        migrated.set_allowance(bot, "known-key", Some("saved"))?;
+        assert_eq!(
+            migrated.allowed_servers(bot, &Default::default())?["servers"][0]["environmentId"],
+            "saved"
+        );
+        Ok(())
+    }
     #[test]
     fn full_pending_inbox_allows_retries_and_reopens_after_a_decision() -> Result<()> {
         let mut devices = Devices::open(None)?;

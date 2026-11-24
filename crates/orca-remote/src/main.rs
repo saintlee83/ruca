@@ -212,6 +212,25 @@ enum Action {
     /// Read aggregate OS resources and the headless process's memory history.
     #[command(visible_alias = "diagnostics-memory")]
     HostMemory,
+    /// List the peers allowed to send requests to this local bot.
+    ServerAllowances {
+        #[arg(long)]
+        bot: uuid::Uuid,
+    },
+    /// Preapprove a host-selected peer for a host-selected bot.
+    ServerAllow {
+        #[arg(long)]
+        bot: uuid::Uuid,
+        #[arg(long = "peer")]
+        environment: String,
+    },
+    /// Revoke a host-selected server key for this local bot.
+    ServerDisallow {
+        #[arg(long)]
+        bot: uuid::Uuid,
+        #[arg(long)]
+        server_key: String,
+    },
     /// Read incoming requests waiting for a decision on the approved bots.
     ServerAsks {
         #[arg(long)]
@@ -1338,6 +1357,13 @@ async fn run(cli: Cli) -> Result<bool> {
             length,
             snapshot,
         },
+        Action::ServerAllowances { bot } => RuntimeRequest::ServerAllowances { bot },
+        Action::ServerAllow { bot, environment } => {
+            RuntimeRequest::ServerAllow { bot, environment }
+        }
+        Action::ServerDisallow { bot, server_key } => {
+            RuntimeRequest::ServerDisallow { bot, server_key }
+        }
         Action::ServerAsks { bot } => RuntimeRequest::ServerAsks { bot },
         Action::ServerAskDecide { message, decision } => {
             RuntimeRequest::ServerAskDecide { message, decision }

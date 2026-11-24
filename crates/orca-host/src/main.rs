@@ -179,6 +179,12 @@ struct Args {
     /// Allow the paired runtime to save the private issue command text for this primary project.
     #[arg(long, value_name = "PROJECT")]
     edit_issue_command: Vec<PathBuf>,
+    /// Share the list of allowed peer servers for this local bot.
+    #[arg(long, value_name = "BOT_ID")]
+    share_server_allowances: Vec<uuid::Uuid>,
+    /// Let a paired runtime preapprove or revoke this one peer for this one bot.
+    #[arg(long, num_args = 2, value_names = ["BOT_ID", "ENVIRONMENT"], action=clap::ArgAction::Append)]
+    edit_server_allowance: Vec<String>,
     /// Share incoming requests waiting for a decision for this local bot.
     #[arg(long, value_name = "BOT_ID")]
     share_server_asks: Vec<uuid::Uuid>,
@@ -352,6 +358,8 @@ struct Host {
     github_merge_queue: repo_settings::github::CheckGrants,
     issue_commands: repo_settings::Grants,
     issue_edits: repo_settings::Grants,
+    share_server_allowances: Vec<uuid::Uuid>,
+    server_allowance_edits: Vec<introductions::allowances::Edit>,
     share_server_asks: Vec<uuid::Uuid>,
     decide_server_asks: Vec<uuid::Uuid>,
     receive_chat_attachments: Vec<uuid::Uuid>,
@@ -989,6 +997,17 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 }
                 if matches!(
                     method.as_str(),
+                    "pairedServerAsks.allowances"
+                        | "pairedServerAsks.allow"
+                        | "pairedServerAsks.disallow"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return introductions::allowances::query(&worker, &method, params);
+                }
+                if matches!(
+                    method.as_str(),
                     "pairedServerAsks.list" | "pairedServerAsks.decide"
                 ) {
                     if caller.is_some() {
@@ -1371,6 +1390,18 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         caps.push(json!("pairedServerAsks.list.v1"));
                         if !worker.decide_server_asks.is_empty() {
                             caps.push(json!("pairedServerAsks.decide.v1"));
+                        }
+                    }
+                    if result["deviceScope"] == "runtime" {
+                        let caps = result["capabilities"].as_array_mut().unwrap();
+                        if !worker.share_server_allowances.is_empty() {
+                            caps.push(json!("pairedServerAsks.allowances.v1"));
+                        }
+                        if !worker.server_allowance_edits.is_empty() {
+                            caps.extend([
+                                json!("pairedServerAsks.allow.v1"),
+                                json!("pairedServerAsks.disallow.v1"),
+                            ]);
                         }
                     }
                     if worker.github_field_options.enabled() && result["deviceScope"] == "runtime" {
@@ -1801,15 +1832,27 @@ async fn serve_host(
         credentials,
     )?;
     let terminal_stops = shares::Shares::open(&store, &args.stop_terminals)?;
-    if !args.share_server_asks.is_empty() || !args.decide_server_asks.is_empty() {
+    let server_allowance_edits = introductions::allowances::Edit::open(
+        &store,
+        &args.edit_server_allowance,
+        &key.public_key,
+    )?;
+    if !args.share_server_allowances.is_empty()
+        || !args.share_server_asks.is_empty()
+        || !args.decide_server_asks.is_empty()
+    {
         ensure!(
-            args.share_server_asks.len() + args.decide_server_asks.len() <= 128,
+            args.share_server_allowances.len()
+                + args.share_server_asks.len()
+                + args.decide_server_asks.len()
+                <= 128,
             "Select at most 128 bot grants for incoming server requests"
         );
         let chats = orca_sessions::Store::at(store.profile_dir())?.chats()?;
         for id in args
-            .share_server_asks
+            .share_server_allowances
             .iter()
+            .chain(&args.share_server_asks)
             .chain(&args.decide_server_asks)
         {
             chats
@@ -1855,6 +1898,8 @@ async fn serve_host(
         github_checks,
         issue_commands,
         issue_edits,
+        share_server_allowances: args.share_server_allowances,
+        server_allowance_edits,
         share_server_asks: args.share_server_asks,
         decide_server_asks: args.decide_server_asks,
         receive_chat_attachments: args.receive_chat_attachments,
