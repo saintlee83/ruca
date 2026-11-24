@@ -414,6 +414,9 @@ enum Worktree {
     PreviewRemoval {
         #[arg(long)]
         worktree: PathBuf,
+        /// Return the physical linked checkouts under this path, deepest first.
+        #[arg(long)]
+        nested: bool,
     },
     /// Remove a clean linked checkout with the exact reviewed HEAD, retaining its Git branch.
     Remove {
@@ -1096,9 +1099,13 @@ fn run(cli: Cli) -> io::Result<i32> {
             store.set_parent(&p, &w.path, par.as_deref())?;
             print(cli.json, "worktree", &w, [w.path.display()])?;
         }
-        Command::Worktree(Worktree::PreviewRemoval { worktree }) => {
+        Command::Worktree(Worktree::PreviewRemoval { worktree, nested }) => {
             let (p, w) = resolve_workspace(&store, &worktree)?;
-            let plan = store.preview_removal(&p, &w.path)?;
+            let plan = if nested {
+                json!(store.preview_nested_removal(&p, &w.path)?)
+            } else {
+                json!(store.preview_removal(&p, &w.path)?)
+            };
             print(
                 cli.json,
                 "removal",

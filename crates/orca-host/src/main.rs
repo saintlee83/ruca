@@ -10,6 +10,7 @@ mod hosted_account;
 mod introductions;
 mod jira;
 mod memory;
+mod nested_worktrees;
 mod peer_box;
 mod peer_mail;
 mod relay;
@@ -120,6 +121,9 @@ struct Args {
     /// Share physical memory, CPU load and this headless host's resident memory history.
     #[arg(long)]
     share_runtime_memory: bool,
+    /// Permit listing the physically nested Git checkouts under this linked worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    share_worktree_removal_preview: Vec<PathBuf>,
     /// Permit runtime credentials to inspect setup suggestions, default Git base and sparse presets for this registered primary project.
     #[arg(long, value_name = "PROJECT")]
     share_repo_settings: Vec<PathBuf>,
@@ -297,6 +301,7 @@ struct Host {
     sparse_edits: repo_settings::Grants,
     base_edits: repo_settings::Grants,
     diagnostics: shares::Shares,
+    removal_previews: nested_worktrees::Previews,
     memory: Option<Mutex<memory::Memory>>,
     share_host_targets: bool,
     share_host_diagnostics: bool,
@@ -919,6 +924,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         [&worker.files, &worker.edits],
                     );
                 }
+                if method == "worktree.previewNestedRemoval" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.removal_previews.query(&worker.store, &params);
+                }
                 if method == "environment.doctor" {
                     if caller.is_some() || worker.diagnostics.is_empty() {
                         return Err(shares::DENIED);
@@ -1451,6 +1462,8 @@ async fn serve_host(
     ];
     let watches = files::watch::Grants::open(&store, &args.watch_files, credentials)?;
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
+    let removal_previews =
+        nested_worktrees::Previews::open(&store, &args.share_worktree_removal_preview)?;
     files::validate_edits(&diagnostics.0, &store, credentials)?;
     let mut hook_paths = args.share_repo_hooks;
     hook_paths.extend_from_slice(&args.share_repo_hook_sources);
@@ -1570,6 +1583,7 @@ async fn serve_host(
             .then(memory::Memory::new)
             .transpose()?,
         diagnostics,
+        removal_previews,
         share_references: args.share_references,
         share_reference_origins: args.share_reference_origins,
         persistent_identity: args.identity_file.is_some(),

@@ -117,6 +117,11 @@ enum Action {
     FolderCreate(orca_remote::FolderCreateArgs),
     Projects,
     ProjectSetups,
+    /// Preview the checkouts beneath an approved linked Git worktree, deepest first.
+    WorktreePreviewNestedRemoval {
+        #[arg(long)]
+        worktree: String,
+    },
     /// Show the operating system of this authenticated runtime.
     HostPlatform,
     /// Read aggregate OS resources and the headless process's memory history.
@@ -1143,6 +1148,9 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::RemoteTerminalCapabilities { target }
         }
         Action::SshAgents { target } => RuntimeRequest::RemoteAgents { target },
+        Action::WorktreePreviewNestedRemoval { worktree } => {
+            RuntimeRequest::PreviewNestedRemoval { worktree }
+        }
         Action::SshRemove { target } => RuntimeRequest::SshRemove { target },
         Action::SshUpdateLabel {
             target,

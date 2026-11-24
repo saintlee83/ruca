@@ -883,3 +883,79 @@ mod hook_inspection;
 
 #[path = "git/hook_sources.rs"]
 mod hook_sources;
+
+#[tokio::test]
+async fn linked_checkout_removal_preview_is_deepest_first_and_grants_no_deletion() -> Result<()> {
+    let tmp = tempdir()?;
+    let dir = tmp.path().canonicalize()?;
+    let profile = dir.join("profile");
+    let primary = dir.join("primary");
+    let parent = dir.join("parent");
+    let nested = parent.join("nested");
+    let unrelated = dir.join("parent2");
+    fs::create_dir(&primary)?;
+    git(&primary, &["init", "-q", "-b", "main"])?;
+    git(
+        &primary,
+        &[
+            "-c",
+            "user.name=QA",
+            "-c",
+            "user.email=qa@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+            "--allow-empty",
+        ],
+    )?;
+    let head = git(&primary, &["rev-parse", "HEAD"])?;
+    for (name, path) in [
+        ("parent", &parent),
+        ("child", &nested),
+        ("other", &unrelated),
+    ] {
+        git(
+            &primary,
+            &["worktree", "add", "-qb", name, path.to_str().unwrap()],
+        )?;
+    }
+    let store = Store::new(profile.clone());
+    store.add_as(&primary, ProjectKind::Git)?;
+    let link = dir.join("link");
+    let mobile = dir.join("mobile");
+    let _host = start_with(
+        &profile,
+        &parent,
+        &link,
+        &mobile,
+        &["--share-worktree-removal-preview"],
+    )?;
+    let call = |p: &Path| {
+        inspect(
+            Offer::read_file(&link).unwrap(),
+            RuntimeRequest::PreviewNestedRemoval {
+                worktree: p.display().to_string(),
+            },
+        )
+    };
+    let rows = call(&parent).await?;
+    assert_eq!(
+        rows["result"],
+        json!([
+            {"path":nested,"branch":"refs/heads/child","head":head,"isBare":false,"isMainWorktree":false},
+            {"path":parent,"branch":"refs/heads/parent","head":head,"isBare":false,"isMainWorktree":false}
+        ])
+    );
+    assert_eq!(
+        call(&unrelated).await?["error"]["code"],
+        "permission_denied"
+    );
+    git(&primary, &["worktree", "lock", nested.to_str().unwrap()])?;
+    assert_eq!(call(&parent).await?["error"]["code"], "preview_unavailable");
+    git(&primary, &["worktree", "unlock", nested.to_str().unwrap()])?;
+    store.remove(&primary)?;
+    store.add_as(&primary, ProjectKind::Git)?;
+    assert_eq!(call(&parent).await?["error"]["code"], "permission_denied");
+    assert!(parent.is_dir() && nested.is_dir() && unrelated.is_dir());
+    Ok(())
+}

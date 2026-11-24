@@ -20,6 +20,15 @@ pub struct Removal {
     pub locked: bool,
     pub pinned: bool,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NestedCheckout {
+    path: PathBuf,
+    head: String,
+    branch: String,
+    is_bare: bool,
+    is_main_worktree: bool,
+}
 impl Store {
     pub fn lineage(&self, project: &Project) -> io::Result<BTreeMap<PathBuf, PathBuf>> {
         let c = self.catalog()?;
@@ -98,12 +107,7 @@ impl Store {
         }
         let profile = crate::canonical_path(self.profile_dir())?;
         let dirty_or_ignored = has_local_files(path)?;
-        let git_lock = git::checked(
-            git::git(path)
-                .args(["rev-parse", "--git-path", "locked"])
-                .output()?,
-        )?;
-        let locked = path.join(git::git_line(&git_lock)?).try_exists()?;
+        let locked = locked(path)?;
         let pinned = c
             .metadata
             .get(&p.path)
@@ -129,6 +133,73 @@ impl Store {
     }
     pub fn preview_removal(&self, p: &Project, path: &Path) -> io::Result<Removal> {
         self.removal(&self.catalog()?, p, path)
+    }
+    /// Physical Git registrations under the selected linked checkout, deepest first.
+    pub fn preview_nested_removal(
+        &self,
+        project: &Project,
+        path: &Path,
+    ) -> io::Result<Vec<NestedCheckout>> {
+        let catalog = self.catalog()?;
+        let p = &catalog.projects[project_index(&catalog.projects, &project.path)?];
+        let path = crate::canonical_path(path)?;
+        if p.kind != ProjectKind::Git
+            || p.path.starts_with(&path)
+            || crate::canonical_path(self.profile_dir())?.starts_with(&path)
+            || dirs::home_dir()
+                .and_then(|p| crate::canonical_path(&p).ok())
+                .is_none_or(|home| home.starts_with(&path))
+            || catalog
+                .projects
+                .iter()
+                .any(|other| other.path.starts_with(&path))
+        {
+            return Err(invalid(
+                "Choose a linked Git worktree outside protected directories",
+            ));
+        }
+        let mut rows: Vec<_> = workspaces(p)?
+            .into_iter()
+            .filter(|w| w.path.starts_with(&path))
+            .collect();
+        if !rows.iter().any(|w| w.path == path) || rows.len() > 256 {
+            return Err(invalid(
+                "Choose a registered worktree with at most 255 nested worktrees",
+            ));
+        }
+        for row in &rows {
+            if row.is_main
+                || git::root(&row.path)?
+                    .and_then(|r| git::primary_root(r).ok())
+                    .as_ref()
+                    != Some(&p.path)
+                || locked(&row.path)?
+            {
+                return Err(invalid(
+                    "The plan includes a locked or unavailable worktree",
+                ));
+            }
+        }
+        rows.sort_by(|a, b| {
+            b.path
+                .components()
+                .count()
+                .cmp(&a.path.components().count())
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        Ok(rows
+            .into_iter()
+            .map(|row| NestedCheckout {
+                path: row.path,
+                head: row.head.unwrap_or_default(),
+                branch: row
+                    .branch
+                    .map(|b| format!("refs/heads/{b}"))
+                    .unwrap_or_default(),
+                is_bare: false,
+                is_main_worktree: false,
+            })
+            .collect())
     }
     pub fn remove_linked_worktree(
         &self,
@@ -167,6 +238,15 @@ impl Store {
             Ok(plan)
         })
     }
+}
+
+fn locked(path: &Path) -> io::Result<bool> {
+    let git_lock = git::checked(
+        git::git(path)
+            .args(["rev-parse", "--git-path", "locked"])
+            .output()?,
+    )?;
+    path.join(git::git_line(&git_lock)?).try_exists()
 }
 
 fn has_local_files(path: &Path) -> io::Result<bool> {
