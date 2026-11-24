@@ -2006,3 +2006,58 @@ async fn desktop_account_declarations_follow_the_control_socket_and_persist_only
     assert_eq!(owner()?[0]["account"], first);
     Ok(())
 }
+
+#[tokio::test]
+async fn review_creation_is_not_inherited_from_github_reads_or_mobile_pairing() -> Result<()> {
+    use orca_transport::offer::ParsedOffer;
+    use serde_json::json;
+    let tmp = tempdir()?;
+    let path = tmp.path().join("checkout");
+    fs::create_dir_all(&path)?;
+    for args in [
+        vec!["init", "-q"],
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/stack.git",
+        ],
+    ] {
+        anyhow::ensure!(
+            Command::new("git")
+                .current_dir(&path)
+                .args(args)
+                .status()?
+                .success()
+        );
+    }
+    let home = tmp.path().join("profile");
+    Store::new(home.clone()).add(&path)?;
+    let runtime = home.join("runtime");
+    let phone = home.join("phone");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &runtime,
+        Some(&phone),
+        false,
+        &[("--share-github-checks", &path)],
+    )?;
+    let mut owner = peer::Peer::open(&runtime).await?;
+    let mut mobile = peer::Peer::authenticate(
+        ParsedOffer::read_for(fs::File::open(&phone)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let params = json!({"repo":path,"provider":"github","base":"parent","head":"child","title":"Safe fixture"});
+    for peer in [&mut owner, &mut mobile] {
+        assert_eq!(
+            peer.call("hostedReview.createStacked", params.clone())
+                .await?["error"]["code"],
+            "permission_denied"
+        );
+        let caps = peer.call("runtime.describe", json!({})).await?;
+        assert!(!caps.to_string().contains("hostedReview.createStacked.v1"));
+    }
+    Ok(())
+}

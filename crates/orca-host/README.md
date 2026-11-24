@@ -1255,7 +1255,7 @@ Generated names are reserved before Git runs. Clean failures that leave neither 
 
 ### 페어링으로 GitHub 스택에 자식 PR 추가
 
-`ruca-host serve --create-hosted-review-stacks /path/to/checkout ...`은 데스크톱 자격을 가진 클라이언트에 해당 체크아웃의 `hostedReview.createStacked` 쓰기를 허용합니다. 워크트리마다 플래그를 반복합니다. 시작할 때 직접 설정된 GitHub.com origin, 저장소별로 선택한 계정과 숫자 저장소 ID를 확인합니다. 이 플래그를 선택하면 호스트 시작 시 GitHub 접속과 해당 계정의 토큰이 필요합니다. 모바일 초대나 기존 GitHub 조회 권한은 이 쓰기 권한을 부여하지 않습니다.
+`ruca-host --pairing-file runtime.link --create-hosted-review-stacks /path/to/checkout`은 데스크톱 자격을 가진 클라이언트에 해당 체크아웃의 `hostedReview.createStacked` 쓰기를 허용합니다. 워크트리마다 플래그를 반복합니다. 시작할 때 직접 설정된 GitHub.com origin, 저장소별로 선택한 계정과 숫자 저장소 ID를 확인합니다. 이 플래그를 선택하면 호스트 시작 시 GitHub 접속과 해당 계정의 토큰이 필요합니다. 모바일 초대나 기존 GitHub 조회 권한은 이 쓰기 권한을 부여하지 않습니다.
 
 ```sh
 ruca-remote --pairing-file runtime.link hosted-review-create-stacked \
