@@ -82,6 +82,13 @@ impl Cache {
 }
 fn branch_oid(t: &Target, repo: &Repository, name: &str) -> Result<String, Fault> {
     let refs = Refs::open(repo.object_format(), t.pin.common_dir()?).map_err(|_| DENIED)?;
+    if name == "HEAD" {
+        return ref_file(&t.pin.admin_dir()?, "HEAD", 2048)
+            .map_err(|_| DENIED)?
+            .and_then(|s| refs.oid(s.trim()))
+            .map(|v| v.to_string())
+            .ok_or(DENIED);
+    }
     refs.read(&format!("refs/heads/{name}"))
         .map_err(|_| DENIED)?
         .and_then(|s| refs.oid(&s))
@@ -148,7 +155,11 @@ impl Grants {
         {
             return Err(INVALID);
         }
-        let name = normalized(&p.branch, false)?;
+        let name = if p.branch == "HEAD" {
+            p.branch.clone()
+        } else {
+            normalized(&p.branch, false)?
+        };
         let source = self.target(&p.repo, None)?;
         let repo = source.actual(store)?;
         let oid = branch_oid(source, &repo, &name)?;
@@ -255,19 +266,7 @@ impl Grants {
             name: &name,
             oid: &oid,
         };
-        let review = target
-            .auth
-            .branch_review(&b, &hints, |needle, tip| {
-                let format = repo.object_format();
-                let (Ok(start), Ok(needle)) = (
-                    Oid::from_str_ext(tip, format),
-                    Oid::from_str_ext(needle, format),
-                ) else {
-                    return false;
-                };
-                super::single::reaches(&repo, start, needle).ok().flatten() == Some(true)
-            })
-            .map_err(|_| FAILED)?;
+        let review = target.auth.branch_review(&b, &hints).map_err(|_| FAILED)?;
         if cross
             && source
                 .auth

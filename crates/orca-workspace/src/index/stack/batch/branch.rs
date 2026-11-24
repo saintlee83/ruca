@@ -21,6 +21,9 @@ impl Grant {
         }
     }
     pub fn direct_parent(&self, expected: u64) -> io::Result<Option<u64>> {
+        self.project_meta(expected).map(|m| m.0)
+    }
+    fn project_meta(&self, expected: u64) -> io::Result<(Option<u64>, Option<String>)> {
         let (meta, key, slug) = match &self.0 {
             Forge::Github(a) => (a.json(&[], &[], None)?, "parent", "full_name"),
             Forge::Gitlab(a) => (
@@ -36,11 +39,16 @@ impl Grant {
         {
             return Err(invalid("Approved source project changed"));
         }
-        if meta[key].is_null() {
-            Ok(None)
+        let parent = if meta[key].is_null() {
+            None
         } else {
-            positive(&meta[key]["id"]).map(Some)
-        }
+            Some(positive(&meta[key]["id"])?)
+        };
+        let default = meta["default_branch"]
+            .as_str()
+            .filter(|v| v.len() <= 1024 && !v.is_empty())
+            .map(str::to_owned);
+        Ok((parent, default))
     }
     fn branch_list(&self, b: &BranchIdentity<'_>, merged: bool) -> io::Result<Value> {
         match &self.0 {
@@ -67,7 +75,7 @@ impl Grant {
                 &["merge_requests"],
                 &[
                     ("source_branch", b.name),
-                    ("state", if merged { "merged" } else { "opened" }),
+                    ("state", if merged { "all" } else { "opened" }),
                     ("scope", "all"),
                     ("order_by", "updated_at"),
                     ("sort", "desc"),
@@ -112,13 +120,14 @@ impl Grant {
             Forge::Github(_) => {
                 row["head"]["repo"]["id"] == b.source_id
                     && row["base"]["repo"]["id"] == b.target_id
-                    && row["head"]["ref"] == b.name
+                    && (row["head"]["ref"] == b.name
+                        || b.name == "HEAD" && row["head"]["sha"] == b.oid)
             }
             Forge::Gitlab(_) => {
                 row["source_project_id"] == b.source_id
                     && row["target_project_id"] == b.target_id
                     && row["project_id"] == b.target_id
-                    && row["source_branch"] == b.name
+                    && (row["source_branch"] == b.name || b.name == "HEAD" && row["sha"] == b.oid)
             }
         }
     }
@@ -238,13 +247,59 @@ impl Grant {
         }
         Ok(out)
     }
+    fn contains(&self, b: &BranchIdentity<'_>, review: &Value, n: u64) -> io::Result<bool> {
+        let number = n.to_string();
+        let mut found = false;
+        for page in 1..=10 {
+            let index = page.to_string();
+            let q = [("per_page", "100"), ("page", &index)];
+            let (data, key) = match &self.0 {
+                Forge::Github(a) => (a.json(&["pulls", &number, "commits"], &q, None)?, "sha"),
+                Forge::Gitlab(a) => (a.get(&["merge_requests", &number, "commits"], &q)?, "id"),
+            };
+            let rows = data
+                .as_array()
+                .filter(|r| r.len() <= 100)
+                .ok_or_else(|| invalid("Invalid review commit page"))?;
+            for row in rows {
+                let oid = row[key]
+                    .as_str()
+                    .filter(|s| github::checks::valid_check_head(s))
+                    .ok_or_else(|| invalid("Invalid review commit identity"))?;
+                found |= oid == b.oid;
+            }
+            if found || rows.len() < 100 {
+                let row = self
+                    .branch_detail(n)?
+                    .ok_or_else(|| invalid("Review changed during membership lookup"))?;
+                let sha = if self.provider() == "github" {
+                    &row["head"]["sha"]
+                } else {
+                    &row["sha"]
+                };
+                if !self.belongs(&row, b)
+                    || self.review_number(&row)? != n
+                    || sha != &review["headSha"]
+                {
+                    return Err(invalid(
+                        "Review head or source changed during membership lookup",
+                    ));
+                }
+                if !found
+                    && self.provider() == "github"
+                    && row["commits"].as_u64().is_some_and(|c| c > 250)
+                {
+                    return Err(invalid(
+                        "Commit membership exceeds the GitHub pull request endpoint's limit",
+                    ));
+                }
+                return Ok(found);
+            }
+        }
+        Err(invalid("Commit membership exceeds the bounded lookup"))
+    }
     /// Fetch an explicit link first. A speculative fallback never overrides an open branch review.
-    pub fn branch_review(
-        &self,
-        b: &BranchIdentity<'_>,
-        hints: &Hints,
-        contains: impl Fn(&str, &str) -> bool,
-    ) -> io::Result<Value> {
+    pub fn branch_review(&self, b: &BranchIdentity<'_>, hints: &Hints) -> io::Result<Value> {
         if self.repository_id()? != b.target_id {
             return Err(invalid("Approved target repository changed"));
         }
@@ -266,13 +321,17 @@ impl Grant {
         if let Some(n) = hints.linked {
             return detail(n, false).map(|o| o.unwrap_or(Value::Null));
         }
+        if b.name == "HEAD" {
+            return match hints.fallback {
+                Some(n) => detail(n, false).map(|v| v.unwrap_or(Value::Null)),
+                None => Ok(Value::Null),
+            };
+        }
         for merged in [false, true] {
             if merged
                 && let Some(n) = hints.fallback
                 && let Some(v) = detail(n, false)?
-                && (v["state"] != "merged"
-                    || v["headSha"] == b.oid
-                    || contains(b.oid, v["headSha"].as_str().unwrap_or("")))
+                && (v["state"] != "merged" || v["headSha"] == b.oid || self.contains(b, &v, n)?)
             {
                 return Ok(v);
             }
@@ -281,12 +340,7 @@ impl Grant {
                 .as_array()
                 .filter(|v| v.len() <= 30)
                 .ok_or_else(|| invalid("Invalid branch review page"))?;
-            let mut hits = rows.iter().filter(|v| self.belongs(v, b)).filter(|v| {
-                !merged
-                    || self.provider() != "github"
-                    || v["merged_at"].is_string()
-                    || v["merged"] == true
-            });
+            let mut hits = rows.iter().filter(|v| self.belongs(v, b));
             if let Some(row) = hits.next() {
                 if !merged && hits.next().is_some() {
                     return Err(invalid(
@@ -298,11 +352,19 @@ impl Grant {
                     return Err(invalid("Review changed during lookup"));
                 };
                 if merged {
-                    if v["state"] != "merged" {
-                        return Err(invalid("Merged review changed state"));
+                    if v["state"] != "merged" && v["state"] != "closed" {
+                        return Err(invalid("Inactive review changed state"));
                     }
-                    if v["headSha"] != b.oid {
-                        if !contains(b.oid, v["headSha"].as_str().unwrap_or("")) {
+                    let default = b
+                        .source
+                        .project_meta(b.source_id)?
+                        .1
+                        .ok_or_else(|| invalid("Unknown default branch for inactive review"))?;
+                    if default == b.name {
+                        return Ok(Value::Null);
+                    }
+                    if v["state"] == "merged" && v["headSha"] != b.oid {
+                        if !self.contains(b, &v, n)? {
                             return Ok(Value::Null);
                         }
                         if self.provider() == "github" {
