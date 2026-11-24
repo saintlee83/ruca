@@ -287,6 +287,18 @@ Plain folders return empty lists, a null base and zero remotes. On Windows, shar
 
 The host records a private identifier for the current registration when the owner starts it with this flag. Reading settings leaves the profile untouched. Archiving a project or replacing its directory blocks access. Removing and re-registering the same path requires a new host grant. Linked checkouts, unshared projects and mobile devices have no access through this grant. File reads, Git history and changes to owner settings have separate permissions.
 
+## Read a paired project's PR merge queue
+
+Enable `--share-github-merge-queue PROJECT` for each registered primary Git checkout. A paired desktop with the host's runtime credential can then read the selected PR's branch queue policy and current entry. Check listings and check details have separate grants. The host verifies the active registration, checkout, Git origin and bound GitHub account before and after each provider call sequence.
+
+```sh
+ruca-host --pairing-file /private/queue.link --share-github-merge-queue /work/example
+ruca-remote --pairing-file /private/queue.link github-pr-merge-queue --repo name:example --pr-number 42
+ruca-remote --environment build github-pr-merge-queue --repo name:example --pr-number 42 --head-sha "$PR_HEAD_SHA" --pr-repo git.example.org:8443/owner/example
+```
+
+`github.prMergeQueueStatus` is a Ruca read-only extension advertised as `github.prMergeQueueStatus.v1`. It takes `repo` and `prNumber`, plus optional `headSha` and `prRepo`. It reads the selected PR from its registered GitHub repository and queries its current base branch. Desktop direct and SSH routes use the same grant. Signed-in mobile devices and the check-only grants have no access. The host allows one queue request at a time per approved project and bounds the provider operation to 25 seconds. The CLI guide describes the returned branch policy, nullable queue entry and incomplete rule coverage. [Owner queue command](../orca-cli/README.md)
+
 ## List GitHub PR checks for a paired project
 
 Use `--share-github-checks PROJECT` to let a paired desktop read PR check rows for one registered primary checkout. Repeat the flag for each project you choose. Checking annotations or logs requires its own `--share-github-check-details PROJECT` grant. Each grant binds the project's registration, root, direct GitHub origin and selected account. GitHub Enterprise grants also bind the account’s HTTPS instance and optional log storage authority, including their ports. The host verifies that binding again before returning data. Mobile credentials cannot use either grant.

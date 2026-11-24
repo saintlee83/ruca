@@ -169,6 +169,16 @@ ruca pr check-details 42 --worktree /work/example --check-run 123 --json
 
 
 
+선택한 PR의 병합 대기열 상태는 다음과 같이 조회합니다.
+
+```sh
+ruca pr merge-queue 42 --worktree /work/example --commit "$PR_HEAD_SHA" --json
+```
+
+GitHub.com과 Enterprise Server에서 선택한 계정에 PR·기준 브랜치의 읽기 권한이 필요합니다. Ruca는 먼저 PR 번호와 기준 저장소·브랜치·head를 확인한 뒤 고정 GraphQL 조회에 그 값을 넘깁니다. 두 응답 사이에 PR 대상이나 head가 바뀌면 조회가 실패합니다. 결과의 `mergeQueueRequired`는 기준 브랜치에 대기열 또는 적용 중인 `MERGE_QUEUE` 규칙이 있으면 `true`입니다. 대기열이 없고 모든 규칙을 확인하면 `false`, 조회한 처음 50개 규칙이나 브랜치 정보로 판단할 수 없으면 `null`입니다. `autoMergeAllowed`, `autoMergeEnabled`, `mergeStateStatus`도 함께 표시합니다. [원본 브랜치 정책 판정](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/github/client/detect/repository-merge-metadata.ts) · [원본 PR 정보 형식](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/github/pull-requests/pull-request-types.ts)
+
+`mergeQueueEntry`는 그 PR이 대기열에 있을 때 GitHub가 보고한 상태·순번·등록 시각·예상 대기 시간(초)을 담습니다. 대기열에 없는 PR은 `null`입니다. 서버가 GraphQL 필드를 지원하지 않거나 접근을 거부하면 호출은 실패합니다. [GitHub 병합 대기열 필드](https://docs.github.com/en/graphql/reference/pulls#mergequeueentry) · [GHES GraphQL 엔드포인트](https://docs.github.com/en/enterprise-server@3.20/graphql/guides/forming-calls-with-graphql#the-graphql-endpoint)
+
 PR 리뷰어는 GitHub 사용자 이름과 팀 슬러그로 추가하거나 해제합니다. 스레드와 반응에는 GitHub GraphQL 노드 ID를 전달합니다. CLI가 해당 노드의 PR을 확인한 뒤 변경합니다. 실패한 체크를 다시 실행할 때는 PR의 현재 head SHA와 같은 체크 스위트를 가진 워크플로를 선택합니다. 여러 잡이 같은 워크플로에 속하면 요청은 한 번입니다. 일부 재실행만 접수되면 오류에 그 목록이 표시됩니다. [GitHub 리뷰 요청 API](https://docs.github.com/en/rest/pulls/review-requests) · [GitHub Actions 재실행 API](https://docs.github.com/en/rest/actions/workflow-runs)
 
 ```sh
