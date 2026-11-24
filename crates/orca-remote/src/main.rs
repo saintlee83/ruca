@@ -284,8 +284,10 @@ enum Action {
     },
     /// List agent IDs available on the host's PATH.
     HostAgents {
-        #[arg(long)]
+        #[arg(long, conflicts_with_all=["worktree_id","repo_id","worktree_host_id"])]
         refresh: bool,
+        #[command(flatten)]
+        scope: orca_remote::AgentScope,
     },
     /// Resolve the launcher's execution host and workspace kind for an approved repository.
     ProjectLaunchContext {
@@ -294,12 +296,8 @@ enum Action {
     },
     /// List installed agent IDs and the owner's picker preferences on the selected host.
     InstalledAgents {
-        #[arg(long, allow_hyphen_values = true)]
-        worktree_id: Option<String>,
-        #[arg(long, allow_hyphen_values = true)]
-        repo_id: Option<String>,
-        #[arg(long, requires = "worktree_id")]
-        worktree_host_id: Option<String>,
+        #[command(flatten)]
+        scope: orca_remote::AgentScope,
     },
     /// Check PowerShell 7 availability on the paired Windows host.
     HostPwshAvailable,
@@ -1542,16 +1540,16 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::SessionTitles { agent, ids } => RuntimeRequest::SessionTitles { agent, ids },
         Action::BrowseServerDir { path } => RuntimeRequest::BrowseServerDir { path },
         Action::EnvironmentDoctor { path } => RuntimeRequest::EnvironmentDoctor { path },
-        Action::HostAgents { refresh } => RuntimeRequest::DetectAgents { refresh },
+        Action::HostAgents { refresh: true, .. } => RuntimeRequest::DetectAgents { refresh: true },
+        Action::HostAgents {
+            refresh: false,
+            scope,
+        } => RuntimeRequest::DetectWorkspaceAgents(scope),
         Action::ProjectLaunchContext { repo } => RuntimeRequest::ProjectLaunchContext { repo },
-        Action::InstalledAgents {
-            worktree_id,
-            repo_id,
-            worktree_host_id,
-        } => RuntimeRequest::InstalledAgents {
-            worktree_id,
-            repo_id,
-            worktree_host_id,
+        Action::InstalledAgents { scope } => RuntimeRequest::InstalledAgents {
+            worktree_id: scope.worktree_id,
+            repo_id: scope.repo_id,
+            worktree_host_id: scope.worktree_host_id,
         },
         Action::HostPwshAvailable => RuntimeRequest::HostPwshAvailable,
         Action::HostGitBashAvailable => RuntimeRequest::HostGitBashAvailable,

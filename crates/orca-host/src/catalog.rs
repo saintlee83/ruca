@@ -245,10 +245,9 @@ pub(super) fn query(
     let p = params.as_object().ok_or(INVALID)?;
     match method {
         "host.platform" if p.is_empty() => Ok(json!({"platform":platform()})),
-        "preflight.detectAgents" | "preflight.refreshAgents" => {
-            let refresh = method == "preflight.refreshAgents";
+        "preflight.refreshAgents" => {
             if p.iter()
-                .any(|(key, value)| !(refresh && key == "userInitiated" && value.is_boolean()))
+                .any(|(key, value)| !(key == "userInitiated" && value.is_boolean()))
             {
                 return Err(INVALID);
             }

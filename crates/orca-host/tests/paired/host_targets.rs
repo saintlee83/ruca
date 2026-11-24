@@ -200,6 +200,29 @@ async fn runtime_can_detect_and_refresh_installed_agent_ids_without_starting_any
         Some("local".into()),
     ))
     .await?;
+    let detect = |id: String, host: &str| {
+        RuntimeRequest::DetectWorkspaceAgents(orca_remote::AgentScope {
+            worktree_id: Some(id),
+            repo_id: Some(project.runtime_id()),
+            worktree_host_id: Some(host.into()),
+        })
+    };
+    assert_eq!(
+        read(detect(folder_id.clone(), "local")).await?["result"],
+        json!(["codebuddy"])
+    );
+    assert_eq!(
+        read(detect(folder_id.clone(), "runtime:foreign")).await?["error"]["code"],
+        "worktree_execution_host_unresolved"
+    );
+    assert_eq!(
+        read(detect("folder:unregistered".into(), "local")).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        read(detect("global-floating-terminal".into(), "local")).await?["error"]["code"],
+        "invalid_params"
+    );
     let context = |repo: String| RuntimeRequest::ProjectLaunchContext { repo };
     let info = read(context(project.runtime_id())).await?;
     let runtime = &info["result"]["executionContext"]["projectRuntime"]["runtime"];

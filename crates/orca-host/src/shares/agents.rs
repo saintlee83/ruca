@@ -84,7 +84,12 @@ impl Shares {
         )
     }
 
-    pub fn installed_agents(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+    pub fn installed_agents(
+        &self,
+        store: &Store,
+        params: &Value,
+        with_settings: bool,
+    ) -> Result<Value, Fault> {
         let fields = params.as_object().ok_or(INVALID)?;
         for (key, value) in fields {
             if !matches!(key.as_str(), "worktreeId" | "repoId" | "worktreeHostId")
@@ -98,7 +103,7 @@ impl Shares {
         let tree = params["worktreeId"].as_str();
         let repo = params["repoId"].as_str();
         if let Some(host) = params["worktreeHostId"].as_str() {
-            if tree.is_none() {
+            if tree.is_none() || tree == Some("global-floating-terminal") {
                 return Err(INVALID);
             }
             if host != "local" {
@@ -139,17 +144,22 @@ impl Shares {
         };
         let grant = resolve()?;
         let agents = orca_terminal::agents::installed_ids();
-        let settings = store.agent_preferences().map_err(|_| {
-            (
-                "internal_error",
-                "Could not read terminal agent preferences",
-            )
-        })?;
+        let result = if with_settings {
+            let settings = store.agent_preferences().map_err(|_| {
+                (
+                    "internal_error",
+                    "Could not read terminal agent preferences",
+                )
+            })?;
+            json!({"agents":agents,"settings":settings})
+        } else {
+            json!(agents)
+        };
         if let Some(share) = grant
             && !resolve()?.is_some_and(|current| std::ptr::eq(current, share))
         {
             return Err(DENIED);
         }
-        Ok(json!({"agents":agents,"settings":settings}))
+        Ok(result)
     }
 }

@@ -110,6 +110,20 @@ pub struct PeerEnvelope {
     pub ciphertext: String,
 }
 
+/// Select the registered workspace whose execution host owns agent discovery.
+#[derive(Default, clap::Args, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentScope {
+    #[arg(long, allow_hyphen_values = true)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_id: Option<String>,
+    #[arg(long, allow_hyphen_values = true)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
+    #[arg(long, requires = "worktree_id")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_host_id: Option<String>,
+}
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
     DetectedWorktrees {
@@ -213,6 +227,7 @@ pub enum RuntimeRequest {
     DetectAgents {
         refresh: bool,
     },
+    DetectWorkspaceAgents(AgentScope),
     ProjectLaunchContext {
         repo: String,
     },
@@ -989,6 +1004,9 @@ impl RuntimeRequest {
                     }
                 }
                 ("preflight.installedAgents", Some(params))
+            }
+            Self::DetectWorkspaceAgents(scope) => {
+                ("preflight.detectAgents", Some(serde_json::json!(scope)))
             }
             Self::DetectAgents { refresh: true } => (
                 "preflight.refreshAgents",

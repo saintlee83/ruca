@@ -327,6 +327,12 @@ Paired worktree lists and detail reads include the owner’s saved display name,
 
 The owner can grant a runtime credential access to the issue command for one registered project with `--share-issue-command PROJECT`. Use `ruca-remote --environment build repo-issue-command --repo name:example` to see the private, shared and effective text. The host checks the profile override, the legacy `.orca/issue-command` and the shared `orca.yaml` in that order. A profile override includes `localStorage: "profile"`. The command text stays inert. A stopped WSL distribution returns its name and an error status. Sharing other project settings requires its own grant.
 
+## Read session titles
+
+Use `ruca-session chat titles --agent claude SESSION_ID` to read names from the owner's stored history. The same command accepts Codex and batches of up to 64 IDs. A result includes the session ID, the title, and a `kind` of `named` or `fallback`. A fallback uses a short excerpt from the first visible user prompt.
+
+Start the host with `--share-session-title CHAT_ID` for each chat whose title other paired runtimes may read. Use `ruca-remote --environment lab session-titles --agent codex SESSION_ID` over the saved direct or SSH route. The host resolves IDs in its own chat database. Reimporting a provider transcript updates its saved name.
+
 ## Receive attachments for a chat
 
 Start the host with `--receive-chat-attachments CHAT_ID` for each local conversation that may receive uploads. Send a file with `ruca-remote --environment build chat-upload --chat "$chat_id" --input photo.png`. The returned attachment ID can be selected by the owner in a later message. The host keeps each upload on one authenticated connection, verifies the digest before commit and discards incomplete bytes after disconnect. The limit is 50 MiB per file in 384 KiB chunks. No message is sent by uploading a file.
@@ -819,7 +825,7 @@ With both `--share-host-targets` and `--share-host-diagnostics` on each host, `r
 
 Start the host with `--diagnose-workspace /absolute/path` to share tool and disk checks for that active worktree. Run `ruca-remote --environment lab environment-doctor --path /absolute/path`. The report lists required commands, their availability and free space on the workspace volume. It only inspects fixed manifest files and the host’s executable search path. Removing the worktree from the catalog withdraws access.
 
-Start the host with `--share-host-diagnostics` to share the IDs of supported agent launchers found on its executable search path. Run `ruca-remote host-agents --environment lab` from a paired runtime, or add `--refresh` after installing a tool. The host checks installed launchers on each request. It does not start them or return their paths. `ruca-remote host-platform --environment lab` reports the operating system. These commands use the saved direct or SSH connection to the selected runtime. Project-specific launch overrides and inventories inside another SSH or WSL guest are separate.
+Start the host with `--share-host-diagnostics` to share the IDs of supported agent launchers found on its executable search path. Run `ruca-remote host-agents --environment lab` from a paired runtime, or add `--refresh` after installing a tool. For a registered workspace, use `host-agents --worktree-id ID` or `--repo-id ID` and grant `--diagnose-workspace PATH` on the host. The host checks installed launchers on each request. It does not start them or return their paths. `ruca-remote host-platform --environment lab` reports the operating system. These commands use the saved direct or SSH connection to the selected runtime. Project-specific launch overrides and inventories inside another SSH or WSL guest are separate.
 
 The same diagnostics grant enables `ruca-remote host-pwsh-available --environment lab` and `ruca-remote host-git-bash-available --environment lab`. Each returns a boolean for the host on which `ruca-host` runs. Linux and macOS report false. On Windows the PowerShell 7 probe checks an absolute `pwsh.exe` found on the host's PATH and requires a successful `-Version` exit. The host shares concurrent probes, remembers success for its lifetime and retries an ordinary negative result after 30 seconds. A request waits up to five seconds. A timeout permits another probe after the pending worker finishes.
 

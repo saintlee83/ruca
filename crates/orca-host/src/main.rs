@@ -1461,24 +1461,29 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.folders.query(&worker.store, &method, params);
                 }
-                if method == "preflight.installedAgents"
-                    || method == "preflight.detectAgents" && params.get("project").is_some()
-                {
+                if matches!(
+                    method.as_str(),
+                    "preflight.installedAgents" | "preflight.detectAgents"
+                ) {
                     if caller.is_some() || !worker.share_host_diagnostics {
                         return Err(shares::DENIED);
                     }
-                    return if method == "preflight.installedAgents" {
-                        worker.diagnostics.installed_agents(&worker.store, &params)
-                    } else {
+                    return if method == "preflight.detectAgents" && params.get("project").is_some()
+                    {
                         worker
                             .diagnostics
                             .project_launch_context(&worker.store, &params)
+                    } else {
+                        worker.diagnostics.installed_agents(
+                            &worker.store,
+                            &params,
+                            method == "preflight.installedAgents",
+                        )
                     };
                 }
                 if matches!(
                     method.as_str(),
-                    "preflight.detectAgents"
-                        | "ruca.host.terminalCapabilities"
+                    "ruca.host.terminalCapabilities"
                         | "preflight.refreshAgents"
                         | "host.pwsh.isAvailable"
                         | "host.gitBash.isAvailable"
