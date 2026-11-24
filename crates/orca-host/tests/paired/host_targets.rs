@@ -590,7 +590,7 @@ async fn opening_an_ssh_target_requires_the_current_grant_and_redacts_transport_
     let ssh = bin.join("ssh");
     fs::write(
         &ssh,
-        "#!/bin/sh\necho attempted >> \"$ATTEMPTS\"\necho private-debug >&2\nexit 1\n",
+        "#!/bin/sh\nfor last do :; done\n[ \"$last\" = -V ] && exit 0\necho attempted >> \"$ATTEMPTS\"\necho private-debug >&2\nexit 1\n",
     )?;
     fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700))?;
     command.env("ATTEMPTS", &marker).env("PATH", &bin).args([
@@ -687,7 +687,7 @@ async fn opening_an_ssh_target_requires_the_current_grant_and_redacts_transport_
     );
     assert_eq!(read(state()).await?["result"]["state"]["status"], "error");
     assert_eq!(fs::read_to_string(&marker)?, "attempted\n");
-    let local_signal = "#!/bin/sh\necho retried >> \"$ATTEMPTS\"\necho 'debug1: sshconnect2.c:authmethod_get():92 (pid=12): No more authentication methods to try.' >&2\n";
+    let local_signal = "#!/bin/sh\nfor last do :; done\n[ \"$last\" = -V ] && exit 0\necho retried >> \"$ATTEMPTS\"\necho 'debug1: sshconnect2.c:authmethod_get():92 (pid=12): No more authentication methods to try.' >&2\n";
     for (exit, code, status) in [
         (1, "ssh_connection_unavailable", "error"),
         (255, "ssh_authentication_failed", "auth-failed"),

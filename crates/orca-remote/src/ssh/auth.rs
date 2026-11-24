@@ -17,16 +17,30 @@ impl fmt::Display for AuthenticationFailed {
 
 impl std::error::Error for AuthenticationFailed {}
 
-pub(super) fn configure(command: &mut Command) {
-    // QUIET also suppresses the server's login banner. Older clients can still connect.
-    command.env("LC_ALL", "C").args([
-        "-o",
-        "IgnoreUnknown=LogVerbose",
-        "-o",
-        "LogLevel=QUIET",
-        "-o",
-        "LogVerbose=sshconnect2.c:authmethod_get():*",
-    ]);
+pub(super) async fn configure(command: &mut Command) -> bool {
+    // -V checks the local client's option parser without loading a host or making a connection.
+    // Passing IgnoreUnknown here would override the operator's own SSH configuration.
+    const SELECT: &str = "LogVerbose=sshconnect2.c:authmethod_get():*";
+    use std::process::Stdio;
+    let supported = tokio::time::timeout(
+        Duration::from_secs(1),
+        Command::new("ssh")
+            .args(["-o", SELECT, "-V"])
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status(),
+    )
+    .await
+    .is_ok_and(|r| r.is_ok_and(|s| s.success()));
+    if supported {
+        // QUIET suppresses the server's login banner.
+        command
+            .env("LC_ALL", "C")
+            .args(["-o", "LogLevel=QUIET", "-o", SELECT]);
+    }
+    supported
 }
 
 fn exhausted(line: &[u8]) -> bool {

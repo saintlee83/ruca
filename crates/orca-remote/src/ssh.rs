@@ -231,14 +231,18 @@ pub async fn import_group(
 }
 
 pub(crate) async fn connect(alias: &str, offer: Offer) -> Result<Connection<Tunnel>> {
+    forward(alias, offer, false).await
+}
+
+async fn forward(alias: &str, offer: Offer, diagnose: bool) -> Result<Connection<Tunnel>> {
     let (mut ssh, alias) = command(alias)?;
     let target = stdio_tunnel::loopback_target(&offer)?;
-    auth::configure(&mut ssh);
+    let report = diagnose && auth::configure(&mut ssh).await;
     ssh.args(["-W", &target, "--", &alias]);
     stdio_tunnel::open(
         ssh,
         offer,
-        true,
+        report,
         "OpenSSH client is required",
         "SSH forwarding failed; check the known host key, SSH access and runtime port",
     )
@@ -258,7 +262,7 @@ pub enum Inventory<T> {
 
 impl RuntimeSession {
     pub async fn open(address: &str, offer: Offer) -> Result<Self> {
-        Ok(Self(connect(address, offer).await?))
+        Ok(Self(forward(address, offer, true).await?))
     }
 
     /// Request only names and directory flags from the pinned destination runtime.
