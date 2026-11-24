@@ -244,6 +244,8 @@ struct Host {
     id: String,
     store: Store,
     share_activity: bool,
+    share_automatic_work: bool,
+    allow_resume_automatic_work: bool,
     share_references: bool,
     files: shares::Shares,
     artifacts: shares::Shares,
