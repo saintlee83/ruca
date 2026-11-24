@@ -127,3 +127,90 @@ async fn guarded_restore_publishes_only_a_missing_selected_file() -> Result<()> 
     assert!(!root.join("old-grant.txt").exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn original_files_write_consumes_an_exact_read_on_the_same_connection() -> Result<()> {
+    let tmp = tempdir()?;
+    let profile = tempdir()?;
+    let store = Store::new(profile.path().into());
+    let work = tmp.path().canonicalize()?.join("work");
+    let other = tmp.path().canonicalize()?.join("other");
+    for path in [&work, &other] {
+        fs::create_dir(path)?;
+        store.add_as(path, ProjectKind::Folder)?;
+    }
+    fs::write(work.join("doc"), "before")?;
+    fs::write(other.join("doc"), "before")?;
+    let link = profile.path().join("runtime");
+    let _host = start(
+        profile.path(),
+        "127.0.0.1:0",
+        &link,
+        None,
+        false,
+        &[("--edit-files", &work), ("--edit-files", &other)],
+    )?;
+    let mut a = Peer::open(&link).await?;
+    let mut b = Peer::open(&link).await?;
+    let target = |w: &Path, name: &str| json!({"worktree":w,"relativePath":name});
+    let write = |w: &Path, text: &str| json!({"worktree":w,"relativePath":"doc","content":text});
+    let missing = "disk_precondition_required";
+    a.call("files.read", target(&work, "doc")).await?;
+    assert_eq!(
+        b.call("files.write", write(&work, "before")).await?["error"]["code"],
+        missing
+    );
+    assert_eq!(
+        a.call("files.write", write(&other, "new")).await?["error"]["code"],
+        missing
+    );
+    assert_eq!(
+        a.call("files.write", write(&work, "before")).await?["result"],
+        json!({"ok":true,"unchanged":true})
+    );
+    assert_eq!(
+        a.call("files.write", write(&work, "repeat")).await?["error"]["code"],
+        missing
+    );
+    a.call("files.read", target(&work, "doc")).await?;
+    fs::write(work.join("doc"), "external update")?;
+    assert_eq!(
+        a.call("files.write", write(&work, "stale draft")).await?["result"]["diskConflict"],
+        "changed"
+    );
+    a.call("files.read", target(&work, "doc")).await?;
+    fs::rename(work.join("doc"), work.join("moved"))?;
+    fs::write(work.join("doc"), "external update")?;
+    assert_eq!(
+        a.call("files.write", write(&work, "another inode")).await?["result"]["diskConflict"],
+        "changed"
+    );
+    assert_eq!(fs::read(work.join("doc"))?, b"external update");
+    assert_eq!(fs::read(work.join("moved"))?, b"external update");
+    #[cfg(unix)]
+    {
+        a.call("files.read", target(&work, "doc")).await?;
+        assert_eq!(
+            a.call("files.write", write(&work, "new text")).await?["result"],
+            json!({"ok":true})
+        );
+        assert_eq!(fs::read(work.join("doc"))?, b"new text");
+    }
+    a.call("files.read", target(&work, "doc")).await?;
+    drop(a);
+    let mut fresh = Peer::open(&link).await?;
+    assert_eq!(
+        fresh
+            .call("files.write", write(&work, "new connection"))
+            .await?["error"]["code"],
+        missing
+    );
+    b.call("files.read", target(&work, "doc")).await?;
+    store.remove(&work)?;
+    store.add_as(&work, ProjectKind::Folder)?;
+    assert_eq!(
+        b.call("files.write", write(&work, "revoked")).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}

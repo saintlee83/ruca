@@ -591,6 +591,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let directory = host.directory_pages.connection();
     let mut presence = host.peer_desktops.as_ref().map(|r| r.session());
     let mut history_reads = history::Connection::default();
+    let file_reads = Arc::new(files::Reads::default());
     let mut streams = terminal_stream::Streams::default();
     let mut jira = jira::Stream::default();
     let mut watch: Option<files::watch::Watch> = None;
@@ -602,6 +603,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let mut tick = tokio::time::interval(Duration::from_millis(120));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
+        file_reads.expire();
         upload.expire();
         chat_upload.expire();
         let frame = tokio::select! {
@@ -882,6 +884,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 .map_err(|_| ("relay_unavailable", "Relay credential operation failed"))
         } else {
             let directory = Arc::clone(&directory);
+            let file_reads = Arc::clone(&file_reads);
             tokio::task::spawn_blocking(move || {
                 if matches!(
                     method.as_str(),
@@ -1260,7 +1263,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                                 &worker.search_grants,
                             )
                         } else if editable {
-                            files::Access::Edit(&worker.edit_permissions)
+                            files::Access::Edit(&worker.edit_permissions, &file_reads)
                         } else {
                             files::Access::Read
                         },

@@ -14,9 +14,14 @@ use std::{
 /// A missing file may only be restored where the owner separately allowed creation and editing.
 pub(crate) struct EditPermissions {
     pub(super) protected: Vec<Handle>,
-    recreations: std::collections::HashMap<String, (Project, String)>,
+    registrations: std::collections::HashMap<String, Registration>,
 }
 
+struct Registration {
+    project: Project,
+    token: String,
+    create: bool,
+}
 impl EditPermissions {
     pub fn open(
         store: &Store,
@@ -25,9 +30,10 @@ impl EditPermissions {
         credentials: &[Option<&Path>],
     ) -> anyhow::Result<Self> {
         let protected = validate_edits(&edits.0, store, credentials)?;
-        let mut recreations = std::collections::HashMap::new();
+        let mut registrations = std::collections::HashMap::new();
         for edit in &edits.0 {
-            if let Some(create) = creates.0.iter().find(|c| c.id == edit.id) {
+            let create = creates.0.iter().find(|c| c.id == edit.id);
+            if let Some(create) = create {
                 let same_root = super::dir_id(&edit.root)
                     .ok()
                     .zip(super::dir_id(&create.root).ok())
@@ -36,21 +42,42 @@ impl EditPermissions {
                     same_root,
                     "Create and edit grants must identify the same directory"
                 );
-                let project = store.get(&edit.project)?;
-                let registration = store.grant_repo_settings(&project)?;
-                recreations.insert(edit.id.clone(), (project, registration));
             }
+            let project = store.get(&edit.project)?;
+            let token = match store.grant_repo_settings(&project) {
+                Ok(token) => token,
+                // Explicitly signed writes retain their original eligibility. An archived
+                // main checkout can still have an active linked worktree.
+                Err(_) if create.is_none() => continue,
+                Err(error) => return Err(error.into()),
+            };
+            registrations.insert(
+                edit.id.clone(),
+                Registration {
+                    project,
+                    token,
+                    create: create.is_some(),
+                },
+            );
         }
         Ok(Self {
             protected,
-            recreations,
+            registrations,
         })
     }
-
-    pub fn can_restore(&self, store: &Store, share: &crate::shares::Share) -> Result<(), Fault> {
-        let (project, registration) = self.recreations.get(&share.id).ok_or(DENIED)?;
+    pub fn current(
+        &self,
+        store: &Store,
+        share: &crate::shares::Share,
+        create: bool,
+    ) -> Result<(), Fault> {
+        let entry = self
+            .registrations
+            .get(&share.id)
+            .filter(|entry| !create || entry.create)
+            .ok_or(DENIED)?;
         if store
-            .repo_settings_grant_active(project, registration)
+            .repo_settings_grant_active(&entry.project, &entry.token)
             .map_err(|_| DENIED)?
         {
             Ok(())
@@ -191,24 +218,35 @@ pub(super) fn replace(
     dir: &Dir,
     name: &str,
     params: &Value,
+    baseline: Option<&super::read_baseline::Version>,
     recheck: impl Fn() -> Result<(), Fault>,
     authorize_restore: impl Fn() -> Result<(), Fault>,
 ) -> Result<Value, Fault> {
     let content = params["content"].as_str().ok_or(INVALID)?;
-    let pre = params["diskPrecondition"].as_object().ok_or(INVALID)?;
-    let signature = pre
-        .get("expectedSignature")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= 64)
-        .ok_or(INVALID)?;
+    let pre = params
+        .get("diskPrecondition")
+        .map(|v| v.as_object().ok_or(INVALID))
+        .transpose()?;
+    let signature = if baseline.is_none() {
+        Some(
+            pre.and_then(|p| p.get("expectedSignature"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && s.len() <= 64)
+                .ok_or(INVALID)?,
+        )
+    } else {
+        None
+    };
     if params
         .get("expectedExecutionHostId")
         .is_some_and(|v| v != "local")
         || params.get("expectedSshTargetId").is_some()
         || params.get("expectedSshConnectionGeneration").is_some()
-        || pre.get("allowMissing").is_some_and(|v| !v.is_boolean())
         || pre
-            .get("requireLosslessUtf8")
+            .and_then(|p| p.get("allowMissing"))
+            .is_some_and(|v| !v.is_boolean())
+        || pre
+            .and_then(|p| p.get("requireLosslessUtf8"))
             .is_some_and(|v| !v.is_boolean())
         || content.len() > MAX_EDIT_BYTES
         || content.as_bytes().contains(&0)
@@ -218,7 +256,11 @@ pub(super) fn replace(
     }
     match dir.symlink_metadata(name) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if pre.get("allowMissing").and_then(Value::as_bool) != Some(true) {
+            if pre
+                .and_then(|p| p.get("allowMissing"))
+                .and_then(Value::as_bool)
+                != Some(true)
+            {
                 return Ok(conflict("missing"));
             }
             authorize_restore()?;
@@ -264,6 +306,9 @@ pub(super) fn replace(
     if bytes.len() > MAX_EDIT_BYTES {
         return Err(("file_too_large", "Edit limit is 128 KiB"));
     }
+    if baseline.is_some_and(|version| !version.matches(&current, &bytes)) {
+        return Ok(conflict("changed"));
+    }
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return Ok(conflict("not-utf8"));
     };
@@ -277,7 +322,7 @@ pub(super) fn replace(
             conflict("changed")
         });
     }
-    if signature != disk_signature(text) {
+    if signature.is_some_and(|s| s != disk_signature(text)) {
         return Ok(conflict("changed"));
     }
     let mut temp = cap_tempfile::TempFile::new(dir).map_err(|_| UNREADABLE)?;
@@ -352,7 +397,7 @@ mod tests {
             }
             Ok(())
         };
-        let reply = replace(&dir, "race", &req, current, || Ok(())).unwrap();
+        let reply = replace(&dir, "race", &req, None, current, || Ok(())).unwrap();
         assert_eq!(reply, conflict("changed"));
         assert_eq!(dir.read("race")?, b"external winner");
         assert_eq!(dir.entries()?.count(), 1);
@@ -374,6 +419,7 @@ mod tests {
                 &dir,
                 "file",
                 &json!({"content":"new"}),
+                None,
                 || Ok(()),
                 || Err(DENIED)
             ),
@@ -392,7 +438,7 @@ mod tests {
         };
         {
             assert_eq!(
-                replace(&dir, "file", &save, reparsed, || Err(DENIED)),
+                replace(&dir, "file", &save, None, reparsed, || Err(DENIED)),
                 Err(DENIED)
             );
             assert_eq!(fs::read_to_string(moved.join("file"))?, "before");

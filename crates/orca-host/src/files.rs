@@ -10,11 +10,13 @@ mod edit;
 mod git_diff;
 mod link_dirs;
 pub(crate) mod pages;
+mod read_baseline;
 mod stat;
 pub(crate) use create::{check_root, is_create};
 pub(crate) use edit::{EditPermissions, validate_edits};
 use edit::{disk_signature, git_admin, replace, valid_edit_name};
 pub(crate) use git_diff::read_diff_file;
+pub(crate) use read_baseline::Reads;
 
 #[cfg(unix)]
 use cap_fs_ext::OpenOptionsSyncExt;
@@ -35,7 +37,7 @@ const BINARY: Fault = ("binary_file", "Expected a UTF-8 text file");
 
 pub(crate) enum Access<'a> {
     Read,
-    Edit(&'a EditPermissions),
+    Edit(&'a EditPermissions, &'a Reads),
     Create(&'a [Handle]),
     Directory(&'a pages::Connection, &'a str, &'a SearchGrants),
 }
@@ -75,10 +77,17 @@ impl Shares {
         }
         let write = matches!(method, "files.write" | "files.writeIfUnchanged");
         let creating = is_create(method);
-        let editable = matches!(access, Access::Edit(_));
+        let editable = matches!(access, Access::Edit(..));
+        let normalized = rel.replace('\\', "/");
+        let prior = match &access {
+            Access::Edit(_, reads) if write || method == "files.read" => {
+                reads.take(&share.id, &normalized)
+            }
+            _ => None,
+        };
         let protected = match access {
             Access::Create(dirs) => dirs,
-            Access::Edit(edit) => &edit.protected,
+            Access::Edit(edit, _) => &edit.protected,
             Access::Directory(.., grants) if follow => &grants.protected,
             _ => &[],
         };
@@ -129,14 +138,27 @@ impl Shares {
         }
         let mut dir = parent(parents, &blocked)?;
         if write {
-            let Access::Edit(permissions) = access else {
+            let Access::Edit(permissions, _) = access else {
                 return Err(DENIED);
+            };
+            let baseline = if method == "files.write" && params.get("diskPrecondition").is_none() {
+                permissions.current(store, share, false)?;
+                Some(prior.as_ref().ok_or((
+                    "disk_precondition_required",
+                    "Read this editable file on this connection before saving it",
+                ))?)
+            } else {
+                None
             };
             return replace(
                 &dir,
                 leaf,
                 params,
+                baseline,
                 || {
+                    if baseline.is_some() {
+                        permissions.current(store, share, false)?;
+                    }
                     create::check_root(share)?;
                     if dir_id(&parent(parents, &nested()?)?)? != dir_id(&dir)? {
                         return Err(DENIED);
@@ -147,7 +169,7 @@ impl Shares {
                     if method != "files.writeIfUnchanged" {
                         return Err(DENIED);
                     }
-                    permissions.can_restore(store, share)
+                    permissions.current(store, share, true)
                 },
             );
         }
@@ -204,7 +226,7 @@ impl Shares {
         if binary_extension(leaf) {
             return Err(BINARY);
         }
-        let bytes = bounded_bytes(file, MAX_BYTES)?;
+        let bytes = bounded_bytes(&file, MAX_BYTES)?;
         let truncated = bytes.len() > MAX_BYTES;
         let prefix = &bytes[..bytes.len().min(MAX_BYTES)];
         if prefix.contains(&0) {
@@ -220,6 +242,15 @@ impl Shares {
         let mut result = json!({"worktree":share.id,"relativePath":rel,"content":content,"truncated":truncated,"byteLength":bytes.len()});
         if editable && !truncated && bytes.len() <= MAX_EDIT_BYTES {
             result["diskSignature"] = json!(disk_signature(content));
+            if let Access::Edit(permissions, reads) = access
+                && permissions.current(store, share, false).is_ok()
+            {
+                create::check_root(share)?;
+                if dir_id(&parent(parents, &nested()?)?)? != dir_id(&dir)? {
+                    return Err(DENIED);
+                }
+                reads.record(&share.id, &normalized, &dir, leaf, &file, &bytes)?;
+            }
         }
         Ok(result)
     }
