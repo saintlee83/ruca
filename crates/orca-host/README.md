@@ -416,6 +416,8 @@ ruca-remote git-blame --worktree /projects/example --path src/main.rs --pairing-
 | Upstream RPC | Rust host contract |
 | --- | --- |
 | `git.mutationInFlight` | Returns `{"inFlight":true}` while a Ruca process in this host profile is changing the selected worktree. The host probes existing profile records read-only. External Git commands do not register here. |
+| `git.atRiskLocalFiles` | Returns the count, up to three sample paths, up to 200 sorted paths, and whether the ignored-file comparison completed. The worktree and its registered primary checkout each need a recursive file read grant. |
+| `git.submoduleStatus` | Returns child-relative working entries with HEAD, branch and upstream metadata when available. Pass `area: "staged"` for the parent's HEAD-to-index gitlink range. The owner must also pin the exact initialized submodule. |
 | `git.conflictOperation` | Returns the same raw operation string as the `conflictOperation` field in status. Possible values are `merge`, `rebase`, `cherry-pick`, `revert` and `unknown`. |
 | `git.status` | Returns staged, unstaged, untracked and unresolved conflict entries, branch/HEAD, and counts against the locally known upstream. `--ignored` adds ignored paths. The limit is 2,000 rows. Line statistics and submodule-internal changes are outside this view. |
 | `git.upstreamStatus` | Returns ahead/behind counts for the configured upstream or explicit `pushTarget` (`--push-remote` and `--push-branch`). Resolves local upstream branches, the same-name origin publish branch, URL-mapped remotes and configured push targets without a tracking ref. Diverged histories may include `behindCommitsArePatchEquivalent` for up to 32 commits, 64 paths per commit and 4 MiB of ordinary text blobs. Merges, binary content and larger histories omit that optional field. |
@@ -428,6 +430,19 @@ ruca-remote git-blame --worktree /projects/example --path src/main.rs --pairing-
 | `git.branchDiff` | Reads before/after contents using the merge-base and HEAD IDs returned by `git.branchCompare`. Both revisions are pinned even if a branch subsequently moves. Supply `--old-path` for renames. |
 | `git.commitDiff` | Compares the committed blob at `--path` with the same path or `--old-path` in an explicit parent commit. Omit the parent for an empty original side. Returns UTF-8 content or binary/size flags. Binary previews and text conversion are excluded. |
 | `git.blame` | Returns the committed HEAD text, attribution commits and flat line-range triples. `--known-head` supports unchanged replies, including shallow HEAD markers. Large blobs or more than 2,000 attribution hunks return `too-large`. |
+
+For example, a host can share a linked checkout's ignored-file summary and a primary checkout's `modules/tools` submodule as follows.
+
+```sh
+ruca-host --pairing-file /private/git.link --share-git /projects/example --share-git /projects/topic \
+  --share-files /projects/example --share-files /projects/topic --share-git-submodule /projects/example/modules/tools
+ruca-remote --pairing-file /private/git.link git-at-risk-local-files --worktree /projects/topic
+ruca-remote --environment my-ssh git-submodule-status --worktree /projects/example --path modules/tools --area staged
+```
+
+The risk scan compares ignored files against the approved primary checkout and returns names only. It excludes regenerable output, symlinks in the selected tree, and separately registered or protected directories. A primary checkout link directly back to the selected file counts as at risk. Other linked counterparts, read failures and comparison limits produce `complete: false`. Comparisons allow up to 4 MiB per file and 32 MiB overall, with a budget of 1,000 visited entries. `--edit-files` also grants the required reads. Mobile credentials cannot invoke either method.
+
+Submodule inspection checks a tracked gitlink, the child directory, its Git metadata, and its object database before and after reading. It reads local objects and the selected child's worktree with libgit2. Committed range rows take precedence over working rows at the same path. Results are limited to 1,000 rows. Oversized object comparisons can return a size error. A missing, relocated or separately registered child or an alternate object database is refused. No submodule update or network transport is involved.
 
 Working-file comparisons read regular files through pinned directory handles, including untracked files. The host checks nested project registrations, Git administrative directories and the active file grant on each read. Working files with a binary/media extension retain the file grant’s binary classification. Worktree paths must use literal forward-slash components. Symlinks, submodule recursion, Windows special names, external checkout/text conversion and binary previews are outside the supported diff modes.
 

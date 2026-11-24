@@ -1,7 +1,7 @@
 //! Worktree-local inspection. Submodule objects and main-checkout file comparisons have distinct grants.
 use super::{
-    Answer, BAD, DENIED, Grants, INVALID, MAX_ROWS, Pinned, compare, directory, head_id, identity,
-    local_odb, open, path, reject_link, status,
+    Answer, BAD, DENIED, Grants, INVALID, Pinned, compare, directory, head_id, identity, local_odb,
+    open, path, reject_link, status,
 };
 use crate::{
     files::SearchGrants,
@@ -78,8 +78,8 @@ pub(super) fn risk(
         }
     }
     let result = at_risk_entries(
-        &work.root,
-        (work.path != main.path).then_some(&main.root),
+        (&work.path, &work.root),
+        (work.path != main.path).then_some((&main.path, &main.root)),
         paths.iter().map(String::as_str),
         complete,
         &allowed,
@@ -290,18 +290,27 @@ pub(super) fn submodule(store: &Store, parent: &Pinned, repo: &Repository, p: &V
         for entry in &mut range {
             entry["area"] = "unstaged".into();
         }
+        let previous = result["statusLength"].as_u64().unwrap_or_default() as usize;
         let original = result["entries"].as_array_mut().ok_or(BAD)?;
         let covered = range
             .iter()
-            .map(|r| r["path"].clone())
+            .filter_map(|r| r["path"].as_str().map(str::to_owned))
             .collect::<HashSet<_>>();
-        original.retain(|r| !covered.contains(&r["path"]));
+        original.retain(|r| r["path"].as_str().is_some_and(|p| !covered.contains(p)));
         range.append(original);
-        let hit = result["didHitLimit"] == true || range.len() > MAX_ROWS;
-        result["statusLength"] = json!(range.len() + usize::from(result["didHitLimit"] == true));
-        range.truncate(MAX_ROWS);
+        result["statusLength"] = json!(previous.max(range.len()));
         result["entries"] = range.into();
-        result["didHitLimit"] = hit.into();
+    }
+    // The upstream submodule RPC defaults to 1,000 entries and reports a limit only when reached.
+    const SUBMODULE_LIMIT: usize = 1000;
+    let previous_hit = result["didHitLimit"] == true;
+    let rows = result["entries"].as_array_mut().ok_or(BAD)?;
+    if previous_hit || rows.len() > SUBMODULE_LIMIT {
+        rows.truncate(SUBMODULE_LIMIT);
+        result["didHitLimit"] = true.into();
+    } else if let Some(o) = result.as_object_mut() {
+        o.remove("didHitLimit");
+        o.remove("statusLength");
     }
     let (current, after) = open_child()?;
     if nested != after

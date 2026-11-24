@@ -89,7 +89,7 @@ ruca git resolve-conflict --resolution keep_deletion -- old.md
 
 등록된 체크아웃에서 \`ruca git fetch --remote origin\`, \`ruca git pull --ff-only\`, \`ruca git push --remote origin --branch feature\`를 실행합니다. 강제 갱신은 \`--force-with-lease\`로 지정하며 마지막으로 가져온 원격 참조를 확인합니다. \`ruca git fork-sync --expected-upstream OWNER/REPO\`는 설정한 GitHub upstream을 확인하고 origin의 기본 브랜치를 fast-forward할 수 있을 때만 갱신합니다.
 
-\`ruca git remote-commit-url <커밋>\`과 \`ruca git remote-file-url src/lib.rs --line 12 --end-line 18\`은 로컬 참조에서 GitHub·GitLab·Bitbucket 공개 원본 링크를 만듭니다. \`ruca git submodule-status <경로> [--staged]\`은 초기화된 서브모듈의 변경을 읽습니다. \`ruca git at-risk-local-files\`는 연결된 워크트리의 무시된 로컬 파일을 기본 체크아웃과 비교하며 \`complete\`가 검사 완료 여부를 나타냅니다. \`ruca git discard -- <경로>…\`는 추적 파일을 인덱스 내용으로 복원하고 지정한 미추적 파일과 디렉터리를 제거합니다. 이 제거에는 Git이 무시하는 파일도 포함됩니다.
+`ruca git remote-commit-url <커밋>`과 `ruca git remote-file-url src/lib.rs --line 12 --end-line 18`은 로컬 참조에서 GitHub·GitLab·Bitbucket 공개 원본 링크를 만듭니다. `ruca git submodule-status <경로> [--staged]`은 초기화된 서브모듈의 변경을 읽습니다. JSON의 작업 상태에는 자식 HEAD·브랜치·추적 상태가 포함되며, 부모가 가리키는 커밋 간 텍스트 변경에는 추가·삭제 줄 수가 표시됩니다. `ruca git at-risk-local-files`는 연결된 워크트리의 무시된 로컬 파일을 기본 체크아웃과 비교하며 `complete`가 검사 완료 여부를 나타냅니다. `ruca git discard -- <경로>…`는 추적 파일을 인덱스 내용으로 복원하고 지정한 미추적 파일과 디렉터리를 제거합니다. 이 제거에는 Git이 무시하는 파일도 포함됩니다.
 
 ## API 계정 선택
 

@@ -310,12 +310,14 @@ fn disposable(name: &str, dir: bool) -> bool {
             .any(|s| name.ends_with(s))
     }
 }
-struct Budget {
+struct Budget<'a> {
+    worktree: &'a Path,
+    primary: Option<&'a Path>,
     entries: usize,
     bytes: u64,
     end: Instant,
 }
-impl Budget {
+impl Budget<'_> {
     fn charge(&mut self) -> io::Result<()> {
         if self.entries == 0 || Instant::now() >= self.end {
             return Err(io::Error::other("Scan limit reached"));
@@ -344,11 +346,15 @@ fn small_file(dir: &Dir, name: &str, size: u64) -> io::Result<Vec<u8>> {
 fn at_risk(
     dir: &Dir,
     main: Option<&Dir>,
-    name: &str,
-    budget: &mut Budget,
+    relative: &Path,
+    budget: &mut Budget<'_>,
     allowed: &dyn Fn(&Dir) -> io::Result<bool>,
 ) -> io::Result<bool> {
     budget.charge()?;
+    let name = relative
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| invalid("Invalid ignored name"))?;
     let m = dir.symlink_metadata(name)?;
     if link(&m) || disposable(name, m.is_dir()) {
         return Ok(false);
@@ -381,13 +387,7 @@ fn at_risk(
         for entry in child.entries()? {
             let entry = entry?;
             let n = entry.file_name();
-            if at_risk(
-                &child,
-                other.as_ref(),
-                n.to_str().ok_or_else(|| invalid("Non-UTF-8 name"))?,
-                budget,
-                allowed,
-            )? {
+            if at_risk(&child, other.as_ref(), &relative.join(n), budget, allowed)? {
                 return Ok(true);
             }
         }
@@ -405,7 +405,35 @@ fn at_risk(
         Err(e) => return Err(e),
     };
     if link(&other_meta) {
-        return Err(invalid("Main checkout copy is a link"));
+        // A direct link back to the very file being removed cannot be a surviving copy.
+        // Compare the link text without dereferencing unapproved targets or shortening symlink/.. paths.
+        let target = other.read_link_contents(name)?;
+        let mut absolute = if target.is_absolute() {
+            PathBuf::new()
+        } else {
+            budget
+                .primary
+                .ok_or_else(|| invalid("Missing primary checkout"))?
+                .join(relative.parent().unwrap_or(Path::new("")))
+        };
+        let mut normal = false;
+        for part in target.components() {
+            match part {
+                std::path::Component::ParentDir if !normal && absolute.pop() => (),
+                std::path::Component::ParentDir => {
+                    return Err(invalid("Unverified main checkout link"));
+                }
+                std::path::Component::Normal(s) => {
+                    normal = true;
+                    absolute.push(s);
+                }
+                _ => absolute.push(part),
+            }
+        }
+        if absolute == budget.worktree.join(relative) {
+            return Ok(true);
+        }
+        return Err(invalid("Unverified main checkout link"));
     }
     if !other_meta.is_file() || other_meta.len() != m.len() {
         return Ok(true);
@@ -431,13 +459,13 @@ pub fn at_risk_files(worktree: &Path, main: Option<&Path>) -> io::Result<AtRisk>
     ]);
     let rows = crate::changes::bounded_output(cmd)?;
     let root = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
-    let main = main
+    let primary = main
         .map(|p| Dir::open_ambient_dir(p, cap_std::ambient_authority()))
         .transpose()?;
     let listing = rows.text.rsplit_once('\0').map_or("", |(s, _)| s);
     at_risk_entries(
-        &root,
-        main.as_ref(),
+        (worktree, &root),
+        main.zip(primary.as_ref()),
         listing.split('\0'),
         !rows.truncated,
         &|_| Ok(true),
@@ -446,14 +474,16 @@ pub fn at_risk_files(worktree: &Path, main: Option<&Path>) -> io::Result<AtRisk>
 
 /// Classify already enumerated ignored paths using pinned directories. Callers can exclude nested grants.
 pub fn at_risk_entries<'a>(
-    root: &Dir,
-    main: Option<&Dir>,
+    (worktree, root): (&Path, &Dir),
+    main: Option<(&Path, &Dir)>,
     paths: impl IntoIterator<Item = &'a str>,
     mut complete: bool,
     allowed: &dyn Fn(&Dir) -> io::Result<bool>,
 ) -> io::Result<AtRisk> {
     let mut found = Vec::new();
     let mut budget = Budget {
+        worktree,
+        primary: main.map(|(p, _)| p),
         entries: 1000,
         bytes: 32 * 1024 * 1024,
         end: Instant::now() + Duration::from_secs(8),
@@ -476,7 +506,7 @@ pub fn at_risk_entries<'a>(
         }
         let mut check = || -> io::Result<bool> {
             let mut dir = root.try_clone()?;
-            let mut counterpart = main.map(Dir::try_clone).transpose()?;
+            let mut counterpart = main.map(|(_, dir)| dir.try_clone()).transpose()?;
             for p in parents {
                 dir = real_dir(&dir, p)?;
                 if child_root(&dir)? || !allowed(&dir)? {
@@ -500,7 +530,13 @@ pub fn at_risk_entries<'a>(
                     return Err(invalid("Main checkout directory is outside the scan"));
                 }
             }
-            at_risk(&dir, counterpart.as_ref(), name, &mut budget, allowed)
+            at_risk(
+                &dir,
+                counterpart.as_ref(),
+                Path::new(cleaned),
+                &mut budget,
+                allowed,
+            )
         };
         match check() {
             Ok(true) => found.push(path.to_owned()),
