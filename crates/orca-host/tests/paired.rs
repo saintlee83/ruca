@@ -1448,3 +1448,117 @@ mod host_targets;
 
 #[path = "paired/file_transfer.rs"]
 mod file_transfer;
+
+#[cfg(unix)]
+#[tokio::test]
+async fn exact_stop_only_terminates_the_expected_shared_pty_and_keeps_history() -> Result<()> {
+    use orca_remote::RuntimeRequest;
+    use orca_sessions::State;
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    let root = tmp.path().join("work");
+    fs::create_dir(&home)?;
+    fs::create_dir(&root)?;
+    let workspace = Store::new(home.clone());
+    workspace.add_as(&root, ProjectKind::Folder)?;
+    let sessions = orca_sessions::Store::at(&home)?;
+    let worker = std::env::current_exe()?;
+    let launch = |cwd: &Path| {
+        sessions.start(
+            cwd,
+            &[
+                "/bin/sh".into(),
+                "-c".into(),
+                "echo ready; exec sleep 45".into(),
+            ],
+            &worker,
+        )
+    };
+    let (first, second, other) = (launch(&root)?, launch(&root)?, launch(tmp.path())?);
+    struct Cleanup<'a>([&'a orca_sessions::Session; 3]);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            for session in self.0 {
+                let _ = session.stop();
+            }
+        }
+    }
+    let _cleanup = Cleanup([&first, &second, &other]);
+    let stop = |terminal, target_only| RuntimeRequest::TerminalStopExact {
+        worktree: root.to_str().unwrap().into(),
+        terminal,
+        target_only,
+    };
+    let old = home.join("control.link");
+    let old_host = start(
+        &home,
+        "127.0.0.1:0",
+        &old,
+        None,
+        false,
+        &[("--control-terminals", &root)],
+    )?;
+    assert_eq!(
+        inspect(Offer::read_file(&old)?, stop(first.id(), true)).await?["error"]["code"],
+        "permission_denied"
+    );
+    drop(old_host);
+    let link = home.join("stop.link");
+    let mobile = home.join("mobile.link");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &link,
+        Some(&mobile),
+        false,
+        &[("--stop-terminals", &root)],
+    )?;
+    // The host binds scope to the authenticated credential, even if the link is relabeled.
+    let mut wire: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD.decode(
+            fs::read_to_string(&mobile)?
+                .trim()
+                .strip_prefix("ruca://pair?code=")
+                .unwrap(),
+        )?,
+    )?;
+    wire["scope"] = "runtime".into();
+    let relabeled = format!(
+        "ruca://pair?code={}",
+        URL_SAFE_NO_PAD.encode(wire.to_string())
+    );
+    assert_eq!(
+        inspect(Offer::read(relabeled.as_bytes())?, stop(first.id(), true)).await?["error"]["code"],
+        "permission_denied"
+    );
+    let query = |op| inspect(Offer::read_file(&link).unwrap(), op);
+    assert_eq!(
+        query(stop(first.id(), false)).await?["error"]["code"],
+        "terminal_stop_pty_set_mismatch"
+    );
+    assert_eq!(
+        query(stop(other.id(), true)).await?["error"]["code"],
+        "terminal_stop_pty_set_mismatch"
+    );
+    assert_eq!(first.info()?.state, State::Running);
+    let partial = query(stop(first.id(), true)).await?;
+    assert_eq!(partial["result"]["postStopVerified"], true);
+    assert_eq!(
+        partial["result"]["remainingLivePtyIds"],
+        serde_json::json!([second.id()])
+    );
+    assert_eq!(first.info()?.state, State::Stopped);
+    assert!(String::from_utf8_lossy(&first.transcript()?).contains("ready"));
+    assert_eq!(
+        query(stop(first.id(), true)).await?["error"]["code"],
+        "terminal_stop_pty_set_mismatch"
+    );
+    let last = query(stop(second.id(), false)).await?;
+    assert_eq!(
+        last["result"]["stoppedPtyIds"],
+        serde_json::json!([second.id()])
+    );
+    assert_eq!(last["result"]["postStopVerified"], true);
+    assert_eq!(other.info()?.state, State::Running);
+    Ok(())
+}

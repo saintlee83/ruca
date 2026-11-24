@@ -58,21 +58,24 @@ fn directory_id(dir: &File) -> io::Result<[u8; 24]> {
     Ok(id)
 }
 
+pub fn open_directory(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    options.open(path)
+}
+
 impl Session {
     pub(super) fn bind_control_workspace(&self) -> io::Result<()> {
-        let mut options = File::options();
-        options.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options
-                .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS);
-        }
         self.db.execute_batch("CREATE TABLE control_workspace(id BLOB NOT NULL);
             CREATE TABLE control_pending(input_id INTEGER PRIMARY KEY,request TEXT NOT NULL UNIQUE,rows INTEGER,cols INTEGER);
             CREATE TABLE control_receipts(request TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result TEXT NOT NULL);
             CREATE TABLE control_fit(id INTEGER PRIMARY KEY CHECK(id=1),client TEXT NOT NULL,rows INTEGER NOT NULL,cols INTEGER NOT NULL);").map_err(db_err)?;
-        let dir = match options.open(".") {
+        let dir = match open_directory(Path::new(".")) {
             Ok(dir) => dir,
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(()),
             Err(e) => return Err(e),

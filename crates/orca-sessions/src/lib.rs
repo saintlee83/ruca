@@ -3,6 +3,7 @@ pub mod capacity;
 pub mod chat;
 pub mod control;
 mod private;
+pub mod stop;
 mod worker;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};

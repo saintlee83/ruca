@@ -2,7 +2,7 @@
 
 **앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 0종은 전용 진입점을 찾지 못했고, 81종은 추가 구현이 필요하며, 9종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 81종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
-원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 57개, 동일 이름의 분기가 없는 것은 1,102개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
+원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 58개, 동일 이름의 분기가 없는 것은 1,101개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
 ## 계산 기준
 
@@ -96,7 +96,7 @@
 | 설치된 에이전트 찾기·실행과 로컬 세션 상태 조회 | 비앱 | 일부 | 로컬 바이너리를 탐색·실행하고 PTY 기록을 읽는다. 원본 원격 탐색·리플레이 전체는 미검증이다. | [원본 RPC 8](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1136) · [orca-terminal](../crates/orca-terminal/README.md) · `crates/orca-sessions/tests/session.rs` |
 | 에이전트 CLI 버전 확인·업데이트와 팀 tmux 준비 | 비앱 | 일부 | 지정한 설치 에이전트에서 제한 시간과 출력 한도를 적용해 버전을 읽는다. 공급자별 업데이트 설치와 팀 tmux 준비가 남아 있다. | [원본 RPC 5](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1143) · [orca-terminal](../crates/orca-terminal/README.md) · `crates/orca-cli/src/main.rs` |
 | 관리형 에이전트 개인 계정 가져오기·로그인·전환 | 비앱 | 일부 | 로컬 Codex·Claude 전용 홈을 등록하고 대화 생성 시 선택해 재시작 뒤에도 같은 계정으로 이어간다. 계정 해제는 추가 실행을 막는다. OAuth 로그인·자동 갱신·사용량 조회가 남아 있다. | [원본 RPC 47](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1089) · `crates/orca-sessions/tests/accounts.rs` · [orca-terminal](../crates/orca-terminal/README.md) |
-| PTY 생성·종료·재접속, 출력 확인과 입력 | 비앱 | 일부 | 로컬 PTY를 시작·종료할 수 있고 기존 PTY에 원격 입력과 조회가 가능하다. 원격 새 PTY 생성 등은 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2062) · `crates/orca-sessions/tests/session.rs` · [orca-host](../crates/orca-host/README.md) |
+| PTY 생성·종료·재접속, 출력 확인과 입력 | 비앱 | 일부 | 로컬 PTY를 시작·종료하고 기존 PTY에 원격 입력과 조회를 할 수 있다. 별도 권한을 받은 런타임은 고른 PTY와 살아 있는 세션 목록을 대조해 종료하며 기록을 보존한다. 원격 새 PTY 생성과 종료한 패인의 수면·복원은 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2062) · `crates/orca-sessions/tests/session.rs` · [orca-host](../crates/orca-host/README.md) |
 | 기존 PTY 화면 크기 조정과 실시간 출력 구독 | 비앱 | 일부 | 데스크톱 자격의 JSON 초기 화면·출력·종료 이벤트, 크기 변경을 지원한다. 원본 공유 뷰포트·리스는 별도다. | [원본 RPC 3](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2163) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` |
 | 호스트에서 여러 터미널의 바이너리 출력·흐름 제어와 뷰포트 소유권 | 공용 | 미제공 | JSON 구독 및 명시적 입력까지 제공한다. 모바일 바이너리 다중화와 창별 전송 확인이 남아 있다. | [원본 RPC 4](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2138) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` |
 | 터미널 데몬 수용량·유실된 프로세스 인수·복구 | 비앱 | 일부 | 프로필별 PTY 한도를 저장하며 CLI·데스크톱·봇의 동시 시작에 적용한다. 시작·실행·유실 상태를 확인한다. 다른 데몬의 프로세스 인수·복구는 남아 있다. | [원본 RPC 6](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2139) · `crates/orca-sessions/src/capacity.rs` · `crates/orca-sessions/tests/session.rs` · [사용 가이드](../crates/orca-sessions/README.md) |
@@ -271,7 +271,7 @@
 | `ssh` | 10 | 2 | 8 | 0 |
 | `stats` | 1 | 0 | 1 | 0 |
 | `status` | 1 | 1 | 0 | 0 |
-| `terminal` | 47 | 7 | 40 | 10 |
+| `terminal` | 47 | 8 | 39 | 10 |
 | `terminalDaemon` | 4 | 0 | 4 | 0 |
 | `ui` | 8 | 0 | 8 | 8 |
 | `updater` | 4 | 0 | 4 | 0 |
@@ -280,7 +280,7 @@
 | `workspaceCleanup` | 7 | 0 | 7 | 1 |
 | `workspacePorts` | 5 | 0 | 5 | 0 |
 | `worktree` | 24 | 2 | 22 | 0 |
-| 합계 | 1159 | 57 | 1102 | 77 |
+| 합계 | 1159 | 58 | 1101 | 77 |
 
 ## 재현
 

@@ -125,6 +125,11 @@ pub enum RuntimeRequest {
         limit: Option<u16>,
         preview: bool,
     },
+    TerminalStopExact {
+        worktree: String,
+        terminal: uuid::Uuid,
+        target_only: bool,
+    },
     TerminalShow {
         terminal: String,
     },
@@ -462,6 +467,16 @@ impl RuntimeRequest {
                 }
                 ("terminal.list", Some(p))
             }
+            Self::TerminalStopExact {
+                worktree,
+                terminal,
+                target_only,
+            } => (
+                "terminal.stopExact",
+                Some(
+                    serde_json::json!({"worktree":worktree,"expectedPtyIds":[terminal],"targetOnly":target_only,"keepHistory":true}),
+                ),
+            ),
             Self::TerminalShow { terminal } => (
                 "terminal.show",
                 Some(serde_json::json!({"terminal":terminal})),

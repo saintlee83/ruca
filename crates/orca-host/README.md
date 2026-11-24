@@ -140,6 +140,15 @@ These commands use `terminal.list`, `terminal.show` and `terminal.read`. The str
 
 ## Control an existing terminal
 
+A host started with `--stop-terminals WORKTREE` allows a paired desktop runtime to stop one known interactive PTY in that registered worktree. Start and list terminals with the existing local tools. Stop requests compare the PTY UUID and the identity of its launch directory, wait for the worker to exit, and retain its transcript. The default requires the selected PTY to be the only live interactive PTY there. Use `--target-only` to leave other PTYs running. Read, input, resize and mobile grants do not grant stop access.
+
+```sh
+ruca-session stop-exact SESSION_UUID --cwd /projects/example
+ruca-remote terminal-stop-exact /projects/example SESSION_UUID --target-only --pairing-file /private/stop.link
+```
+
+Check `postStopVerified` in the result. A new PTY can start after the stop request, and an inventory change can prevent verification. A retry with the same UUID cannot stop a replacement session.
+
 Start the host with `--control-terminals WORKTREE` to grant input, resizing and read access to interactive PTYs launched in that worktree. The option works on its own and can be repeated. The runtime access link grants the holder the authority of the shell running in each selected terminal. Commands entered there run with the shell user's filesystem and process permissions.
 
 ```sh

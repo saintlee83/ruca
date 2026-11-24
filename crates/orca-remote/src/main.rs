@@ -247,6 +247,14 @@ enum Action {
         #[arg(long, value_parser = clap::value_parser!(u64).range(..=i64::MAX as u64))]
         after_byte: Option<u64>,
     },
+    /// Stop the named interactive PTY and verify the remaining live set.
+    TerminalStopExact {
+        worktree: String,
+        terminal: uuid::Uuid,
+        /// Allow other interactive PTYs in the worktree to keep running.
+        #[arg(long)]
+        target_only: bool,
+    },
     /// Show the session state, title and most recent screen preview.
     TerminalShow {
         terminal: String,
@@ -689,6 +697,15 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             limit,
             preview,
+        },
+        Action::TerminalStopExact {
+            worktree,
+            terminal,
+            target_only,
+        } => RuntimeRequest::TerminalStopExact {
+            worktree,
+            terminal,
+            target_only,
         },
         Action::TerminalShow { terminal } => RuntimeRequest::TerminalShow { terminal },
         Action::TerminalRead {

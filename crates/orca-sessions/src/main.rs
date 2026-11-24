@@ -108,6 +108,14 @@ enum Action {
         #[arg(long)]
         enter: bool,
     },
+    /// Stop one interactive PTY after verifying the live set in its launch directory.
+    StopExact {
+        id: Uuid,
+        #[arg(long, default_value = ".")]
+        cwd: PathBuf,
+        #[arg(long)]
+        target_only: bool,
+    },
     /// Stop the owner and its shell, keeping the transcript.
     Stop { id: Uuid },
 }
@@ -468,6 +476,16 @@ fn run(cli: Cli) -> io::Result<()> {
                 data.push(b'\r')
             }
             store.open(id)?.send(&data)?;
+        }
+        Action::StopExact {
+            id,
+            cwd,
+            target_only,
+        } => {
+            let cwd = cwd.canonicalize()?;
+            let directory = orca_sessions::control::open_directory(&cwd)?;
+            let stopped = store.stop_exact(&cwd, &directory, id, target_only)?;
+            println!("{}", serde_json::to_string(&stopped)?);
         }
         Action::Stop { id } => {
             let session = store.open(id)?;

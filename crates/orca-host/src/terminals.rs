@@ -8,6 +8,71 @@ const UNAVAILABLE: Fault = ("internal_error", "Could not read shared terminal st
 const PREVIEW_BYTES: usize = 32 * 1024;
 const PAGE_BYTES: usize = 256 * 1024;
 
+pub(super) fn stop_exact(shares: &Shares, store: &Store, params: &Value) -> Result<Value, Fault> {
+    if shares.is_empty() {
+        return Err(DENIED);
+    }
+    let p = params.as_object().ok_or(INVALID)?;
+    if p.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "worktree" | "expectedPtyIds" | "targetOnly" | "keepHistory"
+        )
+    }) {
+        return Err(INVALID);
+    }
+    let selector = params["worktree"].as_str().ok_or(INVALID)?;
+    let share = shares
+        .0
+        .iter()
+        .find(|s| s.matches(selector))
+        .ok_or(DENIED)?;
+    share.active(store)?;
+    let ids = params["expectedPtyIds"]
+        .as_array()
+        .filter(|v| !v.is_empty() && v.len() <= 64)
+        .ok_or(INVALID)?;
+    let id = ids[0]
+        .as_str()
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or(INVALID)?;
+    if ids
+        .iter()
+        .any(|value| value.as_str().and_then(|s| Uuid::parse_str(s).ok()) != Some(id))
+    {
+        return Err((
+            "terminal_exact_stop_requires_single_pty",
+            "Select one interactive PTY",
+        ));
+    }
+    if p.get("keepHistory").is_some_and(|v| !v.is_boolean()) {
+        return Err(INVALID);
+    }
+    let target_only = p
+        .get("targetOnly")
+        .map(|v| v.as_bool().ok_or(INVALID))
+        .transpose()?
+        .unwrap_or(false);
+    let stopped = Sessions::open_default()
+        .map_err(|_| UNAVAILABLE)?
+        .stop_exact(&share.session_cwd, share.directory(), id, target_only)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::InvalidInput => (
+                "terminal_stop_pty_set_mismatch",
+                "Live PTYs do not match the selection",
+            ),
+            std::io::ErrorKind::WouldBlock => (
+                "terminal_liveness_unavailable",
+                "The terminal inventory is changing",
+            ),
+            _ => (
+                "terminal_exact_stop_failed",
+                "Could not confirm the selected terminal stopped",
+            ),
+        })?;
+    serde_json::to_value(stopped).map_err(|_| UNAVAILABLE)
+}
+
 pub(super) fn query(
     shares: &Shares,
     controls: &Shares,

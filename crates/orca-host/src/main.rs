@@ -89,6 +89,9 @@ struct Args {
     /// Allow runtime credentials to read and control existing interactive PTYs in this worktree.
     #[arg(long, value_name = "WORKTREE")]
     control_terminals: Vec<PathBuf>,
+    /// Permit exact stops of existing interactive PTYs in this registered worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    stop_terminals: Vec<PathBuf>,
     /// New access-link file in a private directory. Restarting the host invalidates the link.
     #[arg(long)]
     pairing_file: Option<PathBuf>,
@@ -157,6 +160,7 @@ struct Host {
     create_protected: Vec<same_file::Handle>,
     terminals: shares::Shares,
     terminal_controls: shares::Shares,
+    terminal_stops: shares::Shares,
     persistent_identity: bool,
     devices: Mutex<Devices>,
 }
@@ -546,6 +550,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         },
                     );
                 }
+                if method == "terminal.stopExact" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return terminals::stop_exact(&worker.terminal_stops, &worker.store, &params);
+                }
                 if matches!(
                     method.as_str(),
                     "terminal.list"
@@ -661,6 +671,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!("terminal.byteCursor.v1"),
                         ]);
                     }
+                    if !worker.terminal_stops.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("terminal.stopExact.v1"));
+                    }
                     if !worker.terminal_controls.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -769,6 +785,7 @@ async fn main() -> Result<()> {
     let search_grants = files::SearchGrants::open(&files, &edits, &store, credentials);
     let terminals = shares::Shares::open(&store, &args.share_terminals)?;
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
+    let terminal_stops = shares::Shares::open(&store, &args.stop_terminals)?;
     let host = Arc::new(Host {
         key,
         token: random_token(),
@@ -787,6 +804,7 @@ async fn main() -> Result<()> {
         create_protected,
         terminals,
         terminal_controls,
+        terminal_stops,
         share_activity: args.share_activity,
         share_host_targets: args.share_host_targets,
         share_references: args.share_references,
