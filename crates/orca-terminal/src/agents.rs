@@ -299,6 +299,16 @@ pub fn installed_on(path: &OsStr) -> Vec<Agent> {
     )
 }
 
+/// Accept bounded, printable lines from a version probe, preferring stdout.
+pub fn version_lines<'a>(stdout: &'a [u8], stderr: &'a [u8]) -> impl Iterator<Item = &'a str> {
+    stdout
+        .split(|&b| b == b'\n')
+        .chain(stderr.split(|&b| b == b'\n'))
+        .filter_map(|bytes| std::str::from_utf8(bytes).ok())
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && line.len() <= 512 && !line.chars().any(char::is_control))
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

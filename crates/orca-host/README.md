@@ -1276,3 +1276,22 @@ Use `ruca-remote linear-views list issue --environment lab` for summaries. Each 
 The separate `--share-linear-status ACCOUNT` grant shares the cached viewer display name, organization name and UUID. `ruca-remote linear-status` lists those organizations. `ruca-remote linear-test-connection --workspace ORGANIZATION_UUID` checks the live viewer with the named credential and refreshes its display metadata. These commands omit email addresses and environment variable names. If the provider returns a different viewer or organization, the host rejects the check.
 
 Use `--select-linear-workspace ACCOUNT` to permit selecting that account as the active Linear workspace in this profile. The grant includes its status. `ruca-remote linear-select-workspace ORGANIZATION_UUID` selects it, and `linear-select-workspace all` selects the aggregate view while retaining the active account. The latter requires approval for every named Linear account in the profile. The owner can use `ruca account select linear --all` locally. Removing and re-registering a name or changing its credential reference invalidates existing grants.
+
+### Update an owner's installed agent CLI
+
+Start the host with one flag per installation. A check runs the selected executable's version probe and compares it with the provider's public release metadata. The update grant also permits a paired desktop to request that installation's fixed self-update command.
+
+```sh
+ruca-host --identity-file /private/ruca/host.db --pairing-file /private/ruca/runtime.link \
+  --share-agent-cli hermes=/home/me/.local/bin/hermes \
+  --allow-agent-cli-update codex=/home/me/.local/bin/codex
+ruca-remote --pairing-file /private/ruca/runtime.link agent-cli-update check --agent codex --agent hermes
+ruca-remote --pairing-file /private/ruca/runtime.link agent-cli-update subscribe
+ruca-remote --pairing-file /private/ruca/runtime.link agent-cli-update run codex
+```
+
+Use the normal `--ssh ALIAS` or `--wsl DISTRO` route to reach another paired runtime. A subscription emits `{"agent":null}` on connection, then `{"agent":"codex"}` or another selected provider when its request finishes. Use `--events N` to exit after N completions. Checks without a provider list cover Claude and Codex. The host ignores unknown providers in checks. Mobile credentials receive a permission error.
+
+Supported providers are Claude, Codex, Grok, OpenCode, OpenCode 2, OMP, Copilot, Kimi, Cursor, Hermes, Goose, Auggie, Kilo, MiMo Code, Qwen Code, Devin and CodeBuddy. The host reads npm, GitHub Releases, the ACP Registry or Claude's configured stable/latest channel. It caches release responses for one hour and returns model version requirements for Claude and Codex when applicable. Hermes, Devin and Auggie require a manual update. Older Codex (before 0.126.0), Qwen (before 0.20.0) and Kimi (before 2.0.0) also return manual instructions. Recognized provider-managed Homebrew and WinGet installations can report the package manager's command.
+
+Choose an absolute installed executable outside the Ruca profile and worktrees enabled for file writes or branch switching. The installation and ancestors must be protected from writes by other accounts. Windows requires an executable inside the owner's user profile. Ruca invokes only the provider's built-in update arguments and verifies the resulting version. Failed commands return a bounded diagnostic. The provider's raw console output stays on the host. The child receives its owner home and a search path containing its installation directory and system utilities. An updater that needs another helper on PATH may need to be run manually. Restart with a fresh explicit grant if the program moves, is replaced externally or exits unsuccessfully. Stopping the host retires its grants. A provider release lookup must succeed before the host starts a self-update.

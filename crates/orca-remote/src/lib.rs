@@ -1,5 +1,7 @@
 //! One-shot, authenticated inspection of a directly paired Orca v2 runtime.
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod agent_updates;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod folder_args;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub use folder_args::{FolderCreateArgs, FolderDeleteArgs, FolderPathArgs, FolderUpdateArgs};

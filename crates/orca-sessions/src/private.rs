@@ -91,13 +91,18 @@ pub fn profile(path: &Path) -> io::Result<std::path::PathBuf> {
 
 #[cfg(unix)]
 pub fn existing_profile(path: &Path) -> io::Result<std::path::PathBuf> {
+    trusted_ancestors(path, false)
+}
+
+#[cfg(unix)]
+fn trusted_ancestors(path: &Path, root_owned_leaf: bool) -> io::Result<std::path::PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let uid = unsafe { libc::geteuid() };
     // A writable ancestor could substitute the session database while a client reconnects.
     let path = path.canonicalize()?;
     for (depth, ancestor) in path.ancestors().enumerate() {
         let m = ancestor.metadata()?;
-        let owner_is_trusted = m.uid() == uid || (depth > 0 && m.uid() == 0);
+        let owner_is_trusted = m.uid() == uid || ((depth > 0 || root_owned_leaf) && m.uid() == 0);
         let sticky_ancestor = depth > 0 && m.mode() & 0o1000 != 0;
         if !owner_is_trusted || (m.mode() & 0o022 != 0 && !sticky_ancestor) {
             return Err(io::Error::new(
@@ -145,6 +150,65 @@ pub fn profile(path: &Path) -> io::Result<std::path::PathBuf> {
     Ok(path)
 }
 
+/// Verify an existing executable and its ancestors without creating files.
+pub fn approved_installation(path: &Path) -> io::Result<()> {
+    let canonical = path.canonicalize()?;
+    if !canonical.is_file() {
+        return Err(io::Error::other("Choose an existing executable"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = canonical.metadata()?;
+        if m.mode() & 0o111 == 0 || m.mode() & 0o6000 != 0 || m.nlink() != 1 {
+            return Err(io::Error::other("Choose a singly linked executable"));
+        }
+        let parent = canonical
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing installation directory"))?;
+        if parent.metadata()?.mode() & 0o022 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Installation helper directory is writable by another account",
+            ));
+        }
+        trusted_ancestors(&canonical, true)?;
+    }
+    #[cfg(windows)]
+    {
+        let home = dirs::home_dir()
+            .ok_or_else(|| io::Error::other("Windows user profile unavailable"))?
+            .canonicalize()?;
+        if !canonical.starts_with(&home)
+            || !canonical
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        {
+            return Err(io::Error::other(
+                "Choose an installed user-profile executable",
+            ));
+        }
+        win::verify_ancestors(&canonical, &home)?;
+        if file_link_count(&canonical)? != 1 {
+            return Err(io::Error::other("Choose a singly linked executable"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn file_link_count(path: &Path) -> io::Result<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let f = fs::File::open(path)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.nNumberOfLinks)
+}
 // Both entries are allow ACEs with the same rights, so their order is immaterial.
 #[cfg(any(windows, test))]
 fn matches_private_aces(actual: &[&[u8]], desired: &[&[u8]]) -> bool {

@@ -1,5 +1,6 @@
 mod activity;
 mod agent_path;
+mod agent_updates;
 mod artifacts;
 mod catalog;
 mod chat_upload;
@@ -69,6 +70,12 @@ use tokio_tungstenite::{
     about = "Serve a local ruca project's catalog to directly paired v2 clients"
 )]
 struct Args {
+    /// Permit release and version checks for one installed provider (AGENT=ABSOLUTE_EXECUTABLE).
+    #[arg(long, value_name = "AGENT=PATH")]
+    share_agent_cli: Vec<String>,
+    /// Also permit the provider's fixed update command on this installation.
+    #[arg(long, value_name = "AGENT=PATH")]
+    allow_agent_cli_update: Vec<String>,
     /// Let runtime clients declare a control connection and read other connected desktop names.
     #[arg(long)]
     share_peer_desktops: bool,
@@ -527,6 +534,7 @@ struct Host {
     share_activity_stats: bool,
     share_host_diagnostics: bool,
     agent_path: agent_path::Inventory,
+    agent_updates: Option<Arc<agent_updates::Service>>,
     key: KeyPair,
     token: String,
     id: String,
@@ -784,6 +792,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let directory = host.directory_pages.connection();
     let mut presence = host.peer_desktops.as_ref().map(|r| r.session());
     let mut account_installation = None;
+    let mut update_events: Option<(String, tokio::sync::broadcast::Receiver<&'static str>)> = None;
     let cleanup_session = git_inspection::cleanup::Connection::new(&host.cleanup);
     let mut history_reads = history::Connection::default();
     let file_reads = Arc::new(files::Reads::default());
@@ -807,13 +816,18 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 streams.poll(&mut ws, &mut channel, &host).await?;
                 continue;
             }
-            _ = heartbeat.tick(), if watch.is_some() || history_reads.active() => {
+            _ = heartbeat.tick(), if watch.is_some() || history_reads.active() || update_events.is_some() => {
                 timeout(Duration::from_secs(10),send(&mut ws,&mut channel,json!({"_keepalive":true}))).await??;
                 continue;
             }
             event = async { watch.as_mut().unwrap().next().await }, if watch.is_some() => {
                 terminal_stream::emit(&mut ws,&mut channel,&host.id,&watch.as_ref().unwrap().request,event.clone()).await?;
                 if event["type"] == "end" {watch=None;}
+                continue;
+            }
+            result = async {update_events.as_mut().unwrap().1.recv().await}, if update_events.is_some()=>{
+                let agent=result.context("Agent update subscriber fell behind")?;
+                terminal_stream::emit(&mut ws,&mut channel,&host.id,&update_events.as_ref().unwrap().0,json!({"agent":agent})).await?;
                 continue;
             }
             (id,usage) = history_reads.next(), if history_reads.active() => {
@@ -879,7 +893,39 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         let operation_id = id.to_owned();
         let worker = Arc::clone(&host);
         let caller = device.clone();
-        let answer = if method == "host.declareAccount" {
+        let answer = if matches!(
+            method.as_str(),
+            "agentCliUpdate.check" | "agentCliUpdate.run" | "agentCliUpdate.subscribe"
+        ) {
+            match (&host.agent_updates, caller.is_none()) {
+                (Some(service), true) => match method.as_str() {
+                    "agentCliUpdate.check" => service.check(&params).await,
+                    "agentCliUpdate.run" => service.run(&params).await,
+                    _ if !(params.is_null()
+                        || params.as_object().is_some_and(|o| o.is_empty())) =>
+                    {
+                        Err(shares::INVALID)
+                    }
+                    _ if update_events.is_some() => Err((
+                        "subscription_limit",
+                        "Agent CLI update subscription already active",
+                    )),
+                    _ => {
+                        update_events = Some((id.to_owned(), service.subscribe()));
+                        terminal_stream::emit(
+                            &mut ws,
+                            &mut channel,
+                            &host.id,
+                            id,
+                            json!({"agent":null}),
+                        )
+                        .await?;
+                        continue;
+                    }
+                },
+                _ => Err(shares::DENIED),
+            }
+        } else if method == "host.declareAccount" {
             if host.record_desktop_accounts {
                 let instance = presence
                     .as_ref()
@@ -1903,6 +1949,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         result["pairedDeviceId"] = json!(id);
                         result["capabilities"] = json!(["pairing.ticket-exchange.v1"]);
                     }
+                    if worker.agent_updates.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("agent-cli-update.v1"));
+                    }
                     if worker.repo_hooks.is_enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -2459,6 +2511,21 @@ async fn serve_host(
     let uploads = shares::Shares::open(&store, &args.upload_files)?;
     let transfers = shares::Shares::open(&store, &args.transfer_files)?;
     let creates = shares::Shares::open(&store, &args.create_files)?;
+    let agent_updates = agent_updates::Service::open(
+        &args.share_agent_cli,
+        &args.allow_agent_cli_update,
+        store.profile_dir(),
+        [
+            &args.edit_files,
+            &args.create_files,
+            &args.transfer_files,
+            &args.upload_files,
+            &args.resumable_upload_files,
+            &args.replace_upload_files,
+            &args.switch_git_branches,
+            &args.edit_git_index,
+        ],
+    )?;
     let binary_files = shares::Shares::open(&store, &args.share_binary_files)?;
     let mut credentials = output_paths.to_vec();
     credentials.extend(pending_ssh.credentials().map(Some));
@@ -2770,6 +2837,7 @@ async fn serve_host(
         ssh_moves,
         share_host_diagnostics: args.share_host_diagnostics,
         share_activity_stats: args.share_activity_stats,
+        agent_updates,
         agent_path: agent_path::Inventory::open(args.agent_login_shell.as_deref())?,
         memory: (args.share_runtime_memory || worktree_memory.is_some())
             .then(memory::Memory::new)

@@ -108,14 +108,8 @@ pub fn agent_version(agent: &str, json_output: bool) -> io::Result<()> {
                 "Agent version check exited with {status}"
             )));
         }
-        let line = stdout
-            .split(|&b| b == b'\n')
-            .chain(stderr.split(|&b| b == b'\n'))
-            .filter_map(|bytes| std::str::from_utf8(bytes).ok())
-            .map(str::trim)
-            .find(|line| {
-                !line.is_empty() && line.len() <= 512 && !line.chars().any(char::is_control)
-            })
+        let line = agents::version_lines(&stdout, &stderr)
+            .next()
             .ok_or_else(|| io::Error::other("Agent returned no readable version line"))?;
         Ok::<_, io::Error>(line.to_owned())
     })?;

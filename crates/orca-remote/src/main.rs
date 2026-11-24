@@ -119,6 +119,13 @@ enum Action {
     /// Read Linear views and their contents from shared organizations.
     #[command(subcommand)]
     LinearViews(orca_remote::linear_views::Views),
+
+    /// Manage host-approved agent CLI installations.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    AgentCliUpdate {
+        #[command(subcommand)]
+        action: orca_remote::agent_updates::Action,
+    },
     /// List project groups shared by the paired host.
     ProjectGroups,
     /// Move a selected registered project into an editable group or back to the root.
@@ -1333,6 +1340,24 @@ async fn run(cli: Cli) -> Result<bool> {
 
     use orca_remote::GitOperation;
     let request = match cli.query {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::AgentCliUpdate { action } => {
+            use std::io::Write;
+            anyhow::ensure!(!cli.relay_mobile, "Agent updates require a runtime pairing");
+            return orca_remote::agent_updates::execute(
+                runtime_offer()?,
+                route(),
+                action,
+                |event| {
+                    let mut out = io::stdout().lock();
+                    serde_json::to_writer(&mut out, &event)?;
+                    writeln!(out)?;
+                    out.flush()?;
+                    Ok(())
+                },
+            )
+            .await;
+        }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::DeclareClient { client_instance_id } => {
             use std::io::Write;
