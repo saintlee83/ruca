@@ -17,6 +17,9 @@ pub(super) struct Objects {
     packed: bool,
 }
 impl Objects {
+    pub(super) fn path(&self) -> &Path {
+        self.scratch.path()
+    }
     pub fn open(root: Dir, format: ObjectFormat, profile: &Path) -> io::Result<Self> {
         let mut builder = tempfile::Builder::new();
         builder.prefix("hook-objects-");

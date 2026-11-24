@@ -67,6 +67,17 @@ pub fn begin_in(profile: &Path, worktree: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Refuse an overlapping Ruca mutation, and exclude new ones until this handle is dropped.
+pub fn try_exclusive(profile: &Path, worktree: &Path) -> io::Result<File> {
+    let name = name(worktree)?;
+    let dir = records(profile, true)?;
+    let gate = marker(&dir, &format!("{name}.probe"), true)?;
+    gate.lock()?;
+    let file = marker(&dir, &name, true)?;
+    file.try_lock().map_err(io::Error::from)?;
+    Ok(file)
+}
+
 /// Probe only existing records. Concurrent mutators hold shared locks until they return or exit.
 pub fn mutation_in_flight(profile: &Path, worktree: &Path) -> io::Result<bool> {
     let name = name(worktree)?;

@@ -314,13 +314,7 @@ fn edit_path(
     Ok(())
 }
 
-fn stage_blob(
-    repo: &Repository,
-    path: &Path,
-    file: File,
-    previous: Option<&IndexEntry>,
-    remaining: &mut u64,
-) -> Result<(Oid, u32), Fault> {
+pub(super) fn custom_filter(repo: &Repository, path: &Path) -> Result<bool, Fault> {
     for attr in ["filter", "working-tree-encoding"] {
         let value = repo
             .get_attr_bytes(path, attr, AttrCheckFlags::empty())
@@ -329,8 +323,21 @@ fn stage_blob(
             AttrValue::from_bytes(value),
             AttrValue::False | AttrValue::Unspecified
         ) {
-            return Err(UNSUPPORTED);
+            return Ok(true);
         }
+    }
+    Ok(false)
+}
+
+fn stage_blob(
+    repo: &Repository,
+    path: &Path,
+    file: File,
+    previous: Option<&IndexEntry>,
+    remaining: &mut u64,
+) -> Result<(Oid, u32), Fault> {
+    if custom_filter(repo, path)? {
+        return Err(UNSUPPORTED);
     }
     let meta = file.metadata().map_err(|_| BAD)?;
     let mode = previous.map(|entry| entry.mode).unwrap_or(0o100644);

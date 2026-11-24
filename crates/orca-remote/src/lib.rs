@@ -474,6 +474,9 @@ pub enum GitOperation {
     RemoteCommitUrl {
         sha: String,
     },
+    SwitchBranch {
+        name: String,
+    },
     CreateBranch {
         name: String,
         start: String,
@@ -593,6 +596,10 @@ impl GitOperation {
             Self::RemoteCommitUrl { sha } => {
                 p["sha"] = sha.into();
                 "git.remoteCommitUrl"
+            }
+            Self::SwitchBranch { name } => {
+                p["target"] = serde_json::json!({"kind":"local","name":name});
+                "git.switchBranch"
             }
             Self::CreateBranch { name, start } => {
                 p["name"] = name.into();

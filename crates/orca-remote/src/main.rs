@@ -485,6 +485,13 @@ enum Action {
         #[arg(long,default_value_t=50,value_parser=clap::value_parser!(u16).range(1..=1000))]
         limit: u16,
     },
+    /// Switch the approved worktree to an existing local branch.
+    GitSwitchBranch {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        name: String,
+    },
     /// Create a local branch at a full Git object ID without switching the checkout.
     GitCreateBranch {
         #[arg(long)]
@@ -1473,6 +1480,10 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::FolderPathStatus(args) => RuntimeRequest::FolderPathStatus(args.selector()),
         Action::Projects => RuntimeRequest::Projects,
         Action::ProjectSetups => RuntimeRequest::ProjectSetups,
+        Action::GitSwitchBranch { worktree, name } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::SwitchBranch { name },
+        },
         Action::GitCreateBranch {
             worktree,
             name,

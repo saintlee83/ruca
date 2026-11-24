@@ -1454,6 +1454,61 @@ mod peer;
 #[path = "paired/project_groups.rs"]
 mod project_groups;
 
+#[tokio::test]
+async fn local_branch_switch_keeps_device_and_other_target_kinds_outside_the_grant() -> Result<()> {
+    use orca_transport::offer::ParsedOffer;
+    use serde_json::json;
+    let d = tempdir()?;
+    let root = d.path().join("repo");
+    let home = d.path().join("profile");
+    fs::create_dir_all(&root)?;
+    anyhow::ensure!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status()?
+            .success()
+    );
+    Store::new(home.clone()).add(&root)?;
+    let link = home.join("runtime");
+    let phone = home.join("phone");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &link,
+        Some(&phone),
+        false,
+        &[("--switch-git-branches", &root)],
+    )?;
+    let mut device = peer::Peer::authenticate(
+        ParsedOffer::read_for(fs::File::open(&phone)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let mut runtime = peer::Peer::open(&link).await?;
+    let target = |kind| json!({"worktree":root,"target":{"kind":kind,"name":"other"}});
+    assert_eq!(
+        device.call("git.switchBranch", target("local")).await?["error"]["code"],
+        "permission_denied"
+    );
+    for kind in ["new", "remote"] {
+        assert_eq!(
+            runtime.call("git.switchBranch", target(kind)).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    assert_eq!(
+        runtime
+            .call(
+                "git.createBranch",
+                json!({"worktree":root,"name":"new","startPoint":"HEAD"})
+            )
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}
+
 #[path = "paired/resumable_upload.rs"]
 mod resumable_upload;
 

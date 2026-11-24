@@ -21,7 +21,7 @@ const EXISTS: Fault = (
 );
 const BUSY: Fault = ("git_ref_locked", "Git's ref is locked by another operation");
 
-fn dir_id(d: &Dir) -> Result<Handle, Fault> {
+pub(super) fn dir_id(d: &Dir) -> Result<Handle, Fault> {
     Handle::from_file(d.try_clone().map_err(|_| DENIED)?.into_std_file()).map_err(|_| DENIED)
 }
 fn absent(d: &Dir, name: &str) -> Result<(), Fault> {
@@ -54,7 +54,12 @@ fn absent_ref(dir: &Dir, name: &str, repo: &git2::Repository) -> Result<(), Faul
     }
 }
 
-fn directory(root: &Dir, names: &[&str], create: bool, protected: &[Handle]) -> Result<Dir, Fault> {
+pub(super) fn directory(
+    root: &Dir,
+    names: &[&str],
+    create: bool,
+    protected: &[Handle],
+) -> Result<Dir, Fault> {
     let mut d = root.try_clone().map_err(|_| DENIED)?;
     for name in names {
         if protected.contains(&dir_id(&d)?) {
@@ -104,7 +109,7 @@ fn packed_collision(common: &Dir, target: &str) -> Result<(), Fault> {
     Ok(())
 }
 
-fn logs_enabled(repo: &git2::Repository) -> Result<bool, Fault> {
+pub(super) fn logs_enabled(repo: &git2::Repository) -> Result<bool, Fault> {
     let config = repo.config().map_err(|_| BAD)?;
     match config.get_string("extensions.refstorage") {
         Ok(s) if !s.eq_ignore_ascii_case("files") => return Err(BAD),
@@ -170,11 +175,11 @@ fn write_reflog(
 }
 
 /// The selected checkout and its owning project registration are pinned independently.
-pub(crate) struct BranchCreates {
+pub(crate) struct BranchWrites {
     grants: Vec<(Pinned, Project, String)>,
-    protected: Vec<Handle>,
+    pub(super) protected: Vec<Handle>,
 }
-impl BranchCreates {
+impl BranchWrites {
     pub(crate) fn open(
         store: &Store,
         paths: &[PathBuf],
@@ -189,6 +194,25 @@ impl BranchCreates {
             grants.push((pin, project, epoch));
         }
         Ok(Self { grants, protected })
+    }
+
+    pub(super) fn get(
+        &self,
+        store: &Store,
+        selector: &str,
+    ) -> Result<(&Pinned, &Project, &str), Fault> {
+        let (pin, project, epoch) = self
+            .grants
+            .iter()
+            .find(|(g, _, _)| g.share.matches(selector))
+            .ok_or(DENIED)?;
+        if !store
+            .repo_settings_grant_active(project, epoch)
+            .map_err(|_| DENIED)?
+        {
+            return Err(DENIED);
+        }
+        Ok((pin, project, epoch))
     }
 
     pub(crate) fn create_branch(&self, store: &Store, params: &Value) -> Answer {

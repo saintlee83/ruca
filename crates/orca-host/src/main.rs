@@ -301,6 +301,9 @@ struct Args {
     /// Allow authenticated desktops to create new local branches in this worktree's shared repository.
     #[arg(long, value_name = "WORKTREE")]
     create_git_branches: Vec<PathBuf>,
+    /// Permit switching to an existing local branch in this registered worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    switch_git_branches: Vec<PathBuf>,
     /// Allow a runtime credential to stage or unstage named files in this registered Git worktree.
     #[arg(long, value_name = "WORKTREE")]
     edit_git_index: Vec<PathBuf>,
@@ -513,7 +516,8 @@ struct Host {
     git: git_inspection::Grants,
     git_links: git_inspection::Grants,
     git_index: git_inspection::Grants,
-    branch_creates: git_inspection::BranchCreates,
+    branch_creates: git_inspection::BranchWrites,
+    branch_switches: git_inspection::BranchWrites,
     git_index_protected: Vec<same_file::Handle>,
     edits: shares::Shares,
     edit_permissions: files::EditPermissions,
@@ -1403,6 +1407,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     return worker
                         .git_links
                         .source_link(&worker.store, &method, &params);
+                }
+                if method == "git.switchBranch" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.branch_switches.switch_branch(&worker.store, &params);
                 }
                 if method == "git.createBranch" {
                     if caller.is_some() {
@@ -2411,7 +2421,9 @@ async fn serve_host(
     let issue_commands =
         repo_settings::Grants::open(&store, &args.share_issue_command, credentials)?;
     let branch_creates =
-        git_inspection::BranchCreates::open(&store, &args.create_git_branches, credentials)?;
+        git_inspection::BranchWrites::open(&store, &args.create_git_branches, credentials)?;
+    let branch_switches =
+        git_inspection::BranchWrites::open(&store, &args.switch_git_branches, credentials)?;
     let index_shares = shares::Shares::open(&store, &args.edit_git_index)?;
     let git_index_protected = files::validate_edits(&index_shares.0, &store, credentials)?;
     let git_index = git_inspection::Grants::from_shares(&store, index_shares)?;
@@ -2586,6 +2598,7 @@ async fn serve_host(
         git_links,
         git_index,
         branch_creates,
+        branch_switches,
         git_index_protected,
         edits,
         edit_permissions,

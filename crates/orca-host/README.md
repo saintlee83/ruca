@@ -630,6 +630,22 @@ One path calls `git.stage` or `git.unstage`. Repeated paths call `git.bulkStage`
 
 Use up to 128 literal file names, 4 MiB per file and 16 MiB of file content per request. The index limit is 64 MiB. Directories, links, nested projects, ignored new files, external clean filters, and custom working-tree encodings require the owner’s local Git CLI. Mobile credentials cannot use this grant.
 
+## Switch an approved Git worktree to a local branch
+
+The owner starts a runtime host for the exact registered checkout. A paired desktop can then switch it directly or over its saved SSH environment.
+
+```sh
+ruca-host --pairing-file /private/switch.link --switch-git-branches /projects/checkout
+ruca-remote --pairing-file /private/switch.link git-switch-branch --worktree /projects/checkout --name feature/review
+ruca-remote --environment lab git-switch-branch --worktree /projects/checkout --name main
+```
+
+The RPC accepts `git.switchBranch` with `{"worktree":"…","target":{"kind":"local","name":"feature/review"}}`. A successful response contains `{"ok":true,"branch":"feature/review","head":"…"}` and the full commit ID. Selecting the current branch returns its current head even with edits. An actual switch requires a clean attached branch. It refuses staged, unstaged and untracked changes, an ignored file that the target would overwrite, a branch checked out by another registered Git worktree, a pending Git operation, and Ruca workers with active or unverifiable terminal activity in the checkout. The grant is tied to the owner's registration and excludes mobile credentials. Remove or archive the registration to stop new switches.
+
+Ruca opens the selected branch's local objects and verifies both snapshots. The installed Git executable checks out regular files with standard file and executable modes using a temporary private Git directory and an empty hooks directory. Registered nested projects, detached or unborn HEADs, submodules, symlinks, hard-linked files, sparse or split indexes, reftable storage, custom content filters or encodings, and ambiguous or non-ASCII file paths require the local owner CLI. The bounded remote operation accepts up to 64,000 tree entries across the two snapshots, 16 MiB per stored blob and 128 MiB of unique blob data. Target kinds `remote` and `new` remain local-owner operations.
+
+If the filesystem fails or another local writer forcibly recovers a lock during checkout, the host reports an unverified result. Inspect `git status`, the current branch and its reflog in that checkout before retrying. A standalone Git process starting simultaneously in another worktree has the same branch-reservation race as two local Git switches.
+
 ## Live terminal output
 
 Start the host with `--share-terminals WORKTREE` (or the existing `--control-terminals` permission) and take the terminal ID from `ruca-remote terminals`. The following command prints one JSON object per line until the PTY exits. It emits an initial screen and scrollback, raw output chunks and a final `end` event. JSON encoding preserves terminal control bytes as data. Direct, SSH and WSL connections use the same protocol.

@@ -1,4 +1,5 @@
 //! Read one bounded orca.yaml blob from an immutable commit in a registered primary's local ODB.
+pub mod checkout;
 mod objects;
 pub mod refs;
 

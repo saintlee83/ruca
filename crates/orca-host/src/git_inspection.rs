@@ -1,6 +1,7 @@
 //! Runtime-scoped Git inspection. No network transports, external diff tools or filters are registered.
 mod branch_create;
-pub(crate) use branch_create::{BRANCH_EXISTS, BranchCreates};
+mod branch_switch;
+pub(crate) use branch_create::{BRANCH_EXISTS, BranchWrites};
 pub(crate) mod cleanup;
 mod compare;
 mod history;

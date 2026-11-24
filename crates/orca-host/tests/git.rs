@@ -1303,3 +1303,6 @@ async fn commit_links_only_publish_the_granted_worktrees_direct_forge_origin() -
     );
     Ok(())
 }
+
+#[path = "git/branch_switch.rs"]
+mod branch_switch;
