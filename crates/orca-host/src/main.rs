@@ -618,16 +618,26 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             } else if host.ssh_moves.matches(&params) {
                 let id = params["targetId"].as_str().unwrap().to_owned();
                 let changing = Arc::clone(&host);
-                let mut moved = tokio::task::spawn_blocking(move || {
-                    changing.ssh_moves.apply(&changing.store, &params)
+                let request = params.clone();
+                let moved = tokio::task::spawn_blocking(move || {
+                    changing.ssh_moves.apply(&changing.store, &request)
                 })
                 .await
                 .map_err(|_| anyhow::anyhow!("SSH update interrupted"))?;
-                if let Ok(result) = &mut moved {
-                    result["target"]["connected"] =
-                        host.ssh_targets.connected_after_move(&id).await.into();
+                match moved {
+                    Ok(mut result) => {
+                        result["target"]["connected"] =
+                            host.ssh_targets.connected_after_move(&id).await.into();
+                        Ok(result)
+                    }
+                    // A fresh host may approve a replay and independent label edits at the same address.
+                    Err(e) if host.ssh_targets.can_label() => host
+                        .ssh_targets
+                        .update_label(&host.store, &params)
+                        .await
+                        .map_err(|_| e),
+                    Err(e) => Err(e),
                 }
-                moved
             } else if host.ssh_targets.can_label() {
                 host.ssh_targets.update_label(&host.store, &params).await
             } else {

@@ -18,6 +18,9 @@ use tokio::time::timeout;
 
 /// Compare the complete wire projection. Orca accepts an omitted false remote-control flag.
 fn exact_editable(input: &Value, address: &str, label: &str) -> Option<Value> {
+    if label.len() > 800 {
+        return None;
+    } // At most 200 UTF-16 code units in an editable label.
     let mut expected = orca_remote::ssh::editable_fields(address, label)?;
     if input.get("allowRemoteCliControl").is_none() {
         expected.as_object_mut()?.remove("allowRemoteCliControl");

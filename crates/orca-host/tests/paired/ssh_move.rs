@@ -36,6 +36,9 @@ async fn paired_ssh_address_move_preserves_credentials_and_fences_older_ssh_gran
             } else {
                 cmd.arg("--share-host-targets");
             }
+            if tag == "restart" {
+                cmd.args(["--allow-label-ssh-target", name]);
+            }
             Ok((
                 start_command(cmd, &hub, "127.0.0.1:0", &link, Some(&mobile), &[])?,
                 link,
@@ -127,6 +130,19 @@ async fn paired_ssh_address_move_preserves_credentials_and_fences_older_ssh_gran
     let (_new, restart, _) = start_move("restart", true)?;
     let fresh = inspect(Offer::read_file(&restart)?, typed()).await?;
     assert_eq!(fresh["result"], a["result"]);
+    for next_label in ["Separately approved label", label] {
+        let edit = RuntimeRequest::SshUpdateLabel {
+            target: name.into(),
+            address: to.into(),
+            label: next_label.into(),
+        };
+        let response = inspect(Offer::read_file(&restart)?, edit).await?;
+        assert_eq!(
+            response["result"]["target"]["label"], next_label,
+            "{response}"
+        );
+    }
+
     store.remove_environment(name)?;
     store.add_environment(name, saved.clone())?;
     assert_eq!(

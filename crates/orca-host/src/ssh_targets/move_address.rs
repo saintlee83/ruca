@@ -58,6 +58,9 @@ impl Moves {
             .map(|g| g.destination().pairing_file.as_path())
     }
     fn target(&self, params: &Value) -> Option<(&SshAddressMove, Value)> {
+        if params.as_object()?.len() != 2 {
+            return None;
+        }
         let grant = self.0.get(params["targetId"].as_str()?)?;
         let input = &params["target"];
         Some((
