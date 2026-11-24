@@ -605,6 +605,14 @@ fn create_parent_attaches_only_to_the_new_checkout_and_preserves_a_partial_git_s
     );
     assert_eq!(original, store.lineage_list(&selected(&child.path))?);
 
+    let parent_ref = store.published_caller_parent(&child.path)?.unwrap();
+    let plan = CreateParent::prepare(
+        &store,
+        &p,
+        &child.path,
+        parent_ref,
+        ParentSource::CwdContext,
+    )?;
     let hook = p.path.join(".git/hooks/post-checkout");
     fs::write(
         &hook,
@@ -629,7 +637,7 @@ test -e "$PWD/creation-resume"
             );
             thread::sleep(Duration::from_millis(10));
         }
-        store.set_archived(&p, &p.path, true)?;
+        store.set_archived(&p, &child.path, true)?;
         fs::write(dest.join("creation-resume"), b"preserved")?;
         let err = job.join().unwrap().unwrap_err();
         assert!(
@@ -638,7 +646,7 @@ test -e "$PWD/creation-resume"
         );
         Ok(())
     })?;
-    store.set_archived(&p, &p.path, false)?;
+    store.set_archived(&p, &child.path, false)?;
     assert!(
         store.lineage_list(&selected(&dest))?["lineage"]
             .as_object()
