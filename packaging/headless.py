@@ -5,6 +5,8 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -59,15 +61,22 @@ def main():
         if windows:
             with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as package:
                 for path in files:
-                    package.write(path, f"{name}/{path.name}")
+                    info = zipfile.ZipInfo.from_file(path, f"{name}/{path.name}")
+                    info.create_system = 3
+                    info.external_attr = (stat.S_IFREG | (0o644 if path.name == "LICENSE" else 0o755)) << 16
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    with path.open("rb") as source, package.open(info, "w") as dest:
+                        shutil.copyfileobj(source, dest)
         else:
             with tarfile.open(output, "w:gz") as package:
                 for path in files:
                     info = package.gettarinfo(str(path), f"{name}/{path.name}")
                     info.uid = info.gid = 0
+                    info.mode = 0o644 if path.name == "LICENSE" else 0o755
                     info.uname = info.gname = ""
                     with path.open("rb") as stream:
                         package.addfile(info, stream)
+        output.chmod(0o644)
         os.replace(output, archive)
     print(archive)
 
