@@ -278,6 +278,69 @@ async fn inspect_actual_repo(format: &str) -> Result<()> {
         read(history(1, vec![], Some(token))).await?["result"]["items"][0]["id"],
         base
     );
+    let compared = |name: &str, branch_only, skip| Op::HistoryWithBase {
+        limit: Some(1),
+        skip: Some(skip),
+        refs: vec![],
+        all: false,
+        token: None,
+        base_ref: Some(name.to_owned()),
+        branch_only,
+    };
+    let raw = read(compared("release", false, 0)).await?;
+    assert_eq!(
+        raw["result"]["baseRef"],
+        json!({"id":"refs/tags/release","name":"release","category":"tags","revision":base})
+    );
+    assert_eq!(raw["result"]["hasMore"], true);
+    let page = read(compared("main", true, 0)).await?;
+    let page = &page["result"];
+    assert_eq!(page["items"][0]["id"], tip);
+    assert_eq!(page["items"][0]["pushed"], false);
+    assert_eq!(
+        page["items"][0]["statistics"],
+        json!({"files":2,"insertions":1,"deletions":0})
+    );
+    assert_eq!(page["branch"]["ahead"], 1);
+    assert_eq!(page["branch"]["behind"], 0);
+    assert_eq!(page["branch"]["unpushed"], 1);
+    assert_eq!(page["hasMore"], false);
+    assert!(page.get("historyToken").is_none());
+    assert_eq!(
+        read(compared("main", true, 1)).await?["result"]["items"],
+        json!([])
+    );
+    assert_eq!(
+        read(compared("topic", true, 0)).await?["result"]["hasMore"],
+        true
+    );
+    assert_eq!(
+        read(compared("missing", true, 0)).await?["result"]["hasMore"],
+        true
+    );
+    assert_eq!(
+        read(compared("refs/secrets/hidden", true, 0)).await?["error"]["code"],
+        "invalid_params"
+    );
+    git(&repo, &["update-ref", "refs/remotes/origin/topic", &tip])?;
+    let published = read(compared("main", true, 0)).await?;
+    assert_eq!(published["result"]["items"][0]["pushed"], true);
+    assert_eq!(published["result"]["branch"]["unpushed"], 0);
+    git(&repo, &["update-ref", "-d", "refs/remotes/origin/topic"])?;
+    git(&repo, &["config", "branch.topic.remote", "."])?;
+    git(&repo, &["config", "branch.topic.merge", "refs/heads/main"])?;
+    let tracked = read(compared("main", true, 0)).await?;
+    let tracked = &tracked["result"];
+    assert_eq!(tracked["remoteRef"]["id"], "refs/heads/main");
+    assert_eq!(tracked["mergeBase"], base);
+    assert_eq!(tracked["hasOutgoingChanges"], true);
+    assert_eq!(tracked["hasIncomingChanges"], false);
+    assert!(tracked.get("baseRef").is_none());
+    git(&repo, &["config", "--unset", "branch.topic.remote"])?;
+    git(&repo, &["config", "--unset", "branch.topic.merge"])?;
+    let same_oid = read(compared(&tip, true, 0)).await?;
+    assert_eq!(same_oid["result"]["branch"]["ahead"], 0, "{same_oid}");
+    assert_eq!(same_oid["result"]["items"], json!([]));
     let pinned = read(history(0, vec![], None)).await?["result"]["historyToken"]
         .as_str()
         .unwrap()

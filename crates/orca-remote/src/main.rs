@@ -204,6 +204,10 @@ enum Action {
         all: bool,
         #[arg(long)]
         token: Option<String>,
+        #[arg(long)]
+        base_ref: Option<String>,
+        #[arg(long, requires = "base_ref", conflicts_with_all = ["all", "refs", "token"])]
+        branch_only: bool,
     },
     /// Compare index to working file, HEAD to working file, or HEAD to index.
     GitDiff {
@@ -712,14 +716,18 @@ async fn run(cli: Cli) -> Result<bool> {
             refs,
             all,
             token,
+            base_ref,
+            branch_only,
         } => RuntimeRequest::Git {
             worktree,
-            operation: GitOperation::History {
+            operation: GitOperation::HistoryWithBase {
                 limit,
                 skip,
                 refs,
                 all,
                 token,
+                base_ref,
+                branch_only,
             },
         },
         Action::GitDiff {

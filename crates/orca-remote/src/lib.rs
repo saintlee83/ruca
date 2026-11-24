@@ -199,6 +199,15 @@ pub enum GitOperation {
         all: bool,
         token: Option<String>,
     },
+    HistoryWithBase {
+        limit: Option<u16>,
+        skip: Option<u32>,
+        refs: Vec<String>,
+        all: bool,
+        token: Option<String>,
+        base_ref: Option<String>,
+        branch_only: bool,
+    },
     Diff {
         path: String,
         staged: bool,
@@ -264,6 +273,32 @@ impl GitOperation {
                 all,
                 token,
             } => {
+                return Self::HistoryWithBase {
+                    limit,
+                    skip,
+                    refs,
+                    all,
+                    token,
+                    base_ref: None,
+                    branch_only: false,
+                }
+                .rpc(worktree);
+            }
+            Self::HistoryWithBase {
+                limit,
+                skip,
+                refs,
+                all,
+                token,
+                base_ref,
+                branch_only,
+            } => {
+                if let Some(v) = base_ref {
+                    p["baseRef"] = v.into();
+                }
+                if branch_only {
+                    p["branchOnly"] = true.into();
+                }
                 if let Some(v) = limit {
                     p["limit"] = v.into();
                 }

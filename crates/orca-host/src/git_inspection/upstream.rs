@@ -178,14 +178,15 @@ fn resolve_remote(repo: &Repository, config: &git2::Config, remote: &str) -> Res
     }
     Ok(remote.to_owned())
 }
-pub(super) fn status(repo: &Repository, push: Option<&Value>) -> Answer {
-    let head = head_id(repo)?;
-    if let Some(push) = push {
-        return explicit(repo, head, push);
-    }
-    let mut empty = json!({"hasUpstream":false,"ahead":0,"behind":0});
+pub(super) enum Tracking {
+    Found(String, Oid),
+    Configured,
+    Absent,
+}
+
+pub(super) fn effective(repo: &Repository) -> Result<Tracking, Fault> {
     let Some(branch) = current(repo)? else {
-        return Ok(empty);
+        return Ok(Tracking::Absent);
     };
     let config = repo
         .config()
@@ -215,7 +216,7 @@ pub(super) fn status(repo: &Repository, push: Option<&Value>) -> Answer {
             && merge != Some(branch.as_str())
             && let Some(tip) = remote_ref(repo, "origin", &branch)?
         {
-            return counts(repo, head, tip, &format!("origin/{branch}"));
+            return Ok(Tracking::Found(format!("origin/{branch}"), tip));
         }
         let short = reference.shorthand().map_err(|_| BAD)?;
         // Git lengthens an ambiguous shorthand when a tag or another branch has the same name.
@@ -227,12 +228,10 @@ pub(super) fn status(repo: &Repository, push: Option<&Value>) -> Answer {
                 break;
             }
         }
-        return counts(
-            repo,
-            head,
+        return Ok(Tracking::Found(
+            name.to_owned(),
             reference.peel_to_commit().map_err(|_| BAD)?.id(),
-            name,
-        );
+        ));
     }
     let base = get(&format!("{prefix}base"))?;
     if let (Some(remote), Some(merge)) = (remote.as_deref(), merge)
@@ -241,10 +240,10 @@ pub(super) fn status(repo: &Repository, push: Option<&Value>) -> Answer {
         && !base_matches(base.as_deref(), remote, merge)
         && let Some(tip) = remote_ref(repo, remote, merge)?
     {
-        return counts(repo, head, tip, &format!("{remote}/{merge}"));
+        return Ok(Tracking::Found(format!("{remote}/{merge}"), tip));
     }
     if let Some(tip) = remote_ref(repo, "origin", &branch)? {
-        return counts(repo, head, tip, &format!("origin/{branch}"));
+        return Ok(Tracking::Found(format!("origin/{branch}"), tip));
     }
     let preferred = get(&format!("{prefix}pushRemote"))?.or(get("remote.pushDefault")?);
     let push = preferred
@@ -256,9 +255,23 @@ pub(super) fn status(repo: &Repository, push: Option<&Value>) -> Answer {
         && !base_matches(base.as_deref(), push, merge)
         && (merge == branch || (push != "origin" && remote.as_deref() == Some(push)))
     {
-        empty["hasConfiguredPushTarget"] = true.into();
+        return Ok(Tracking::Configured);
     }
-    Ok(empty)
+    Ok(Tracking::Absent)
+}
+
+pub(super) fn status(repo: &Repository, push: Option<&Value>) -> Answer {
+    let head = head_id(repo)?;
+    if let Some(push) = push {
+        return explicit(repo, head, push);
+    }
+    match effective(repo)? {
+        Tracking::Found(name, tip) => counts(repo, head, tip, &name),
+        Tracking::Configured => {
+            Ok(json!({"hasUpstream":false,"ahead":0,"behind":0,"hasConfiguredPushTarget":true}))
+        }
+        Tracking::Absent => Ok(json!({"hasUpstream":false,"ahead":0,"behind":0})),
+    }
 }
 
 #[cfg(test)]

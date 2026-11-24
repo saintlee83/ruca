@@ -1,7 +1,10 @@
+mod branch;
+
 use super::{
-    Answer, BAD, Fault, INVALID, LARGE, MAX_BLOB, MAX_REFS, current, head_id, oid, upstream,
+    Answer, BAD, Fault, INVALID, LARGE, MAX_BLOB, MAX_REFS, compare::resolve_base, current,
+    head_id, oid,
 };
-use git2::{Oid, Repository, Sort};
+use git2::{BranchType, ErrorCode, Oid, Repository, Sort};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -56,19 +59,40 @@ pub(super) fn history(
         .map(|v| v.as_u64().filter(|n| *n <= 10_000).ok_or(INVALID))
         .transpose()?
         .unwrap_or(0) as usize;
-    if p.get("branchOnly").is_some_and(|v| v != false)
-        || p.get("baseRef").is_some_and(|v| !v.is_null())
-    {
-        return Err(INVALID);
-    }
-    let refs = p.get("refs").cloned().unwrap_or(json!("head"));
+    let branch_only = p
+        .get("branchOnly")
+        .map(|v| v.as_bool().ok_or(INVALID))
+        .transpose()?
+        .unwrap_or(false);
+    let base = match p.get("baseRef") {
+        None | Some(Value::Null) => None,
+        Some(value) => resolve_base(repo, value.as_str().ok_or(INVALID)?.trim())?,
+    };
+    let refs = if branch_only {
+        json!("head")
+    } else {
+        p.get("refs").cloned().unwrap_or(json!("head"))
+    };
     let mut tips = BTreeSet::new();
     let head = head_id(repo)?;
     let current = current(repo)?;
+    let range = if branch_only
+        && let (Some(head), Some((name, id))) = (head, &base)
+        && match &current {
+            Some(branch) => !branch::is_current(repo, name, branch)?,
+            None => name != &head.to_string(),
+        } {
+        Some(branch::range(repo, head, name, *id)?)
+    } else {
+        None
+    };
     let selection = libsodium_rs::crypto_hash::sha256::hash(refs.to_string().as_bytes());
     let token;
     let mut stale = false;
-    if let Some(requested) = p.get("historyToken") {
+    if branch_only {
+        tips.extend(head);
+        token = String::new();
+    } else if let Some(requested) = p.get("historyToken") {
         let requested = requested
             .as_str()
             .filter(|v| v.len() <= 100)
@@ -128,7 +152,7 @@ pub(super) fn history(
             });
         }
     }
-    let track = upstream(repo, current.as_deref(), head)?;
+    let mut statistics_budget = 8 * 1024 * 1024;
     let mut items = Vec::new();
     let mut more = false;
     let mut size = 0usize;
@@ -138,6 +162,9 @@ pub(super) fn history(
             .map_err(|_| BAD)?;
         for tip in tips {
             walk.push(tip).map_err(|_| BAD)?;
+        }
+        if let Some(range) = &range {
+            walk.hide(range.base).map_err(|_| BAD)?;
         }
         for item in walk.skip(skip).take(limit + 1) {
             if items.len() == limit {
@@ -162,10 +189,22 @@ pub(super) fn history(
             let author = c.author();
             let id = id.to_string();
             let parents: Vec<_> = c.parent_ids().map(|oid| oid.to_string()).collect();
-            items.push(json!({"id":id,"displayId":&id[..7],"parentIds":parents,"subject":c.summary().ok().flatten().unwrap_or(""),"message":String::from_utf8_lossy(c.message_bytes()).trim_end(),"author":author.name().unwrap_or(""),"authorEmail":author.email().unwrap_or(""),"timestamp":author.when().seconds().saturating_mul(1000)}));
+            let mut item = json!({"id":id,"displayId":&id[..7],"parentIds":parents,"subject":c.summary().ok().flatten().unwrap_or(""),"message":String::from_utf8_lossy(c.message_bytes()).trim_end(),"author":author.name().unwrap_or(""),"authorEmail":author.email().unwrap_or(""),"timestamp":author.when().seconds().saturating_mul(1000)});
+            if let Some(range) = &range {
+                item["pushed"] = json!(
+                    range
+                        .unpushed
+                        .as_ref()
+                        .is_some_and(|ids| !ids.contains(&c.id()))
+                );
+                if let Some(stats) = branch::statistics(repo, &c, &mut statistics_budget)? {
+                    item["statistics"] = stats;
+                }
+            }
+            items.push(item);
         }
     }
-    let mut result = json!({"items":items,"refs":refs,"historyToken":token,"hasIncomingChanges":track["behind"].as_u64().unwrap_or(0)>0,"hasOutgoingChanges":track["ahead"].as_u64().unwrap_or(0)>0,"hasMore":more,"limit":limit,"skip":skip});
+    let mut result = json!({"items":items,"refs":refs,"hasIncomingChanges":false,"hasOutgoingChanges":false,"hasMore":more,"limit":limit,"skip":skip});
     if let Some(names) = refs.as_array() {
         let mut ids = BTreeSet::new();
         for n in names {
@@ -183,8 +222,46 @@ pub(super) fn history(
     if stale {
         result["historyChanged"] = true.into();
     }
-    if let (Some(name), Some(id)) = (current, head) {
-        result["currentRef"] = json!({"id":format!("refs/heads/{name}"),"name":name,"revision":id.to_string(),"category":"branches"});
+    if !branch_only {
+        result["historyToken"] = token.into();
+    }
+    if let Some(range) = range {
+        result["branch"] = range.summary;
+    }
+    if let Some(id) = head {
+        let name = current
+            .as_ref()
+            .map(|s| format!("refs/heads/{s}"))
+            .unwrap_or_else(|| id.to_string());
+        result["currentRef"] = branch::describe(&name, id);
+        if current.is_none() {
+            result["currentRef"]["name"] = json!(&id.to_string()[..7]);
+        }
+        if let Some(branch) = current.as_deref()
+            && let Ok(tracking) = repo
+                .find_branch(branch, BranchType::Local)
+                .and_then(|b| b.upstream())
+        {
+            let tip = tracking.get().peel_to_commit().map_err(|_| BAD)?.id();
+            result["remoteRef"] = branch::describe(tracking.get().name().map_err(|_| BAD)?, tip);
+            if tip != id {
+                match repo.merge_base(id, tip) {
+                    Ok(common) => {
+                        result["mergeBase"] = common.to_string().into();
+                        result["hasIncomingChanges"] = (common != tip).into();
+                        result["hasOutgoingChanges"] = (common != id).into();
+                    }
+                    Err(e) if e.code() == ErrorCode::NotFound => (),
+                    Err(_) => return Err(BAD),
+                }
+            }
+        }
+    }
+    if let Some((name, id)) = base
+        && result["currentRef"]["id"] != name
+        && result["remoteRef"]["id"] != name
+    {
+        result["baseRef"] = branch::describe(&name, id);
     }
     Ok(result)
 }

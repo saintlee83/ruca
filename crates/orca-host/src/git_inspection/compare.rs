@@ -101,9 +101,13 @@ pub(super) fn commit(repo: &Repository, p: &Value) -> Answer {
     )
 }
 
-fn resolve_base(repo: &Repository, name: &str) -> Result<Option<Oid>, Fault> {
+pub(super) fn resolve_base(repo: &Repository, name: &str) -> Result<Option<(String, Oid)>, Fault> {
+    if name.is_empty() || name.len() > 1024 || name.starts_with('-') {
+        return Err(INVALID);
+    }
     if name == "HEAD" {
-        return head_id(repo);
+        let key = current(repo)?.map(|n| format!("refs/heads/{n}"));
+        return Ok(head_id(repo)?.map(|id| (key.unwrap_or_else(|| id.to_string()), id)));
     }
     let mut names = Vec::new();
     if name.starts_with("refs/") {
@@ -126,14 +130,17 @@ fn resolve_base(repo: &Repository, name: &str) -> Result<Option<Oid>, Fault> {
             return Err(INVALID);
         }
         match repo.find_reference(&candidate) {
-            Ok(reference) => return Ok(reference.peel_to_commit().ok().map(|c| c.id())),
+            Ok(reference) => {
+                return Ok(reference.peel_to_commit().ok().map(|c| (candidate, c.id())));
+            }
             Err(e) if e.code() == ErrorCode::NotFound => (),
             Err(_) => return Err(BAD),
         }
     }
     Ok(oid(repo, name)
         .ok()
-        .filter(|id| repo.find_commit(*id).is_ok()))
+        .filter(|id| repo.find_commit(*id).is_ok())
+        .map(|id| (id.to_string(), id)))
 }
 
 pub(super) fn branch(repo: &Repository, p: &Value) -> Answer {
@@ -141,7 +148,7 @@ pub(super) fn branch(repo: &Repository, p: &Value) -> Answer {
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 1024 && !s.starts_with('-'))
         .ok_or(INVALID)?;
-    let base = resolve_base(repo, name)?;
+    let base = resolve_base(repo, name)?.map(|(_, id)| id);
     let head = head_id(repo)?;
     let mut summary = json!({"baseRef":name, "baseOid":base.map(|id|id.to_string()), "headOid":head.map(|id|id.to_string()),
         "compareRef":current(repo)?.as_deref().unwrap_or("HEAD"), "mergeBase":null,"changedFiles":0,"status":"ready"});
