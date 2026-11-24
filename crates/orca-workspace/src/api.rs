@@ -34,7 +34,7 @@ pub fn https_authority(host: &str) -> io::Result<Url> {
             .bytes()
             .any(|c| !c.is_ascii_graphic() || matches!(c, b'/' | b'\\' | b'@' | b'?' | b'#' | b'%'))
     {
-        return Err(invalid("Expected a HTTPS hostname or host:port"));
+        return Err(invalid("Expected an HTTPS hostname or host:port"));
     }
     let url = Url::parse(&format!("https://{host}/"))
         .map_err(|_| invalid("Invalid HTTPS instance host"))?;
@@ -54,4 +54,32 @@ pub fn https_authority(host: &str) -> io::Result<Url> {
         return Err(invalid("Invalid HTTPS hostname"));
     }
     Ok(url)
+}
+
+pub(crate) fn strip_prefix_ci<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    value
+        .get(..prefix.len())
+        .filter(|s| s.eq_ignore_ascii_case(prefix))
+        .map(|_| &value[prefix.len()..])
+}
+
+/// Keep the raw path for service-specific validation. SSH clone ports are independent of the API port.
+pub(crate) fn checkout_remote_path<'a>(instance: &Url, remote: &'a str) -> Option<&'a str> {
+    if let Some(remote) = strip_prefix_ci(remote, "https://") {
+        let (host, path) = remote.split_once('/')?;
+        (https_authority(host).ok()?.origin() == instance.origin()).then_some(path)
+    } else if let Some(remote) = strip_prefix_ci(remote, "ssh://git@") {
+        let (authority, path) = remote.split_once('/')?;
+        let host = https_authority(authority).ok()?;
+        (host.host() == instance.host()).then_some(path)
+    } else {
+        let rest = strip_prefix_ci(remote, "git@")?;
+        let (host, path) = rest.rsplit_once(':')?;
+        // SCP-style remotes have no port. Bracketed IPv6 contains its own colons.
+        if host.contains(':') && !(host.starts_with('[') && host.ends_with(']')) {
+            return None;
+        }
+        let host = https_authority(host).ok()?;
+        (host.host() == instance.host()).then_some(path)
+    }
 }

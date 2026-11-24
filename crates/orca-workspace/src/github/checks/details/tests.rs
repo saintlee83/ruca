@@ -272,3 +272,54 @@ fn keeps_early_error_context_and_utf8_byte_limit() {
         "a\tbcd"
     );
 }
+
+#[test]
+fn enterprise_log_redirects_and_inferred_workflows_use_exact_https_authorities() {
+    let instance = "https://git.enterprise.invalid:8443";
+    let blob = Some("https://logs.enterprise.invalid:9443");
+    for raw in [
+        "/signed/log?token=abc",
+        "https://git.enterprise.invalid:8443/signed/abc",
+        "https://logs.enterprise.invalid:9443/dir/signed.json?expires=123",
+    ] {
+        assert!(signed_url(instance, blob, raw).is_some(), "{raw}");
+    }
+    for raw in [
+        "//other.invalid/path",
+        "https://git.enterprise.invalid/signed/abc",
+        "http://logs.enterprise.invalid:9443/x",
+        "https://logs.enterprise.invalid/x",
+        "https://logs.enterprise.invalid:9443.example/x",
+        "https://log.blob.core.windows.net/foreign",
+        "https://user@logs.enterprise.invalid:9443/log",
+        "https://logs.enterprise.invalid:9443/log#fragment",
+        "/\\other.invalid/path",
+    ] {
+        assert!(signed_url(instance, blob, raw).is_none(), "{raw}");
+    }
+    assert!(signed_url(instance, None, "https://logs.enterprise.invalid:9443/log").is_none());
+    assert_eq!(
+        actions_run_url(
+            instance,
+            "owner/repo",
+            "https://git.enterprise.invalid:8443/Owner/Repo/actions/runs/77/job/1"
+        ),
+        Some(77)
+    );
+    assert_eq!(
+        actions_run_url(
+            instance,
+            "owner/repo",
+            "https://git.enterprise.invalid/owner/repo/actions/runs/77"
+        ),
+        None
+    );
+    assert_eq!(
+        actions_run_url(
+            instance,
+            "owner/repo",
+            "https://github.com/owner/repo/actions/runs/77"
+        ),
+        None
+    );
+}

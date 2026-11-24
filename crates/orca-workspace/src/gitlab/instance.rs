@@ -47,31 +47,10 @@ fn project_path(path: &str) -> Option<&str> {
     .then_some(path)
 }
 
-fn strip_prefix_ci<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
-    value
-        .get(..prefix.len())
-        .filter(|s| s.eq_ignore_ascii_case(prefix))
-        .map(|_| &value[prefix.len()..])
-}
+use crate::api::strip_prefix_ci;
 
 pub(super) fn remote_project(instance: &Url, remote: &str) -> Option<String> {
-    let path = if let Some(remote) = strip_prefix_ci(remote, "https://") {
-        let (host, path) = remote.split_once('/')?;
-        (instance_origin(host).ok()?.origin() == instance.origin()).then_some(path)?
-    } else if let Some(remote) = strip_prefix_ci(remote, "ssh://git@") {
-        let (authority, path) = remote.split_once('/')?;
-        let host = instance_origin(authority).ok()?;
-        (host.host() == instance.host()).then_some(path)?
-    } else {
-        let rest = strip_prefix_ci(remote, "git@")?;
-        let (host, path) = rest.rsplit_once(':')?;
-        // SCP-style remotes have no port. Bracketed IPv6 contains its own colons.
-        if host.contains(':') && !(host.starts_with('[') && host.ends_with(']')) {
-            return None;
-        }
-        let host = instance_origin(host).ok()?;
-        (host.host() == instance.host()).then_some(path)?
-    };
+    let path = crate::api::checkout_remote_path(instance, remote)?;
     let path = path.trim_end_matches('/');
     project_path(path.strip_suffix(".git").unwrap_or(path)).map(str::to_owned)
 }

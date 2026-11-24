@@ -2,7 +2,7 @@
 use super::super::{remote_slug, slug};
 use crate::{
     accounts::{References, Service},
-    api::https_authority,
+    api::{checkout_remote_path, https_authority},
     canonical_path, git, invalid,
 };
 use std::{io, path::Path};
@@ -18,28 +18,16 @@ pub(super) struct Target {
 }
 impl Target {
     pub fn from_origin(remote: &str, account: Option<&References>) -> io::Result<Self> {
-        let web = https_authority(
+        let origin = https_authority(
             account
                 .and_then(|a| a.github_host.as_deref())
                 .unwrap_or("github.com"),
-        )?
-        .origin()
-        .ascii_serialization();
+        )?;
+        let web = origin.origin().ascii_serialization();
         let repo = if web == PUBLIC {
             slug(remote)
         } else {
-            remote
-                .strip_prefix("https://")
-                .and_then(|s| s.split_once('/'))
-                .and_then(|(authority, path)| {
-                    (https_authority(authority)
-                        .ok()?
-                        .origin()
-                        .ascii_serialization()
-                        == web)
-                        .then(|| remote_slug(path))
-                        .flatten()
-                })
+            checkout_remote_path(&origin, remote).and_then(remote_slug)
         }
         .ok_or_else(|| {
             invalid("The checkout origin must match the selected GitHub host and repository path")
@@ -96,5 +84,45 @@ pub(super) fn token(key: Option<&str>) -> io::Result<Option<String>> {
         None => Ok(["GH_TOKEN", "GITHUB_TOKEN"]
             .iter()
             .find_map(|key| std::env::var(key).ok().filter(|s| !s.is_empty()))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn enterprise_account_pins_authority_with_distinct_clone_and_api_ports() {
+        let account: References = serde_json::from_value(serde_json::json!({"githubHost":"GHE.example:8443","githubLogHost":"logs.example:9443","tokenEnv":"GH_TEST"})).unwrap();
+        for remote in [
+            "https://ghe.example:8443/Owner/Test.git",
+            "ssh://git@ghe.example:2222/Owner/Test.git",
+            "git@ghe.example:Owner/Test.git",
+        ] {
+            let target = Target::from_origin(remote, Some(&account)).unwrap();
+            assert_eq!(target.web, "https://ghe.example:8443");
+            assert_eq!(
+                target.base,
+                "https://ghe.example:8443/api/v3/repos/owner/test"
+            );
+            assert_eq!(target.blob.as_deref(), Some("https://logs.example:9443"));
+            assert!(Target::from_origin(remote, None).is_err());
+        }
+        for remote in [
+            "https://ghe.example/owner/test",
+            "https://user@ghe.example:8443/owner/test",
+            "https://ghe.example:8443/other/../owner/test",
+            "https://ghe.example:8443/owner%2ftest",
+            "https://github.com/owner/test",
+            "file:///owner/test",
+            "git@ghe.example.invalid:owner/test",
+        ] {
+            assert!(
+                Target::from_origin(remote, Some(&account)).is_err(),
+                "{remote}"
+            );
+        }
+        let public = Target::from_origin("git@github.com:Owner/Test.git", None).unwrap();
+        assert_eq!(public.base, "https://api.github.com/repos/owner/test");
+        assert!(public.blob.is_none());
     }
 }
