@@ -220,7 +220,7 @@ mod tests {
         let mut devices = Devices::open(None)?;
         let bot = Uuid::new_v4();
         let conversation = Uuid::new_v4();
-        devices.set_allowance(bot, "peer", true)?;
+        devices.set_allowance(bot, "peer", Some("sender"))?;
         devices.set_mail_grant(bot, "peer", true)?;
         let make = |id| Request::Send {
             address: Address {
