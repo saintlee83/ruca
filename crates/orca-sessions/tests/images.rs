@@ -1,0 +1,265 @@
+use image::{
+    ExtendedColorType, ImageEncoder,
+    codecs::{jpeg::JpegEncoder, png::PngEncoder},
+};
+use orca_sessions::{Store, Uuid, chat::Provider};
+use std::{fs, path::Path};
+use tempfile::tempdir;
+
+fn pictures() -> (Vec<u8>, Vec<u8>) {
+    let mut png = vec![];
+    PngEncoder::new(&mut png)
+        .write_image(&[240, 20, 40], 1, 1, ExtendedColorType::Rgb8)
+        .unwrap();
+    let mut jpeg = vec![];
+    JpegEncoder::new(&mut jpeg)
+        .encode(&[80, 25, 10], 1, 1, ExtendedColorType::Rgb8)
+        .unwrap();
+    (png, jpeg)
+}
+#[test]
+fn older_chat_schema_accepts_images_and_invalid_selections_never_create_a_turn() {
+    let root = tempdir().unwrap();
+    let profile = root.path().join("profile");
+    let store = Store::at(&profile).unwrap();
+    let chat = store
+        .chats()
+        .unwrap()
+        .create(root.path(), Provider::Claude)
+        .unwrap();
+    let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3")).unwrap();
+    db.execute_batch("ALTER TABLE turns DROP COLUMN image_ids; PRAGMA user_version=1")
+        .unwrap();
+    drop(db);
+    let chats = store.chats().unwrap();
+    let png = pictures().0;
+    let make = |id, bytes: &[u8], commit: bool| {
+        let item = chats
+            .attachment_start(id, "user-file.png", bytes.len() as u64, None)
+            .unwrap();
+        chats.attachment_append(id, item.id, 0, bytes).unwrap();
+        if commit {
+            chats.attachment_commit(id, item.id).unwrap();
+        }
+        item.id
+    };
+    let selected = make(chat, &png, true);
+    let gemini = chats.create(root.path(), Provider::Gemini).unwrap();
+    let other = make(gemini, &png, true);
+    let pending = make(chat, &png, false);
+    let malformed = make(chat, b"\x89PNG\r\n\x1a\ncorrupt", true);
+    let mut oversized = Vec::new();
+    PngEncoder::new(&mut oversized)
+        .write_image(&vec![0; 8193], 8193, 1, ExtendedColorType::L8)
+        .unwrap();
+    let oversized = make(chat, &oversized, true);
+    let tampered = make(chat, &png, true);
+    let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE chat_attachment_chunks SET data=zeroblob(length(data)) WHERE id=?",
+        [tampered.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    let fake = make(chat, b"plain text", true);
+    for (target, ids, message) in [
+        (chat, vec![other], "Unknown attachment in this chat"),
+        (chat, vec![pending], "Choose completed images"),
+        (chat, vec![malformed], "Invalid image"),
+        (chat, vec![oversized], "Invalid image"),
+        (chat, vec![tampered], "integrity check"),
+        (
+            chat,
+            (0..5).map(|_| Uuid::new_v4()).collect(),
+            "four different image attachments",
+        ),
+        (chat, vec![fake], "Choose a PNG or JPEG"),
+        (
+            chat,
+            vec![selected, selected],
+            "four different image attachments",
+        ),
+        (gemini, vec![other], "Gemini text-stdin"),
+    ] {
+        let error = chats
+            .send_with_images(target, "describe", Path::new("unavailable-worker"), &ids)
+            .unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+        assert!(chats.history(target, None, 20).unwrap().is_empty());
+    }
+    chats.remove_attachment(chat, selected, false).unwrap();
+}
+#[cfg(unix)]
+#[test]
+fn explicit_initial_and_resumed_image_turns_reach_three_offline_cli_adapters() {
+    use serde_json::{Value, json};
+    use std::{
+        os::unix::fs::PermissionsExt,
+        process::Command,
+        time::{Duration, Instant},
+    };
+    let root = tempdir().unwrap();
+    let home = root.path().join("profile");
+    let bin = root.path().join("bin");
+    let repo = root.path().join("workspace");
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir(&repo).unwrap();
+    for tool in ["claude", "codex", "opencode2"] {
+        let file = bin.join(tool);
+        fs::write(&file, include_bytes!("fixtures/image-provider.py")).unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let path =
+        std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+    let call = |args: &[&str], ok: bool| {
+        let result = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
+            .current_dir(&repo)
+            .env("PATH", &path)
+            .env("RUCA_HOME", &home)
+            .arg("chat")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.success(), ok, "{args:?}: {result:?}");
+        String::from_utf8(if ok { result.stdout } else { result.stderr })
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let (png, jpeg) = pictures();
+    fs::write(root.path().join("misnamed.file"), &png).unwrap();
+    fs::write(root.path().join("other.dat"), &jpeg).unwrap();
+    let digest = |b: &[u8]| hex::encode(ring::digest::digest(&ring::digest::SHA256, b));
+    let records = repo.join("image-records.jsonl");
+    for (provider, tool) in [
+        ("codex", "codex"),
+        ("claude", "claude"),
+        ("opencode", "opencode2"),
+    ] {
+        let chat = call(
+            &[
+                "new",
+                "--provider",
+                provider,
+                "--cwd",
+                repo.to_str().unwrap(),
+            ],
+            true,
+        );
+        let upload = |file: &str| -> String {
+            serde_json::from_str::<Value>(&call(
+                &[
+                    "attachment",
+                    "upload",
+                    &chat,
+                    root.path().join(file).to_str().unwrap(),
+                ],
+                true,
+            ))
+            .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let first = upload("misnamed.file");
+        let second = upload("other.dat");
+        let send = |prompt: &str, ids: &[&str], wait: bool| {
+            let mut args = vec!["send", &chat, "--prompt", prompt];
+            for id in ids {
+                args.extend(["--attach-image", id]);
+            }
+            if wait {
+                args.push("--wait");
+            }
+            call(&args, true)
+        };
+        let turn: Value =
+            serde_json::from_str(&send("describe", &[&first, &second], true)).unwrap();
+        assert_eq!(turn["state"], "completed");
+        assert_eq!(turn["image_attachments"], json!([first, second]));
+        assert_eq!(turn["answer"], "fixture reply");
+        let record: Value = serde_json::from_str(
+            fs::read_to_string(&records)
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(record["provider"], tool);
+        assert_eq!(record["resumed"], false);
+        assert_eq!(record["prompt"], "describe");
+        assert_eq!(record["sha"], json!([digest(&png), digest(&jpeg)]));
+        assert_eq!(record["mime"], json!(["image/png", "image/jpeg"]));
+        for value in record["paths"].as_array().unwrap() {
+            let path = Path::new(value.as_str().unwrap());
+            assert!(
+                path.starts_with(home.canonicalize().unwrap().join("sessions")),
+                "unexpected path {path:?}"
+            );
+            assert!(
+                !path.exists(),
+                "provider copy survived completion: {path:?}"
+            );
+        }
+        let turn: Value = serde_json::from_str(&send("again", &[&second], true)).unwrap();
+        assert_eq!(turn["state"], "completed");
+        let record: Value = serde_json::from_str(
+            fs::read_to_string(&records)
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(record["resumed"], true);
+        assert_eq!(record["sha"], json!([digest(&jpeg)]));
+        if provider == "codex" {
+            send("hold", &[&first], false);
+            let until = Instant::now() + Duration::from_secs(15);
+            while !fs::read_to_string(&records)
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap()
+                .contains("\"hold\"")
+            {
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(
+                call(&["attachment", "remove", &chat, &first], false).contains("active image turn")
+            );
+            let held: Value = serde_json::from_str(
+                fs::read_to_string(&records)
+                    .unwrap()
+                    .lines()
+                    .last()
+                    .unwrap(),
+            )
+            .unwrap();
+            let path = Path::new(held["paths"][0].as_str().unwrap());
+            assert!(path.is_file());
+            call(&["cancel", &chat], true);
+            let chats = Store::at(&home).unwrap().chats().unwrap();
+            loop {
+                let state = chats
+                    .history(Uuid::parse_str(&chat).unwrap(), None, 1)
+                    .unwrap()[0]
+                    .state
+                    .clone();
+                if state != "running" && state != "queued" && !path.exists() {
+                    break;
+                }
+                assert!(
+                    Instant::now() < until,
+                    "Cancellation did not reap the private provider copy: {state}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        call(&["attachment", "remove", &chat, &first], true);
+        let history: Value = serde_json::from_str(&call(&["history", &chat], true)).unwrap();
+        assert_eq!(history[0]["image_attachments"][0], first);
+    }
+}

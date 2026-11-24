@@ -397,6 +397,28 @@ ruca-session bot config apply reviewer.json --cwd . --name '문서 검토 봇' -
 
 For resumable transfer use `attachment start CHAT --name notes.txt --size BYTES [--sha256 HASH]`, `append CHAT ID --offset BYTES FILE`, then `commit CHAT ID`. The same chunk at the same offset can be retried. `abort` releases a pending upload, and `remove` deletes one saved attachment. Each file is limited to 8 MiB, each chunk to 64 KiB, and each profile to 128 MiB of reserved payload. Incomplete uploads expire after 24 hours when another upload starts.
 
+#### Send selected images with a manual message
+
+Upload a PNG or JPEG to its conversation. Copy the returned attachment UUID and pass it to the next message. The configured provider receives the image bytes for that turn. A later turn can explicitly select the same upload again.
+
+```sh
+ruca-session chat attachment upload "$CHAT" ./diagram.png
+ruca-session chat send "$CHAT" --prompt "Describe the diagram" --attach-image "$IMAGE_ID" --wait
+```
+
+Repeat `--attach-image` in display order for up to four distinct images totaling 8 MiB. You can combine it with `--attach-text`. Ruca checks the committed bytes and SHA-256, decodes each image, limits each side to 8192 pixels and sets a 64 MiB decoder allocation budget. Pending uploads and attachments belonging to another conversation are rejected before a turn starts. An active turn keeps its selected uploads available. History records their UUIDs after completion.
+
+Opening an existing chat database upgrades it to schema 2. Existing turns start with an empty image selection. Use a schema 2 compatible Ruca binary with the upgraded profile.
+
+| Provider | Image input for initial and resumed turns |
+| --- | --- |
+| Codex CLI | Private files supplied to `codex exec --image` or `codex exec resume --image`. |
+| Claude Code | Structured user message on stdin with ordered base64 image blocks and prompt text. [Claude streaming input](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode) |
+| OpenCode | Private files supplied with repeated `opencode run --file` arguments. [OpenCode attachment support](https://opencode.ai/docs/attachments) |
+| Gemini CLI | This adapter accepts plain text on stdin. Selecting an image returns an unsupported-input error before launch. |
+
+Choose a vision-capable provider model. For file-based adapters, Ruca creates UUID-named files inside the private turn directory and removes them when the provider exits. If the worker is interrupted, the session supervisor or subsequent chat reconciliation also attempts cleanup.
+
 ### Queued chat prompts
 
 Save text with `ruca-session chat queue add CHAT --prompt "…"`. The reply includes an ID and revision. Use `queue list CHAT`, `queue edit CHAT ID --revision N --prompt "…"` and `queue remove CHAT ID --revision N` while it is pending. `queue send CHAT ID --revision N` starts the reviewed revision when the chat is idle. If the chat is busy the message stays pending. Retrying a successful send returns the same turn number.

@@ -27,7 +27,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Attachment> {
         sha256: r.get(5)?,
     })
 }
-fn get(db: &Connection, chat: Uuid, id: Uuid) -> io::Result<Attachment> {
+pub(super) fn get(db: &Connection, chat: Uuid, id: Uuid) -> io::Result<Attachment> {
     db.query_row(
         &format!("SELECT {FIELDS} FROM chat_attachments WHERE chat=?1 AND id=?2"),
         params![chat.to_string(), id.to_string()],
@@ -210,9 +210,23 @@ impl Chats {
             .map_err(db_err)
     }
     pub fn remove_attachment(&self, chat: Uuid, id: Uuid, abort: bool) -> io::Result<()> {
+        self.reconcile(chat)?;
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
         let old = get(&tx, chat, id)?;
+        let in_use: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM turns t,json_each(t.image_ids) i
+                WHERE t.chat=?1 AND t.state IN ('queued','running') AND i.value=?2)",
+                params![chat.to_string(), id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
+        if in_use {
+            return Err(invalid(
+                "Wait for the active image turn before removing its attachment",
+            ));
+        }
         if old.ready && abort {
             return Err(invalid("Completed attachments must be explicitly removed"));
         }

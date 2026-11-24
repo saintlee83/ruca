@@ -11,6 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 tempfile.workspace = true
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 hex = "0.4"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }

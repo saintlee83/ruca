@@ -175,6 +175,9 @@ enum ChatAction {
         /// Append this conversation's selected UTF-8 attachment to the provider prompt.
         #[arg(long = "attach-text")]
         attachments: Vec<Uuid>,
+        /// Include a completed PNG or JPEG attachment from this chat.
+        #[arg(long = "attach-image")]
+        images: Vec<Uuid>,
         #[arg(long)]
         prompt: Option<String>,
         #[arg(long)]
@@ -321,9 +324,10 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
             prompt,
             wait,
             attachments,
+            images,
         } => {
             let prompt = attachment_cli::with_text(&chats, id, read_prompt(prompt)?, &attachments)?;
-            let number = chats.send(id, &prompt, &env::current_exe()?)?;
+            let number = chats.send_with_images(id, &prompt, &env::current_exe()?, &images)?;
             if wait {
                 let turn = wait_turn(&chats, id, number)?;
                 println!("{}", serde_json::to_string_pretty(&turn)?);

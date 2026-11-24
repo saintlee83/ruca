@@ -16,6 +16,10 @@ pub(super) fn run(mut session: Session, boot: &Bootstrap) -> io::Result<()> {
         return Err(invalid("session is already owned or cwd changed"));
     }
     let result = host(&mut session, boot);
+    if !boot.interactive_workspace {
+        // A stopped chat can lose its provider process before its temporary image guard drops.
+        let _ = chat::images::cleanup(&session.directory);
+    }
     if let Err(e) = &result {
         session
             .db

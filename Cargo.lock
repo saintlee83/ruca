@@ -2820,6 +2820,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -4209,6 +4211,7 @@ dependencies = [
 name = "orca-sessions"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "clap",
  "crossterm",
  "dirs 6.0.0",
@@ -4216,6 +4219,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "image",
  "indexmap",
  "jiff",
  "libc",

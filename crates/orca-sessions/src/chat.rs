@@ -8,6 +8,7 @@ pub mod events;
 pub mod external;
 pub mod gates;
 pub mod groups;
+pub(crate) mod images;
 pub mod import;
 pub mod items;
 pub mod memory;
@@ -96,6 +97,8 @@ pub struct Turn {
     pub session: Uuid,
     pub state: String,
     pub prompt: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub image_attachments: Vec<Uuid>,
     pub answer: String,
     pub error: Option<String>,
     pub created_ms: u64,
@@ -137,7 +140,7 @@ impl Store {
     }
 }
 // Earlier releases created chat tables without setting user_version.
-const CHAT_SCHEMA_VERSION: i64 = 1;
+const CHAT_SCHEMA_VERSION: i64 = 2;
 fn initialize_schema(db: &mut Connection) -> io::Result<()> {
     let version = |db: &Connection| {
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
@@ -151,6 +154,7 @@ fn initialize_schema(db: &mut Connection) -> io::Result<()> {
         .map_err(db_err)?;
     match version(&schema)? {
         CHAT_SCHEMA_VERSION => return Ok(()),
+        1 => return finish_image_schema(schema),
         0 => (),
         _ => {
             return Err(invalid(
@@ -203,6 +207,21 @@ fn initialize_schema(db: &mut Connection) -> io::Result<()> {
     attachments::schema(&schema)?;
     queued::schema(&schema)?;
     options::schema(&schema)?;
+    finish_image_schema(schema)
+}
+fn finish_image_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
+    let present: bool = schema
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('turns') WHERE name='image_ids')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    if !present {
+        schema
+            .execute_batch("ALTER TABLE turns ADD COLUMN image_ids TEXT NOT NULL DEFAULT '[]'")
+            .map_err(db_err)?;
+    }
     schema
         .pragma_update(None, "user_version", CHAT_SCHEMA_VERSION)
         .map_err(db_err)?;
@@ -328,7 +347,8 @@ impl Chats {
                 Err(e) => return Err(e),
             };
             if ended {
-                self.db.execute("UPDATE turns SET state='interrupted',error='Session ended before the provider completed' WHERE session=? AND state IN ('queued','running')",[sid]).map_err(db_err)?;
+                self.db.execute("UPDATE turns SET state='interrupted',error='Session ended before the provider completed' WHERE session=? AND state IN ('queued','running')",[&sid]).map_err(db_err)?;
+                let _ = images::cleanup(&self.store.root.join(sid));
             }
         }
         Ok(())
@@ -336,7 +356,7 @@ impl Chats {
     pub fn history(&self, id: Uuid, before: Option<u64>, limit: u16) -> io::Result<Vec<Turn>> {
         self.info(id)?;
         self.reconcile(id)?;
-        let mut q=self.db.prepare("SELECT number,session,state,prompt,answer,error,created FROM turns WHERE chat=? AND number<? ORDER BY number DESC LIMIT ?").map_err(db_err)?;
+        let mut q=self.db.prepare("SELECT number,session,state,prompt,answer,error,created,image_ids FROM turns WHERE chat=? AND number<? ORDER BY number DESC LIMIT ?").map_err(db_err)?;
         let mut rows = q
             .query(params![
                 id.to_string(),
@@ -355,6 +375,7 @@ impl Chats {
                     .map_err(io::Error::other)?,
                 state: row.get(2).map_err(db_err)?,
                 prompt: row.get(3).map_err(db_err)?,
+                image_attachments: serde_json::from_str(&row.get::<_, String>(7).map_err(db_err)?)?,
                 answer: row.get(4).map_err(db_err)?,
                 error: row.get(5).map_err(db_err)?,
                 created_ms: row.get(6).map_err(db_err)?,
@@ -430,8 +451,17 @@ impl Chats {
         Ok(())
     }
     pub fn send(&self, id: Uuid, prompt: &str, worker_exe: &Path) -> io::Result<u64> {
+        self.send_with_images(id, prompt, worker_exe, &[])
+    }
+    pub fn send_with_images(
+        &self,
+        id: Uuid,
+        prompt: &str,
+        worker_exe: &Path,
+        images: &[Uuid],
+    ) -> io::Result<u64> {
         self.check_manual(id)?;
-        self.send_turn(id, prompt, worker_exe, Admission::Manual)
+        self.admit_turn(id, prompt, worker_exe, Admission::Manual, images)
     }
     fn send_turn(
         &self,
@@ -439,6 +469,16 @@ impl Chats {
         prompt: &str,
         worker_exe: &Path,
         admission: Admission,
+    ) -> io::Result<u64> {
+        self.admit_turn(id, prompt, worker_exe, admission, &[])
+    }
+    fn admit_turn(
+        &self,
+        id: Uuid,
+        prompt: &str,
+        worker_exe: &Path,
+        admission: Admission,
+        images: &[Uuid],
     ) -> io::Result<u64> {
         if prompt.trim().is_empty() || prompt.len() > PROMPT_LIMIT {
             return Err(invalid("send a nonempty prompt up to 128 KiB"));
@@ -450,6 +490,8 @@ impl Chats {
         if info.account.as_ref().is_some_and(|a| !a.active) {
             return Err(accounts::revoked());
         }
+        images::validate(&self.db, id, info.provider, images)?;
+        let image_ids = serde_json::to_string(images)?;
         info.provider.executable()?;
         self.reconcile(id)?;
         let worker = worker_exe.canonicalize()?;
@@ -462,16 +504,22 @@ impl Chats {
             _ => None,
         };
         // A suspended scheduler must not submit a stale reservation after a later slot has started.
-        let changed=self.db.execute("INSERT INTO turns(chat,session,prompt,state,created)
-            SELECT ?1,?2,?3,'queued',?4 WHERE NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running'))
+        let changed=self.db.execute("INSERT INTO turns(chat,session,prompt,state,created,image_ids)
+            SELECT ?1,?2,?3,'queued',?4,?8 WHERE
+            NOT EXISTS(SELECT 1 FROM json_each(?8) i WHERE NOT EXISTS(
+                SELECT 1 FROM chat_attachments a WHERE a.id=i.value AND a.chat=?1 AND a.ready=1))
+            AND NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running'))
             AND (?7 IS NULL OR EXISTS(SELECT 1 FROM chat_prompts WHERE id=?2 AND chat=?1 AND revision=?7 AND prompt=?3))
             AND (?5 IS NULL OR EXISTS(SELECT 1 FROM scheduled_work sw JOIN bot_schedules s ON s.id=sw.schedule
                  WHERE sw.chat=?1 AND s.id=?5 AND s.enabled=1 AND sw.slot=(SELECT max(slot) FROM scheduled_work WHERE schedule=?5)))
             AND (NOT ?6 OR (NOT EXISTS(SELECT 1 FROM scheduler_pause) AND NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1)
                  AND EXISTS(SELECT 1 FROM bot_event_queue e JOIN bot_event_triggers t ON e.trigger_id=t.id
                             JOIN bot_work w ON w.chat=e.chat WHERE e.chat=?1 AND t.enabled AND w.error IS NULL)))",
-            params![id.to_string(),sid.to_string(),prompt,now(),schedule,matches!(admission,Admission::Event),revision]).map_err(db_err)?;
+            params![id.to_string(),sid.to_string(),prompt,now(),schedule,matches!(admission,Admission::Event),revision,image_ids]).map_err(db_err)?;
         if changed == 0 {
+            for &image in images {
+                attachments::get(&self.db, id, image)?;
+            }
             if revision.is_some()
                 && let Some(n) = self.queue_receipt(id, sid)?
             {
@@ -572,10 +620,10 @@ pub(super) fn run_turn_if_requested() -> bool {
 
 impl Chats {
     fn run_provider(&self, sid: Uuid) -> io::Result<()> {
-        let (id, prompt, previous, handoff): (String, String, Option<String>, bool) = self.db.query_row(
-            "SELECT chat,prompt,thread,EXISTS(SELECT 1 FROM bot_handoffs WHERE turn=turns.number)
+        let (id, prompt, previous, handoff, image_ids): (String, String, Option<String>, bool, String) = self.db.query_row(
+            "SELECT chat,prompt,thread,EXISTS(SELECT 1 FROM bot_handoffs WHERE turn=turns.number), turns.image_ids
              FROM turns JOIN chats ON chats.id=turns.chat WHERE session=?",
-            [sid.to_string()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
+            [sid.to_string()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))
         ).map_err(db_err)?;
         let info = self.info(id.parse().map_err(io::Error::other)?)?;
         let prompt = if previous.is_none() {
@@ -605,14 +653,29 @@ impl Chats {
         {
             return Err(invalid("invalid saved provider session ID"));
         }
+        let image_ids: Vec<Uuid> = serde_json::from_str(&image_ids)?;
+        let (prompt, files) = images::input(
+            &self.db,
+            info.id,
+            provider,
+            &image_ids,
+            prompt,
+            &self.store.root.join(sid.to_string()),
+        )?;
         match provider {
             Provider::OpenCode => {
-                opencode::command(&exe, &mut cmd, &info.cwd, previous.as_deref())?
+                opencode::command(&exe, &mut cmd, &info.cwd, previous.as_deref())?;
+                if let Some(files) = &files {
+                    files.add_args(&mut cmd, "--file");
+                }
             }
             Provider::Codex => {
                 cmd.arg("exec");
                 if previous.is_some() {
                     cmd.arg("resume");
+                }
+                if let Some(files) = &files {
+                    files.add_args(&mut cmd, "--image");
                 }
                 cmd.args(["--json", "--skip-git-repo-check"]);
                 if let Some(model) = &options.model {
@@ -624,7 +687,18 @@ impl Chats {
                 cmd.arg("-");
             }
             Provider::Claude => {
-                cmd.args(["--print", "--output-format", "json"]);
+                cmd.arg("--print");
+                if image_ids.is_empty() {
+                    cmd.args(["--output-format", "json"]);
+                } else {
+                    cmd.args([
+                        "--input-format",
+                        "stream-json",
+                        "--output-format",
+                        "stream-json",
+                        "--verbose",
+                    ]);
+                }
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
                 }
