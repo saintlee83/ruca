@@ -62,6 +62,7 @@ pub(super) struct Api<'a> {
     client: Client,
     shared: Option<(&'a Cache, Intent)>,
     list_head: std::cell::OnceCell<String>,
+    reuse_for: std::cell::Cell<Duration>,
     deadline: Instant,
 }
 impl<'a> Api<'a> {
@@ -77,6 +78,7 @@ impl<'a> Api<'a> {
             token,
             shared: None,
             list_head: Default::default(),
+            reuse_for: std::cell::Cell::new(Duration::from_secs(60)),
             client: crate::api::client()?,
             deadline: Instant::now() + timeout,
         })
@@ -121,7 +123,7 @@ impl<'a> Api<'a> {
         } else {
             request
         };
-        request
+        let response = request
             .timeout(self.remaining()?.min(Duration::from_secs(30)))
             .send()
             .map_err(|e| {
@@ -130,7 +132,12 @@ impl<'a> Api<'a> {
                 } else {
                     io::Error::other("Could not read GitHub check details")
                 }
-            })
+            })?;
+        if self.shared.is_some() {
+            self.reuse_for
+                .set(self.reuse_for.get().min(timer_lifetime(&response)));
+        }
+        Ok(response)
     }
     pub(super) fn json(&self, path: &str) -> io::Result<Value> {
         let (Some((cache, intent)), Some(scope)) = (self.shared, self.list_head.get()) else {
@@ -253,6 +260,33 @@ impl<'a> Api<'a> {
         };
         String::from_utf8(bytes.to_vec()).map_err(|_| invalid("Invalid job log excerpt"))
     }
+}
+fn timer_lifetime(response: &Response) -> Duration {
+    if no_store(response) || !response.status().is_success() {
+        return Duration::ZERO;
+    }
+    let mut seconds = 60_u64;
+    for raw in response.headers().get_all(CACHE_CONTROL) {
+        let Ok(value) = raw.to_str() else {
+            return Duration::ZERO;
+        };
+        for token in value.split(',').map(str::trim) {
+            let (key, value) = token.split_once('=').unwrap_or((token, ""));
+            if key.eq_ignore_ascii_case("no-cache") || key.eq_ignore_ascii_case("must-revalidate") {
+                return Duration::ZERO;
+            }
+            if key.eq_ignore_ascii_case("max-age") {
+                seconds = seconds.min(value.trim_matches('"').parse().unwrap_or(0));
+            }
+        }
+    }
+    let age = response.headers().get(reqwest::header::AGE).map_or(0, |v| {
+        v.to_str()
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(u64::MAX)
+    });
+    Duration::from_secs(seconds.saturating_sub(age))
 }
 fn no_store(response: &Response) -> bool {
     response
@@ -543,6 +577,41 @@ impl RuntimeBinding {
     pub fn read_shared(&self, s: RunSelection<'_>, cache: &Cache) -> io::Result<Value> {
         self.with_api(Some((cache, Intent::CompletedLog)), |api| {
             run_details(api, s, None)
+        })
+    }
+    pub fn poll(
+        &self,
+        number: u64,
+        head: Option<&str>,
+        cache: &Cache,
+        intent: Intent,
+        policy: refresh::Policy,
+    ) -> io::Result<Value> {
+        // A missed bounded timer samples all response policies. A 304 can omit a
+        // previous restrictive Cache-Control header, so only full responses seed reuse.
+        let page_intent = match intent {
+            Intent::Timed(_) if policy.reuse_seconds > 0 => Intent::Ordinary,
+            other => other,
+        };
+        self.with_api(Some((cache, page_intent)), |api| {
+            cache.polls.read(
+                super::polling::Request {
+                    credential: refresh::fingerprint(api.token, api.base, api.blob),
+                    number,
+                    head,
+                    intent,
+                    policy,
+                    deadline: api.deadline,
+                },
+                || {
+                    let report = super::observe_with(api, number, head, super::View::Paired)?;
+                    Ok((
+                        report.head_sha.clone(),
+                        report.runtime(api.web, api.slug()?),
+                        api.reuse_for.get(),
+                    ))
+                },
+            )
         })
     }
     pub fn list(&self, number: u64, head: Option<&str>) -> io::Result<Value> {

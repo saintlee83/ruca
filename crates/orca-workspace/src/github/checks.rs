@@ -3,6 +3,7 @@ pub mod details;
 use super::instance;
 mod list;
 pub mod merge_queue;
+mod polling;
 pub mod refresh;
 mod rerun;
 use super::{PullAction, check_commit, invalid, read_json, repository_url, request, token};

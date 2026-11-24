@@ -140,6 +140,7 @@ struct State {
 /// Owned by a single host grant. No token, signed URL or response is serialized to disk.
 #[derive(Default)]
 pub struct Cache {
+    pub(super) polls: super::polling::Polls,
     state: Mutex<State>,
 }
 impl Cache {

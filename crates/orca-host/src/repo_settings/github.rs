@@ -185,6 +185,7 @@ impl CheckGrants {
                 .map(|s| if s.len() <= max { Ok(s) } else { Err(INVALID) })
                 .transpose()
         };
+        let policy = store.github_check_policy().map_err(|_| DENIED)?;
         let response = match method {
             "github.prMergeQueueStatus" => {
                 if params.as_object().is_none_or(|o| {
@@ -219,20 +220,16 @@ impl CheckGrants {
                 let intent = if params["noCache"] == true || params["userRefresh"] == true {
                     Intent::Fresh
                 } else if params["reason"] == "swr" {
-                    Intent::Timed(
-                        store
-                            .github_check_policy()
-                            .map_err(|_| DENIED)?
-                            .cadence
-                            .unwrap_or(self.cadence),
-                    )
+                    Intent::Timed(policy.cadence.unwrap_or(self.cadence))
                 } else {
                     Intent::Ordinary
                 };
-                pinned.list_shared(
+                pinned.poll(
                     number("prNumber")?.ok_or(INVALID)?,
                     head,
-                    Some((cache, intent)),
+                    cache,
+                    intent,
+                    policy,
                 )
             }
             "github.prCheckDetails" => pinned.read_shared(
@@ -261,7 +258,10 @@ impl CheckGrants {
                 )
             }
         })?;
-        if binding(project, store)? != *pinned {
+        if binding(project, store)? != *pinned
+            || (method == "github.prChecks"
+                && store.github_check_policy().map_err(|_| DENIED)? != policy)
+        {
             return Err(DENIED);
         }
         if serde_json::to_vec(&response).map_err(|_| INVALID)?.len() > 4 * 1024 * 1024 - 4096 {
