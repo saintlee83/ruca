@@ -20,6 +20,8 @@ pub(super) struct Memory {
     pid: Pid,
     history: VecDeque<u64>,
     last: Instant,
+    #[cfg(target_os = "macos")]
+    cpu_clock: (Instant, u64),
     snapshot: Option<Value>,
 }
 
@@ -30,6 +32,8 @@ impl Memory {
             pid: Pid::from_u32(std::process::id()),
             history: VecDeque::new(),
             last: Instant::now(),
+            #[cfg(target_os = "macos")]
+            cpu_clock: orca_sessions::resources::current_cpu_clock()?,
             snapshot: None,
         };
         memory.process();
@@ -38,14 +42,11 @@ impl Memory {
     }
 
     fn process(&mut self) {
-        self.system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[self.pid]),
-            true,
-            ProcessRefreshKind::nothing()
-                .without_tasks()
-                .with_memory()
-                .with_cpu(),
-        );
+        let kind = ProcessRefreshKind::nothing().without_tasks().with_memory();
+        #[cfg(not(target_os = "macos"))]
+        let kind = kind.with_cpu();
+        self.system
+            .refresh_processes_specifics(ProcessesToUpdate::Some(&[self.pid]), true, kind);
     }
 
     pub fn read(grant: Option<&Mutex<Self>>, params: &Value) -> Result<Value, Fault> {
@@ -68,7 +69,15 @@ impl Memory {
             .refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
         let process = sampler.system.process(sampler.pid).ok_or(UNAVAILABLE)?;
         let rss = process.memory();
+        #[cfg(not(target_os = "macos"))]
         let cpu = process.cpu_usage();
+        #[cfg(target_os = "macos")]
+        let cpu = {
+            let sample = orca_sessions::resources::current_cpu_clock().map_err(|_| UNAVAILABLE)?;
+            let (at, ns) = std::mem::replace(&mut sampler.cpu_clock, sample);
+            sample.1.saturating_sub(ns) as f64 * 100.0
+                / sample.0.duration_since(at).as_nanos() as f64
+        };
         let total = sampler.system.total_memory();
         if total == 0 || rss == 0 || !cpu.is_finite() {
             return Err(UNAVAILABLE);

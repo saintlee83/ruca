@@ -21,6 +21,13 @@ pub(crate) fn birth(pid: u32) -> Option<u64> {
     native::read(pid).ok().map(|r| r.born)
 }
 
+/// Use the same kernel clock for the headless app row and its selected PTY trees.
+#[cfg(target_os = "macos")]
+pub fn current_cpu_clock() -> io::Result<(Instant, u64)> {
+    let sample = native::read(std::process::id())?;
+    Ok((sample.at, sample.cpu_ns))
+}
+
 pub struct Root {
     pub session: Uuid,
     pub workspace: usize,
@@ -273,5 +280,32 @@ fn resource_tree_windows_reads_creation_clock_working_set_and_cpu() -> io::Resul
     let id = root.session;
     let sampled = collect(&[root], &HashSet::new())?;
     assert!(sampled[&id][&pid].cpu_ns >= first.cpu_ns);
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn resource_tree_macos_counter_matches_process_clock_under_translation() -> io::Result<()> {
+    fn clock() -> io::Result<u64> {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        if unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64)
+    }
+    let (_, start) = current_cpu_clock()?;
+    let start_ns = clock()?;
+    let mut delta = 0;
+    while delta < 30_000_000 {
+        delta = clock()?.saturating_sub(start_ns);
+    }
+    let measured = current_cpu_clock()?.1.saturating_sub(start);
+    assert!(
+        measured >= delta / 2 && measured < delta * 2,
+        "kernel={measured}ns process={delta}ns"
+    );
     Ok(())
 }

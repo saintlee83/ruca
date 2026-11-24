@@ -34,7 +34,6 @@ pub(super) fn read(pid: u32) -> io::Result<Raw> {
 }
 
 #[cfg(target_os = "macos")]
-#[allow(deprecated)] // Mach absolute CPU time is converted with the kernel's timebase.
 pub(super) fn read(pid: u32) -> io::Result<Raw> {
     let mut info = std::mem::MaybeUninit::<libc::proc_taskallinfo>::uninit();
     let len = std::mem::size_of_val(&info) as i32;
@@ -51,12 +50,24 @@ pub(super) fn read(pid: u32) -> io::Result<Raw> {
         return Err(io::Error::last_os_error());
     }
     let info = unsafe { info.assume_init() };
-    let mut timebase = libc::mach_timebase_info { numer: 0, denom: 0 };
-    if unsafe { libc::mach_timebase_info(&mut timebase) } != libc::KERN_SUCCESS
-        || timebase.denom == 0
-    {
-        return Err(invalid_sample());
-    }
+    // libproc supplies kernel ticks. Rosetta's user-space Mach clock has a different scale.
+    static HZ: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let hz = HZ
+        .get_or_init(|| {
+            let mut value = 0u64;
+            let mut len = std::mem::size_of_val(&value);
+            let rc = unsafe {
+                libc::sysctlbyname(
+                    c"hw.tbfrequency".as_ptr(),
+                    (&raw mut value).cast(),
+                    &mut len,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            (rc == 0 && len == std::mem::size_of_val(&value) && value > 0).then_some(value)
+        })
+        .ok_or_else(invalid_sample)?;
     let ticks = u128::from(info.ptinfo.pti_total_user) + u128::from(info.ptinfo.pti_total_system);
     Ok(Raw {
         at: Instant::now(),
@@ -66,7 +77,7 @@ pub(super) fn read(pid: u32) -> io::Result<Raw> {
             .pbi_start_tvsec
             .saturating_mul(1_000_000)
             .saturating_add(info.pbsd.pbi_start_tvusec),
-        cpu_ns: (ticks * u128::from(timebase.numer) / u128::from(timebase.denom))
+        cpu_ns: (ticks * 1_000_000_000 / u128::from(hz))
             .try_into()
             .map_err(|_| invalid_sample())?,
         memory: info.ptinfo.pti_resident_size,
