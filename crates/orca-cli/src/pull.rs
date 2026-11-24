@@ -230,7 +230,7 @@ enum ProjectCommand {
         item: String,
         field: String,
         /// Example: '{"text":"Ready"}' or '{"number":5}'.
-        #[arg(long, value_parser = serde_json::from_str::<github::projects::FieldValue>)]
+        #[arg(long)]
         value: github::projects::FieldValue,
     },
     /// Clear an item field in the selected project.

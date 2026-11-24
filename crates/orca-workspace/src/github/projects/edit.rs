@@ -18,6 +18,14 @@ pub enum FieldValue {
     IterationId(String),
 }
 
+impl std::str::FromStr for FieldValue {
+    type Err = serde_json::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        serde_json::from_str(s)
+    }
+}
+
 impl FieldValue {
     fn data_type(&self) -> &'static str {
         match self {
