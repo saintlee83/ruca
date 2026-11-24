@@ -31,7 +31,7 @@ EVIDENCE = {
     "folder-update": "crates/orca-host/tests/paired/folder_workspaces.rs", "index-edit": "crates/orca-host/tests/git/index_edit.rs",
     "git": "crates/orca-cli/src/git.rs", "git-host": "crates/orca-host/tests/git.rs",
     "github": "crates/orca-cli/src/pull.rs", "gh-issue": "crates/orca-cli/src/issue.rs",
-    "checks": "crates/orca-workspace/src/github/checks/tests.rs", "check-details": "crates/orca-host/tests/git/github_check_details.rs", "gitlab": "crates/orca-cli/src/gitlab.rs",
+    "checks": "crates/orca-workspace/src/github/checks/tests.rs", "check-list": "crates/orca-workspace/src/github/checks/list.rs", "check-details": "crates/orca-host/tests/git/github_check_details.rs", "gitlab": "crates/orca-cli/src/gitlab.rs",
     "linear": "crates/orca-cli/src/linear.rs", "jira": "crates/orca-cli/src/jira.rs",
     "session": "crates/orca-sessions/README.md", "pty": "crates/orca-sessions/tests/session.rs",
     "import": "crates/orca-sessions/tests/import.rs", "delegation": "crates/orca-sessions/tests/delegation.rs",
@@ -98,7 +98,7 @@ HY|Git 원격 동기화와 포크 동기화|git:fetch,pull,push,forkSync|git-rem
 HP|AI 커밋 메시지와 PR 필드 생성|git:*Generate*,generate*,discoverCommitMessageModels|projects,cli|로컬 Ollama 모델을 찾아 스테이징한 diff의 커밋 메시지 또는 기준 ref와 HEAD 차이의 PR 제목·본문을 생성한다. 호스팅 공급자별 선택, 스트리밍·전용 취소 API가 남아 있다.
 HP|변경 폐기와 위험 파일·서브모듈 점검|git:discard,bulkDiscard,atRiskLocalFiles,submoduleStatus|git-remote,git|로컬에서 경로별·일괄 폐기, 위험 파일 목록과 직접 서브모듈 상태를 확인한다. 원본 상세 위험 분류와 원격 변경은 남아 있다.
 HP|GitHub 이슈와 PR의 기본 조회·생성·수정·댓글·리뷰·병합|github:addIssueComment,addPRReviewComment,addPRReviewCommentReply,createIssue,issue,listIssues,mergePR,prComments,updateIssue,updatePR,updatePRState,updatePRTitle|github,gh-issue|로컬 API 명령을 제공한다. 모든 원본 필드·원격 호출 경로의 동등성은 확인되지 않았다.
-HP|GitHub PR 체크·커밋 상태 확인|github:prChecks,prCheckDetails|github,checks,check-details|소유자 CLI는 PR head를 고정해 상태를 집계하고, CLI와 프로젝트별 인증 RPC는 체크 상세·주석·작업 단계·실패 로그 발췌를 읽는다. 페어링된 목록 조회 github.prChecks와 Enterprise 호스트가 남아 있다.
+HP|GitHub PR 체크·커밋 상태 확인|github:prChecks,prCheckDetails|github,checks,check-list,check-details|GitHub.com의 체크·커밋 상태·승인 대기 목록과 상세·주석·실패 로그를 소유자 CLI와 직접·SSH 페어링에서 읽는다. 목록과 상세는 프로젝트별 독립 권한이며 목록은 현재 PR head를 앞뒤로 확인한다. Enterprise 호스트 및 호스트 간격에 따른 재조회 캐시가 남아 있다.
 HP|GitHub 리뷰어·자동 병합·체크 재실행·리뷰 상태 관리|github:markPRDraft,markPRReadyForReview,removePRReviewers,requestPRReviewers,rerunPRChecks,resolveReviewThread,setPRAutoMerge,setPRCommentReaction,setPRFileViewed|github,checks|리뷰어 변경, 자동 병합, 검사의 재실행, 초안 상태·파일 읽음·스레드 해결·반응을 제공한다. 스택·병합 대기열과 일부 검사 상태가 남아 있다.
 HP|GitHub Projects 뷰·아이템·필드와 조직 단위 접근|github:project.*|github,gh-projects,gh-fields|사용자·조직별 프로젝트·뷰·필드·아이템을 조회하고, 소속과 쓰기 권한을 확인해 여섯 필드 형식의 값을 수정·해제한다. GitHub Enterprise와 원본의 저장소별 이슈 유형 편집은 미검증이다.
 HP|호스팅된 리뷰와 스택 리뷰 생성|hostedReview:*|projects,github,gitlab|스택의 브랜치 쌍·커밋·게시 상태를 미리 확인하고 같은 원격의 두 브랜치로 GitHub PR·GitLab MR을 생성한다. 전체 스택의 일괄 생성·폴백과 교차 포크 액션이 남아 있다.
