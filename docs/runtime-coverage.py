@@ -41,7 +41,8 @@ EVIDENCE = {
     "fence": "crates/orca-relay-edge/FENCE.md", "ingress": "crates/orca-relay-ingress/README.md",
     "wake": "crates/orca-connector-wake/tests/protocol.rs", "push": "crates/orca-push-gateway/README.md",
     "update": "crates/orca-update/tests/releases.rs", "build": "BUILD.md",
-    "file-transfer": "crates/orca-host/tests/paired/file_transfer.rs",
+    "file-transfer": "crates/orca-host/tests/paired/file_transfer.rs", "watch": "crates/orca-host/tests/paired/file_watch.rs",
+    "approved-pty": "crates/orca-host/tests/paired/approved_terminal.rs", "setup-import": "crates/orca-cli/tests/setup_imports.rs",
     "peer-mail": "crates/orca-host/src/peer_mail.rs", "gce-cell": "deploy/gcp/relay-cell/README.md",
     "managed": "crates/orca-update/tests/managed.rs", "catalog-migration": "docs/legacy-migration.md",
     "git-activity": "crates/orca-cli/tests/git_remote.rs", "targets": "crates/orca-host/tests/paired/host_targets.rs", "gh-attachment": "crates/orca-workspace/src/github/attachments.rs",
@@ -74,14 +75,14 @@ HY|로컬 Git 프로젝트 등록·해제|repo:add,rm|local,profiles|기존 체�
 HP|일반 폴더 작업공간 관리|folderWorkspace:*|projects,folder-update,desktop|일반 폴더의 보관·복원, 별명·메모·상태·고정과 선택을 저장한다. 소유자 CLI와 폴더를 명시적으로 공유한 런타임은 보관한 행을 포함한 목록과 정확한 등록 경로의 존재·이동 상태를 읽는다. 쓰기 권한을 따로 부여하면 이름·메모·상태·보관·고정·읽지 않음·정렬·최근 활동을 한 번에 수정한다. 원격 생성·삭제와 폴더 이동, 첨부·리뷰 항목 편집이 남아 있다.
 HP|연결 워크트리 생성·보관·복원|worktree:create,archive,restore|local,profiles|로컬 CLI로 가능하다. 원본의 전체 생성 옵션과 페어링을 통한 변경이 남아 있다.
 HP|저장소 복제·초기화·원격 추가와 호스트 설정|repo:addRemote,clone,create,checkCloneTarget,defaultCreateParent projectHostSetup:clone,create,delete,setupExistingFolder,update|projects,cli|로컬 저장소와 일반 폴더 생성, 대상 검사, HTTPS·SSH·로컬 Git 복제와 등록을 제공한다. 관리 호스트 설치·연결은 남아 있다.
-HP|저장소의 sparse 프리셋·기준 ref·훅·이슈 명령 구성|repo:baseRefDefault,hooks,hooksCheck,issueCommandRead,issueCommandWrite,removeSparsePreset,saveSparsePreset,searchRefs,setBaseRef,setupScriptImports,sparsePresets|projects,cli|기준 ref·sparse 프리셋을 저장하고 워크트리에 적용한다. 선택한 체크아웃의 YAML 훅을 읽고 이슈 명령의 프로필·레거시·공유 소스를 구분해 편집·조회한다. 스크립트 가져오기와 전체 실행 정책이 남아 있다.
+HP|저장소의 sparse 프리셋·기준 ref·훅·이슈 명령 구성|repo:baseRefDefault,hooks,hooksCheck,issueCommandRead,issueCommandWrite,removeSparsePreset,saveSparsePreset,searchRefs,setBaseRef,setupScriptImports,sparsePresets|projects,cli,setup-import|기준 ref·sparse 프리셋을 저장하고 워크트리에 적용한다. 선택한 체크아웃의 YAML 훅을 읽고 이슈 명령의 프로필·레거시·공유 소스를 구분해 편집·조회한다. 로컬 CLI는 9종의 도구·패키지 설정에서 setup·archive 후보와 지원하지 않는 필드를 추출한다. 원격 가져오기와 승인한 스크립트의 전체 실행 정책이 남아 있다.
 HP|프로젝트 그룹과 하위 저장소 일괄 관리|projectGroup:*|projects,cli|로컬 그룹 생성·중첩·이동·삭제, 일괄 수정, ignore 규칙을 적용하는 하위 저장소 스캔·선택 가져오기가 있다. 그룹에 등록한 상위 경로의 setup·archive·이슈 명령을 실행하지 않고 읽는다. 저장한 SSH 환경에 ruca가 설치돼 있으면 동일한 ignore 규칙과 상한으로 원격 하위 저장소를 찾는다. 원격 항목 일괄 등록과 그룹별 훅 실행 정책·신뢰 설정이 남아 있다.
 HP|워크트리 계보·준비·종료 관리|worktree:adoptProvisionedRoot,forceDeleteBranch,lineageList,listRetiredNames,previewNestedRemoval,resolveCallerParent,resolveMrBase,resolvePrBase,rm,runApprovedSetup|projects,cli|페어링한 런타임과 휴대폰에서 저장된 이름·고정·읽음 상태 및 활성 부모·자식 관계를 조회한다. 로컬에서는 순환을 거부하고 제거 미리보기와 HEAD 검사를 거쳐 깨끗한 연결 워크트리를 제거하고 브랜치를 보존한다. 준비된 루트 인수와 종료 훅은 남아 있다.
 HP|리뷰·이슈 URL을 작업공간에 연결하고 역조회|reference:*|projects,refs,host|수동으로 연결한 리뷰·이슈 URL을 정규화하고 프로젝트·워크트리별로 검색한다. 별도 권한의 페어링 조회를 제공한다. 에이전트가 발견한 참조와 선택 상태는 남아 있다.
 HP|작업공간 포트 검색·HTTP 확인·프로세스 종료|workspacePorts:*|projects,cli|Unix에서 작업공간의 사용자 소유 TCP 리스너를 찾아 루프백 HTTP 상태를 확인한다. macOS·Linux는 프로세스 식별자를 고정하고 작업공간·포트를 재검사한 뒤 SIGTERM을 보낸다. Windows와 원격 포트 관리는 남아 있다.
 HP|공유 파일과 폴더 탐색·읽기|files:read,readDir,stat|host,paired|허용한 루트의 목록, 메타데이터, 크기 제한이 있는 UTF-8 미리보기를 지원한다.
 HP|새 파일·디렉터리 생성과 조건부 텍스트 저장|files:createDir,createDirNoClobber,createFile,write,writeIfUnchanged|host,paired|별도 권한, 충돌 없는 생성, 서명 선행조건을 지원한다. 기존 파일의 대용량·바이너리 편집은 별도 작업이다.
-HP|공유 파일 복사·이름 변경·삭제와 내용 검색·감시|files:copy,delete,rename,search,searchPaths,watch,unwatch|host,file-transfer|허가된 루트에서 문자열·경로를 검색한다. 별도 쓰기 권한으로 같은 루트의 일반 파일을 서명 확인 후 복사·이름 변경하며 기존 목적지를 보존한다. 재귀 디렉터리 작업·삭제·변경 구독은 남아 있다.
+HP|공유 파일 복사·이름 변경·삭제와 내용 검색·감시|files:copy,delete,rename,search,searchPaths,watch,unwatch|host,file-transfer,watch|허가된 루트에서 문자열·경로를 검색한다. 별도 쓰기 권한으로 같은 루트의 일반 파일을 서명 확인 후 복사·이름 변경하며 기존 목적지를 보존한다. 소유자가 선택한 디렉터리에서 페어링·SSH 구독으로 파일 생성·수정·삭제를 통지하고 같은 연결에서 구독을 해제한다. 숨김 경로와 중첩 워크트리는 제외하며 샘플 사이의 짧은 변경은 놓칠 수 있다. 재귀 복사·이동과 원격 파일 삭제가 남아 있다.
 HP|파일 업로드·청크 저장·바이너리 전송|files:commitUpload,readChunk,replaceWithUpload,saveAbort,saveBegin,saveChunk,saveCommit,writeBase64,writeBase64Chunk|host,paired|별도 권한으로 바이너리를 청크 단위로 읽고 최대 50 MiB의 새 파일을 업로드한다. 같은 연결에서 순서·길이·SHA-256을 확인해 완료하거나 취소하며 기존 파일은 보존한다. 업로드 재개와 기존 파일 교체는 남아 있다.
 SN|터미널 산출물·채팅 이미지·문서 미리보기 전송|files:readChatImage,readDocPreview*,*TerminalArtifact*,resolveTerminalPath|host,paired|일반 파일 읽기와 별개인 산출물 경로·권한·미리보기 계약이 없다.
 SP|프로젝트·워크트리 정렬·표시·활성 상태 설정|project:update repo:reorder,setHidden,update worktree:activate,persistSortOrder,set|projects,desktop|로컬 프로젝트 정렬, 워크트리별 순서·이름·메모·고정·읽음·상태 저장과 활성 작업공간 선택을 지원한다. 원본 전체 표시 속성과 원격 동기화가 남아 있다.
@@ -107,7 +108,7 @@ HP|Linear 이슈·프로젝트 생성, 관계·링크·사용자 정의 뷰 관�
 HP|Jira 이슈·필드·전환·담당자·우선순위·댓글 관리|jira:addIssueComment,createIssue,getIssue,issueComments,listAssignableUsers,listCreateFields,listIssueTypes,listIssues,listPriorities,listProjects,listTransitions,searchIssues,updateIssue|jira,accounts|테넌트를 검증한 환경 기반 CLI를 제공한다. 지원하는 업데이트 필드와 조회 형태에 제한이 있다.
 HP|Jira 첨부 이미지·스트리밍·즐겨찾기·AI 요약|jira:attachmentImage,*GenerateIssueSummary,generateIssueSummary,getIssueStream,issueCommentsStream,listFavouriteFilters|jira,accounts|즐겨찾기 필터 및 이슈에 속한 첨부 목록을 조회하고, 크기와 이미지 형식을 확인해 이미지를 내려받는다. 로컬 CLI는 이슈와 선택한 댓글 페이지를 JSON 줄 단위로 출력하며 유니코드를 분리하지 않는다. 페어링에서는 승인된 사이트·이슈의 REST JSON을 같은 청크로 받고 연결을 끊으면 Jira 요청도 종료한다. 원본 앱 전용 모델·첨부 참조 변환과 AI 요약은 남아 있다.
 HP|외부 서비스 인증 진단·대상 선택과 OAuth 연동|gitlab:diagnoseAuth jira:connect,disconnect,selectSite,testConnection linear:connect,disconnect,selectWorkspace,testConnection|accounts,jira,linear|선택된 네 서비스 계정으로 연결을 실제 요청해 확인할 수 있다. 대화형 OAuth 교환·갱신이 남아 있다.
-HP|Git 일괄 스테이징과 작업 중 상태 조회|git:bulkStage,bulkUnstage,conflictOperation,mutationInFlight|git,git-activity|지정 경로들을 함께 스테이징·해제하고 로컬·페어링·SSH에서 워크트리별 Git 변경 진행 여부와 실제 병합·리베이스·체리픽·되돌리기 충돌을 조회한다. 로컬에서는 파일 목록 없이 추적 파일 또는 전체 변경을 Git 인덱스에 적용한다. 원격 스테이징과 원본 공유 링크 제외 설정은 남아 있다.
+HP|Git 일괄 스테이징과 작업 중 상태 조회|git:bulkStage,bulkUnstage,conflictOperation,mutationInFlight|git,git-activity|지정 경로들을 함께 스테이징·해제하고 로컬·페어링·SSH에서 워크트리별 Git 변경 진행 여부와 실제 병합·리베이스·체리픽·되돌리기 충돌을 조회한다. 로컬에서는 파일 목록 없이 추적 파일 또는 전체 변경을 Git 인덱스에 적용한다. 원격에서는 소유자가 허용한 일반 파일 128개까지 지정할 수 있다. 원격 전체 변경 스테이징과 원본 공유 링크 제외 설정은 남아 있다.
 HY|커밋·파일의 호스팅 서비스 URL 만들기|git:remoteCommitUrl,remoteFileUrl|git-remote,git|원본이 지원하는 공개 GitHub·GitLab·Bitbucket에서 고정 커밋과 파일·줄 범위 링크를 만든다. HTTPS·SSH 별칭·SCP·단축 이름·Git 주소의 15개 입력에서 커밋·파일 결과 30개가 기준 구현과 일치했다. 체크아웃을 벗어난 경로는 거부한다.
 HP|GitHub 보조 조회와 첨부 업로드|github:listAssignableUsers,listLabels,prFileContents,prForBranch,rateLimit,uploadAttachment|github,gh-attachment|담당자·라벨·할당량, 브랜치별 PR과 원격 파일을 조회한다. 선택한 GitHub.com 저장소에 최대 10 MiB의 이미지 파일을 올리는 소유자 CLI가 있다. 실제 계정 업로드와 기업 전용 도메인·모바일 청크 연동은 미검증이다.
 HP|호스팅 서비스 통합 작업 항목 목록과 리포지터리 식별|github:countWorkItems,listWorkItems,repoSlug,repoUpstream,workItem,workItemByOwnerRepo,workItemDetails gitlab:listWorkItems|github,gitlab|선택한 GitHub 저장소·GitLab 프로젝트의 이슈와 리뷰를 함께 검색·집계하고 유형별로 조회한다. 서비스 간 집계, 전체 원본 쿼리 문법과 자동 upstream 대체가 남아 있다.
@@ -117,7 +118,7 @@ HP|Jira 사용자·상태·요약 조회와 Linear 이슈 문맥·속성|jira:ge
 HP|설치된 에이전트 찾기·실행과 로컬 세션 상태 조회|agent:* preflight:detectAgents,installedAgents,refreshAgents|ag,pty|로컬 바이너리를 탐색·실행하고 PTY 기록을 읽는다. 원본 원격 탐색·리플레이 전체는 미검증이다.
 HP|에이전트 CLI 버전 확인·업데이트와 팀 tmux 준비|agentCliUpdate:* agentTeams:*|ag,cli|지정한 설치 에이전트에서 제한 시간과 출력 한도를 적용해 버전을 읽는다. 공급자별 업데이트 설치와 팀 tmux 준비가 남아 있다.
 HP|관리형 에이전트 개인 계정 가져오기·로그인·전환|accounts:*|agent-accounts,ag|로컬 Codex·Claude 전용 홈을 등록하고 대화 생성 시 선택해 재시작 뒤에도 같은 계정으로 이어간다. 계정 해제는 추가 실행을 막는다. OAuth 로그인·자동 갱신·사용량 조회가 남아 있다.
-HP|PTY 생성·종료·재접속, 출력 확인과 입력|terminal:create,stop,stopExact,list,show,read,send,wait session:readTerminalScrollback|pty,host|로컬 PTY를 시작·종료하고 기존 PTY에 원격 입력과 조회를 할 수 있다. 별도 권한을 받은 런타임은 고른 PTY와 살아 있는 세션 목록을 대조해 종료하며 기록을 보존한다. 원격 새 PTY 생성과 종료한 패인의 수면·복원은 남아 있다.
+HP|PTY 생성·종료·재접속, 출력 확인과 입력|terminal:create,stop,stopExact,list,show,read,send,wait session:readTerminalScrollback|pty,host,approved-pty|로컬 PTY를 시작·종료하고 기존 PTY에 원격 입력과 조회를 할 수 있다. 별도 권한을 받은 런타임은 고른 PTY와 살아 있는 세션 목록을 대조해 종료하며 기록을 보존한다. 원격에서도 호스트가 미리 지정한 실행 파일·인수·워크트리로 PTY를 만들고 같은 요청 UUID로 재접속해 같은 세션을 찾는다. 원격 셸·에이전트 선택과 종료한 패인의 수면·복원은 남아 있다.
 HP|기존 PTY 화면 크기 조정과 실시간 출력 구독|terminal:resizeForClient,subscribe,unsubscribe|host,paired|데스크톱 자격의 JSON 초기 화면·출력·종료 이벤트, 크기 변경을 지원한다. 원본 공유 뷰포트·리스는 별도다.
 SN|호스트에서 여러 터미널의 바이너리 출력·흐름 제어와 뷰포트 소유권|terminal:multiplex,ackOutput,updateViewport,openInputSession|host,paired|JSON 구독 및 명시적 입력까지 제공한다. 모바일 바이너리 다중화와 창별 전송 확인이 남아 있다.
 HP|터미널 데몬 수용량·유실된 프로세스 인수·복구|terminalDaemon:* terminal:adoptOrphans,recoverPane|capacity,pty|프로필별 PTY 한도를 저장하며 CLI·데스크톱·봇의 동시 시작에 적용한다. 시작·실행·유실 상태를 확인한다. 다른 데몬의 프로세스 인수·복구는 남아 있다.
@@ -155,7 +156,7 @@ HP|기존 orcad 카탈로그·블롭·스냅샷의 트랜잭션 이전|orcad:mig
 HP|서버 간 사용자 승인 요청과 허용 목록|pairedServerAsks:*|host,introductions|서로 키를 등록한 두 ruca 호스트는 봇·송신 세션을 지정해 소개를 주고받는다. 수신자는 한 번 승인·거절·봇별 허용과 철회를 저장한다. 원본 서버와의 요청 형식 호환성은 미검증이다.
 HP|Orca 클라우드 계정 로그인·조직 선택과 세션 구독|orcaAccount:*|host,accounts|운영자가 지정한 OIDC 발급자에서 기기 인증으로 로그인하고 서명한 조직 목록을 확인해 계정·조직을 선택한다. 로컬 상태 감시·취소·로그아웃을 지원한다. Orca Cloud 전용 클라이언트 등록, 원격 구독과 커넥터 권한은 남아 있다.
 HP|작업공간 정리·오래된 이력 용량 확인과 회수|workspaceCleanup:codexHistoryDiskUsage,preview,releaseCodexHistoryDiskUsage,report,runNow,scan|projects,cli|보관된 Git 체크아웃의 크기와 제거 조건을 검사하고 명시한 HEAD로 제거한다. Codex 세션·보관 이력의 파일 수와 크기를 조회한다. 미저장 편집기 조합, 자동 회수·이력 삭제는 남아 있다.
-HP|호스트 사용량 통계·메모리 진단과 환경 검사|usage:* diagnostics:* environment:*|cli,usage|ruca doctor가 OS·CPU·도구·프로필과 등록한 체크아웃의 매니페스트를 확인한다. 호스트 사용량 추세·메모리 스냅샷과 정리 정책이 남아 있다.
+HP|호스트 사용량 통계·메모리 진단과 환경 검사|usage:* diagnostics:* environment:*|cli,usage,targets|로컬 doctor는 OS·CPU·도구·프로필을 보고한다. 지정한 워크트리에서는 매니페스트별 필수 명령과 볼륨 여유 공간을 검사하며, 별도 권한을 준 페어링·SSH 사용자도 호스트에서 같은 항목을 진단한다. 호스트 사용량 추세·메모리 스냅샷과 정리 정책이 남아 있다.
 HP|관리 스킬 탐색·설치·공유와 번들 업데이트|skills:*|skills,cli|등록된 작업공간에서 로컬 스킬 번들을 검사·설치·갱신·제거하고 상태를 확인한다. 해시를 검사해 사용자가 편집한 파일을 보호한다. 원격 카탈로그·공유와 청크 업로드는 남아 있다.
 HP|아티팩트 게시·공유·수정과 공유 철회|artifacts:*|artifacts,host|로컬에서 스냅샷을 게시·갱신·철회하고 권한이 있는 런타임에서 목록·본문 청크를 읽는다. 익명 클라우드 링크·호스팅 렌더링·링크 만료가 남아 있다.
 HP|로컬 플러그인 설치·워커 명령·이벤트와 설정 저장|plugins:install,uninstall,list,invokeCommand,devEmit|worker,cli|패키지 스냅샷·상대 ES 모듈·제한된 SDK를 지원한다. 전체 Node·네트워크·파일시스템 SDK는 남아 있다.
