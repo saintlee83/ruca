@@ -1,5 +1,6 @@
 //! Workspace file access through directory handles granted by the host owner.
 use crate::shares::{DENIED, Fault, INVALID, Shares};
+pub(crate) mod browse;
 mod create;
 mod inspect;
 pub(crate) use inspect::{IndexFiles, SearchGrants, inspect, is_search, upload, watch};

@@ -59,6 +59,9 @@ struct Args {
     /// IP address and port to advertise. Choose a specific LAN IP for another device.
     #[arg(long, default_value = "127.0.0.1:0")]
     listen: SocketAddr,
+    /// Let runtime clients browse names and directory types under one local directory before registration.
+    #[arg(long, value_name = "DIRECTORY")]
+    share_browse_root: Option<PathBuf>,
     /// Share only catalog metadata and path status for this registered plain folder. May be repeated.
     #[arg(long, value_name = "FOLDER")]
     share_folder: Vec<PathBuf>,
@@ -251,6 +254,7 @@ fn scheduler_state(store: &Store, resume: bool) -> Result<serde_json::Value, sha
 }
 
 struct Host {
+    browse_root: Option<files::browse::Grant>,
     jira: Option<jira::Grant>,
     folders: folders::Grants,
     ssh_targets: ssh_targets::Targets,
@@ -705,6 +709,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     } else {
                         introductions::receive(&worker, params)
                     };
+                }
+                if method == "ruca.ssh.readDirectory" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .browse_root
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .read(&params);
                 }
                 if method == "pairing.exchangeTicket" {
                     let id = caller
@@ -1381,6 +1395,11 @@ async fn serve_host(
         }
     }
     let host = Arc::new(Host {
+        browse_root: args
+            .share_browse_root
+            .as_deref()
+            .map(files::browse::Grant::open)
+            .transpose()?,
         jira,
         folders,
         repo_settings,
