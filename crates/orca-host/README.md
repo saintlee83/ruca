@@ -440,6 +440,8 @@ A macOS paired-host test covers concurrent creators, stale signatures, nested ro
 
 ### Check the agent tools on a paired host
 
+Start the host with `--diagnose-workspace /absolute/path` to share tool and disk checks for that active worktree. Run `ruca-remote --environment lab environment-doctor --path /absolute/path`. The report lists required commands, their availability and free space on the workspace volume. It only inspects fixed manifest files and the host’s executable search path. Removing the worktree from the catalog withdraws access.
+
 Start the host with `--share-host-diagnostics` to share the IDs of supported agent launchers found on its executable search path. Run `ruca-remote host-agents --environment lab` from a paired runtime, or add `--refresh` after installing a tool. The host checks installed launchers on each request. It does not start them or return their paths. `ruca-remote host-platform --environment lab` reports the operating system. These commands use the saved direct or SSH connection to the selected runtime. Project-specific launch overrides and inventories inside another SSH or WSL guest are separate.
 
 The same diagnostics grant enables `ruca-remote host-pwsh-available --environment lab` and `ruca-remote host-git-bash-available --environment lab`. Each returns a boolean for the host on which `ruca-host` runs. Linux and macOS report false. On Windows the PowerShell 7 probe checks an absolute `pwsh.exe` found on the host's PATH and requires a successful `-Version` exit. The host shares concurrent probes, remembers success for its lifetime and retries an ordinary negative result after 30 seconds. A request waits up to five seconds. A timeout permits another probe after the pending worker finishes.

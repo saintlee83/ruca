@@ -34,11 +34,24 @@ pub struct Hooks {
 }
 
 pub(crate) fn read(dir: &Dir, name: &str, limit: usize) -> io::Result<Option<String>> {
+    read_config(dir, name, limit, false)
+}
+
+pub(crate) fn read_config(
+    dir: &Dir,
+    name: &str,
+    limit: usize,
+    single_link: bool,
+) -> io::Result<Option<String>> {
     let metadata = match dir.symlink_metadata(name) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
+    #[cfg(windows)]
+    if single_link && cap_std::fs::MetadataExt::file_attributes(&metadata) & 0x400 != 0 {
+        return Ok(None);
+    }
     if !metadata.is_file() || metadata.len() > limit as u64 {
         return Err(invalid(format!("Expected a bounded regular file: {name}")));
     }
@@ -51,7 +64,15 @@ pub(crate) fn read(dir: &Dir, name: &str, limit: usize) -> io::Result<Option<Str
         options.custom_flags(libc::O_NONBLOCK);
     }
     let file = dir.open_with(name, &options)?;
-    if !file.metadata()?.is_file() {
+    let metadata = file.metadata()?;
+    if single_link && cap_fs_ext::MetadataExt::nlink(&metadata) != 1 {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    if single_link && cap_std::fs::MetadataExt::file_attributes(&metadata) & 0x400 != 0 {
+        return Ok(None);
+    }
+    if !metadata.is_file() {
         return Err(invalid("Configuration must be a regular file"));
     }
     file.take(limit as u64 + 1).read_to_string(&mut text)?;

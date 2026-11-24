@@ -107,6 +107,9 @@ pub enum RuntimeRequest {
     Projects,
     ProjectSetups,
     HostPlatform,
+    EnvironmentDoctor {
+        path: String,
+    },
     DetectAgents {
         refresh: bool,
     },
@@ -532,6 +535,9 @@ impl RuntimeRequest {
                     p["worktree"] = v.into();
                 }
                 ("reference.find", Some(p))
+            }
+            Self::EnvironmentDoctor { path } => {
+                ("environment.doctor", Some(serde_json::json!({"path":path})))
             }
             Self::HostPlatform => ("host.platform", None),
             Self::DetectAgents { refresh: true } => (

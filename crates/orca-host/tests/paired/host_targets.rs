@@ -245,3 +245,97 @@ async fn windows_shell_probes_require_the_runtime_diagnostics_grant() -> Result<
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn workspace_doctor_checks_only_the_registered_grant_without_running_project_code()
+-> Result<()> {
+    let home = tempdir()?;
+    let workspace = tempdir()?;
+    let other = tempdir()?;
+    let store = Store::new(home.path().to_owned());
+    let registered = store.add_as(workspace.path(), ProjectKind::Folder)?;
+    store.add_as(other.path(), ProjectKind::Folder)?;
+    fs::write(workspace.path().join("Cargo.toml"), "")?;
+    fs::write(
+        workspace.path().join("package.json"),
+        r#"{"packageManager":"pnpm@10","scripts":{"install":"exit 1"}}"#,
+    )?;
+    let runtime = home.path().join("runtime.link");
+    let mobile = home.path().join("mobile.link");
+    let empty_path = tempdir()?;
+    let mut host = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    host.env("PATH", empty_path.path());
+    let _host = start_command(
+        host,
+        home.path(),
+        "127.0.0.1:0",
+        &runtime,
+        Some(&mobile),
+        &[("--diagnose-workspace", workspace.path())],
+    )?;
+    let doctor = |path: &Path| RuntimeRequest::EnvironmentDoctor {
+        path: path.to_string_lossy().into_owned(),
+    };
+    let read = |req| inspect(Offer::read_file(&runtime).unwrap(), req);
+    let reply = read(doctor(workspace.path())).await?;
+    let result = &reply["result"];
+    assert_eq!(result["worktreePath"], json!(registered.path));
+    assert_eq!(result["ok"], false);
+    let checks = result["checks"].as_array().unwrap();
+    for id in ["tool.git", "tool.cargo", "tool.node", "tool.pnpm"] {
+        assert!(
+            checks
+                .iter()
+                .any(|c| c["id"] == id && c["status"] == "fail" && c["remediation"].is_string())
+        );
+    }
+    assert!(
+        checks
+            .iter()
+            .any(|c| c["id"] == "disk.free" && c["message"].as_str().unwrap().contains("GiB"))
+    );
+    assert!(
+        !result
+            .to_string()
+            .contains(&*empty_path.path().to_string_lossy())
+    );
+    assert_eq!(
+        read(doctor(other.path())).await?["error"]["code"],
+        "permission_denied"
+    );
+    let code = fs::read_to_string(mobile)?;
+    let mut offer: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD.decode(code.trim().strip_prefix("ruca://pair?code=").unwrap())?,
+    )?;
+    offer["scope"] = json!("runtime");
+    let mobile_token = format!(
+        "ruca://pair?code={}",
+        URL_SAFE_NO_PAD.encode(offer.to_string())
+    );
+    assert_eq!(
+        inspect(
+            Offer::read(mobile_token.as_bytes())?,
+            doctor(workspace.path())
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    fs::remove_file(workspace.path().join("package.json"))?;
+    let manifest = other.path().join("external.json");
+    fs::write(&manifest, r#"{"packageManager":"yarn@4"}"#)?;
+    fs::hard_link(manifest, workspace.path().join("package.json"))?;
+    let reply = read(doctor(workspace.path())).await?;
+    assert!(
+        reply["result"]["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["id"] != "tool.yarn")
+    );
+    store.remove(workspace.path())?;
+    assert_eq!(
+        read(doctor(workspace.path())).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}

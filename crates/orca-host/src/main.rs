@@ -77,6 +77,9 @@ struct Args {
     /// Allow runtime clients to list this host's registered SSH targets and WSL distributions.
     #[arg(long)]
     share_host_targets: bool,
+    /// Diagnose required tools and disk space for this registered worktree. May be repeated.
+    #[arg(long, value_name = "WORKTREE")]
+    diagnose_workspace: Vec<PathBuf>,
     /// Share local agent IDs and Windows shell availability with paired runtime clients.
     #[arg(long)]
     share_host_diagnostics: bool,
@@ -169,6 +172,7 @@ enum Action {
 struct Host {
     jira: Option<jira::Grant>,
     folders: folders::Grants,
+    diagnostics: shares::Shares,
     share_host_targets: bool,
     share_host_diagnostics: bool,
     key: KeyPair,
@@ -606,6 +610,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         [&worker.files, &worker.edits],
                     );
                 }
+                if method == "environment.doctor" {
+                    if caller.is_some() || worker.diagnostics.is_empty() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.diagnostics.diagnose(&worker.store, &params);
+                }
                 if method.starts_with("artifacts.") {
                     if caller.is_some() || worker.artifacts.is_empty() {
                         return Err(shares::DENIED);
@@ -995,6 +1005,8 @@ async fn serve_host(
         args.relay_token_file.as_deref(),
     ];
     let watches = files::watch::Grants::open(&store, &args.watch_files, credentials)?;
+    let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
+    files::validate_edits(&diagnostics.0, &store, credentials)?;
     let index_shares = shares::Shares::open(&store, &args.edit_git_index)?;
     let git_index_protected = files::validate_edits(&index_shares.0, &store, credentials)?;
     let git_index = git_inspection::Grants::from_shares(&store, index_shares)?;
@@ -1037,6 +1049,7 @@ async fn serve_host(
         share_activity: args.share_activity,
         share_host_targets: args.share_host_targets,
         share_host_diagnostics: args.share_host_diagnostics,
+        diagnostics,
         share_references: args.share_references,
         persistent_identity: args.identity_file.is_some(),
         devices: Mutex::new(devices),

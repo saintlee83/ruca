@@ -2,6 +2,7 @@ pub mod accounts;
 mod api;
 mod changes;
 pub mod composio;
+pub mod diagnostics;
 mod environments;
 pub mod file_metadata;
 pub mod folders;

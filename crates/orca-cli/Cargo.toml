@@ -13,7 +13,6 @@ path = "src/main.rs"
 cap-std = "4"
 cap-fs-ext = "4"
 orca-artifacts = { path = "../orca-artifacts" }
-which = "8"
 dirs = "6"
 rquickjs = { version = "0.14", features = ["loader"] }
 sha2 = "0.10"

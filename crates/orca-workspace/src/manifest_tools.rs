@@ -30,7 +30,7 @@ pub fn package_manager(dir: &Dir) -> io::Result<Option<Requirement>> {
     if !regular(dir, "package.json")? {
         return Ok(None);
     }
-    let Some(text) = crate::repo_hooks::read(dir, "package.json", 256 * 1024)? else {
+    let Some(text) = crate::repo_hooks::read_config(dir, "package.json", 256 * 1024, true)? else {
         return Ok(None);
     };
     let Ok(Value::Object(manifest)) = serde_json::from_str(&text) else {

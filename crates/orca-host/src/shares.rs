@@ -25,6 +25,36 @@ pub(super) struct Share {
 pub(super) struct Shares(pub Vec<Share>);
 
 impl Shares {
+    pub fn diagnose(
+        &self,
+        store: &Store,
+        params: &serde_json::Value,
+    ) -> Result<serde_json::Value, Fault> {
+        let path = params["path"]
+            .as_str()
+            .filter(|path| !path.trim().is_empty())
+            .ok_or(INVALID)?;
+        if params.as_object().is_none_or(|obj| obj.len() != 1) {
+            return Err(INVALID);
+        }
+        let share = self
+            .0
+            .iter()
+            .find(|s| Path::new(path) == s.path || Path::new(path) == s.supplied_path)
+            .ok_or(DENIED)?;
+        share.active(store)?;
+        let unreadable = ("workspace_unavailable", "Could not inspect this workspace");
+        let search = orca_workspace::diagnostics::search_path().map_err(|_| unreadable)?;
+        let report = orca_workspace::diagnostics::inspect(&share.root, &share.path, |tool| {
+            orca_workspace::diagnostics::locate(tool, &search).is_some()
+        })
+        .map_err(|_| unreadable)?;
+        share.active(store)?;
+        Ok(
+            serde_json::json!({ "worktreePath":share.path, "checks":report.checks, "ok":report.ok() }),
+        )
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

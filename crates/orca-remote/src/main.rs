@@ -113,6 +113,11 @@ enum Action {
     ProjectSetups,
     /// Show the operating system of this authenticated runtime.
     HostPlatform,
+    /// Diagnose developer tools and free disk space in an approved workspace on the paired host.
+    EnvironmentDoctor {
+        #[arg(long)]
+        path: String,
+    },
     /// List agent IDs available on the host's PATH.
     HostAgents {
         #[arg(long)]
@@ -856,6 +861,7 @@ async fn run(cli: Cli) -> Result<bool> {
             limit,
         },
         Action::HostPlatform => RuntimeRequest::HostPlatform,
+        Action::EnvironmentDoctor { path } => RuntimeRequest::EnvironmentDoctor { path },
         Action::HostAgents { refresh } => RuntimeRequest::DetectAgents { refresh },
         Action::HostPwshAvailable => RuntimeRequest::HostPwshAvailable,
         Action::HostGitBashAvailable => RuntimeRequest::HostGitBashAvailable,

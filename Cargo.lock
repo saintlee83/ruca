@@ -3967,7 +3967,6 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
- "which",
  "windows-sys 0.61.2",
 ]
 
@@ -4318,6 +4317,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "uuid",
+ "which",
  "windows-sys 0.61.2",
  "xattr",
 ]
