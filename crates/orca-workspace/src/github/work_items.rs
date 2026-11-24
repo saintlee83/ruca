@@ -26,17 +26,22 @@ pub enum Items<'a> {
         kind: Option<&'a str>,
     },
 }
-pub fn read(path: &Path, source: Source<'_>, items: Items<'_>) -> io::Result<Value> {
-    let (base, source) = match source {
-        Source::Origin => (remote_repository(path, "origin")?, "origin"),
-        Source::Upstream => (remote_repository(path, "upstream")?, "upstream"),
-        Source::Repository(s) => {
-            if slug(&format!("https://github.com/{s}")) != Some(s) {
-                return Err(invalid("Expected an exact GitHub.com OWNER/REPO"));
+impl Source<'_> {
+    pub(super) fn resolve(self, path: &Path) -> io::Result<(String, &'static str)> {
+        Ok(match self {
+            Source::Origin => (remote_repository(path, "origin")?, "origin"),
+            Source::Upstream => (remote_repository(path, "upstream")?, "upstream"),
+            Source::Repository(s) => {
+                if slug(&format!("https://github.com/{s}")) != Some(s) {
+                    return Err(invalid("Expected an exact GitHub.com OWNER/REPO"));
+                }
+                (format!("https://api.github.com/repos/{s}"), "explicit")
             }
-            (format!("https://api.github.com/repos/{s}"), "explicit")
-        }
-    };
+        })
+    }
+}
+pub fn read(path: &Path, source: Source<'_>, items: Items<'_>) -> io::Result<Value> {
+    let (base, source) = source.resolve(path)?;
     let credential = if matches!(items, Items::Source) {
         None
     } else {

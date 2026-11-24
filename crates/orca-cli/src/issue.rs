@@ -30,6 +30,12 @@ enum Filter {
 enum Command {
     /// Typed GitHub issue and PR listings, counts and repository-specific reads.
     WorkItem(Items),
+    /// Upload an image for use in an issue or pull request and print its attachment URL.
+    UploadAttachment {
+        image: PathBuf,
+        #[command(flatten)]
+        source: RepositorySelection,
+    },
     /// List labels from the selected checkout's GitHub repository.
     Labels {
         #[command(flatten)]
@@ -84,14 +90,19 @@ enum Command {
 }
 #[derive(Args)]
 struct Items {
+    #[command(flatten)]
+    source: RepositorySelection,
+    #[command(subcommand)]
+    action: WorkItem,
+}
+#[derive(Args)]
+struct RepositorySelection {
     /// Select the registered checkout's upstream remote.
     #[arg(long, global = true, conflicts_with = "repository")]
     upstream: bool,
     /// Select an exact GitHub.com OWNER/REPO using this checkout's account.
     #[arg(long, global = true)]
     repository: Option<String>,
-    #[command(subcommand)]
-    action: WorkItem,
 }
 #[derive(Args)]
 struct Terms {
@@ -135,16 +146,21 @@ impl Filter {
         }
     }
 }
-impl Items {
-    fn read(&self, path: &std::path::Path) -> io::Result<serde_json::Value> {
-        use orca_workspace::github::work_items::{self, Items, Source};
-        let source = if self.upstream {
+impl RepositorySelection {
+    fn get(&self) -> orca_workspace::github::work_items::Source<'_> {
+        use orca_workspace::github::work_items::Source;
+        if self.upstream {
             Source::Upstream
         } else if let Some(s) = &self.repository {
             Source::Repository(s)
         } else {
             Source::Origin
-        };
+        }
+    }
+}
+impl Items {
+    fn read(&self, path: &std::path::Path) -> io::Result<serde_json::Value> {
+        use orca_workspace::github::work_items::{self, Items};
         let action = match &self.action {
             WorkItem::Source => Items::Source,
             WorkItem::Count { terms } => Items::Count {
@@ -165,7 +181,7 @@ impl Items {
                 }),
             },
         };
-        work_items::read(path, source, action)
+        work_items::read(path, self.source.get(), action)
     }
 }
 impl Issues {
@@ -179,6 +195,10 @@ impl Issues {
         let catalog = |action| lookup::run(&ws.path, action);
         let (key, data) = match self.command {
             Command::WorkItem(items) => ("workItems", items.read(&ws.path)?),
+            Command::UploadAttachment { image, source } => (
+                "attachment",
+                orca_workspace::github::attachments::upload(&ws.path, source.get(), &image)?,
+            ),
             Command::Labels { page } => (
                 "labels",
                 catalog(Lookup::Labels {

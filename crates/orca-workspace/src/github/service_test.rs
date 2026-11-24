@@ -57,7 +57,10 @@ pub(crate) fn serve_raw<T>(steps: Vec<Reply>, call: impl FnOnce(&str) -> T) -> (
             }
             let mut body = vec![0; length];
             r.read_exact(&mut body).unwrap();
-            let payload = if body.is_empty() || headers.contains("content-type: multipart/") {
+            let payload = if body.is_empty()
+                || headers.contains("content-type: multipart/")
+                || headers.contains("content-type: application/octet-stream")
+            {
                 Value::Null
             } else {
                 serde_json::from_slice(&body).unwrap()

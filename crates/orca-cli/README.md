@@ -167,6 +167,7 @@ ruca pr project clear-field 4 ITEM_ID FIELD_ID --owner my-org
 ```sh
 ruca issue list --state open --limit 25 --json
 ruca issue show 12
+ruca issue upload-attachment screenshot.png --repository OWNER/REPO
 ruca issue create --title 'Cache empty builds' --body-file issue.md
 ruca issue edit 12 --title 'Cache empty release builds'
 ruca issue comments 12 --page 2
@@ -176,6 +177,8 @@ ruca issue reopen 12
 ```
 
 PR 명령과 같은 등록 워크트리와 GitHub 인증을 사용합니다. 목록은 GitHub가 준 한 페이지에서 이슈만 반환합니다. PR이 섞인 페이지에서는 항목 수가 `--limit`보다 작을 수 있습니다. JSON의 `nextPage`로 다음 페이지를 확인합니다. 수정이나 댓글 작성 전에 대상 번호가 실제 이슈인지 확인합니다. [GitHub 이슈 API](https://docs.github.com/en/rest/issues/issues) · [이슈 댓글 API](https://docs.github.com/en/rest/issues/comments)
+
+`ruca issue upload-attachment`는 GitHub.com에 최대 10 MiB의 PNG·JPEG·GIF·WebP·SVG 파일을 올리고 이슈나 PR 본문에 넣을 URL을 반환합니다. 기본 대상은 선택한 체크아웃의 `origin`이며, `--upstream`이나 `--repository OWNER/REPO`로 지정할 수 있습니다.
 
 `ruca issue labels`, `assignees`, `test-connection`, `rate-limit`은 선택한 계정과 저장소의 라벨, 담당자 후보, 로그인과 API 할당량을 확인합니다. `work-item`은 이슈와 PR을 종류별로 페이지 조회하고 갱신 시각순으로 합칩니다. 검색어는 제목의 단어이며 각 종류의 GitHub 검색 결과는 처음 1,000개까지 페이지 조회할 수 있습니다. 한 소스가 실패하면 `complete`, `errors`, `counts`에 그 상태가 남습니다. [GitHub 검색 API](https://docs.github.com/en/rest/search/search)
 
