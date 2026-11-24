@@ -729,6 +729,9 @@ pub fn owner(
         rows(&repo, opt.ignored, show).map_err(io::Error::other)?
     };
     if view["readError"].is_string() {
+        if protected != local_files::Protected::load(&root, store)? {
+            return Err(invalid("Project selection changed during status"));
+        }
         return Ok(view);
     }
     if !selected.is_empty() && view["didHitLimit"] != true {

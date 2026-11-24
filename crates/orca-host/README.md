@@ -505,6 +505,8 @@ ruca-remote git-blame --worktree /projects/example --path src/main.rs --pairing-
 
 `--branch-line-total-merge-base OID` compares a local base commit with the final state once per visible file. The reply includes total, test and generated line counts, with generated files taking precedence when both classifications apply. An unavailable base or incomplete comparison yields `branchLineTotalUnavailable`. A truncated status has no statistics. Each statistics request uses a two-MiB limit per input and a 32-MiB aggregate input budget, and checks for changes to HEAD and the index. `--reuse-line-stats` reuses up to 256 previously calculated numeric results for identical checked contents inside this host grant. `--admission-tier interactive|status|background` selects priority for the per-worktree statistics queue. `--bypass-effective-upstream-negative-cache` refreshes tracking from local refs and configuration. The ordinary status command performs the existing lightweight status read.
 
+If Git cannot complete a status scan, `readError` reports the failure category alongside the visible entries already collected. A failure before libgit2 returns its list leaves an empty array. A visible path that cannot be represented on the UTF-8 wire preserves the previous entries in Git order. A partial reply omits line statistics, base totals and upstream metadata. Errors are bounded, omit private paths, and never turn denied access into a status reply.
+
 For example, a host can share a linked checkout's ignored-file summary and a primary checkout's `modules/tools` submodule as follows.
 
 ```sh

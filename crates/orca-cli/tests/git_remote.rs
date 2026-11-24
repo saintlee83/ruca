@@ -963,3 +963,41 @@ fn optional_status_counts_compare_the_selected_base_once_without_updating_the_in
             .success()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn structured_status_preserves_visible_rows_before_an_unrepresentable_path() {
+    use std::os::unix::ffi::OsStrExt;
+    let fixture = Repo::new();
+    for n in ["a-visible", "z-later"] {
+        fs::write(fixture.local.join(n), "data").unwrap();
+    }
+    let bad = std::ffi::OsStr::from_bytes(b"m-name-\xff");
+    let private = fixture.local.join("hidden");
+    fs::create_dir(&private).unwrap();
+    fs::write(private.join(bad), b"private").unwrap();
+    success(
+        fixture
+            .cli()
+            .args(["repo", "add", "--kind", "folder", "--path"])
+            .arg(&private)
+            .output()
+            .unwrap(),
+    );
+    let baseline = fixture.result(&["status", "--line-stats"]);
+    assert!(baseline["status"]["readError"].is_null());
+    fs::write(fixture.local.join(bad), b"data").unwrap();
+    let result = fixture.result(&["status", "--line-stats"]);
+    let view = &result["status"];
+    assert!(
+        view["readError"]
+            .as_str()
+            .is_some_and(|e| e.contains("UTF-8") && e.len() <= 1000)
+    );
+    assert!(view["upstreamStatus"].is_null());
+    assert_eq!(
+        view["entries"],
+        serde_json::json!([{"path":"a-visible","area":"untracked","status":"untracked"}])
+    );
+    assert!(!view.to_string().contains("hidden"));
+}
