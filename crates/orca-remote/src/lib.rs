@@ -5,8 +5,10 @@ mod folder_args;
 pub use folder_args::{FolderDeleteArgs, FolderPathArgs, FolderUpdateArgs};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod file_watch;
+mod hook_source;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod jira_stream;
+pub use hook_source::{HookSource, HookSourceArgs};
 mod mobile;
 mod offer;
 pub mod relay;
@@ -183,6 +185,11 @@ pub enum RuntimeRequest {
     RepoWriteIssueCommand {
         selector: String,
         content: String,
+    },
+    RepoHookSource {
+        selector: String,
+        check: bool,
+        source: HookSource,
     },
     RepoHooks {
         selector: String,
@@ -722,6 +729,24 @@ impl RuntimeRequest {
                 "repo.issueCommandWrite",
                 Some(serde_json::json!({"repo":selector,"content":content})),
             ),
+            Self::RepoHookSource {
+                selector,
+                check,
+                source,
+            } => {
+                let mut args = serde_json::json!({"repo":selector,"createSource":source});
+                if check {
+                    args["wakeWslDistro"] = true.into();
+                }
+                (
+                    if check {
+                        "repo.hooksCheck"
+                    } else {
+                        "repo.hooks"
+                    },
+                    Some(args),
+                )
+            }
             Self::RepoHooks { selector, check } => (
                 if check {
                     "repo.hooksCheck"
@@ -1114,6 +1139,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             _ => uuid::Uuid::new_v4(),
         };
         let approval = match &request {
+            RuntimeRequest::RepoHookSource { .. } => Some((
+                orca_transport::catalog::SOURCE_HOOKS,
+                "Host did not advertise read-only local revision hook inspection",
+            )),
             RuntimeRequest::RepoHooks { .. } => Some((
                 orca_transport::catalog::CHECKOUT_HOOKS,
                 "Host did not advertise read-only checkout hook inspection",

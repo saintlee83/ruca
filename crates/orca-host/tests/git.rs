@@ -880,3 +880,6 @@ mod search_refs;
 mod github_check_details;
 #[path = "git/hook_inspection.rs"]
 mod hook_inspection;
+
+#[path = "git/hook_sources.rs"]
+mod hook_sources;

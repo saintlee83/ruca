@@ -10,6 +10,9 @@ use serde_yaml_ng::Value as Yaml;
 use sha2::{Digest, Sha256};
 use std::{io, path::Path};
 
+#[cfg(feature = "hook-sources")]
+pub mod source;
+
 const CONFIG: &str = "orca.yaml";
 const FILE_LIMIT: usize = 256 * 1024;
 
@@ -66,10 +69,9 @@ pub fn unavailable(check: bool, distro: &str, reason: &str) -> Value {
 }
 
 pub fn at(root: &Dir, kind: ProjectKind, check: bool) -> io::Result<Value> {
-    let mut result = empty(check);
     let metadata = match root.symlink_metadata(CONFIG) {
         Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(result),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(empty(check)),
         Err(e) => return Err(e),
     };
     if !metadata.is_file() {
@@ -79,8 +81,12 @@ pub fn at(root: &Dir, kind: ProjectKind, check: bool) -> io::Result<Value> {
     }
     let text = read_single_config(root, CONFIG, FILE_LIMIT)?
         .ok_or_else(|| invalid("Hook configuration is unavailable or linked"))?;
+    project(&text, kind, check)
+}
+fn project(text: &str, kind: ProjectKind, check: bool) -> io::Result<Value> {
+    let mut result = empty(check);
     // Deserialize only to a bounded YAML document; never resolve a file path or invoke a command from it.
-    let doc = bounded_yaml(&text);
+    let doc = bounded_yaml(text);
     let doc = doc.as_ref().filter(|v| v.is_mapping());
     let mut scripts = json!({});
     let mut tab_list = vec![];

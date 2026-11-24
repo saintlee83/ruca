@@ -120,6 +120,9 @@ struct Args {
     /// Allow runtime credentials to inspect only the shared setup/archive configuration in this primary checkout.
     #[arg(long, value_name = "PROJECT")]
     share_repo_hooks: Vec<PathBuf>,
+    /// Allow runtime clients to inspect setup/archive hooks at local commits in this registered Git project.
+    #[arg(long, value_name = "PROJECT")]
+    share_repo_hook_sources: Vec<PathBuf>,
     /// Allow runtime clients to search this registered project’s local and remote-tracking branch names.
     #[arg(long, value_name = "PROJECT")]
     share_repo_refs: Vec<PathBuf>,
@@ -273,6 +276,7 @@ struct Host {
     ssh_targets: ssh_targets::Targets,
     repo_settings: repo_settings::Grants,
     repo_hooks: repo_settings::Grants,
+    hook_sources: repo_settings::Grants,
     repo_refs: repo_settings::Grants,
     github_check_details: repo_settings::github::CheckGrants,
     github_checks: repo_settings::github::CheckGrants,
@@ -835,6 +839,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if caller.is_some() {
                         return Err(shares::DENIED);
                     }
+                    if params.get("createSource").is_some() && worker.hook_sources.is_enabled() {
+                        return worker.hook_sources.source(&worker.store, &method, &params);
+                    }
                     return worker.repo_hooks.query(&worker.store, &method, &params);
                 }
                 if method == "repo.issueCommandRead" {
@@ -1115,6 +1122,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .as_array_mut()
                             .unwrap()
                             .push(json!(orca_transport::catalog::CHECKOUT_HOOKS));
+                    }
+                    if worker.hook_sources.is_enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::SOURCE_HOOKS));
                     }
                     if worker.github_checks.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
@@ -1399,7 +1412,15 @@ async fn serve_host(
     let watches = files::watch::Grants::open(&store, &args.watch_files, credentials)?;
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
     files::validate_edits(&diagnostics.0, &store, credentials)?;
-    let repo_hooks = repo_settings::Grants::open(&store, &args.share_repo_hooks, credentials)?;
+    let mut hook_paths = args.share_repo_hooks;
+    hook_paths.extend_from_slice(&args.share_repo_hook_sources);
+    let repo_hooks = repo_settings::Grants::open(&store, &hook_paths, credentials)?;
+    let hook_sources =
+        repo_settings::Grants::open(&store, &args.share_repo_hook_sources, credentials)?;
+    anyhow::ensure!(
+        hook_sources.only_git(),
+        "Choose a registered primary Git checkout to share hook sources"
+    );
     let github_checks =
         repo_settings::github::CheckGrants::open(&store, &args.share_github_checks, credentials)?;
     let github_check_details = repo_settings::github::CheckGrants::open(
@@ -1457,6 +1478,7 @@ async fn serve_host(
         folders,
         repo_settings,
         repo_hooks,
+        hook_sources,
         repo_refs,
         github_check_details,
         github_checks,

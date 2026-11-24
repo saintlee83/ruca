@@ -350,11 +350,15 @@ enum Action {
     RepoHooks {
         #[arg(long)]
         repo: String,
+        #[command(flatten)]
+        source: orca_remote::HookSourceArgs,
     },
     /// Check whether this checkout contains a readable hook configuration.
     RepoHooksCheck {
         #[arg(long)]
         repo: String,
+        #[command(flatten)]
+        source: orca_remote::HookSourceArgs,
     },
     /// Read issue command sources explicitly shared by the project owner.
     RepoIssueCommand {
@@ -1133,14 +1137,8 @@ async fn run(cli: Cli) -> Result<bool> {
                 content,
             }
         }
-        Action::RepoHooks { repo } => RuntimeRequest::RepoHooks {
-            selector: repo,
-            check: false,
-        },
-        Action::RepoHooksCheck { repo } => RuntimeRequest::RepoHooks {
-            selector: repo,
-            check: true,
-        },
+        Action::RepoHooks { repo, source } => source.request(repo, false),
+        Action::RepoHooksCheck { repo, source } => source.request(repo, true),
         Action::RepoIssueCommand { repo } => RuntimeRequest::RepoIssueCommand { selector: repo },
         Action::RepoSetBaseRef { repo, name } => RuntimeRequest::RepoSetBaseRef {
             selector: repo,

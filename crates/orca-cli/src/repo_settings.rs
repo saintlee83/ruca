@@ -17,9 +17,9 @@ enum Action {
         worktree: Option<PathBuf>,
     },
     /// Read the installed checkout's shared setup/archive preview and review hashes.
-    HooksRead,
+    HooksRead(orca_remote::HookSourceArgs),
     /// Check the installed checkout's projected shared hook configuration.
-    HooksCheck,
+    HooksCheck(orca_remote::HookSourceArgs),
     /// Inspect setup and archive commands suggested by repository configuration files.
     SetupImports,
     /// Show the issue command or override it privately for this repository.
@@ -65,9 +65,9 @@ enum Action {
 impl Options {
     pub fn run(self, store: &Store, json: bool) -> io::Result<()> {
         let path = &self.repo;
+        let check = matches!(&self.action, Action::HooksCheck(_));
         let settings = match self.action {
-            Action::HooksRead | Action::HooksCheck => {
-                let check = matches!(self.action, Action::HooksCheck);
+            Action::HooksRead(args) | Action::HooksCheck(args) => {
                 let hooks = if let Some(blocked) = orca_remote::wsl::distro_block(path) {
                     // Resolving an unregistered UNC path could wake the distribution.
                     let absolute = std::path::absolute(path)?;
@@ -82,6 +82,8 @@ impl Options {
                         &blocked.name,
                         blocked.reason,
                     )
+                } else if let Some(source) = args.source() {
+                    store.source_hook_inspection(path, source.refs(), check)?
                 } else {
                     store.checkout_hook_inspection(path, check)?
                 };

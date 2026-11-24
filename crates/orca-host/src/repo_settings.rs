@@ -93,6 +93,18 @@ impl Grants {
         }
         Ok(Self(rows))
     }
+    pub fn only_git(&self) -> bool {
+        self.0.iter().all(|g| matches!(g.root, Root::Git(_)))
+    }
+    pub fn source(&self, store: &Store, method: &str, params: &Value) -> Result<Value, Fault> {
+        hooks::query(
+            self.select(store, params)?,
+            store,
+            method == "repo.hooksCheck",
+            params,
+            true,
+        )
+    }
     fn select(&self, store: &Store, params: &Value) -> Result<&Grant, Fault> {
         if self.0.is_empty() {
             return Err(DENIED);
@@ -138,7 +150,7 @@ impl Grants {
         }
         let grant = self.select(store, params)?;
         if matches!(method, "repo.hooks" | "repo.hooksCheck") {
-            return hooks::query(grant, store, method == "repo.hooksCheck", params);
+            return hooks::query(grant, store, method == "repo.hooksCheck", params, false);
         }
         if method == "repo.issueCommandRead"
             && params.as_object().is_none_or(|obj| {

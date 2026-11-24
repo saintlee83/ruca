@@ -20,7 +20,7 @@ rusqlite.workspace = true
 orca-remote = { path = "../orca-remote" }
 tokio = { version = "1", features = ["rt", "net", "time", "process", "io-util", "macros"] }
 clap = { version = "4", features = ["derive"] }
-orca-workspace.workspace = true
+orca-workspace = { workspace = true, features = ["hook-sources"] }
 orca-terminal.workspace = true
 serde.workspace = true
 serde_json.workspace = true

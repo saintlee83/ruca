@@ -121,6 +121,18 @@ impl Pinned {
             self.admin.as_file().try_clone().map_err(|_| DENIED)?,
         ))
     }
+    pub(super) fn hook_source(
+        &self,
+        repo: &Repository,
+    ) -> Result<orca_workspace::hook_inspection::source::LocalGit, Fault> {
+        Ok(orca_workspace::hook_inspection::source::LocalGit {
+            admin: self.admin_dir()?,
+            objects: cap_std::fs::Dir::from_std_file(
+                self.objects.as_file().try_clone().map_err(|_| DENIED)?,
+            ),
+            format: repo.object_format(),
+        })
+    }
     pub(super) fn repository(&self) -> Result<Repository, Fault> {
         let r = open(&self.share.path)?;
         let work = r.workdir().ok_or(DENIED)?;
