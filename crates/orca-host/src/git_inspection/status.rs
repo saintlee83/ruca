@@ -27,11 +27,13 @@ pub(super) fn visible(
         parent.push(part);
         match fs::symlink_metadata(&parent) {
             Ok(m) if m.is_dir() => {
-                if !(blocked.is_empty() && protected.is_empty())
-                    && !identity(&parent)
-                        .is_ok_and(|id| !blocked.contains(&id) && !protected.contains(&id))
-                {
-                    return false;
+                if !blocked.is_empty() || !protected.is_empty() {
+                    let Ok(id) = identity(&parent) else {
+                        return false;
+                    };
+                    if blocked.contains(&id) || protected.contains(&id) {
+                        return false;
+                    }
                 }
                 match fs::symlink_metadata(parent.join(".git")) {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
