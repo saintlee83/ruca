@@ -1,5 +1,6 @@
 //! Saved plain-folder metadata and bounded, local path-status reads.
 use crate::{Project, ProjectKind, Store, invalid, workspace_meta::Metadata};
+mod task;
 mod update;
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
@@ -27,8 +28,7 @@ pub struct Folder {
     pub sort_order: Number,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manual_order: Option<Number>,
-    // The local catalog has no primary task or historical timestamps for plain folders.
-    linked_task: Option<()>,
+    linked_task: Option<task::LinkedTask>,
     last_activity_at: Number,
     created_at: u64,
     updated_at: u64,
@@ -64,7 +64,7 @@ impl Folder {
                 .unwrap_or_else(|| m.order.or(position).unwrap_or_default().into()),
             manual_order: m.folder.manual_order.clone(),
             workspace_status: m.status.clone(),
-            linked_task: None,
+            linked_task: m.folder.linked_task.clone(),
             last_activity_at: m
                 .folder
                 .last_activity_at

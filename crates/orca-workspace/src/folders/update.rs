@@ -1,4 +1,4 @@
-use super::Folder;
+use super::{Folder, task::LinkedTask};
 use crate::{ProjectKind, Store, invalid, workspace_meta::Patch};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Number, Value};
@@ -11,6 +11,8 @@ use std::{
 #[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Fields {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) linked_task: Option<LinkedTask>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) sort_order: Option<Number>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -66,6 +68,8 @@ fn optional_number<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Number>, D:
 #[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Changes {
+    #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    linked_task: Option<Option<LinkedTask>>,
     #[serde(
         deserialize_with = "optional_string",
         skip_serializing_if = "Option::is_none"
@@ -111,7 +115,10 @@ impl Store {
         if req.folder_workspace_id.is_empty() {
             return Err(invalid("Missing folder workspace ID"));
         }
-        let changes = req.updates;
+        let mut changes = req.updates;
+        if let Some(Some(task)) = &mut changes.linked_task {
+            task.normalize()?;
+        }
         let changed = changes != Changes::default();
         let patch = Patch {
             name: changes.name,
@@ -162,6 +169,9 @@ impl Store {
                 .entry(p.path.clone())
                 .or_default();
             patch.apply(m);
+            if let Some(selected) = changes.linked_task {
+                m.folder.linked_task = selected;
+            }
             if let Some(order) = changes.sort_order
                 && order.as_i64().is_none()
             {

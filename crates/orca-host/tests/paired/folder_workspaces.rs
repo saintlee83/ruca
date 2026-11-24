@@ -241,6 +241,8 @@ async fn folder_update_is_scoped_atomic_and_preserves_effective_metadata_across_
     );
     for patch in [
         json!({"name":"blocked","folderPath":hidden.path}),
+        json!({"name":"blocked","linkedTask":{"provider":"jira","type":"issue","number":0,"title":"bad","url":"file:///private.txt"}}),
+        json!({"name":"blocked","linkedTask":{"provider":"other","type":"pr","number":7,"title":"bad","url":"https://example.invalid/7"}}),
         json!({"comment":"blocked","isUnread":null}),
         json!({"name":"x\nline"}),
     ] {
@@ -249,13 +251,17 @@ async fn folder_update_is_scoped_atomic_and_preserves_effective_metadata_across_
             "invalid_params"
         );
     }
+    let task = json!({"provider":"gitlab","type":"mr","number":7,"title":"리뷰","url":"https://gitlab.example/team/app/-/merge_requests/7","repoId":"team/app"});
+    let mut spaced = task.clone();
+    spaced["title"] = " 리뷰 ".into();
+    spaced["jiraIdentifier"] = " ".into();
     let first = update(
         &edit_id,
         json!({"name":"Team folder","isPinned":true,"sortOrder":3.75,"manualOrder":-1.5,"lastActivityAt":12345.25}),
     );
     let second = update(
         &edit_id,
-        json!({"comment":"회의 메모 🌱","workspaceStatus":"review","isArchived":true,"isUnread":true}),
+        json!({"comment":"회의 메모 🌱","workspaceStatus":"review","isArchived":true,"isUnread":true,"linkedTask":spaced}),
     );
     let (first, second) = tokio::join!(a.call(method, first), b.call(method, second));
     assert_eq!(first?["result"]["folderWorkspace"]["name"], "Team folder");
@@ -271,6 +277,7 @@ async fn folder_update_is_scoped_atomic_and_preserves_effective_metadata_across_
     for (k,v) in json!({"name":"Team folder","comment":"회의 메모 🌱","workspaceStatus":"review","isPinned":true,"isArchived":true,"isUnread":true,"sortOrder":3.75,"manualOrder":-1.5,"lastActivityAt":12345.25,"projectGroupId":linked.id}).as_object().unwrap(){
         assert_eq!(&saved[k],v,"{k}");
     }
+    assert_eq!(saved["linkedTask"], task);
     assert!(saved["updatedAt"].as_u64() > Some(0));
     assert_eq!(fs::read(edit.path.join("keep.txt"))?, b"workspace content");
     let hidden_row = store
@@ -292,10 +299,11 @@ async fn folder_update_is_scoped_atomic_and_preserves_effective_metadata_across_
             method,
             update(
                 &edit_id,
-                json!({"isArchived":false,"comment":"","sortOrder":17}),
+                json!({"isArchived":false,"comment":"","sortOrder":17,"linkedTask":null}),
             ),
         )
         .await?;
+    assert!(reset["result"]["folderWorkspace"]["linkedTask"].is_null());
     assert_eq!(reset["result"]["folderWorkspace"]["sortOrder"], 17);
     assert_eq!(reset["result"]["folderWorkspace"]["manualOrder"], -1.5);
     assert_eq!(reset["result"]["folderWorkspace"]["isArchived"], false);
