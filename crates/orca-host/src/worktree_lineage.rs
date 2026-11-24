@@ -36,6 +36,67 @@ impl Grants {
         }
         Ok(Self(grants))
     }
+    pub fn open_caller(
+        store: &Store,
+        paths: &[PathBuf],
+        credentials: &[Option<&std::path::Path>],
+    ) -> Result<Self> {
+        let grant = Self::open(store, paths, credentials)?;
+        for (share, checkout, project, _) in &grant.0 {
+            store.publish_caller_parent(project, &share.path, checkout)?;
+        }
+        Ok(grant)
+    }
+    pub fn caller_parent(
+        &self,
+        store: &Store,
+        terminals: &Shares,
+        params: Value,
+    ) -> Result<Value, Fault> {
+        let visible = self.active(store)?;
+        let context: orca_remote::CallerContext =
+            serde_json::from_value(params).map_err(|_| INVALID)?;
+        if !context.valid() {
+            return Err(INVALID);
+        }
+        let selected: Vec<_> = self
+            .0
+            .iter()
+            .filter(|(s, _, _, _)| {
+                visible
+                    .get(&s.project)
+                    .is_some_and(|rows| rows.contains(&s.path))
+            })
+            .map(|(s, _, _, _)| (s.id.clone(), s.path.clone()))
+            .collect();
+        let terminal = context
+            .caller_terminal_handle
+            .as_deref()
+            .and_then(|handle| {
+                orca_sessions::control::caller_terminal_parent(
+                    store,
+                    handle,
+                    terminals
+                        .0
+                        .iter()
+                        .filter(|s| {
+                            visible
+                                .get(&s.project)
+                                .is_some_and(|rows| rows.contains(&s.path))
+                                && files::check_root(s).is_ok()
+                                && s.active(store).is_ok()
+                        })
+                        .map(|s| s.path.as_path()),
+                )
+            });
+        let result = context
+            .resolve(store, &selected, terminal)
+            .map_err(|_| DENIED)?;
+        if visible != self.active(store)? {
+            return Err(DENIED);
+        }
+        Ok(result)
+    }
     fn active(&self, store: &Store) -> Result<BTreeMap<PathBuf, BTreeSet<PathBuf>>, Fault> {
         let mut selected: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
         for (share, checkout, p, id) in &self.0 {

@@ -69,8 +69,39 @@ pub fn open_directory(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
+/// Match only this explicitly named live interactive terminal against an authorized checkout.
+pub fn caller_terminal_parent<'a>(
+    store: &orca_workspace::Store,
+    handle: &str,
+    allowed: impl Iterator<Item = &'a Path>,
+) -> Option<(PathBuf, orca_workspace::lineage::CallerParent)> {
+    let id = Uuid::parse_str(handle).ok()?;
+    let profile = store.profile_dir();
+    if !profile.join("sessions").is_dir() {
+        return None;
+    }
+    let session = Store::at(profile).ok()?.open(id).ok()?;
+    let info = session.info().ok()?;
+    if info.state != State::Running {
+        return None;
+    }
+    let mut matches = allowed.filter(|path| fs::canonicalize(path).is_ok_and(|p| p == info.cwd));
+    let path = matches.next()?;
+    if matches.next().is_some()
+        || session
+            .launch_directory_matches(&open_directory(path).ok()?)
+            .ok()?
+            != Some(true)
+    {
+        return None;
+    }
+    let parent = store.published_caller_parent(path).ok()??;
+    let matches:bool = session.db.query_row("SELECT EXISTS(SELECT 1 FROM caller_parent WHERE installation=? AND workspace=? AND instance=?)", params![parent.installation_id,parent.workspace_key,parent.instance_id],|r|r.get(0)).ok()?;
+    matches.then(|| (path.to_owned(), parent))
+}
+
 impl Session {
-    pub(super) fn bind_control_workspace(&self) -> io::Result<()> {
+    pub(super) fn bind_control_workspace(&self, profile: &Path) -> io::Result<()> {
         self.db.execute_batch("CREATE TABLE control_workspace(id BLOB NOT NULL);
             CREATE TABLE control_pending(input_id INTEGER PRIMARY KEY,request TEXT NOT NULL UNIQUE,rows INTEGER,cols INTEGER);
             CREATE TABLE control_receipts(request TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result TEXT NOT NULL);
@@ -87,6 +118,31 @@ impl Session {
         self.db
             .execute("INSERT INTO control_workspace VALUES(?)", [id.as_slice()])
             .map_err(db_err)?;
+        // Ordinary terminals can launch outside registrations. A caller handle can attest
+        // only an identity already published at launch and still belonging to this actual cwd.
+        let store = orca_workspace::Store::new(profile.to_owned());
+        if let Ok(cwd) = orca_workspace::canonical_path(Path::new("."))
+            && let Ok(Some(parent)) = store.published_caller_parent(&cwd)
+            && open_directory(&cwd)
+                .and_then(|f| file_id(&f))
+                .is_ok_and(|current| current == id)
+        {
+            self.db
+                .execute_batch(
+                    "CREATE TABLE caller_parent(installation TEXT, workspace TEXT, instance TEXT)",
+                )
+                .map_err(db_err)?;
+            self.db
+                .execute(
+                    "INSERT INTO caller_parent VALUES(?,?,?)",
+                    params![
+                        parent.installation_id,
+                        parent.workspace_key,
+                        parent.instance_id
+                    ],
+                )
+                .map_err(db_err)?;
+        }
         Ok(())
     }
     pub fn launch_directory_matches(&self, directory: &File) -> io::Result<Option<bool>> {

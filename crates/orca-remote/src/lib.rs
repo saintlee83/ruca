@@ -16,7 +16,9 @@ pub mod linear_views;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod peer_desktops;
 pub use hook_source::{HookSource, HookSourceArgs};
+mod caller_parent;
 pub mod cleanup;
+pub use caller_parent::CallerContext;
 mod mobile;
 mod offer;
 pub mod relay;
@@ -214,6 +216,7 @@ pub enum RuntimeRequest {
         unsaved: Vec<String>,
     },
     WorktreeLineageList,
+    WorktreeResolveCallerParent(CallerContext),
     RetiredWorktreeNames {
         repo: String,
     },
@@ -1348,6 +1351,10 @@ impl RuntimeRequest {
                     "repo.hooks"
                 },
                 Some(serde_json::json!({"repo":selector})),
+            ),
+            Self::WorktreeResolveCallerParent(context) => (
+                "worktree.resolveCallerParent",
+                Some(serde_json::json!(context)),
             ),
             Self::WorktreeLineageList => ("worktree.lineageList", None),
             Self::RetiredWorktreeNames { repo } => (

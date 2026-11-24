@@ -299,3 +299,86 @@ async fn paired_lineage_returns_only_edges_with_two_active_approved_instances() 
     assert_eq!(ask().await?["error"]["code"], "permission_denied");
     Ok(())
 }
+
+#[tokio::test]
+async fn caller_parent_respects_publication_scope_and_read_only_identity() -> Result<()> {
+    let temp = tempdir()?;
+    let profile = temp.path().join("profile");
+    let repo = temp.path().join("caller");
+    fs::create_dir(&profile)?;
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-b", "main"])?;
+    git(&repo, &["commit", "--allow-empty", "-m", "fixture"])?;
+    let private = temp.path().join("unshared-worktree");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "private",
+            private.to_str().unwrap(),
+        ],
+    )?;
+    let store = Store::new(profile.clone());
+    let p = store.add(&repo)?;
+    assert!(store.published_caller_parent(&p.path)?.is_none());
+    let link = profile.join("runtime.link");
+    let mobile = profile.join("mobile.link");
+    let _host = start(
+        &profile,
+        "127.0.0.1:0",
+        &link,
+        Some(&mobile),
+        false,
+        &[("--resolve-worktree-parent", &repo)],
+    )?;
+    let expected = store.published_caller_parent(&p.path)?.unwrap();
+    assert!(
+        store
+            .published_caller_parent(&orca_workspace::canonical_path(&private)?)?
+            .is_none()
+    );
+    let catalog = profile.join("projects.json");
+    let original = fs::read(&catalog)?;
+    let mut peer = super::peer::Peer::open(&link).await?;
+    let method = "worktree.resolveCallerParent";
+    let ask = serde_json::json!({"envParentWorkspace":expected.workspace_key,"cwdParentAmbiguous":true,"cwdParentWorktree":private});
+    let response = peer.call(method, ask.clone()).await?;
+    assert_eq!(
+        response["result"],
+        serde_json::json!({"parent":expected,"source":"env-workspace"})
+    );
+    let denied = peer
+        .call(method, serde_json::json!({"cwdParentWorktree":private}))
+        .await?;
+    assert_eq!(
+        denied["result"],
+        peer.call(method, serde_json::json!({})).await?["result"]
+    );
+    assert!(!denied.to_string().contains("unshared-worktree"));
+    assert_eq!(peer.call(method,serde_json::json!({"cwdParentWorktree":expected.workspace_key,"cwdParentAmbiguous":true})).await?["result"].get("parent"),None);
+    for invalid in [
+        serde_json::json!({"cwdParentAmbiguous":false}),
+        serde_json::json!({"parentWorkspace":expected.workspace_key}),
+    ] {
+        assert_eq!(
+            peer.call(method, invalid).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    assert_eq!(fs::read(catalog)?, original);
+    let phone = orca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?;
+    let mut mobile = super::peer::Peer::authenticate(phone, false).await?;
+    assert_eq!(
+        mobile.call(method, ask.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    store.remove(&repo)?;
+    store.add(&repo)?;
+    assert_eq!(
+        peer.call(method, ask).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}

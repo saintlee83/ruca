@@ -307,6 +307,8 @@ enum Action {
     ProjectSetups,
     /// Read verified links between Git checkouts explicitly shared for lineage.
     WorktreeLineageList,
+    /// Resolve a parent from the selected runtime’s explicitly shared caller context.
+    WorktreeResolveCallerParent(orca_remote::CallerContext),
     /// Read generated names already reserved in a shared project.
     WorktreeRetiredNames {
         #[arg(long)]
@@ -2026,6 +2028,9 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::RemoteTerminalCapabilities { target }
         }
         Action::SshAgents { target } => RuntimeRequest::RemoteAgents { target },
+        Action::WorktreeResolveCallerParent(context) => {
+            RuntimeRequest::WorktreeResolveCallerParent(context)
+        }
         Action::WorktreeLineageList => RuntimeRequest::WorktreeLineageList,
         Action::WorktreeRetiredNames { repo } => RuntimeRequest::RetiredWorktreeNames { repo },
         Action::WorktreeDetectedList { repo } => RuntimeRequest::DetectedWorktrees { repo },

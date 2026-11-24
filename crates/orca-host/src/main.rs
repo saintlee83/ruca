@@ -194,6 +194,9 @@ struct Args {
     /// Share verified parent-child links only when both active Git checkouts are selected.
     #[arg(long, value_name = "WORKTREE")]
     share_worktree_lineage: Vec<PathBuf>,
+    /// Publish this active Git checkout as a possible parent for paired runtime callers.
+    #[arg(long, value_name = "WORKTREE")]
+    resolve_worktree_parent: Vec<PathBuf>,
     /// Permit listing the physically nested Git checkouts under this linked worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_worktree_removal_preview: Vec<PathBuf>,
@@ -550,6 +553,7 @@ struct Host {
     detected_worktrees: repo_settings::Grants,
     retired_worktrees: repo_settings::Grants,
     worktree_lineage: worktree_lineage::Grants,
+    caller_parents: worktree_lineage::Grants,
     memory: Option<Mutex<memory::Memory>>,
     worktree_memory: Option<memory::Worktrees>,
     share_host_targets: bool,
@@ -1668,6 +1672,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .nested_projects
                         .query(&worker.store, &method, &params);
                 }
+                if method == "worktree.resolveCallerParent" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.caller_parents.caller_parent(
+                        &worker.store,
+                        &worker.terminals,
+                        params,
+                    );
+                }
                 if method == "worktree.lineageList" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -2641,6 +2655,8 @@ async fn serve_host(
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let port_stops = ports::Stops::open(&store, &args.stop_worktree_port, credentials).await?;
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
+    let caller_parents =
+        worktree_lineage::Grants::open_caller(&store, &args.resolve_worktree_parent, credentials)?;
     let worktree_lineage =
         worktree_lineage::Grants::open(&store, &args.share_worktree_lineage, credentials)?;
     let retired_worktrees =
@@ -2953,6 +2969,7 @@ async fn serve_host(
         detected_worktrees,
         retired_worktrees,
         worktree_lineage,
+        caller_parents,
         share_references: args.share_references,
         share_reference_origins: args.share_reference_origins,
         persistent_identity: args.identity_file.is_some(),

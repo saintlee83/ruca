@@ -51,6 +51,10 @@ fn pointer(base: &Path, raw: &str) -> io::Result<PathBuf> {
     Ok(result)
 }
 impl Checkout {
+    /// Resolve the real Git root of the owner's actual working directory.
+    pub fn enclosing(path: &Path) -> io::Result<Option<PathBuf>> {
+        git::root(path)
+    }
     pub fn read(project: &Path, path: &Path) -> io::Result<Self> {
         let dir = crate::index::scoped::root(path)?;
         let primary = crate::index::scoped::root(project)?;
@@ -225,6 +229,82 @@ impl Registry {
     }
 }
 
+/// A published local Git identity. The workspace key is stable across reads;
+/// removing the registration or replacing the physical checkout invalidates its instance.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallerParent {
+    pub installation_id: String,
+    pub workspace_key: String,
+    pub instance_id: String,
+}
+
+impl Store {
+    /// Explicitly publish a local active checkout for caller inference. Reads never mint IDs.
+    pub fn publish_caller_parent(
+        &self,
+        project: &Project,
+        path: &Path,
+        pin: &Checkout,
+    ) -> io::Result<()> {
+        self.change_catalog(|c| {
+            let p = &c.projects[project_index(&c.projects, &project.path)?];
+            if p.kind != ProjectKind::Git
+                || !Self::partition_catalog_workspaces(c, p)?
+                    .0
+                    .iter()
+                    .any(|w| w.path == path)
+            {
+                return Err(invalid("Choose an active registered Git checkout"));
+            }
+            let checkout = Checkout::read(&p.path, path)?;
+            if &checkout != pin {
+                return Err(invalid("Git checkout changed before publication"));
+            }
+            c.worktree_lineage
+                .entry(p.path.clone())
+                .or_default()
+                .bind(path, checkout);
+            c.lineage_store_id
+                .get_or_insert_with(|| Uuid::new_v4().to_string());
+            Ok(())
+        })
+    }
+    /// Read one exact path from one catalog snapshot. Matching multiple registrations is ambiguous.
+    pub fn published_caller_parent(&self, path: &Path) -> io::Result<Option<CallerParent>> {
+        let c = self.catalog()?;
+        let Some(installation) = &c.lineage_store_id else {
+            return Ok(None);
+        };
+        let mut found = None;
+        for (root, registry) in &c.worktree_lineage {
+            if !registry.nodes.contains_key(path) {
+                continue;
+            }
+            let p = &c.projects[project_index(&c.projects, root)?];
+            if p.kind != ProjectKind::Git
+                || !Self::partition_catalog_workspaces(&c, p)?
+                    .0
+                    .iter()
+                    .any(|w| w.path == path)
+            {
+                continue;
+            }
+            let Some(instance) = registry.current(root, path) else {
+                continue;
+            };
+            if found.is_some() {
+                return Ok(None);
+            }
+            found = Some(CallerParent {
+                installation_id: installation.clone(),
+                workspace_key: format!("worktree:{}::{}", p.runtime_id(), path.display()),
+                instance_id: instance.to_owned(),
+            });
+        }
+        Ok(found)
+    }
+}
 impl Store {
     /// The owner's store has its own persistent ID even when no cross-store parent exists.
     pub fn lineage_store_id(&self) -> io::Result<String> {

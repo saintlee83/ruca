@@ -1331,3 +1331,17 @@ ruca-remote --environment my-ssh hosted-review-create \
 `hostedReview.getCreationEligibility`는 브랜치와 기본 대상, 기존 리뷰 요약, 생성 가능 여부, 중단 사유와 다음 동작을 반환합니다. 원격 브랜치 조회 실패 시 `reviewLookupOutcome: unavailable`을 유지합니다. 새 PR·MR을 만들려면 체크아웃이 깨끗하고 현재 브랜치가 같은 저장소의 `origin`에 게시돼 있어야 합니다. 소유자가 선택한 GitHub Enterprise Server와 GitLab Self-Managed도 동일한 인스턴스 범위로 조회합니다. 통합 API는 두 공급자에 한정됩니다.
 
 `hostedReview.create`는 기존 리뷰가 있으면 `already_exists`와 그 번호·URL을 반환합니다. POST 후 결과를 확인할 수 없으면 `unknown_completion`을 반환하고 자동 재전송하지 않습니다. 이후 다시 요청하면 우선 공급자의 현재 상태를 조회합니다. 본문은 `--body-file` 또는 `--body`로 지정할 수 있고, `--use-template`은 승인된 HEAD 커밋의 정규 파일만 읽습니다. 데스크톱 자격, 선택한 저장소·계정·origin·체크아웃에 권한을 묶으며, 모바일 자격과 여러 PR을 연결하는 스택 생성 권한은 별개입니다.
+
+### Resolve a caller's Git parent
+
+Publish the actual checkout once with `ruca worktree publish-caller-identity --worktree /checkouts/main`. From a directory in that worktree, run `ruca --json worktree resolve-caller-parent --repo /checkouts/main`. The owner command uses the active registered Git root, the optional `RUCA_WORKSPACE_ID` or `RUCA_WORKTREE_ID`, and the optional `RUCA_TERMINAL_HANDLE`. It reports the confirmed parent and how it was inferred, or a reason when it cannot confirm one.
+
+```sh
+ruca-host --pairing-file /private/hub.link --resolve-worktree-parent /checkouts/main --share-terminals /checkouts/main
+ruca-remote --pairing-file /private/hub.link worktree-resolve-caller-parent --env-parent-workspace /checkouts/main
+ruca-remote --environment my-ssh-gateway worktree-resolve-caller-parent --caller-terminal-handle SESSION_UUID
+```
+
+Each `--resolve-worktree-parent` publishes and grants one active Git checkout. `worktree.resolveCallerParent` reads those published identities. The paired command takes explicit caller-host selectors. Use an exact path, `path:<path>`, worktree ID, `id:<id>` or `worktree:<id>`. An environment workspace takes precedence when it agrees with a live terminal. Conflicting strong contexts produce a reason. A valid cwd selector is the fallback, and an ambiguous cwd produces a reason if the fallback would be used. The peer needs `--share-terminals` on the same checkout to use a terminal handle. Terminal inference requires an interactive session launched in the published checkout after publication. Its recorded Git instance and launch directory must still match. New interactive sessions set `RUCA_TERMINAL_HANDLE` for their children.
+
+The returned parent reference contains the local profile's published `installationId`, `workspaceKey` and physical checkout's `instanceId`. This lookup leaves the catalog and ancestry unchanged. Ruca supports Git worktrees and local interactive terminal records here. GUI windows, folder parents, orchestration task lookup and recording a child in another store require separate contracts. Notes containing an orchestration task reference produce a reason because a task could identify a different parent. Read a captured environment or cwd hint as evidence for selecting an already authorized checkout. The SSH and direct peer control the hints sent to their selected runtime. [Orca caller-parent RPC](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/rpc/methods/workspaces/worktree.ts) · [Orca parent resolution](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/workspaces/lineage/runtime-worktree-lineage-resolution.ts)

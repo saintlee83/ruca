@@ -2,8 +2,8 @@ mod records;
 use crate::{
     Catalog, Project, ProjectKind, Store, Workspace, git, invalid, project_index, workspaces,
 };
-pub use records::Checkout;
 pub(crate) use records::Registry;
+pub use records::{CallerParent, Checkout};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},

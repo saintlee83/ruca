@@ -404,6 +404,11 @@ impl Store {
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            if interactive_workspace {
+                command.env("RUCA_TERMINAL_HANDLE", id.to_string());
+            } else {
+                command.env_remove("RUCA_TERMINAL_HANDLE");
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::process::CommandExt;

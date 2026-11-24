@@ -40,7 +40,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     let logged = position.clone();
     session.bind_activity(boot.interactive_workspace)?;
     if boot.interactive_workspace {
-        session.bind_control_workspace()?;
+        session.bind_control_workspace(Path::new(&boot.profile))?;
     }
     if let Some(approval) = &boot.approval {
         let program = boot
