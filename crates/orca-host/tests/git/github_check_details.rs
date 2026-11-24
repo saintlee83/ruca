@@ -178,3 +178,73 @@ async fn paired_github_details_require_the_same_registration_origin_and_account(
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn github_check_list_and_details_have_independent_grants() -> Result<()> {
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    let repo = tmp.path().join("checkout");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-qb", "main"])?;
+    git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/ruca-fixture/demo",
+        ],
+    )?;
+    let p = Store::new(home.clone()).add(&repo)?.runtime_id();
+    let details = home.join("details.link");
+    let list = home.join("list.link");
+    let mobile = home.join("list.mobile");
+    let _details = start_with(
+        &home,
+        &repo,
+        &details,
+        &home.join("details.mobile"),
+        &["--share-github-check-details"],
+    )?;
+    let _list = start_with(&home, &repo, &list, &mobile, &["--share-github-checks"])?;
+    let call = |path, method, params| {
+        super::search_refs::wire_method(path, json!(["caller.orca-cli.v1"]), method, params)
+    };
+    let good = json!({"repo":p,"prNumber":9});
+    assert_eq!(
+        call(&details, "github.prChecks", good.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        call(&list, "github.prCheckDetails", json!({"repo":p})).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        call(&mobile, "github.prChecks", good).await?["error"]["code"],
+        "permission_denied"
+    );
+    for bad in [
+        json!({"repo":p,"prNumber":1,"prRepo":{"owner":"private","repo":"other"}}),
+        json!({"repo":"name:private","prNumber":9}),
+    ] {
+        assert_eq!(
+            call(&list, "github.prChecks", bad).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    for bad in [
+        json!({"repo":p,"prNumber":0}),
+        json!({"repo":p,"prNumber":3,"headSha":"bad"}),
+        json!({"repo":p,"prNumber":7,"userRefresh":"true"}),
+    ] {
+        assert_eq!(
+            call(&list, "github.prChecks", bad).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    let status = inspect(Offer::read_file(&list)?, orca_remote::Query::Status).await?;
+    let caps = status["result"]["capabilities"].as_array().unwrap();
+    assert!(caps.contains(&json!("github.prChecks.v1")));
+    assert!(!caps.contains(&json!("github.prCheckDetails.v1")));
+    Ok(())
+}

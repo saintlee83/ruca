@@ -63,7 +63,9 @@ pub(super) fn runs(
         &format!("/commits/{sha}/check-runs"),
         "check_runs",
         None,
-        |r| {
+        |mut r: Run| {
+            // Only the Actions jobs fallback knows its containing workflow ID.
+            r.run_id = None;
             runs.push(r);
             Ok(())
         },
@@ -176,5 +178,116 @@ impl Report {
             out.push(row);
         }
         Value::Array(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::{
+        checks::{View, observe_with},
+        service_test::serve,
+    };
+    use std::time::Duration;
+    const SHA: &str = "2222222222222222222222222222222222222222";
+    fn ok(v: Value) -> (u16, String) {
+        (200, v.to_string())
+    }
+    fn pr() -> (u16, String) {
+        ok(json!({"number":9,"head":{"sha":SHA}}))
+    }
+    fn call(base: &str) -> io::Result<Value> {
+        let base = format!("{base}/repos/acme/project");
+        let api = Api::open(&base, Some("fixture"), Duration::from_secs(25))?;
+        Ok(observe_with(&api, 9, Some(SHA), View::Paired)?.runtime(api.slug()?))
+    }
+    fn check() -> Value {
+        json!({"id":81,"name":"build","status":"in_progress","head_sha":SHA,"started_at":"2026-01-02T03:04:05Z","completed_at":"0001-01-01T00:00:00Z","details_url":"https://github.com/acme/project/actions/runs/55/job/81","check_suite":{"id":17}})
+    }
+    #[test]
+    fn returns_upstream_rows_with_observed_head_times_and_only_unrepresented_statuses_and_suites() {
+        let rows = json!([{"id":1,"context":"build","state":"success"},{"id":2,"context":"deploy","state":"success","created_at":"2026-02-03T00:00:00Z","target_url":"https://ci.example.invalid/result"}]);
+        let (v, calls) = serve(
+            vec![
+                pr(),
+                ok(json!({"total_count":1,"check_runs":[check()]})),
+                ok(json!({"sha":SHA,"total_count":2,"statuses":rows})),
+                ok(
+                    json!({"total_count":2,"check_suites":[{"id":17,"head_sha":SHA,"conclusion":"action_required"},{"id":18,"head_sha":SHA,"app":{"name":"QA"},"conclusion":"action_required"}]}),
+                ),
+                pr(),
+            ],
+            call,
+        );
+        let v = v.unwrap();
+        assert_eq!(
+            v,
+            json!([
+                {"name":"build","status":"in_progress","conclusion":"pending","url":"https://github.com/acme/project/actions/runs/55/job/81","observedHeadSha":SHA,"checkRunId":81,"workflowRunId":55,"startedAt":"2026-01-02T03:04:05Z"},
+                {"name":"deploy","status":"completed","conclusion":"success","url":"https://ci.example.invalid/result","observedHeadSha":SHA,"completedAt":"2026-02-03T00:00:00Z"},
+                {"name":"QA #18","status":"completed","conclusion":"action_required","url":format!("https://github.com/acme/project/commits/{SHA}/checks#check-suite-18"),"observedHeadSha":SHA}
+            ])
+        );
+        assert!(calls.iter().all(|r| r.method == "GET"
+            && r.target.starts_with("/repos/acme/project/")
+            && r.headers.contains("authorization: bearer fixture")));
+    }
+    fn denied() -> (u16, String) {
+        (
+            403,
+            json!({"message":"Resource not accessible by personal access token"}).to_string(),
+        )
+    }
+    fn workflow(repo: &str) -> Value {
+        json!({"id":55,"head_sha":SHA,"check_suite_id":17,"repository":{"full_name":repo}})
+    }
+    #[test]
+    fn bounded_actions_only_fallback_pins_repo_head_and_job_membership() {
+        let jobs = json!({"total_count":1,"jobs":[{"id":81,"name":"build","run_id":55,"head_sha":SHA,"status":"completed","conclusion":"failure","html_url":"https://github.com/acme/project/actions/runs/55/job/81"}]});
+        let (v, calls) = serve(
+            vec![
+                pr(),
+                denied(),
+                ok(json!({"total_count":1,"workflow_runs":[workflow("acme/project")]})),
+                ok(jobs),
+                ok(json!({"sha":SHA,"total_count":0,"statuses":[]})),
+                denied(),
+                pr(),
+            ],
+            call,
+        );
+        assert_eq!(v.unwrap()[0]["workflowRunId"], 55);
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|r| r.target.contains("/actions/runs?head_sha="))
+                .count(),
+            1
+        );
+        assert_eq!(
+            calls[3].target,
+            "/repos/acme/project/actions/runs/55/jobs?filter=latest&per_page=100&page=1"
+        );
+        let (v, calls) = serve(
+            vec![
+                pr(),
+                denied(),
+                ok(json!({"total_count":1,"workflow_runs":[workflow("other/project")]})),
+            ],
+            call,
+        );
+        assert!(v.is_err());
+        assert_eq!(calls.len(), 3);
+        let (v, _) = serve(
+            vec![
+                pr(),
+                ok(json!({"total_count":1,"check_runs":[check()]})),
+                (403, "{}".into()),
+                ok(json!({"total_count":0,"check_suites":[]})),
+                pr(),
+            ],
+            call,
+        );
+        assert_eq!(v.unwrap().as_array().unwrap().len(), 1);
     }
 }
