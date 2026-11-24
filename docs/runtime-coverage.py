@@ -27,6 +27,7 @@ STATES = {"Y": "제공", "P": "일부", "N": "미제공", "U": "미확인"}
 
 # Evidence is an owner-visible entry point, an implementation, a documented boundary or a test.
 EVIDENCE = {
+    "cleanup-preview": "crates/orca-host/tests/paired/workspace_cleanup.rs",
     "cli": "crates/orca-cli/src/main.rs", "local": "crates/orca-cli/tests/workflow.rs",
     "profiles": "crates/orca-workspace/tests/local.rs", "accounts": "crates/orca-cli/tests/accounts.rs",
     "folder-update": "crates/orca-host/tests/paired/folder_workspaces.rs", "index-edit": "crates/orca-host/tests/git/index_edit.rs",
@@ -158,7 +159,7 @@ HP|관리 런타임·서버 설치·업데이트·복구와 레시피 VM 깨우�
 HP|기존 orcad 카탈로그·블롭·스냅샷의 트랜잭션 이전|orcad:migration.*|profiles,catalog-migration|원본 v1 이전 요청을 기록한 파일의 청크·매니페스트·해시를 검사해 등록된 프로젝트·그룹·활성 폴더를 한 번만 반영하고 블롭·스냅샷을 보관한다. 진행 중인 원본 호스트와의 라이브 이전, 보관 기록의 실행 상태 복원은 남아 있다.
 HY|서버 간 사용자 승인 요청과 허용 목록|pairedServerAsks:*|host,introductions|서로 키를 등록한 두 ruca 호스트는 봇·송신 세션을 지정해 소개를 주고받는다. 수신자는 한 번 승인·거절·봇별 허용과 철회를 저장한다. 선택한 봇의 대기 요청을 페어링에서 읽고 첫 결정을 적용한다. 사전 승인한 봇·피어 조합은 허용 목록을 조회하거나 키로 취소할 수 있다. 소개를 필수로 지정하면 고정 키로 검증한 피어의 지정 대화만 첫 요청을 보내며 중복 소개는 안전하다. 두 ruca 호스트로 확인했고 원본 Orca 서버와의 메시지 전송 호환성은 미검증이다.
 HP|Orca 클라우드 계정 로그인·조직 선택과 세션 구독|orcaAccount:*|host,accounts|운영자가 지정한 OIDC 발급자에서 기기 인증으로 로그인하고 서명한 조직 목록을 확인해 계정·조직을 선택한다. 로컬 상태 감시·취소·로그아웃을 지원한다. Orca Cloud 전용 클라이언트 등록, 원격 구독과 커넥터 권한은 남아 있다.
-HP|작업공간 정리·오래된 이력 용량 확인과 회수|workspaceCleanup:codexHistoryDiskUsage,preview,releaseCodexHistoryDiskUsage,report,runNow,scan|projects,cli|보관된 Git 체크아웃의 크기와 제거 조건을 검사하고 명시한 HEAD로 제거한다. 선택한 Codex 홈에서 세션·보관 이력의 파일 수와 길이를 조회하고, rollout 전용 집계에서는 하드링크를 한 번만 세며 Unix의 할당 용량을 확인한다. 소유자가 용량 조회를 허용한 홈은 직접·SSH에서도 측정하고, 연결별 소비자가 조회를 취소하면 남은 소비자에게 결과를 전달한다. 미저장 편집기 조합, 자동 회수·이력 삭제는 남아 있다.
+HP|작업공간 정리·오래된 이력 용량 확인과 회수|workspaceCleanup:codexHistoryDiskUsage,preview,releaseCodexHistoryDiskUsage,report,runNow,scan|projects,cli|보관된 Git 체크아웃의 크기와 제거 조건을 검사하고 명시한 HEAD로 제거한다. 선택한 Codex 홈에서 세션·보관 이력의 파일 수와 길이를 조회하고, rollout 전용 집계에서는 하드링크를 한 번만 세며 Unix의 할당 용량을 확인한다. 소유자가 용량 조회를 허용한 홈은 직접·SSH에서도 측정하고, 연결별 소비자가 조회를 취소하면 남은 소비자에게 결과를 전달한다. 페어링·SSH에서 공유 체크아웃의 변경·미푸시 작업·실행 중인 세션·미저장 편집기 보고를 결합해 정리 규칙을 미리 평가한다. 자동 회수와 이력 삭제는 남아 있다.
 HP|호스트 사용량 통계·메모리 진단과 환경 검사|usage:* diagnostics:* environment:*|cli,usage,targets|로컬 doctor는 OS·CPU·도구·프로필을 보고한다. 지정한 워크트리에서는 매니페스트별 필수 명령과 볼륨 여유 공간을 검사하며, 별도 권한을 준 페어링·SSH 사용자도 호스트에서 같은 항목을 진단한다. 운영자가 메모리를 공유하면 호스트 프로세스의 CPU·상주 메모리와 최근 60개 표본, OS 메모리·CPU 수·부하를 조회한다. 워크트리·에이전트별 집계, 장기 사용량 추세와 정리 정책이 남아 있다.
 HP|관리 스킬 탐색·설치·공유와 번들 업데이트|skills:*|skills,cli|등록된 작업공간에서 로컬 스킬 번들을 검사·설치·갱신·제거하고 상태를 확인한다. 해시를 검사해 사용자가 편집한 파일을 보호한다. 원격 카탈로그·공유와 청크 업로드는 남아 있다.
 HP|아티팩트 게시·공유·수정과 공유 철회|artifacts:*|artifacts,host|로컬에서 스냅샷을 게시·갱신·철회하고 권한이 있는 런타임에서 목록·본문 청크를 읽는다. 익명 클라우드 링크·호스팅 렌더링·링크 만료가 남아 있다.
@@ -166,7 +167,7 @@ HP|로컬 플러그인 설치·워커 명령·이벤트와 설정 저장|plugins
 HP|플러그인 카탈로그 유통·동의·업데이트와 개발 수명 주기|plugins:catalog*,consent,update,devLoad,devUnload,devInspect,devHook,devRequest|worker,cli|로컬 패키지와 설치된 워커를 검사하고 검토한 SHA-256으로 재활성화한다. 원격 카탈로그 배포, 공급자 업데이트와 전체 개발 호스트는 남아 있다.
 HP|서명 업데이트 확인·다운로드와 설치|updater:*|update,build|관리자 피드에서 매니페스트 서명과 바이트 지문을 검증한다. 자동 설치·재시작 수명 주기는 남아 있다.
 HP|호스트·셸·피어·원격 에이전트 진단|host:declareAccount,declareClient,gitBash.isAvailable,peerDesktops,platform,pwsh.isAvailable preflight:check,detectRemoteAgents,detectRemoteWindowsTerminalCapabilities stats:summary|host,ag|로컬 OS·아키텍처·Git·OpenSSH·PowerShell·셸·설치된 에이전트를 진단한다. 직접 또는 SSH로 페어링한 런타임은 OS를 알려주고 선택적 권한으로 설치된 에이전트 ID를 조회·갱신한다. 양쪽 호스트가 진단과 대상 조회를 허용하면 유지 중인 SSH 연결에서 대상 OS·PowerShell·Git Bash·WSL 가용성과 등록 배포판 이름을 확인한다. 공유를 켜면 직접·SSH 접속의 데스크톱 설치별 이름이 한 번씩 표시되며 마지막 연결이 끊긴 뒤 60초 동안 재접속을 기다린다. 다른 게스트 자동 탐색, 계정 선언, 프로젝트별 재정의와 상세 통계는 남아 있다.
-HP|런타임 자동 작업의 재개와 상태 보고|runtime:automaticWork.*|events,usage|로컬 프로필에서 예약·이벤트 자동 작업의 중단 시각을 조회하고 대기 작업을 보존한 채 재개한다. 공유한 페어링·SSH 런타임도 소유자가 설정한 일시 정지 시각을 조회한다. 재개 권한이 있으면 같은 프로필의 정지를 원자적으로 해제하고 실제로 해제한 시각을 돌려받는다. 같은 OS 부팅 중 자동 작업을 맡은 스케줄러가 비정상 종료되면 Linux와 macOS에서 다음 디스패치를 정지한다. SQLite 쓰기 경합 중 정상 종료와 유휴 상태 종료를 구분한다. 자원 압력에 따른 정지, Windows 비정상 종료 판정과 레거시 터미널 복원은 남아 있다.
+HP|런타임 자동 작업의 재개와 상태 보고|runtime:automaticWork.*|events,usage|로컬 프로필에서 예약·이벤트 자동 작업의 중단 시각을 조회하고 대기 작업을 보존한 채 재개한다. 공유한 페어링·SSH 런타임도 소유자가 설정한 일시 정지 시각을 조회한다. 재개 권한이 있으면 같은 프로필의 정지를 원자적으로 해제하고 실제로 해제한 시각을 돌려받는다. 같은 OS 부팅 중 자동 작업을 맡은 스케줄러가 비정상 종료되면 Linux와 macOS에서 다음 디스패치를 정지한다. SQLite 쓰기 경합 중 정상 종료와 유휴 상태 종료를 구분한다. 예약·이벤트가 시작한 프로세스 트리가 지속적으로 급증하면 다음 자동 시작을 보류한다. 다른 터미널의 자원 압력, Windows 비정상 종료 판정과 레거시 터미널 복원은 남아 있다.
 SU|클라이언트 이벤트·기능 광고와 앱 실행 기본설정|runtime:clientCapabilities.*,clientEvents.* settings:*|host,desktop|페어링 상태에서 일부 기능을 광고한다. 원본 클라이언트 이벤트, 전역 실행 옵션·단축 명령 설정의 대응은 미확인이다.
 HP|플러그인 활성 상태·다시 로드·로그 운영|plugins:getLogs,refresh,restart,setEnabled,setSystemEnabled|worker,cli|워커·테마의 활성 상태와 설정을 유지하고, 워커의 상태와 최근 실행 로그 조회·지우기, 확인한 지문으로 설치 갱신을 제공한다. 프로필 전역 스위치는 워커 명령·이벤트와 기여 테마를 함께 중지하고, 다시 켜면 기존 승인과 선택을 복원한다. 상시 호스트의 재시작과 창의 실시간 반영은 남아 있다.
 # 앱과 호스트를 함께 쓰는 기능
@@ -182,7 +183,7 @@ SN|플러그인 패널 렌더링과 캡처|plugins:open,panelAction,readPanelEnt
 AU|화면 접기·Jira 빠른 필터와 저장 필터 환경설정|ui:*|desktop,mobile|화면 상태·필터 저장 방식의 원본 대응을 판정하지 않았다.
 SU|사이드바 세션과 원격 목록에 쓰는 작업공간·리뷰 상태|sidebarInputs:* sidebarSession:*|desktop,host|등록 항목은 조회한다. 사이드바 데이터 조합과 호스트 상태 보고의 개별 의미 동등성은 미확인이다.
 SU|네이티브 대화·Markdown 탭·링크 미리보기의 원본 계약|nativeChat:* markdown:* linkPreview:*|desktop,session|대화 기록과 문서 읽기 기능은 있다. 원본 탭·브리지의 의미 대응은 추가 검증이 필요하다.
-SU|편집 중인 저장하지 않은 문서의 정리 전 보고|workspaceCleanup:reportUnsavedEditors|desktop,local|로컬 Git 변경은 확인할 수 있으나 원본 편집기별 미저장 버퍼 보고는 확인하지 않았다.
+SP|편집 중인 저장하지 않은 문서의 정리 전 보고|workspaceCleanup:reportUnsavedEditors|desktop,cleanup-preview|인증된 연결의 편집기 보고자가 미저장 작업공간 목록을 갱신하며, 연결이 끊기면 해당 연결의 보고만 해제한다. 실제 데스크톱 편집기에서 자동 보고하는 경로는 남아 있다.
 # 데스크톱·모바일·웹 화면
 AP|데스크톱 파일 탐색·여러 편집 탭과 저장 충돌 처리|@src/renderer/src/components/editor/EditorPanel.tsx @src/renderer/src/components/editor/external-changes|editor,explorer|여러 UTF-8 버퍼·외부 수정 확인·닫기 전 저장을 지원한다. 파일당 128 KiB, 디렉터리당 512개 항목으로 제한된다.
 AN|데스크톱 노트북 셀·PDF·미디어·풍부한 Markdown 편집 보기|@src/renderer/src/components/editor/notebook @src/renderer/src/components/editor/pdf @src/renderer/src/components/editor/rich-markdown|editor,explorer|호스트의 새 노트북 파일 생성은 가능하다. 데스크톱에서 전문 뷰어와 셀 편집기를 제공하지 않는다.
