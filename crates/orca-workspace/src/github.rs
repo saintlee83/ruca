@@ -2,6 +2,8 @@ pub mod attachments;
 pub mod checks;
 pub use checks::merge_queue;
 mod instance;
+mod stack_api;
+pub(crate) use stack_api::ReviewStackApi;
 pub mod issues;
 pub mod lookup;
 pub mod manage;
@@ -140,10 +142,18 @@ fn request(
     }
     let response = response.map_err(io::Error::other)?;
     if !response.status().is_success() {
-        return Err(io::Error::other(format!(
-            "GitHub returned HTTP {}. Check repository access and API rate limits.",
-            response.status().as_u16()
-        )));
+        let kind = if matches!(response.status().as_u16(), 401 | 403) {
+            io::ErrorKind::PermissionDenied
+        } else {
+            io::ErrorKind::Other
+        };
+        return Err(io::Error::new(
+            kind,
+            format!(
+                "GitHub returned HTTP {}. Check repository access and API rate limits.",
+                response.status().as_u16()
+            ),
+        ));
     }
     Ok(response)
 }

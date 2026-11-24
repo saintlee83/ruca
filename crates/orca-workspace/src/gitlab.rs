@@ -3,7 +3,9 @@ mod attachment;
 mod field_updates;
 mod instance;
 mod manage;
+mod stack_api;
 pub use instance::instance_origin;
+pub(crate) use stack_api::ReviewStackApi;
 mod pipeline;
 mod work_items;
 use crate::{api, canonical_path, git, invalid};
@@ -201,10 +203,15 @@ impl GitLab {
         let response = self.request(method, url, payload)?;
 
         if !response.status().is_success() {
-            return Err(io::Error::other(format!(
-                "GitLab returned HTTP {}",
-                response.status().as_u16()
-            )));
+            let kind = if matches!(response.status().as_u16(), 401 | 403) {
+                io::ErrorKind::PermissionDenied
+            } else {
+                io::ErrorKind::Other
+            };
+            return Err(io::Error::new(
+                kind,
+                format!("GitLab returned HTTP {}", response.status().as_u16()),
+            ));
         }
         Ok(response)
     }

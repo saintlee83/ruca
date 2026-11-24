@@ -553,7 +553,21 @@ Copilot·Dev Container의 워크스페이스 경로와 이름은 원본 호환 �
 
 ## 브랜치 스택과 호스팅 리뷰
 
-`ruca review plan --base main part-one part-two`는 `main → part-one → part-two` 순서로 각 쌍의 커밋 ID, 앞선·뒤처진 커밋 수, 로컬 브랜치가 마지막으로 가져온 origin ref와 일치하는지를 보여 줍니다. `ruca review create --base main --head part-one --title "..." --body-file review.md`는 두 브랜치를 게시한 후 GitHub PR 또는 GitLab MR을 만듭니다. 여러 단계의 스택은 한 쌍씩 만들 수 있습니다. [GitLab MR 생성 API](https://docs.gitlab.com/api/merge_requests/#create-merge-request)
+`ruca review plan --base main part-one part-two`는 `main → part-one → part-two` 순서로 각 쌍의 커밋 ID, 앞선·뒤처진 커밋 수, 로컬 브랜치가 마지막으로 가져온 origin ref와 일치하는지를 보여 줍니다. `ruca review create --base main --head part-one --title "..." --body-file review.md`는 두 브랜치를 게시한 후 GitHub PR 또는 GitLab MR을 만듭니다. [GitLab MR 생성 API](https://docs.gitlab.com/api/merge_requests/#create-merge-request)
+
+등록된 Git 워크트리에서 `ruca review create-stack --base main 기능/기초 기능/API 기능/화면 --dry-run`은 게시된 각 브랜치의 실제 원격 커밋과 열린 리뷰를 조회합니다. 같은 명령에서 `--dry-run`을 빼면 앞 단계의 브랜치를 다음 단계의 base로 삼아 PR 또는 MR을 생성합니다. 기본 제목은 브랜치 이름입니다. 직접 지정하려면 브랜치 목록 대신 `--layers-file layers.json` 또는 `--layers-file -`로 아래 형태의 JSON을 전달합니다. 최대 32단계와 64 KiB 입력을 지원합니다.
+
+```json
+[
+  {"head":"기능/기초","title":"기초 자료형 추가","body":"첫 단계"},
+  {"head":"기능/API","title":"조회 API 추가","draft":true}
+]
+```
+
+GitHub.com은 같은 저장소의 인접 PR을 네이티브 스택에 등록합니다. 시작 base에 이미 열린 PR이 있으면 그 위에 연결합니다. GitHub 스택 기능을 사용할 수 없는 저장소에서 일반 PR 체인으로 진행하려면 `--reviews-only`를 명시합니다. GitLab.com은 같은 프로젝트의 MR 체인을 만들고 프로젝트 숫자 ID를 고정합니다. 저장소별 계정 선택과 각 제공자의 권한을 따릅니다. 다른 포크와 자체 호스팅 인스턴스는 범위에서 제외합니다. [GitHub Stacks REST API](https://docs.github.com/en/rest/pulls/stacks) · [GitLab Merge Requests API](https://docs.gitlab.com/api/merge_requests/)
+
+실패하면 명령은 0이 아닌 종료 코드를 반환합니다. `--json`의 `result.stack.layers`에서 이미 확인한 리뷰와 등록 번호를 볼 수 있고, `failure`에는 중단 위치와 응답 유실 가능성이 표시됩니다. 첫 쓰기 전 입력이나 사전 조회가 실패하면 오류 메시지만 반환합니다. 재실행할 때 같은 공개 브랜치의 열린 리뷰와 정확히 인접한 스택은 재사용합니다. 기존 리뷰의 제목·본문은 유지합니다. 생성 API가 브랜치 이름을 받으므로 조회와 쓰기 사이 원격 변경까지 잠글 수는 없습니다. 명령은 응답과 실제 브랜치·리뷰를 다시 확인하고, 결과가 불확실하면 다음 단계 전에 중단합니다.
+
 
 `ruca worktree ps --worktree PATH` lists the current user’s process IDs and working directories inside a registered checkout on macOS and Linux with `lsof`. It includes processes in subdirectories. The list is a snapshot.
 

@@ -873,7 +873,7 @@ fn run(cli: Cli) -> io::Result<i32> {
                 return Ok(if reply["ok"] == true { 0 } else { 1 });
             }
         },
-        Command::Review(r) => r.run(&store, cli.json)?,
+        Command::Review(r) => return r.run(&store, cli.json),
         Command::Git(action) => action.run(&store, cli.json)?,
         Command::Gitlab(action) => action.run(&store, cli.json)?,
         Command::Composio(options) => options.run(cli.json)?,

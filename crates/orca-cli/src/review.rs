@@ -1,6 +1,9 @@
-use super::{body::Body, print, resolve_workspace};
+use super::{
+    body::{Body, read_text},
+    print, resolve_workspace,
+};
 use clap::{Args, Subcommand};
-use orca_workspace::{Store, index::stack};
+use orca_workspace::{ProjectKind, Store, index::stack};
 use std::{io, path::PathBuf};
 
 #[derive(Args)]
@@ -19,6 +22,26 @@ enum Action {
         #[arg(required = true)]
         branches: Vec<String>,
     },
+    /// Create or reuse an ordered chain of published PRs or MRs.
+    CreateStack {
+        #[arg(long)]
+        base: String,
+        /// Published branch names, in base-to-tip order. Each name is its review title.
+        #[arg(
+            required_unless_present = "layers_file",
+            conflicts_with = "layers_file"
+        )]
+        branches: Vec<String>,
+        /// JSON array of {head,title,body?,draft?}. Use - for stdin.
+        #[arg(long)]
+        layers_file: Option<PathBuf>,
+        /// Inspect provider branches, open reviews and stack memberships, without writing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Create ordinary GitHub PRs without using its native Stacks API.
+        #[arg(long)]
+        reviews_only: bool,
+    },
     /// Open a review for one published pair in the selected GitHub or GitLab repository.
     Create {
         #[arg(long)]
@@ -34,8 +57,8 @@ enum Action {
     },
 }
 impl Options {
-    pub fn run(self, store: &Store, json: bool) -> io::Result<()> {
-        let (_, ws) = resolve_workspace(store, &self.worktree)?;
+    pub fn run(self, store: &Store, json: bool) -> io::Result<i32> {
+        let (project, ws) = resolve_workspace(store, &self.worktree)?;
         match self.action {
             Action::Plan { base, branches } => {
                 let result = stack::plan(&ws.path, &base, &branches)?;
@@ -45,6 +68,50 @@ impl Options {
                     &result,
                     [serde_json::to_string_pretty(&result)?],
                 )
+            }
+            Action::CreateStack {
+                base,
+                branches,
+                layers_file,
+                dry_run,
+                reviews_only,
+            } => {
+                if project.kind != ProjectKind::Git {
+                    return Err(io::Error::other(
+                        "Review stacks require a registered Git worktree",
+                    ));
+                }
+                let layers: Vec<stack::batch::Layer> = if let Some(file) = layers_file {
+                    serde_json::from_str(&read_text(None, Some(file))?)?
+                } else {
+                    branches
+                        .into_iter()
+                        .map(|head| stack::batch::Layer {
+                            title: head.clone(),
+                            head,
+                            body: String::new(),
+                            draft: false,
+                        })
+                        .collect()
+                };
+                let result =
+                    stack::batch::create(&ws.path, &base, &layers, dry_run, reviews_only, || {
+                        let (current, workspace) = resolve_workspace(store, &ws.path)?;
+                        if current.kind != ProjectKind::Git
+                            || current.path != project.path
+                            || workspace.path != ws.path
+                        {
+                            return Err(io::Error::other("The registered Git workspace changed"));
+                        }
+                        Ok(())
+                    })?;
+                print(
+                    json,
+                    "stack",
+                    &result,
+                    [serde_json::to_string_pretty(&result)?],
+                )?;
+                return Ok(if result.complete { 0 } else { 1 });
             }
             Action::Create {
                 base,
@@ -62,6 +129,7 @@ impl Options {
                     [serde_json::to_string_pretty(&result)?],
                 )
             }
-        }
+        }?;
+        Ok(0)
     }
 }

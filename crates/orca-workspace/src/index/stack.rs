@@ -1,3 +1,4 @@
+pub mod batch;
 use super::{hosted, remote::lines};
 use crate::{github, gitlab::GitLab, invalid};
 use serde::Serialize;
