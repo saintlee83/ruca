@@ -76,6 +76,9 @@ pub(crate) struct Session<'a> {
     installation: Option<String>,
 }
 impl Session<'_> {
+    pub fn installation(&self) -> Option<&str> {
+        self.installation.as_deref()
+    }
     pub fn query(&mut self, method: &str, params: Value) -> Result<Value, Fault> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]

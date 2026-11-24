@@ -69,6 +69,9 @@ struct Args {
     /// Let runtime clients declare a control connection and read other connected desktop names.
     #[arg(long)]
     share_peer_desktops: bool,
+    /// Accept self-reported desktop account and computer labels for the host owner.
+    #[arg(long)]
+    record_desktop_accounts: bool,
     /// Publish this name for the specified desktop installation ID.
     #[arg(long, num_args=2,value_names=["CLIENT_INSTANCE_ID","LABEL"],action=clap::ArgAction::Append)]
     peer_desktop_label: Vec<String>,
@@ -364,6 +367,8 @@ enum Action {
         #[command(subcommand)]
         command: hosted_account::Command,
     },
+    /// List the account and computer labels that desktops have declared to this host.
+    DesktopAccountClaims,
     /// List mobile device IDs in the identity file.
     Devices,
     /// Invalidate this mobile device, including requests on open connections.
@@ -396,6 +401,7 @@ fn scheduler_state(store: &Store, resume: bool) -> Result<serde_json::Value, sha
 
 struct Host {
     peer_desktops: Option<peer_desktops::Registry>,
+    record_desktop_accounts: bool,
     browse_root: Option<files::browse::Grant>,
     history: Option<Arc<history::Service>>,
     jira: Option<jira::Grant>,
@@ -688,6 +694,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let mut chat_upload = chat_upload::Session::default();
     let directory = host.directory_pages.connection();
     let mut presence = host.peer_desktops.as_ref().map(|r| r.session());
+    let mut account_installation = None;
     let cleanup_session = git_inspection::cleanup::Connection::new(&host.cleanup);
     let mut history_reads = history::Connection::default();
     let file_reads = Arc::new(files::Reads::default());
@@ -783,7 +790,30 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         let operation_id = id.to_owned();
         let worker = Arc::clone(&host);
         let caller = device.clone();
-        let answer = if matches!(method.as_str(), "host.declareClient" | "host.peerDesktops") {
+        let answer = if method == "host.declareAccount" {
+            if host.record_desktop_accounts {
+                let instance = presence
+                    .as_ref()
+                    .and_then(peer_desktops::Session::installation)
+                    .map(str::to_owned);
+                let mut previous = account_installation.clone();
+                let desktop = caller.is_none();
+                let (reply, next) = tokio::task::spawn_blocking(move || {
+                    let answer = worker.devices.lock().unwrap().declare_account(
+                        params,
+                        &mut previous,
+                        instance.as_deref(),
+                        desktop,
+                    );
+                    (answer, previous)
+                })
+                .await?;
+                account_installation = next;
+                reply
+            } else {
+                Err(shares::DENIED)
+            }
+        } else if matches!(method.as_str(), "host.declareClient" | "host.peerDesktops") {
             match (&mut presence, &caller) {
                 (Some(client), None) => client.query(&method, params),
                 _ => Err(shares::DENIED),
@@ -1730,6 +1760,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if worker.browse_root.is_some() {
                             caps.push(json!("files.browseServerDir.v1"));
                         }
+                        if worker.record_desktop_accounts {
+                            caps.push(json!("host.declareAccount.v1"));
+                        }
                         if worker.peer_desktops.is_some() {
                             caps.extend([
                                 json!("host.declareClient.v1"),
@@ -2056,6 +2089,10 @@ async fn main() -> Result<()> {
                 serde_json::to_string_pretty(&peer_mail::run(command, devices).await?)?
             ),
             Action::Auth { command } => hosted_account::run(command, devices).await?,
+            Action::DesktopAccountClaims => println!(
+                "{}",
+                serde_json::to_string_pretty(&devices.desktop_accounts()?)?
+            ),
             Action::Devices => println!("{}", serde_json::to_string_pretty(&devices.list()?)?),
             Action::Revoke { device_id } => devices.revoke(&device_id)?,
         }
@@ -2305,6 +2342,7 @@ async fn serve_host(
     let ssh_additions = pending_ssh.activate(&store)?;
     let directory_pages = files::pages::Cache::new(!files.is_empty() || !edits.is_empty());
     let host = Arc::new(Host {
+        record_desktop_accounts: args.record_desktop_accounts,
         peer_desktops: peer_desktops::Registry::open(
             args.share_peer_desktops,
             &args.peer_desktop_label,

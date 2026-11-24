@@ -2,7 +2,7 @@
 
 **앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 0종은 전용 진입점을 찾지 못했고, 76종은 추가 구현이 필요하며, 14종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 76종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
-원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 149개, 동일 이름의 분기가 없는 것은 1,010개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
+원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 150개, 동일 이름의 분기가 없는 것은 1,009개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
 ## 계산 기준
 
@@ -140,11 +140,11 @@
 | 작업공간 정리·오래된 이력 용량 확인과 회수 | 비앱 | 일부 | 보관된 Git 체크아웃의 크기와 제거 조건을 검사하고 명시한 HEAD로 제거한다. 선택한 Codex 홈에서 세션·보관 이력의 파일 수와 길이를 조회하고, rollout 전용 집계에서는 하드링크를 한 번만 세며 Unix의 할당 용량을 확인한다. 소유자가 용량 조회를 허용한 홈은 직접·SSH에서도 측정하고, 연결별 소비자가 조회를 취소하면 남은 소비자에게 결과를 전달한다. 페어링·SSH에서 공유 체크아웃의 변경·미푸시 작업·실행 중인 세션·미저장 편집기 보고를 결합해 정리 규칙을 미리 평가한다. 자동 회수와 이력 삭제는 남아 있다. | [원본 RPC 6](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2213) · `crates/orca-cli/tests/projects.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 호스트 사용량 통계·메모리 진단과 환경 검사 | 비앱 | 일부 | 로컬 doctor는 OS·CPU·도구·프로필을 보고한다. 지정한 워크트리에서는 매니페스트별 필수 명령과 볼륨 여유 공간을 검사하며, 별도 권한을 준 페어링·SSH 사용자도 호스트에서 같은 항목을 진단한다. 운영자가 메모리를 공유하면 호스트 프로세스의 CPU·상주 메모리와 최근 60개 표본, OS 메모리·CPU 수·부하를 조회한다. 워크트리·에이전트별 집계, 장기 사용량 추세와 정리 정책이 남아 있다. | [원본 RPC 3](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1528) · `crates/orca-cli/src/main.rs` · `crates/orca-sessions/src/main.rs` · `crates/orca-host/tests/paired/host_targets.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 관리 스킬 탐색·설치·공유와 번들 업데이트 | 비앱 | 일부 | 등록된 작업공간에서 로컬 스킬 번들을 검사·설치·갱신·제거하고 상태를 확인한다. 해시를 검사해 사용자가 편집한 파일을 보호한다. 원격 카탈로그·공유와 청크 업로드는 남아 있다. | [원본 RPC 18](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2097) · `crates/orca-cli/tests/skills.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
-| 아티팩트 게시·공유·수정과 공유 철회 | 비앱 | 일부 | 로컬에서 스냅샷을 게시·갱신·철회하고 권한이 있는 런타임에서 목록·본문 청크를 읽는다. 소유자가 전용 HTTP 서버를 열면 익명 링크에서 Markdown·HTML을 렌더링하며, 만료·철회·재발급과 등록 해제를 즉시 반영한다. 외부 클라우드 게시 및 운영 호스팅은 남아 있다. | [원본 RPC 7](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1219) · [orca-artifacts](../crates/orca-artifacts/README.md) · [orca-host](../crates/orca-host/README.md) |
+| 아티팩트 게시·공유·수정과 공유 철회 | 비앱 | 일부 | 로컬에서 스냅샷을 게시·갱신·철회하고 권한이 있는 런타임에서 목록·본문 청크를 읽는다. 소유자가 전용 HTTP 서버를 열면 익명 링크에서 Markdown·HTML을 렌더링하며, 만료·철회·재발급과 등록 해제를 즉시 반영한다. 명시적으로 승인한 원본에 대해서는 페어링·SSH에서 게시·수정·별도 링크 생성·철회를 수행하며 오래된 요청으로 새 링크를 지울 수 없다. 외부 클라우드 게시와 운영 호스팅은 남아 있다. | [원본 RPC 7](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1219) · [orca-artifacts](../crates/orca-artifacts/README.md) · [orca-host](../crates/orca-host/README.md) |
 | 로컬 플러그인 설치·워커 명령·이벤트와 설정 저장 | 비앱 | 일부 | 패키지 스냅샷·상대 ES 모듈·제한된 SDK를 지원한다. 전체 Node·네트워크·파일시스템 SDK는 남아 있다. | [원본 RPC 5](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1983) · `crates/orca-cli/tests/worker.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 플러그인 카탈로그 유통·동의·업데이트와 개발 수명 주기 | 비앱 | 일부 | 로컬 패키지와 설치된 워커를 검사하고 검토한 SHA-256으로 재활성화한다. 원격 카탈로그 배포, 공급자 업데이트와 전체 개발 호스트는 남아 있다. | [원본 RPC 10](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1979) · `crates/orca-cli/tests/worker.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 서명 업데이트 확인·다운로드와 설치 | 비앱 | 일부 | 관리자 피드에서 매니페스트 서명과 바이트 지문을 검증한다. 자동 설치·재시작 수명 주기는 남아 있다. | [원본 RPC 4](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2197) · `crates/orca-update/tests/releases.rs` · [빌드 문서](../BUILD.md) |
-| 호스트·셸·피어·원격 에이전트 진단 | 비앱 | 일부 | 로컬 OS·아키텍처·Git·OpenSSH·PowerShell·셸·설치된 에이전트를 진단한다. 직접 또는 SSH로 페어링한 런타임은 OS를 알려주고 선택적 권한으로 설치된 에이전트 ID를 조회·갱신한다. 양쪽 호스트가 진단과 대상 조회를 허용하면 유지 중인 SSH 연결에서 대상 OS·PowerShell·Git Bash·WSL 가용성과 등록 배포판 이름을 확인한다. 공유를 켜면 직접·SSH 접속의 데스크톱 설치별 이름이 한 번씩 표시되며 마지막 연결이 끊긴 뒤 60초 동안 재접속을 기다린다. 다른 게스트 자동 탐색, 계정 선언, 프로젝트별 재정의와 상세 통계는 남아 있다. | [원본 RPC 10](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1763) · [orca-host](../crates/orca-host/README.md) · [orca-terminal](../crates/orca-terminal/README.md) |
+| 호스트·셸·피어·원격 에이전트 진단 | 비앱 | 일부 | 로컬 OS·아키텍처·Git·OpenSSH·PowerShell·셸·설치된 에이전트를 진단한다. 직접 또는 SSH로 페어링한 런타임은 OS를 알려주고 선택적 권한으로 설치된 에이전트 ID를 조회·갱신한다. 양쪽 호스트가 진단과 대상 조회를 허용하면 유지 중인 SSH 연결에서 대상 OS·PowerShell·Git Bash·WSL 가용성과 등록 배포판 이름을 확인한다. 공유를 켜면 직접·SSH 접속의 데스크톱 설치별 이름이 한 번씩 표시되며 마지막 연결이 끊긴 뒤 60초 동안 재접속을 기다린다. 페어링·SSH 데스크톱이 선언한 계정과 컴퓨터 표시 이름은 설치별로 조회·전환·해제할 수 있다. 다른 게스트 자동 탐색, 프로젝트별 재정의와 상세 통계는 남아 있다. | [원본 RPC 10](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1763) · [orca-host](../crates/orca-host/README.md) · [orca-terminal](../crates/orca-terminal/README.md) |
 | 런타임 자동 작업의 재개와 상태 보고 | 비앱 | 일부 | 로컬 프로필에서 예약·이벤트 자동 작업의 중단 시각을 조회하고 대기 작업을 보존한 채 재개한다. 공유한 페어링·SSH 런타임도 소유자가 설정한 일시 정지 시각을 조회한다. 재개 권한이 있으면 같은 프로필의 정지를 원자적으로 해제하고 실제로 해제한 시각을 돌려받는다. 같은 OS 부팅 중 자동 작업을 맡은 스케줄러가 비정상 종료되면 Linux와 macOS에서 다음 디스패치를 정지한다. SQLite 쓰기 경합 중 정상 종료와 유휴 상태 종료를 구분한다. 예약·이벤트가 시작한 프로세스 트리가 지속적으로 급증하면 다음 자동 시작을 보류한다. 다른 터미널의 자원 압력, Windows 비정상 종료 판정과 레거시 터미널 복원은 남아 있다. | [원본 RPC 2](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2056) · `crates/orca-sessions/tests/events.rs` · `crates/orca-sessions/src/main.rs` · [사용 가이드](../crates/orca-sessions/README.md) |
 | 클라이언트 이벤트·기능 광고와 앱 실행 기본설정 | 공용 | 미확인 | 페어링 상태에서 일부 기능을 광고한다. 원본 클라이언트 이벤트, 전역 실행 옵션·단축 명령 설정의 대응은 미확인이다. | [원본 RPC 11](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2058) · [orca-host](../crates/orca-host/README.md) · `crates/orca-desktop/src/main.rs` |
 | 플러그인 활성 상태·다시 로드·로그 운영 | 비앱 | 일부 | 워커·테마의 활성 상태와 설정을 유지하고, 워커의 상태와 최근 실행 로그 조회·지우기, 확인한 지문으로 설치 갱신을 제공한다. 프로필 전역 스위치는 워커 명령·이벤트와 기여 테마를 함께 중지하고, 다시 켜면 기존 승인과 선택을 복원한다. 상시 호스트의 재시작과 창의 실시간 반영은 남아 있다. | [원본 RPC 5](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1989) · `crates/orca-cli/tests/worker.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
@@ -234,7 +234,7 @@
 | `github` | 54 | 5 | 49 | 0 |
 | `gitlab` | 22 | 0 | 22 | 0 |
 | `google` | 43 | 0 | 43 | 0 |
-| `host` | 8 | 7 | 1 | 0 |
+| `host` | 8 | 8 | 0 | 0 |
 | `hostedReview` | 4 | 0 | 4 | 0 |
 | `jira` | 28 | 2 | 26 | 0 |
 | `layout` | 7 | 0 | 7 | 0 |
@@ -280,7 +280,7 @@
 | `workspaceCleanup` | 7 | 3 | 4 | 0 |
 | `workspacePorts` | 5 | 3 | 2 | 0 |
 | `worktree` | 24 | 5 | 19 | 0 |
-| 합계 | 1159 | 149 | 1010 | 76 |
+| 합계 | 1159 | 150 | 1009 | 76 |
 
 ## 재현
 

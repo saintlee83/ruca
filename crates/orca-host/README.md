@@ -1038,6 +1038,12 @@ ruca-remote --environment build project-launch-context "name:demo"
 
 Discovery checks the host's executable search path. The reply lists installed IDs, including hidden choices, plus the separate `defaultTuiAgent` and `disabledTuiAgents` settings. The owner can change those settings while the host is running. For an approved primary checkout, `project-launch-context` returns the detected agent IDs, the folder or Git worktree kind, and the current native runtime identity.
 
+## Record a desktop's declared account
+
+Use `ruca-host --identity-file /private/host.db --record-desktop-accounts` to accept a desktop's own account label. The paired CLI sends it with `ruca-remote --environment lab declare-account --client-instance-id office_A --account-id ACCOUNT --name NAME --computer COMPUTER`. Send `--clear` instead of the account fields to sign that installation out. A connection can also use its previous installation declaration. The server retains up to 1,024 recent installation records.
+
+Read the saved labels on the owner machine with `ruca-host --identity-file /private/host.db desktop-account-claims`. A label records what the desktop has reported. Authentication and permissions continue to use the pairing credential. Mobile declarations leave desktop state unchanged.
+
 ## Show other connected desktops
 
 Start the host with `--share-peer-desktops`. A desktop declares its installation ID on a long-lived runtime connection. Multiple connections from the same installation appear once. The host keeps its name visible for 60 seconds after its last connection closes.

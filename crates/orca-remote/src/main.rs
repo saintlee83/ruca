@@ -211,6 +211,19 @@ enum Action {
         #[arg(long)]
         worktree: String,
     },
+    /// Declare the account currently selected on this desktop, or clear its recorded label.
+    DeclareAccount {
+        #[arg(long)]
+        client_instance_id: Option<String>,
+        #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
+        account_id: Option<String>,
+        #[arg(long, requires = "account_id")]
+        name: Option<String>,
+        #[arg(long, requires = "account_id")]
+        computer: Option<String>,
+        #[arg(long)]
+        clear: bool,
+    },
     /// Keep this desktop installation present on an authenticated control socket until Ctrl-C.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     DeclareClient {
@@ -1618,6 +1631,26 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::WorkspacePorts { repo } => RuntimeRequest::WorkspacePorts { repo },
         Action::WorkspaceHostPorts { worktree } => RuntimeRequest::WorkspaceHostPorts { worktree },
         Action::HostMemory => RuntimeRequest::HostMemory,
+        Action::DeclareAccount {
+            client_instance_id,
+            account_id,
+            name,
+            computer,
+            clear: _,
+        } => {
+            let mut body = serde_json::json!({"account":null});
+            if let Some(id) = account_id {
+                let mut account = serde_json::json!({"id":id,"name":name.unwrap_or_default()});
+                if let Some(computer) = computer {
+                    account["computer"] = computer.into();
+                }
+                body["account"] = account;
+            }
+            if let Some(id) = client_instance_id {
+                body["clientInstanceId"] = id.into();
+            }
+            RuntimeRequest::DeclareAccount(body)
+        }
         Action::PeerDesktops { client_instance_id } => RuntimeRequest::PeerDesktops {
             id: client_instance_id,
         },

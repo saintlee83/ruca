@@ -11,6 +11,7 @@ use std::{
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
+mod accounts;
 mod hosted;
 mod introductions;
 mod mail;
@@ -70,6 +71,7 @@ impl Devices {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS identity (id INTEGER PRIMARY KEY CHECK(id=1), seed BLOB NOT NULL CHECK(length(seed)=32), runtime TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, credential BLOB UNIQUE NOT NULL, proposal BLOB UNIQUE, ticket INTEGER NOT NULL, first_seen INTEGER);")?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS desktop_account_claims(installation TEXT PRIMARY KEY,account TEXT NOT NULL,name TEXT NOT NULL,computer TEXT,declared_at INTEGER NOT NULL)")?;
         tx.execute_batch(introductions::SCHEMA)?;
         if !tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('server_allowances') WHERE name='environment')", [], |r| r.get::<_,bool>(0))? {
             tx.execute("ALTER TABLE server_allowances ADD COLUMN environment TEXT", [])?;

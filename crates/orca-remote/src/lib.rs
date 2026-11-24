@@ -217,6 +217,7 @@ pub enum RuntimeRequest {
     BrowseServerDir {
         path: String,
     },
+    DeclareAccount(Value),
     DeclareClient {
         id: String,
     },
@@ -1019,6 +1020,7 @@ impl RuntimeRequest {
                 "files.browseServerDir",
                 Some(serde_json::json!({"path":path})),
             ),
+            Self::DeclareAccount(params) => ("host.declareAccount", Some(params)),
             Self::DeclareClient { id } => (
                 "host.declareClient",
                 Some(serde_json::json!({"clientInstanceId":id})),

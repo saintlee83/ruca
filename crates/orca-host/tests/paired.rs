@@ -1845,3 +1845,98 @@ mod formatter;
 #[cfg(unix)]
 #[path = "paired/workspace_cleanup.rs"]
 mod workspace_cleanup;
+
+#[tokio::test]
+async fn desktop_account_declarations_follow_the_control_socket_and_persist_only_as_owner_labels()
+-> Result<()> {
+    use peer::Peer;
+    let tmp = tempdir()?;
+    let profile = tmp.path();
+    let link = profile.join("accounts");
+    let phone = profile.join("phone");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.args(["--record-desktop-accounts", "--share-peer-desktops"]);
+    let host = start_command(cmd, profile, "127.0.0.1:0", &link, Some(&phone), &[])?;
+    let mut a = Peer::open(&link).await?;
+    let mut b = Peer::open(&link).await?;
+    let mut mobile = Peer::authenticate(
+        orca_transport::offer::ParsedOffer::read_for(fs::File::open(&phone)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let owner = || -> Result<Value> {
+        let p = Command::new(env!("CARGO_BIN_EXE_ruca-host"))
+            .arg("--identity-file")
+            .arg(profile.join("host.db"))
+            .arg("desktop-account-claims")
+            .output()?;
+        assert!(p.status.success(), "{:?}", p.stderr);
+        Ok(serde_json::from_slice(&p.stdout)?)
+    };
+    const M: &str = "host.declareAccount";
+    let first = json!({"id":"one","name":"회사","computer":"Office"});
+    let second = json!({"id":"two","name":"동료"});
+    assert_eq!(
+        a.call("host.declareClient", json!({"clientInstanceId":"office_A"}))
+            .await?["result"],
+        json!({})
+    );
+    assert_eq!(
+        a.call(M, json!({"account":first})).await?["result"],
+        json!({})
+    );
+    assert_eq!(
+        b.call(M, json!({"clientInstanceId":"office_B","account":second}))
+            .await?["result"],
+        json!({})
+    );
+    let both = owner()?;
+    assert_eq!(both[0]["account"], first);
+    assert_eq!(both[1]["account"], second);
+    assert_eq!(
+        a.call(M, json!({"account":first})).await?["result"],
+        json!({})
+    );
+    assert_eq!(owner()?, both);
+    for bad in [
+        json!({}),
+        json!({"account":{},"extra":1}),
+        json!({"account":{"id":"","name":"x"}}),
+        json!({"clientInstanceId":null,"account":null}),
+        json!({"account":{"id":"x","name":"🐋".repeat(41)}}),
+        json!({"account":{"id":"x","name":"","computer":null}}),
+    ] {
+        assert_eq!(a.call(M, bad).await?["error"]["code"], "invalid_params");
+    }
+    assert_eq!(
+        mobile
+            .call(M, json!({"clientInstanceId":"office_A","account":null}))
+            .await?["result"],
+        json!({})
+    );
+    assert_eq!(owner()?, both);
+    assert_eq!(
+        b.call(M, json!({"account":null})).await?["result"],
+        json!({})
+    );
+    assert_eq!(owner()?.as_array().unwrap().len(), 1);
+    assert_eq!(
+        b.call("host.peerDesktops", json!({})).await?["result"],
+        json!({"peers":[{"name":"another ruca"}]})
+    );
+    let closed_link = profile.join("closed");
+    let _closed = start(profile, "127.0.0.1:0", &closed_link, None, false, &[])?;
+    assert_eq!(
+        Peer::open(&closed_link)
+            .await?
+            .call(M, json!({"clientInstanceId":"office_A","account":null}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    drop(a);
+    drop(b);
+    drop(mobile);
+    drop(host);
+    assert_eq!(owner()?[0]["account"], first);
+    Ok(())
+}
