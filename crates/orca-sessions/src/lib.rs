@@ -5,6 +5,7 @@ pub mod chat;
 pub mod control;
 pub mod legacy_restore;
 mod private;
+pub mod resources;
 pub mod stop;
 mod worker;
 #[cfg(windows)]

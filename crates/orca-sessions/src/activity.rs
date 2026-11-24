@@ -66,8 +66,67 @@ fn read_only(path: &Path) -> io::Result<Connection> {
 /// For each authorized launch directory, report only workers bound to the original directory ID.
 pub fn workspaces(profile: &Path, dirs: &[(&Path, &File)]) -> io::Result<Vec<Activity>> {
     let mut rows: Vec<_> = dirs.iter().map(|_| Activity::default()).collect();
+    visit_bound(
+        profile,
+        dirs,
+        true,
+        |_| Ok(()),
+        |index, session, interactive, last_output, cwd, chats| {
+            let id = session.id;
+            let state = session.info()?.state;
+            let row = &mut rows[index];
+            if interactive {
+                row.last_output_at = row.last_output_at.max(last_output);
+                match state {
+                    State::Running => row.live_terminals += 1,
+                    State::Lost | State::Starting => row.unverifiable_terminals += 1,
+                    _ => (),
+                }
+            } else if let Some(db) = chats {
+                // Older turns and imported history have no claim on the current provider's status.
+                let turn: Option<(String,String,String,u64)> = db.query_row("SELECT c.id,c.provider,t.state,t.created FROM turns t JOIN chats c ON c.id=t.chat WHERE c.cwd=? AND t.session=? AND t.number=(SELECT MAX(number) FROM turns WHERE chat=c.id)", params![cwd,id.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(db_err)?;
+                if let Some((chat, provider, turn, created)) = turn {
+                    let working = turn == "running" && state == State::Running;
+                    let interrupted = matches!(turn.as_str(), "interrupted" | "failed")
+                        || matches!(state, State::Lost | State::Stopped | State::Failed);
+                    if working || turn == "completed" || interrupted {
+                        row.agents.push(Agent {
+                            chat: chat.parse().map_err(io::Error::other)?,
+                            provider,
+                            working,
+                            interrupted,
+                            created,
+                            updated: last_output.unwrap_or(created).max(created),
+                        });
+                        row.last_output_at = row.last_output_at.max(last_output);
+                    }
+                }
+            }
+            Ok(())
+        },
+    )?;
+    for row in &mut rows {
+        row.agents.sort_by_key(|a| a.chat);
+    }
+    Ok(rows)
+}
+
+pub(crate) fn visit_bound(
+    profile: &Path,
+    dirs: &[(&Path, &File)],
+    include_chats: bool,
+    mut record: impl FnMut(&Session) -> io::Result<()>,
+    mut visit: impl FnMut(
+        usize,
+        Session,
+        bool,
+        Option<u64>,
+        Vec<u8>,
+        Option<&Connection>,
+    ) -> io::Result<()>,
+) -> io::Result<()> {
     if dirs.is_empty() || !profile.join("sessions").try_exists()? {
-        return Ok(rows);
+        return Ok(());
     }
     // SQLite NOFOLLOW also rejects system aliases such as macOS /var. Resolve the owner-selected
     // profile with the same ancestor checks as the worker; session storage still opens no-follow.
@@ -76,8 +135,7 @@ pub fn workspaces(profile: &Path, dirs: &[(&Path, &File)]) -> io::Result<Vec<Act
     let root = profile.join("sessions");
     private::existing_directory(&root)?;
     let chat_path = root.join("chats.sqlite3");
-    let chats = chat_path
-        .try_exists()?
+    let chats = (include_chats && chat_path.try_exists()?)
         .then(|| read_only(&chat_path))
         .transpose()?;
     for entry in root.read_dir()? {
@@ -97,6 +155,7 @@ pub fn workspaces(profile: &Path, dirs: &[(&Path, &File)]) -> io::Result<Vec<Act
             db: read_only(&directory.join("session.sqlite3"))?,
             directory,
         };
+        record(&session)?;
         let cwd: Vec<u8> = session
             .db
             .query_row("SELECT cwd FROM session", [], |r| r.get(0))
@@ -108,40 +167,16 @@ pub fn workspaces(profile: &Path, dirs: &[(&Path, &File)]) -> io::Result<Vec<Act
         let Some((interactive, last_output)) = session.activity_binding(dirs[index].1)? else {
             continue;
         };
-        let state = session.info()?.state;
-        let row = &mut rows[index];
-        if interactive {
-            row.last_output_at = row.last_output_at.max(last_output);
-            match state {
-                State::Running => row.live_terminals += 1,
-                State::Lost | State::Starting => row.unverifiable_terminals += 1,
-                _ => (),
-            }
-        } else if let Some(db) = &chats {
-            // Older turns and imported history have no claim on the current provider's status.
-            let turn: Option<(String,String,String,u64)> = db.query_row("SELECT c.id,c.provider,t.state,t.created FROM turns t JOIN chats c ON c.id=t.chat WHERE c.cwd=? AND t.session=? AND t.number=(SELECT MAX(number) FROM turns WHERE chat=c.id)", params![cwd,id.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(db_err)?;
-            if let Some((chat, provider, turn, created)) = turn {
-                let working = turn == "running" && state == State::Running;
-                let interrupted = matches!(turn.as_str(), "interrupted" | "failed")
-                    || matches!(state, State::Lost | State::Stopped | State::Failed);
-                if working || turn == "completed" || interrupted {
-                    row.agents.push(Agent {
-                        chat: chat.parse().map_err(io::Error::other)?,
-                        provider,
-                        working,
-                        interrupted,
-                        created,
-                        updated: last_output.unwrap_or(created).max(created),
-                    });
-                    row.last_output_at = row.last_output_at.max(last_output);
-                }
-            }
-        }
+        visit(
+            index,
+            session,
+            interactive,
+            last_output,
+            cwd,
+            chats.as_ref(),
+        )?;
     }
-    for row in &mut rows {
-        row.agents.sort_by_key(|a| a.chat);
-    }
-    Ok(rows)
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1,0 +1,258 @@
+//! Read only live PTY trees whose launch-directory identity matches a selected worktree.
+pub(crate) mod children;
+mod native;
+use super::*;
+use std::collections::{BTreeMap, HashSet};
+
+const MAX_PIDS: usize = 8192;
+#[derive(Clone, Copy)]
+struct Raw {
+    parent: Option<u32>,
+    born: u64,
+    cpu_ns: u64,
+    memory: u64,
+    at: Instant,
+}
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn invalid_sample() -> io::Error {
+    io::Error::other("Invalid process resource counter")
+}
+pub(crate) fn birth(pid: u32) -> Option<u64> {
+    native::read(pid).ok().map(|r| r.born)
+}
+
+pub struct Root {
+    pub session: Uuid,
+    pub workspace: usize,
+    pub pid: u32,
+    born: u64,
+    pub chat: Option<(Uuid, String)>,
+}
+pub struct Measured {
+    pub root: Root,
+    pub cpu: f64,
+    pub memory: u64,
+}
+pub struct Report {
+    pub rows: Vec<Measured>,
+    pub missing_terminals: usize,
+    pub missing_chats: usize,
+}
+
+type Trees = BTreeMap<Uuid, BTreeMap<u32, Raw>>;
+
+fn collect(roots: &[Root], boundaries: &HashSet<(u32, u64)>) -> io::Result<Trees> {
+    let mut out = Trees::new();
+    if roots.is_empty() {
+        return Ok(out);
+    }
+    // ToolHelp captures parent/child IDs at one point in time. A PID born after
+    // that point cannot denote a child from that snapshot.
+    #[cfg(windows)]
+    let latest = ((SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos()
+        / 100) as u64)
+        .saturating_add(116444736000000000);
+    #[cfg(not(windows))]
+    let latest = u64::MAX;
+    children::with_children(|lookup| {
+        let mut seen: HashSet<_> = roots.iter().map(|r| r.pid).collect();
+        for root in roots {
+            let Ok(first) = native::read(root.pid) else {
+                continue;
+            };
+            if first.born != root.born {
+                continue;
+            }
+            let mut rows = BTreeMap::from([(root.pid, first)]);
+            let mut stack = vec![(root.pid, first.born)];
+            while let Some((pid, born)) = stack.pop() {
+                if birth(pid) != Some(born) {
+                    continue;
+                }
+                let next_pids = match lookup(pid) {
+                    Ok(pids) => pids,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e),
+                };
+                for next in next_pids {
+                    if seen.contains(&next) {
+                        continue;
+                    }
+                    let Ok(data) = native::read(next) else {
+                        continue;
+                    };
+                    if data.parent.is_some_and(|p| p != pid)
+                        || data.born < born
+                        || data.born > latest
+                        || boundaries.contains(&(next, data.born))
+                    {
+                        continue;
+                    }
+                    seen.insert(next);
+                    if seen.len() > MAX_PIDS {
+                        return Err(invalid("Selected process tree exceeds its sampling limit"));
+                    }
+                    rows.insert(next, data);
+                    stack.push((next, data.born));
+                }
+            }
+            if birth(root.pid) == Some(root.born) {
+                out.insert(root.session, rows);
+            }
+        }
+        Ok(out)
+    })
+}
+
+// The per-session store is immutable with respect to these identities after startup.
+fn identity(session: &Session) -> io::Result<Option<(u32, u64, u32, u64)>> {
+    let known:bool=session.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='resource_root' AND type='table')",
+        [],|r|r.get(0)).map_err(db_err)?;
+    if !known {
+        return Ok(None);
+    }
+    session.db.query_row(
+        "SELECT worker,worker_born,pid,born FROM resource_root WHERE EXISTS(SELECT 1 FROM session WHERE state='running')",
+        [],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))
+        .optional().map_err(db_err)
+}
+
+pub fn measure(
+    profile: &Path,
+    dirs: &[(&Path, &fs::File)],
+    include_chats: bool,
+) -> io::Result<Report> {
+    let mut roots = Vec::new();
+    let mut result = Report {
+        rows: vec![],
+        missing_terminals: 0,
+        missing_chats: 0,
+    };
+    // Even when a terminal starts another managed PTY, its worker belongs to the other
+    // session. Only read local identity records for this boundary, never its process details.
+    let mut boundaries = HashSet::new();
+    activity::visit_bound(
+        profile,
+        dirs,
+        include_chats,
+        |session| {
+            if let Some((worker, born, _, _)) = identity(session)? {
+                boundaries.insert((worker, born));
+            }
+            Ok(())
+        },
+        |workspace, s, interactive, _, cwd, chats| {
+            if !interactive && !include_chats || s.info()?.state != State::Running {
+                return Ok(());
+            }
+            let chat = if interactive {
+                None
+            } else {
+                let Some(db) = chats else { return Ok(()) };
+                let row: Option<(String, String)> = db
+                    .query_row(
+                        "SELECT c.id,c.provider FROM chats c JOIN turns t ON t.chat=c.id
+                    WHERE c.cwd=?1 AND t.session=?2 AND t.state='running'",
+                        params![cwd, s.id.to_string()],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(db_err)?;
+                let Some((id, provider)) = row else {
+                    return Ok(());
+                };
+                Some((id.parse().map_err(io::Error::other)?, provider))
+            };
+            if let Some((_, _, pid, born)) = identity(&s)? {
+                if roots.len() >= 512 {
+                    return Err(invalid("Too many selected live terminal roots"));
+                }
+                roots.push(Root {
+                    session: s.id,
+                    workspace,
+                    pid,
+                    born,
+                    chat,
+                });
+            } else if interactive {
+                result.missing_terminals += 1;
+            } else {
+                result.missing_chats += 1;
+            }
+            Ok(())
+        },
+    )?;
+    if roots.is_empty() {
+        return Ok(result);
+    }
+    let before = collect(&roots, &boundaries)?;
+    thread::sleep(Duration::from_millis(200));
+    let mut after = collect(&roots, &boundaries)?;
+    for root in roots {
+        let (Some(previous), Some(current)) =
+            (before.get(&root.session), after.remove(&root.session))
+        else {
+            if root.chat.is_some() {
+                result.missing_chats += 1;
+            } else {
+                result.missing_terminals += 1;
+            }
+            continue;
+        };
+        let mut cpu = 0.0;
+        let mut memory = 0u64;
+        for (pid, sample) in current {
+            memory = memory.saturating_add(sample.memory);
+            if let Some(first) = previous.get(&pid).filter(|r| r.born == sample.born) {
+                let interval = sample.at.duration_since(first.at).as_nanos();
+                if interval != 0 {
+                    cpu +=
+                        sample.cpu_ns.saturating_sub(first.cpu_ns) as f64 * 100.0 / interval as f64;
+                }
+            }
+        }
+        result.rows.push(Measured { root, cpu, memory });
+    }
+    Ok(result)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[test]
+    fn resource_tree_respects_kernel_birth_and_nested_session_boundaries() -> io::Result<()> {
+        // The fixture process owns just this sleeping child during this test.
+        let mut child = Command::new("/bin/sleep").arg("10").spawn()?;
+        let result = (|| {
+            let pid = std::process::id();
+            let child_pid = child.id();
+            let born = birth(pid).ok_or_else(invalid_sample)?;
+            let child_born = birth(child_pid).ok_or_else(invalid_sample)?;
+            let root = Root {
+                session: Uuid::new_v4(),
+                workspace: 0,
+                pid,
+                born,
+                chat: None,
+            };
+            let roots = [root];
+            let found = collect(&roots, &HashSet::new())?;
+            let tree = &found[&roots[0].session];
+            assert!(tree.contains_key(&child_pid));
+            assert!(tree[&pid].memory > 0);
+            let boundary = HashSet::from([(child_pid, child_born)]);
+            assert!(!collect(&roots, &boundary)?[&roots[0].session].contains_key(&child_pid));
+            let mut stale = roots;
+            stale[0].born += 1;
+            assert!(collect(&stale, &boundary)?.is_empty());
+            Ok(())
+        })();
+        let _ = child.kill();
+        child.wait()?;
+        result
+    }
+}

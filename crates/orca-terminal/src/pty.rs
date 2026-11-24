@@ -55,6 +55,11 @@ impl vt100::Callbacks for Replies {
 }
 
 impl PtySession {
+    /// The child whose executable is attached to this PTY.
+    pub fn process_id(&self) -> Option<u32> {
+        self.child.process_id()
+    }
+
     pub fn open(
         cwd: &Path,
         argv: &[OsString],

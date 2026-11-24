@@ -80,6 +80,23 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             notify.store(true, Ordering::Release);
         },
     )?;
+    let worker_pid = std::process::id();
+    if let Some(pid) = pty.process_id()
+        && let Some(born) = crate::resources::birth(pid)
+        && let Some(worker_born) = crate::resources::birth(worker_pid)
+    {
+        session
+            .db
+            .execute_batch("CREATE TABLE resource_root(worker INTEGER NOT NULL,worker_born INTEGER NOT NULL,pid INTEGER NOT NULL,born INTEGER NOT NULL)")
+            .map_err(db_err)?;
+        session
+            .db
+            .execute(
+                "INSERT INTO resource_root VALUES(?,?,?,?)",
+                params![worker_pid, worker_born, pid, born],
+            )
+            .map_err(db_err)?;
+    }
     let db = &mut session.db;
     if db
         .execute(

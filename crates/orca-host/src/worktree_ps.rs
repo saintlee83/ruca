@@ -17,18 +17,51 @@ const UNAVAILABLE: Fault = (
     "activity_unavailable",
     "Could not inspect workspace activity",
 );
-struct Grant {
-    share: Share,
-    project: Project,
-    generation: String,
+pub(super) struct Grant {
+    pub share: Share,
+    pub project: Project,
+    generation: Option<String>,
 }
 impl Grant {
-    fn active(&self, store: &Store) -> Result<Workspace, Fault> {
+    pub fn capture(
+        store: &Store,
+        paths: &[PathBuf],
+        credentials: &[Option<&Path>],
+        for_peer: bool,
+    ) -> Result<Vec<Self>> {
+        ensure!(
+            paths.len() <= 256,
+            "Choose up to 256 worktrees for activity summaries"
+        );
+        let shares = Shares::open(store, paths)?;
+        crate::files::validate_edits(&shares.0, store, credentials)?;
+        let mut grants = Vec::new();
+        for share in shares.0 {
+            if grants.iter().any(|g: &Grant| g.share.id == share.id) {
+                continue;
+            }
+            let project = store.get(&share.project)?;
+            let generation = if for_peer {
+                Some(store.grant_repo_settings(&project)?)
+            } else {
+                store.repo_settings_registration(&project)?
+            };
+            grants.push(Grant {
+                share,
+                project,
+                generation,
+            });
+        }
+        Ok(grants)
+    }
+
+    pub fn active(&self, store: &Store) -> Result<Workspace, Fault> {
         crate::files::check_root(&self.share)?;
         let (w, _) = self.share.active(store)?;
-        store
-            .repo_settings_grant_active(&self.project, &self.generation)
+        (store
+            .repo_settings_registration(&self.project)
             .map_err(|_| DENIED)?
+            == self.generation)
             .then_some(w)
             .ok_or(DENIED)
     }
@@ -42,25 +75,7 @@ impl Grants {
         !self.grants.is_empty()
     }
     pub fn open(store: &Store, paths: &[PathBuf], credentials: &[Option<&Path>]) -> Result<Self> {
-        ensure!(
-            paths.len() <= 256,
-            "Choose up to 256 worktrees for activity summaries"
-        );
-        let shares = Shares::open(store, paths)?;
-        crate::files::validate_edits(&shares.0, store, credentials)?;
-        let mut grants = Vec::new();
-        for share in shares.0 {
-            if grants.iter().any(|g: &Grant| g.share.id == share.id) {
-                continue;
-            }
-            let project = store.get(&share.project)?;
-            let generation = store.grant_repo_settings(&project)?;
-            grants.push(Grant {
-                share,
-                project,
-                generation,
-            });
-        }
+        let grants = Grant::capture(store, paths, credentials, true)?;
         Ok(Self {
             grants,
             recent: Mutex::default(),

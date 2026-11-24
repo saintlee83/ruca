@@ -1,0 +1,132 @@
+use super::*;
+
+#[cfg(target_os = "linux")]
+pub(super) fn read(pid: u32) -> io::Result<Raw> {
+    let bytes = fs::read(format!("/proc/{pid}/stat"))?;
+    let end = bytes
+        .iter()
+        .rposition(|b| *b == b')')
+        .ok_or_else(invalid_sample)?;
+    let fields: Vec<_> = std::str::from_utf8(&bytes[end + 1..])
+        .map_err(|_| invalid_sample())?
+        .split_ascii_whitespace()
+        .collect();
+    let val = |n: usize| {
+        fields
+            .get(n)
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or_else(invalid_sample)
+    };
+    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    let pages = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    if hz <= 0 || pages <= 0 {
+        return Err(invalid_sample());
+    }
+    Ok(Raw {
+        at: Instant::now(),
+        parent: Some(val(1)?.try_into().map_err(|_| invalid_sample())?),
+        born: val(19)?,
+        cpu_ns: ((u128::from(val(11)?) + u128::from(val(12)?)) * 1_000_000_000 / hz as u128)
+            .try_into()
+            .map_err(|_| invalid_sample())?,
+        memory: val(21)?.saturating_mul(pages as u64),
+    })
+}
+
+#[cfg(target_os = "macos")]
+#[allow(deprecated)] // Mach absolute CPU time is converted with the kernel's timebase.
+pub(super) fn read(pid: u32) -> io::Result<Raw> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_taskallinfo>::uninit();
+    let len = std::mem::size_of_val(&info) as i32;
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid as i32,
+            libc::PROC_PIDTASKALLINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            len,
+        )
+    };
+    if n != len {
+        return Err(io::Error::last_os_error());
+    }
+    let info = unsafe { info.assume_init() };
+    let mut timebase = libc::mach_timebase_info { numer: 0, denom: 0 };
+    if unsafe { libc::mach_timebase_info(&mut timebase) } != libc::KERN_SUCCESS
+        || timebase.denom == 0
+    {
+        return Err(invalid_sample());
+    }
+    let ticks = u128::from(info.ptinfo.pti_total_user) + u128::from(info.ptinfo.pti_total_system);
+    Ok(Raw {
+        at: Instant::now(),
+        parent: Some(info.pbsd.pbi_ppid),
+        born: info
+            .pbsd
+            .pbi_start_tvsec
+            .saturating_mul(1_000_000)
+            .saturating_add(info.pbsd.pbi_start_tvusec),
+        cpu_ns: (ticks * u128::from(timebase.numer) / u128::from(timebase.denom))
+            .try_into()
+            .map_err(|_| invalid_sample())?,
+        memory: info.ptinfo.pti_resident_size,
+    })
+}
+
+#[cfg(windows)]
+pub(super) fn read(pid: u32) -> io::Result<Raw> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::FILETIME,
+        System::{
+            ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+            Threading::{
+                GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+            },
+        },
+    };
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid) };
+    if h.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let h = unsafe { OwnedHandle::from_raw_handle(h) };
+    let (mut born, mut exited, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    let mut mem = PROCESS_MEMORY_COUNTERS::default();
+    let len = std::mem::size_of_val(&mem) as u32;
+    mem.cb = len;
+    let ok = unsafe {
+        GetProcessTimes(
+            h.as_raw_handle(),
+            &mut born,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        ) != 0
+            && K32GetProcessMemoryInfo(h.as_raw_handle(), &mut mem, len) != 0
+    };
+    if !ok {
+        return Err(io::Error::last_os_error());
+    }
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    Ok(Raw {
+        at: Instant::now(),
+        parent: None,
+        born: ticks(born),
+        cpu_ns: ticks(kernel)
+            .saturating_add(ticks(user))
+            .saturating_mul(100),
+        memory: mem.WorkingSetSize as u64,
+    })
+}
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub(super) fn read(_: u32) -> io::Result<Raw> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Process resource sampling unavailable",
+    ))
+}

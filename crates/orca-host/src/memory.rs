@@ -1,4 +1,5 @@
 //! Opt-in in-memory samples for this headless host and its operating system.
+mod worktrees;
 use crate::shares::{DENIED, Fault, INVALID};
 use serde_json::{Value, json};
 use std::{
@@ -7,6 +8,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use sysinfo::{MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+pub(super) use worktrees::{Worktrees, owner};
 
 const UNAVAILABLE: Fault = (
     "diagnostics_unavailable",

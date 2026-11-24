@@ -156,6 +156,9 @@ struct Args {
     /// Share physical memory, CPU load and this headless host's resident memory history.
     #[arg(long)]
     share_runtime_memory: bool,
+    /// Include terminal CPU and resident bytes from this registered worktree in paired host-memory.
+    #[arg(long, value_name = "WORKTREE")]
+    share_worktree_memory: Vec<PathBuf>,
     /// Let runtime pairings scan active and archived local checkouts of this registered primary project.
     #[arg(long, value_name = "PROJECT")]
     share_detected_worktrees: Vec<PathBuf>,
@@ -354,6 +357,11 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Sample live terminal and structured agent usage in the selected registered worktrees.
+    Memory {
+        #[arg(long = "worktree", required = true, value_name = "WORKTREE")]
+        worktrees: Vec<PathBuf>,
+    },
     /// Inspect checkout cleanup evidence and review rules on this machine.
     Cleanup {
         #[command(subcommand)]
@@ -464,6 +472,7 @@ struct Host {
     removal_previews: nested_worktrees::Previews,
     detected_worktrees: repo_settings::Grants,
     memory: Option<Mutex<memory::Memory>>,
+    worktree_memory: Option<memory::Worktrees>,
     share_host_targets: bool,
     share_host_diagnostics: bool,
     agent_path: agent_path::Inventory,
@@ -1338,7 +1347,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if caller.is_some() {
                         return Err(shares::DENIED);
                     }
-                    return memory::Memory::read(worker.memory.as_ref(), &params);
+                    return match &worker.worktree_memory {
+                        Some(scope) => scope.read(&worker.store, worker.memory.as_ref(), &params),
+                        None => memory::Memory::read(worker.memory.as_ref(), &params),
+                    };
                 }
                 if method == "repo.issueCommandWrite" {
                     if caller.is_some() {
@@ -2122,7 +2134,7 @@ async fn main() -> Result<()> {
     } else if args
         .action
         .as_ref()
-        .is_some_and(|a| !matches!(a, Action::Cleanup { .. }))
+        .is_some_and(|a| !matches!(a, Action::Cleanup { .. } | Action::Memory { .. }))
     {
         ensure!(
             args.identity_file.as_deref().is_some_and(Path::is_file),
@@ -2132,11 +2144,14 @@ async fn main() -> Result<()> {
     if let Some(Action::Cleanup { command }) = args.action {
         return git_inspection::cleanup::owner(command, &args.share_cleanup_worktree);
     }
+    if let Some(Action::Memory { worktrees }) = args.action {
+        return memory::owner(&worktrees);
+    }
     let devices = Devices::open(args.identity_file.as_deref())?;
     if let Some(action) = args.action {
         match action {
-            Action::Cleanup { .. } => {
-                unreachable!("cleanup review completed before opening host credentials")
+            Action::Memory { .. } | Action::Cleanup { .. } => {
+                unreachable!("owner inspection completed before opening host credentials")
             }
             Action::LegacyTerminalRestore { status } => {
                 let store = Store::open_default()?;
@@ -2358,6 +2373,9 @@ async fn serve_host(
         &edits,
         &search_grants,
     )?;
+    let worktree_memory = (!args.share_worktree_memory.is_empty())
+        .then(|| memory::Worktrees::open(&store, &args.share_worktree_memory, credentials, false))
+        .transpose()?;
     let worktree_ps = worktree_ps::Grants::open(&store, &args.share_worktree_ps, credentials)?;
     let terminals = shares::Shares::open(&store, &args.share_terminals)?;
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
@@ -2532,10 +2550,10 @@ async fn serve_host(
         ssh_moves,
         share_host_diagnostics: args.share_host_diagnostics,
         agent_path: agent_path::Inventory::open(args.agent_login_shell.as_deref())?,
-        memory: args
-            .share_runtime_memory
+        memory: (args.share_runtime_memory || worktree_memory.is_some())
             .then(memory::Memory::new)
             .transpose()?,
+        worktree_memory,
         diagnostics,
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         page_probes,
