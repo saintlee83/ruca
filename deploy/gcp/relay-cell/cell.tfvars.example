@@ -1,0 +1,22 @@
+# Replace all fixture values with a deployment you operate.
+project_id          = "ruca-fixture"
+region              = "us-central1"
+zone                = "us-central1-a"
+network             = "relay-vpc"
+subnetwork          = "relay-us"
+allowed_ipv4_cidrs  = ["192.0.2.0/24"]
+cell_id             = "west"
+director_hostname   = "relay.example.test"
+hostname            = "west.relay.example.test"
+debian_image        = "debian-12-bookworm-v20260101"
+artifact_repository = "relay"
+image_name          = "ruca-cloud"
+image_digest        = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+host_jwt_issuer     = "https://auth.example.test"
+host_jwt_audience   = "orca-relay"
+secret_versions = {
+  jwks        = "host-jwks/versions/2"
+  director    = "west-director/versions/5"
+  certificate = "west-cert/versions/3"
+  private_key = "west-key/versions/4"
+}

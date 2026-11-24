@@ -1,0 +1,61 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+for tool in docker curl python3 mkfs.ext4 findmnt iptables cmp; do
+  if ! command -v "$tool" >/dev/null; then
+    apt-get -q -o Acquire::Retries=5 update
+    DEBIAN_FRONTEND=noninteractive apt-get -yq -o Acquire::Retries=5 -o DPkg::Lock::Timeout=300 install --no-install-recommends docker.io curl ca-certificates python3 e2fsprogs util-linux iptables diffutils
+    break
+  fi
+done
+install -d -m 0700 /etc/ruca-cell
+printf '%s' '${config}' | base64 -d > /etc/ruca-cell/config.json
+printf '%s' '${runner}' | base64 -d > /etc/ruca-cell/cell.py
+cat > /etc/systemd/system/ruca-cell.service <<'UNIT'
+[Unit]
+Description=Ruca managed relay cell
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+UMask=0077
+ExecStartPre=-/usr/bin/docker rm -f ruca-relay-cell
+ExecStartPre=/usr/bin/python3 /etc/ruca-cell/cell.py prepare
+ExecStart=/usr/bin/python3 /etc/ruca-cell/cell.py serve
+ExecStartPost=/usr/bin/python3 /etc/ruca-cell/cell.py ready
+ExecStop=-/usr/bin/docker stop --time 20 ruca-relay-cell
+Restart=always
+RestartSec=20
+TimeoutStartSec=30min
+TimeoutStopSec=35s
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+cat > /etc/systemd/system/ruca-cell-health.service <<'UNIT'
+[Unit]
+Description=Check Ruca relay TLS, liveness and persistent store readiness
+After=ruca-cell.service
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/systemctl is-active --quiet ruca-cell.service
+ExecStart=/usr/bin/python3 /etc/ruca-cell/cell.py health
+UNIT
+cat > /etc/systemd/system/ruca-cell-health.timer <<'UNIT'
+[Unit]
+Description=Probe the Ruca relay cell each minute
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1min
+
+[Install]
+WantedBy=timers.target
+UNIT
+chmod 0644 /etc/systemd/system/ruca-cell.service /etc/systemd/system/ruca-cell-health.service /etc/systemd/system/ruca-cell-health.timer
+systemctl daemon-reload
+systemctl enable --now docker.service ruca-cell.service ruca-cell-health.timer

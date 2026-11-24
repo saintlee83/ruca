@@ -114,3 +114,7 @@ Configure each director with `RUCA_RELAY_DIRECTOR_POSTGRES_FILE` pointing to a p
 ```
 
 Use fresh director directories and a new fleet or restore the same routing database from backup. A director with existing SQLite placements refuses a switch. A directory bound to PostgreSQL requires the same cluster on subsequent starts. During a database outage new route lookups return a retryable error. Established cell connections continue. The SQLite import and fenced evacuation commands apply to SQLite directors. Moving credentials between PostgreSQL-routed cells and automatic regional failover remain open.
+
+## Deploy a managed cell on Compute Engine
+
+The ruca OpenTofu configuration provisions one digest-pinned cell with a retained zonal data disk, scoped VM identity and TLS health checks in an operator-selected project, VPC and supported region. [Deployment, upgrade and recovery](../../deploy/gcp/relay-cell/README.md)
