@@ -7,6 +7,7 @@ mod folders;
 mod git_inspection;
 mod hosted_account;
 mod introductions;
+mod jira;
 mod peer_box;
 mod peer_mail;
 mod relay;
@@ -61,6 +62,12 @@ struct Args {
     /// Share terminal state and chat provider names in active registered workspaces.
     #[arg(long)]
     share_activity: bool,
+    /// Canonical HTTPS Jira Cloud site for the explicitly shared issue keys.
+    #[arg(long, requires = "share_jira_issue")]
+    share_jira_site: Option<String>,
+    /// Exact Jira issue key that a runtime client may read. May be repeated.
+    #[arg(long, requires = "share_jira_site")]
+    share_jira_issue: Vec<String>,
     /// Allow runtime clients to query issue and review links attached to registered worktrees.
     #[arg(long)]
     share_references: bool,
@@ -151,6 +158,7 @@ enum Action {
 }
 
 struct Host {
+    jira: Option<jira::Grant>,
     folders: folders::Grants,
     share_host_targets: bool,
     share_host_diagnostics: bool,
@@ -330,20 +338,25 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     };
     let mut upload = files::upload::Session::default();
     let mut streams = terminal_stream::Streams::default();
+    let mut jira = jira::Stream::default();
     let mut tick = tokio::time::interval(Duration::from_millis(120));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         upload.expire();
-        let frame = if streams.active() {
-            tokio::select! {
-                frame = receive(&mut ws, limit) => frame?,
-                _ = tick.tick() => {
-                    streams.poll(&mut ws, &mut channel, &host).await?;
-                    continue;
-                }
+        let frame = tokio::select! {
+            frame = timeout(Duration::from_secs(60), receive(&mut ws, limit)) => frame??,
+            _ = tick.tick(), if streams.active() => {
+                streams.poll(&mut ws, &mut channel, &host).await?;
+                continue;
             }
-        } else {
-            timeout(Duration::from_secs(60), receive(&mut ws, limit)).await??
+            (id,event) = jira.next(), if jira.active() => {
+                let reply = match event {
+                    Ok(value) => json!({"id":id,"ok":true,"_meta":{"runtimeId":host.id},"streaming":true,"result":value}),
+                    Err((code,message)) => json!({"id":id,"ok":false,"_meta":{"runtimeId":host.id},"error":{"code":code,"message":message}}),
+                };
+                timeout(Duration::from_secs(10),send(&mut ws,&mut channel,reply)).await??;
+                continue;
+            }
         };
         let request: Value = serde_json::from_str(&channel.open_text(&frame)?)?;
         ensure!(
@@ -387,6 +400,23 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 .await?;
                 upload = state;
                 result
+            }
+        } else if matches!(
+            method.as_str(),
+            "jira.getIssueStream" | "jira.issueCommentsStream" | "ruca.jira.cancelStream"
+        ) {
+            match &host.jira {
+                Some(grant) if device.is_none() => {
+                    if method == "ruca.jira.cancelStream" {
+                        jira.cancel(&params)
+                    } else {
+                        match jira.start(grant, id, params, method == "jira.issueCommentsStream") {
+                            Ok(()) => continue,
+                            Err(fault) => Err(fault),
+                        }
+                    }
+                }
+                _ => Err(shares::DENIED),
             }
         } else if matches!(
             method.as_str(),
@@ -732,6 +762,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!("terminal.byteCursor.v1"),
                         ]);
                     }
+                    if worker.jira.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("jira.issueReadStream.v1"));
+                    }
                     if !worker.terminal_stops.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -812,6 +848,21 @@ async fn main() -> Result<()> {
         }
         return Ok(());
     }
+    let jira = if let Some(site) = args.share_jira_site.clone() {
+        let keys = args.share_jira_issue.clone();
+        Some(tokio::task::spawn_blocking(move || jira::Grant::open(site, keys)).await??)
+    } else {
+        None
+    };
+    serve_host(args, devices, Store::open_default()?, jira).await
+}
+
+async fn serve_host(
+    args: Args,
+    devices: Devices,
+    store: Store,
+    jira: Option<jira::Grant>,
+) -> Result<()> {
     ensure!(
         args.pairing_file.is_some()
             || args.mobile_pairing_file.is_some()
@@ -825,7 +876,6 @@ async fn main() -> Result<()> {
     let listener = TcpListener::bind(args.listen).await?;
     let addr = listener.local_addr()?;
     let (id, key) = devices.identity()?;
-    let store = Store::open_default()?;
     let folders = folders::Grants::open(&store, args.share_folder)?;
     let files = shares::Shares::open(&store, &args.share_files)?;
     let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;
@@ -851,6 +901,7 @@ async fn main() -> Result<()> {
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
     let terminal_stops = shares::Shares::open(&store, &args.stop_terminals)?;
     let host = Arc::new(Host {
+        jira,
         folders,
         key,
         token: random_token(),

@@ -433,3 +433,25 @@ The CLI prints the accepted byte count and SHA-256 after the host publishes the 
 The client requires the `files.upload.new.v1` capability. `files.saveBegin` accepts `worktree`, `relativePath` and `totalBytes`, returning a connection-bound `saveId`. Send up to 384 KiB of bytes per `files.saveChunk` using `contentBase64` and the exact next byte `offset`. An out-of-order or repeated chunk returns `upload_offset` without appending bytes. `files.saveCommit` checks the total length and accepts an optional lowercase `expectedSha256`; the ruca CLI always sends it. A mismatch leaves the destination untouched. Commit returns `ok`, `bytesWritten` and `sha256`. This implements the create-only subset of the upstream staged-save wire methods and accepts binary data. Replacement with `diskPrecondition` requires a separate contract. [Pinned staged-save parameters](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/filesystem/files-staged-save-params.ts)
 
 Call `files.saveAbort` with the ID to discard accepted bytes. Before commit, disconnection or a host restart discards the private stage. An upload that receives no valid chunk for 60 seconds expires. Restart a transfer from byte zero on a new connection. A disconnect after sending commit may lose the receipt for an already published file. Compare the destination's size and SHA-256 with the source before retrying. A subsequent upload to an existing name returns `already_exists`. If a local process moves the parent during publication, `upload_location_changed` means the host created the file in the opened directory and could no longer verify its original location. Inspect that directory before retrying. An operating-system crash or forced process kill during final publication can leave a private `.orca-create-stage-*` directory beside the destination. The destination becomes visible only after the complete payload has been synced.
+
+### Read an approved Jira issue over runtime pairing
+
+Use a host-local Jira Cloud account configured for the canonical tenant. The host can use its named Jira account selection or the documented `JIRA_SITE`, `JIRA_EMAIL`, `JIRA_API_TOKEN` and optional `JIRA_CLOUD_ID` environment variables.
+
+```sh
+ruca-host --pairing-file /private/owner/runtime.link \
+  --share-jira-site https://example.atlassian.net \
+  --share-jira-issue ENG-123 --share-jira-issue OPS-9
+ruca-remote --pairing-file /private/client/runtime.link jira-stream issue \
+  --site https://example.atlassian.net --key ENG-123
+ruca-remote --pairing-file /private/client/runtime.link jira-stream comments \
+  --site https://example.atlassian.net --key ENG-123 --start 0 --limit 50
+```
+
+All runtime pairings for this host share this allowlist. The default grants no Jira access. Mobile credentials cannot read the resources. Restart the host with the desired issue keys to replace the grant. The remote client can use the same direct, SSH or WSL routes as terminal follow. It needs only the runtime pairing. Jira credentials stay with the host.
+
+`jira.getIssueStream` and `jira.issueCommentsStream` take `key` and optionally `siteId` and `strict`. The single shared site is used when `siteId` is absent. A different site always fails. The comments method accepts the Ruca pagination parameters `startAt` and `maxResults` (1–100, default 50). The host checks the current issue key before sending data. It reads comments by the confirmed numeric issue ID. Provider errors and redirected responses end the request with an RPC error.
+
+Each encrypted reply has the original request ID and an ordered `chunk` or `end` event. The CLI writes the events as JSON lines, with the same REST issue object or comment page and UTF-16 boundaries as local `ruca jira --stream`. Treat the text as incomplete until `end` arrives. This interface returns the Ruca CLI payload. Upstream renderer-specific issue models and attachment media references require additional mapping.
+
+Closing the connection, including stopping the remote CLI, cancels the active Jira fetch. A runtime using a persistent connection may send `ruca.jira.cancelStream` with its own active `requestId`. Its acknowledgement is `{"cancelled":true}` and it does not mark partial data complete. Each connection can have one Jira stream, with four concurrent across the host. Each provider response is bounded to 8 MiB.

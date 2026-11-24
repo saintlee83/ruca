@@ -1,0 +1,260 @@
+//! Runtime-only, per-connection reads of a host-selected Jira Cloud site.
+use crate::shares::{DENIED, Fault, INVALID};
+use anyhow::{Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use orca_workspace::jira::{Jira, stream::Payload};
+use reqwest::{Client, Request};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use tokio::{
+    sync::{Semaphore, mpsc},
+    task::JoinHandle,
+};
+
+const UNAVAILABLE: Fault = (
+    "jira_unavailable",
+    "Could not read the approved Jira resource",
+);
+const BUSY: Fault = (
+    "stream_limit",
+    "A Jira stream is already active or this host is busy",
+);
+
+pub(super) struct Grant {
+    site: String,
+    cloud: Option<String>,
+    issues: BTreeMap<String, Request>,
+    client: Client,
+    capacity: Arc<Semaphore>,
+}
+
+impl Grant {
+    pub(super) fn open(site: String, keys: Vec<String>) -> Result<Self> {
+        ensure!(
+            (1..=128).contains(&keys.len()),
+            "Share 1 to 128 exact Jira issue keys"
+        );
+        let api = Jira::from_env(Some(&site))?;
+        let identity = api.connection();
+        ensure!(
+            identity["site"] == site,
+            "Use the canonical HTTPS Jira site origin"
+        );
+        let client = Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        let mut issues = BTreeMap::new();
+        for key in keys {
+            let (key, request) = api.paired_issue_request(&client, &key)?;
+            ensure!(
+                issues.insert(key, request).is_none(),
+                "Duplicate Jira issue key"
+            );
+        }
+        Ok(Self {
+            site,
+            cloud: identity["cloudId"].as_str().map(str::to_owned),
+            client,
+            issues,
+            capacity: Arc::new(Semaphore::new(4)),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Selection {
+    key: String,
+    site_id: Option<String>,
+    #[serde(rename = "strict")]
+    _strict: Option<bool>,
+    start_at: Option<u32>,
+    max_results: Option<u32>,
+}
+
+async fn get(client: &Client, request: Request) -> Result<Value, Fault> {
+    const MAX: usize = 8 * 1024 * 1024;
+    let authorization = request
+        .headers()
+        .get(reqwest::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Basic "))
+        .ok_or(UNAVAILABLE)?
+        .to_owned();
+    let basic = STANDARD.decode(&authorization).map_err(|_| UNAVAILABLE)?;
+    let token = std::str::from_utf8(&basic)
+        .ok()
+        .and_then(|s| s.split_once(':'))
+        .map(|(_, secret)| secret)
+        .filter(|s| !s.is_empty())
+        .ok_or(UNAVAILABLE)?;
+    let mut response = client.execute(request).await.map_err(|_| UNAVAILABLE)?;
+    if response.status().as_u16() != 200
+        || response.content_length().is_some_and(|n| n > MAX as u64)
+    {
+        return Err(UNAVAILABLE);
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| UNAVAILABLE)? {
+        if chunk.len() > MAX - data.len() {
+            return Err(UNAVAILABLE);
+        }
+        data.extend_from_slice(&chunk);
+    }
+    let value = serde_json::from_slice(&data).map_err(|_| UNAVAILABLE)?;
+    // Jira error messages and credentials reflected in an otherwise valid REST body stay on the host.
+    if contains_secret(&value, token, &authorization) {
+        return Err(UNAVAILABLE);
+    }
+    Ok(value)
+}
+
+fn contains_secret(value: &Value, token: &str, encoded: &str) -> bool {
+    let contains = |text: &str| text.contains(token) || text.contains(encoded);
+    match value {
+        Value::String(s) => contains(s),
+        Value::Array(items) => items.iter().any(|v| contains_secret(v, token, encoded)),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(k, v)| contains(k) || contains_secret(v, token, encoded)),
+        _ => false,
+    }
+}
+
+struct Active {
+    id: String,
+    rx: mpsc::Receiver<Result<Value, Fault>>,
+    handle: JoinHandle<()>,
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Stream(Option<Active>);
+
+impl Stream {
+    pub(super) fn active(&self) -> bool {
+        self.0.is_some()
+    }
+    pub(super) fn start(
+        &mut self,
+        grant: &Grant,
+        id: &str,
+        params: Value,
+        comments: bool,
+    ) -> Result<(), Fault> {
+        let p: Selection = serde_json::from_value(params).map_err(|_| INVALID)?;
+        // strict=false never authorizes fallback to another tenant.
+        if p.site_id
+            .as_ref()
+            .is_some_and(|s| s != &grant.site && Some(s) != grant.cloud.as_ref())
+        {
+            return Err(DENIED);
+        }
+        let key = p.key.to_ascii_uppercase();
+        let template = grant.issues.get(&key).ok_or(DENIED)?;
+        let mut issue = template.try_clone().ok_or(UNAVAILABLE)?;
+        if !comments && (p.start_at.is_some() || p.max_results.is_some())
+            || p.max_results.is_some_and(|n| !(1..=100).contains(&n))
+        {
+            return Err(INVALID);
+        }
+        if self.active() {
+            return Err(BUSY);
+        }
+        let permit = grant
+            .capacity
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| BUSY)?;
+        let page = if comments {
+            Some(template.try_clone().ok_or(UNAVAILABLE)?)
+        } else {
+            None
+        };
+        if comments {
+            issue
+                .url_mut()
+                .query_pairs_mut()
+                .append_pair("fields", "key");
+        }
+        let client = grant.client.clone();
+        let (tx, rx) = mpsc::channel(1);
+        let handle = tokio::spawn(async move {
+            let _permit = permit;
+            let result = async {
+                let mut value = get(&client, issue).await?;
+                if value["key"] != key {
+                    return Err(DENIED);
+                }
+                if let Some(mut request) = page {
+                    let id = value["id"]
+                        .as_str()
+                        .filter(|s| {
+                            !s.is_empty() && s.len() <= 40 && s.bytes().all(|c| c.is_ascii_digit())
+                        })
+                        .ok_or(UNAVAILABLE)?;
+                    // A historical issue key can resolve to a moved issue. Pin comments to the verified numeric identity.
+                    request
+                        .url_mut()
+                        .path_segments_mut()
+                        .map_err(|_| UNAVAILABLE)?
+                        .pop()
+                        .push(id)
+                        .push("comment");
+                    request
+                        .url_mut()
+                        .query_pairs_mut()
+                        .append_pair("startAt", &p.start_at.unwrap_or(0).to_string())
+                        .append_pair("maxResults", &p.max_results.unwrap_or(50).to_string());
+                    value = get(&client, request).await?;
+                    if !value["comments"].is_array() {
+                        return Err(UNAVAILABLE);
+                    }
+                }
+                for chunk in Payload::new(&value).map_err(|_| UNAVAILABLE)? {
+                    tx.send(Ok(json!({"type":"chunk","content":chunk})))
+                        .await
+                        .map_err(|_| UNAVAILABLE)?;
+                }
+                Ok(json!({"type":"end"}))
+            }
+            .await;
+            let _ = tx.send(result).await;
+        });
+        self.0 = Some(Active {
+            id: id.to_owned(),
+            rx,
+            handle,
+        });
+        Ok(())
+    }
+    pub(super) fn cancel(&mut self, params: &Value) -> Result<Value, Fault> {
+        let id = params["requestId"].as_str().ok_or(INVALID)?;
+        if self.0.as_ref().is_none_or(|s| s.id != id) {
+            return Err(DENIED);
+        }
+        self.0 = None;
+        Ok(json!({"cancelled":true}))
+    }
+    pub(super) async fn next(&mut self) -> (String, Result<Value, Fault>) {
+        let active = self.0.as_mut().expect("active Jira stream");
+        let event = active.rx.recv().await.unwrap_or(Err(UNAVAILABLE));
+        let id = active.id.clone();
+        if !event.as_ref().is_ok_and(|v| v["type"] != "end") {
+            self.0 = None;
+        }
+        (id, event)
+    }
+}
+
+#[cfg(test)]
+mod tests;

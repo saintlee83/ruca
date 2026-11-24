@@ -17,6 +17,34 @@ fn link(wire: &Value) -> String {
     )
 }
 
+async fn accept_request(
+    listener: &TcpListener,
+    host: &KeyPair,
+) -> Result<(
+    tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    orca_transport::paired::Session,
+    Value,
+)> {
+    let mut ws = accept_async(listener.accept().await?.0).await?;
+    let hello = ws.next().await.unwrap()?.into_text()?;
+    let (ready, mut channel) =
+        accept_hello(&serde_json::from_str(&hello)?, host, Transport::Direct)?;
+    ws.send(Message::text(ready.to_string())).await?;
+    let cipher = ws.next().await.unwrap()?.into_text()?;
+    let auth: Value = serde_json::from_str(&channel.open_text(&cipher)?)?;
+    let hash = channel.transcript_hash_base64();
+    assert_eq!(
+        auth,
+        json!({"v":2,"type":"e2ee_auth","transcriptHashB64":hash,"deviceToken":"test-only","clientCapabilities":["caller.orca-cli.v1"]})
+    );
+    let ok = json!({"v":2,"type":"e2ee_authenticated","transcriptHashB64":hash});
+    ws.send(Message::text(channel.seal_text(&ok.to_string())?))
+        .await?;
+    let cipher = ws.next().await.unwrap()?.into_text()?;
+    let request: Value = serde_json::from_str(&channel.open_text(&cipher)?)?;
+    Ok((ws, channel, request))
+}
+
 #[tokio::test]
 async fn authenticated_runtime_query_checks_the_transcript_and_correlates_replies() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -26,23 +54,7 @@ async fn authenticated_runtime_query_checks_the_transcript_and_correlates_replie
         "publicKeyB64":STANDARD.encode(host.public_key.as_bytes()),"deviceToken":"test-only"}),
     );
     let peer = tokio::spawn(async move {
-        let mut ws = accept_async(listener.accept().await?.0).await?;
-        let hello = ws.next().await.unwrap()?.into_text()?;
-        let (ready, mut channel) =
-            accept_hello(&serde_json::from_str(&hello)?, &host, Transport::Direct)?;
-        ws.send(Message::text(ready.to_string())).await?;
-        let cipher = ws.next().await.unwrap()?.into_text()?;
-        let auth: Value = serde_json::from_str(&channel.open_text(&cipher)?)?;
-        let hash = channel.transcript_hash_base64();
-        assert_eq!(
-            auth,
-            json!({"v":2,"type":"e2ee_auth","transcriptHashB64":hash,"deviceToken":"test-only","clientCapabilities":["caller.orca-cli.v1"]})
-        );
-        let ok = json!({"v":2,"type":"e2ee_authenticated","transcriptHashB64":hash});
-        ws.send(Message::text(channel.seal_text(&ok.to_string())?))
-            .await?;
-        let cipher = ws.next().await.unwrap()?.into_text()?;
-        let request: Value = serde_json::from_str(&channel.open_text(&cipher)?)?;
+        let (mut ws, mut channel, request) = accept_request(&listener, &host).await?;
         assert_eq!(request["method"], "repo.list");
         assert_eq!(request["deviceToken"], "test-only");
         let response = json!({"id":request["id"],"ok":true,"result":{"repos":[]},"_meta":{"runtimeId":"test-host"}});
@@ -96,4 +108,88 @@ fn mobile_relay_parser_rejects_duplicate_route_and_credential_fields() {
         let duplicate = wire.replacen(&field, &format!("{field}\"ignored\",{field}"), 1);
         assert!(prepare(&duplicate).is_err(), "accepted duplicate {key}");
     }
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[tokio::test]
+async fn jira_cli_outputs_only_correlated_events_and_fails_on_incomplete_transfers() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let host = KeyPair::generate();
+    let wire = json!({"v":2,"scope":"runtime","endpoint":format!("ws://{}",listener.local_addr()?),"publicKeyB64":STANDARD.encode(host.public_key.as_bytes()),"deviceToken":"test-only"});
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("runtime.link");
+    std::fs::write(&file, link(&wire))?;
+    for mode in [
+        "complete",
+        "truncated",
+        "uncorrelated",
+        "end-first",
+        "oversize",
+    ] {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_ruca-remote"));
+        let cli = cmd
+            .arg("--pairing-file")
+            .arg(&file)
+            .args([
+                "jira-stream",
+                "comments",
+                "--site",
+                "https://fixture.atlassian.net",
+                "--key",
+                "ENG-7",
+                "--start",
+                "5",
+                "--limit",
+                "9",
+            ])
+            .output();
+        let peer = async {
+            let (mut ws, mut channel, p) = accept_request(&listener, &host).await?;
+            assert_eq!(p["method"], "jira.issueCommentsStream");
+            assert_eq!(
+                p["params"],
+                json!({"key":"ENG-7","siteId":"https://fixture.atlassian.net","strict":true,"startAt":5,"maxResults":9})
+            );
+            let chunk = json!({"type":"chunk","content":"{\"comment\":\"🌱\"}"});
+            let end = json!({"type":"end"});
+            let events = match mode {
+                "complete" => vec![chunk, end],
+                "truncated" | "uncorrelated" => vec![chunk],
+                "oversize" => vec![json!({"type":"chunk","content":"🌱".repeat(131073)})],
+                _ => vec![end],
+            };
+            for event in events {
+                let id = if mode == "uncorrelated" {
+                    json!("other-id")
+                } else {
+                    p["id"].clone()
+                };
+                let reply = json!({"id":id,"ok":true,"_meta":{"runtimeId":"test-host"},"streaming":true,"result":event});
+                ws.send(Message::text(channel.seal_text(&reply.to_string())?))
+                    .await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let (output, done) = tokio::join!(cli, peer);
+        done?;
+        let output = output?;
+        assert_eq!(
+            output.status.success(),
+            mode == "complete",
+            "{mode}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let events = std::str::from_utf8(&output.stdout)?
+            .lines()
+            .map(serde_json::from_str::<Value>)
+            .collect::<Result<Vec<_>, _>>()?;
+        let kinds: Vec<_> = events.iter().map(|v| v["type"].as_str().unwrap()).collect();
+        let expected = match mode {
+            "complete" => vec!["chunk", "end"],
+            "truncated" => vec!["chunk"],
+            _ => vec![],
+        };
+        assert_eq!(kinds, expected, "{mode}");
+    }
+    Ok(())
 }

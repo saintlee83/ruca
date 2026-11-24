@@ -384,30 +384,11 @@ pub fn run(store: &orca_workspace::Store, options: Options, as_json: bool) -> io
 
 /// Jira clients reassemble UTF-16-sized content chunks before parsing the inner JSON.
 fn write_payload(value: &Value, out: &mut impl Write) -> io::Result<()> {
-    const CHUNK: usize = 256 * 1024;
-    const MAX: usize = 32 * 1024 * 1024;
-    let text = serde_json::to_string(value)?;
-    if text.encode_utf16().count() > MAX {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Jira payload exceeded the transfer limit",
-        ));
-    }
-    let mut emit = |content: &str| -> io::Result<()> {
-        serde_json::to_writer(&mut *out, &json!({"type":"chunk","content":content}))?;
+    for chunk in orca_workspace::jira::stream::Payload::new(value)? {
+        serde_json::to_writer(&mut *out, &json!({"type":"chunk","content":chunk}))?;
         out.write_all(b"\n")?;
-        out.flush()
-    };
-    let (mut start, mut used) = (0, 0);
-    for (offset, ch) in text.char_indices() {
-        if used + ch.len_utf16() > CHUNK {
-            emit(&text[start..offset])?;
-            start = offset;
-            used = 0;
-        }
-        used += ch.len_utf16();
+        out.flush()?;
     }
-    emit(&text[start..])?;
     out.write_all(b"{\"type\":\"end\"}\n")?;
     out.flush()
 }

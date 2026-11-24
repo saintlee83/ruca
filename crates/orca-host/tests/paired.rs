@@ -1521,3 +1521,44 @@ async fn exact_stop_only_terminates_the_expected_shared_pty_and_keeps_history() 
 }
 #[path = "paired/folder_workspaces.rs"]
 mod folder_workspaces;
+
+#[tokio::test]
+async fn jira_host_flags_bind_the_selected_account_and_the_exact_issue_list_before_serving()
+-> Result<()> {
+    use orca_remote::{
+        jira_stream::{self, Read},
+        terminal_follow::Route,
+    };
+    let temp = tempdir()?;
+    let home = temp.path();
+    let runtime = home.join("runtime");
+    let site = "https://fixture.atlassian.net";
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    command
+        .current_dir(home)
+        .env("JIRA_SITE", site)
+        .env("JIRA_EMAIL", "host@example.invalid")
+        .env("JIRA_API_TOKEN", "test-pinned-account-token")
+        .env_remove("JIRA_CLOUD_ID")
+        .args(["--share-jira-site", site, "--share-jira-issue", "ENG-42"]);
+    let host = start_command(command, home, "127.0.0.1:0", &runtime, None, &[])?;
+    let offer = || Offer::read_file(&runtime);
+    let status = inspect(offer()?, Query::Status).await?;
+    assert!(
+        status["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("jira.issueReadStream.v1"))
+    );
+    for (tenant, key) in [("https://wrong.atlassian.net", "ENG-42"), (site, "ENG-43")] {
+        let err = jira_stream::read(offer()?, Route::Direct, tenant, key, Read::Issue, |_| {
+            anyhow::bail!("unexpected Jira payload")
+        })
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("permission_denied"));
+        assert!(!err.to_string().contains("test-pinned-account-token"));
+    }
+    drop(host);
+    Ok(())
+}

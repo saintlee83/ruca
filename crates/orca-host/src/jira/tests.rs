@@ -1,0 +1,348 @@
+use super::*;
+use crate::{Args, Devices, serve_host};
+use anyhow::{Context, bail};
+use clap::Parser;
+use futures_util::{SinkExt, StreamExt};
+use orca_remote::{
+    MobileProfile, Offer,
+    jira_stream::{self, Read},
+    terminal_follow::Route,
+};
+use orca_transport::{
+    offer::ParsedOffer,
+    paired::{ClientHandshake, Session, Transport},
+};
+use orca_workspace::Store;
+use std::{fs, path::Path};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, TcpStream},
+    time::timeout,
+};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
+
+const SITE: &str = "https://fixture.atlassian.net";
+const TOKEN: &str = "private-host-token-canary";
+const KEY: &str = "ENG-7";
+
+struct Peer {
+    ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    channel: Session,
+    token: String,
+}
+impl Peer {
+    async fn open(link: &str, scope: &str) -> Result<Self> {
+        let o = ParsedOffer::<Value>::read_for(link.as_bytes(), scope)?;
+        let (mut ws, _) = tokio_tungstenite::connect_async(o.endpoint.as_str()).await?;
+        let handshake = ClientHandshake::start(o.key, Transport::Direct)?;
+        ws.send(Message::text(handshake.hello().to_string()))
+            .await?;
+        let ready = ws.next().await.context("closed before ready")??;
+        let mut channel = handshake.accept_ready(&serde_json::from_str(ready.to_text()?)?)?;
+        ws.send(Message::text(
+            channel.seal_token_auth(&o.token, scope == "runtime")?,
+        ))
+        .await?;
+        channel.accept_token_auth(ws.next().await.context("closed before auth")??.to_text()?)?;
+        Ok(Self {
+            ws,
+            channel,
+            token: o.token,
+        })
+    }
+    async fn send(&mut self, id: &str, method: &str, params: Value) -> Result<()> {
+        let p = orca_transport::catalog::rpc_request(id, method, &self.token, Some(params));
+        self.ws
+            .send(Message::text(self.channel.seal_text(&p.to_string())?))
+            .await?;
+        Ok(())
+    }
+    async fn recv(&mut self) -> Result<Value> {
+        let text = timeout(Duration::from_secs(4), self.ws.next())
+            .await?
+            .context("early EOF")??;
+        let decoded = self.channel.open_text(text.to_text()?)?;
+        ensure!(!decoded.contains(TOKEN), "credential reached peer");
+        Ok(serde_json::from_str(&decoded)?)
+    }
+}
+async fn host(
+    dir: &Path,
+    grant: Option<Grant>,
+) -> Result<(String, String, JoinHandle<Result<()>>)> {
+    libsodium_rs::ensure_init()?;
+    fs::create_dir_all(dir)?;
+    let runtime = dir.join("link");
+    let mobile = dir.join("mobile");
+    let args = Args::try_parse_from([
+        "ruca-host",
+        "--pairing-file",
+        runtime.to_str().unwrap(),
+        "--mobile-pairing-file",
+        mobile.to_str().unwrap(),
+    ])?;
+    let task = tokio::spawn(serve_host(
+        args,
+        Devices::open(None)?,
+        Store::new(dir.to_owned()),
+        grant,
+    ));
+    timeout(Duration::from_secs(4), async {
+        while !mobile.is_file() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    Ok((
+        fs::read_to_string(runtime)?,
+        fs::read_to_string(mobile)?,
+        task,
+    ))
+}
+async fn provider(listener: &TcpListener, target: &str) -> Result<TcpStream> {
+    let (socket, _) = timeout(Duration::from_secs(4), listener.accept()).await??;
+    let mut reader = BufReader::new(socket);
+    let mut line = String::new();
+    reader.read_line(&mut line).await?;
+    ensure!(
+        line == format!("GET /rest/api/3/{target} HTTP/1.1\r\n"),
+        "unexpected request {line}"
+    );
+    let expected = format!(
+        "Basic {}",
+        STANDARD.encode(format!("host@example.invalid:{TOKEN}"))
+    );
+    let mut authenticated = false;
+    loop {
+        line.clear();
+        ensure!(reader.read_line(&mut line).await? > 0, "truncated request");
+        if line == "\r\n" {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':')
+            && k.eq_ignore_ascii_case("authorization")
+        {
+            authenticated = v.trim() == expected;
+        }
+    }
+    ensure!(authenticated, "missing host-only credential");
+    Ok(reader.into_inner())
+}
+async fn reply(mut socket: TcpStream, value: &Value) -> Result<()> {
+    let body = serde_json::to_vec(value)?;
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    socket.write_all(head.as_bytes()).await?;
+    socket.write_all(&body).await?;
+    Ok(())
+}
+fn grant(listener: &TcpListener) -> Result<Grant> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let issue = client
+        .get(format!(
+            "http://{}/rest/api/3/issue/{KEY}",
+            listener.local_addr()?
+        ))
+        .basic_auth("host@example.invalid", Some(TOKEN))
+        .build()?;
+    Ok(Grant {
+        site: SITE.into(),
+        cloud: None,
+        issues: BTreeMap::from([(KEY.to_owned(), issue)]),
+        client,
+        capacity: Arc::new(Semaphore::new(4)),
+    })
+}
+
+#[tokio::test]
+async fn encrypted_scoped_jira_reads_preserve_chunk_order_and_host_credentials() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let service = TcpListener::bind("127.0.0.1:0").await?;
+    let (link, invite, serving) =
+        host(&temp.path().join("allowed"), Some(grant(&service)?)).await?;
+    let mut peer = Peer::open(&link, "runtime").await?;
+    let mobile = MobileProfile::prepare(&invite)?.finish().await?;
+    let code = serde_json::to_value(mobile)?;
+    let mut mobile = Peer::open(code["code"].as_str().unwrap(), "mobile").await?;
+    let params = json!({"key":KEY,"siteId":SITE});
+    mobile
+        .send("m", "jira.getIssueStream", params.clone())
+        .await?;
+    assert_eq!(mobile.recv().await?["error"]["code"], "permission_denied");
+    let (closed, _, default_host) = host(&temp.path().join("default"), None).await?;
+    let mut closed = Peer::open(&closed, "runtime").await?;
+    closed
+        .send("x", "jira.getIssueStream", params.clone())
+        .await?;
+    assert_eq!(closed.recv().await?["error"]["code"], "permission_denied");
+    for p in [
+        json!({"siteId":"elsewhere","key":KEY}),
+        json!({"key":"OTHER-22"}),
+        json!({"key":"../ENG-7"}),
+    ] {
+        peer.send("denied", "jira.getIssueStream", p).await?;
+        assert_eq!(peer.recv().await?["error"]["code"], "permission_denied");
+    }
+    // Nothing above may reach the provider.
+    assert!(
+        timeout(Duration::from_millis(50), service.accept())
+            .await
+            .is_err()
+    );
+    let value = json!({"id":"77","key":KEY,"details":"가".repeat(256*1024-15)+"🌱🚀끝"});
+    let read = || Offer::read(link.as_bytes()).unwrap();
+    let mut chunks = Vec::new();
+    let (done, wire) = tokio::join!(
+        jira_stream::read(read(), Route::Direct, SITE, KEY, Read::Issue, |event| {
+            chunks.push(event);
+            Ok(())
+        }),
+        async { reply(provider(&service, "issue/ENG-7").await?, &value).await }
+    );
+    done?;
+    wire?;
+    let expected = Payload::new(&value)?
+        .map(|c| json!({"type":"chunk","content":c}))
+        .chain([json!({"type":"end"})])
+        .collect::<Vec<_>>();
+    assert_eq!(chunks.len(), 3);
+    assert_eq!(chunks, expected);
+    let page = json!({"comments":[{"body":"한글 🌱"}],"startAt":2});
+    chunks.clear();
+    let (done, wire) = tokio::join!(
+        jira_stream::read(
+            read(),
+            Route::Direct,
+            SITE,
+            KEY,
+            Read::Comments { start: 2, limit: 9 },
+            |v| {
+                chunks.push(v);
+                Ok(())
+            }
+        ),
+        async {
+            reply(
+                provider(&service, "issue/ENG-7?fields=key").await?,
+                &json!({"key":KEY,"id":"77"}),
+            )
+            .await?;
+            reply(
+                provider(&service, "issue/77/comment?startAt=2&maxResults=9").await?,
+                &page,
+            )
+            .await
+        }
+    );
+    done?;
+    wire?;
+    assert_eq!(
+        serde_json::from_str::<Value>(chunks[0]["content"].as_str().unwrap())?,
+        page
+    );
+    assert_eq!(chunks[1], json!({"type":"end"}));
+    peer.send("moved", "jira.issueCommentsStream", params.clone())
+        .await?;
+    reply(
+        provider(&service, "issue/ENG-7?fields=key").await?,
+        &json!({"key":"OTHER-7","id":"77"}),
+    )
+    .await?;
+    assert_eq!(peer.recv().await?["error"]["code"], "permission_denied");
+    for body in [
+        json!({"key":KEY,"description":TOKEN}),
+        json!({"key":KEY,"nested":{TOKEN:"reflected"}}),
+    ] {
+        peer.send("redact", "jira.getIssueStream", params.clone())
+            .await?;
+        reply(provider(&service, "issue/ENG-7").await?, &body).await?;
+        assert_eq!(peer.recv().await?["error"]["code"], "jira_unavailable");
+    }
+    assert!(
+        timeout(Duration::from_millis(50), service.accept())
+            .await
+            .is_err()
+    );
+    serving.abort();
+    default_host.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_or_dropping_a_paired_read_closes_the_pending_provider_request() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let service = TcpListener::bind("127.0.0.1:0").await?;
+    let (link, _, server) = host(temp.path(), Some(grant(&service)?)).await?;
+    let mut first = Peer::open(&link, "runtime").await?;
+    let mut other = Peer::open(&link, "runtime").await?;
+    let p = json!({"key":KEY,"siteId":SITE});
+    first
+        .send("owner", "jira.getIssueStream", p.clone())
+        .await?;
+    let mut slow = provider(&service, "issue/ENG-7").await?;
+    other
+        .send(
+            "wrong",
+            "ruca.jira.cancelStream",
+            json!({"requestId":"owner"}),
+        )
+        .await?;
+    assert_eq!(other.recv().await?["error"]["code"], "permission_denied");
+    first.send("busy", "jira.getIssueStream", p.clone()).await?;
+    assert_eq!(first.recv().await?["error"]["code"], "stream_limit");
+    first
+        .send(
+            "cancel",
+            "ruca.jira.cancelStream",
+            json!({"requestId":"owner"}),
+        )
+        .await?;
+    assert_eq!(first.recv().await?["result"]["cancelled"], true);
+    let mut byte = [0u8; 1];
+    assert_eq!(
+        timeout(Duration::from_secs(4), slow.read(&mut byte)).await??,
+        0
+    );
+    first
+        .send("early", "jira.getIssueStream", p.clone())
+        .await?;
+    let mut slow = provider(&service, "issue/ENG-7").await?;
+    drop(first);
+    assert_eq!(
+        timeout(Duration::from_secs(4), slow.read(&mut byte)).await??,
+        0
+    );
+    other.send("truncated", "jira.getIssueStream", p).await?;
+    let mut truncated = provider(&service, "issue/ENG-7").await?;
+    truncated
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 120\r\nConnection: close\r\n\r\n{")
+        .await?;
+    drop(truncated);
+    assert_eq!(other.recv().await?["error"]["code"], "jira_unavailable");
+    let offer = Offer::read(link.as_bytes())?;
+    let mut seen = 0;
+    let (r, w) = tokio::join!(
+        jira_stream::read(offer, Route::Direct, SITE, KEY, Read::Issue, |_| {
+            seen += 1;
+            bail!("consumer closed")
+        }),
+        async {
+            reply(
+                provider(&service, "issue/ENG-7").await?,
+                &json!({"key":KEY,"id":"77","title":"ok"}),
+            )
+            .await
+        }
+    );
+    w?;
+    assert!(r.is_err());
+    assert_eq!(seen, 1);
+    server.abort();
+    Ok(())
+}

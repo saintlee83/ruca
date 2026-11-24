@@ -3,6 +3,8 @@
 mod folder_args;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub use folder_args::FolderPathArgs;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod jira_stream;
 mod mobile;
 mod offer;
 pub mod relay;

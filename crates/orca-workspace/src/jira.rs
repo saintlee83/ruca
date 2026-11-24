@@ -1,4 +1,5 @@
 //! Single-site Jira Cloud REST v3 client. All authenticated requests use a pinned API origin.
+pub mod stream;
 use crate::{api, invalid};
 use reqwest::{
     Method, Url,

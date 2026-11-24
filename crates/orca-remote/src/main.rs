@@ -63,6 +63,20 @@ impl TransferFile {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Stream one approved Jira issue or comment page as chunk/end JSON lines.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    JiraStream {
+        #[arg(value_parser=["issue","comments"])]
+        resource: String,
+        #[arg(long)]
+        site: String,
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        start: Option<u32>,
+        #[arg(long,value_parser=clap::value_parser!(u32).range(1..=100))]
+        limit: Option<u32>,
+    },
     /// Inspect published snapshots in an explicitly shared worktree.
     Artifact(artifact_cli::Options),
     /// List the current Windows account's registered WSL distributions.
@@ -537,6 +551,18 @@ async fn run(cli: Cli) -> Result<bool> {
         }
     };
 
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let route = || {
+        use orca_remote::terminal_follow::Route;
+        if let Some(alias) = cli.ssh.as_deref() {
+            Route::Ssh(alias)
+        } else if let Some(distro) = cli.wsl.as_deref() {
+            Route::Wsl(distro)
+        } else {
+            Route::Direct
+        }
+    };
+
     use orca_remote::GitOperation;
     let request = match cli.query {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -546,19 +572,13 @@ async fn run(cli: Cli) -> Result<bool> {
             input,
             sha256,
         } => {
-            use orca_remote::terminal_follow::Route;
             anyhow::ensure!(
                 !cli.relay_mobile,
                 "Uploading a file requires a runtime pairing"
             );
-            let route = match (cli.ssh.as_deref(), cli.wsl.as_deref()) {
-                (Some(alias), _) => Route::Ssh(alias),
-                (_, Some(distro)) => Route::Wsl(distro),
-                _ => Route::Direct,
-            };
             let reply = orca_remote::upload::create(
                 runtime_offer()?,
-                route,
+                route(),
                 &worktree,
                 &path,
                 &input,
@@ -567,6 +587,38 @@ async fn run(cli: Cli) -> Result<bool> {
             .await?;
             serde_json::to_writer_pretty(io::stdout().lock(), &reply)?;
             println!();
+            return Ok(true);
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::JiraStream {
+            resource,
+            site,
+            key,
+            start,
+            limit,
+        } => {
+            use orca_remote::jira_stream::{self, Read};
+            use std::io::Write;
+            anyhow::ensure!(!cli.relay_mobile, "Jira reads require runtime pairing");
+            let kind = if resource == "comments" {
+                Read::Comments {
+                    start: start.unwrap_or(0),
+                    limit: limit.unwrap_or(50),
+                }
+            } else {
+                anyhow::ensure!(
+                    start.is_none() && limit.is_none(),
+                    "Only comments have pagination"
+                );
+                Read::Issue
+            };
+            let mut out = io::stdout().lock();
+            jira_stream::read(runtime_offer()?, route(), &site, &key, kind, |event| {
+                writeln!(out, "{event}")?;
+                out.flush()?;
+                Ok(())
+            })
+            .await?;
             return Ok(true);
         }
         Action::Artifact(options) => options.request(),
@@ -580,23 +632,16 @@ async fn run(cli: Cli) -> Result<bool> {
             reconnect,
             after_byte,
         } => {
-            use orca_remote::terminal_follow::{Route, follow_from};
+            use orca_remote::terminal_follow::follow_from;
             use std::io::Write;
             anyhow::ensure!(
                 !cli.relay_mobile,
                 "Terminal output requires a runtime pairing"
             );
-            let route = if let Some(alias) = cli.ssh.as_deref() {
-                Route::Ssh(alias)
-            } else if let Some(distro) = cli.wsl.as_deref() {
-                Route::Wsl(distro)
-            } else {
-                Route::Direct
-            };
             let mut output = io::stdout().lock();
             follow_from(
                 runtime_offer()?,
-                route,
+                route(),
                 terminal,
                 reconnect,
                 after_byte,
