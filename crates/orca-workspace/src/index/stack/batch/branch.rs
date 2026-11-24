@@ -63,7 +63,8 @@ impl Grant {
             .map(str::to_owned);
         Ok((parent, default))
     }
-    fn branch_list(&self, b: &BranchIdentity<'_>, merged: bool) -> io::Result<Value> {
+    fn branch_list(&self, b: &BranchIdentity<'_>, state: &str, page: u8) -> io::Result<Value> {
+        let page = page.to_string();
         match &self.0 {
             Forge::Github(a) => {
                 let owner = b
@@ -76,7 +77,8 @@ impl Grant {
                     &["pulls"],
                     &[
                         ("head", &format!("{owner}:{}", b.name)),
-                        ("state", if merged { "closed" } else { "open" }),
+                        ("state", state),
+                        ("page", &page),
                         ("sort", "updated"),
                         ("direction", "desc"),
                         ("per_page", "30"),
@@ -84,18 +86,62 @@ impl Grant {
                     None,
                 )
             }
-            Forge::Gitlab(a) => a.get(
-                &["merge_requests"],
-                &[
+            Forge::Gitlab(a) => {
+                let id = b.source_id.to_string();
+                let mut q = vec![
                     ("source_branch", b.name),
-                    ("state", if merged { "all" } else { "opened" }),
+                    ("state", state),
                     ("scope", "all"),
                     ("order_by", "updated_at"),
                     ("sort", "desc"),
                     ("per_page", "30"),
-                ],
-            ),
+                    ("page", &page),
+                    ("source_project_id", &id),
+                ];
+                match a.get(&["merge_requests"], &q) {
+                    Err(e)
+                        if e.get_ref()
+                            .and_then(|e| e.downcast_ref::<crate::gitlab::HttpFailure>())
+                            .is_some_and(|e| e.0 == 400) =>
+                    {
+                        q.pop();
+                        a.get(&["merge_requests"], &q)
+                    }
+                    result => result,
+                }
+            }
         }
+    }
+    fn candidate(
+        &self,
+        b: &BranchIdentity<'_>,
+        state: &str,
+        inactive: bool,
+    ) -> io::Result<Option<u64>> {
+        let mut selected = None;
+        for index in 1..=10 {
+            b.check_time()?;
+            let rows = self.branch_list(b, state, index)?;
+            let rows = rows
+                .as_array()
+                .filter(|v| v.len() <= 30)
+                .ok_or_else(|| invalid("Invalid branch review page"))?;
+            for row in rows.iter().filter(|v| self.belongs(v, b)) {
+                let n = self.review_number(row)?;
+                if inactive {
+                    return Ok(Some(n));
+                }
+                if selected.replace(n).is_some() {
+                    return Err(invalid(
+                        "More than one active review matches this source branch",
+                    ));
+                }
+            }
+            if rows.len() < 30 {
+                return Ok(selected);
+            }
+        }
+        Err(invalid("Branch discovery exceeded its bounded page limit"))
     }
     fn branch_detail(&self, number: u64) -> io::Result<Option<Value>> {
         let n = number.to_string();
@@ -350,7 +396,13 @@ impl Grant {
                 None => Ok(Value::Null),
             };
         }
-        for merged in [false, true] {
+        let phases: &[&str] = if self.provider() == "github" {
+            &["open", "closed"]
+        } else {
+            &["opened", "locked", "all"]
+        };
+        for &state in phases {
+            let merged = matches!(state, "closed" | "all");
             if merged
                 && let Some(n) = hints.fallback
                 && let Some(v) = detail(n, false)?
@@ -359,19 +411,7 @@ impl Grant {
                 return Ok(v);
             }
             b.check_time()?;
-            let rows = self.branch_list(b, merged)?;
-            let rows = rows
-                .as_array()
-                .filter(|v| v.len() <= 30)
-                .ok_or_else(|| invalid("Invalid branch review page"))?;
-            let mut hits = rows.iter().filter(|v| self.belongs(v, b));
-            if let Some(row) = hits.next() {
-                if !merged && hits.next().is_some() {
-                    return Err(invalid(
-                        "More than one open review matches this source branch",
-                    ));
-                }
-                let n = self.review_number(row)?;
+            if let Some(n) = self.candidate(b, state, merged)? {
                 let Some(mut v) = detail(n, true)? else {
                     return Err(invalid("Review changed during lookup"));
                 };
@@ -400,11 +440,6 @@ impl Grant {
                     return Err(invalid("Open review changed state"));
                 }
                 return Ok(v);
-            }
-            if rows.len() == 30 {
-                return Err(invalid(
-                    "The branch discovery page did not establish absence",
-                ));
             }
         }
         Ok(Value::Null)
