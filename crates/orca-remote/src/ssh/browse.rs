@@ -147,7 +147,7 @@ pub async fn browse(alias: &str, path: &str, windows: bool) -> Result<Listing> {
     }
     let mut line = path.as_bytes().to_vec();
     line.push(b'\n');
-    let output=capture(ssh, &line).await.context("Could not list the SSH directory; check the host key, login, path and remote operating system")?;
+    let output=capture(ssh, &line, std::time::Duration::from_secs(15)).await.context("Could not list the SSH directory; check the host key, login, path and remote operating system")?;
     parse(&output, windows)
 }
 

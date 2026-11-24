@@ -118,11 +118,11 @@ fn fixed_command(alias: &str) -> Result<Command> {
     Ok(ssh)
 }
 
-async fn capture(mut ssh: Command, input: &[u8]) -> Result<Vec<u8>> {
+async fn capture(mut ssh: Command, input: &[u8], budget: Duration) -> Result<Vec<u8>> {
     use std::process::Stdio;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     const MAX: u64 = 1024 * 1024;
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(budget, async {
         let mut child = ssh
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -160,7 +160,7 @@ pub async fn scan_group(alias: &str, path: &str) -> Result<orca_workspace::group
     );
     let mut ssh = fixed_command(alias)?;
     ssh.args(["ruca", "--json", "project", "group", "scan", "--path-stdin"]);
-    let out=capture(ssh,&serde_json::to_vec(path)?).await
+    let out=capture(ssh,&serde_json::to_vec(path)?,Duration::from_secs(15)).await
         .context("Check the SSH host key and login, remote directory and installed ruca CLI with --path-stdin support")?;
     #[derive(serde::Deserialize)]
     struct Reply {
@@ -200,7 +200,7 @@ pub async fn import_group(
         "import",
         "--request-stdin",
     ]);
-    let out = capture(ssh, &input).await.context(
+    let out = capture(ssh, &input, Duration::from_secs(60)).await.context(
         "Check the SSH host key and login, selected scan results and remote ruca import support",
     )?;
     #[derive(serde::Deserialize)]
