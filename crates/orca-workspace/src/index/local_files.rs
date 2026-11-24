@@ -311,8 +311,8 @@ fn disposable(name: &str, dir: bool) -> bool {
     }
 }
 struct Budget<'a> {
-    worktree: &'a Path,
-    primary: Option<&'a Path>,
+    worktree: (&'a Path, &'a Dir),
+    primary: Option<(&'a Path, &'a Dir)>,
     entries: usize,
     bytes: u64,
     end: Instant,
@@ -404,18 +404,18 @@ fn at_risk(
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
         Err(e) => return Err(e),
     };
-    if link(&other_meta) {
-        // A direct link back to the very file being removed cannot be a surviving copy.
-        // Compare the link text without dereferencing unapproved targets or shortening symlink/.. paths.
+    let (resolved, copy_name, other_meta) = if link(&other_meta) {
         let target = other.read_link_contents(name)?;
+        let primary = budget
+            .primary
+            .ok_or_else(|| invalid("Missing primary checkout"))?;
         let mut absolute = if target.is_absolute() {
             PathBuf::new()
         } else {
-            budget
-                .primary
-                .ok_or_else(|| invalid("Missing primary checkout"))?
-                .join(relative.parent().unwrap_or(Path::new("")))
+            primary.0.join(relative.parent().unwrap_or(Path::new("")))
         };
+        // Only simplify leading parent components of a relative target. A later "link/.."
+        // cannot be interpreted without consulting an unknown filesystem location.
         let mut normal = false;
         for part in target.components() {
             match part {
@@ -430,11 +430,51 @@ fn at_risk(
                 _ => absolute.push(part),
             }
         }
-        if absolute == budget.worktree.join(relative) {
+        let (root, target, lost) = if let Ok(rel) = absolute.strip_prefix(budget.worktree.0) {
+            (budget.worktree.1, rel, true)
+        } else if let Ok(rel) = absolute.strip_prefix(primary.0) {
+            (primary.1, rel, false)
+        } else {
+            return Err(invalid("Main checkout link is outside the two checkouts"));
+        };
+        let parts = components(target)?;
+        let (leaf, parents) = parts
+            .split_last()
+            .ok_or_else(|| invalid("Invalid main checkout link"))?;
+        let mut parent = root.try_clone()?;
+        for part in parents {
+            budget.charge()?;
+            parent = match real_dir(&parent, part) {
+                Ok(d) => d,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    return Ok(true);
+                }
+                Err(e) => return Err(e),
+            };
+            if !allowed(&parent)? || child_root(&parent)? {
+                return Err(invalid("Main checkout link enters a protected directory"));
+            }
+        }
+        let meta = match parent.symlink_metadata(leaf) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(e),
+        };
+        if link(&meta) {
+            return Err(invalid("Unverified chain of main checkout links"));
+        }
+        if lost || !meta.is_file() {
             return Ok(true);
         }
-        return Err(invalid("Unverified main checkout link"));
-    }
+        (Some(parent), (*leaf).to_owned(), meta)
+    } else {
+        (None, name.to_owned(), other_meta)
+    };
     if !other_meta.is_file() || other_meta.len() != m.len() {
         return Ok(true);
     }
@@ -443,7 +483,8 @@ fn at_risk(
         return Err(invalid("Content comparison limit reached"));
     }
     budget.bytes -= 2 * size;
-    Ok(small_file(dir, name, size)? != small_file(other, name, size)?)
+    Ok(small_file(dir, name, size)?
+        != small_file(resolved.as_ref().unwrap_or(other), &copy_name, size)?)
 }
 
 pub fn at_risk_files(worktree: &Path, main: Option<&Path>) -> io::Result<AtRisk> {
@@ -482,8 +523,8 @@ pub fn at_risk_entries<'a>(
 ) -> io::Result<AtRisk> {
     let mut found = Vec::new();
     let mut budget = Budget {
-        worktree,
-        primary: main.map(|(p, _)| p),
+        worktree: (worktree, root),
+        primary: main,
         entries: 1000,
         bytes: 32 * 1024 * 1024,
         end: Instant::now() + Duration::from_secs(8),
