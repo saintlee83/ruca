@@ -25,7 +25,7 @@ jobs:
         shell: bash
         run: |
           python3 packaging/headless.py --backend target/release
-          python3 packaging/smoke-backend.py target/dist/orca-backend-*
+          python3 packaging/smoke-backend.py target/dist
           ./packaging/checksums.sh
       - uses: actions/upload-artifact@v4
         with:

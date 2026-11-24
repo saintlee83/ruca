@@ -220,6 +220,23 @@ enum Action {
         #[arg(long)]
         path: String,
     },
+    /// Create a new file, including missing parent directories. Never replaces an existing path.
+    CreateFile {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        path: String,
+    },
+    /// Create one new directory under an existing parent.
+    CreateDir {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        path: String,
+        /// Use the upstream files.createDirNoClobber method.
+        #[arg(long)]
+        no_clobber: bool,
+    },
     /// Atomically save existing text if its signature still matches a previous read.
     WriteFile {
         #[arg(long)]
@@ -493,6 +510,24 @@ async fn run(cli: Cli) -> Result<bool> {
         },
         Action::ReadFile { worktree, path } => RuntimeRequest::File {
             operation: FileOperation::Read,
+            worktree,
+            relative_path: path,
+        },
+        Action::CreateFile { worktree, path } => RuntimeRequest::File {
+            operation: FileOperation::CreateFile,
+            worktree,
+            relative_path: path,
+        },
+        Action::CreateDir {
+            worktree,
+            path,
+            no_clobber,
+        } => RuntimeRequest::File {
+            operation: if no_clobber {
+                FileOperation::CreateDirNoClobber
+            } else {
+                FileOperation::CreateDir
+            },
             worktree,
             relative_path: path,
         },

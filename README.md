@@ -56,7 +56,7 @@ orca profile import --file /path/to/orca-data.json
 
 ## 원격 호스트와 모바일
 
-`orca-host`는 상태·프로젝트·워크트리 조회와 모바일 초대 교환을 제공합니다. 호스트가 명시적으로 공유한 작업공간에서는 원격 CLI로 파일과 터미널 출력을 읽고, 편집 권한을 받은 UTF-8 파일은 읽을 때의 서명과 대조해 저장할 수 있습니다. 직접 연결 시 CLI는 `orca-remote status --pairing-file <링크 파일>`을 사용합니다. **Remote runtime**에서도 링크를 선택할 수 있습니다. OpenSSH 호스트는 해당 호스트에서 발급한 루프백 주소의 링크와 기존 SSH 별칭으로 접속합니다. 저장된 환경은 원래 호스트 키를 검증합니다. [호스트 설정·기기 권한 해제](crates/orca-host/README.md)
+`orca-host`는 상태·프로젝트·워크트리 조회와 모바일 초대 교환을 제공합니다. 호스트가 명시적으로 공유한 작업공간에서는 원격 CLI로 파일과 터미널 출력을 읽고, 편집 권한을 받은 UTF-8 파일은 읽을 때의 서명과 대조해 저장할 수 있습니다. 생성 권한이 있는 워크트리에서는 기존 항목을 보존하면서 파일과 폴더를 만들 수 있습니다. 직접 연결 시 CLI는 `orca-remote status --pairing-file <링크 파일>`을 사용합니다. **Remote runtime**에서도 링크를 선택할 수 있습니다. OpenSSH 호스트는 해당 호스트에서 발급한 루프백 주소의 링크와 기존 SSH 별칭으로 접속합니다. 저장된 환경은 원래 호스트 키를 검증합니다. [호스트 설정·기기 권한 해제](crates/orca-host/README.md)
 
 ```sh
 orca environment add work --pairing-file /private/work.link --ssh my-work-host
@@ -78,13 +78,13 @@ macOS 또는 Debian 계열에서는 `./packaging/package.sh`로 패키지를 만
 
 ## 호환 범위
 
-기준 버전의 생성된 매개변수 목록에는 런타임 RPC 이름이 1,159개 있습니다. Rust 호스트가 처리하는 원본 메서드 이름은 현재 34개이며 포크 자체 메서드로 `activity.list`가 있습니다. 원본 체크아웃이 있으면 `python3 docs/runtime-coverage.py /path/to/orca`로 Rust 호스트에서 발견한 메서드 이름과 남은 이름을 네임스페이스별 JSON으로 출력합니다. 아래 표는 사용자 작업 기준의 호환 범위입니다. 로컬 CLI에서 제공하는 명령과 페어링한 원격 클라이언트가 호출할 수 있는 RPC의 범위는 다릅니다. [원본 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트 권한과 명령](crates/orca-host/README.md)
+기준 버전의 생성된 매개변수 목록에는 런타임 RPC 이름이 1,159개 있습니다. Rust 호스트가 처리하는 원본 메서드 이름은 현재 37개이며 포크 자체 메서드로 `activity.list`가 있습니다. 원본 체크아웃이 있으면 `python3 docs/runtime-coverage.py /path/to/orca`로 Rust 호스트에서 발견한 메서드 이름과 남은 이름을 네임스페이스별 JSON으로 출력합니다. 아래 표는 사용자 작업 기준의 호환 범위입니다. 로컬 CLI에서 제공하는 명령과 페어링한 원격 클라이언트가 호출할 수 있는 RPC의 범위는 다릅니다. [원본 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트 권한과 명령](crates/orca-host/README.md)
 
 | 영역 | Rust에서 사용할 수 있는 기능 | 남은 원본 기능 예시 |
 | --- | --- | --- |
-| Git과 이슈 | 워크트리 등록·보관·복원, 인덱스·커밋, GitHub 이슈·PR 생성·리뷰·커밋 지정 병합, GitLab 이슈·MR·토론, Linear·Jira 이슈 관리, 서비스별 계정 선택 | OAuth·키체인 로그인과 저장소별 계정 지정, 병합 대기열·스택 PR, 전체 호스팅 서비스별 작업 |
-| 세션과 봇 | PTY 재접속, Codex·Claude·Gemini·OpenCode 대화, 원본 SQLite와 공급자 기록 가져오기, 달력 예약, GitHub·Slack·Linear 서명 웹훅과 중복 제거, 지정한 봇으로 작업 인계 | 공급자별 전체 기록 및 도구 호출 재현, 다단계 위임과 봇 간 질의, Gmail 등 다른 서비스의 이벤트 수집 |
-| 원격 호스트 | 직접·SSH·WSL 게스트·릴레이 연결, 카탈로그, 초대·권한 해제, 워크트리 파일 조회·조건부 저장, Git 상태·참조·이력·브랜치/커밋 비교·blame, 지정된 PTY의 실시간 JSON 출력·입력·화면 크기 조정 | 모바일용 바이너리 다중 터미널 스트림, WSL 게스트 설치·수명 주기와 호스트 관리 |
+| Git과 이슈 | 워크트리 등록·보관·복원, 스테이징·커밋·브랜치 전환·병합·리베이스·충돌 복구, GitHub 이슈·PR 리뷰·검사 결과·커밋 지정 병합, GitLab 이슈·MR 토론·파이프라인과 작업 결과, Linear·Jira 이슈 관리, 서비스별 계정 선택 | OAuth·키체인 로그인과 저장소별 계정 지정, 병합 대기열·스택 PR, 전체 호스팅 서비스별 작업 |
+| 세션과 봇 | PTY 재접속, Codex·Claude·Gemini·OpenCode 대화, 원본 Orca·OpenCode SQLite와 공급자 텍스트 기록 가져오기, 달력 예약, GitHub·Slack·Linear 서명 웹훅과 중복 제거, 지정한 봇으로 작업 인계 | 공급자별 전체 기록 및 도구 호출 재현, 다단계 위임과 봇 간 질의, Gmail 등 다른 서비스의 이벤트 수집 |
+| 원격 호스트 | 직접·SSH·WSL 게스트·릴레이 연결, 카탈로그, 초대·권한 해제, 워크트리 파일·폴더 생성과 파일 조회·조건부 저장, Git 상태·참조·이력·브랜치/커밋 비교·blame, 지정된 PTY의 실시간 JSON 출력·입력·화면 크기 조정 | 모바일용 바이너리 다중 터미널 스트림, WSL 게스트 설치·수명 주기와 호스트 관리 |
 | 플러그인 | v2 데이터 테마, 패키지 내부 ES 모듈의 명령·이벤트와 설치 스냅샷, 프로젝트 조회와 플러그인별 저장소 | 전체 SDK 권한, Node.js 모듈과 UI 패널 |
 | 클라우드 | 인그레스, 다중 셀 배정·드레인·오프라인 배정 가져오기·펜싱·다른 셀로 자격 증명 이전, 푸시 전송 큐, 커넥터 깨우기 | 운영 중 셀 간 세션 이전, 복제된 디렉터 저장소, 관리형 클라우드 배포 |
 | 앱 | 네이티브 데스크톱, 모바일·웹 조회 클라이언트 | 원본 다중 창 레이아웃, 모바일·웹 편집기와 터미널 |

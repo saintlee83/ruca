@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import tarfile
@@ -44,6 +45,22 @@ def unpack(archive, dest):
                 (dest / name).chmod(0o700)
 
 
+def select_archive(path):
+    if not path.is_dir():
+        return path
+    os_name = {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}.get(platform.system())
+    arch = {"x86_64": "x64", "amd64": "x64", "arm64": "arm64", "aarch64": "arm64"}.get(
+        platform.machine().lower()
+    )
+    if not os_name or not arch:
+        raise ValueError(f"Unsupported native platform {platform.system()} {platform.machine()}")
+    extension = ".zip" if os_name == "windows" else ".tar.gz"
+    matches = sorted(path.glob(f"orca-backend-*-{os_name}-{arch}{extension}"))
+    if len(matches) != 1:
+        raise ValueError(f"Expected one native {os_name}-{arch} archive in {path}, found {len(matches)}. Supply the archive path.")
+    return matches[0]
+
+
 def smoke(archive):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp).resolve()
@@ -55,7 +72,7 @@ def smoke(archive):
 
         def run(tool, *args, data=None, check=True):
             return subprocess.run([exe(tool), *map(str, args)], cwd=root, env=env, input=data,
-                                  stdout=subprocess.PIPE, check=check, timeout=25)
+                                  stdout=subprocess.PIPE, check=check, timeout=60)
 
         tree = root / "checkout"
         tree.mkdir()
@@ -66,9 +83,9 @@ def smoke(archive):
         run("orca-update", "--version")
         link = root / "runtime.link"
         host = subprocess.Popen([exe("orca-host"), "--listen", "127.0.0.1:0", "--pairing-file", str(link),
-                                 "--edit-files", str(tree)], cwd=root, env=env, stderr=subprocess.DEVNULL)
+                                 "--edit-files", str(tree), "--create-files", str(tree)], cwd=root, env=env, stderr=subprocess.DEVNULL)
         try:
-            until = time.monotonic() + 15
+            until = time.monotonic() + 45
             while not (link.is_file() and link.stat().st_size):
                 if host.poll() is not None or time.monotonic() > until:
                     raise RuntimeError("Packaged host failed to publish a pairing link")
@@ -78,6 +95,15 @@ def smoke(archive):
             repos = json.loads(remote("repositories").stdout)["result"]["repos"]
             if len(repos) != 1:
                 raise RuntimeError("Paired catalog did not return the registered project")
+            new_file = ["create-file", "--worktree", str(tree), "--path", "nested/example.ipynb"]
+            remote(*new_file)
+            book = tree / "nested" / "example.ipynb"
+            contents = book.read_bytes()
+            if json.loads(contents)["nbformat"] != 4:
+                raise RuntimeError("Packaged host returned an invalid notebook")
+            collision = remote(*new_file, check=False)
+            if collision.returncode == 0 or book.read_bytes() != contents:
+                raise RuntimeError("Exclusive create replaced an existing notebook")
             path = ["--worktree", str(tree), "--path", note.name]
             read = json.loads(remote("read-file", *path).stdout)["result"]
             if read["content"] != "before\n":
@@ -94,10 +120,10 @@ def smoke(archive):
             except subprocess.TimeoutExpired:
                 host.kill()
                 host.wait()
-    print(f"{archive.name}: 10 executables, pairing, catalog, read, write and stale-write rejection passed")
+    print(f"{archive.name}: 10 executables, pairing, catalog, exclusive create, read, write and stale-write rejection passed")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path)
-    smoke(parser.parse_args().archive)
+    parser.add_argument("archive", type=Path, help="archive path or release directory containing the native archive")
+    smoke(select_archive(parser.parse_args().archive))

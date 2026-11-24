@@ -25,9 +25,9 @@ pub(crate) fn validate_edits(
     edits: &Shares,
     store: &Store,
     credentials: [Option<&Path>; 4],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<Handle>> {
     if edits.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let profile = canonical_path(store.profile_dir())?;
     let profile_root = Handle::from_path(&profile)?;
@@ -82,7 +82,14 @@ pub(crate) fn validate_edits(
             );
         }
     }
-    Ok(())
+    let mut protected = vec![profile_root];
+    for path in secret_dirs {
+        let handle = Handle::from_path(path)?;
+        if !protected.contains(&handle) {
+            protected.push(handle);
+        }
+    }
+    Ok(protected)
 }
 
 // Refuse recognized Git stores even when the directory has a custom name (e.g. --separate-git-dir).
@@ -249,6 +256,7 @@ mod tests {
                 &store,
                 [token, None, None, None],
             )
+            .map(drop)
         };
         assert!(check(tmp.path(), None).is_err());
         assert!(check(&profile, None).is_err());

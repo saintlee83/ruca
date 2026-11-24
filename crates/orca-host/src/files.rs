@@ -1,6 +1,8 @@
 //! Workspace file access through directory handles granted by the host owner.
 use crate::shares::{DENIED, Fault, INVALID, Shares};
+mod create;
 mod edit;
+pub(crate) use create::is_create;
 pub(crate) use edit::validate_edits;
 use edit::{disk_signature, git_admin, replace, valid_edit_name};
 
@@ -24,13 +26,19 @@ const MAX_EDIT_BYTES: usize = 128 * 1024;
 const BINARY: Fault = ("binary_file", "Expected a UTF-8 text file");
 const MAX_ENTRIES: usize = 10_000;
 
+pub(crate) enum Access<'a> {
+    Read,
+    Edit,
+    Create(&'a [Handle]),
+}
+
 impl Shares {
     pub fn query(
         &self,
         store: &Store,
         method: &str,
         params: &Value,
-        editable: bool,
+        access: Access<'_>,
     ) -> Result<Value, Fault> {
         if self.is_empty() {
             return Err(DENIED);
@@ -53,7 +61,17 @@ impl Shares {
             return Err(INVALID);
         }
         let write = matches!(method, "files.write" | "files.writeIfUnchanged");
-        if write && (!editable || parts.is_empty() || parts.iter().any(|s| !valid_edit_name(s))) {
+        let creating = is_create(method);
+        let editable = matches!(access, Access::Edit);
+        let protected = match access {
+            Access::Create(dirs) => dirs,
+            _ => &[],
+        };
+        if creating != matches!(access, Access::Create(_))
+            || write && !editable
+            || (write || creating)
+                && (parts.is_empty() || parts.iter().any(|s| !valid_edit_name(s)))
+        {
             return Err(DENIED);
         }
         let nested = || -> Result<Vec<Handle>, Fault> {
@@ -67,34 +85,47 @@ impl Shares {
         let blocked = nested()?;
         let enter = |parent: &Dir, name: &str, blocked: &[Handle]| -> Result<Dir, Fault> {
             let child = parent.open_dir_nofollow(name).map_err(|_| UNREADABLE)?;
+            #[cfg(windows)]
+            if creating {
+                create::reject_reparse(&child)?;
+            }
             let nested_checkout = match child.symlink_metadata(".git") {
                 Ok(_) => true,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
                 Err(_) => return Err(DENIED),
             };
-            if nested_checkout
-                || git_admin(&child)?
-                || (!blocked.is_empty() && blocked.contains(&dir_id(&child)?))
-            {
+            let blocked_dir = if blocked.is_empty() && protected.is_empty() {
+                false
+            } else {
+                let id = dir_id(&child)?;
+                blocked.contains(&id) || protected.contains(&id)
+            };
+            if nested_checkout || private_stage(&child)? || git_admin(&child)? || blocked_dir {
                 return Err(DENIED);
             }
             Ok(child)
         };
         let (leaf, parents) = parts.split_last().unwrap_or((&"", &[]));
-        let parent = |blocked: &[Handle]| -> Result<Dir, Fault> {
+        let parent = |names: &[&str], blocked: &[Handle]| -> Result<Dir, Fault> {
             let mut dir = share.root.try_clone().map_err(|_| UNREADABLE)?;
-            if git_admin(&dir)? {
+            if private_stage(&dir)? || git_admin(&dir)? {
                 return Err(DENIED);
             }
-            for name in parents {
+            for name in names {
                 dir = enter(&dir, name, blocked)?;
             }
             Ok(dir)
         };
-        let mut dir = parent(&blocked)?;
+        if creating {
+            return create::create(method, params, &parts, |path| {
+                create::check_root(share)?;
+                parent(path, &nested()?)
+            });
+        }
+        let mut dir = parent(parents, &blocked)?;
         if write {
             return replace(&dir, leaf, params, || {
-                if dir_id(&parent(&nested()?)?)? != dir_id(&dir)? {
+                if dir_id(&parent(parents, &nested()?)?)? != dir_id(&dir)? {
                     return Err(DENIED);
                 }
                 Ok(())
@@ -190,11 +221,24 @@ fn bounded_bytes(file: impl Read, max: usize) -> Result<Vec<u8>, Fault> {
     Ok(bytes)
 }
 
+// Recognize the holding directory by its reserved payload too, so DOS short names
+// and other filesystem aliases cannot expose a staging file to a remote reader.
+fn private_stage(dir: &Dir) -> Result<bool, Fault> {
+    match dir.symlink_metadata(create::STAGE_PAYLOAD) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(DENIED),
+    }
+}
+
 fn safe_component(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
         && !name.eq_ignore_ascii_case(".git")
+        && !name
+            .get(..create::STAGE_PREFIX.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(create::STAGE_PREFIX))
         && !name.ends_with(['.', ' '])
         && !name.contains(['/', '\\', ':', '\0'])
 }

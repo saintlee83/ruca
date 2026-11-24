@@ -59,6 +59,9 @@ struct Args {
     /// Permit reading and guarded replacement of existing project text files. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     edit_files: Vec<PathBuf>,
+    /// Permit exclusive file and directory creation in an active worktree. May be repeated.
+    #[arg(long, value_name = "WORKTREE")]
+    create_files: Vec<PathBuf>,
     /// Share read-only terminal output for this active worktree. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_terminals: Vec<PathBuf>,
@@ -106,6 +109,8 @@ struct Host {
     files: shares::Shares,
     git: git_inspection::Grants,
     edits: shares::Shares,
+    creates: shares::Shares,
+    create_protected: Vec<same_file::Handle>,
     terminals: shares::Shares,
     terminal_controls: shares::Shares,
     devices: Mutex<Devices>,
@@ -371,6 +376,17 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.git.query(&worker.store, &method, &params);
                 }
+                if files::is_create(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.creates.query(
+                        &worker.store,
+                        &method,
+                        &params,
+                        files::Access::Create(&worker.create_protected),
+                    );
+                }
                 if matches!(
                     method.as_str(),
                     "files.read"
@@ -395,7 +411,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     } else {
                         &worker.files
                     };
-                    return grants.query(&worker.store, &method, &params, editable);
+                    return grants.query(
+                        &worker.store,
+                        &method,
+                        &params,
+                        if editable {
+                            files::Access::Edit
+                        } else {
+                            files::Access::Read
+                        },
+                    );
                 }
                 if matches!(
                     method.as_str(),
@@ -455,6 +480,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .as_array_mut()
                             .unwrap()
                             .push(json!("files.readOnly.v1"));
+                    }
+                    if !worker.creates.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("files.create.v1"));
                     }
                     if !worker.edits.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
@@ -550,16 +581,21 @@ async fn main() -> Result<()> {
     let files = shares::Shares::open(&store, &args.share_files)?;
     let git = git_inspection::Grants::open(&store, &args.share_git)?;
     let edits = shares::Shares::open(&store, &args.edit_files)?;
-    files::validate_edits(
-        &edits,
-        &store,
-        [
-            args.identity_file.as_deref(),
-            args.pairing_file.as_deref(),
-            args.mobile_pairing_file.as_deref(),
-            args.relay_token_file.as_deref(),
-        ],
-    )?;
+    let creates = shares::Shares::open(&store, &args.create_files)?;
+    let validate = |grants: &shares::Shares| {
+        files::validate_edits(
+            grants,
+            &store,
+            [
+                args.identity_file.as_deref(),
+                args.pairing_file.as_deref(),
+                args.mobile_pairing_file.as_deref(),
+                args.relay_token_file.as_deref(),
+            ],
+        )
+    };
+    validate(&edits)?;
+    let create_protected = validate(&creates)?;
     let terminals = shares::Shares::open(&store, &args.share_terminals)?;
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
     let host = Arc::new(Host {
@@ -570,6 +606,8 @@ async fn main() -> Result<()> {
         files,
         git,
         edits,
+        creates,
+        create_protected,
         terminals,
         terminal_controls,
         share_activity: args.share_activity,

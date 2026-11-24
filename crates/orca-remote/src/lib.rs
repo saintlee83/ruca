@@ -247,6 +247,9 @@ pub enum TerminalControl {
 }
 
 pub enum FileOperation {
+    CreateFile,
+    CreateDir,
+    CreateDirNoClobber,
     ReadDir {
         limit: Option<u16>,
         after: Option<(String, bool)>,
@@ -358,6 +361,9 @@ impl RuntimeRequest {
                 let mut params =
                     serde_json::json!({"worktree":worktree,"relativePath":relative_path});
                 let method = match operation {
+                    FileOperation::CreateFile => "files.createFile",
+                    FileOperation::CreateDir => "files.createDir",
+                    FileOperation::CreateDirNoClobber => "files.createDirNoClobber",
                     FileOperation::Read => "files.read",
                     FileOperation::Stat => "files.stat",
                     FileOperation::WriteIfUnchanged {

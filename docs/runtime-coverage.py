@@ -11,7 +11,11 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM = "5340578cddee7aae140a9008ab41160cca1fd015"
 CATALOG = "src/shared/rpc-contract/rpc-params-catalog.generated.ts"
-DISPATCHERS = ("crates/orca-host/src/main.rs", "crates/orca-host/src/catalog.rs")
+DISPATCHERS = (
+    "crates/orca-host/src/main.rs",
+    "crates/orca-host/src/catalog.rs",
+    "crates/orca-host/src/files/create.rs",
+)
 
 
 def main():

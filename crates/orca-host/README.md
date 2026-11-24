@@ -195,3 +195,26 @@ orca-remote.exe --wsl Ubuntu --pairing-file $link read-file --worktree '/home/al
 A redirected stdin stream is also accepted. Interactive terminal input is refused for this route. The Windows client launches the system `wsl.exe` with `--distribution <registered name> --exec /usr/local/bin/orca-remote wsl-stdio <loopback socket>`. The Windows client authenticates the host's pinned key before sending its credential through the encrypted connection. The executable arguments contain only the distribution, fixed guest command, and loopback socket. Use Linux catalog paths for worktrees and project files. A local `write-file --input` path is read by the Windows client. Direct runtime scopes, per-worktree grants, conflict checks and terminal permissions apply inside the guest.
 
 After the access link is read, a one-shot query has a 20-second deadline. The guest bridge handles one loopback connection, with a one-hour lifetime and a 512 MiB limit per direction. This CLI path requires an owner-installed guest client and an active host listener. Upstream WSL agent provisioning, daemon supervision, account routing, UNC project migration and distribution lifecycle management remain separate features. The Linux guest bridge was tested over real binary pipes. Paired protocol tests used a substitute for `wsl.exe`. The Windows x64 binary under Wine also read an isolated Lxss registry and invoked a System32 test executable with the expected six arguments. A native Windows installation with WSL was unavailable for an end-to-end test.
+
+## Create project files and directories
+
+Repeat `--create-files WORKTREE` for each active, registered workspace where runtime clients may create entries. This is a create-only grant. Add `--share-files` for reading or `--edit-files` for guarded editing. A mobile pairing cannot create entries. Direct, OpenSSH and Windows WSL runtime clients use the same methods.
+
+```sh
+orca-host --pairing-file /private/runtime.link --create-files /projects/demo
+orca-remote --pairing-file /private/runtime.link create-file --worktree /projects/demo --path 'notes/new/analysis.ipynb'
+orca-remote --pairing-file /private/runtime.link create-dir --worktree /projects/demo --path 'notes/review'
+orca-remote --pairing-file /private/runtime.link create-dir --no-clobber --worktree /projects/demo --path 'notes/review/drafts'
+```
+
+| RPC | New entry | Missing parents |
+| --- | --- | --- |
+| `files.createFile` | Empty file, or the upstream single-code-cell nbformat 4.5 notebook for a case-insensitive `.ipynb` suffix | Creates each missing parent under the grant |
+| `files.createDir` | One new directory | Parent must already exist |
+| `files.createDirNoClobber` | One new directory | Parent must already exist |
+
+All three take `worktree` and `relativePath` and return `{"ok":true}` in the RPC result on success. They refuse an existing file, directory or symbolic link. The local execution target accepts an optional `expectedExecutionHostId` of `local`. SSH target or generation preconditions are rejected. Paths support up to 32 components and 4,096 UTF-8 bytes. Git administrative paths, nested checkouts, private profile and credential directories, traversal, symlink components and Windows device aliases are protected. The host rechecks the active registered root, parent handles and path bindings during creation.
+
+A notebook becomes visible at its requested name only after the host has written and synced the full template in a private staging path under that same parent directory. An exclusive hard link publishes the completed inode. This works on separate project volumes that support regular-file hard links. A filesystem that lacks hard links (such as FAT32 or exFAT), or a policy denying their creation, returns an error without publishing a new notebook. Ordinary empty files and directories use direct exclusive creation. Unix notebooks receive the normal new-file permissions under the host process umask.
+
+The remote file API reserves the `.orca-create-stage-` prefix and excludes staging paths from directory listings and access. Staging directories use mode 0700 on Unix. On Windows they inherit the workspace ACL and the host keeps the staged file open to deny other writers. The host removes its staging file and empty holding directory after ordinary success or failure. A host crash can leave a reserved staging directory. Recursive parent directories created before a failure can also remain. After an ambiguous response, inspect the workspace before retrying.

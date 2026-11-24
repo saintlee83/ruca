@@ -360,6 +360,7 @@ async fn runtime_file_grants_are_bounded_scoped_and_rechecked() -> Result<()> {
         &[
             ("--edit-files", &repo),
             ("--edit-files", &linked),
+            ("--create-files", &linked),
             ("--share-files", &outside),
         ],
     )?;
@@ -472,6 +473,11 @@ async fn runtime_file_grants_are_bounded_scoped_and_rechecked() -> Result<()> {
         "permission_denied"
     );
     store.set_archived(&project, &linked, true)?;
+    assert_eq!(
+        edit(FileOperation::CreateFile, "archived-create").await?["error"]["code"],
+        "permission_denied"
+    );
+    assert!(!linked.join("archived-create").exists());
     assert_eq!(
         edit(change(sig, "new"), "doc").await?["error"]["code"],
         "permission_denied"
@@ -1135,5 +1141,212 @@ async fn terminal_unsubscribe_uses_the_request_and_connection_that_owns_the_stre
     assert_eq!(ack["id"], "cancel");
     assert_eq!(ack["result"]["unsubscribed"], true);
     terminal.stop()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn exclusive_creation_requires_its_own_active_grant_and_preserves_existing_paths()
+-> Result<()> {
+    use orca_remote::{FileOperation as F, RuntimeRequest};
+    use serde_json::json;
+    let temp = tempdir()?;
+    let profile = temp.path().join("profile");
+    let root = temp.path().join("workspace");
+    let read_only = temp.path().join("read-only");
+    let edit_only = temp.path().join("edit-only");
+    let nested = root.join("other-project");
+    for p in [&profile, &nested, &read_only, &edit_only] {
+        fs::create_dir_all(p)?;
+    }
+    let store = Store::new(profile.clone());
+    for p in [&root, &nested, &read_only, &edit_only] {
+        store.add_as(p, ProjectKind::Folder)?;
+    }
+    let bad_link = root.join("unsafe.link");
+    assert!(
+        start(
+            &profile,
+            "127.0.0.1:0",
+            &bad_link,
+            None,
+            false,
+            &[("--create-files", &root)]
+        )
+        .is_err()
+    );
+    assert!(!bad_link.exists());
+    let link = profile.join("runtime.link");
+    let secrets = temp.path().join("credentials");
+    fs::create_dir(&secrets)?;
+    let mobile = secrets.join("mobile.link");
+    let _host = start(
+        &profile,
+        "127.0.0.1:0",
+        &link,
+        Some(&mobile),
+        false,
+        &[
+            ("--create-files", &root),
+            ("--edit-files", &edit_only),
+            ("--share-files", &read_only),
+        ],
+    )?;
+    let request = |link: &Path, root: &Path, rel: &str, operation: F| {
+        let request = RuntimeRequest::File {
+            worktree: root.to_str().unwrap().to_owned(),
+            relative_path: rel.into(),
+            operation,
+        };
+        inspect(Offer::read_file(link).unwrap(), request)
+    };
+    let create = |rel: &str, operation| request(&link, &root, rel, operation);
+    let status = inspect(Offer::read_file(&link)?, Query::Status).await?;
+    assert!(
+        status["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("files.create.v1"))
+    );
+    assert_eq!(create("missing/child", F::CreateDir).await?["ok"], false);
+    assert_eq!(
+        create("missing/child", F::CreateDirNoClobber).await?["ok"],
+        false
+    );
+    assert!(!root.join("missing").exists());
+    assert_eq!(
+        create("book/build", F::CreateFile).await?["result"],
+        json!({"ok":true})
+    );
+    assert_eq!(fs::read(root.join("book/build"))?, b"");
+    assert_eq!(
+        create("book/build", F::Read).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        create(
+            "book/build",
+            F::WriteIfUnchanged {
+                content: "replacement".into(),
+                expected_signature: "none".into()
+            }
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    for p in [&edit_only, &read_only, &nested] {
+        assert_eq!(
+            request(&link, p, "foreign", F::CreateFile).await?["error"]["code"],
+            "permission_denied"
+        );
+        assert!(!p.join("foreign").exists());
+    }
+    let mut wire: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD.decode(
+            fs::read_to_string(&mobile)?
+                .trim()
+                .strip_prefix("orca://pair?code=")
+                .unwrap(),
+        )?,
+    )?;
+    wire["scope"] = json!("runtime");
+    fs::write(&mobile, URL_SAFE_NO_PAD.encode(wire.to_string()))?;
+    assert_eq!(
+        request(&mobile, &root, "mobile.txt", F::CreateFile).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert!(!root.join("mobile.txt").exists());
+
+    assert_eq!(
+        create("book/docs", F::CreateDir).await?["result"],
+        json!({"ok":true})
+    );
+    assert_eq!(
+        create("book/docs/sub", F::CreateDirNoClobber).await?["result"],
+        json!({"ok":true})
+    );
+    for op in [F::CreateDir, F::CreateDirNoClobber, F::CreateFile] {
+        assert_eq!(
+            create("book/docs", op).await?["error"]["code"],
+            "already_exists"
+        );
+    }
+    let name = "new/tree/Notebook.IPYNB";
+    let (a, b) = tokio::join!(create(name, F::CreateFile), create(name, F::CreateFile));
+    let (a, b) = (a?, b?);
+    assert_ne!(a["ok"], b["ok"]);
+    let failed = if a["ok"] == false { a } else { b };
+    assert_eq!(failed["error"]["code"], "already_exists");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(root.join("book/build"))?.permissions().mode() & 0o777,
+            fs::metadata(root.join(name))?.permissions().mode() & 0o777
+        );
+    }
+    let template = fs::read_to_string(root.join(name))?;
+    assert!(template.ends_with('\n'));
+    assert_eq!(
+        serde_json::from_str::<Value>(&template)?,
+        json!({
+            "cells":[{"cell_type":"code","id":"cell-1","metadata":{},"execution_count":null,"outputs":[],"source":[]}],
+            "metadata":{},"nbformat":4,"nbformat_minor":5
+        })
+    );
+    fs::write(root.join(name), "keep my work")?;
+    assert_eq!(
+        create(name, F::CreateFile).await?["error"]["code"],
+        "already_exists"
+    );
+    assert_eq!(fs::read_to_string(root.join(name))?, "keep my work");
+    for path in [
+        "../escape",
+        ".git/hooks/x",
+        "other-project/dir/x",
+        "NUL.txt",
+        "stream:private",
+        "CON/child",
+        "GIT~1/config",
+    ] {
+        assert_eq!(create(path, F::CreateFile).await?["ok"], false, "{path}");
+    }
+    fs::create_dir_all(root.join("hidden-db/objects"))?;
+    fs::write(root.join("hidden-db/HEAD"), "ref: refs/heads/main")?;
+    assert_eq!(
+        create("hidden-db/deep/config", F::CreateFile).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert!(!root.join("hidden-db/deep").exists());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&edit_only, root.join("alias"))?;
+        assert_eq!(create("alias/no/escape", F::CreateFile).await?["ok"], false);
+        assert!(!edit_only.join("no").exists());
+        assert_eq!(create("alias", F::CreateFile).await?["ok"], false);
+    }
+    #[cfg(unix)]
+    {
+        fs::rename(&secrets, root.join("relocated-credentials"))?;
+        assert_eq!(
+            create("relocated-credentials/other.link", F::CreateFile).await?["error"]["code"],
+            "permission_denied"
+        );
+        let moved = temp.path().join("moved-workspace");
+        fs::rename(&root, &moved)?;
+        std::os::unix::fs::symlink(&moved, &root)?;
+        assert_eq!(
+            create("through-replaced-root", F::CreateFile).await?["error"]["code"],
+            "permission_denied"
+        );
+        assert!(!moved.join("through-replaced-root").exists());
+        fs::remove_file(&root)?;
+        fs::rename(&moved, &root)?;
+    }
+    store.remove(&root)?;
+    assert_eq!(
+        create("after-removal", F::CreateFile).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert!(!root.join("after-removal").exists());
     Ok(())
 }

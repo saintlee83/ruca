@@ -14,7 +14,7 @@ pub(super) const DENIED: Fault = (
 pub(super) const INVALID: Fault = ("invalid_params", "Invalid parameters for this method");
 
 pub(super) struct Share {
-    supplied_path: PathBuf,
+    pub(super) supplied_path: PathBuf,
     pub project: PathBuf,
     pub path: PathBuf,
     pub session_cwd: PathBuf,

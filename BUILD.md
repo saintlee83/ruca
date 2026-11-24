@@ -67,12 +67,11 @@ cargo backend-test
 cargo backend-release
 CARGO_TARGET_DIR="$PWD/target/backend" python3 packaging/headless.py --backend target/release
 CARGO_TARGET_DIR="$PWD/target/backend" python3 docs/build.py
-# 현재 OS용 아카이브가 하나인 디렉터리에서 실행합니다.
-python3 packaging/smoke-backend.py target/backend/dist/orca-backend-*
+python3 packaging/smoke-backend.py target/backend/dist
 ./packaging/checksums.sh target/backend/dist
 ```
 
-위 예시는 비앱 실행 파일 10개를 담은 압축 파일과 가이드를 `target/backend/dist/`에 저장합니다. [헤드리스 명령](crates/orca-cli/README.md) · [호스트 권한](crates/orca-host/README.md) · [비앱 릴리스 CI](.github/workflows/backend.yml)
+위 예시는 비앱 실행 파일 10개를 담은 압축 파일과 가이드를 `target/backend/dist/`에 저장합니다. 패키지 검사 도구는 여러 플랫폼의 아카이브가 함께 있어도 이 컴퓨터에 맞는 파일을 골라 실행합니다. 특정 아키텍처나 버전을 검사하려면 아카이브 경로를 직접 전달하세요. [헤드리스 명령](crates/orca-cli/README.md) · [호스트 권한](crates/orca-host/README.md) · [비앱 릴리스 CI](.github/workflows/backend.yml)
 
 Git·PTY·SQLite·WebSocket·TLS 통합 테스트는 임시 프로젝트와 프로필을 만듭니다. 일부 TLS 테스트는 OpenSSL CLI를 실행합니다. Linux 데스크톱과 브라우저를 격리된 X11 화면에서 확인하려면 `xvfb`, `xdotool`, `xauth`, Python 3을 설치한 뒤 다음을 실행합니다.
 
