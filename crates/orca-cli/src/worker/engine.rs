@@ -44,26 +44,43 @@ pub fn validate(main: &str, sources: &Sources) -> io::Result<()> {
     })
 }
 
-pub fn run(main: &str, sources: &Sources, input: &Value) -> io::Result<Value> {
+pub fn run(
+    main: &str,
+    sources: &Sources,
+    input: &Value,
+    declared: &[super::settings::Declaration],
+) -> io::Result<Value> {
     let (runtime, deadline) = runtime(sources)?;
     let context = Context::full(&runtime).map_err(io::Error::other)?;
     let text = context.with(|ctx| {
         let evaluate = || -> rquickjs::Result<String> {
             let sdk: Function = ctx.eval(include_str!("sdk.js"))?;
+            let declared = declared.to_vec();
+            let accepts = Function::new(ctx.clone(), move |key: String, raw: String| {
+                raw.len() <= 256 * 1024
+                    && serde_json::from_str::<Value>(&raw).is_ok_and(|v| {
+                        declared
+                            .iter()
+                            .find(|s| s.key == key)
+                            .is_none_or(|s| s.validate(&v).is_ok())
+                    })
+            })?;
             let data = ctx.json_parse(input.to_string())?;
             let (module, initialized) =
                 Module::declare(ctx.clone(), main, sources[main].as_str())?.eval()?;
             settle::<()>(&ctx, initialized, deadline)?;
             let activate: Function = module.get("default")?;
-            let result: Promise = sdk.call((activate, data))?;
+            let result: Promise = sdk.call((activate, data, accepts))?;
             settle(&ctx, result, deadline)
         };
         evaluate()
             .catch(&ctx)
             .map_err(|e| io::Error::other(format!("Worker failed: {e}")))
     })?;
-    if text.len() > 6 * 1024 * 1024 {
-        return Err(io::Error::other("Worker result and state exceed 6 MiB"));
+    if text.len() > 11 * 1024 * 1024 {
+        return Err(io::Error::other(
+            "Worker result, storage and settings exceed 11 MiB",
+        ));
     }
     Ok(serde_json::from_str(&text)?)
 }

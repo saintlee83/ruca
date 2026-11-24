@@ -38,6 +38,148 @@ fn write_plugin(path: &Path, caps: Value) {
 }
 
 #[test]
+fn worker_and_owner_share_declared_settings_and_keep_private_data_separate() {
+    let temp = tempfile::tempdir().unwrap();
+    let pkg = temp.path().join("plugin");
+    let profile = temp.path().join("profile");
+    fs::create_dir(&pkg).unwrap();
+    write_plugin(
+        &pkg,
+        json!([{"kind":"settings:own"},{"kind":"storage:own"}]),
+    );
+    let manifest_path = pkg.join("orca-plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["contributes"]["settings"] = json!([
+        {"key":"mode","title":"Order","type":"string","enum":["first","last"],"default":"first"},
+        {"key":"count","title":"Count","type":"integer","minimum":1,"maximum":3},
+        {"key":"symbol","title":"Symbol","type":"string","maxLength":2}
+    ]);
+    fs::write(&manifest_path, manifest.to_string()).unwrap();
+    fs::write(pkg.join("main.mjs"),r#"
+        export default function(orca) {
+          orca.commands.register('read', async args => {
+            const changed = [];
+            const watch = orca.settings.onDidChange(e => changed.push(e.key));
+            if (args) await orca.settings.set(args.key, args.value);
+            watch.dispose();
+            return [await orca.settings.get(), await orca.storage.get('mode'), changed, orca.grantedCapabilities];
+          });
+          orca.commands.register('fail', async () => {
+            await orca.settings.set('mode','first');
+            await orca.storage.set('mode','partial');
+            await orca.settings.set('count',3.5);
+          });
+        }
+    "#).unwrap();
+    let run = |args: &[&str]| worker(&profile, args);
+    result(run(&["install", "--path", pkg.to_str().unwrap()]));
+    assert_eq!(
+        result(run(&["setting", "counter"])),
+        json!({"mode":"first"})
+    );
+    assert_eq!(
+        result(run(&["setting", "counter", "count", "--value", "2"])),
+        json!(2)
+    );
+    assert!(
+        !run(&["setting", "counter", "count", "--value", "4"])
+            .status
+            .success()
+    );
+    let out = result(run(&[
+        "run",
+        "counter",
+        "read",
+        "--args",
+        r#"{"key":"mode","value":"last"}"#,
+    ]));
+    assert_eq!(
+        out["value"],
+        json!([{"mode":"last","count":2},null,["mode"],["settings:own","storage:own"]])
+    );
+    assert!(!run(&["run", "counter", "fail"]).status.success());
+    assert_eq!(
+        result(run(&["run", "counter", "read"]))["value"][0]["mode"],
+        "last"
+    );
+    assert_eq!(
+        result(run(&["run", "counter", "read"]))["value"][1],
+        Value::Null
+    );
+    assert!(
+        !run(&[
+            "run",
+            "counter",
+            "read",
+            "--args",
+            r#"{"key":"symbol","value":"🔥a"}"#
+        ])
+        .status
+        .success()
+    );
+    assert!(
+        !run(&[
+            "run",
+            "counter",
+            "read",
+            "--args",
+            r#"{"key":"__proto__","value":42}"#
+        ])
+        .status
+        .success()
+    );
+    result(run(&[
+        "run",
+        "counter",
+        "read",
+        "--args",
+        r#"{"key":"private","value":{"x":2}}"#,
+    ]));
+    assert!(
+        result(run(&["setting", "counter"]))
+            .get("private")
+            .is_none()
+    );
+    assert!(
+        !run(&["setting", "counter", "private", "--value", "3"])
+            .status
+            .success()
+    );
+    manifest["contributes"]["settings"][0]["default"] = json!("last");
+    fs::write(&manifest_path, manifest.to_string()).unwrap();
+    result(run(&["install", "--path", pkg.to_str().unwrap()]));
+    assert_eq!(result(run(&["setting", "counter", "count"])), 2);
+    assert_eq!(
+        result(run(&["setting", "counter", "count", "--reset"])),
+        Value::Null
+    );
+    assert_eq!(
+        result(run(&["setting", "counter", "mode", "--reset"])),
+        "last"
+    );
+    manifest["capabilities"] = json!([]);
+    fs::write(&manifest_path, manifest.to_string()).unwrap();
+    assert!(
+        !run(&["install", "--path", pkg.to_str().unwrap()])
+            .status
+            .success()
+    );
+    assert!(run(&["run", "counter", "read"]).status.success());
+    manifest["contributes"]["settings"] = json!([]);
+    fs::write(&manifest_path, manifest.to_string()).unwrap();
+    result(run(&["install", "--path", pkg.to_str().unwrap()]));
+    assert!(!run(&["run", "counter", "read"]).status.success());
+    result(run(&["remove", "counter"]));
+    let db = rusqlite::Connection::open(profile.join("plugin-workers.sqlite3")).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM worker_settings", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn installed_workers_use_the_snapshot_and_commit_only_successful_private_storage_calls() {
     let temp = tempfile::tempdir().unwrap();
     let profile = temp.path().join("profile");

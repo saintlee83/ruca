@@ -1,5 +1,6 @@
 mod engine;
 mod package;
+mod settings;
 
 use clap::Subcommand;
 use orca_workspace::{
@@ -45,6 +46,15 @@ pub enum Action {
         #[arg(long, default_value = "null")]
         payload: String,
     },
+    /// Read declared settings, change a JSON value, or restore its default.
+    Setting {
+        plugin: String,
+        key: Option<String>,
+        #[arg(long, requires = "key", conflicts_with = "reset")]
+        value: Option<String>,
+        #[arg(long, requires = "key")]
+        reset: bool,
+    },
     /// Uninstall a worker and erase its private state.
     Remove {
         plugin: String,
@@ -75,6 +85,8 @@ struct Contributions {
     commands: Vec<Command>,
     #[serde(default)]
     events: Vec<Event>,
+    #[serde(default)]
+    settings: Vec<settings::Declaration>,
 }
 #[derive(Deserialize)]
 struct Command {
@@ -123,6 +135,13 @@ impl Manifest {
         {
             return Err(invalid("Invalid Orca v2 trusted-worker manifest"));
         }
+        settings::validate_declarations(
+            &manifest.contributes.settings,
+            manifest
+                .capabilities
+                .iter()
+                .any(|c| c.kind == "settings:own"),
+        )?;
         Ok(manifest)
     }
 }
@@ -155,8 +174,22 @@ fn database(profile: &Path) -> io::Result<Connection> {
         CREATE TABLE IF NOT EXISTS worker_packages (
             worker_id TEXT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE,
             format INTEGER NOT NULL CHECK(format=1), snapshot_id TEXT NOT NULL, dependencies TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS worker_settings (
+            worker_id TEXT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE, overrides TEXT NOT NULL
         );").map_err(io::Error::other)?;
     Ok(db)
+}
+
+fn saved_manifest(db: &Connection, plugin: &str) -> io::Result<Value> {
+    let raw: String = db
+        .query_row("SELECT manifest FROM workers WHERE id=?1", [plugin], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(io::Error::other)?
+        .ok_or_else(|| invalid("Unknown worker"))?;
+    Ok(serde_json::from_str(&raw)?)
 }
 
 fn install(db: &mut Connection, path: &Path) -> io::Result<Value> {
@@ -315,6 +348,12 @@ fn invoke(
         (Value::Null, Value::Null)
     };
     let writable = caps.contains(&"storage:own");
+    let settings_access = caps.contains(&"settings:own");
+    let overrides = if settings_access {
+        settings::read(&tx, plugin)?
+    } else {
+        Default::default()
+    };
     let state = if writable {
         serde_json::from_str(&stored)?
     } else {
@@ -323,7 +362,10 @@ fn invoke(
     let reply = engine::run(
         main,
         &sources,
-        &json!({"commands":commands,"events":events,"capabilities":caps,"projects":projects,"workspaces":workspaces,"state":state,"kind":kind,"name":name,"args":args}),
+        &json!({"commands":commands,"events":events,"capabilities":caps,"projects":projects,"workspaces":workspaces,
+            "state":state,"defaults":settings::defaults(&m.contributes.settings),"overrides":overrides,
+            "kind":kind,"name":name,"args":args}),
+        &m.contributes.settings,
     )?;
     let result = reply
         .get("value")
@@ -332,28 +374,25 @@ fn invoke(
         return Err(invalid("Worker reply exceeds 256 KiB"));
     }
     if writable {
-        let entries = reply["state"]
-            .as_object()
-            .ok_or_else(|| invalid("Malformed worker state"))?;
-        if entries.len() > 1024
-            || entries.iter().any(|(k, v)| {
-                k.is_empty()
-                    || k.encode_utf16().count() > 256
-                    || matches!(k.as_str(), "__proto__" | "prototype" | "constructor")
-                    || v.to_string().len() > 256 * 1024
-            })
-        {
-            return Err(invalid("Worker storage key or value exceeds its limits"));
-        }
-        let text = reply["state"].to_string();
-        if text.len() > 5 * 1024 * 1024 {
-            return Err(invalid("Worker storage exceeds 5 MiB"));
-        }
+        let text = settings::bounded_map(&reply["state"])?;
         tx.execute(
             "UPDATE workers SET state=?1 WHERE id=?2",
             params![text, plugin],
         )
         .map_err(io::Error::other)?;
+    }
+    if settings_access && reply["overrides"].as_object() != Some(&overrides) {
+        let changes = reply["overrides"]
+            .as_object()
+            .ok_or_else(|| invalid("Malformed worker settings"))?;
+        for setting in &m.contributes.settings {
+            if let Some(v) = changes.get(&setting.key)
+                && overrides.get(&setting.key) != Some(v)
+            {
+                setting.validate(v)?;
+            }
+        }
+        settings::save(&tx, plugin, &reply["overrides"])?;
     }
     tx.commit().map_err(io::Error::other)?;
     Ok(json!({"value":result,"logs":reply["logs"]}))
@@ -430,16 +469,7 @@ pub fn run(store: &Store, action: Action, json_output: bool) -> io::Result<()> {
         Action::Show {
             plugin,
             snapshot: false,
-        } => {
-            let raw: String = db
-                .query_row("SELECT manifest FROM workers WHERE id=?1", [plugin], |r| {
-                    r.get(0)
-                })
-                .optional()
-                .map_err(io::Error::other)?
-                .ok_or_else(|| invalid("Unknown worker"))?;
-            serde_json::from_str(&raw)?
-        }
+        } => saved_manifest(&db, &plugin)?,
         Action::Remove { plugin } => {
             if db
                 .execute("DELETE FROM workers WHERE id=?1", [&plugin])
@@ -455,6 +485,12 @@ pub fn run(store: &Store, action: Action, json_output: bool) -> io::Result<()> {
             command,
             args,
         } => invoke(&mut db, store, &plugin, "command", &command, &args)?,
+        Action::Setting {
+            plugin,
+            key,
+            value,
+            reset,
+        } => settings::owner(&mut db, &plugin, key.as_deref(), value.as_deref(), reset)?,
         Action::Emit {
             plugin,
             event,
