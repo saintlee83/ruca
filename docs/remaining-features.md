@@ -1,13 +1,13 @@
 # ruca의 남은 기능
 
-**앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 9종은 전용 진입점을 찾지 못했고, 72종은 추가 구현이 필요하며, 8종은 아래에 정의한 범위로 사용할 수 있습니다. 1종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 81종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
+**앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 9종은 전용 진입점을 찾지 못했고, 73종은 추가 구현이 필요하며, 8종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 82종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
 원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 48개, 동일 이름의 분기가 없는 것은 1,111개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
 ## 계산 기준
 
 - 작업 표의 분모는 아래에 결과와 경계를 명시한 **130개 사용자 작업 묶음**입니다. 한 행은 사용자가 달성하려는 한 종류의 결과이며 여러 명령·RPC를 포함할 수 있습니다. 모든 원본 사용자 작업의 총수는 알려져 있지 않습니다.
-- 표에 배정한 원본 RPC 이름은 1,159개입니다. RPC 하나는 한 행에만 배정합니다. 미확인 행과 미배정 이름을 합쳐 91개 이름의 기능 대응을 보류했습니다. 정확한 이름은 JSON의 `unassessed_method_names`에 있습니다. 전체 행 중 25개는 RPC 밖 원본 경로로 확인한 작업이며, 그중 7개가 클라우드 운영입니다.
+- 표에 배정한 원본 RPC 이름은 1,159개입니다. RPC 하나는 한 행에만 배정합니다. 미확인 행과 미배정 이름을 합쳐 77개 이름의 기능 대응을 보류했습니다. 정확한 이름은 JSON의 `unassessed_method_names`에 있습니다. 전체 행 중 25개는 RPC 밖 원본 경로로 확인한 작업이며, 그중 7개가 클라우드 운영입니다.
 - **비앱**은 GUI 없이 수행하는 프로젝트·호스트·서비스 작업입니다. **공용**은 CLI를 포함해 앱·장치·원격 호스트가 같은 상태 또는 표시 대상을 이용하는 작업입니다. **앱**은 창·화면 자체가 결과인 작업입니다. 판단할 근거가 부족한 이름은 별도로 보류합니다.
 - **제공**은 해당 행에서 정의한 결과를 수행할 수 있다는 뜻입니다. **일부**는 지원되는 부분과 남은 부분을 함께 적습니다. **미제공**은 Rust 포크의 공개 진입점에서 그 작업을 찾지 못했다는 뜻입니다. **미확인**은 의미·옵션·호스트별 동등성을 확정할 근거가 부족한 경우입니다.
 - 외부 프로그램을 임의로 실행할 수 있는 셸, 공급자의 자체 CLI나 OAuth, 선언된 이벤트 이름만으로 포크가 그 서비스를 구현했다고 세지 않습니다. 연결된 테스트는 해당 경로의 근거입니다. 이 생성기는 제품 통합 테스트를 재실행하지 않습니다.
@@ -16,11 +16,11 @@
 
 | 범위 | 제공 | 일부 | 미제공 | 미확인 | 작업 수 |
 | --- | --- | --- | --- | --- | --- |
-| 비앱 | 8 | 72 | 9 | 1 | 90 |
+| 비앱 | 8 | 73 | 9 | 0 | 90 |
 | 공용 | 0 | 7 | 8 | 6 | 21 |
 | 앱 | 4 | 8 | 6 | 1 | 19 |
 | 미판정 | 0 | 0 | 0 | 0 | 0 |
-| 합계 | 12 | 87 | 23 | 8 | 130 |
+| 합계 | 12 | 88 | 23 | 7 | 130 |
 
 ### 비앱 작업의 영역별 잔여 수
 
@@ -28,7 +28,7 @@
 | --- | --- | --- | --- | --- |
 | 프로젝트·워크트리·파일 | 15 | 0 | 14 | 0 |
 | Git과 호스팅 서비스 | 25 | 0 | 22 | 0 |
-| 에이전트·터미널·봇 | 27 | 2 | 24 | 1 |
+| 에이전트·터미널·봇 | 27 | 2 | 25 | 0 |
 | 호스트·개발 도구·배포 | 16 | 4 | 12 | 0 |
 | RPC 바깥의 클라우드 운영 | 7 | 3 | 0 | 0 |
 
@@ -121,7 +121,7 @@
 | 공유 워커 도크·승인 스트림과 참여자 공간 | 공용 | 미제공 | 로컬 PTY 입력 외에 도크·참여자·승인 구독을 다루는 원본 흐름이 없다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1908) · `crates/orca-sessions/tests/delegation.rs` · `crates/orca-desktop/src/main.rs` · [사용 가이드](../crates/orca-sessions/README.md) |
 | 봇 설정 가져오기·추천·주변 탐색·정리·자동 제안 | 비앱 | 일부 | ruca 봇 프로필과 선택한 태스크를 내보내고, 해시를 확인한 미리보기에서 새 봇으로 가져온다. 외부 형식·추천·주변 탐색과 자동 정리 정책이 남아 있다. | [원본 RPC 13](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1295) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/src/chat/config.rs` |
 | 봇 채팅 목록·읽음·새 작업 표시와 아바타 관리 | 공용 | 일부 | 봇 홈의 이름 있는 스레드와 로컬 채팅 이력을 조회한다. 클라이언트 간 읽음 표시와 아바타 관리가 남아 있다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1238) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/tests/items.rs` |
-| 봇 인수·재실행·제안과 실행 요청의 상태 조회 | 비앱 | 미확인 | 일부 유사 상태가 로컬 DB에 있다. 개별 원본 계약과 같은 상태 전이를 판정하지 않았다. | [원본 RPC 14](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1237) · `crates/orca-sessions/tests/delegation.rs` · [orca-sessions](../crates/orca-sessions/README.md) |
+| 봇 인수·재실행·제안과 실행 요청의 상태 조회 | 비앱 | 일부 | 로컬 위임 요청은 UUID로 조회해 첫 턴의 완료·중단 상태와 답변을 확인한다. 대화 카드의 메시지 ID 조회, 다른 서버의 요청, 인수·재실행·제안 처리는 남아 있다. | [원본 RPC 14](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1237) · `crates/orca-sessions/tests/delegation.rs` · [orca-sessions](../crates/orca-sessions/README.md) |
 | 공급자 대화 옵션·모델·MCP·도구·목표·되감기 관리 | 비앱 | 일부 | 소유자는 대화별 Codex·Claude 모델과 프롬프트 목표를 저장·해제할 수 있다. 새 실행과 재개에 적용한다. 모델 목록, MCP·도구 설정과 되감기가 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1154) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/src/main.rs` |
 | 에이전트 대화의 확장 세션 상태·주의 표시와 변경 구독 | 공용 | 미확인 | 기본 턴과 이력은 확인했다. 구독·재시작·시각 상태 등 각 확장 계약은 미확인이다. | [원본 RPC 28](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1141) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-desktop/src/main.rs` |
 | 터미널 탭·색상·모드·패널 식별과 복원 | 공용 | 일부 | 기본 PTY와 화면 스냅샷이 있다. 원본 탭·패널 상태와 복원 전체는 남아 있다. | [원본 RPC 16](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2142) · `crates/orca-sessions/tests/session.rs` · `crates/orca-desktop/src/main.rs` · [사용 가이드](../crates/orca-sessions/README.md) |
@@ -218,7 +218,7 @@
 | `aiVault` | 9 | 0 | 9 | 0 |
 | `artifacts` | 7 | 1 | 6 | 0 |
 | `automation` | 7 | 0 | 7 | 0 |
-| `bots` | 139 | 0 | 139 | 10 |
+| `bots` | 139 | 0 | 139 | 0 |
 | `browser` | 122 | 0 | 122 | 0 |
 | `clipboard` | 5 | 0 | 5 | 0 |
 | `computer` | 16 | 0 | 16 | 0 |
@@ -250,7 +250,7 @@
 | `notifications` | 8 | 0 | 8 | 0 |
 | `orcaAccount` | 9 | 0 | 9 | 0 |
 | `orcad` | 8 | 0 | 8 | 1 |
-| `orchestration` | 63 | 0 | 63 | 4 |
+| `orchestration` | 63 | 0 | 63 | 0 |
 | `pairedServerAsks` | 6 | 0 | 6 | 0 |
 | `pairing` | 6 | 3 | 3 | 0 |
 | `plugins` | 27 | 0 | 27 | 0 |
@@ -280,7 +280,7 @@
 | `workspaceCleanup` | 7 | 0 | 7 | 1 |
 | `workspacePorts` | 5 | 0 | 5 | 0 |
 | `worktree` | 24 | 2 | 22 | 0 |
-| 합계 | 1159 | 48 | 1111 | 91 |
+| 합계 | 1159 | 48 | 1111 | 77 |
 
 ## 재현
 
