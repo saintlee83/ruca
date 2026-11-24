@@ -145,9 +145,15 @@ impl CheckGrants {
                 "This project is at its GitHub read concurrency limit",
             )
         })?;
-        if binding(project, store)? != *pinned {
-            return Err(DENIED);
-        }
+        let check_binding = || {
+            if binding(project, store).is_ok_and(|current| current == *pinned) {
+                Ok(())
+            } else {
+                cache.forget_lists();
+                Err(DENIED)
+            }
+        };
+        check_binding()?;
         if let Some(target) = params.get("prRepo").filter(|v| !v.is_null()) {
             let owner = target["owner"]
                 .as_str()
@@ -185,7 +191,11 @@ impl CheckGrants {
                 .map(|s| if s.len() <= max { Ok(s) } else { Err(INVALID) })
                 .transpose()
         };
-        let policy = store.github_check_policy().map_err(|_| DENIED)?;
+        let policy = if method == "github.prChecks" {
+            store.github_check_policy().map_err(|_| DENIED)?
+        } else {
+            Default::default()
+        };
         let response = match method {
             "github.prMergeQueueStatus" => {
                 if params.as_object().is_none_or(|o| {
@@ -258,9 +268,8 @@ impl CheckGrants {
                 )
             }
         })?;
-        if binding(project, store)? != *pinned
-            || (method == "github.prChecks"
-                && store.github_check_policy().map_err(|_| DENIED)? != policy)
+        check_binding()?;
+        if method == "github.prChecks" && store.github_check_policy().map_err(|_| DENIED)? != policy
         {
             return Err(DENIED);
         }

@@ -45,6 +45,10 @@ pub(super) struct Request<'a> {
     pub deadline: Instant,
 }
 impl Polls {
+    pub(super) fn clear(&self) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+
     fn slot(&self, key: Key) -> io::Result<Arc<Slot>> {
         let mut slots = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let slot = if let Some(index) = slots.iter().position(|(k, _)| k == &key) {

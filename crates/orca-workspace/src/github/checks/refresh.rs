@@ -144,6 +144,11 @@ pub struct Cache {
     state: Mutex<State>,
 }
 impl Cache {
+    /// Detach all bounded lists when this grant observes its pinned binding change.
+    pub fn forget_lists(&self) {
+        self.polls.clear();
+    }
+
     pub(super) fn read(
         &self,
         credential: Fingerprint,
