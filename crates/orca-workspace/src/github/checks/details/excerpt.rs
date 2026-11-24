@@ -31,8 +31,12 @@ fn clean(s: &str) -> String {
     out
 }
 fn error_line(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
     let matches = |s: &str| {
-        ERROR.is_match(s) || (!s.is_ascii() || s.contains('\u{1b}')) && ERROR.is_match(clean(s))
+        ERROR.is_match(s)
+            || (!s.is_ascii() || s.contains('\u{1b}')) && ERROR.is_match(clean(s).as_str())
     };
     if s.len() <= BYTES {
         return matches(s);

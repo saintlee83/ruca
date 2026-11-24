@@ -91,6 +91,13 @@ fn reads_selected_check_annotations_steps_and_sanitized_log_with_head_pinned_twi
 
 #[test]
 fn refuses_unrelated_heads_workflows_and_rechecks_pr_after_optional_sections() {
+    let mut only = selection();
+    only.check_run = None;
+    only.workflow_run = Some(83);
+    let (r, _) = serve(vec![ok(pr()), (404, "{}".into())], |b| {
+        read_fixture(b, only)
+    });
+    assert!(r.is_err());
     let mut capture = check();
     capture["head_sha"] = json!("9999999999999999999999999999999999999999");
     let (r, calls) = serve(vec![ok(pr()), ok(capture)], |b| {

@@ -264,7 +264,11 @@ fn read_at(
             return Err(invalid("Workflow does not match the selected check run"));
         }
         // A forbidden/inaccessible optional jobs section is empty. Never attach a mismatched run.
-        if let Ok(workflow) = api.json(&format!("/actions/runs/{run}")) {
+        let verified = api.json(&format!("/actions/runs/{run}"));
+        if s.workflow_run.is_some() && verified.is_err() {
+            return Err(invalid("Could not verify the selected workflow run"));
+        }
+        if let Ok(workflow) = verified {
             if id(&workflow["id"]) != Some(run)
                 || !text(&workflow["repository"]["full_name"])
                     .is_some_and(|r| r.eq_ignore_ascii_case(repo))
