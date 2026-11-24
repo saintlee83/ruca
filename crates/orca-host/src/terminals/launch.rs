@@ -24,7 +24,7 @@ impl Grant {
         program: Option<PathBuf>,
         args: Vec<OsString>,
         writes: [&Shares; 4],
-        credentials: [Option<&Path>; 4],
+        credentials: &[Option<&Path>],
     ) -> Result<Option<Self>> {
         let Some(worktree) = worktree else {
             return Ok(None);

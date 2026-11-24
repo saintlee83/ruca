@@ -46,7 +46,7 @@ impl SearchGrants {
         reads: &Shares,
         edits: &Shares,
         store: &Store,
-        credentials: [Option<&Path>; 4],
+        credentials: &[Option<&Path>],
     ) -> Self {
         let mut grants = Self {
             allowed: HashSet::new(),

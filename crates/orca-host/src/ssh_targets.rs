@@ -1,4 +1,5 @@
 //! Reuse pinned runtime tunnels only for SSH destinations chosen by the host owner.
+pub mod add;
 use crate::shares::{DENIED, Fault, INVALID};
 use anyhow::{Context, Result, ensure};
 use orca_remote::{

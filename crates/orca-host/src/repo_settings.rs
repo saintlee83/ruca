@@ -62,7 +62,7 @@ impl Grants {
     pub fn is_enabled(&self) -> bool {
         !self.0.is_empty()
     }
-    pub fn open(store: &Store, paths: &[PathBuf], credentials: [Option<&Path>; 4]) -> Result<Self> {
+    pub fn open(store: &Store, paths: &[PathBuf], credentials: &[Option<&Path>]) -> Result<Self> {
         let shares = paths
             .iter()
             .map(|path| {

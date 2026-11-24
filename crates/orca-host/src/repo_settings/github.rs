@@ -46,7 +46,7 @@ fn binding(grant: &Grant, store: &Store) -> Result<RuntimeBinding, Fault> {
     RuntimeBinding::pin(store, &grant.project, url.as_deref().ok_or(DENIED)?).map_err(|_| DENIED)
 }
 impl CheckGrants {
-    pub fn open(store: &Store, paths: &[PathBuf], credentials: [Option<&Path>; 4]) -> Result<Self> {
+    pub fn open(store: &Store, paths: &[PathBuf], credentials: &[Option<&Path>]) -> Result<Self> {
         ensure!(
             paths.len() <= 128,
             "Share at most 128 GitHub check projects"

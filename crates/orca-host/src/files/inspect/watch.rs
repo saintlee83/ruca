@@ -48,7 +48,7 @@ fn visible(name: &str) -> bool {
 }
 
 impl Grants {
-    pub fn open(store: &Store, pairs: &[PathBuf], credentials: [Option<&Path>; 4]) -> Result<Self> {
+    pub fn open(store: &Store, pairs: &[PathBuf], credentials: &[Option<&Path>]) -> Result<Self> {
         ensure!(
             pairs.len().is_multiple_of(2) && pairs.len() <= 32,
             "Choose at most 16 worktree/directory pairs"

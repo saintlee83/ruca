@@ -100,6 +100,9 @@ struct Args {
     /// Allow runtime clients to remove only this exact saved SSH registration. May be repeated.
     #[arg(long, value_name = "NAME")]
     allow_remove_ssh_target: Vec<String>,
+    /// Allow a runtime pairing to register this exact ID and SSH address with the owner's existing runtime link.
+    #[arg(long,num_args=3,value_names=["ID","ADDRESS","PAIRING_FILE"],action=clap::ArgAction::Append)]
+    allow_add_ssh_target: Vec<std::ffi::OsString>,
     /// Allow runtime clients to change this exact SSH registration's display label.
     #[arg(long, value_name = "NAME")]
     allow_label_ssh_target: Vec<String>,
@@ -287,6 +290,7 @@ struct Host {
     jira: Option<jira::Grant>,
     folders: folders::Grants,
     ssh_targets: ssh_targets::Targets,
+    ssh_additions: ssh_targets::add::Additions,
     repo_settings: repo_settings::Grants,
     repo_hooks: repo_settings::Grants,
     hook_sources: repo_settings::Grants,
@@ -760,6 +764,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .as_ref()
                         .ok_or(shares::DENIED)?
                         .read(&params);
+                }
+                if method == "ssh.addTarget" {
+                    if caller.is_some() || !worker.ssh_additions.enabled() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.ssh_additions.add(&worker.store, &params);
                 }
                 if method == "pairing.exchangeTicket" {
                     let id = caller
@@ -1309,6 +1319,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!(orca_transport::catalog::APPROVED_SSH_REMOVE));
                     }
+                    if worker.ssh_additions.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::APPROVED_SSH_ADD));
+                    }
                     if worker.ssh_targets.can_label() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -1432,6 +1448,17 @@ async fn serve_host(
     let listener = TcpListener::bind(args.listen).await?;
     let addr = listener.local_addr()?;
     let (id, key) = devices.identity()?;
+    let output_paths = [
+        args.identity_file.as_deref(),
+        args.pairing_file.as_deref(),
+        args.mobile_pairing_file.as_deref(),
+        args.relay_token_file.as_deref(),
+    ];
+    let pending_ssh = ssh_targets::add::Pending::open(
+        &args.allow_add_ssh_target,
+        &output_paths,
+        args.share_files.iter().chain(&args.share_git),
+    )?;
     let ssh_targets = ssh_targets::Targets::open(
         &store,
         args.connect_ssh_target,
@@ -1454,12 +1481,9 @@ async fn serve_host(
     let transfers = shares::Shares::open(&store, &args.transfer_files)?;
     let creates = shares::Shares::open(&store, &args.create_files)?;
     let binary_files = shares::Shares::open(&store, &args.share_binary_files)?;
-    let credentials = [
-        args.identity_file.as_deref(),
-        args.pairing_file.as_deref(),
-        args.mobile_pairing_file.as_deref(),
-        args.relay_token_file.as_deref(),
-    ];
+    let mut credentials = output_paths.to_vec();
+    credentials.extend(pending_ssh.credentials().map(Some));
+    let credentials = credentials.as_slice();
     let watches = files::watch::Grants::open(&store, &args.watch_files, credentials)?;
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
     let removal_previews =
@@ -1526,6 +1550,7 @@ async fn serve_host(
             );
         }
     }
+    let ssh_additions = pending_ssh.activate(&store)?;
     let host = Arc::new(Host {
         browse_root: args
             .share_browse_root
@@ -1577,6 +1602,7 @@ async fn serve_host(
         allow_resume_automatic_work: args.allow_resume_automatic_work,
         share_host_targets: args.share_host_targets,
         ssh_targets,
+        ssh_additions,
         share_host_diagnostics: args.share_host_diagnostics,
         memory: args
             .share_runtime_memory

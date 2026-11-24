@@ -1638,3 +1638,6 @@ async fn automatic_work_shares_the_operator_pause_and_clears_it_once() -> Result
     assert_eq!(chats.scheduler_pause(None)?, None);
     Ok(())
 }
+
+#[path = "paired/ssh_add.rs"]
+mod ssh_add;

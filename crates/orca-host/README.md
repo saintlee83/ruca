@@ -741,3 +741,20 @@ Start the host with `--share-runtime-memory` and run `ruca-remote --pairing-file
 A registered SSH environment has a stable name and an optional display label. Use `ruca environment label NAME [LABEL]` to read or change the label. Starting a host with `--allow-label-ssh-target NAME` grants that operation on the same registration through `ssh.updateTarget`. Run `ruca-remote --pairing-file LINK ssh-update-label NAME LABEL --address SSH_ADDRESS` with the saved alias or URI. The peer must supply the existing host, port, username and configuration alias. Changing a label preserves the open connection, key and credential. The display label is retained in the last 50 removed registrations. Re-registering the name creates a new approval boundary.
 
 Start the host with `--share-worktree-removal-preview LINKED_CHECKOUT` to let a runtime inspect physically nested linked checkouts of the same Git project. Use `ruca-remote --pairing-file LINK worktree-preview-nested-removal --worktree LINKED_CHECKOUT`. The owner can use `ruca --json worktree preview-removal --nested --worktree LINKED_CHECKOUT`. The result lists up to 256 existing checkouts deepest first with their branches and full HEADs. Locked entries and the primary checkout are refused. The preview reads Git registrations and leaves all files and refs in place. The existing owner removal command still checks tracked, untracked and ignored files and requires its own exact HEAD.
+
+## Register an approved SSH destination from a paired client
+
+The owner chooses the new registration ID, OpenSSH destination and existing destination runtime pairing file when starting the hub. The registration ID is also its initial display label. The paired user supplies that ID and address.
+
+```sh
+ruca-host --pairing-file /private/hub.link \
+  --allow-add-ssh-target staging ssh://ops@staging.example:2222 /private/staging.link
+ruca-remote --pairing-file /private/hub.link ssh-add-target staging --address ssh://ops@staging.example:2222
+ruca --json environment show staging
+```
+
+The source link must be a regular, single-link runtime credential outside shared file and Git roots, separate from the hub’s own credentials. Up to eight grants may be specified. Before registration the hub checks the current credential bytes and pinned runtime identity. Normal subsequent connections use the saved runtime host key and OpenSSH strict host-key checking. Only registering the address is authorized. Connection, remote browsing and inventory use their existing separate grants.
+
+The paired wire call is `ssh.addTarget` with `target.label`, `host`, `username`, `port`, and `configHost` when addressing an OpenSSH alias. `allowRemoteCliControl` may be omitted or false. Other fields, including proxy commands, agent settings and key paths, are rejected. The runtime capability is `ssh.addTarget.approved.v1`. The reply returns the supplied editable identity, initial disconnected state, manual source, and an empty `repoReadoptions` array. Existing repositories are never reassigned. The response omits credential paths, tokens, runtime keys and other registrations.
+
+A retry after a lost response or host restart returns the same registration when the same grant remains active. Pre-existing owner registrations stay private. An owner edit, removal, replacement or changed pairing file prevents a stale request from overwriting the new state. The owner may also cancel an unused approval with `ruca environment remove ID`. Restarting the host with a new explicit approval can authorize that vacant ID again. [Pinned Orca SSH parameters](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/ssh/ssh-params.ts)

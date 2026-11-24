@@ -164,6 +164,12 @@ enum Action {
     SshRemove {
         target: String,
     },
+    /// Register an exact SSH destination preapproved by the paired host owner.
+    SshAddTarget {
+        target: String,
+        #[arg(long)]
+        address: String,
+    },
     /// Change the display label of a registered SSH address approved by the host owner.
     SshUpdateLabel {
         target: String,
@@ -1152,6 +1158,13 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::PreviewNestedRemoval { worktree }
         }
         Action::SshRemove { target } => RuntimeRequest::SshRemove { target },
+        Action::SshAddTarget { target, address } => {
+            anyhow::ensure!(
+                orca_remote::ssh::editable_fields(&address, &target).is_some(),
+                "Expected a valid SSH address"
+            );
+            RuntimeRequest::SshAdd { target, address }
+        }
         Action::SshUpdateLabel {
             target,
             label,

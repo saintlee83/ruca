@@ -24,7 +24,7 @@ fn within(path: &Path, root: &Handle) -> anyhow::Result<bool> {
 pub(crate) fn validate_edits(
     edits: &[crate::shares::Share],
     store: &Store,
-    credentials: [Option<&Path>; 4],
+    credentials: &[Option<&Path>],
 ) -> anyhow::Result<Vec<Handle>> {
     if edits.is_empty() {
         return Ok(Vec::new());
@@ -32,7 +32,7 @@ pub(crate) fn validate_edits(
     let profile = canonical_path(store.profile_dir())?;
     let profile_root = Handle::from_path(&profile)?;
     let mut secret_dirs = Vec::new();
-    for file in credentials.into_iter().flatten() {
+    for file in credentials.iter().flatten() {
         let abs = std::path::absolute(file)?;
         // New pairing files do not exist yet. Existing credential symlinks also protect their target.
         for path in std::iter::once(abs.clone()).chain(
@@ -245,7 +245,7 @@ mod tests {
             validate_edits(
                 &crate::shares::Shares::open(&store, &[path.to_owned()])?.0,
                 &store,
-                [token, None, None, None],
+                &[token, None, None, None],
             )
             .map(drop)
         };

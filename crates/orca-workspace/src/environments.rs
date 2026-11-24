@@ -10,6 +10,19 @@ pub struct Environment {
     pub ssh: Option<String>,
 }
 
+fn validate_name(name: &str) -> io::Result<()> {
+    if name.trim().is_empty()
+        || name.trim() != name
+        || name.chars().count() > 80
+        || name.chars().any(char::is_control)
+    {
+        return Err(invalid(
+            "Expected an environment name of 1 to 80 characters",
+        ));
+    }
+    Ok(())
+}
+
 impl Catalog {
     fn forget_environment(&mut self, name: &str) -> io::Result<()> {
         let env = self
@@ -115,6 +128,77 @@ impl Store {
     pub fn environments(&self) -> io::Result<BTreeMap<String, Environment>> {
         Ok(self.catalog()?.environments)
     }
+    /// Reserve the owner's exact new registration. An existing ordinary registration is never adopted.
+    pub fn reserve_ssh_adds(
+        &self,
+        requested: &[(String, Environment, Vec<u8>)],
+    ) -> io::Result<Vec<String>> {
+        use sha2::{Digest, Sha256};
+        if requested.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.change_catalog(|c| {
+            let mut reserved = Vec::with_capacity(requested.len());
+            for (name, env, credential_hash) in requested {
+                validate_name(name)?;
+                if env.ssh.is_none() || credential_hash.len() != 32 {
+                    return Err(invalid("Choose an SSH destination and a runtime pairing"));
+                }
+                let fingerprint = Sha256::digest(serde_json::to_vec(&(env, credential_hash))?);
+                let prefix = format!("add-{fingerprint:x}-");
+                let saved = c
+                    .ssh_grant_ids
+                    .get(name)
+                    .filter(|id| id.starts_with(&prefix));
+                if let Some(current) = c.environments.get(name)
+                    && (current != env || saved.is_none())
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "The selected environment already exists",
+                    ));
+                }
+                let revision = match saved {
+                    Some(id) => id.clone(),
+                    None => {
+                        let id = format!("{prefix}{}", uuid::Uuid::new_v4());
+                        c.ssh_grant_ids.insert(name.clone(), id.clone());
+                        id
+                    }
+                };
+                reserved.push(revision);
+            }
+            Ok(reserved)
+        })
+    }
+    /// Atomically claim a still-valid vacant ID, or acknowledge a retry of our own completed registration.
+    pub fn add_reserved_ssh(
+        &self,
+        name: &str,
+        env: &Environment,
+        registration: &str,
+    ) -> io::Result<()> {
+        self.change_catalog(|c| {
+            if c.ssh_grant_ids
+                .get(name)
+                .is_none_or(|id| id != registration)
+                || c.environments.get(name).is_some_and(|saved| saved != env)
+                || c.environments.contains_key(name)
+                    && c.ssh_labels.get(name).is_some_and(|label| label != name)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "SSH registration changed",
+                ));
+            }
+            if !c.environments.contains_key(name) {
+                c.ssh_labels.remove(name);
+                c.removed_ssh_targets.retain(|s| s != name);
+                c.environments.insert(name.into(), env.clone());
+            }
+            Ok(())
+        })
+    }
     pub fn add_environment(&self, name: &str, env: Environment) -> io::Result<()> {
         self.store_environment(None, name, env)
     }
@@ -133,15 +217,7 @@ impl Store {
         name: &str,
         mut env: Environment,
     ) -> io::Result<()> {
-        if name.trim().is_empty()
-            || name.trim() != name
-            || name.chars().count() > 80
-            || name.chars().any(char::is_control)
-        {
-            return Err(invalid(
-                "Expected an environment name of 1 to 80 characters",
-            ));
-        }
+        validate_name(name)?;
         env.pairing_file = canonical_path(&env.pairing_file)?;
         if !fs::metadata(&env.pairing_file)?.is_file() {
             return Err(invalid("Expected a regular pairing file"));
@@ -196,7 +272,17 @@ impl Store {
     }
 
     pub fn remove_environment(&self, name: &str) -> io::Result<()> {
-        self.change_catalog(|c| c.forget_environment(name))
+        self.change_catalog(|c| {
+            if !c.environments.contains_key(name)
+                && c.ssh_grant_ids
+                    .get(name)
+                    .is_some_and(|id| id.starts_with("add-"))
+            {
+                c.ssh_grant_ids.remove(name);
+                return Ok(());
+            }
+            c.forget_environment(name)
+        })
     }
 }
 
@@ -204,6 +290,39 @@ impl Store {
 mod tests {
     use super::*;
 
+    #[test]
+    fn vacant_ssh_reservations_are_revocable_and_batches_are_atomic() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = Store::new(tmp.path().join("profile"));
+        let file = tmp.path().join("link");
+        fs::write(&file, "fixture")?;
+        let env = Environment {
+            pairing_file: canonical_path(&file)?,
+            host_key: "fixed".into(),
+            ssh: Some("destination".into()),
+        };
+        let request = |name: &str, hash: u8| (name.to_owned(), env.clone(), vec![hash; 32]);
+        let token = store.reserve_ssh_adds(&[request("new", 1)])?.remove(0);
+        store.add_environment("occupied", env.clone())?;
+        assert!(
+            store
+                .reserve_ssh_adds(&[request("new", 2), request("occupied", 2)])
+                .is_err()
+        );
+        assert_eq!(
+            store.reserve_ssh_adds(&[request("new", 1)])?,
+            vec![token.clone()]
+        );
+        store.remove_environment("new")?;
+        let next = store.reserve_ssh_adds(&[request("new", 1)])?.remove(0);
+        assert_ne!(next, token);
+        assert!(store.add_reserved_ssh("new", &env, &token).is_err());
+        store.add_environment("new", env.clone())?;
+        store.remove_environment("new")?;
+        assert!(store.add_reserved_ssh("new", &env, &next).is_err());
+        assert!(!store.environments()?.contains_key("new"));
+        Ok(())
+    }
     #[test]
     fn removal_history_is_bounded_and_an_in_place_ssh_edit_preserves_all_labels() -> io::Result<()>
     {
