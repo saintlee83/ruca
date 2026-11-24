@@ -38,6 +38,7 @@ ruca doctor --worktree selected
 ruca repo add --path .
 ruca git status
 ruca git status --line-stats --ignored
+ruca git status --submodule modules/example --json
 ruca git status --branch-line-total-merge-base "$BASE_COMMIT" --json
 ruca git mutation-in-flight
 ruca git conflict-operation

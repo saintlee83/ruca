@@ -495,6 +495,22 @@ fn submodule_status_expands_the_commit_range_and_unstaged_inner_changes() {
     let sub = repo.local.join("modules/example");
     commit(&sub, "new pointer");
     fs::write(sub.join("draft"), "draft").unwrap();
+    let parent_stats = || {
+        repo.result(&["status", "--submodule", "modules/example", "--line-stats"])["status"]["entries"].clone()
+    };
+    let parent = parent_stats();
+    let change = parent
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["path"] == "modules/example")
+        .unwrap();
+    assert_eq!(change["area"], "unstaged");
+    assert_eq!(
+        change["submodule"],
+        serde_json::json!({"commitChanged":true,"trackedChanges":false,"untrackedChanges":true})
+    );
+    assert_eq!(change["added"], 1);
     let working = repo.result(&["submodule-status", "modules/example"]);
     let detail = &working["submoduleStatus"];
     assert_eq!(detail["head"], git(&sub, &["rev-parse", "HEAD"]));
@@ -512,6 +528,26 @@ fn submodule_status_expands_the_commit_range_and_unstaged_inner_changes() {
             .any(|e| e["path"] == "draft" && e["area"] == "untracked")
     );
     git(&repo.local, &["add", "modules/example"]);
+    let parent = parent_stats();
+    let link = parent
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["area"] == "staged" && r["path"] == "modules/example")
+        .unwrap();
+    assert_eq!(
+        link["submodule"],
+        serde_json::json!({"commitChanged":false,"trackedChanges":false,"untrackedChanges":true})
+    );
+    git(&repo.local, &["config", "submodule.recurse", "true"]);
+    assert!(
+        parent_stats()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r.get("submodule").is_some())
+            .all(|r| r["submodule"]["restoreRecurses"] == true)
+    );
     let staged = repo.result(&["submodule-status", "modules/example", "--staged"]);
     let entries = staged["submoduleStatus"]["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 1);
