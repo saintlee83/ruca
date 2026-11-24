@@ -31,6 +31,8 @@ ruca doctor --worktree selected
 ```sh
 ruca repo add --path .
 ruca git status
+ruca git mutation-in-flight
+ruca git conflict-operation
 ruca git diff
 ruca git branches
 ruca git history --limit 20 --path src/main.rs
@@ -62,6 +64,8 @@ ruca git detach "$base_oid"
 ```
 
 충돌이 나면 Git이 작업 파일과 인덱스에 충돌을 기록합니다. 수정한 파일을 `ruca git stage <경로>`로 스테이징하고 `ruca git sequencer cherry-pick continue`로 마무리합니다. 중단하려면 `ruca git sequencer cherry-pick abort`를 사용합니다. 작업에 따라 `sequencer` 뒤에 `merge`, `rebase`, `cherry-pick`, `revert`를 지정합니다. 일반 Git의 로컬 변경 보호, 워크트리 점유 검사, 훅과 서명 설정이 적용됩니다.
+
+`mutation-in-flight`는 같은 Ruca 프로필에서 선택한 워크트리를 변경 중인 CLI·데스크톱 명령이 있으면 `true`를 출력합니다. 여러 명령이 겹치면 마지막 명령이 끝날 때까지 유지되며 프로세스가 종료되면 OS가 잠금을 해제합니다. 별도로 시작한 Git 명령과 그 명령이 남긴 `index.lock`은 이 상태에 포함되지 않습니다. `conflict-operation`은 해당 워크트리에서 진행 중인 작업을 `merge`, `rebase`, `cherry-pick`, `revert`로 표시합니다. 해당 작업을 식별할 수 없으면 `unknown`입니다.
 
 ## Git 원격 저장소와 작업 파일
 

@@ -129,6 +129,8 @@ pub enum RuntimeRequest {
 }
 
 pub enum GitOperation {
+    MutationInFlight,
+    ConflictOperation,
     Status {
         ignored: bool,
     },
@@ -182,6 +184,8 @@ impl GitOperation {
     fn rpc(self, worktree: String) -> (&'static str, Option<Value>) {
         let mut p = serde_json::json!({"worktree":worktree});
         let method = match self {
+            Self::MutationInFlight => "git.mutationInFlight",
+            Self::ConflictOperation => "git.conflictOperation",
             Self::Status { ignored } => {
                 p["includeIgnored"] = ignored.into();
                 "git.status"

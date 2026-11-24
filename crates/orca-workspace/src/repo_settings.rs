@@ -61,7 +61,7 @@ impl Store {
         let settings = self.repo_settings(&project.path)?;
         let name = if let Some(remote) = remote {
             let branch = base.ok_or_else(|| invalid("Choose the remote branch to fetch"))?;
-            crate::index::remote::fetch_base(&project.path, remote, branch)?
+            crate::index::remote::fetch_base(self.profile_dir(), &project.path, remote, branch)?
         } else {
             base.or(settings.base_ref.as_deref())
                 .unwrap_or("HEAD")

@@ -1,0 +1,118 @@
+//! Observe Ruca mutations across processes without taking Git's own index lock.
+use super::{checkout, git};
+use crate::{canonical_path, default_profile_dir, invalid};
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::fs::{Dir, OpenOptions};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File, TryLockError},
+    io,
+    path::Path,
+};
+
+fn records(profile: &Path, create: bool) -> io::Result<Dir> {
+    if create {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .recursive(true)
+            .create(profile.join("git-activity"))?;
+    }
+    Dir::open_ambient_dir(profile, cap_std::ambient_authority())?.open_dir_nofollow("git-activity")
+}
+
+fn marker(dir: &Dir, name: &str, create: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .write(create)
+        .create(create)
+        .follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NONBLOCK);
+    }
+    let file = dir.open_with(name, &options)?.into_std();
+    if !file.metadata()?.is_file() {
+        return Err(invalid("Expected a regular Git activity record"));
+    }
+    Ok(file)
+}
+
+fn name(worktree: &Path) -> io::Result<String> {
+    let path = canonical_path(worktree)?;
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(path.as_os_str().as_encoded_bytes())
+    ))
+}
+
+pub(crate) fn begin(worktree: &Path) -> io::Result<File> {
+    begin_in(&default_profile_dir()?, worktree)
+}
+
+pub(crate) fn begin_in(profile: &Path, worktree: &Path) -> io::Result<File> {
+    let name = name(worktree)?;
+    let dir = records(profile, true)?;
+    // Publish the reader gate before a writer can take its shared activity lock.
+    marker(&dir, &format!("{name}.probe"), true)?;
+    let file = marker(&dir, &name, true)?;
+    file.lock_shared()?;
+    Ok(file)
+}
+
+/// Probe only existing records. Concurrent mutators hold shared locks until they return or exit.
+pub fn mutation_in_flight(profile: &Path, worktree: &Path) -> io::Result<bool> {
+    let name = name(worktree)?;
+    let probe = || {
+        let dir = records(profile, false)?;
+        // Readers serialize only this probe so their exclusive tests never see each other as writers.
+        let gate = marker(&dir, &format!("{name}.probe"), false)?;
+        gate.lock()?;
+        let file = marker(&dir, &name, false)?;
+        match file.try_lock() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(e)) => Err(e),
+        }
+    };
+    match probe() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        other => other,
+    }
+}
+
+/// Inspect the selected checkout's per-worktree state without creating any Git locks.
+pub fn conflict_operation(worktree: &Path) -> io::Result<&'static str> {
+    let out = git::checked(
+        checkout(worktree)?
+            .args(["rev-parse", "--absolute-git-dir"])
+            .output()?,
+    )?;
+    let admin = Path::new(git::git_line(&out)?);
+    let exists = |name: &str, directory| -> io::Result<bool> {
+        match fs::symlink_metadata(admin.join(name)) {
+            Ok(m) => Ok(if directory { m.is_dir() } else { m.is_file() }),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    };
+    if exists("rebase-merge", true)? || exists("rebase-apply/rebasing", false)? {
+        Ok("rebase")
+    } else if exists("rebase-apply", true)? {
+        Ok("unknown")
+    } else if exists("MERGE_HEAD", false)? {
+        Ok("merge")
+    } else if exists("REVERT_HEAD", false)? {
+        Ok("revert")
+    } else if exists("CHERRY_PICK_HEAD", false)? {
+        Ok("cherry-pick")
+    } else {
+        Ok("unknown")
+    }
+}

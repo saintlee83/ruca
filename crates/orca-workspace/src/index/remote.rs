@@ -143,12 +143,18 @@ fn tracking(path: &Path, name: &str) -> io::Result<(Option<String>, Option<Strin
     Ok((remote, merge))
 }
 
-pub(crate) fn fetch_base(path: &Path, remote: &str, branch: &str) -> io::Result<String> {
+pub(crate) fn fetch_base(
+    profile: &Path,
+    path: &Path,
+    remote: &str,
+    branch: &str,
+) -> io::Result<String> {
     checkout(path)?;
     validate_remote(path, remote, false)?;
     git::check_branch(path, branch)?;
     let reference = format!("refs/remotes/{remote}/{branch}");
     let refspec = format!("refs/heads/{branch}:{reference}");
+    let _mutation = super::activity::begin_in(profile, path)?;
     run(
         path,
         &[
@@ -172,6 +178,7 @@ pub fn transfer(
     selected_branch: Option<&str>,
 ) -> io::Result<Target> {
     checkout(path)?;
+    let _mutation = super::activity::begin(path)?;
     let current = branch(path);
     if matches!(op, Operation::Fetch) {
         let tracked = match current {
@@ -335,6 +342,7 @@ pub fn sync_fork(path: &Path, expected: &str) -> io::Result<ForkSync> {
         ahead: 0,
         behind: 0,
     };
+    let _mutation = super::activity::begin(path)?;
     let remotes = lines(path, &["remote"])?;
     for (remote, reason) in [
         ("origin", "missing-origin"),

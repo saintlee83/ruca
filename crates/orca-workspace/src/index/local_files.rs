@@ -174,6 +174,7 @@ pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<
             tracked.push(p);
         }
     }
+    let _mutation = super::activity::begin_in(store.profile_dir(), worktree)?;
     if !tracked.is_empty() {
         git::checked(
             git::git(worktree)

@@ -139,6 +139,14 @@ async fn shared_git_reads_status_history_blobs_and_authorization_from_an_actual_
         operation: op,
     };
     let read = |op| inspect(Offer::read_file(&runtime).unwrap(), request(&wt, op));
+    let activity = || read(Op::MutationInFlight);
+    let conflict = || read(Op::ConflictOperation);
+    assert_eq!(activity().await?["result"], json!({"inFlight":false}));
+    assert_eq!(conflict().await?["result"], "unknown");
+    for op in [Op::ConflictOperation, Op::MutationInFlight] {
+        let denied = inspect(Offer::read_file(&runtime)?, request(&repo, op)).await?;
+        assert_eq!(denied["ok"], false, "{denied}");
+    }
     let listed = read(Op::Branches).await?;
     assert_eq!(listed["result"]["current"], "topic", "{listed}");
     assert_eq!(listed["result"]["branches"], json!(["topic", "main"]));

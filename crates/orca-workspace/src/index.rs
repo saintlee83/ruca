@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod hosted;
 pub mod local_files;
 pub mod remote;
@@ -108,6 +109,7 @@ pub fn stage_paths(worktree: &Path, paths: &[PathBuf], stage: bool) -> io::Resul
     } else {
         cmd.args(["reset", "-q"]);
     }
+    let _mutation = activity::begin(worktree)?;
     git::checked(cmd.arg("--").args(paths).output()?)?;
     Ok(())
 }
@@ -120,12 +122,9 @@ pub fn commit_staged(worktree: &Path, message: &str) -> io::Result<String> {
     }
     let mut file = tempfile::NamedTempFile::new()?;
     file.write_all(message.as_bytes())?;
-    let out = git::checked(
-        checkout(worktree)?
-            .args(["commit", "--file"])
-            .arg(file.path())
-            .output()?,
-    )?;
+    let mut cmd = checkout(worktree)?;
+    let _mutation = activity::begin(worktree)?;
+    let out = git::checked(cmd.args(["commit", "--file"]).arg(file.path()).output()?)?;
     Ok(String::from_utf8_lossy(&out).trim_end().to_owned())
 }
 
@@ -251,6 +250,7 @@ pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<St
             cmd.env("GIT_EDITOR", "true").args([operation, step]);
         }
     }
+    let _mutation = activity::begin(worktree)?;
     git::checked(cmd.output()?)?;
     let result = git::checked(
         git::git(worktree)

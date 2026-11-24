@@ -216,10 +216,18 @@ pub fn create_worktree(
     branch: &str,
     destination: &Path,
 ) -> io::Result<Workspace> {
-    add_worktree(project, branch, destination, false, "HEAD")
+    add_worktree(
+        &crate::default_profile_dir()?,
+        project,
+        branch,
+        destination,
+        false,
+        "HEAD",
+    )
 }
 
 pub(super) fn add_worktree(
+    profile: &Path,
     project: &Project,
     branch: &str,
     destination: &Path,
@@ -257,6 +265,7 @@ pub(super) fn add_worktree(
     let head = resolved.as_str();
     let base = dest.file_name().unwrap().to_owned();
     let mut dest = dest;
+    let _project_mutation = crate::index::activity::begin_in(profile, &project.path)?;
     let mut suffix = 1u64;
     loop {
         match fs::create_dir(&dest) {
@@ -270,11 +279,14 @@ pub(super) fn add_worktree(
             Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", dest.display()))),
         }
     }
-    let result = git(&project.path)
-        .args(["worktree", "add", "-b", branch, "--"])
-        .args([dest.as_os_str(), OsStr::new(head)])
-        .output()
-        .and_then(checked);
+    let result = (|| {
+        let _destination_mutation = crate::index::activity::begin_in(profile, &dest)?;
+        git(&project.path)
+            .args(["worktree", "add", "-b", branch, "--"])
+            .args([dest.as_os_str(), OsStr::new(head)])
+            .output()
+            .and_then(checked)
+    })();
     if let Err(error) = result {
         // A failing post-checkout hook can leave a fully populated checkout and branch.
         if let Err(cleanup) = fs::remove_dir(&dest)

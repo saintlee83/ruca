@@ -492,3 +492,139 @@ fn submodule_status_expands_the_commit_range_and_unstaged_inner_changes() {
         assert!(!repo.run(&["submodule-status", path]).status.success());
     }
 }
+
+#[test]
+fn conflict_operation_reads_the_selected_linked_checkout() {
+    let repo = Repo::new();
+    let linked = repo.root.join("linked");
+    git(&repo.local, &["config", "user.name", "Fixture"]);
+    git(
+        &repo.local,
+        &["config", "user.email", "fixture@example.invalid"],
+    );
+    git(
+        &repo.local,
+        &["worktree", "add", "-b", "topic", linked.to_str().unwrap()],
+    );
+    commit(&linked, "topic change");
+    let tip = commit(&repo.local, "main change");
+    let query = |path: &Path| {
+        repo.result(&["--worktree", path.to_str().unwrap(), "conflict-operation"])["git"].clone()
+    };
+    for (cmd, arg) in [
+        ("merge", "main"),
+        ("rebase", "main"),
+        ("cherry-pick", &tip),
+        ("revert", &tip),
+    ] {
+        let fail = Command::new("git")
+            .arg("-C")
+            .arg(&linked)
+            .args([cmd, arg])
+            .env("GIT_EDITOR", "true")
+            .output()
+            .unwrap();
+        assert!(!fail.status.success(), "{cmd}");
+        assert_eq!(query(&linked), cmd);
+        assert_eq!(query(&repo.local), "unknown");
+        git(&linked, &[cmd, "--abort"]);
+        assert_eq!(query(&linked), "unknown");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn concurrent_ruca_mutations_are_observable_per_worktree_until_completion_or_process_exit() {
+    use std::{
+        os::unix::fs::PermissionsExt,
+        thread,
+        time::{Duration, Instant},
+    };
+    let repo = Repo::new();
+    let linked = repo.root.join("linked");
+    git(
+        &repo.local,
+        &["worktree", "add", "-b", "topic", linked.to_str().unwrap()],
+    );
+    let active = |path: &Path| {
+        repo.result(&["--worktree",path.to_str().unwrap(),"mutation-in-flight"])["git"]["inFlight"].as_bool().unwrap()
+    };
+    fs::write(repo.local.join(".git/index.lock"), "external git lock").unwrap();
+    assert!(!active(&repo.local));
+    assert!(!repo.root.join("profile/git-activity").exists());
+    fs::remove_file(repo.local.join(".git/index.lock")).unwrap();
+
+    let bin = repo.root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let shim = bin.join("git");
+    fs::write(
+        &shim,
+        r#"#!/bin/sh
+if [ "$3" = --literal-pathspecs ] && [ "$4" = add ]; then
+    touch "$HOLD.started"
+    count=0
+    while [ ! -f "$HOLD.release" ]; do
+        count=$((count + 1))
+        [ "$count" -lt 1500 ] || exit 43
+        sleep .02
+    done
+    [ "$(cat "$HOLD.release")" = commit ] || exit 44
+fi
+exec "$REAL_GIT" "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    let real_git = success(
+        Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap(),
+    );
+    let search = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let start = |worktree: &Path, tag: &str| {
+        let child = repo
+            .cli()
+            .env("PATH", &search)
+            .env("REAL_GIT", &real_git)
+            .env("HOLD", repo.root.join(tag))
+            .args([
+                "git",
+                "--worktree",
+                worktree.to_str().unwrap(),
+                "stage",
+                "file",
+            ])
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while !repo.root.join(format!("{tag}.started")).is_file() {
+            assert!(Instant::now() < until, "mutation did not reach Git");
+            thread::sleep(Duration::from_millis(20));
+        }
+        child
+    };
+    let mut first = start(&repo.local, "first");
+    let mut second = start(&repo.local, "second");
+    let mut third = start(&linked, "third");
+    assert!(active(&repo.local));
+    assert!(active(&linked));
+    fs::write(repo.root.join("first.release"), "commit").unwrap();
+    assert!(first.wait().unwrap().success());
+    assert!(active(&repo.local));
+    second.kill().unwrap();
+    second.wait().unwrap();
+    assert!(!active(&repo.local));
+    fs::write(repo.root.join("second.release"), "abort").unwrap();
+    assert!(active(&linked));
+    fs::write(repo.root.join("third.release"), "commit").unwrap();
+    assert!(third.wait().unwrap().success());
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| assert!(!active(&linked)));
+        }
+    });
+}

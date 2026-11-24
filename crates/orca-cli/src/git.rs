@@ -84,6 +84,10 @@ enum Action {
     RemoteCommitUrl {
         commit: String,
     },
+    /// Check whether a Ruca process in this profile is mutating the selected worktree.
+    MutationInFlight,
+    /// Identify the current merge, rebase, cherry-pick or revert operation.
+    ConflictOperation,
     Status,
     Diff {
         #[arg(long)]
@@ -332,6 +336,20 @@ impl Git {
                     Step::Continue => BranchAction::Continue(kind),
                     Step::Abort => BranchAction::Abort(kind),
                 })
+            }
+            Action::MutationInFlight => {
+                let active =
+                    ws::index::activity::mutation_in_flight(store.profile_dir(), &workspace.path)?;
+                super::print(
+                    json_output,
+                    "git",
+                    &json!({"inFlight": active}),
+                    [active.to_string()],
+                )
+            }
+            Action::ConflictOperation => {
+                let operation = ws::index::activity::conflict_operation(&workspace.path)?;
+                super::print(json_output, "git", &operation, [operation])
             }
             Action::Status => print_view(
                 "changes",

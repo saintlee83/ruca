@@ -165,6 +165,15 @@ impl Grants {
         let (_, nested) = pin.share.active(store)?;
         let repo = pin.repository()?;
         let result = match method {
+            "git.mutationInFlight" => {
+                let active = orca_workspace::index::activity::mutation_in_flight(
+                    store.profile_dir(),
+                    &pin.share.path,
+                )
+                .map_err(|_| BAD)?;
+                Ok(json!({"inFlight": active}))
+            }
+            "git.conflictOperation" => Ok(json!(status::conflict_operation(&repo))),
             "git.status" => status(&repo, p, &pin.share.path, &nested),
             "git.upstreamStatus" => upstream::status(&repo, p.get("pushTarget")),
             "git.checkIgnored" => status::check_ignored(&repo, p, &pin.share.path, &nested),

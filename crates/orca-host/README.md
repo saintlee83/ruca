@@ -179,6 +179,8 @@ Start the host with `--share-git WORKTREE` for each registered active Git worktr
 ```sh
 ruca-host --pairing-file /private/git.link --share-git /projects/example --share-files /projects/example
 ruca-remote git-status --worktree /projects/example --pairing-file /private/git.link
+ruca-remote git-mutation-in-flight --worktree /projects/example --pairing-file /private/git.link
+ruca-remote git-conflict-operation --worktree /projects/example --pairing-file /private/git.link
 ruca-remote git-upstream-status --worktree /projects/example --push-remote origin --push-branch main --pairing-file /private/git.link
 ruca-remote git-check-ignored --worktree /projects/example --path target/cache.bin --path src/main.rs --pairing-file /private/git.link
 ruca-remote git-history --worktree /projects/example --limit 20 --pairing-file /private/git.link
@@ -198,6 +200,8 @@ ruca-remote git-blame --worktree /projects/example --path src/main.rs --pairing-
 
 | Upstream RPC | Rust host contract |
 | --- | --- |
+| `git.mutationInFlight` | Returns `{"inFlight":true}` while a Ruca process in this host profile is changing the selected worktree. The host probes existing profile records read-only. External Git commands do not register here. |
+| `git.conflictOperation` | Returns the same raw operation string as the `conflictOperation` field in status. Possible values are `merge`, `rebase`, `cherry-pick`, `revert` and `unknown`. |
 | `git.status` | Returns staged, unstaged, untracked and unresolved conflict entries, branch/HEAD, and counts against the locally known upstream. `--ignored` adds ignored paths. The limit is 2,000 rows. Line statistics and submodule-internal changes are outside this view. |
 | `git.upstreamStatus` | Returns ahead/behind counts for the configured upstream or explicit `pushTarget` (`--push-remote` and `--push-branch`). Resolves local upstream branches, the same-name origin publish branch, URL-mapped remotes and configured push targets without a tracking ref. Diverged histories may include `behindCommitsArePatchEquivalent` for up to 32 commits, 64 paths per commit and 4 MiB of ordinary text blobs. Merges, binary content and larger histories omit that optional field. |
 | `git.checkIgnored` | Returns the ignored members of up to 2,000 relative paths in input order. Repeat `--path` for each name. Tracked files and directories, submodule contents and paths inside other registered projects are excluded. |

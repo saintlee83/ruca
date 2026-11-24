@@ -225,7 +225,7 @@ impl Store {
             .transpose()?;
         let base = base.or(settings.base_ref.as_deref()).unwrap_or("HEAD");
         let workspace = if let Some(path) = destination {
-            git::add_worktree(project, branch, path, false, base)?
+            git::add_worktree(self.profile_dir(), project, branch, path, false, base)?
         } else {
             if project.kind != ProjectKind::Git {
                 return Err(invalid("Worktree creation requires a Git project"));
@@ -243,9 +243,17 @@ impl Store {
                 ));
             }
             fs::create_dir_all(&directory)?;
-            git::add_worktree(project, branch, &directory.join(leaf), true, base)?
+            git::add_worktree(
+                self.profile_dir(),
+                project,
+                branch,
+                &directory.join(leaf),
+                true,
+                base,
+            )?
         };
         if let Some(dirs) = dirs {
+            let _mutation = index::activity::begin_in(self.profile_dir(), &workspace.path)?;
             git::checked(
                 git::git(&workspace.path)
                     .args(["sparse-checkout", "set", "--cone", "--"])

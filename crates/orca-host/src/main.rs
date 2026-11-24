@@ -402,6 +402,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 if matches!(
                     method.as_str(),
                     "git.status"
+                        | "git.mutationInFlight"
+                        | "git.conflictOperation"
                         | "git.upstreamStatus"
                         | "git.checkIgnored"
                         | "git.refs"

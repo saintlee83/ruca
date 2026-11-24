@@ -67,6 +67,16 @@ enum Action {
         #[arg(long,default_value_t=50,value_parser=clap::value_parser!(u16).range(1..=1000))]
         limit: u16,
     },
+    /// Report Ruca mutations in progress in the shared worktree.
+    GitMutationInFlight {
+        #[arg(long)]
+        worktree: String,
+    },
+    /// Inspect the shared worktree's current conflict operation.
+    GitConflictOperation {
+        #[arg(long)]
+        worktree: String,
+    },
     GitStatus {
         #[arg(long)]
         worktree: String,
@@ -497,6 +507,14 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::Activity => Query::Activity.into(),
         Action::Projects => RuntimeRequest::Projects,
         Action::ProjectSetups => RuntimeRequest::ProjectSetups,
+        Action::GitMutationInFlight { worktree } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::MutationInFlight,
+        },
+        Action::GitConflictOperation { worktree } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::ConflictOperation,
+        },
         Action::GitStatus { worktree, ignored } => RuntimeRequest::Git {
             worktree,
             operation: GitOperation::Status { ignored },

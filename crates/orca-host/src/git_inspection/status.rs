@@ -217,15 +217,7 @@ pub(super) fn status(repo: &Repository, p: &Value, root: &Path, nested: &[PathBu
     }
     let head = head_id(repo)?;
     let branch = current(repo)?;
-    let conflict = match repo.state() {
-        RepositoryState::Merge => "merge",
-        RepositoryState::Revert | RepositoryState::RevertSequence => "revert",
-        RepositoryState::CherryPick | RepositoryState::CherryPickSequence => "cherry-pick",
-        RepositoryState::Rebase
-        | RepositoryState::RebaseInteractive
-        | RepositoryState::RebaseMerge => "rebase",
-        _ => "unknown",
-    };
+    let conflict = conflict_operation(repo);
     let mut result = json!({"entries":entries,"conflictOperation":conflict,"upstreamStatus":upstream(repo,branch.as_deref(),head)?,"didHitLimit":hit,"statusLength":count+usize::from(hit)});
     if let Some(id) = head {
         result["head"] = id.to_string().into();
@@ -237,4 +229,16 @@ pub(super) fn status(repo: &Repository, p: &Value, root: &Path, nested: &[PathBu
         result["ignoredPaths"] = json!(ignored_paths);
     }
     Ok(result)
+}
+
+pub(super) fn conflict_operation(repo: &Repository) -> &'static str {
+    match repo.state() {
+        RepositoryState::Merge => "merge",
+        RepositoryState::Revert | RepositoryState::RevertSequence => "revert",
+        RepositoryState::CherryPick | RepositoryState::CherryPickSequence => "cherry-pick",
+        RepositoryState::Rebase
+        | RepositoryState::RebaseInteractive
+        | RepositoryState::RebaseMerge => "rebase",
+        _ => "unknown",
+    }
 }
