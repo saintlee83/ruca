@@ -28,6 +28,8 @@ ruca doctor --worktree selected
 
 등록한 SSH 환경에서 폴더와 숨김 파일을 보려면 `ruca environment browse lab /work --json`을 실행합니다. 경로를 생략하면 원격 홈을 조회합니다. 원격 Windows에서는 `--windows`로 PowerShell을 선택합니다. 이 명령은 저장된 SSH 로그인과 OpenSSH의 호스트 키를 사용합니다. 한 디렉터리에서 UTF-8 항목 4,096개, 응답 1 MiB까지 읽습니다. 파일 이름에 줄바꿈이 있어도 JSON 항목 하나로 전달합니다.
 
+등록된 일반 폴더의 이름·경로·그룹·메모·고정·읽지 않음·보관 상태는 `ruca folder list --json`으로 조회합니다. 폴더를 옮기거나 지워도 등록된 행은 남습니다. 목록의 ID는 `ruca folder path-status --id "$FOLDER_ID"`, 그룹의 기본 경로는 `ruca folder path-status --group "$GROUP_ID"`로 확인합니다. 소유자는 `--path /absolute/path`로 로컬 경로를 직접 조회할 수도 있습니다. 정상 디렉터리는 `exists: true`, 사라진 경로는 `missing`, 같은 자리에 있는 일반 파일은 `not-directory`입니다. 경로가 링크로 바뀌었거나 읽을 수 없는 경우에는 `unavailable`입니다.
+
 ## Git 인덱스와 커밋
 
 ```sh

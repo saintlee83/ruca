@@ -4,6 +4,7 @@ mod changes;
 pub mod composio;
 mod environments;
 pub mod file_metadata;
+pub mod folders;
 pub mod jira;
 pub mod linear;
 pub use environments::Environment;
@@ -418,6 +419,14 @@ impl Store {
 }
 
 impl Project {
+    /// Stable catalog identifier used by paired runtime clients.
+    pub fn runtime_id(&self) -> String {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(self.path.as_os_str().as_encoded_bytes());
+        URL_SAFE_NO_PAD.encode(&digest[..24])
+    }
+
     fn from_path(path: &Path, kind: ProjectKind) -> io::Result<Self> {
         let path = directory(path)?;
         let path = match kind {

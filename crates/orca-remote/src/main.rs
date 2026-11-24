@@ -78,6 +78,11 @@ enum Action {
     Repositories,
     Worktrees,
     Activity,
+    /// Read explicitly shared plain folder records.
+    FolderWorkspaces,
+    /// Check the saved path for a shared folder.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    FolderPathStatus(orca_remote::FolderPathArgs),
     Projects,
     ProjectSetups,
     /// Check WSL status on the paired host.
@@ -554,6 +559,9 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::Repositories => Query::Repositories.into(),
         Action::Worktrees => Query::Worktrees.into(),
         Action::Activity => Query::Activity.into(),
+        Action::FolderWorkspaces => RuntimeRequest::FolderWorkspaces,
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::FolderPathStatus(args) => RuntimeRequest::FolderPathStatus(args.selector()),
         Action::Projects => RuntimeRequest::Projects,
         Action::ProjectSetups => RuntimeRequest::ProjectSetups,
         Action::GitMutationInFlight { worktree } => RuntimeRequest::Git {

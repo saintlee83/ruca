@@ -4,6 +4,7 @@ mod body;
 mod cleanup;
 mod composio;
 mod doctor;
+mod folder;
 mod git;
 mod gitlab;
 mod google;
@@ -49,6 +50,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect saved plain folders and their current paths.
+    #[command(subcommand)]
+    Folder(folder::Action),
     /// Plan branch stacks and open reviews for published branches on GitHub or GitLab.
     Review(review::Options),
     /// Publish and revoke worktree documents for explicitly paired readers.
@@ -618,6 +622,7 @@ fn run(cli: Cli) -> io::Result<i32> {
         orca_terminal::run_foreground(&resolve_workspace(&store, worktree)?.1.path, argv)
     };
     match cli.command {
+        Command::Folder(a) => folder::run(&store, a, cli.json)?,
         Command::Artifact(options) => options.run(&store, cli.json)?,
         Command::Reference(action) => references::run(&store, action, cli.json)?,
         Command::Ports(opts) => opts.run(&store, cli.json)?,

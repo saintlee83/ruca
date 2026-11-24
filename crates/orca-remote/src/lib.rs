@@ -1,4 +1,8 @@
 //! One-shot, authenticated inspection of a directly paired Orca v2 runtime.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod folder_args;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub use folder_args::FolderPathArgs;
 mod mobile;
 mod offer;
 pub mod relay;
@@ -89,6 +93,9 @@ pub enum RuntimeRequest {
         ciphertext: String,
     },
     Catalog(Query),
+    FolderWorkspaces,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    FolderPathStatus(orca_workspace::folders::Selector),
     Projects,
     ProjectSetups,
     /// Check WSL status on the paired host.
@@ -414,6 +421,12 @@ impl RuntimeRequest {
                 ),
             ),
             Self::Catalog(q) => (q.method(), None),
+            Self::FolderWorkspaces => ("folderWorkspace.list", None),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::FolderPathStatus(request) => (
+                "folderWorkspace.getPathStatus",
+                Some(serde_json::json!(request)),
+            ),
             Self::Projects => ("project.list", None),
             Self::ProjectSetups => ("projectHostSetup.list", None),
             Self::Git {

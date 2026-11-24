@@ -16,7 +16,7 @@ fn digest(input: &[u8]) -> String {
 }
 
 pub(super) fn repo_id(project: &Project) -> String {
-    digest(project.path.as_os_str().as_encoded_bytes())
+    project.runtime_id()
 }
 
 fn repository(project: &Project) -> Value {

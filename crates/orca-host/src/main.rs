@@ -3,6 +3,7 @@ mod artifacts;
 mod catalog;
 mod devices;
 mod files;
+mod folders;
 mod git_inspection;
 mod hosted_account;
 mod introductions;
@@ -53,6 +54,9 @@ struct Args {
     /// IP address and port to advertise. Choose a specific LAN IP for another device.
     #[arg(long, default_value = "127.0.0.1:0")]
     listen: SocketAddr,
+    /// Share only catalog metadata and path status for this registered plain folder. May be repeated.
+    #[arg(long, value_name = "FOLDER")]
+    share_folder: Vec<PathBuf>,
     /// Share terminal state and chat provider names in active registered workspaces.
     #[arg(long)]
     share_activity: bool,
@@ -140,6 +144,7 @@ enum Action {
 }
 
 struct Host {
+    folders: folders::Grants,
     share_host_targets: bool,
     key: KeyPair,
     token: String,
@@ -600,6 +605,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 {
                     return Err(shares::DENIED);
                 }
+                if matches!(
+                    method.as_str(),
+                    "folderWorkspace.list" | "folderWorkspace.getPathStatus"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.folders.query(&worker.store, &method, params);
+                }
                 if matches!(method.as_str(), "reference.list" | "reference.find")
                     && (caller.is_some() || !worker.share_references)
                 {
@@ -765,6 +779,7 @@ async fn main() -> Result<()> {
     let addr = listener.local_addr()?;
     let (id, key) = devices.identity()?;
     let store = Store::open_default()?;
+    let folders = folders::Grants::open(&store, args.share_folder)?;
     let files = shares::Shares::open(&store, &args.share_files)?;
     let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;
     let git = git_inspection::Grants::open(&store, &args.share_git)?;
@@ -787,6 +802,7 @@ async fn main() -> Result<()> {
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
     let terminal_stops = shares::Shares::open(&store, &args.stop_terminals)?;
     let host = Arc::new(Host {
+        folders,
         key,
         token: random_token(),
         id,

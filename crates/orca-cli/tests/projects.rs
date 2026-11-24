@@ -1005,3 +1005,45 @@ fn hosted_review_plans_compare_each_pair_and_refuse_unpublished_branches_before_
         .success()
     );
 }
+
+#[test]
+fn saved_folder_list_and_path_status_survive_archival_and_missing_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ok(
+        root,
+        &["repo", "create", "--kind", "folder", "--path", "docs"],
+    );
+    ok(root, &["repo", "create", "--path", "git-only"]);
+    let folders = || ok(root, &["folder", "list"])["folderWorkspaces"].clone();
+    let rows = folders();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    let id = rows[0]["id"].as_str().unwrap();
+    let name = rows[0]["folderPath"].as_str().unwrap();
+    let leading_dash = run(root, &["folder", "path-status", "--id", "-absent"]);
+    assert!(String::from_utf8_lossy(&leading_dash.stderr).contains("Unknown registered folder"));
+    let status = || ok(root, &["folder", "path-status", "--id", id])["status"].clone();
+    assert_eq!(status(), json!({"path":name,"exists":true}));
+    ok(root, &["worktree", "archive", "--worktree", name]);
+    fs::remove_dir(name).unwrap();
+    assert_eq!(folders()[0]["isArchived"], true);
+    assert_eq!(
+        status(),
+        json!({"path":name,"exists":false,"reason":"missing"})
+    );
+    fs::write(name, "ordinary file").unwrap();
+    assert_eq!(
+        ok(root, &["folder", "path-status", "--path", name])["status"]["reason"],
+        "not-directory"
+    );
+    assert!(
+        !run(root, &["folder", "path-status", "--id", id, "--path", name])
+            .status
+            .success()
+    );
+    assert!(
+        !run(root, &["folder", "path-status", "--id", "unknown"])
+            .status
+            .success()
+    );
+}

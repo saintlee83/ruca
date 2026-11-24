@@ -11,6 +11,16 @@ ruca-host --listen 127.0.0.1:47329 --identity-file host.db \
 
 Choose a specific reachable LAN IP instead of loopback to pair a phone. Copy the mobile invite into the app or give the runtime link to the desktop or `ruca-remote`. Access files are created exclusively. Use a directory accessible only to the host account. On Windows the files inherit directory ACLs.
 
+Add `--share-folder /registered/plain/folder` for each local folder whose saved name, notes, group, ordering, flags and current directory status a paired desktop credential may read. Archived or missing folders keep their saved catalog rows. This grant follows the registered pathname. Dereferencing links and reading folder contents require separate operations. The owner can inspect the same rows with `ruca folder list --json`.
+
+```sh
+ruca-remote --pairing-file desktop.link folder-workspaces
+ruca-remote --pairing-file desktop.link folder-path-status --id "$FOLDER_ID"
+ruca-remote --pairing-file desktop.link folder-path-status --path /registered/plain/folder
+```
+
+The peer methods are `folderWorkspace.list` and `folderWorkspace.getPathStatus`. A project-group query (`--group "$GROUP_ID"`) requires a shared member and an explicitly shared folder at the group's exact base path. A foreign connection, a redirected path, or unavailable filesystem metadata yields `unavailable`. The path and ID checks run before probing the filesystem. Mobile credentials and hosts without the folder grant receive `permission_denied`. The local catalog represents an ungrouped folder with `projectGroupId: null`, an unknown historical timestamp with zero, and an unset primary linked task with `null`. [Pinned RPC contract](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/rpc/methods/workspaces/folder-workspace.ts)
+
 With a stable address and identity file, paired mobile clients can reconnect after a host restart. Run `ruca-host --listen <same-IP:port> --identity-file host.db` to resume, or supply a new link filename to issue another invite at startup. Omitting the identity file creates a transient host. The desktop bearer link is valid for the process lifetime. The mobile client proposes a replacement credential and retires the invitation on first replacement login. Lost exchange responses can be retried. The database stores the host private seed and hashes of mobile credentials.
 
 ```sh
