@@ -216,6 +216,23 @@ impl Grant {
                 }) {
                     out["mergeStateStatus"] = v.to_ascii_uppercase().into();
                 }
+                if let Some(Value::Object(fields)) =
+                    a.review_policy(n, b.source_id, b.target_id, sha)?
+                {
+                    out.as_object_mut().unwrap().extend(fields);
+                }
+                let latest = self
+                    .branch_detail(n)?
+                    .ok_or_else(|| invalid("Review disappeared while checking the head"))?;
+                if !self.belongs(&latest, b)
+                    || self.review_number(&latest)? != n
+                    || latest["head"]["sha"] != sha
+                    || latest["updated_at"] != row["updated_at"]
+                    || latest["state"] != row["state"]
+                    || latest["draft"] != row["draft"]
+                {
+                    return Err(invalid("Review changed while projecting GitHub checks"));
+                }
             }
             Forge::Gitlab(_) => gitlab_fields(&mut out, row, title)?,
         }

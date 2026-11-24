@@ -45,6 +45,7 @@ struct Entry {
 type Slot = Arc<Mutex<Option<Entry>>>;
 #[derive(Default)]
 pub(super) struct Cache {
+    generation: std::sync::atomic::AtomicU64,
     entries: Mutex<HashMap<Key, Slot>>,
 }
 const BUSY: Fault = ("hosted_review_busy", "Hosted review lookups are busy");
@@ -72,6 +73,8 @@ impl Cache {
         Ok(slot)
     }
     fn clear(&self) {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         if let Ok(mut entries) = self.entries.lock() {
             entries.clear()
         }
@@ -171,7 +174,22 @@ impl Grants {
                 fallback: None,
             }
         };
+        let generation = source
+            .branch_cache
+            .generation
+            .load(std::sync::atomic::Ordering::Acquire);
         let check = || -> Result<(), Fault> {
+            if source
+                .branch_cache
+                .generation
+                .load(std::sync::atomic::Ordering::Acquire)
+                != generation
+            {
+                return Err((
+                    "hosted_review_changed",
+                    "The host changed a hosted review during this lookup",
+                ));
+            }
             let current = source.actual(store)?;
             if branch_oid(source, &current, &name)? != oid
                 || !std::ptr::eq(self.review_base(store, source, &current)?, target)
