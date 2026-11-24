@@ -355,3 +355,53 @@ fn scoped_stage_imports_new_project_shared_links_without_overwriting_owner_chang
     assert_eq!(store.repo_settings(&repo)?.symlink_paths, ["replacement"]);
     Ok(())
 }
+
+#[test]
+fn retired_names_survive_concurrent_allocation_branch_deletion_and_reregistration() -> io::Result<()>
+{
+    let d = tempdir()?;
+    let repo = d.path().join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "fixture"]);
+    let store = Store::new(d.path().join("profile"));
+    let p = store.add_as(&repo, ProjectKind::Git)?;
+    let seen = std::collections::BTreeSet::from(["seahorse".into()]);
+    let rows = thread::scope(|s| {
+        let handles = (0..4)
+            .map(|_| s.spawn(|| store.create_named_automatically(&p, None, None, &seen)))
+            .collect::<Vec<_>>();
+        handles
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect::<io::Result<Vec<_>>>()
+    })?;
+    let mut unique = std::collections::BTreeSet::new();
+    for w in &rows {
+        let n = w.branch.as_deref().unwrap();
+        assert_ne!(n, "seahorse");
+        assert!(unique.insert(n));
+        assert_eq!(w.path.file_name().unwrap(), n);
+        git(&repo, &["worktree", "remove", w.path.to_str().unwrap()]);
+        git(&repo, &["branch", "-D", n]);
+    }
+    let id = p.runtime_id();
+    let names = store.retired_names(&p, &Default::default())?;
+    assert_eq!(
+        names["retiredNamesByRepo"][&id].as_array().unwrap().len(),
+        5
+    );
+    store.remove(&repo)?;
+    let p = store.add_as(&repo, ProjectKind::Git)?;
+    assert_eq!(store.retired_names(&p, &Default::default())?, names);
+    assert!(
+        store
+            .create_named_automatically(&p, Some("missing-base"), None, &seen)
+            .is_err()
+    );
+    assert_eq!(store.retired_names(&p, &Default::default())?, names);
+    let forced = store.create_worktree(&p, rows[0].branch.as_deref().unwrap(), None)?;
+    assert_eq!(forced.path, rows[0].path);
+    assert_eq!(store.retired_names(&p, &Default::default())?, names);
+    Ok(())
+}

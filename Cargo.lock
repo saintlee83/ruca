@@ -3983,6 +3983,7 @@ dependencies = [
  "libc",
  "orca-artifacts",
  "orca-remote",
+ "orca-sessions",
  "orca-terminal",
  "orca-workspace",
  "pulldown-cmark",

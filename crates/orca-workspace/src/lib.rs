@@ -37,6 +37,7 @@ mod provision;
 pub mod references;
 pub mod repo_hooks;
 pub mod repo_settings;
+pub mod retired_names;
 mod setup_imports;
 mod themes;
 pub mod workspace_meta;
@@ -104,6 +105,8 @@ struct Catalog {
     groups: BTreeMap<String, groups::Group>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     repo_settings: BTreeMap<PathBuf, repo_settings::StoredSettings>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    retired_worktree_names: BTreeMap<String, retired_names::Registry>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     references: BTreeMap<PathBuf, BTreeMap<PathBuf, Vec<references::Reference>>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

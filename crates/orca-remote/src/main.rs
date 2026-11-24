@@ -260,6 +260,11 @@ enum Action {
     FolderCreate(orca_remote::FolderCreateArgs),
     Projects,
     ProjectSetups,
+    /// Read generated names already reserved in a shared project.
+    WorktreeRetiredNames {
+        #[arg(long)]
+        repo: String,
+    },
     /// Scan a shared project for current local checkouts, including logically archived ones.
     WorktreeDetectedList {
         #[arg(long)]
@@ -1889,6 +1894,7 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::RemoteTerminalCapabilities { target }
         }
         Action::SshAgents { target } => RuntimeRequest::RemoteAgents { target },
+        Action::WorktreeRetiredNames { repo } => RuntimeRequest::RetiredWorktreeNames { repo },
         Action::WorktreeDetectedList { repo } => RuntimeRequest::DetectedWorktrees { repo },
         Action::WorktreePreviewNestedRemoval { worktree } => {
             RuntimeRequest::PreviewNestedRemoval { worktree }

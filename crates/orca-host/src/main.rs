@@ -163,6 +163,9 @@ struct Args {
     /// Let runtime pairings scan active and archived local checkouts of this registered primary project.
     #[arg(long, value_name = "PROJECT")]
     share_detected_worktrees: Vec<PathBuf>,
+    /// Share generated managed worktree names already reserved in this project.
+    #[arg(long, value_name = "PROJECT")]
+    share_retired_worktree_names: Vec<PathBuf>,
     /// Permit listing the physically nested Git checkouts under this linked worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_worktree_removal_preview: Vec<PathBuf>,
@@ -498,6 +501,7 @@ struct Host {
     diagnostics: shares::Shares,
     removal_previews: nested_worktrees::Previews,
     detected_worktrees: repo_settings::Grants,
+    retired_worktrees: repo_settings::Grants,
     memory: Option<Mutex<memory::Memory>>,
     worktree_memory: Option<memory::Worktrees>,
     share_host_targets: bool,
@@ -1501,6 +1505,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .nested_projects
                         .query(&worker.store, &method, &params);
                 }
+                if method == "worktree.listRetiredNames" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .retired_worktrees
+                        .retired_names(&worker.store, &params);
+                }
                 if method == "worktree.detectedList" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -2402,6 +2414,8 @@ async fn serve_host(
     .await?;
     let port_scans = ports::Grants::open(&store, &args.share_ports, credentials)?;
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
+    let retired_worktrees =
+        repo_settings::Grants::open(&store, &args.share_retired_worktree_names, credentials)?;
     let detected_worktrees =
         repo_settings::Grants::open(&store, &args.share_detected_worktrees, credentials)?;
     let removal_previews =
@@ -2676,6 +2690,7 @@ async fn serve_host(
         port_scans,
         removal_previews,
         detected_worktrees,
+        retired_worktrees,
         share_references: args.share_references,
         share_reference_origins: args.share_reference_origins,
         persistent_identity: args.identity_file.is_some(),

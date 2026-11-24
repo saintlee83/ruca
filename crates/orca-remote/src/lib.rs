@@ -167,6 +167,9 @@ pub enum RuntimeRequest {
         params: Value,
         unsaved: Vec<String>,
     },
+    RetiredWorktreeNames {
+        repo: String,
+    },
     DetectedWorktrees {
         repo: String,
     },
@@ -1219,6 +1222,10 @@ impl RuntimeRequest {
                     "repo.hooks"
                 },
                 Some(serde_json::json!({"repo":selector})),
+            ),
+            Self::RetiredWorktreeNames { repo } => (
+                "worktree.listRetiredNames",
+                Some(serde_json::json!({"repo":repo})),
             ),
             Self::DetectedWorktrees { repo } => (
                 "worktree.detectedList",

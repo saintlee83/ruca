@@ -130,6 +130,29 @@ pub(crate) fn visit_bound(
     if dirs.is_empty() || !profile.join("sessions").try_exists()? {
         return Ok(());
     }
+    visit_profile(profile, include_chats, |session, chats| {
+        record(&session)?;
+        let cwd: Vec<u8> = session
+            .db
+            .query_row("SELECT cwd FROM session", [], |r| r.get(0))
+            .map_err(db_err)?;
+        let cwd_path = PathBuf::from(serde_json::from_slice::<OsString>(&cwd)?);
+        let Some(index) = dirs.iter().position(|(p, _)| *p == cwd_path) else {
+            return Ok(());
+        };
+        let Some((interactive, last_output)) = session.activity_binding(dirs[index].1)? else {
+            return Ok(());
+        };
+        visit(index, session, interactive, last_output, cwd, chats)?;
+        Ok(())
+    })
+}
+
+fn visit_profile(
+    profile: &Path,
+    include_chats: bool,
+    mut recording: impl FnMut(Session, Option<&Connection>) -> io::Result<()>,
+) -> io::Result<()> {
     // SQLite NOFOLLOW also rejects system aliases such as macOS /var. Resolve the owner-selected
     // profile with the same ancestor checks as the worker; session storage still opens no-follow.
     #[cfg(unix)]
@@ -157,28 +180,46 @@ pub(crate) fn visit_bound(
             db: read_only(&directory.join("session.sqlite3"))?,
             directory,
         };
-        record(&session)?;
-        let cwd: Vec<u8> = session
-            .db
-            .query_row("SELECT cwd FROM session", [], |r| r.get(0))
-            .map_err(db_err)?;
-        let cwd_path = PathBuf::from(serde_json::from_slice::<OsString>(&cwd)?);
-        let Some(index) = dirs.iter().position(|(p, _)| *p == cwd_path) else {
-            continue;
-        };
-        let Some((interactive, last_output)) = session.activity_binding(dirs[index].1)? else {
-            continue;
-        };
-        visit(
-            index,
-            session,
-            interactive,
-            last_output,
-            cwd,
-            chats.as_ref(),
-        )?;
+        recording(session, chats.as_ref())?;
     }
     Ok(())
+}
+
+/// Recover only generated basenames under the selected managed worktree parent from ruca history.
+pub fn remembered_worktree_names(
+    store: &orca_workspace::Store,
+    project: &orca_workspace::Project,
+) -> io::Result<std::collections::BTreeSet<String>> {
+    let mut names = std::collections::BTreeSet::new();
+    let profile = store.profile_dir();
+    if project.kind != orca_workspace::ProjectKind::Git || !profile.join("sessions").try_exists()? {
+        return Ok(names);
+    }
+    let parent = store.retirement_root(project)?;
+    // Worker cwd records use the canonical profile location (including macOS /var aliases).
+    let parent = match orca_workspace::canonical_path(&parent) {
+        Ok(p) => p,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => orca_workspace::canonical_path(profile)?
+            .join(parent.strip_prefix(profile).map_err(io::Error::other)?),
+        Err(e) => return Err(e),
+    };
+    visit_profile(profile, false, |s, _| {
+        let cwd: Vec<u8> =
+            s.db.query_row("SELECT cwd FROM session", [], |r| r.get(0))
+                .map_err(db_err)?;
+        let path = PathBuf::from(serde_json::from_slice::<OsString>(&cwd)?);
+        if let Ok(rel) = path.strip_prefix(&parent)
+            && let Some(std::path::Component::Normal(leaf)) = rel.components().next()
+            && let Some(name) = leaf.to_str()
+        {
+            let name = name.to_lowercase();
+            if orca_workspace::retired_names::generated_name(&name) {
+                names.insert(name);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(names)
 }
 
 #[cfg(test)]

@@ -97,6 +97,32 @@ impl Grants {
         self.0.iter().all(|g| matches!(g.root, Root::Git(_)))
     }
     pub fn detected(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+        self.read_catalog(store, params, crate::catalog::detected)
+    }
+    pub fn retired_names(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+        self.read_catalog(store, params, |store, project| {
+            let fail = (
+                "names_unavailable",
+                "Could not read this project's managed worktree names",
+            );
+            let seen = orca_sessions::activity::remembered_worktree_names(store, project)
+                .map_err(|_| fail)?;
+            let result = store.retired_names(project, &seen).map_err(|_| fail)?;
+            if result.to_string().len() > 4 * 1024 * 1024 {
+                return Err((
+                    "names_too_large",
+                    "Read this large registry from the owner CLI",
+                ));
+            }
+            Ok(result)
+        })
+    }
+    fn read_catalog(
+        &self,
+        store: &Store,
+        params: &Value,
+        read: impl FnOnce(&Store, &orca_workspace::Project) -> Result<Value, Fault>,
+    ) -> Result<Value, Fault> {
         if params
             .as_object()
             .is_none_or(|map| map.len() != 1 || !map.contains_key("repo"))
@@ -112,7 +138,7 @@ impl Grants {
             )),
         };
         check()?;
-        let result = crate::catalog::detected(store, &grant.project)?;
+        let result = read(store, &grant.project)?;
         check()?;
         Ok(result)
     }

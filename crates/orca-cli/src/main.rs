@@ -401,6 +401,11 @@ enum Kind {
 
 #[derive(Subcommand)]
 enum Worktree {
+    /// List generated names reserved in this project’s managed checkout directory.
+    RetiredNames {
+        #[arg(long)]
+        repo: PathBuf,
+    },
     /// Pin a worktree creation base, optionally fetching one branch from a configured remote.
     PrepareBase {
         #[arg(long)]
@@ -502,11 +507,11 @@ enum Worktree {
         /// Apply a named sparse directory selection to the new worktree.
         #[arg(long)]
         sparse_preset: Option<String>,
-        /// New Git branch name.
+        /// New Git branch name. Omit to allocate and retain a generated name.
         #[arg(long)]
-        name: String,
-        /// Directory for the new checkout. Defaults to this fork's worktrees directory.
-        #[arg(long)]
+        name: Option<String>,
+        /// Explicit destination for a manually named checkout.
+        #[arg(long, requires = "name")]
         path: Option<PathBuf>,
     },
 }
@@ -1250,6 +1255,19 @@ fn run(cli: Cli) -> io::Result<i32> {
         }
         Command::Worktree(action) => {
             let workspace = match action {
+                Worktree::RetiredNames { repo } => {
+                    let project = repo_at(&store, &repo)?;
+                    let remembered =
+                        orca_sessions::activity::remembered_worktree_names(&store, &project)?;
+                    let result = store.retired_names(&project, &remembered)?;
+                    print(
+                        cli.json,
+                        "retiredNames",
+                        &result,
+                        [serde_json::to_string_pretty(&result)?],
+                    )?;
+                    return Ok(0);
+                }
                 Worktree::Current => resolve_workspace(&store, Path::new("active"))?.1,
                 Worktree::Show { worktree } => resolve_workspace(&store, &worktree)?.1,
                 Worktree::Create {
@@ -1263,13 +1281,24 @@ fn run(cli: Cli) -> io::Result<i32> {
                         Some(path) => repo_at(&store, &path)?,
                         None => resolve_workspace(&store, Path::new("active"))?.0,
                     };
-                    let worktree = store.create_worktree_with(
-                        &project,
-                        &name,
-                        path.as_deref(),
-                        base.as_deref(),
-                        sparse_preset.as_deref(),
-                    )?;
+                    let worktree = if let Some(name) = name {
+                        store.create_worktree_with(
+                            &project,
+                            &name,
+                            path.as_deref(),
+                            base.as_deref(),
+                            sparse_preset.as_deref(),
+                        )?
+                    } else {
+                        let remembered =
+                            orca_sessions::activity::remembered_worktree_names(&store, &project)?;
+                        store.create_named_automatically(
+                            &project,
+                            base.as_deref(),
+                            sparse_preset.as_deref(),
+                            &remembered,
+                        )?
+                    };
                     if let Err(e) = worker::workspace_created(&store, &project, &worktree) {
                         eprintln!("ruca: worktree created, plugin event delivery failed: {e}");
                     }

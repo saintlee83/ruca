@@ -22,6 +22,7 @@ rquickjs = { version = "0.14", features = ["loader"] }
 sha2 = "0.10"
 rusqlite.workspace = true
 orca-remote = { path = "../orca-remote" }
+orca-sessions = { path = "../orca-sessions" }
 tokio = { version = "1", features = ["rt", "net", "time", "process", "io-util", "macros", "sync"] }
 clap = { version = "4", features = ["derive"] }
 orca-workspace = { workspace = true, features = ["git-inspection","hook-sources","ports"] }
