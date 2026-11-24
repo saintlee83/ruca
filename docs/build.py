@@ -21,7 +21,7 @@ PAGES = [
     *sorted(p.relative_to(ROOT) for p in (ROOT / "crates").glob("*/README.md")),
 ]
 ASSETS = (
-    "Cargo.toml", "LICENSE", ".cargo/config.toml", "crates/orca-desktop/assets/Geist-OFL.txt",
+    "Cargo.toml", "LICENSE", ".cargo/config.toml", "packaging/smoke-backend.py", "crates/orca-desktop/assets/Geist-OFL.txt",
     "crates/orca-desktop/assets/Geist.ttf", "docs/guide.css",
     *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / ".github/workflows").glob("*.yml")),
 )
