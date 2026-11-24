@@ -342,16 +342,16 @@ fn scheduler_state(store: &Store, resume: bool) -> Result<serde_json::Value, sha
     let chats = orca_sessions::Store::at(store.profile_dir())
         .and_then(|s| s.chats())
         .map_err(|_| unavailable)?;
-    let paused = |since: u64| json!({"kind":"paused","reason":"operator","since":since});
+    let paused = |p: orca_sessions::chat::schedule::Pause| json!({"kind":"paused","reason":p.reason,"since":p.since});
     let normal = json!({"kind":"normal"});
     let mut status = json!({"admission":"enforce","rucaScope":"schedules-and-events"});
     if resume {
-        let cleared = chats.resume_scheduler().map_err(|_| unavailable)?;
+        let cleared = chats.resume_scheduler_state().map_err(|_| unavailable)?;
         status["mode"] = normal;
         status["cleared"] = cleared.map_or(serde_json::Value::Null, paused);
     } else {
         status["mode"] = chats
-            .scheduler_pause(None)
+            .scheduler_status()
             .map_err(|_| unavailable)?
             .map_or(normal, paused);
     }

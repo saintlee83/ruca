@@ -439,17 +439,28 @@ fn run(cli: Cli) -> io::Result<()> {
         Action::Scheduler { once, control } => {
             let chats = store.chats()?;
             if let Some(control) = control {
-                let pause = match control {
-                    SchedulerControl::Status => None,
-                    SchedulerControl::Pause => Some(true),
-                    SchedulerControl::Resume => Some(false),
+                let state = match control {
+                    SchedulerControl::Status => chats.scheduler_status()?,
+                    SchedulerControl::Pause => Some(chats.pause_scheduler()?),
+                    SchedulerControl::Resume => {
+                        chats.resume_scheduler_state()?;
+                        None
+                    }
                 };
-                let since = chats.scheduler_pause(pause)?;
-                println!("{}", serde_json::json!({ "pausedSinceMs": since }));
+                let mut report = serde_json::json!({"pausedSinceMs":state.map(|s|s.since)});
+                if let Some(pause) = state {
+                    report["reason"] = serde_json::to_value(pause.reason)?;
+                }
+                println!("{report}");
                 return Ok(());
             }
             let exe = env::current_exe()?;
-            loop {
+            let shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            #[cfg(unix)]
+            for signal in [libc::SIGTERM, libc::SIGINT] {
+                signal_hook::flag::register(signal, shutdown.clone())?;
+            }
+            while !shutdown.load(std::sync::atomic::Ordering::Relaxed) {
                 match chats.dispatch_due(&exe) {
                     Ok(events) => {
                         if once || !events.is_empty() {

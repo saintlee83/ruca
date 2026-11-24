@@ -116,6 +116,7 @@ enum Admission {
 pub struct Chats {
     store: Store,
     db: Connection,
+    scheduler_run: std::cell::RefCell<Option<schedule::guard::Lease>>,
 }
 
 impl Store {
@@ -140,11 +141,12 @@ impl Store {
         Ok(Chats {
             db,
             store: self.clone(),
+            scheduler_run: Default::default(),
         })
     }
 }
 // Earlier releases created chat tables without setting user_version.
-const CHAT_SCHEMA_VERSION: i64 = 2;
+const CHAT_SCHEMA_VERSION: i64 = 3;
 fn initialize_schema(db: &mut Connection) -> io::Result<()> {
     let version = |db: &Connection| {
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
@@ -158,6 +160,7 @@ fn initialize_schema(db: &mut Connection) -> io::Result<()> {
         .map_err(db_err)?;
     match version(&schema)? {
         CHAT_SCHEMA_VERSION => return Ok(()),
+        2 => return finish_scheduler_schema(schema),
         1 => return finish_image_schema(schema),
         0 => (),
         _ => {
@@ -226,6 +229,20 @@ fn finish_image_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
             .execute_batch("ALTER TABLE turns ADD COLUMN image_ids TEXT NOT NULL DEFAULT '[]'")
             .map_err(db_err)?;
     }
+    finish_scheduler_schema(schema)
+}
+fn finish_scheduler_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
+    let has_reason: bool = schema
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('scheduler_pause') WHERE name='reason')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    if !has_reason {
+        schema.execute_batch("ALTER TABLE scheduler_pause ADD COLUMN reason TEXT NOT NULL DEFAULT 'operator' CHECK(reason IN ('operator','unclean_host_death'))").map_err(db_err)?;
+    }
+    schema.execute_batch("CREATE TABLE IF NOT EXISTS scheduler_runs(slot INTEGER PRIMARY KEY CHECK(slot>=0),token TEXT NOT NULL,boot TEXT NOT NULL)").map_err(db_err)?;
     schema
         .pragma_update(None, "user_version", CHAT_SCHEMA_VERSION)
         .map_err(db_err)?;
@@ -508,7 +525,13 @@ impl Chats {
             _ => None,
         };
         // A suspended scheduler must not submit a stale reservation after a later slot has started.
-        let changed=self.db.execute("INSERT INTO turns(chat,session,prompt,state,created,image_ids)
+        let automatic = matches!(admission, Admission::Schedule(_) | Admission::Event);
+        let tx = automatic
+            .then(|| rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate))
+            .transpose()
+            .map_err(db_err)?;
+        let db = tx.as_deref().unwrap_or(&self.db);
+        let changed=db.execute("INSERT INTO turns(chat,session,prompt,state,created,image_ids)
             SELECT ?1,?2,?3,'queued',?4,?8 WHERE
             NOT EXISTS(SELECT 1 FROM json_each(?8) i WHERE NOT EXISTS(
                 SELECT 1 FROM chat_attachments a WHERE a.id=i.value AND a.chat=?1 AND a.ready=1))
@@ -538,7 +561,14 @@ impl Chats {
                 },
             ));
         }
-        let n = self.db.last_insert_rowid() as u64;
+        let n = db.last_insert_rowid() as u64;
+        if let Some(tx) = tx {
+            let lease = self.prepare_scheduler_lease(&tx)?;
+            tx.commit().map_err(db_err)?;
+            if lease.is_some() {
+                *self.scheduler_run.borrow_mut() = lease;
+            }
+        }
         self.start_provider_turn(sid, &info.cwd, info.provider, &worker)?;
         Ok(n)
     }

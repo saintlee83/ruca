@@ -1,7 +1,9 @@
 //! Local interval and calendar jobs. Each claimed slot owns one durable chat before dispatch.
 use super::*;
 mod calendar;
+pub(crate) mod guard;
 use calendar::Calendar;
+pub use guard::{Pause, PauseReason};
 
 #[derive(Serialize)]
 pub struct Schedule {
@@ -97,44 +99,18 @@ impl Cadence {
 impl Chats {
     /// Set or inspect the profile-wide pause on new schedule and event claims.
     pub fn scheduler_pause(&self, paused: Option<bool>) -> io::Result<Option<u64>> {
-        if paused == Some(false) {
-            self.resume_scheduler()?;
-            return Ok(None);
-        }
-        let read = |db: &Connection| {
-            db.query_row(
-                "SELECT since_ms FROM scheduler_pause WHERE id=1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(db_err)
+        let state = match paused {
+            None => self.scheduler_status()?,
+            Some(true) => Some(self.pause_scheduler()?),
+            Some(false) => {
+                self.resume_scheduler_state()?;
+                None
+            }
         };
-        if paused.is_none() {
-            return read(&self.db);
-        }
-        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
-            .map_err(db_err)?;
-        tx.execute(
-            "INSERT INTO scheduler_pause VALUES(1,?) ON CONFLICT(id) DO NOTHING",
-            [now()],
-        )
-        .map_err(db_err)?;
-        let since = read(&tx)?;
-        tx.commit().map_err(db_err)?;
-        Ok(since)
+        Ok(state.map(|s| s.since))
     }
-
-    /// Return the pause this caller actually cleared, including when two schedulers resume together.
     pub fn resume_scheduler(&self) -> io::Result<Option<u64>> {
-        self.db
-            .query_row(
-                "DELETE FROM scheduler_pause WHERE id=1 RETURNING since_ms",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(db_err)
+        Ok(self.resume_scheduler_state()?.map(|s| s.since))
     }
 
     pub fn schedule(
@@ -360,6 +336,9 @@ impl Chats {
 
     /// Dispatch up to eight time slots and eight pending event tasks. A missing chat means the previous task was still active.
     pub fn dispatch_due(&self, worker: &Path) -> io::Result<Vec<Dispatch>> {
+        if self.scheduler_status()?.is_some() {
+            return Ok(Vec::new());
+        }
         let at = now();
         let mut events = vec![];
         for _ in 0..8 {
