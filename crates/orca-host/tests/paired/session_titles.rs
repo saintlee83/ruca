@@ -1,6 +1,7 @@
 use super::{peer::Peer, *};
 use orca_sessions::{Store as Sessions, chat::Provider};
 use serde_json::json;
+use std::path::PathBuf;
 use uuid::Uuid;
 
 fn history_tempdir() -> std::io::Result<tempfile::TempDir> {
