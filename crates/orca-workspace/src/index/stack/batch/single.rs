@@ -291,6 +291,11 @@ impl Grant {
             return Ok(failure("branch_status_unverified", "validation"));
         }
         prepare(&mut layer)?;
+        if self.provider() == "gitlab"
+            && layer.title.trim().chars().count() + if layer.draft { 7 } else { 0 } > 255
+        {
+            return Ok(failure("rejected", "validation"));
+        }
         check()?;
         let v = match self.0.create(&p, &layer) {
             Ok(v) => v,
@@ -302,12 +307,12 @@ impl Grant {
                     .get_ref()
                     .and_then(|e| e.downcast_ref::<github::HttpFailure>())
                     .map(|s| s.0);
-                if matches!(code, Some(400 | 409 | 422))
-                    || matches!(
-                        e.kind(),
-                        io::ErrorKind::AlreadyExists | io::ErrorKind::InvalidInput
-                    )
-                {
+                let code = code.or_else(|| {
+                    e.get_ref()?
+                        .downcast_ref::<crate::gitlab::HttpFailure>()
+                        .map(|e| e.0)
+                });
+                if matches!(code, Some(400 | 409 | 422)) {
                     check()?;
                     if let Ok(Some(r)) = self.find(&p, id, &Hints::default()) {
                         let mut f = failure("existing_review", "already_exists");

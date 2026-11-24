@@ -19,6 +19,15 @@ use serde_json::{Value, json};
 use std::{io, path::Path};
 
 const BODY_LIMIT: usize = crate::github::MAX_REVIEW_BODY;
+#[derive(Debug)]
+pub(crate) struct HttpFailure(pub u16);
+impl std::fmt::Display for HttpFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "GitLab returned HTTP {}", self.0)
+    }
+}
+impl std::error::Error for HttpFailure {}
+
 pub struct GitLab {
     client: Client,
     instance: Url,
@@ -217,7 +226,7 @@ impl GitLab {
             };
             return Err(io::Error::new(
                 kind,
-                format!("GitLab returned HTTP {}", response.status().as_u16()),
+                HttpFailure(response.status().as_u16()),
             ));
         }
         Ok(response)
