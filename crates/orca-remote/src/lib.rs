@@ -19,6 +19,8 @@ pub use hook_source::{HookSource, HookSourceArgs};
 mod caller_parent;
 pub mod cleanup;
 pub use caller_parent::CallerContext;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub use caller_parent::MissingParent;
 mod mobile;
 mod offer;
 pub mod relay;

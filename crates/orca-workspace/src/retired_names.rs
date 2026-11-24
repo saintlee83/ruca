@@ -227,6 +227,16 @@ impl Store {
         preset: Option<&str>,
         remembered: &BTreeSet<String>,
     ) -> io::Result<Workspace> {
+        self.create_automatic_parented(p, base, preset, remembered, None)
+    }
+    pub fn create_automatic_parented(
+        &self,
+        p: &Project,
+        base: Option<&str>,
+        preset: Option<&str>,
+        remembered: &BTreeSet<String>,
+        lineage: Option<&crate::lineage::CreateParent>,
+    ) -> io::Result<Workspace> {
         if p.kind != ProjectKind::Git {
             return Err(invalid(
                 "Automatic worktree creation requires a Git project",
@@ -319,7 +329,8 @@ impl Store {
                 "Managed checkout directory changed; inspecting the reserved name {name} is required"
             )));
         }
-        let result = self.create_worktree_with(p, &name, Some(&dest), Some(&commit), preset);
+        let result =
+            self.create_worktree_parented(p, &name, Some(&dest), Some(&commit), preset, lineage);
         if !same_parent() {
             return Err(invalid(format!(
                 "Managed checkout directory changed during creation; inspect the reserved name {name} and branch before retrying"

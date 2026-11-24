@@ -20,6 +20,7 @@ mod repo_settings;
 mod review;
 mod skills;
 mod worker;
+mod worktree_caller;
 use clap::{Parser, Subcommand, ValueEnum};
 use orca_terminal::agents;
 use orca_workspace::{
@@ -532,6 +533,14 @@ enum Worktree {
         /// Explicit destination for a manually named checkout.
         #[arg(long, requires = "name")]
         path: Option<PathBuf>,
+        /// Select an exact active Git parent in the same repository.
+        #[arg(long, conflicts_with = "no_parent")]
+        parent_worktree: Option<String>,
+        /// Deliberately create without a parent.
+        #[arg(long)]
+        no_parent: bool,
+        #[command(flatten)]
+        context: orca_remote::CallerContext,
     },
 }
 
@@ -1207,10 +1216,7 @@ fn run(cli: Cli) -> io::Result<i32> {
         Command::Worktree(Worktree::PublishCallerIdentity { worktree }) => {
             let (p, w) = resolve_workspace(&store, &worktree)?;
             let checkout = orca_workspace::lineage::Checkout::read(&p.path, &w.path)?;
-            store.publish_caller_parent(&p, &w.path, &checkout)?;
-            let parent = store
-                .published_caller_parent(&w.path)?
-                .ok_or_else(|| io::Error::other("Could not confirm the published checkout"))?;
+            let parent = store.publish_caller_parent(&p, &w.path, &checkout)?;
             print(
                 cli.json,
                 "callerParent",
@@ -1220,40 +1226,8 @@ fn run(cli: Cli) -> io::Result<i32> {
         }
         Command::Worktree(Worktree::ResolveCallerParent { repo, mut context }) => {
             let p = store.get(&repo)?;
-            if p.kind != orca_workspace::ProjectKind::Git {
-                return Err(io::Error::other("Choose a registered Git project"));
-            }
-            context.env_parent_workspace = context
-                .env_parent_workspace
-                .or_else(|| env::var("RUCA_WORKSPACE_ID").ok())
-                .or_else(|| env::var("RUCA_WORKTREE_ID").ok());
-            context.caller_terminal_handle = context
-                .caller_terminal_handle
-                .or_else(|| env::var("RUCA_TERMINAL_HANDLE").ok());
-            if context.cwd_parent_worktree.is_none()
-                && let Ok((owner, w)) = resolve_workspace(&store, Path::new("active"))
-                && owner.path == p.path
-                && orca_workspace::lineage::Checkout::enclosing(&env::current_dir()?)?.as_deref()
-                    == Some(&w.path)
-            {
-                context.cwd_parent_worktree = w.path.to_str().map(str::to_owned);
-            }
-            let rows: Vec<_> = store
-                .workspaces(&p, false)?
-                .into_iter()
-                .map(|w| (format!("{}::{}", p.runtime_id(), w.path.display()), w.path))
-                .collect();
-            let terminal = context
-                .caller_terminal_handle
-                .as_deref()
-                .and_then(|handle| {
-                    orca_sessions::control::caller_terminal_parent(
-                        &store,
-                        handle,
-                        rows.iter().map(|(_, p)| p.as_path()),
-                    )
-                });
-            let result = context.resolve(&store, &rows, terminal)?;
+            let caller = worktree_caller::OwnerCaller::read(&store, &p, &mut context)?;
+            let result = context.resolve(&store, &caller.rows, caller.terminal)?;
             print(
                 cli.json,
                 "callerParent",
@@ -1380,27 +1354,42 @@ fn run(cli: Cli) -> io::Result<i32> {
                     path,
                     base,
                     sparse_preset,
+                    parent_worktree,
+                    no_parent,
+                    mut context,
                 } => {
                     let project = match repo {
                         Some(path) => repo_at(&store, &path)?,
                         None => resolve_workspace(&store, Path::new("active"))?.0,
                     };
+                    let parent = if no_parent {
+                        None
+                    } else {
+                        worktree_caller::prepare(
+                            &store,
+                            &project,
+                            &mut context,
+                            parent_worktree.as_deref(),
+                        )?
+                    };
                     let worktree = if let Some(name) = name {
-                        store.create_worktree_with(
+                        store.create_worktree_parented(
                             &project,
                             &name,
                             path.as_deref(),
                             base.as_deref(),
                             sparse_preset.as_deref(),
+                            parent.as_ref(),
                         )?
                     } else {
                         let remembered =
                             orca_sessions::activity::remembered_worktree_names(&store, &project)?;
-                        store.create_named_automatically(
+                        store.create_automatic_parented(
                             &project,
                             base.as_deref(),
                             sparse_preset.as_deref(),
                             &remembered,
+                            parent.as_ref(),
                         )?
                     };
                     if let Err(e) = worker::workspace_created(&store, &project, &worktree) {

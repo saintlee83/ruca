@@ -112,6 +112,8 @@ struct Edge {
     parent_id: String,
     parent: PathBuf,
     created_at: u64,
+    #[serde(default)]
+    source: ParentSource,
 }
 #[derive(Default, Deserialize, Serialize)]
 pub(crate) struct Registry {
@@ -156,11 +158,25 @@ impl Registry {
             }
             Err(e) => return Err(e),
         };
+        self.record(child, parent, from, to, ParentSource::ExplicitCliFlag)
+    }
+
+    fn record(
+        &mut self,
+        child: &Path,
+        parent: &Path,
+        from: Checkout,
+        to: Checkout,
+        source: ParentSource,
+    ) -> io::Result<()> {
         let child_id = self.bind(child, from);
         let parent_id = self.bind(parent, to);
-        if self.edges.get(child).is_some_and(|e| {
-            e.parent == parent && e.child_id == child_id && e.parent_id == parent_id
-        }) {
+        if let Some(edge) = self.edges.get_mut(child)
+            && edge.parent == parent
+            && edge.child_id == child_id
+            && edge.parent_id == parent_id
+        {
+            edge.source = source;
             return Ok(());
         }
         let created_at = SystemTime::now()
@@ -176,6 +192,7 @@ impl Registry {
                 parent_id,
                 parent: parent.to_owned(),
                 created_at,
+                source,
             },
         );
         Ok(())
@@ -229,6 +246,101 @@ impl Registry {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ParentSource {
+    #[default]
+    ExplicitCliFlag,
+    EnvWorkspace,
+    TerminalContext,
+    CwdContext,
+}
+
+/// A parent selected before Git creates the child. Kept tied to one registration and checkout.
+pub struct CreateParent {
+    path: PathBuf,
+    reference: CallerParent,
+    source: ParentSource,
+}
+
+impl CreateParent {
+    pub fn prepare(
+        store: &Store,
+        project: &Project,
+        path: &Path,
+        reference: CallerParent,
+        source: ParentSource,
+    ) -> io::Result<Self> {
+        if reference.workspace_key
+            != format!("worktree:{}::{}", project.runtime_id(), path.display())
+            || store.published_caller_parent(path)?.as_ref() != Some(&reference)
+        {
+            return Err(invalid("The chosen parent changed before creation"));
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            reference,
+            source,
+        })
+    }
+
+    pub(crate) fn record(
+        &self,
+        store: &Store,
+        project: &Project,
+        child: &Workspace,
+        root: &cap_std::fs::Dir,
+    ) -> io::Result<()> {
+        store.change_catalog(|c| {
+            let p = &c.projects[project_index(&c.projects, &project.path)?];
+            let (active, _) = Store::partition_catalog_workspaces(c, p)?;
+            if p.kind != ProjectKind::Git
+                || c.lineage_store_id.as_ref() != Some(&self.reference.installation_id)
+                || !active.iter().any(|w| w.path == self.path)
+                || !active.iter().any(|w| {
+                    !w.is_main
+                        && w.path == child.path
+                        && w.branch == child.branch
+                        && w.head == child.head
+                })
+            {
+                return Err(invalid(
+                    "The repository, active checkouts or newly created branch changed",
+                ));
+            }
+            Store::check_lineage_cycle(c, p, &active, &child.path, &self.path)?;
+            let from = Checkout::read(&p.path, &child.path)?;
+            let to = Checkout::read(&p.path, &self.path)?;
+            let registry = c
+                .worktree_lineage
+                .get_mut(&p.path)
+                .ok_or_else(|| invalid("Parent registration changed"))?;
+            if from.root != FileId::from(root.dir_metadata()?)?
+                || child.path == self.path
+                || !registry
+                    .nodes
+                    .get(&self.path)
+                    .is_some_and(|n| n.id == self.reference.instance_id && n.checkout == to)
+            {
+                return Err(invalid(
+                    "The parent or new checkout's physical identity changed",
+                ));
+            }
+            let metadata = c
+                .metadata
+                .entry(p.path.clone())
+                .or_default()
+                .entry(child.path.clone())
+                .or_default();
+            if metadata.parent.is_some() {
+                return Err(invalid("The destination already has saved parent metadata"));
+            }
+            registry.record(&child.path, &self.path, from, to, self.source)?;
+            metadata.parent = Some(self.path.clone());
+            Ok(())
+        })
+    }
+}
 /// A published local Git identity. The workspace key is stable across reads;
 /// removing the registration or replacing the physical checkout invalidates its instance.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -246,7 +358,7 @@ impl Store {
         project: &Project,
         path: &Path,
         pin: &Checkout,
-    ) -> io::Result<()> {
+    ) -> io::Result<CallerParent> {
         self.change_catalog(|c| {
             let p = &c.projects[project_index(&c.projects, &project.path)?];
             if p.kind != ProjectKind::Git
@@ -261,13 +373,20 @@ impl Store {
             if &checkout != pin {
                 return Err(invalid("Git checkout changed before publication"));
             }
-            c.worktree_lineage
+            let instance_id = c
+                .worktree_lineage
                 .entry(p.path.clone())
                 .or_default()
                 .bind(path, checkout);
-            c.lineage_store_id
-                .get_or_insert_with(|| Uuid::new_v4().to_string());
-            Ok(())
+            let installation_id = c
+                .lineage_store_id
+                .get_or_insert_with(|| Uuid::new_v4().to_string())
+                .clone();
+            Ok(CallerParent {
+                installation_id,
+                workspace_key: format!("worktree:{}::{}", p.runtime_id(), path.display()),
+                instance_id,
+            })
         })
     }
     /// Read one exact path from one catalog snapshot. Matching multiple registrations is ambiguous.
@@ -357,7 +476,7 @@ impl Store {
                 }
                 let child = format!("{rid}::{}", child.display());
                 let parent = format!("{rid}::{}", e.parent.display());
-                let capture = json!({"source":"explicit-cli-flag","confidence":"explicit"});
+                let capture = json!({"source":e.source,"confidence":if e.source == ParentSource::ExplicitCliFlag {"explicit"} else {"inferred"}});
                 lineage.insert(child.clone(),json!({"worktreeId":child,"worktreeInstanceId":e.child_id,"parentWorktreeId":parent,"parentWorktreeInstanceId":e.parent_id,"origin":"cli","capture":capture,"createdAt":e.created_at}));
                 let child = format!("worktree:{child}");
                 let parent = format!("worktree:{parent}");

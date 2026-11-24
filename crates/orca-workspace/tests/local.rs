@@ -564,3 +564,98 @@ fn lineage_records_bind_checkout_instances_and_keep_legacy_paths_until_reconfirm
     assert_eq!(initial["installationId"], last["installationId"]);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn create_parent_attaches_only_to_the_new_checkout_and_preserves_a_partial_git_success()
+-> io::Result<()> {
+    use orca_workspace::lineage::{Checkout, CreateParent, ParentSource};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        os::unix::fs::PermissionsExt,
+        time::{Duration, Instant},
+    };
+    let temp = tempdir()?;
+    let repo = temp.path().join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "fixture"]);
+    let profile = temp.path().join("profile");
+    let store = Store::new(profile);
+    let p = store.add(&repo)?;
+    let reference = store.publish_caller_parent(&p, &p.path, &Checkout::read(&p.path, &p.path)?)?;
+    let plan = CreateParent::prepare(&store, &p, &p.path, reference, ParentSource::CwdContext)?;
+    let child = store.create_worktree_parented(&p, "topic", None, None, None, Some(&plan))?;
+    let selected = |path: &Path| {
+        BTreeMap::from([(
+            p.path.clone(),
+            BTreeSet::from([p.path.clone(), path.to_owned()]),
+        )])
+    };
+    let id = format!("{}::{}", p.runtime_id(), child.path.display());
+    let original = store.lineage_list(&selected(&child.path))?;
+    assert_eq!(
+        original["lineage"][&id]["capture"],
+        serde_json::json!({"source":"cwd-context","confidence":"inferred"})
+    );
+    assert!(
+        store
+            .create_worktree_parented(&p, "topic", None, None, None, Some(&plan))
+            .is_err()
+    );
+    assert_eq!(original, store.lineage_list(&selected(&child.path))?);
+
+    let hook = p.path.join(".git/hooks/post-checkout");
+    fs::write(
+        &hook,
+        r#"#!/bin/sh
+touch "$PWD/creation-started"
+i=0
+while test ! -e "$PWD/creation-resume" && test "$i" -lt 180; do i=$((i+1)); sleep .1; done
+test -e "$PWD/creation-resume"
+"#,
+    )?;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700))?;
+    let dest = canonical_path(temp.path())?.join("partial");
+    thread::scope(|threads| -> io::Result<()> {
+        let job = threads.spawn(|| {
+            store.create_worktree_parented(&p, "partial", Some(&dest), None, None, Some(&plan))
+        });
+        let end = Instant::now() + Duration::from_secs(15);
+        while !dest.join("creation-started").is_file() {
+            assert!(
+                Instant::now() < end,
+                "Git did not reach the post-checkout barrier"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        store.set_archived(&p, &p.path, true)?;
+        fs::write(dest.join("creation-resume"), b"preserved")?;
+        let err = job.join().unwrap().unwrap_err();
+        assert!(
+            err.to_string().contains(dest.to_str().unwrap())
+                && err.to_string().contains("parent was not recorded")
+        );
+        Ok(())
+    })?;
+    store.set_archived(&p, &p.path, false)?;
+    assert!(
+        store.lineage_list(&selected(&dest))?["lineage"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .create_worktree_parented(&p, "partial", Some(&dest), None, None, Some(&plan))
+            .is_err()
+    );
+    assert_eq!(fs::read(dest.join("creation-resume"))?, b"preserved");
+    store.set_parent(&p, &dest, Some(&p.path))?;
+    let id = format!("{}::{}", p.runtime_id(), dest.display());
+    assert_eq!(
+        store.lineage_list(&selected(&dest))?["lineage"][id]["capture"]["source"],
+        "explicit-cli-flag"
+    );
+    Ok(())
+}

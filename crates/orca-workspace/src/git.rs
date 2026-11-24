@@ -223,6 +223,7 @@ pub fn create_worktree(
         destination,
         false,
         "HEAD",
+        None,
     )
 }
 
@@ -233,6 +234,7 @@ pub(super) fn add_worktree(
     destination: &Path,
     choose_available: bool,
     base_ref: &str,
+    parent_plan: Option<&crate::lineage::CreateParent>,
 ) -> io::Result<Workspace> {
     verify_checkout(project)?;
     check_branch(&project.path, branch)?;
@@ -279,6 +281,15 @@ pub(super) fn add_worktree(
             Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", dest.display()))),
         }
     }
+    let child_root = parent_plan
+        .map(|_| crate::index::scoped::root(&dest))
+        .transpose()
+        .map_err(|e| {
+            io::Error::other(format!(
+                "Created directory {} but could not pin it: {e}. Inspect it before retrying.",
+                dest.display()
+            ))
+        })?;
     let result = (|| {
         let _destination_mutation = crate::index::activity::begin_in(profile, &dest)?;
         git(&project.path)
@@ -299,10 +310,14 @@ pub(super) fn add_worktree(
         }
         return Err(error);
     }
-    Ok(Workspace {
+    let workspace = Workspace {
         path: dest,
         branch: Some(branch.to_owned()),
         head: Some(head.to_owned()),
         is_main: false,
-    })
+    };
+    if let Some((plan, root)) = parent_plan.zip(child_root.as_ref()) {
+        plan.record(&crate::Store::new(profile.to_owned()), project,&workspace,root).map_err(|e|io::Error::other(format!("Git created branch {branch} at {}, but its parent was not recorded: {e}. Inspect this existing checkout and confirm its parent with worktree set-parent.",workspace.path.display())))?;
+    }
+    Ok(workspace)
 }

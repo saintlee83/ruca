@@ -35,6 +35,25 @@ fn literal_true<'de, D: Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MissingParent {
+    NoContext,
+    Conflict,
+    AmbiguousDirectory,
+    Orchestration,
+}
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+impl MissingParent {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::NoContext => "Ruca could not find the caller's workspace.",
+            Self::Conflict => "This terminal's contexts name different workspaces.",
+            Self::AmbiguousDirectory => "More than one workspace matched the caller's directory.",
+            Self::Orchestration => "This runtime cannot verify an orchestration task parent.",
+        }
+    }
+}
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl CallerContext {
     pub fn valid(&self) -> bool {
         [
@@ -51,14 +70,14 @@ impl CallerContext {
                 .is_none_or(|s| s.len() <= 64 * 1024 && !s.contains('\0'))
     }
 
-    /// Choose only from the caller's authority. Supplied selectors are compared as data.
-    pub fn resolve(
+    pub fn candidate(
         &self,
-        store: &orca_workspace::Store,
         selected: &[(String, std::path::PathBuf)],
-        terminal: Option<(std::path::PathBuf, orca_workspace::lineage::CallerParent)>,
-    ) -> std::io::Result<serde_json::Value> {
-        use serde_json::json;
+        terminal_path: Option<&std::path::PathBuf>,
+    ) -> std::io::Result<
+        Result<(std::path::PathBuf, orca_workspace::lineage::ParentSource), MissingParent>,
+    > {
+        use orca_workspace::lineage::ParentSource;
         if !self.valid() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -70,9 +89,7 @@ impl CallerContext {
                 .filter_map(|word| word.strip_prefix("task_"))
                 .any(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
         }) {
-            return Ok(
-                json!({"reason":"This runtime cannot verify an orchestration task parent."}),
-            );
+            return Ok(Err(MissingParent::Orchestration));
         }
         let lookup = |selector: Option<&str>| {
             let selector = selector?;
@@ -86,30 +103,41 @@ impl CallerContext {
             matches.next().is_none().then_some(&row.1)
         };
         let env = lookup(self.env_parent_workspace.as_deref());
-        let terminal_path = terminal.as_ref().map(|(p, _)| p);
         if env.zip(terminal_path).is_some_and(|(a, b)| a != b) {
-            return Ok(json!({"reason":"This terminal's contexts name different workspaces."}));
+            return Ok(Err(MissingParent::Conflict));
         }
         let (path, source) = if let Some(path) = env {
-            (path, "env-workspace")
+            (path, ParentSource::EnvWorkspace)
         } else if let Some(path) = terminal_path {
-            (path, "terminal-context")
+            (path, ParentSource::TerminalContext)
         } else if let Some(path) = lookup(self.cwd_parent_worktree.as_deref()) {
             if self.cwd_parent_ambiguous {
-                return Ok(
-                    json!({"reason":"More than one workspace matched the caller's directory."}),
-                );
+                return Ok(Err(MissingParent::AmbiguousDirectory));
             }
-            (path, "cwd-context")
+            (path, ParentSource::CwdContext)
         } else {
-            return Ok(json!({"reason":"Ruca could not find the caller's workspace."}));
+            return Ok(Err(MissingParent::NoContext));
         };
-        let Some(parent) = store.published_caller_parent(path)? else {
+        Ok(Ok((path.clone(), source)))
+    }
+    /// Choose only from the caller's authority. Supplied selectors are compared as data.
+    pub fn resolve(
+        &self,
+        store: &orca_workspace::Store,
+        selected: &[(String, std::path::PathBuf)],
+        terminal: Option<(std::path::PathBuf, orca_workspace::lineage::CallerParent)>,
+    ) -> std::io::Result<serde_json::Value> {
+        use serde_json::json;
+        let (path, source) = match self.candidate(selected, terminal.as_ref().map(|(p, _)| p))? {
+            Ok(parent) => parent,
+            Err(missing) => return Ok(json!({"reason":missing.reason()})),
+        };
+        let Some(parent) = store.published_caller_parent(&path)? else {
             return Ok(json!({"reason":"Ruca could not confirm this workspace's identity."}));
         };
         if !selected
             .iter()
-            .any(|(id, p)| p == path && parent.workspace_key.strip_prefix("worktree:") == Some(id))
+            .any(|(id, p)| p == &path && parent.workspace_key.strip_prefix("worktree:") == Some(id))
             || terminal.as_ref().is_some_and(|(_, bound)| *bound != parent)
         {
             return Ok(json!({"reason":"Ruca could not confirm this workspace's identity."}));

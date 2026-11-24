@@ -321,6 +321,18 @@ impl Store {
         base: Option<&str>,
         preset: Option<&str>,
     ) -> io::Result<Workspace> {
+        self.create_worktree_parented(project, branch, destination, base, preset, None)
+    }
+
+    pub fn create_worktree_parented(
+        &self,
+        project: &Project,
+        branch: &str,
+        destination: Option<&Path>,
+        base: Option<&str>,
+        preset: Option<&str>,
+        parent: Option<&lineage::CreateParent>,
+    ) -> io::Result<Workspace> {
         let settings = self.repo_settings(&project.path)?;
         let dirs = preset
             .map(|name| {
@@ -332,7 +344,15 @@ impl Store {
             .transpose()?;
         let base = base.or(settings.base_ref.as_deref()).unwrap_or("HEAD");
         let workspace = if let Some(path) = destination {
-            git::add_worktree(self.profile_dir(), project, branch, path, false, base)?
+            git::add_worktree(
+                self.profile_dir(),
+                project,
+                branch,
+                path,
+                false,
+                base,
+                parent,
+            )?
         } else {
             if project.kind != ProjectKind::Git {
                 return Err(invalid("Worktree creation requires a Git project"));
@@ -357,6 +377,7 @@ impl Store {
                 &directory.join(leaf),
                 true,
                 base,
+                parent,
             )?
         };
         if let Some(dirs) = dirs {

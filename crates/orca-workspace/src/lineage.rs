@@ -3,7 +3,7 @@ use crate::{
     Catalog, Project, ProjectKind, Store, Workspace, git, invalid, project_index, workspaces,
 };
 pub(crate) use records::Registry;
-pub use records::{CallerParent, Checkout};
+pub use records::{CallerParent, Checkout, CreateParent, ParentSource};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -52,35 +52,52 @@ impl Store {
             if !rows.iter().any(|w| !w.is_main && w.path == child) {
                 return Err(invalid("Select a linked child worktree"));
             }
-            let metadata = c.metadata.entry(p.path.clone()).or_default();
             if let Some(parent) = parent {
                 if !rows.iter().any(|w| w.path == parent) {
                     return Err(invalid("Parent must belong to the same project"));
                 }
-                let registry = c.worktree_lineage.get(&p.path);
-                let ids = registry
-                    .map(|r| r.current_ids(&p.path, rows.iter().map(|w| &w.path)))
-                    .unwrap_or_default();
-                let mut seen = BTreeSet::from([child]);
-                let mut cursor = Some(parent);
-                while let Some(path) = cursor {
-                    if !seen.insert(path) {
-                        return Err(invalid("Worktree parent would create a cycle"));
-                    }
-                    let raw = metadata.get(path).and_then(|m| m.parent.as_deref());
-                    cursor = match registry {
-                        Some(r) => r.parent(&ids, path, raw),
-                        None => raw,
-                    };
-                }
+                Self::check_lineage_cycle(c, p, &rows, child, parent)?;
             }
             c.worktree_lineage
                 .entry(p.path.clone())
                 .or_default()
                 .set(&p.path, child, parent)?;
-            metadata.entry(child.to_owned()).or_default().parent = parent.map(Path::to_owned);
+            c.metadata
+                .entry(p.path.clone())
+                .or_default()
+                .entry(child.to_owned())
+                .or_default()
+                .parent = parent.map(Path::to_owned);
             Ok(())
         })
+    }
+    fn check_lineage_cycle(
+        c: &Catalog,
+        p: &Project,
+        rows: &[Workspace],
+        child: &Path,
+        parent: &Path,
+    ) -> io::Result<()> {
+        let registry = c.worktree_lineage.get(&p.path);
+        let ids = registry
+            .map(|r| r.current_ids(&p.path, rows.iter().map(|w| &w.path)))
+            .unwrap_or_default();
+        let metadata = c.metadata.get(&p.path);
+        let mut seen = BTreeSet::from([child]);
+        let mut cursor = Some(parent);
+        while let Some(path) = cursor {
+            if !seen.insert(path) {
+                return Err(invalid("Worktree parent would create a cycle"));
+            }
+            let raw = metadata
+                .and_then(|m| m.get(path))
+                .and_then(|m| m.parent.as_deref());
+            cursor = match registry {
+                Some(r) => r.parent(&ids, path, raw),
+                None => raw,
+            };
+        }
+        Ok(())
     }
     fn removal(&self, c: &Catalog, p: &Project, path: &Path) -> io::Result<Removal> {
         let p = &c.projects[project_index(&c.projects, &p.path)?];
