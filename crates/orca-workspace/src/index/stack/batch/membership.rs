@@ -111,6 +111,37 @@ fn classify(
     }
 }
 
+pub(super) fn apply(
+    a: &github::ReviewStackApi,
+    plan: Registration,
+    parent: u64,
+    child: u64,
+) -> io::Result<u64> {
+    let number;
+    let (segments, ids) = match plan {
+        Registration::Existing(n) => return Ok(n),
+        Registration::New => (vec!["stacks"], vec![parent, child]),
+        Registration::Append(n) => {
+            number = n.to_string();
+            (vec!["stacks", &number, "add"], vec![child])
+        }
+    };
+    let response = Stack::parse(&a.json(
+        &segments,
+        &[],
+        Some(serde_json::json!({"pull_requests":ids})),
+    )?)?;
+    if !response.open
+        || !response.pulls.windows(2).any(|w| w == [parent, child])
+        || matches!(plan,Registration::Append(n) if n!=response.number)
+    {
+        return Err(invalid(
+            "GitHub did not confirm the requested stack membership",
+        ));
+    }
+    Ok(response.number)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,35 +186,4 @@ mod tests {
             assert!(Stack::parse(&bad).is_err());
         }
     }
-}
-
-pub(super) fn apply(
-    a: &github::ReviewStackApi,
-    plan: Registration,
-    parent: u64,
-    child: u64,
-) -> io::Result<u64> {
-    let number;
-    let (segments, ids) = match plan {
-        Registration::Existing(n) => return Ok(n),
-        Registration::New => (vec!["stacks"], vec![parent, child]),
-        Registration::Append(n) => {
-            number = n.to_string();
-            (vec!["stacks", &number, "add"], vec![child])
-        }
-    };
-    let response = Stack::parse(&a.json(
-        &segments,
-        &[],
-        Some(serde_json::json!({"pull_requests":ids})),
-    )?)?;
-    if !response.open
-        || !response.pulls.windows(2).any(|w| w == [parent, child])
-        || matches!(plan,Registration::Append(n) if n!=response.number)
-    {
-        return Err(invalid(
-            "GitHub did not confirm the requested stack membership",
-        ));
-    }
-    Ok(response.number)
 }
