@@ -152,6 +152,7 @@ async fn paired_github_details_require_the_same_registration_origin_and_account(
             gitlab_host: None,
             site_env: None,
             email_env: None,
+            azure_bearer: false,
             cloud_id_env: None,
         },
     )?;
