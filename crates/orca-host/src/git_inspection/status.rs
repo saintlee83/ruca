@@ -7,7 +7,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) fn visible(root: &Path, name: &str, nested: &[PathBuf], blocked: &[Handle]) -> bool {
+pub(super) fn visible(
+    root: &Path,
+    name: &str,
+    nested: &[PathBuf],
+    blocked: &[Handle],
+    protected: &[Handle],
+) -> bool {
     let Ok(relative) = path(name.trim_end_matches('/')) else {
         return false;
     };
@@ -21,7 +27,9 @@ pub(super) fn visible(root: &Path, name: &str, nested: &[PathBuf], blocked: &[Ha
         parent.push(part);
         match fs::symlink_metadata(&parent) {
             Ok(m) if m.is_dir() => {
-                if !blocked.is_empty() && !identity(&parent).is_ok_and(|id| !blocked.contains(&id))
+                if !(blocked.is_empty() && protected.is_empty())
+                    && !identity(&parent)
+                        .is_ok_and(|id| !blocked.contains(&id) && !protected.contains(&id))
                 {
                     return false;
                 }
@@ -59,7 +67,7 @@ pub(super) fn check_ignored(
         let raw = value.as_str().ok_or(INVALID)?;
         let name = raw.strip_suffix('/').unwrap_or(raw);
         let relative = path(name)?;
-        if !visited.insert(raw) || !visible(root, name, nested, &blocked) {
+        if !visited.insert(raw) || !visible(root, name, nested, &blocked, &[]) {
             continue;
         }
         // check-ignore omits tracked entries (including unresolved stages), tracked directories
@@ -88,7 +96,13 @@ pub(super) fn check_ignored(
     }
     Ok(json!(ignored))
 }
-pub(super) fn status(repo: &Repository, p: &Value, root: &Path, nested: &[PathBuf]) -> Answer {
+pub(super) fn status(
+    repo: &Repository,
+    p: &Value,
+    root: &Path,
+    nested: &[PathBuf],
+    protected: &[Handle],
+) -> Answer {
     let ignored = p
         .get("includeIgnored")
         .map(|v| v.as_bool().ok_or(INVALID))
@@ -124,7 +138,7 @@ pub(super) fn status(repo: &Repository, p: &Value, root: &Path, nested: &[PathBu
         }
         let flags = e.status();
         let name = e.path().map_err(|_| BAD)?;
-        if !visible(root, name, nested, &blocked) {
+        if !visible(root, name, nested, &blocked, protected) {
             continue;
         }
         if flags.is_ignored() {
@@ -194,7 +208,7 @@ pub(super) fn status(repo: &Repository, p: &Value, root: &Path, nested: &[PathBu
                 .and_then(|d| d.new_file().path())
                 .and_then(Path::to_str)
                 .unwrap_or(name);
-            if !visible(root, new, nested, &blocked) {
+            if !visible(root, new, nested, &blocked, protected) {
                 continue;
             }
             let mut row = json!({"path":new,"area":area,"status":kind});
@@ -203,7 +217,7 @@ pub(super) fn status(repo: &Repository, p: &Value, root: &Path, nested: &[PathBu
                     .as_ref()
                     .and_then(|d| d.old_file().path())
                     .and_then(Path::to_str)
-                && visible(root, old, nested, &blocked)
+                && visible(root, old, nested, &blocked, protected)
             {
                 row["oldPath"] = old.into();
             }

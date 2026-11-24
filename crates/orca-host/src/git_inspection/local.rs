@@ -96,6 +96,7 @@ pub(super) struct Submodule {
     work: Handle,
     admin: Handle,
     objects: Handle,
+    protected: Vec<Handle>,
 }
 
 fn gitlinks(repo: &Repository, path: &Path) -> Result<(Option<Oid>, Option<Oid>), Fault> {
@@ -124,6 +125,7 @@ fn child(
     parent: &Pinned,
     rel: &Path,
     nested: &[PathBuf],
+    protected: &[Handle],
 ) -> Result<(Repository, Handle, Handle, Handle), Fault> {
     let parent_repo = parent.repository()?;
     gitlinks(&parent_repo, rel)?;
@@ -136,7 +138,7 @@ fn child(
         dir = dir.open_dir_nofollow(part).map_err(|_| DENIED)?;
         let id = Handle::from_file(dir.try_clone().map_err(|_| DENIED)?.into_std_file())
             .map_err(|_| DENIED)?;
-        if blocked.contains(&id) {
+        if blocked.contains(&id) || protected.contains(&id) {
             return Err(DENIED);
         }
     }
@@ -199,7 +201,11 @@ impl Grants {
                 .filter(|g| root != g.share.path && root.starts_with(&g.share.path))
                 .max_by_key(|g| g.share.path.components().count())
                 .ok_or_else(|| anyhow!("A submodule needs its registered --share-git parent"))?;
-            crate::files::validate_edits(std::slice::from_ref(&parent.share), store, credentials)?;
+            let protected = crate::files::validate_edits(
+                std::slice::from_ref(&parent.share),
+                store,
+                credentials,
+            )?;
             let relative = root.strip_prefix(&parent.share.path)?.to_path_buf();
             let name = relative
                 .to_str()
@@ -214,14 +220,16 @@ impl Grants {
                 .active(store)
                 .map_err(|_| anyhow!("Inactive submodule parent"))?
                 .1;
-            let (_, work, admin, objects) = child(parent, &relative, &nested).map_err(|_| {
-                anyhow!("Choose an initialized local gitlink with its own object database")
-            })?;
+            let (_, work, admin, objects) =
+                child(parent, &relative, &nested, &protected).map_err(|_| {
+                    anyhow!("Choose an initialized local gitlink with its own object database")
+                })?;
             parent.submodules.push(Submodule {
                 relative,
                 work,
                 admin,
                 objects,
+                protected,
             });
         }
         Ok(())
@@ -253,7 +261,7 @@ pub(super) fn submodule(store: &Store, parent: &Pinned, repo: &Repository, p: &V
         .ok_or(DENIED)?;
     let open_child = || {
         let nested = parent.share.active(store)?.1;
-        let (r, w, a, o) = child(parent, rel, &nested)?;
+        let (r, w, a, o) = child(parent, rel, &nested, &grant.protected)?;
         if w != grant.work || a != grant.admin || o != grant.objects {
             return Err(DENIED);
         }
@@ -270,7 +278,7 @@ pub(super) fn submodule(store: &Store, parent: &Pinned, repo: &Repository, p: &V
     let mut result = if staged {
         json!({"entries":[],"conflictOperation":"unknown","didHitLimit":false,"statusLength":0})
     } else {
-        status::status(&module, &json!({}), root, &nested)?
+        status::status(&module, &json!({}), root, &nested, &grant.protected)?
     };
     if let (Some(a), Some(b)) = (from, to)
         && a != b
@@ -281,7 +289,7 @@ pub(super) fn submodule(store: &Store, parent: &Pinned, repo: &Repository, p: &V
             .collect::<Result<Vec<_>, _>>()?;
         let visible = |v: &Value| {
             v.as_str()
-                .is_some_and(|s| status::visible(root, s, &nested, &blocked))
+                .is_some_and(|s| status::visible(root, s, &nested, &blocked, &grant.protected))
         };
         let mut range = compare::entries(&module, Some(a), b)?;
         range.retain(|r| {

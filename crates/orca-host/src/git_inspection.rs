@@ -204,7 +204,7 @@ impl Grants {
                 Ok(json!({"inFlight": active}))
             }
             "git.conflictOperation" => Ok(json!(status::conflict_operation(&repo))),
-            "git.status" => status(&repo, p, &pin.share.path, &nested),
+            "git.status" => status(&repo, p, &pin.share.path, &nested, &[]),
             "git.upstreamStatus" => upstream::status(&repo, p.get("pushTarget")),
             "git.checkIgnored" => status::check_ignored(&repo, p, &pin.share.path, &nested),
             "git.localBranches" => branches(&repo),
