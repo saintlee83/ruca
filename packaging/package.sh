@@ -105,6 +105,9 @@ CONTROL
         ln -s "../lib/ruca/$binary" "$payload/usr/bin/$binary"
     done
     out="$dest/ruca_${version}_$arch.deb"
+    # Package modes must be independent of the builder's umask.
+    find "$payload" -type d -exec chmod 0755 {} +
+    chmod 0644 "$payload/DEBIAN/control"
     dpkg-deb --root-owner-group --build "$payload" "$stage/release.deb"
     mv -f "$stage/release.deb" "$out"
     echo "$out"
