@@ -777,6 +777,30 @@ enum Action {
         #[arg(long)]
         host: Option<String>,
     },
+    /// Create or reuse one published child PR above its open parent in an explicitly approved checkout.
+    HostedReviewCreateStacked {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        worktree: Option<String>,
+        #[arg(long, default_value = "github")]
+        provider: String,
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        head: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long, conflicts_with = "body_file")]
+        body: Option<String>,
+        /// Local UTF-8 Markdown file or - for stdin.
+        #[arg(long)]
+        body_file: Option<PathBuf>,
+        #[arg(long)]
+        draft: bool,
+        #[arg(long)]
+        use_template: bool,
+    },
     /// Read queue policy and membership for a PR in an approved GitHub project.
     GithubPrMergeQueue {
         #[arg(long)]
@@ -2038,6 +2062,34 @@ async fn run(cli: Cli) -> Result<bool> {
         },
         Action::GithubIssueTypes { owner, repo, host } => {
             RuntimeRequest::GithubIssueTypes { owner, repo, host }
+        }
+        Action::HostedReviewCreateStacked {
+            repo,
+            worktree,
+            provider,
+            base,
+            head,
+            title,
+            body,
+            body_file,
+            draft,
+            use_template,
+        } => {
+            let body = match body_file {
+                Some(p) => Some(read_text_input(&p, pairing_stdin, 65536)?),
+                None => body,
+            };
+            RuntimeRequest::HostedReviewCreateStacked {
+                repo,
+                worktree,
+                provider,
+                base,
+                head,
+                title,
+                body,
+                draft,
+                use_template,
+            }
         }
         Action::GithubPrMergeQueue {
             repo,

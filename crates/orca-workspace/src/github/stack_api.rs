@@ -11,6 +11,22 @@ use std::{io, path::Path};
 pub(crate) struct ReviewStackApi(Selection);
 
 impl ReviewStackApi {
+    pub(crate) fn pinned(
+        store: &crate::Store,
+        project: &crate::Project,
+        origin: &str,
+    ) -> io::Result<Self> {
+        let selected = Selection::pinned(store, project, origin)?;
+        if selected.target.web != PUBLIC || selected.token.is_none() {
+            return Err(invalid(
+                "Select an authenticated GitHub.com account for the review grant",
+            ));
+        }
+        Ok(Self(selected))
+    }
+    pub(crate) fn slug(&self) -> &str {
+        &self.0.target.slug
+    }
     pub(crate) fn new(path: &Path, slug: &str) -> io::Result<Self> {
         let selection = Target::selection(path)?;
         if selection.target.web != PUBLIC || !selection.target.slug.eq_ignore_ascii_case(slug) {

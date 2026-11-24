@@ -1252,3 +1252,17 @@ Generated names are reserved before Git runs. Clean failures that leave neither 
 ### Profile activity totals
 
 `ruca --json stats` reports observed provider process launches, their completed runtime in milliseconds, confirmed pull or merge request creations, and the first recorded event. Start the host with `--share-activity-stats` to expose the four counters through `stats.summary` to paired desktops. Read them with `ruca-remote --pairing-file LINK --ssh HOST stats`. The profile stores hashes of the most recent 2,000 review URLs for deduplication. A provider still running contributes its duration when its supervisor exits normally. Recording begins when this version observes a provider start or review creation.
+
+### 페어링으로 GitHub 스택에 자식 PR 추가
+
+`ruca-host serve --create-hosted-review-stacks /path/to/checkout ...`은 데스크톱 자격을 가진 클라이언트에 해당 체크아웃의 `hostedReview.createStacked` 쓰기를 허용합니다. 워크트리마다 플래그를 반복합니다. 시작할 때 직접 설정된 GitHub.com origin, 저장소별로 선택한 계정과 숫자 저장소 ID를 확인합니다. 이 플래그를 선택하면 호스트 시작 시 GitHub 접속과 해당 계정의 토큰이 필요합니다. 모바일 초대나 기존 GitHub 조회 권한은 이 쓰기 권한을 부여하지 않습니다.
+
+```sh
+ruca-remote --pairing-file runtime.link hosted-review-create-stacked \
+  --repo 'name:프로젝트' --worktree /path/to/checkout \
+  --base 기능/기초 --head 기능/API --title '조회 API 추가' --use-template
+```
+
+기존 직접 연결·고정 SSH 옵션을 그대로 사용할 수 있습니다. 부모 브랜치에는 열린 PR이 하나 있어야 합니다. 자식은 승인된 체크아웃의 현재 브랜치이며, 같은 이름의 origin upstream을 설정하고 게시해야 합니다. 새 PR을 만들 때는 깨끗한 워크트리가 필요합니다. 선택한 checkout 아래에 별도 등록된 작업공간이나 Git 서브모듈이 있으면 로컬 상태 검증이 제한됩니다. `--use-template`에 본문을 생략하면 게시된 자식 커밋에서 기존 GitHub 템플릿 경로를 확인합니다. 링크와 작업 디렉터리의 비공개 파일은 템플릿으로 읽지 않습니다.
+
+성공하면 `number`, `url`, `stackNumber`, `parentReview`를 받습니다. 등록이 중단되면 `reason`과 이미 확인한 `createdReview`가 제공될 수 있습니다. 응답을 잃은 경우 같은 요청으로 기존 PR·스택을 다시 확인합니다. 계정 변경, 등록 해제나 체크아웃 교체 뒤에는 호스트 권한을 다시 설정해야 합니다. 여러 단계의 생성과 GitLab MR 체인은 소유자 명령 `ruca review create-stack`을 사용합니다. [GitHub Stacks API](https://docs.github.com/en/rest/pulls/stacks)

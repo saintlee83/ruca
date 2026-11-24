@@ -224,3 +224,25 @@ impl Grants {
         Ok(json!(result))
     }
 }
+
+pub(crate) fn origin_upstream(
+    repo: &Repository,
+    common: &Dir,
+    branch: &str,
+) -> Result<bool, Fault> {
+    // Branch names may contain regular expression syntax. Only compare full config keys literally.
+    let mut remote = None;
+    let mut merge = None;
+    let remote_key = format!("branch.{branch}.remote");
+    let merge_key = format!("branch.{branch}.merge");
+    direct_entries(repo, common, "^branch\\..*\\.(remote|merge)$", |k, v| {
+        if k == remote_key && remote.replace(v.to_owned()).is_some()
+            || k == merge_key && merge.replace(v.to_owned()).is_some()
+        {
+            return Err(DENIED);
+        }
+        Ok(())
+    })?;
+    Ok(remote.as_deref() == Some("origin")
+        && merge.as_deref() == Some(&format!("refs/heads/{branch}")))
+}

@@ -22,6 +22,23 @@ pub(super) struct Target {
     pub slug: String,
     pub blob: Option<String>,
 }
+impl Selection {
+    pub(super) fn pinned(
+        store: &crate::Store,
+        project: &crate::Project,
+        origin: &str,
+    ) -> io::Result<Self> {
+        let named = crate::accounts::github_primary_binding(store, project)?;
+        let account = named.as_ref().map(|(_, r)| r);
+        let target = Target::from_origin(origin, account)?;
+        let token = token(account.map(|a| a.token_env.as_str()))?;
+        Ok(Self {
+            target,
+            token,
+            account: named.map(|(n, r)| (n, r.token_env)),
+        })
+    }
+}
 impl Target {
     pub fn from_origin(remote: &str, account: Option<&References>) -> io::Result<Self> {
         let origin = https_authority(

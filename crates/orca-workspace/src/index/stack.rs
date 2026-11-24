@@ -4,7 +4,7 @@ use crate::{github, gitlab::GitLab, invalid};
 use serde::Serialize;
 use std::{collections::BTreeSet, io, path::Path};
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pair {
     pub provider: &'static str,

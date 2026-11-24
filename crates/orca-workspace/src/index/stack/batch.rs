@@ -3,11 +3,12 @@ use super::{Pair, branch, plan};
 use crate::{github, invalid};
 mod membership;
 mod provider;
+pub mod scoped;
 use cap_std::fs::Dir;
-use membership::{Registration, Stack, registration};
+use membership::{Registration, registration};
 use provider::Forge;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{io, path::Path};
 
 #[derive(Deserialize)]
@@ -264,32 +265,12 @@ pub fn create_with_events(
                         next => {
                             let child = child
                                 .ok_or_else(|| invalid("Missing child review for registration"))?;
-                            let edit;
-                            let (segments, ids) = match next {
-                                Registration::Append(n) => {
-                                    edit = n.to_string();
-                                    (vec!["stacks", &edit, "add"], vec![child])
-                                }
-                                _ => (vec!["stacks"], vec![parent, child]),
-                            };
                             s.verify_local(p)?;
                             uncertain = true;
-                            let response = Stack::parse(&a.json(
-                                &segments,
-                                &[],
-                                Some(json!({"pull_requests":ids})),
-                            )?)?;
-                            if !response.open
-                                || !response.pulls.windows(2).any(|w| w == [parent, child])
-                                || matches!(next,Registration::Append(n) if n!=response.number)
-                            {
-                                return Err(invalid(
-                                    "GitHub did not confirm the requested stack membership",
-                                ));
-                            }
+                            let confirmed = membership::apply(a, next, parent, child)?;
                             uncertain = false;
                             progress.stack_action = Some("registered");
-                            progress.stack_number = Some(response.number);
+                            progress.stack_number = Some(confirmed);
                         }
                     }
                 } else if dry_run && index > 0 {

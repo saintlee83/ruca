@@ -2,6 +2,17 @@ use super::positive;
 use crate::{github, invalid};
 use serde_json::Value;
 use std::{collections::BTreeSet, io};
+#[derive(Debug)]
+pub(super) struct MembershipError(pub &'static str, &'static str);
+impl std::fmt::Display for MembershipError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.1)
+    }
+}
+impl std::error::Error for MembershipError {}
+fn issue(reason: &'static str, message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, MembershipError(reason, message))
+}
 pub(super) struct Stack {
     pub(super) number: u64,
     pub(super) open: bool,
@@ -36,13 +47,20 @@ impl Stack {
             Some([]) => Ok(None),
             Some([row]) => {
                 let s = Self::parse(row)?;
-                if s.open && s.pulls.contains(&review) {
+                if !s.open {
+                    return Err(issue("stack_parent_closed", "Closed GitHub stack"));
+                }
+                if s.pulls.contains(&review) {
                     Ok(Some(s))
                 } else {
                     Err(invalid("Closed or inconsistent GitHub stack"))
                 }
             }
-            _ => Err(invalid("Ambiguous GitHub stack membership")),
+            Some(rows) if rows.len() > 1 => Err(issue(
+                "stack_parent_multiple_stacks",
+                "Ambiguous GitHub stack membership",
+            )),
+            _ => Err(invalid("Invalid GitHub stack list")),
         }
     }
 }
@@ -78,14 +96,16 @@ fn classify(
         {
             return Ok(Registration::Existing(p.number));
         }
-        return Err(invalid(
+        return Err(issue(
+            "stack_conflict",
             "The child already belongs to a different stack position",
         ));
     }
     match parent_stack {
         Some(p) if p.pulls.last() == Some(&parent) => Ok(Registration::Append(p.number)),
         None => Ok(Registration::New),
-        _ => Err(invalid(
+        _ => Err(issue(
+            "stack_parent_not_top",
             "The parent review must be at the top of its open GitHub stack",
         )),
     }
@@ -135,4 +155,35 @@ mod tests {
             assert!(Stack::parse(&bad).is_err());
         }
     }
+}
+
+pub(super) fn apply(
+    a: &github::ReviewStackApi,
+    plan: Registration,
+    parent: u64,
+    child: u64,
+) -> io::Result<u64> {
+    let number;
+    let (segments, ids) = match plan {
+        Registration::Existing(n) => return Ok(n),
+        Registration::New => (vec!["stacks"], vec![parent, child]),
+        Registration::Append(n) => {
+            number = n.to_string();
+            (vec!["stacks", &number, "add"], vec![child])
+        }
+    };
+    let response = Stack::parse(&a.json(
+        &segments,
+        &[],
+        Some(serde_json::json!({"pull_requests":ids})),
+    )?)?;
+    if !response.open
+        || !response.pulls.windows(2).any(|w| w == [parent, child])
+        || matches!(plan,Registration::Append(n) if n!=response.number)
+    {
+        return Err(invalid(
+            "GitHub did not confirm the requested stack membership",
+        ));
+    }
+    Ok(response.number)
 }

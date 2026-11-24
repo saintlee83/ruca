@@ -58,8 +58,18 @@ impl Forge {
         project_id: u64,
         parent: bool,
     ) -> io::Result<Option<Review>> {
+        let rows = self.list(pair, parent)?;
+        match rows.as_array().map(Vec::as_slice) {
+            Some([]) => Ok(None),
+            Some([v]) => self.review(v, pair, project_id, parent).map(Some),
+            _ => Err(invalid(
+                "Ambiguous or invalid open review list; inspect the branch before retrying",
+            )),
+        }
+    }
+    pub(super) fn list(&self, pair: &Pair, parent: bool) -> io::Result<Value> {
         let head = if parent { &pair.base } else { &pair.head };
-        let rows = match self {
+        match self {
             Self::Github(a) => {
                 let owner = pair.repository.split('/').next().unwrap();
                 a.json(
@@ -70,7 +80,7 @@ impl Forge {
                         ("per_page", "2"),
                     ],
                     None,
-                )?
+                )
             }
             Self::Gitlab(a) => a.get(
                 &["merge_requests"],
@@ -80,14 +90,7 @@ impl Forge {
                     ("scope", "all"),
                     ("per_page", "2"),
                 ],
-            )?,
-        };
-        match rows.as_array().map(Vec::as_slice) {
-            Some([]) => Ok(None),
-            Some([v]) => self.review(v, pair, project_id, parent).map(Some),
-            _ => Err(invalid(
-                "Ambiguous or invalid open review list; inspect the branch before retrying",
-            )),
+            ),
         }
     }
     pub(super) fn review(&self, v: &Value, p: &Pair, id: u64, parent: bool) -> io::Result<Review> {

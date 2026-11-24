@@ -393,6 +393,17 @@ pub enum RuntimeRequest {
         repo: String,
         host: Option<String>,
     },
+    HostedReviewCreateStacked {
+        repo: String,
+        worktree: Option<String>,
+        provider: String,
+        base: String,
+        head: String,
+        title: String,
+        body: Option<String>,
+        draft: bool,
+        use_template: bool,
+    },
     GithubPrMergeQueue {
         selector: String,
         number: u64,
@@ -912,6 +923,9 @@ impl From<Query> for RuntimeRequest {
 
 impl RuntimeRequest {
     fn query_timeout(&self, default_seconds: u64) -> Duration {
+        if matches!(self, Self::HostedReviewCreateStacked { .. }) {
+            return Duration::from_secs(125);
+        }
         Duration::from_secs(
             if matches!(
                 self,
@@ -1327,6 +1341,26 @@ impl RuntimeRequest {
                     p["host"] = h.into();
                 }
                 ("github.project.listIssueTypesBySlug", Some(p))
+            }
+            Self::HostedReviewCreateStacked {
+                repo,
+                worktree,
+                provider,
+                base,
+                head,
+                title,
+                body,
+                draft,
+                use_template,
+            } => {
+                let mut p = serde_json::json!({"repo":repo,"provider":provider,"base":base,"head":head,"title":title,"draft":draft,"useTemplate":use_template});
+                if let Some(v) = worktree {
+                    p["worktree"] = v.into();
+                }
+                if let Some(v) = body {
+                    p["body"] = v.into();
+                }
+                ("hostedReview.createStacked", Some(p))
             }
             Self::GithubPrMergeQueue {
                 selector,

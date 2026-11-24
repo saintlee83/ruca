@@ -105,6 +105,18 @@ fn api_request(
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct HttpFailure(pub u16);
+impl std::fmt::Display for HttpFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "GitHub returned HTTP {}. Check repository access and API rate limits.",
+            self.0
+        )
+    }
+}
+impl std::error::Error for HttpFailure {}
 fn request(
     method: Method,
     base: &str,
@@ -149,10 +161,7 @@ fn request(
         };
         return Err(io::Error::new(
             kind,
-            format!(
-                "GitHub returned HTTP {}. Check repository access and API rate limits.",
-                response.status().as_u16()
-            ),
+            HttpFailure(response.status().as_u16()),
         ));
     }
     Ok(response)

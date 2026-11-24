@@ -129,6 +129,62 @@ pub fn branch_target(git: LocalGit, profile: &Path, mut id: Oid) -> io::Result<O
     Err(invalid_ref())
 }
 
+/// Read only a conventional regular PR template committed in a pinned, published head.
+pub fn review_template(git: LocalGit, profile: &Path, head: Oid) -> io::Result<String> {
+    let mut objects = objects::Objects::open(git.objects, git.format, profile)?;
+    objects.verify(head, ObjectType::Commit, 4 * 1024 * 1024)?;
+    let top = objects
+        .repo
+        .find_commit(head)
+        .map_err(|_| unsafe_storage())?
+        .tree_id();
+    objects.verify(top, ObjectType::Tree, 8 * 1024 * 1024)?;
+    for parent in [
+        Some(".github"),
+        Some(".azuredevops"),
+        Some(".gitea"),
+        None,
+        Some("docs"),
+    ] {
+        let dir = if let Some(name) = parent {
+            let root = objects.repo.find_tree(top).map_err(|_| unsafe_storage())?;
+            let Some(entry) = root.get_name(name) else {
+                continue;
+            };
+            if entry.filemode_raw() != 0o040000 {
+                return Err(unsafe_storage());
+            }
+            let id = entry.id();
+            drop(entry);
+            drop(root);
+            objects.verify(id, ObjectType::Tree, 8 * 1024 * 1024)?;
+            id
+        } else {
+            top
+        };
+        for name in ["pull_request_template.md", "PULL_REQUEST_TEMPLATE.md"] {
+            let tree = objects.repo.find_tree(dir).map_err(|_| unsafe_storage())?;
+            let Some(entry) = tree.get_name(name) else {
+                continue;
+            };
+            if !matches!(entry.filemode_raw(), 0o100644 | 0o100755) {
+                return Err(unsafe_storage());
+            }
+            let id = entry.id();
+            drop(entry);
+            drop(tree);
+            objects.verify(id, ObjectType::Blob, 64 * 1024)?;
+            let blob = objects.repo.find_blob(id).map_err(|_| unsafe_storage())?;
+            return std::str::from_utf8(blob.content())
+                .ok()
+                .filter(|s| !s.contains('\0'))
+                .map(str::to_owned)
+                .ok_or_else(unsafe_storage);
+        }
+    }
+    Ok(String::new())
+}
+
 pub fn inspect(
     store: &Store,
     project: &Project,
