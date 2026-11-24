@@ -10,8 +10,21 @@ pub struct BranchIdentity<'a> {
     pub target_id: u64,
     pub name: &'a str,
     pub oid: &'a str,
+    pub deadline: std::time::Instant,
 }
 
+impl BranchIdentity<'_> {
+    fn check_time(&self) -> io::Result<()> {
+        if std::time::Instant::now() >= self.deadline {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Hosted branch lookup deadline expired",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+}
 impl Grant {
     pub fn same_named_account(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
@@ -170,6 +183,7 @@ impl Grant {
         let mut out = json!({"provider":self.provider(),"number":n,"title":title,"url":url,"updatedAt":updated,"headSha":sha});
         match &self.0 {
             Forge::Github(a) => {
+                b.check_time()?;
                 let summary = a.rollup(n, sha)?;
                 let state = match row["state"].as_str() {
                     Some("open") if row["draft"] == true => "draft",
@@ -225,11 +239,13 @@ impl Grant {
                 }) {
                     out["mergeStateStatus"] = v.to_ascii_uppercase().into();
                 }
+                b.check_time()?;
                 if let Some(Value::Object(fields)) =
                     a.review_policy(n, b.source_id, b.target_id, sha)?
                 {
                     out.as_object_mut().unwrap().extend(fields);
                 }
+                b.check_time()?;
                 let latest = self
                     .branch_detail(n)?
                     .ok_or_else(|| invalid("Review disappeared while checking the head"))?;
@@ -252,6 +268,7 @@ impl Grant {
         let mut found = false;
         let mut scanned = 0;
         for page in 1..=10 {
+            b.check_time()?;
             let index = page.to_string();
             let q = [("per_page", "100"), ("page", &index)];
             let (data, key) = match &self.0 {
@@ -271,6 +288,7 @@ impl Grant {
                 found |= oid == b.oid;
             }
             if found || rows.len() < 100 {
+                b.check_time()?;
                 let row = self
                     .branch_detail(n)?
                     .ok_or_else(|| invalid("Review changed during membership lookup"))?;
@@ -303,10 +321,12 @@ impl Grant {
     }
     /// Fetch an explicit link first. A speculative fallback never overrides an open branch review.
     pub fn branch_review(&self, b: &BranchIdentity<'_>, hints: &Hints) -> io::Result<Value> {
+        b.check_time()?;
         if self.repository_id()? != b.target_id {
             return Err(invalid("Approved target repository changed"));
         }
         let detail = |n, from_list: bool| -> io::Result<Option<Value>> {
+            b.check_time()?;
             let Some(row) = self.branch_detail(n)? else {
                 if from_list {
                     return Err(invalid("Review changed during lookup"));
@@ -338,6 +358,7 @@ impl Grant {
             {
                 return Ok(v);
             }
+            b.check_time()?;
             let rows = self.branch_list(b, merged)?;
             let rows = rows
                 .as_array()
@@ -358,6 +379,7 @@ impl Grant {
                     if v["state"] != "merged" && v["state"] != "closed" {
                         return Err(invalid("Inactive review changed state"));
                     }
+                    b.check_time()?;
                     let default = b
                         .source
                         .project_meta(b.source_id)?

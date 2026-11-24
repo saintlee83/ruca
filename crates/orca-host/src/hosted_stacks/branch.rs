@@ -203,11 +203,15 @@ impl Grants {
                 fallback: None,
             }
         };
+        let deadline = Instant::now() + Duration::from_secs(85);
         let generation = source
             .branch_cache
             .generation
             .load(std::sync::atomic::Ordering::Acquire);
         let check = || -> Result<(), Fault> {
+            if Instant::now() >= deadline {
+                return Err(FAILED);
+            }
             if source
                 .branch_cache
                 .generation
@@ -237,11 +241,20 @@ impl Grants {
         };
         let started = Instant::now();
         let slot = source.branch_cache.slot(key)?;
-        let mut entry = slot.lock().map_err(|_| BUSY)?;
+        let mut entry = loop {
+            match slot.try_lock() {
+                Ok(lock) => break lock,
+                Err(std::sync::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Err(_) => return Err(BUSY),
+            }
+        };
         check()?;
         let active = p.active == Some(true);
         let manual = p.user_refresh == Some(true);
         // Membership must still be visible to this account even on a locally cached fork result.
+        check()?;
         if cross
             && source
                 .auth
@@ -270,6 +283,7 @@ impl Grants {
                     && !(active && !last.active && last.review.is_null())
                     && last.at.elapsed() < Duration::from_secs(max)
             {
+                check()?;
                 if target.auth.repository_id().map_err(|_| FAILED)? != target.remote_id {
                     return Err(DENIED);
                 }
@@ -283,8 +297,10 @@ impl Grants {
             target_id: target.remote_id,
             name: &name,
             oid: &oid,
+            deadline,
         };
         let review = target.auth.branch_review(&b, &hints).map_err(|_| FAILED)?;
+        check()?;
         if cross
             && source
                 .auth
@@ -294,6 +310,7 @@ impl Grants {
         {
             return Err(DENIED);
         }
+        check()?;
         if target.auth.repository_id().map_err(|_| FAILED)? != target.remote_id {
             return Err(DENIED);
         }
