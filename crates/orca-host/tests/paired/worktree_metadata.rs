@@ -382,3 +382,57 @@ async fn caller_parent_respects_publication_scope_and_read_only_identity() -> Re
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn caller_parent_terminal_requires_its_original_published_git_instance() -> Result<()> {
+    use orca_sessions::control::caller_terminal_parent;
+
+    let temp = tempdir()?;
+    let profile = temp.path().join("profile");
+    let root = temp.path().join("repo");
+    fs::create_dir(&profile)?;
+    fs::create_dir(&root)?;
+    git(&root, &["init", "-b", "main"])?;
+    git(&root, &["commit", "--allow-empty", "-m", "fixture"])?;
+    let store = Store::new(profile.clone());
+    let p = store.add(&root)?;
+    let publish = || {
+        store.publish_caller_parent(
+            &p,
+            &p.path,
+            &orca_workspace::lineage::Checkout::read(&p.path, &p.path)?,
+        )
+    };
+    publish()?;
+    let sessions = orca_sessions::Store::at(&profile)?;
+    let session = sessions.start(
+        &p.path,
+        &["/bin/cat".into()],
+        Path::new(env!("CARGO_BIN_EXE_ruca-host")),
+    )?;
+    struct Stop(orca_sessions::Session);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.stop();
+        }
+    }
+    let session = Stop(session);
+    let handle = session.0.id().to_string();
+    let resolve = || caller_terminal_parent(&store, &handle, std::iter::once(p.path.as_path()));
+    let (_, before) = resolve().expect("published interactive checkout");
+    assert_eq!(
+        Some(before.clone()),
+        store.published_caller_parent(&p.path)?
+    );
+    assert!(caller_terminal_parent(&store, &handle, std::iter::empty()).is_none());
+    store.remove(&p.path)?;
+    store.add(&p.path)?;
+    publish()?;
+    assert_ne!(
+        store.published_caller_parent(&p.path)?.unwrap().instance_id,
+        before.instance_id
+    );
+    assert!(resolve().is_none());
+    Ok(())
+}

@@ -59,7 +59,7 @@ impl Grants {
         if !context.valid() {
             return Err(INVALID);
         }
-        let selected: Vec<_> = self
+        let mut selected: Vec<_> = self
             .0
             .iter()
             .filter(|(s, _, _, _)| {
@@ -69,6 +69,8 @@ impl Grants {
             })
             .map(|(s, _, _, _)| (s.id.clone(), s.path.clone()))
             .collect();
+        selected.sort();
+        selected.dedup();
         let terminal = context
             .caller_terminal_handle
             .as_deref()

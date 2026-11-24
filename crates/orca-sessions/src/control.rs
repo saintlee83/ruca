@@ -73,7 +73,7 @@ pub fn open_directory(path: &Path) -> io::Result<File> {
 pub fn caller_terminal_parent<'a>(
     store: &orca_workspace::Store,
     handle: &str,
-    allowed: impl Iterator<Item = &'a Path>,
+    mut allowed: impl Iterator<Item = &'a Path>,
 ) -> Option<(PathBuf, orca_workspace::lineage::CallerParent)> {
     let id = Uuid::parse_str(handle).ok()?;
     let profile = store.profile_dir();
@@ -85,18 +85,20 @@ pub fn caller_terminal_parent<'a>(
     if info.state != State::Running {
         return None;
     }
-    let mut matches = allowed.filter(|path| fs::canonicalize(path).is_ok_and(|p| p == info.cwd));
-    let path = matches.next()?;
-    if matches.next().is_some()
-        || session
-            .launch_directory_matches(&open_directory(path).ok()?)
-            .ok()?
-            != Some(true)
+    let path = allowed.find(|path| fs::canonicalize(path).is_ok_and(|p| p == info.cwd))?;
+    if session
+        .launch_directory_matches(&open_directory(path).ok()?)
+        .ok()?
+        != Some(true)
     {
         return None;
     }
     let parent = store.published_caller_parent(path).ok()??;
-    let matches:bool = session.db.query_row("SELECT EXISTS(SELECT 1 FROM caller_parent WHERE installation=? AND workspace=? AND instance=?)", params![parent.installation_id,parent.workspace_key,parent.instance_id],|r|r.get(0)).ok()?;
+    let matches: bool = session.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM caller_parent WHERE installation=? AND workspace=? AND instance=?)",
+        params![parent.installation_id,parent.workspace_key,parent.instance_id],
+        |row| row.get(0)
+    ).ok()?;
     matches.then(|| (path.to_owned(), parent))
 }
 
