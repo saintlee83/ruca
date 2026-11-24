@@ -23,6 +23,7 @@ pub use index::{
 };
 pub mod groups;
 pub mod lineage;
+pub mod manifest_tools;
 pub mod plugin;
 mod provision;
 pub mod references;

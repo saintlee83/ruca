@@ -33,7 +33,7 @@ pub struct Hooks {
     pub issue_command: Option<CommandText>,
 }
 
-fn read(dir: &Dir, name: &str, limit: usize) -> io::Result<Option<String>> {
+pub(crate) fn read(dir: &Dir, name: &str, limit: usize) -> io::Result<Option<String>> {
     let metadata = match dir.symlink_metadata(name) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),

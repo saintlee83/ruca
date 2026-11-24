@@ -5,38 +5,85 @@ use serde_json::json;
 use std::{env, io, path::Path, process::Stdio, time::Duration};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-pub fn report(store: &Store, worktree: Option<&Path>, json_output: bool) -> io::Result<()> {
-    let mut tools = std::collections::BTreeMap::new();
-    let path = env::var_os("PATH").unwrap_or_default();
-    let absolute = env::join_paths(env::split_paths(&path).filter(|dir| dir.is_absolute()))
-        .map_err(io::Error::other)?;
-    for tool in ["git", "ssh", "tmux", "pwsh", "bash", "cargo", "node"] {
-        let filename = format!("{tool}{}", env::consts::EXE_SUFFIX);
-        let found = if absolute.is_empty() {
-            None
-        } else {
-            which::which_in_global(filename, Some(&absolute))
-                .ok()
-                .and_then(|mut paths| paths.next())
-        };
-        tools.insert(tool, found);
+fn locate(tool: &str, search: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
+    if search.is_empty() {
+        return None;
     }
-    let checkout = worktree.map(|path| -> io::Result<_> {
-        let (project,w) = resolve_workspace(store,path)?;
-        let mut manifests=Vec::new();
-        for name in ["Cargo.toml","package.json","pyproject.toml","go.mod","Gemfile","compose.yaml","devcontainer.json",".devcontainer/devcontainer.json"] {
-            match std::fs::symlink_metadata(w.path.join(name)){
-                Ok(metadata) if metadata.is_file()=>manifests.push(name),
-                Ok(_)=>(),
-                Err(e) if e.kind()==io::ErrorKind::NotFound=>(),
-                Err(e)=>return Err(e),
-            }
+    which::which_in_global(tool, Some(search)).ok()?.next()
+}
+
+fn manifests(dir: &cap_std::fs::Dir) -> io::Result<Vec<&'static str>> {
+    use cap_fs_ext::DirExt;
+    let mut found = Vec::new();
+    let files = [
+        "Cargo.toml",
+        "package.json",
+        "pyproject.toml",
+        "go.mod",
+        "Gemfile",
+        "compose.yaml",
+        "devcontainer.json",
+    ];
+    for file in files {
+        match dir.symlink_metadata(file) {
+            Ok(m) if m.is_file() => found.push(file),
+            Ok(_) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
         }
-        Ok(json!({"path":w.path,"kind":project.kind,"branch":w.branch,"head":w.head,"manifests":manifests}))
-    }).transpose()?;
-    let result = json!({"platform":env::consts::OS,"architecture":env::consts::ARCH,"rucaVersion":env!("CARGO_PKG_VERSION"),
-        "logicalCpus":std::thread::available_parallelism().ok().map(|n|n.get()),"profile":store.profile_dir(),
-        "registeredProjects":store.list()?.len(),"tools":tools,"agents":agents::installed(),"workspace":checkout});
+    }
+    if let Ok(parent) = dir.open_dir_nofollow(".devcontainer")
+        && parent
+            .symlink_metadata("devcontainer.json")
+            .is_ok_and(|m| m.is_file())
+    {
+        found.push(".devcontainer/devcontainer.json");
+    }
+    Ok(found)
+}
+
+pub fn report(store: &Store, worktree: Option<&Path>, json_output: bool) -> io::Result<()> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let search = env::join_paths(env::split_paths(&path).filter(|dir| dir.is_absolute()))
+        .map_err(io::Error::other)?;
+    let mut tools = std::collections::BTreeMap::new();
+    for tool in ["git", "ssh", "tmux", "pwsh", "bash", "cargo", "node"] {
+        tools.insert(tool, locate(tool, &search));
+    }
+    let checkout = if let Some(path) = worktree {
+        let (project, workspace) = resolve_workspace(store, path)?;
+        let dir =
+            cap_std::fs::Dir::open_ambient_dir(&workspace.path, cap_std::ambient_authority())?;
+        let mut checks = Vec::new();
+        for required in orca_workspace::manifest_tools::required(&dir)? {
+            let found = tools
+                .entry(required.command)
+                .or_insert_with(|| locate(required.command, &search))
+                .is_some();
+            let mut check = json!({
+                "id": format!("tool.{}", required.command), "category":"tools",
+                "status": if found { "pass" } else { "fail" },
+                "message": format!("{} {} on PATH (required by {}).", required.command,
+                    if found { "found" } else { "missing" }, required.marker)
+            });
+            if !found {
+                check["remediation"] =
+                    format!("Install {} for this workspace.", required.command).into();
+            }
+            checks.push(check);
+        }
+        Some(json!({
+            "path":workspace.path, "kind":project.kind, "branch":workspace.branch, "head":workspace.head,
+            "manifests":manifests(&dir)?, "ok":checks.iter().all(|c|c["status"]!="fail"), "checks":checks
+        }))
+    } else {
+        None
+    };
+    let result = json!({
+        "platform":env::consts::OS, "architecture":env::consts::ARCH, "rucaVersion":env!("CARGO_PKG_VERSION"),
+        "logicalCpus":std::thread::available_parallelism().ok().map(|n|n.get()), "profile":store.profile_dir(),
+        "registeredProjects":store.list()?.len(), "tools":tools, "agents":agents::installed(), "workspace":checkout
+    });
     print(
         json_output,
         "doctor",

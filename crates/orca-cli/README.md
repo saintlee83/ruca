@@ -475,6 +475,8 @@ ruca gitlab --worktree /work/source --host git.example.org:8443 --project-ref 89
 
 `ruca repo settings --repo <경로> hooks`는 설정의 setup·archive 스크립트와 이슈 명령을 읽습니다. `issue-command --file <파일>`로 개인 프로필의 이슈 명령을 지정하고, `--clear`로 기존 `.orca/issue-command` 또는 `orca.yaml` 값으로 되돌립니다.
 
+`ruca repo settings --repo <경로> setup-imports`는 Git 프로젝트의 package.json과 잠금 파일에서 npm·pnpm·Yarn·Bun 설치 명령을 찾아 표시합니다. packageManager 지정이 우선하며, 서로 다른 관리자의 잠금 파일이 섞이면 자동 선택을 건너뜁니다. `ruca doctor --worktree <경로> --json`의 workspace.checks는 Git과 체크아웃에 필요한 Rust·Go·Python·Ruby·JavaScript 도구를 PATH에서 찾고 누락된 명령을 표시합니다.
+
 로컬 Ollama를 사용하는 경우, `ruca git models`로 설치 모델을 조회하고 `ruca git draft --model <이름>`으로 스테이징한 변경의 커밋 초안을 만듭니다. `--review-base main`을 추가하면 기준 브랜치와 HEAD 차이에서 PR 제목과 본문을 생성합니다. 응답은 검토할 텍스트로 출력되며 현재 서버는 127.0.0.1, 기본 포트는 11434입니다. [Ollama 생성 API](https://docs.ollama.com/api/generate) · [모델 목록](https://docs.ollama.com/api/tags)
 
 ## 브랜치 스택과 호스팅 리뷰

@@ -467,6 +467,11 @@ fn doctor_reads_the_selected_registered_workspace() {
     fs::write(root.join("app/Cargo.toml"), "").unwrap();
     let d = ok(root, &["doctor", "--worktree", "app"]);
     assert_eq!(d["doctor"]["workspace"]["manifests"], json!(["Cargo.toml"]));
+    let checks = d["doctor"]["workspace"]["checks"].as_array().unwrap();
+    assert!(
+        checks.iter().any(|row| row["id"] == "tool.cargo"
+            && row["message"].as_str().unwrap().contains("Cargo.toml"))
+    );
     assert_eq!(d["doctor"]["registeredProjects"], 1);
     assert!(d["doctor"]["tools"]["git"].is_string());
     assert!(
