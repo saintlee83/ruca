@@ -152,9 +152,21 @@ ruca pr reply 42 123456 --body '다음 커밋에서 반영하겠습니다.'
 
 `ruca pr checks PR번호`는 조회를 시작할 때 PR의 head SHA를 확인하고, 같은 커밋의 체크 실행·기존 커밋 상태·실행이 없는 승인 대기 체크 스위트를 읽습니다. 같은 이름의 체크 실행과 커밋 상태는 `kind`와 숫자 ID로 구분합니다. JSON에는 커밋 SHA, 개별 결과, 통과·실패·대기·중립 건수가 들어갑니다. 공급자가 반환하면 시작·종료 시각과 같은 저장소의 GitHub Actions 실행 ID도 표시합니다. 조회 도중 PR의 head가 바뀌거나 페이지 건수가 맞지 않으면 새 조회가 필요합니다. 선택한 계정에는 해당 저장소의 PR, 체크 및 커밋 상태 읽기 권한이 필요합니다. 각 API 목록은 100개씩 최대 1,000개까지 읽습니다. 세분화된 토큰에 체크 API 접근 권한이 없고 Actions 읽기 권한이 있으면 같은 저장소·같은 head의 워크플로 최대 100개와 작업 최대 1,000개에서 실행 정보를 가져옵니다. [GitHub 체크 실행](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) · [커밋 상태](https://docs.github.com/en/rest/commits/statuses#get-the-combined-status-for-a-specific-reference) · [체크 스위트](https://docs.github.com/en/rest/checks/suites#list-check-suites-for-a-git-reference)
 
-`ruca pr check-details 42 --check-run 123 --commit "$PR_HEAD_SHA" --json`은 선택한 GitHub.com 저장소·계정으로 체크의 설명, 처음 20개 주석과 GitHub Actions 작업·단계를 조회합니다. `--workflow-run ID`만 지정해도 됩니다. 두 ID를 함께 주면 같은 실행인지 확인합니다. `--check-name`과 정확히 일치하는 작업이 있으면 해당 작업만 표시합니다. 처음과 끝에 PR head를 확인하며, 전체 네트워크 요청은 25초로 제한됩니다. `--url`은 결과에 사용할 표시 주소입니다. [GitHub 체크 실행 및 주석](https://docs.github.com/en/rest/checks/runs) · [GitHub 워크플로 작업](https://docs.github.com/en/rest/actions/workflow-jobs)
+`ruca pr check-details 42 --check-run 123 --commit "$PR_HEAD_SHA" --json`은 선택한 GitHub 저장소·계정으로 체크의 설명, 처음 20개 주석과 GitHub Actions 작업·단계를 조회합니다. `--workflow-run ID`만 지정해도 됩니다. 두 ID를 함께 주면 같은 실행인지 확인합니다. `--check-name`과 정확히 일치하는 작업이 있으면 해당 작업만 표시합니다. 처음과 끝에 PR head를 확인하며, 전체 네트워크 요청은 25초로 제한됩니다. `--url`은 결과에 사용할 표시 주소입니다. [GitHub 체크 실행 및 주석](https://docs.github.com/en/rest/checks/runs) · [GitHub 워크플로 작업](https://docs.github.com/en/rest/actions/workflow-jobs)
 
 첫 페이지의 작업은 최대 100개입니다. 실패·취소 등으로 끝난 작업 중 최대 5개에서 로그를 읽으며, 결과의 `logState`는 `available`, `empty`, `error`, `not_requested` 중 하나입니다. 발췌는 작업당 16 KiB 이내로 최근 200줄 또는 앞선 오류 주변과 최근 100줄을 담습니다. 로그 한 개의 다운로드 상한은 64 MiB입니다. 서명된 로그 다운로드 주소에는 GitHub API 토큰을 첨부하지 않습니다. GitHub가 저장소 확인, 체크 또는 Actions 읽기 권한을 요구할 수 있습니다. [로그 다운로드](https://docs.github.com/en/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run) · [GitHub 로그 서비스 도메인](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#communication-requirements-for-github-hosted-runners)
+
+GitHub Enterprise Server에서 체크 목록과 상세를 읽으려면 HTTPS 호스트와 전용 토큰의 환경변수 이름을 등록하고 해당 체크아웃에서 계정을 선택합니다.
+
+```sh
+ruca account set github corp --github-host git.example.org:8443 --token-env CORP_GH_TOKEN --github-log-host artifacts.example.org:9443
+ruca account select github corp --repo /work/example
+ruca pr checks 42 --worktree /work/example --json
+ruca pr check-details 42 --worktree /work/example --check-run 123 --json
+```
+
+체크 요청은 등록한 호스트의 `/api/v3/repos/OWNER/REPO`로 향합니다. HTTPS Git origin은 호스트와 포트가 모두 일치해야 하며 SSH Git origin은 같은 서버에서 별도의 SSH 포트를 쓸 수 있습니다. `--github-log-host`는 Enterprise Actions가 서명된 로그를 별도 스토리지로 보낼 때 사용합니다. Ruca는 같은 HTTPS origin 또는 이 옵션으로 승인한 스토리지 origin으로 로그 리디렉션을 한 번 따릅니다. 새 요청에는 API 인증 헤더가 없습니다. 신뢰할 CA는 호스트 운영체제에 설치합니다. 계정에 호스트를 지정하지 않으면 GitHub.com을 선택합니다. Enterprise 지원 범위는 PR 체크 목록·상세 조회이며 갱신 요청은 매번 현재 PR head를 읽습니다. [GHES 워크플로 작업과 로그 API](https://docs.github.com/en/enterprise-server@3.20/rest/actions/workflow-jobs?apiVersion=2022-11-28) · [GHES Actions 로그 스토리지](https://docs.github.com/en/enterprise-server@3.19/admin/managing-github-actions-for-your-enterprise/getting-started-with-github-actions-for-your-enterprise/getting-started-with-github-actions-for-github-enterprise-server)
+
 
 
 PR 리뷰어는 GitHub 사용자 이름과 팀 슬러그로 추가하거나 해제합니다. 스레드와 반응에는 GitHub GraphQL 노드 ID를 전달합니다. CLI가 해당 노드의 PR을 확인한 뒤 변경합니다. 실패한 체크를 다시 실행할 때는 PR의 현재 head SHA와 같은 체크 스위트를 가진 워크플로를 선택합니다. 여러 잡이 같은 워크플로에 속하면 요청은 한 번입니다. 일부 재실행만 접수되면 오류에 그 목록이 표시됩니다. [GitHub 리뷰 요청 API](https://docs.github.com/en/rest/pulls/review-requests) · [GitHub Actions 재실행 API](https://docs.github.com/en/rest/actions/workflow-runs)

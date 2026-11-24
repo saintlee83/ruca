@@ -278,7 +278,7 @@ The host records a private identifier for the current registration when the owne
 
 ## List GitHub PR checks for a paired project
 
-Use `--share-github-checks PROJECT` to let a paired desktop read PR check rows for one registered primary checkout. Repeat the flag for each project you choose. Checking annotations or logs requires its own `--share-github-check-details PROJECT` grant. Each grant binds the project's registration, root, direct GitHub.com origin and selected account. The host verifies that binding again before returning data. Mobile credentials cannot use either grant.
+Use `--share-github-checks PROJECT` to let a paired desktop read PR check rows for one registered primary checkout. Repeat the flag for each project you choose. Checking annotations or logs requires its own `--share-github-check-details PROJECT` grant. Each grant binds the project's registration, root, direct GitHub origin and selected account. GitHub Enterprise grants also bind the account’s HTTPS instance and optional log storage authority, including their ports. The host verifies that binding again before returning data. Mobile credentials cannot use either grant.
 
 ```sh
 ruca-host --pairing-file /private/checks.link --share-github-checks /work/example
@@ -286,13 +286,13 @@ ruca-remote --pairing-file /private/checks.link github-pr-checks --repo name:exa
 ruca-remote --environment build github-pr-checks --repo name:example --pr-number 42 --head-sha "$PR_HEAD_SHA" --pr-repo owner/example
 ```
 
-The direct and registered SSH routes send `github.prChecks` with `repo` and `prNumber`. Optional `headSha` pins a full 40- or 64-character current PR head. Optional `prRepo` accepts the approved origin. The host reads the PR head before and after collecting results. Each request performs a fresh read including requests with `noCache`, `userRefresh` or a refresh `reason` of `visible`, `active`, `post-push`, `manual` or `swr`. Each project permits one list request at a time, with a 25-second provider deadline.
+The direct and registered SSH routes send `github.prChecks` with `repo` and `prNumber`. Optional `headSha` pins a full 40- or 64-character current PR head. Optional `prRepo` accepts the approved origin. The CLI accepts `--pr-repo OWNER/REPO` or `--pr-repo HOST[:PORT]/OWNER/REPO` for either check operation. The host reads the PR head before and after collecting results. Each request performs a fresh read including requests with `noCache`, `userRefresh` or a refresh `reason` of `visible`, `active`, `post-push`, `manual` or `swr`. Each project permits one list request at a time, with a 25-second provider deadline.
 
 The result is an array of check runs, legacy statuses with distinct names and approval-blocked suites without a listed run. Each row contains `observedHeadSha`, `name`, `status`, `conclusion` and `url`. Available run IDs and start/completion times appear on the corresponding rows. Some tokens permit Actions job reads in place of the Checks API. When optional status or suite reads are unavailable, the result can contain the other verified rows. The owner command and provider limits are documented in the CLI guide. [GitHub check commands](../orca-cli/README.md)
 
 ## Read GitHub check details for a paired project
 
-For each primary registered Git checkout, `--share-github-check-details PROJECT` lets desktop runtime credentials inspect check metadata, annotations and failed-job log excerpts for its GitHub.com origin. The host binds the direct local `remote.origin.url` and repository-specific GitHub account (or the selected default) at startup. Replacing or removing the project, changing the origin or changing the account binding denies the request. Additions from external Git config includes do not select credentials or repositories. Mobile devices, other projects and review comments have separate access rules.
+For each primary registered Git checkout, `--share-github-check-details PROJECT` lets desktop runtime credentials inspect check metadata, annotations and failed-job log excerpts for its GitHub.com or Enterprise Server origin. The host binds the direct local `remote.origin.url` and repository-specific GitHub account (or the selected default) at startup. Replacing or removing the project, changing the origin or changing the account binding denies the request. Additions from external Git config includes do not select credentials or repositories. Mobile devices, other projects and review comments have separate access rules.
 
 ```sh
 ruca-host --pairing-file /private/checks.link --share-github-check-details /work/example
