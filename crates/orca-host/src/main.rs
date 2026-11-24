@@ -1,5 +1,7 @@
 mod activity;
 mod agent_path;
+#[cfg(unix)]
+mod agent_teams;
 mod agent_updates;
 mod artifacts;
 mod catalog;
@@ -71,6 +73,24 @@ use tokio_tungstenite::{
     about = "Serve a local ruca project's catalog to directly paired v2 clients"
 )]
 struct Args {
+    /// Bind an isolated, already-running local tmux leader to this active registered worktree.
+    #[arg(long,requires_all=["agent_team_socket","agent_team_tmux","agent_team_leader"])]
+    share_agent_team: Option<PathBuf>,
+    /// Absolute private Unix socket of the dedicated tmux server.
+    #[arg(long, requires = "share_agent_team")]
+    agent_team_socket: Option<PathBuf>,
+    /// Owner-selected tmux executable.
+    #[arg(long, requires = "share_agent_team")]
+    agent_team_tmux: Option<PathBuf>,
+    /// Existing tmux pane ID that authorizes agentTeams.prepareLaunch, for example %0.
+    #[arg(long, requires = "share_agent_team")]
+    agent_team_leader: Option<String>,
+    /// Permit team-only pane split, selection, passive input, capture and cleanup.
+    #[arg(long, requires = "share_agent_team")]
+    allow_agent_team_panes: bool,
+    /// Also permit the owner's exact Claude executable with the fixed teammate-mode arguments.
+    #[arg(long, requires = "allow_agent_team_panes")]
+    agent_team_worker: Option<PathBuf>,
     /// Permit release and version checks for one installed provider (AGENT=ABSOLUTE_EXECUTABLE).
     #[arg(long, value_name = "AGENT=PATH")]
     share_agent_cli: Vec<String>,
@@ -573,6 +593,8 @@ struct Host {
     share_host_diagnostics: bool,
     agent_path: agent_path::Inventory,
     agent_updates: Option<Arc<agent_updates::Service>>,
+    #[cfg(unix)]
+    agent_teams: Option<agent_teams::Team>,
     key: KeyPair,
     token: String,
     id: String,
@@ -932,6 +954,21 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         let worker = Arc::clone(&host);
         let caller = device.clone();
         let answer = if matches!(
+            method.as_str(),
+            "agentTeams.prepareLaunch" | "agentTeams.tmuxCompat"
+        ) {
+            #[cfg(unix)]
+            {
+                match (&host.agent_teams, caller.is_none()) {
+                    (Some(team), true) => team.request(&host.store, &method, &params).await,
+                    _ => Err(shares::DENIED),
+                }
+            }
+            #[cfg(windows)]
+            {
+                Err(shares::DENIED)
+            }
+        } else if matches!(
             method.as_str(),
             "agentCliUpdate.check" | "agentCliUpdate.run" | "agentCliUpdate.subscribe"
         ) {
@@ -2069,6 +2106,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("agent-cli-update.v1"));
                     }
+                    #[cfg(unix)]
+                    if worker.agent_teams.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("agent-teams.tmux.v1"));
+                    }
                     if worker.repo_hooks.is_enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -2484,6 +2528,10 @@ fn rpc_reply(runtime: &str, id: &str, answer: Result<Value, shares::Fault>) -> V
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    #[cfg(unix)]
+    if agent_teams::worker()? {
+        return Ok(());
+    }
     #[cfg(windows)]
     if child_tree::run_worker()? {
         return Ok(());
@@ -2626,6 +2674,13 @@ async fn serve_host(
         &output_paths,
         args.share_files.iter().chain(&args.share_git),
     )?;
+    #[cfg(unix)]
+    let agent_teams = agent_teams::Team::open(&args, &store).await?;
+    #[cfg(windows)]
+    ensure!(
+        args.share_agent_team.is_none(),
+        "Native team tmux panes require a Unix host"
+    );
     let ssh_targets = ssh_targets::Targets::open(
         &store,
         args.connect_ssh_target,
@@ -3007,6 +3062,8 @@ async fn serve_host(
         share_host_diagnostics: args.share_host_diagnostics,
         share_activity_stats: args.share_activity_stats,
         agent_updates,
+        #[cfg(unix)]
+        agent_teams,
         agent_path: agent_path::Inventory::open(args.agent_login_shell.as_deref())?,
         memory: (args.share_runtime_memory || worktree_memory.is_some())
             .then(memory::Memory::new)

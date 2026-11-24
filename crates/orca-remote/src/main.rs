@@ -105,6 +105,10 @@ struct GithubRepository {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Prepare a team, install its private tmux shim or run a scoped pane operation.
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    #[command(subcommand)]
+    AgentTeams(orca_remote::agent_teams::Action),
     /// Read shared Linear organizations and the active viewer display name.
     LinearStatus,
     /// Select the active Linear organization or all explicitly approved accounts.
@@ -1323,6 +1327,19 @@ fn github_target(pr_repo: Option<&str>) -> anyhow::Result<Option<serde_json::Val
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    let is_shim = std::env::args_os().next().is_some_and(|p| {
+        std::path::Path::new(&p)
+            .file_name()
+            .is_some_and(|n| n == "tmux")
+    });
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    let result = if is_shim {
+        orca_remote::agent_teams::shim().await
+    } else {
+        run(Cli::parse()).await
+    };
+    #[cfg(not(all(unix, not(any(target_os = "android", target_os = "ios")))))]
     let result = run(Cli::parse()).await;
     match result {
         Ok(true) => (),
@@ -1410,6 +1427,20 @@ async fn run(cli: Cli) -> Result<bool> {
 
     use orca_remote::GitOperation;
     let request = match cli.query {
+        #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+        Action::AgentTeams(action) => {
+            anyhow::ensure!(
+                !cli.relay_mobile && cli.environment.is_none() && cli.wsl.is_none(),
+                "Use the named runtime pairing file and optional SSH route for team commands"
+            );
+            return orca_remote::agent_teams::execute(
+                action,
+                &cli.pairing_file,
+                cli.ssh.as_deref(),
+            )
+            .await;
+        }
+
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::AgentCliUpdate { action } => {
             use std::io::Write;

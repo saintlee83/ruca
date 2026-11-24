@@ -2124,3 +2124,7 @@ async fn linear_status_and_view_contents_require_explicit_runtime_grants() -> Re
 #[cfg(unix)]
 #[path = "paired/agent_cli_update.rs"]
 mod agent_cli_update;
+
+#[cfg(unix)]
+#[path = "paired/agent_teams.rs"]
+mod agent_teams;

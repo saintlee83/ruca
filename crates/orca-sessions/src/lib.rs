@@ -42,6 +42,13 @@ pub fn owner_directory(path: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Validate an existing private Unix directory and all of its ancestors without creating it.
+#[cfg(unix)]
+pub fn existing_owner_directory(path: &Path) -> io::Result<PathBuf> {
+    private::existing_directory(path)?;
+    private::existing_profile(path)
+}
+
 const WORKER: &str = "__orca_session_worker_v1";
 const INPUT_LIMIT: usize = 1024 * 1024;
 const JOURNAL_LIMIT: usize = 4 * 1024 * 1024;

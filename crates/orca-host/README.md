@@ -1376,3 +1376,29 @@ From a registered checkout, `ruca worktree create --name topic` creates the usua
 Only an active Git parent in the target repository qualifies. A conflicting environment and live terminal produce a warning and an independent checkout. When cwd is the remaining candidate and is ambiguous, choose an explicit parent before creating the checkout. A previously unbound, verifiable owner checkout is published during preparation. Separately stored primary Git directories or filesystems without the required physical identity can still create ordinary checkouts using `--no-parent`.
 
 Git and the profile catalog commit independently. Ruca checks the original destination directory handle, new branch, starting commit and the parent's original Git instance before recording the edge and its metadata together. If a Git hook leaves a checkout or the parent changes during Git creation, inspect the branch and path identified in the error. A retry using that name or destination refuses to adopt the existing checkout. After inspection use `ruca worktree set-parent --worktree /existing/checkout --parent /confirmed/parent` to record your explicit decision. An automatic-name retry is a new allocation. A sparse-checkout error can follow Git creation and lineage recording. [Orca create inputs](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/workspaces/worktree-create-params.ts) · [Orca CLI creation](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/cli/workspaces/worktree.ts)
+
+### A dedicated tmux team on macOS or Linux
+
+Use an existing owner-controlled tmux installation (3.3 or newer) and one registered, active checkout. Create a private directory outside shared worktrees and a dedicated tmux server with no user configuration. Run the following in the selected checkout. The first command prints the real leader pane ID.
+
+```sh
+team_dir=$(mktemp -d)
+tmux -f /dev/null -S "$team_dir/team.sock" new-session -d -P -F '#{pane_id}' -c "$PWD"
+ruca-host --share-agent-team "$PWD" --agent-team-tmux /absolute/path/to/tmux \
+  --agent-team-socket "$team_dir/team.sock" --agent-team-leader '%0' \
+  --allow-agent-team-panes --pairing-file "$team_dir/runtime"
+```
+
+Replace `%0` with the printed pane ID. The chosen executable and its ancestors must be protected from other users' writes. With only the read grant, a runtime client can prepare a team and query its pane layout. The pane grant supports up to 15 additional panes. A separate `--agent-team-worker /absolute/path/to/claude` permits starting that executable with `--teammate-mode auto`. Text input goes to passive, team-created `cat` panes. Teammate pane capture returns at most 64 KiB of visible screen text. The existing leader’s input and transcript stay private.
+
+Run the client from its own private directory. Add `--ssh ALIAS` before `agent-teams prepare` for a pinned OpenSSH route. The client remembers the host key and pairing-file path. Each later shim call authenticates with the saved route.
+
+```sh
+client_dir=$(mktemp -d)
+ruca-remote --pairing-file /path/to/runtime agent-teams prepare --pane-key '%0' --directory "$client_dir"
+ruca-remote agent-teams install-shim --directory "$client_dir"
+ruca-remote agent-teams tmux --directory "$client_dir" -- list-panes -F '#{pane_id}'
+ruca-remote agent-teams launch --directory "$client_dir" --claude /absolute/path/to/claude
+```
+
+The shim installs inside that directory. Keep its private `team.json` and pairing file owner-readable. A server restart, a foreign pane or a removed/re-registered checkout invalidates the team. Start a fresh host and prepare a new client directory after replacing the tmux server. Mobile and native Windows hosts do not expose this grant. The headless launcher uses the selected client installation's existing authentication. Arbitrary worker startup commands, credential provisioning and Electron pane layout are outside its scope.
