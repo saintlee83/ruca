@@ -73,6 +73,7 @@ impl Store {
         let db = Connection::open(dir.join("relay.sqlite3"))?;
         db.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS hosts(id TEXT PRIMARY KEY,user TEXT NOT NULL,generation INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS draining_hosts(host TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS placements(host TEXT PRIMARY KEY,user TEXT NOT NULL,origin TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS cell_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1),origin TEXT NOT NULL,managed INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS source_fence(singleton INTEGER PRIMARY KEY CHECK(singleton=1),request TEXT NOT NULL,receipt TEXT NOT NULL);
@@ -434,4 +435,44 @@ pub struct Install<'a> {
     pub expected: Option<&'a str>,
     pub mode: &'a str,
     pub basis: &'a str,
+}
+
+impl Store {
+    pub(super) fn draining(&self, host: &str) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM draining_hosts WHERE host=?1)",
+            [host],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub(super) fn update_drain(&self, req: &crate::drain::Request) -> Result<Option<Vec<bool>>> {
+        use crate::drain::Action;
+        let tx = self.db.unchecked_transaction()?;
+        let mut result = Vec::with_capacity(req.relay_host_ids.len());
+        for host in &req.relay_host_ids {
+            if !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM hosts WHERE id=?1)",
+                [host],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Ok(None);
+            }
+            match req.action {
+                Action::Start => {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO draining_hosts(host) VALUES(?1)",
+                        params![host],
+                    )?;
+                }
+                Action::Cancel => {
+                    tx.execute("DELETE FROM draining_hosts WHERE host=?1", params![host])?;
+                }
+                Action::Status => {}
+            }
+            result.push(self.draining(host)?);
+        }
+        tx.commit()?;
+        Ok(Some(result))
+    }
 }

@@ -450,8 +450,48 @@ async fn two_cells_keep_assignment_route_invites_and_resumes_across_restart() ->
     .await?;
     write(&mut peer,json!({"type":"host-data-auth","v":1,"generation":ack["generation"],"connTicket":pending["connTicket"]})).await?;
     assert_eq!(read(&mut phone).await?["acceptedAs"], "current");
+    let admin = Director::load(PUBLIC, &file, Some(&ca))?;
+    let cohort = |action| crate::drain::Request {
+        action,
+        relay_host_ids: vec![id.to_string()],
+    };
+    use crate::drain::Action;
+    let denied = http
+        .post(format!("{us_origin}/internal/director/cohort"))
+        .json(&cohort(Action::Start))
+        .send()
+        .await?;
+    assert_eq!(denied.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let status = admin.cohort("west", &cohort(Action::Start)).await?;
+    assert_eq!(status["hosts"][0]["draining"], true);
+    assert_eq!(status["hosts"][0]["openConnections"], 1);
+    for (credential, code) in [(&resume, 4503), (&token(), 4401)] {
+        let mut refused = open(&format!("/v1/connect/{id}")).await?;
+        write(
+            &mut refused,
+            json!({"type":"relay-auth","mode":"connect","v":1,"credential":credential}),
+        )
+        .await?;
+        assert_eq!(read(&mut refused).await?["code"], code);
+    }
     write(&mut phone, json!({"message":"post-migration"})).await?;
     assert_eq!(read(&mut peer).await?["message"], "post-migration");
+    assert_eq!(
+        admin.cohort("west", &cohort(Action::Cancel)).await?["hosts"][0]["draining"],
+        false
+    );
+    assert_eq!(
+        admin.cohort("west", &cohort(Action::Status)).await?["hosts"][0]["draining"],
+        false
+    );
+    let mut resumed = open(&format!("/v1/connect/{id}")).await?;
+    write(
+        &mut resumed,
+        json!({"type":"relay-auth","mode":"connect","v":1,"credential":resume}),
+    )
+    .await?;
+    assert_eq!(read(&mut host).await?["kind"], "resume");
+    drop(resumed);
     drop(phone);
     drop(peer);
     drop(host);

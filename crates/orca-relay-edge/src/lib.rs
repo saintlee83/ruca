@@ -1,6 +1,7 @@
 //! Orca relay cells and director. Host credentials and assignment generations are durable.
 mod auth;
 mod director;
+mod drain;
 mod evacuation;
 pub mod fence;
 pub mod jwt;
@@ -431,6 +432,38 @@ pub async fn run() -> Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("./data/relay-rust"));
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a| a == "drain") {
+        let usage =
+            "usage: ruca-relay-edge drain <start|status|cancel> <cell-id> <relay-host-id>...";
+        ensure!((4..=67).contains(&args.len()), "{usage}");
+        let action = match args[1].to_str() {
+            Some("start") => drain::Action::Start,
+            Some("status") => drain::Action::Status,
+            Some("cancel") => drain::Action::Cancel,
+            _ => anyhow::bail!("{usage}"),
+        };
+        let cell = args[2].to_str().context("invalid cell ID")?;
+        let hosts = args[3..]
+            .iter()
+            .map(|v| {
+                v.to_str()
+                    .map(str::to_owned)
+                    .context("invalid relay host ID")
+            })
+            .collect::<Result<_>>()?;
+        let request = drain::Request {
+            action,
+            relay_host_ids: hosts,
+        };
+        request.validate()?;
+        let director::Role::Director(d) =
+            director::Role::from_env(&required("ORCA_RELAY_CELL_URL")?)?
+        else {
+            anyhow::bail!("drain needs the director inventory and the selected cell's key");
+        };
+        println!("{}", d.cohort(cell, &request).await?);
+        return Ok(());
+    }
     if args.first().is_some_and(|a| a == "evacuate") {
         return evacuation::command(&dir, &args[1..]);
     }

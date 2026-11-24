@@ -1,6 +1,6 @@
 # ruca의 남은 기능
 
-**앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 7종은 전용 진입점을 찾지 못했고, 74종은 추가 구현이 필요하며, 9종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 81종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
+**앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 6종은 전용 진입점을 찾지 못했고, 75종은 추가 구현이 필요하며, 9종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 81종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
 원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 49개, 동일 이름의 분기가 없는 것은 1,110개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
@@ -16,11 +16,11 @@
 
 | 범위 | 제공 | 일부 | 미제공 | 미확인 | 작업 수 |
 | --- | --- | --- | --- | --- | --- |
-| 비앱 | 9 | 74 | 7 | 0 | 90 |
+| 비앱 | 9 | 75 | 6 | 0 | 90 |
 | 공용 | 0 | 7 | 8 | 6 | 21 |
 | 앱 | 4 | 8 | 6 | 1 | 19 |
 | 미판정 | 0 | 0 | 0 | 0 | 0 |
-| 합계 | 13 | 89 | 21 | 7 | 130 |
+| 합계 | 13 | 90 | 20 | 7 | 130 |
 
 ### 비앱 작업의 영역별 잔여 수
 
@@ -30,7 +30,7 @@
 | Git과 호스팅 서비스 | 25 | 0 | 21 | 0 |
 | 에이전트·터미널·봇 | 27 | 2 | 25 | 0 |
 | 호스트·개발 도구·배포 | 16 | 2 | 14 | 0 |
-| RPC 바깥의 클라우드 운영 | 7 | 3 | 0 | 0 |
+| RPC 바깥의 클라우드 운영 | 7 | 2 | 1 | 0 |
 
 ## 기능별 판정과 근거
 
@@ -197,7 +197,7 @@
 | 릴레이 디렉터의 셀 배정·자격 조회와 드레인 | 비앱 | 제공 | 관리 셀 재시작·등록·초대 라우팅과 기존 배정 유지를 테스트한다. | [원본 소스 1](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015/cloud/apps/relay/src/assignment) · [orca-relay-edge](../crates/orca-relay-edge/README.md) · `crates/orca-host/tests/relayed.rs` |
 | 정지한 셀을 펜싱하고 자격 증명과 배정을 이전 | 비앱 | 제공 | 오프라인 셀 퇴역 영수증과 승인을 사용한다. 활성 연결의 생존 이전과 분리된 작업이다. | [원본 소스 1](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015/cloud/apps/relay-fence-broker/src) · [orca-relay-edge](../crates/orca-relay-edge/FENCE.md) · [orca-relay-edge](../crates/orca-relay-edge/README.md) |
 | 독립 푸시 큐와 머신 깨우기 서비스 운용 | 비앱 | 제공 | APNs·FCM 큐, 머신 소켓과 서명된 게시자 경로를 제공한다. 실제 클라우드 계정 접근은 검증 조건 밖이다. | [원본 소스 1](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015/cloud/apps/push/src) · [원본 소스 2](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015/cloud/apps/connector-wake/src) · [orca-push-gateway](../crates/orca-push-gateway/README.md) · `crates/orca-connector-wake/tests/protocol.rs` |
-| 운영 중인 셀에서 코호트별 호스트를 점진적으로 드레인 | 비앱 | 미제공 | 원본은 호스트 집합을 순회해 드레인·재시도를 요청한다. Rust의 이전은 원본 셀 정지·펜싱과 재접속을 요구한다. 무중단 소켓 이전은 미검증이다. | [원본 소스 1](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/cloud/apps/relay/src/edge-relay-evacuation.ts) · [orca-relay-edge](../crates/orca-relay-edge/README.md) · [orca-relay-edge](../crates/orca-relay-edge/FENCE.md) |
+| 운영 중인 셀에서 코호트별 호스트를 점진적으로 드레인 | 비앱 | 일부 | 관리 셀에서 선택한 호스트들의 새 연결을 함께 차단하고 기존 연결 수를 조회하거나 다시 열 수 있다. 기존 연결과 초대는 유지하고 셀을 재시작해도 차단 상태가 남는다. 다른 셀로 배정·자격을 이동할 때는 원본 셀의 정지와 펜싱이 필요하다. | [원본 소스 1](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/cloud/apps/relay/src/edge-relay-evacuation.ts) · [orca-relay-edge](../crates/orca-relay-edge/README.md) · [orca-relay-edge](../crates/orca-relay-edge/FENCE.md) |
 | PostgreSQL을 사용하는 다중 인스턴스 릴레이 운영 | 비앱 | 미제공 | 원본은 운영 PostgreSQL을 문서화한다. Rust는 단일 프로세스 소유 SQLite·정적 셀 목록을 사용한다. 자동 리전 장애 전환의 동등성은 검증하지 않았다. | [원본 소스 1](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/cloud/README.md) · [원본 소스 2](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/cloud/apps/relay/src/database/database.ts) · [orca-relay-edge](../crates/orca-relay-edge/README.md) |
 | 관리 클라우드의 인프라 제어·배포 | 비앱 | 미제공 | 자체 호스팅 바이너리·컨테이너가 있다. 관리형 GCE·Cloudflare 리소스를 만드는 전체 운영 절차가 남아 있다. | [원본 소스 1](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/cloud/apps/relay-fence-broker/src/google-metadata.ts) · [원본 소스 2](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/cloud/apps/relay-edge/wrangler.jsonc) · [orca-relay-edge](../crates/orca-relay-edge/FENCE.md) · [빌드 문서](../BUILD.md) |
 

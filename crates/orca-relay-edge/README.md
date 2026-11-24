@@ -84,3 +84,15 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 ```
 
 The same image accepts `ruca-relay-ingress`, `ruca-push-gateway`, `ruca-connector-wake` or `ruca-relay-fence-broker` as its command. Each service uses its own configuration and should run as a separate container.
+
+## Drain new connections for a host cohort
+
+From the director environment, select a cell ID from its inventory and one to 64 registered relay host IDs. These commands send an authenticated HTTPS request to that cell using its configured key and CA.
+
+```sh
+ruca-relay-edge drain start west HOST_ID_1 HOST_ID_2
+ruca-relay-edge drain status west HOST_ID_1 HOST_ID_2
+ruca-relay-edge drain cancel west HOST_ID_1 HOST_ID_2
+```
+
+The live cell stops admitting new phone connections for those hosts. Already admitted connections can finish, and the status lists the number of pending or attached connections for each host. A valid credential presented during the drain gets retry code 4503 and keeps its remaining invitation attempts. Unknown members cause the entire update to roll back. The selection survives a cell restart, and repeating the same action is safe. Cancel reopens admission immediately. This controls admission on one cell. Moving host ownership and credentials to another cell still uses the fenced evacuation procedure.

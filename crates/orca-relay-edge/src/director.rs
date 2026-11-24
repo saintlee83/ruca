@@ -203,6 +203,50 @@ impl Director {
             })
             .context("no cell accepting new assignments")
     }
+    pub(super) async fn cohort(&self, cell: &str, req: &crate::drain::Request) -> Result<Value> {
+        let peer = self
+            .peers
+            .iter()
+            .find(|p| p.config.cell_id.as_deref() == Some(cell))
+            .context("cell ID missing from director inventory")?;
+        let mut response = self
+            .client
+            .post(format!("{}/internal/director/cohort", peer.config.cell_url))
+            .header(reqwest::header::AUTHORIZATION, peer.authorization.clone())
+            .json(req)
+            .send()
+            .await?
+            .error_for_status()?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            ensure!(
+                bytes.len() + chunk.len() <= 16 * 1024,
+                "cohort response too large"
+            );
+            bytes.extend_from_slice(&chunk);
+        }
+        let value: Value = serde_json::from_slice(&bytes)?;
+        let rows = value["hosts"].as_array().context("missing cohort status")?;
+        let expected = match req.action {
+            crate::drain::Action::Start => Some(true),
+            crate::drain::Action::Cancel => Some(false),
+            crate::drain::Action::Status => None,
+        };
+        ensure!(
+            rows.len() == req.relay_host_ids.len()
+                && rows
+                    .iter()
+                    .zip(&req.relay_host_ids)
+                    .all(|(row, id)| row["relayHostId"].as_str() == Some(id.as_str())
+                        && row["draining"]
+                            .as_bool()
+                            .is_some_and(|value| expected.is_none_or(|e| e == value))
+                        && row["openConnections"].is_u64()),
+            "unexpected cohort status"
+        );
+        Ok(value)
+    }
+
     async fn request(&self, peer: &Peer, operation: &str, params: &Value) -> Result<bool> {
         let response = self
             .client
@@ -318,6 +362,9 @@ impl Cell {
             Ok(v) => v,
             Err(r) => return r,
         };
+        if operation == "cohort" {
+            return crate::drain::apply(self, v);
+        }
         let host = v["relayHostId"].as_str().unwrap_or("");
         if !host_id(host) {
             return error(400, "invalid_request");

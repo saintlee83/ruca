@@ -33,6 +33,10 @@ pub struct Seat {
     conns: HashMap<String, Conn>,
 }
 impl Seat {
+    pub(super) fn connection_count(&self) -> usize {
+        self.conns.len()
+    }
+
     fn can_rebind(&self, claims: &Claims, h: &Hello) -> bool {
         self.claims.same(claims)
             && h.previous_generation == Some(self.generation)
@@ -455,11 +459,26 @@ struct Pending {
 }
 fn reserve(cell: &Arc<Cell>, host: &str, raw: &str) -> std::result::Result<Pending, u16> {
     let mut s = cell.state.lock().unwrap();
+    let digest = hash(raw.as_bytes());
+    if s.store.draining(host).map_err(|_| 4503u16)? {
+        let valid = s
+            .store
+            .valid_invite(host, &digest)
+            .and_then(|invite| {
+                if invite {
+                    Ok(true)
+                } else {
+                    Ok(s.store.resume(host, &digest)?.is_some())
+                }
+            })
+            .map_err(|_| 4503u16)?;
+        return Err(if valid { 4503 } else { 4401 });
+    }
     let id = format!("{host}.0.{}", Uuid::new_v4());
     let ticket = token();
     let r = s
         .store
-        .reserve(host, &hash(raw.as_bytes()), &id)
+        .reserve(host, &digest, &id)
         .map_err(|_| 4503u16)?
         .ok_or(4401u16)?;
     let reject = match s.seats.get(host) {
