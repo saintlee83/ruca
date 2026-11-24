@@ -159,7 +159,7 @@ impl Store {
     pub fn update_folder_with_grant(
         &self,
         req: Update,
-        grant: &super::RemovalGrant,
+        grant: &super::FolderRegistration,
     ) -> io::Result<Folder> {
         self.update_folder_if(req, |c, p| {
             grant.current(&c.folder_id(p), &p.path, &c.folder_removal_ids)

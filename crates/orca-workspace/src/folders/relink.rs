@@ -131,6 +131,13 @@ fn check_scope(
             }
         }
     }
+    if c.projects[index].path != to
+        && c.groups
+            .values()
+            .any(|g| g.projects.iter().any(|path| path == to))
+    {
+        return Err(conflict());
+    }
     for g in c
         .groups
         .values()
@@ -261,10 +268,13 @@ impl RelinkGrant {
                     rekey(rows, &current, to)?;
                 }
                 rekey(&mut c.references, &current, to)?;
-                if let Some(rows) = c.archived.get_mut(&current)
-                    && rows.remove(&current)
-                {
-                    rows.insert(to.clone());
+                if let Some(rows) = c.archived.get_mut(&current) {
+                    if rows.contains(to) {
+                        return Err(conflict());
+                    }
+                    if rows.remove(&current) {
+                        rows.insert(to.clone());
+                    }
                 }
                 rekey(&mut c.archived, &current, to)?;
                 rekey(&mut c.folder_creations, &current, to)?;
@@ -355,6 +365,34 @@ mod tests {
             updates: Changes::relink(path.to_owned()),
         }
     }
+    #[test]
+    fn folder_relink_read_grants_do_not_modify_a_legacy_catalog() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = canonical_path(tmp.path())?;
+        let store = Store::new(root.join("profile"));
+        let folder = root.join("plain");
+        fs::create_dir(&folder)?;
+        store.add_as(&folder, ProjectKind::Folder)?;
+        let file = store.profile_dir().join("projects.json");
+        let mut legacy: serde_json::Value = serde_json::from_slice(&fs::read(&file)?)?;
+        legacy.as_object_mut().unwrap().remove("folder_removal_ids");
+        let bytes = serde_json::to_vec(&legacy)?;
+        fs::write(&file, &bytes)?;
+        let scope = store.folder_registration(&folder)?;
+        let id = scope.folder_workspace_id.clone();
+        let scopes = BTreeMap::from([(id.clone(), scope)]);
+        let mut before = store.folders()?;
+        before.restrict_to_registrations(&scopes);
+        assert_eq!(before.rows.len(), 1);
+        assert_eq!(fs::read(&file)?, bytes);
+        store.remove(&folder)?;
+        store.add_as(&folder, ProjectKind::Folder)?;
+        let mut after = store.folders()?;
+        after.restrict_to_registrations(&scopes);
+        assert!(after.rows.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn folder_relink_preserves_catalog_identity_metadata_selection_and_retries() -> io::Result<()> {
         let tmp = tempfile::tempdir()?;

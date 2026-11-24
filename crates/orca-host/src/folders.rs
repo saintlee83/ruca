@@ -2,7 +2,10 @@ use crate::shares::{DENIED, Fault, INVALID};
 use anyhow::Result;
 use orca_workspace::{
     Store,
-    folders::{Create, CreationGrant, Delete, RelinkGrant, RemovalGrant, Selector, Update},
+    folders::{
+        Create, CreationGrant, Delete, FolderRegistration, RelinkGrant, RemovalGrant, Selector,
+        Update,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -11,8 +14,8 @@ use std::{
 };
 
 pub(super) struct Grants {
-    readable: BTreeMap<String, RemovalGrant>,
-    writable: BTreeMap<String, RemovalGrant>,
+    readable: BTreeMap<String, FolderRegistration>,
+    writable: BTreeMap<String, FolderRegistration>,
     removals: BTreeMap<String, RemovalGrant>,
     creates: Vec<CreationGrant>,
     relinks: Vec<RelinkGrant>,
@@ -62,7 +65,7 @@ impl Grants {
             .map(|p| (p, false))
             .chain(writes.into_iter().map(|p| (p, true)))
         {
-            let pin = store.pin_folder_removal(&path)?;
+            let pin = store.folder_registration(&path)?;
             if write {
                 grants
                     .writable

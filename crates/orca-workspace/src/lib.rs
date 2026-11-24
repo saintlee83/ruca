@@ -590,6 +590,10 @@ impl Catalog {
                     .insert(project.path.clone(), uuid::Uuid::new_v4().to_string());
             }
         }
+        if project.kind == ProjectKind::Folder {
+            self.folder_removal_ids
+                .insert(project.path.clone(), uuid::Uuid::new_v4().to_string());
+        }
         self.projects.push(project.clone());
         Ok(project)
     }

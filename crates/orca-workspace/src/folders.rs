@@ -10,7 +10,7 @@ use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
 pub(crate) use creation::Creation;
 pub use creation::{Create, CreationGrant};
-pub use removal::{Delete, RemovalGrant};
+pub use removal::{Delete, FolderRegistration, RemovalGrant};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 use std::{
@@ -161,7 +161,7 @@ impl Store {
 }
 
 impl Folders {
-    pub fn restrict_to_registrations(&mut self, grants: &BTreeMap<String, RemovalGrant>) {
+    pub fn restrict_to_registrations(&mut self, grants: &BTreeMap<String, FolderRegistration>) {
         self.rows.retain(|f| {
             grants
                 .get(&f.id)

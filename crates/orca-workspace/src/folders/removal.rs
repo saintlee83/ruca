@@ -19,13 +19,13 @@ pub struct Delete {
 }
 
 #[derive(Clone)]
-pub struct RemovalGrant {
+pub struct FolderRegistration {
     pub folder_workspace_id: String,
     path: PathBuf,
-    generation: String,
+    generation: Option<String>,
 }
 
-impl RemovalGrant {
+impl FolderRegistration {
     pub(super) fn current(
         &self,
         id: &str,
@@ -34,8 +34,18 @@ impl RemovalGrant {
     ) -> bool {
         self.folder_workspace_id == id
             && self.path == path
-            && generations.get(path) == Some(&self.generation)
+            && generations.get(path) == self.generation.as_ref()
     }
+}
+
+pub struct RemovalGrant(FolderRegistration);
+impl std::ops::Deref for RemovalGrant {
+    type Target = FolderRegistration;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl RemovalGrant {
     pub fn delete(&self, store: &Store, request: &Delete) -> io::Result<bool> {
         store.delete_folder_record(request, Some(self))
     }
@@ -49,6 +59,20 @@ fn denied() -> io::Error {
 }
 
 impl Store {
+    /// An inspection grant snapshots the catalog revision without requiring a writable profile.
+    pub fn folder_registration(&self, path: &Path) -> io::Result<FolderRegistration> {
+        let c = self.catalog()?;
+        let p = &c.projects[project_index(&c.projects, path)?];
+        if p.kind != ProjectKind::Folder {
+            return Err(invalid("Choose a registered plain folder"));
+        }
+        Ok(FolderRegistration {
+            folder_workspace_id: c.folder_id(p),
+            path: p.path.clone(),
+            generation: c.folder_removal_ids.get(&p.path).cloned(),
+        })
+    }
+
     /// Allocate a generation on first approval, including for a legacy, archived or missing folder.
     pub fn pin_folder_removal(&self, path: &Path) -> io::Result<RemovalGrant> {
         self.change_catalog_if(|catalog| {
@@ -64,11 +88,11 @@ impl Store {
                 .or_insert_with(|| uuid::Uuid::new_v4().to_string())
                 .clone();
             Ok((
-                RemovalGrant {
+                RemovalGrant(FolderRegistration {
                     folder_workspace_id: id,
                     path: project.path.clone(),
-                    generation,
-                },
+                    generation: Some(generation),
+                }),
                 fresh,
             ))
         })
@@ -107,8 +131,12 @@ impl Store {
             };
             if rows.next().is_some()
                 || grant.is_some_and(|g| {
-                    project.path != g.path
-                        || catalog.folder_removal_ids.get(&g.path) != Some(&g.generation)
+                    g.generation.is_none()
+                        || !g.current(
+                            &request.folder_workspace_id,
+                            &project.path,
+                            &catalog.folder_removal_ids,
+                        )
                 })
             {
                 return Err(denied());
