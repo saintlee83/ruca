@@ -201,12 +201,8 @@ pub fn run(store: Store, args: Args) -> io::Result<()> {
         args.listen,
         "/slack",
         &secret,
-        Receiver {
-            store,
-            trigger: args.trigger,
-            binding,
-        },
-        move |key, h, body, binding| {
+        Receiver::fixed(store, args.trigger, binding),
+        move |key, h, body, receiver| {
             let ts = one(h, "x-slack-request-timestamp").ok_or(UNSIGNED)?;
             let seconds = ts
                 .parse::<u64>()
@@ -226,7 +222,7 @@ pub fn run(store: Store, args: Args) -> io::Result<()> {
                 one(h, "x-slack-signature").and_then(|s| s.strip_prefix("v0=")),
             )?;
             let p: Value = serde_json::from_slice(body).map_err(|_| BAD)?;
-            args.classify(&p, binding)
+            receiver.deliver(None, |binding| args.classify(&p, binding))
         },
     )
 }

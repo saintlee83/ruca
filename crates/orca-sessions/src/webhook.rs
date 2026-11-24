@@ -7,7 +7,13 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use orca_sessions::{Store, Uuid, chat::events::Trigger};
+use orca_sessions::{
+    Store, Uuid,
+    chat::{
+        events::{EventTarget, Trigger},
+        external::ExternalScope,
+    },
+};
 use ring::hmac;
 use serde_json::{Value, json};
 use std::{
@@ -76,12 +82,62 @@ pub enum Delivery {
 }
 
 pub struct Receiver {
-    pub store: Store,
-    pub trigger: Uuid,
-    pub binding: Trigger,
+    store: Store,
+    route: Route,
+}
+enum Route {
+    Fixed(Uuid, Trigger),
+    Default(ExternalScope),
+}
+fn fault(e: io::Error) -> Fault {
+    match e.kind() {
+        io::ErrorKind::PermissionDenied => WRONG_SOURCE,
+        io::ErrorKind::InvalidInput | io::ErrorKind::NotFound => {
+            (StatusCode::CONFLICT, "trigger_unavailable")
+        }
+        _ => (StatusCode::SERVICE_UNAVAILABLE, "queue_unavailable"),
+    }
 }
 impl Receiver {
-    fn admit(&self, delivery: Delivery) -> Result<Value, Fault> {
+    pub fn fixed(store: Store, id: Uuid, binding: Trigger) -> Self {
+        Self {
+            store,
+            route: Route::Fixed(id, binding),
+        }
+    }
+    pub fn external(store: Store, scope: ExternalScope) -> Self {
+        Self {
+            store,
+            route: Route::Default(scope),
+        }
+    }
+
+    // Provider code calls this only after authenticating the body and checking the configured identity.
+    pub fn deliver(
+        &self,
+        delivery_key: Option<&str>,
+        classify: impl FnOnce(&Trigger) -> Result<Delivery, Fault>,
+    ) -> Result<Value, Fault> {
+        let resolved;
+        let (target, binding) = match &self.route {
+            Route::Fixed(id, binding) => (EventTarget::Trigger(*id), binding),
+            Route::Default(scope) => {
+                resolved = self
+                    .store
+                    .chats()
+                    .and_then(|chats| chats.external_binding(scope))
+                    .map_err(fault)?;
+                (
+                    EventTarget::Default {
+                        scope,
+                        classified_trigger: &resolved.id,
+                        delivery_key,
+                    },
+                    &resolved,
+                )
+            }
+        };
+        let delivery = classify(binding)?;
         let (kind, key, subject, occurred) = match delivery {
             Delivery::Status(status) => return Ok(json!({"status":status})),
             Delivery::Challenge(challenge) => return Ok(json!({"challenge":challenge})),
@@ -92,9 +148,9 @@ impl Receiver {
                 occurred,
             } => (kind, key, subject, occurred),
         };
-        if self.binding.event != kind
-            || self.binding.subject.as_ref().is_some_and(|s| s != &subject)
-            || occurred.is_some_and(|t| t < self.binding.created_ms)
+        if binding.event != kind
+            || binding.subject.as_ref().is_some_and(|s| s != &subject)
+            || occurred.is_some_and(|t| t < binding.created_ms)
         {
             return Ok(json!({"status":"ignored"}));
         }
@@ -102,21 +158,16 @@ impl Receiver {
             .store
             .chats()
             .and_then(|chats| {
-                chats.accept_event(
-                    self.trigger,
-                    &self.binding.source,
+                chats.accept_routed_event(
+                    target,
+                    &binding.source,
                     kind,
                     &key,
                     Some(&subject),
                     occurred,
                 )
             })
-            .map_err(|e| match e.kind() {
-                io::ErrorKind::InvalidInput | io::ErrorKind::NotFound => {
-                    (StatusCode::CONFLICT, "trigger_unavailable")
-                }
-                _ => (StatusCode::SERVICE_UNAVAILABLE, "queue_unavailable"),
-            })?;
+            .map_err(fault)?;
         Ok(json!({"status":receipt.status}))
     }
 }
@@ -141,8 +192,7 @@ fn read_key(path: &Path) -> io::Result<hmac::Key> {
     Ok(hmac::Key::new(hmac::HMAC_SHA256, bytes))
 }
 
-type Parse =
-    dyn Fn(&hmac::Key, &HeaderMap, &[u8], &Trigger) -> Result<Delivery, Fault> + Send + Sync;
+type Parse = dyn Fn(&hmac::Key, &HeaderMap, &[u8], &Receiver) -> Result<Value, Fault> + Send + Sync;
 struct Endpoint {
     route: &'static str,
     receiver: Receiver,
@@ -155,7 +205,7 @@ pub fn serve(
     route: &'static str,
     secret: &Path,
     receiver: Receiver,
-    parse: impl Fn(&hmac::Key, &HeaderMap, &[u8], &Trigger) -> Result<Delivery, Fault>
+    parse: impl Fn(&hmac::Key, &HeaderMap, &[u8], &Receiver) -> Result<Value, Fault>
     + Send
     + Sync
     + 'static,
@@ -244,8 +294,7 @@ async fn handle(req: Request<Incoming>, hook: Arc<Endpoint>) -> Result<Value, Fa
         .map_err(|_| (StatusCode::PAYLOAD_TOO_LARGE, "invalid_or_large_body"))?
         .to_bytes();
     tokio::task::spawn_blocking(move || {
-        let delivery = (hook.parse)(&hook.key, &parts.headers, &body, &hook.receiver.binding)?;
-        hook.receiver.admit(delivery)
+        (hook.parse)(&hook.key, &parts.headers, &body, &hook.receiver)
     })
     .await
     .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "queue_unavailable"))?

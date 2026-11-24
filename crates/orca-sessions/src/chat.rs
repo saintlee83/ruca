@@ -5,6 +5,7 @@ pub mod bots;
 pub mod config;
 pub mod delegation;
 pub mod events;
+pub mod external;
 pub mod gates;
 pub mod groups;
 pub mod import;
@@ -147,6 +148,10 @@ impl Store {
           CREATE TABLE IF NOT EXISTS scheduled_work(schedule TEXT NOT NULL,slot INTEGER NOT NULL,chat TEXT NOT NULL UNIQUE,PRIMARY KEY(schedule,slot));
           CREATE TABLE IF NOT EXISTS bot_event_triggers(id TEXT PRIMARY KEY,bot TEXT NOT NULL,name TEXT NOT NULL,prompt TEXT NOT NULL,
               source TEXT NOT NULL,event TEXT NOT NULL,subject TEXT,enabled INTEGER NOT NULL,created INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS bot_external_scopes(scope TEXT PRIMARY KEY,trigger_id TEXT);
+          CREATE TABLE IF NOT EXISTS bot_external_work(chat TEXT PRIMARY KEY,scope TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS bot_external_seen(scope TEXT NOT NULL,key TEXT NOT NULL,chat TEXT NOT NULL,
+              PRIMARY KEY(scope,key));
           CREATE TABLE IF NOT EXISTS bot_events(trigger_id TEXT NOT NULL,key TEXT NOT NULL,subject TEXT,occurred INTEGER NOT NULL,
               chat TEXT NOT NULL,PRIMARY KEY(trigger_id,key));
           CREATE TABLE IF NOT EXISTS bot_event_queue(chat TEXT PRIMARY KEY,trigger_id TEXT NOT NULL);

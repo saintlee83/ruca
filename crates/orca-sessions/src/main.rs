@@ -2,6 +2,7 @@ mod account_cli;
 mod attachment_cli;
 mod bot_cli;
 mod config_cli;
+mod external_cli;
 mod gate_cli;
 mod github_webhook;
 mod group_cli;

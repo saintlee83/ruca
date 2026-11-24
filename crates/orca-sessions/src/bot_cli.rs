@@ -8,6 +8,11 @@ use std::{env, io, path::PathBuf};
 
 #[derive(Subcommand)]
 pub enum BotAction {
+    /// Link external webhook scopes to a registered bot and saved event task.
+    External {
+        #[command(subcommand)]
+        command: super::external_cli::External,
+    },
     /// Export or review a portable Ruca bot profile, then import it under a new bot ID.
     Config {
         #[command(subcommand)]
@@ -273,6 +278,7 @@ pub enum ComposioTools {
 pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
     let chats = store.chats()?;
     match action {
+        BotAction::External { command } => super::external_cli::run(&chats, command)?,
         BotAction::Config { command } => super::config_cli::run(&chats, command)?,
         BotAction::Gate { bot, command } => super::gate_cli::run(&chats, bot, command)?,
         BotAction::Group { command } => super::group_cli::run(&chats, command)?,

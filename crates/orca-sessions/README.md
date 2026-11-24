@@ -233,6 +233,28 @@ Linear의 사용자 멘션은 워크스페이스 프로필 URL로 표현할 수 
 
 두 수신기 모두 트리거 등록 전 발생한 이벤트를 건너뜁니다. Slack은 서명된 `event_id`, Linear는 이슈 변경 식별값·발생 시각 또는 댓글 ID로 중복을 판별합니다. 재전송 헤더나 배달 시각이 바뀌어도 같은 이벤트로 처리합니다. SQLite에는 이벤트 식별값을 기록하고 메시지나 댓글 본문은 봇에 전달하지 않습니다.
 
+### 외부 조직의 기본 봇과 저장된 작업
+
+`bot external`은 현재 Ruca 프로필에 조직 연결과 기본 봇을 저장합니다. GitHub는 조직·앱 설치·저장소 ID의 조합, Linear는 워크스페이스·팀 UUID의 조합으로 연결을 구분합니다. 웹훅 비밀키와 식별자는 운영자가 해당 서비스에서 구성합니다. GitHub의 호스팅 계정별 사용자 목록이나 Linear의 워크스페이스 멤버 조회·OAuth 설치는 별도 기능입니다.
+
+먼저 연결을 등록하고 기존 봇과 그 봇이 소유한 활성 이벤트 트리거를 선택합니다. 아래 예제의 트리거는 위 수신기가 지원하는 GitHub 또는 Linear 이벤트로 등록한 것을 사용합니다.
+
+```sh
+ruca-session bot external github --organization-id 100 --installation-id 200 --repository-id 300 link
+ruca-session bot external github --organization-id 100 --installation-id 200 --repository-id 300 set-default BOT_UUID GITHUB_TRIGGER_UUID
+ruca-session github-webhook --external-default --organization-id 100 --installation-id 200 \
+  --repository-id 300 --secret-file /private/github-webhook-secret
+
+ruca-session bot external linear --organization-id ORG_UUID --team-id TEAM_UUID link
+ruca-session bot external linear --organization-id ORG_UUID --team-id TEAM_UUID set-default BOT_UUID LINEAR_TRIGGER_UUID
+ruca-session linear-webhook --external-default --organization-id ORG_UUID --team-id TEAM_UUID \
+  --owner-user-id OWNER_UUID --secret-file /private/linear-webhook-secret
+```
+
+Linear 댓글 멘션을 받을 때는 `--owner-profile-url`도 지정합니다. 서명된 댓글에 팀 ID가 없으면 팀 소속을 확인할 수 없어 작업을 시작하지 않습니다. GitHub는 서명된 저장소 소유자의 유형과 조직 ID, 설치 ID 및 저장소 ID를 모두 비교합니다. 두 수신기 모두 요청마다 현재 기본 봇과 저장된 트리거를 조회합니다. 동일한 이슈 번호를 사용하더라도 조직과 팀이 다르면 대기 작업을 합치지 않습니다. [GitHub 웹훅](https://docs.github.com/en/webhooks/webhook-events-and-payloads) · [Linear 웹훅](https://linear.app/developers/webhooks)
+
+`bot external list`로 모든 연결을 볼 수 있습니다. 위 예제의 `link` 자리에 `state`를 쓰면 해당 연결과 선택된 봇·트리거를 조회합니다. `clear-default`는 선택을 해제하고, `unlink`는 해당 조직 연결을 삭제합니다. 선택 변경과 해제는 해당 연결에서 아직 시작하지 않은 이전 작업도 취소합니다. 이미 실행 중인 작업은 기록에서 계속 확인할 수 있습니다. 수신기를 다시 시작하거나 연결을 삭제한 후 다시 등록해도 이미 수락한 이벤트는 중복으로 처리합니다.
+
 ### 소유자 대화 검색과 인계
 
 `chat search`는 현재 프로필에 보관된 사용자·어시스턴트 텍스트를 턴 단위로 검색합니다. 일반 대화, 봇 작업, `chat import`로 가져온 기록을 포함합니다. 첫 검색 때 SQLite 전문 색인을 만들고 이후 검색 때 변경된 턴을 반영합니다. 입력한 문구는 연속된 단어로 찾습니다. 가장 최근에 저장된 턴부터 발췌문을 반환합니다.

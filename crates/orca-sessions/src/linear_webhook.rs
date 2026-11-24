@@ -1,5 +1,11 @@
 use crate::webhook::{self, BAD, Delivery, Fault, Receiver, UNSIGNED, WRONG_SOURCE, one};
-use orca_sessions::{Store, Uuid, chat::events::Trigger};
+use orca_sessions::{
+    Store, Uuid,
+    chat::{
+        events::Trigger,
+        external::{ExternalScope, LINEAR_WEBHOOK_EVENTS},
+    },
+};
 use serde_json::Value;
 use std::{io, net::SocketAddr, path::PathBuf};
 
@@ -7,8 +13,15 @@ use std::{io, net::SocketAddr, path::PathBuf};
 pub struct Args {
     #[arg(long, default_value = "127.0.0.1:8789")]
     listen: SocketAddr,
-    #[arg(long)]
-    trigger: Uuid,
+    #[arg(
+        long,
+        required_unless_present = "external_default",
+        conflicts_with = "external_default"
+    )]
+    trigger: Option<Uuid>,
+    /// Route through the linked workspace team's current default bot.
+    #[arg(long, requires = "team_id")]
+    external_default: bool,
     #[arg(long)]
     secret_file: PathBuf,
     /// Immutable ID of the Linear workspace.
@@ -116,27 +129,10 @@ fn comment_subject(p: &Value) -> Result<String, Fault> {
 
 impl Args {
     fn classify(&self, p: &Value, binding: &Trigger) -> Result<Delivery, Fault> {
-        if uuid(&p["organizationId"])? != self.organization_id {
-            return Err(WRONG_SOURCE);
-        }
-        let subscription = uuid(&p["webhookId"])?;
-        if self.webhook_id.is_some_and(|w| w != subscription) {
-            return Err(WRONG_SOURCE);
-        }
         let data = &p["data"];
         let comment =
             p["type"] == "Comment" && p["action"] == "create" && binding.event == "mentioned";
         if p["type"] != "Issue" && !comment {
-            return Ok(Delivery::Status("ignored"));
-        }
-        let team = if comment {
-            &data["issue"]["teamId"]
-        } else {
-            &data["teamId"]
-        };
-        if let Some(expected) = self.team_id
-            && (team.is_null() || uuid(team)? != expected)
-        {
             return Ok(Delivery::Status("ignored"));
         }
         // Unknown, automated and owner changes do not start work on the owner's behalf.
@@ -150,7 +146,10 @@ impl Args {
             .ok_or(BAD)?;
         let occurred: u64 = stamp.as_millisecond().try_into().map_err(|_| BAD)?;
         if comment {
-            let profile = self.owner_profile_url.as_deref().ok_or(BAD)?;
+            let profile = self
+                .owner_profile_url
+                .as_deref()
+                .ok_or((hyper::StatusCode::CONFLICT, "owner_profile_unconfigured"))?;
             if data["issueId"].is_null()
                 || !plain_owner_mention(data["body"].as_str().ok_or(BAD)?, profile)
             {
@@ -205,28 +204,40 @@ impl Args {
     }
 }
 pub fn run(store: Store, args: Args) -> io::Result<()> {
-    let binding = webhook::binding(
-        &store,
-        args.trigger,
-        "linear",
-        &["issue_created", "issue_moved", "assigned", "mentioned"],
-    )?;
-    if binding.event == "mentioned" && args.owner_profile_url.is_none() {
-        return Err(webhook::invalid(
-            "Choose the owner's canonical --owner-profile-url for Linear mentions",
-        ));
-    }
+    let receiver = match (args.trigger, args.team_id) {
+        (Some(id), _) => {
+            let binding = webhook::binding(&store, id, "linear", LINEAR_WEBHOOK_EVENTS)?;
+            if binding.event == "mentioned" && args.owner_profile_url.is_none() {
+                return Err(webhook::invalid(
+                    "Choose the owner's canonical --owner-profile-url for Linear mentions",
+                ));
+            }
+            Receiver::fixed(store, id, binding)
+        }
+        (None, Some(team_id))
+            if args.external_default && !args.organization_id.is_nil() && !team_id.is_nil() =>
+        {
+            Receiver::external(
+                store,
+                ExternalScope::Linear {
+                    organization_id: args.organization_id,
+                    team_id,
+                },
+            )
+        }
+        _ => {
+            return Err(webhook::invalid(
+                "choose a saved trigger or a complete workspace team scope",
+            ));
+        }
+    };
     let secret = args.secret_file.clone();
     webhook::serve(
         args.listen,
         "/linear",
         &secret,
-        Receiver {
-            store,
-            trigger: args.trigger,
-            binding,
-        },
-        move |key, h, body, binding| {
+        receiver,
+        move |key, h, body, receiver| {
             webhook::verify(key, body, one(h, "linear-signature"))?;
             let p: Value = serde_json::from_slice(body).map_err(|_| BAD)?;
             let sent = p["webhookTimestamp"].as_u64().ok_or(UNSIGNED)?;
@@ -236,7 +247,51 @@ pub fn run(store: Store, args: Args) -> io::Result<()> {
             if one(h, "linear-event").ok_or(BAD)? != p["type"].as_str().ok_or(BAD)? {
                 return Err(BAD);
             }
-            args.classify(&p, binding)
+            let subscription = uuid(&p["webhookId"])?;
+            if uuid(&p["organizationId"])? != args.organization_id
+                || args.webhook_id.is_some_and(|id| id != subscription)
+            {
+                return Err(WRONG_SOURCE);
+            }
+            if let Some(expected) = args.team_id {
+                let signed_team = match p["type"].as_str() {
+                    Some("Issue") => Some(&p["data"]["teamId"]),
+                    Some("Comment") => Some(&p["data"]["issue"]["teamId"]),
+                    _ => None,
+                };
+                if let Some(team) = signed_team
+                    && (team.is_null() || uuid(team)? != expected)
+                {
+                    if args.external_default {
+                        return Err(WRONG_SOURCE);
+                    }
+                    return Ok(serde_json::json!({"status":"ignored"}));
+                }
+            }
+            // The same signed Issue update can satisfy more than one task kind. Keep its
+            // scope receipt stable if the owner changes the default before a redelivery.
+            let replay_key = if args.external_default {
+                let identity = [
+                    &p["organizationId"],
+                    &p["type"],
+                    &p["action"],
+                    &p["createdAt"],
+                    &p["data"]["id"],
+                    &p["data"]["updatedAt"],
+                    &p["data"]["assigneeId"],
+                    &p["data"]["stateId"],
+                    &p["updatedFrom"]["stateId"],
+                    &p["updatedFrom"]["assigneeId"],
+                ];
+                let bytes = serde_json::to_vec(&identity).map_err(|_| BAD)?;
+                Some(hex::encode(ring::digest::digest(
+                    &ring::digest::SHA256,
+                    &bytes,
+                )))
+            } else {
+                None
+            };
+            receiver.deliver(replay_key.as_deref(), |binding| args.classify(&p, binding))
         },
     )
 }

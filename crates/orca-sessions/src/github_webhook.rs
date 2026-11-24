@@ -1,56 +1,70 @@
 //! Local GitHub webhook receiver. Delivery bytes authenticate the event and determine its replay key.
 use crate::webhook::{self, BAD, Delivery, Fault, Receiver, one};
 use hyper::StatusCode;
-use orca_sessions::{Store, Uuid};
+use orca_sessions::{
+    Store, Uuid,
+    chat::external::{ExternalScope, GITHUB_WEBHOOK_EVENTS},
+};
 use ring::digest;
 use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
+use std::num::NonZeroU64;
 use std::{io, net::SocketAddr, path::PathBuf};
-
-const SUPPORTED: &[&str] = &[
-    "issue_opened",
-    "issue_closed",
-    "assigned",
-    "labeled",
-    "pr_opened",
-    "pr_pushed",
-    "pr_merged",
-    "pr_closed",
-    "pr_ready",
-    "review_requested",
-    "review",
-    "review_comment",
-    "comment",
-];
 
 #[derive(clap::Args)]
 pub struct Args {
     /// Loopback HTTP address behind the owner's TLS proxy.
     #[arg(long, default_value = "127.0.0.1:8787")]
     listen: SocketAddr,
-    #[arg(long)]
-    trigger: Uuid,
+    #[arg(
+        long,
+        required_unless_present = "external_default",
+        conflicts_with = "external_default"
+    )]
+    trigger: Option<Uuid>,
+    /// Route through the operator-linked installation's current default bot.
+    #[arg(long,requires_all=["organization_id","installation_id"])]
+    external_default: bool,
+    #[arg(long, requires = "external_default")]
+    organization_id: Option<NonZeroU64>,
+    #[arg(long, requires = "external_default")]
+    installation_id: Option<NonZeroU64>,
     /// Immutable numeric ID of the repository that owns this webhook.
-    #[arg(long, value_parser=clap::value_parser!(u64).range(1..))]
-    repository_id: u64,
+    #[arg(long)]
+    repository_id: NonZeroU64,
     /// GitHub webhook secret. One optional final newline is removed.
     #[arg(long)]
     secret_file: PathBuf,
 }
 pub fn run(store: Store, args: Args) -> io::Result<()> {
-    let binding = webhook::binding(&store, args.trigger, "github", SUPPORTED)?;
-    let receiver = Receiver {
-        store,
-        trigger: args.trigger,
-        binding,
+    let receiver = match (args.trigger, args.organization_id, args.installation_id) {
+        (Some(id), None, None) => {
+            let binding = webhook::binding(&store, id, "github", GITHUB_WEBHOOK_EVENTS)?;
+            Receiver::fixed(store, id, binding)
+        }
+        (None, Some(organization_id), Some(installation_id)) if args.external_default => {
+            Receiver::external(
+                store,
+                ExternalScope::Github {
+                    organization_id,
+                    installation_id,
+                    repository_id: args.repository_id,
+                },
+            )
+        }
+        _ => {
+            return Err(webhook::invalid(
+                "choose a saved trigger or a complete organization installation scope",
+            ));
+        }
     };
     webhook::serve(
         args.listen,
         "/github",
         &args.secret_file,
         receiver,
-        move |key, headers, body, _| {
+        move |key, headers, body, receiver| {
             webhook::verify(
                 key,
                 body,
@@ -59,31 +73,43 @@ pub fn run(store: Store, args: Args) -> io::Result<()> {
             let event = one(headers, "x-github-event").ok_or(BAD)?;
             let payload: Value = serde_json::from_slice(body).map_err(|_| BAD)?;
             let repo = &payload["repository"];
-            if repo["id"].as_u64() != Some(args.repository_id) {
+            if repo["id"].as_u64() != Some(args.repository_id.get()) {
                 return Err((StatusCode::FORBIDDEN, "wrong_repository"));
             }
-            if event == "ping" && payload["zen"].is_string() && payload["hook"].is_object() {
-                return Ok(Delivery::Status("pong"));
+            if let (Some(org), Some(installation)) = (args.organization_id, args.installation_id)
+                && (repo["owner"]["type"] != "Organization"
+                    || repo["owner"]["id"].as_u64() != Some(org.get())
+                    || payload
+                        .get("organization")
+                        .is_some_and(|o| o["id"].as_u64() != Some(org.get()))
+                    || payload["installation"]["id"].as_u64() != Some(installation.get()))
+            {
+                return Err(webhook::WRONG_SOURCE);
             }
-            let Some((kind, number)) = classify(event, &payload)? else {
-                return Ok(Delivery::Status("ignored"));
-            };
-            let name = repo["full_name"].as_str().ok_or(BAD)?;
-            let (owner, repository) = name.split_once('/').ok_or(BAD)?;
-            if [owner, repository].iter().any(|part| {
-                part.is_empty()
-                    || !part
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
-            }) {
-                return Err(BAD);
-            }
-            // GitHub signs only the body. Unauthenticated identifiers never contribute to replay keys.
-            Ok(Delivery::Event {
-                kind,
-                key: hex::encode(digest::digest(&digest::SHA256, body)),
-                subject: format!("{name}#{number}"),
-                occurred: None,
+            receiver.deliver(None, |_| {
+                if event == "ping" && payload["zen"].is_string() && payload["hook"].is_object() {
+                    return Ok(Delivery::Status("pong"));
+                }
+                let Some((kind, number)) = classify(event, &payload)? else {
+                    return Ok(Delivery::Status("ignored"));
+                };
+                let name = repo["full_name"].as_str().ok_or(BAD)?;
+                let (owner, repository) = name.split_once('/').ok_or(BAD)?;
+                if [owner, repository].iter().any(|part| {
+                    part.is_empty()
+                        || !part
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+                }) {
+                    return Err(BAD);
+                }
+                // GitHub signs only the body. Unauthenticated identifiers never contribute to replay keys.
+                Ok(Delivery::Event {
+                    kind,
+                    key: hex::encode(digest::digest(&digest::SHA256, body)),
+                    subject: format!("{name}#{number}"),
+                    occurred: None,
+                })
             })
         },
     )

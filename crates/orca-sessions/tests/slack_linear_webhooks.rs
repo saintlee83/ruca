@@ -66,13 +66,14 @@ fn launch(root: &Path, source: &str, trigger: Uuid) -> io::Result<Hook> {
     } else {
         LINEAR_ARGS
     };
+    launch_route(root, source, &["--trigger", &trigger.to_string()], options)
+}
+
+fn launch_route(root: &Path, source: &str, target: &[&str], options: &[&str]) -> io::Result<Hook> {
     let child = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
         .env("RUCA_HOME", root.join("profile"))
-        .args([
-            format!("{source}-webhook"),
-            "--trigger".into(),
-            trigger.to_string(),
-        ])
+        .arg(format!("{source}-webhook"))
+        .args(target)
         .args(["--listen", "127.0.0.1:0", "--secret-file"])
         .arg(root.join("secret"))
         .args(options)
@@ -195,7 +196,12 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let chat = chats.work(bot, 10)?[0].chat;
+    let chat = chats
+        .work(bot, 10)?
+        .into_iter()
+        .find(|task| task.error.is_none())
+        .unwrap()
+        .chat;
     let run = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
         .env("RUCA_HOME", root.join("profile"))
         .env("PATH", path)
@@ -426,5 +432,206 @@ fn linear_signed_identity_state_assignment_stable_retry_and_foreign_subscription
     let work = chats.work(bot, 10)?;
     assert_eq!(work.len(), 4);
     assert!(!serde_json::to_string(&work)?.contains(UNTRUSTED));
+    Ok(())
+}
+
+fn external(root: &Path, provider: &str, scope: &[&str], action: &[&str]) -> io::Result<Value> {
+    let output = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
+        .env("RUCA_HOME", root.join("profile"))
+        .args(["bot", "external", provider])
+        .args(scope)
+        .args(action)
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ));
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+#[test]
+fn github_installation_default_requires_link_rechecks_each_request_and_revokes_pending()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (chats, first) = fixture(root.path())?;
+    let (_, second) = fixture(root.path())?;
+    let register =
+        |bot, event, enabled| chats.register_event_trigger(bot, "status", event, None, enabled);
+    let original = register(first, "github.issue_opened", true)?;
+    let replacement = register(second, "github.issue_opened", true)?;
+    let disabled = register(first, "github.issue_opened", false)?;
+    let unsupported = register(first, "github.ci_passed", true)?;
+    let linear = register(first, "linear.issue_created", true)?;
+    let ids = [
+        "--organization-id",
+        "867",
+        "--installation-id",
+        "51",
+        "--repository-id",
+        "123",
+    ];
+    let manage = |args: &[&str]| external(root.path(), "github", &ids, args);
+    let select = |bot: Uuid, id: Uuid| manage(&["set-default", &bot.to_string(), &id.to_string()]);
+    let launch = || launch_route(root.path(), "github", &["--external-default"], &ids);
+    let hook = launch()?;
+    let payload = json!({"action":"opened","organization":{"id":867},"installation":{"id":51},"repository":{"owner":{"id":867,"type":"Organization"},"id":123,"full_name":"org/repo"},"issue":{"id":17,"number":17,"body":UNTRUSTED}});
+    let send = |hook: &Hook, body: &Value| {
+        let bytes = serde_json::to_vec(body)?;
+        hook.post(
+            &bytes,
+            &[
+                ("X-GitHub-Event", "issues"),
+                ("X-Hub-Signature-256", &format!("sha256={}", sign(&bytes))),
+            ],
+        )
+    };
+    assert_eq!(manage(&["state"])?["linked"], false);
+    assert!(select(first, original).is_err());
+    assert_eq!(send(&hook, &payload)?.0, 403);
+    assert_eq!(manage(&["link"])?["bot"], Value::Null);
+    assert_eq!(send(&hook, &payload)?.0, 403);
+    for (bot, trigger) in [
+        (second, original),
+        (first, disabled),
+        (first, unsupported),
+        (first, linear),
+        (first, Uuid::new_v4()),
+    ] {
+        assert!(select(bot, trigger).is_err());
+    }
+    assert_eq!(select(first, original)?["trigger"], json!(original));
+    assert_eq!(
+        external(root.path(), "list", &[], &[])?[0]["bot"],
+        json!(first)
+    );
+    assert_eq!(
+        hook.post(
+            &serde_json::to_vec(&payload)?,
+            &[("X-GitHub-Event", "issues")]
+        )?
+        .0,
+        401
+    );
+    for (path, bad) in [
+        ("/organization/id", json!(1)),
+        ("/repository/owner/id", json!(1)),
+        ("/repository/owner/type", json!("User")),
+        ("/repository/id", json!(1)),
+        ("/installation/id", Value::Null),
+    ] {
+        let mut foreign = payload.clone();
+        *foreign.pointer_mut(path).unwrap() = bad;
+        assert_eq!(send(&hook, &foreign)?.0, 403);
+    }
+    assert!(chats.work(first, 10)?.is_empty());
+    assert_eq!(send(&hook, &payload)?, ack("queued"));
+    select(first, original)?;
+    assert!(chats.work(first, 10)?[0].error.is_none());
+    select(second, replacement)?;
+    assert!(
+        chats.work(first, 10)?[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("revoked")
+    );
+    drop(hook);
+    let hook = launch()?;
+    assert_eq!(send(&hook, &payload)?, ack("duplicate"));
+    let mut next = payload.clone();
+    next["issue"]["number"] = 18.into();
+    next["issue"]["id"] = 18.into();
+    assert_eq!(send(&hook, &next)?, ack("queued"));
+    assert_eq!(chats.work(second, 10)?.len(), 1);
+    assert!(!serde_json::to_string(&chats.work(second, 10)?)?.contains(UNTRUSTED));
+    assert_eq!(manage(&["clear-default"])?["linked"], true);
+    assert_eq!(send(&hook, &next)?.0, 403);
+    assert!(chats.work(second, 10)?[0].error.is_some());
+    assert_eq!(manage(&["unlink"])?["linked"], false);
+    assert!(select(first, original).is_err());
+    manage(&["link"])?;
+    select(first, original)?;
+    assert_eq!(send(&hook, &next)?, ack("duplicate"));
+    assert_eq!(chats.work(first, 10)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn linear_defaults_isolate_shared_tasks_and_deduplicate_after_a_change_of_event_kind()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (chats, bot) = fixture(root.path())?;
+    let created =
+        chats.register_event_trigger(bot, "status", "linear.issue_created", None, true)?;
+    let assigned = chats.register_event_trigger(bot, "status", "linear.assigned", None, true)?;
+    let team2 = Uuid::new_v4().to_string();
+    let manage = |team: &str, action: &[&str]| {
+        external(
+            root.path(),
+            "linear",
+            &["--organization-id", ORG, "--team-id", team],
+            action,
+        )
+    };
+    for team in [TEAM, &team2] {
+        manage(team, &["link"])?;
+        manage(
+            team,
+            &["set-default", &bot.to_string(), &created.to_string()],
+        )?;
+    }
+    let launch = |team: &str| {
+        launch_route(
+            root.path(),
+            "linear",
+            &["--external-default"],
+            &[
+                "--organization-id",
+                ORG,
+                "--team-id",
+                team,
+                "--owner-user-id",
+                OWNER,
+            ],
+        )
+    };
+    let hook = launch(TEAM)?;
+    let other = launch(&team2)?;
+    let ms = now();
+    let stamp = jiff::Timestamp::from_millisecond(ms).unwrap().to_string();
+    let p = json!({"type":"Issue","action":"create","createdAt":stamp,"organizationId":ORG,"webhookId":WEBHOOK,"webhookTimestamp":ms,
+        "actor":{"type":"user","id":ACTOR},"data":{"id":ISSUE,"teamId":TEAM,"identifier":"OPS-17","assigneeId":OWNER,"title":UNTRUSTED}});
+    for path in ["/organizationId", "/data/teamId"] {
+        let mut foreign = p.clone();
+        *foreign.pointer_mut(path).unwrap() = json!(Uuid::new_v4());
+        assert_eq!(hook.linear(&foreign, "A", "Issue")?.0, 403);
+    }
+    assert_eq!(hook.linear(&p, "A", "Issue")?, ack("queued"));
+    let mut second = p.clone();
+    second["data"]["teamId"] = json!(team2);
+    second["data"]["id"] = json!(Uuid::new_v4());
+    assert_eq!(other.linear(&second, "A", "Issue")?, ack("queued"));
+    assert_eq!(chats.work(bot, 10)?.len(), 2);
+    manage(
+        TEAM,
+        &["set-default", &bot.to_string(), &assigned.to_string()],
+    )?;
+    let work = chats.work(bot, 10)?;
+    assert_eq!(work.iter().filter(|t| t.error.is_some()).count(), 1);
+    drop(hook);
+    let hook = launch(TEAM)?;
+    let mut retry = p.clone();
+    retry["webhookTimestamp"] = now().into();
+    assert_eq!(
+        hook.linear(&retry, "new-delivery-id", "Issue")?,
+        ack("duplicate")
+    );
+    manage(TEAM, &["unlink"])?;
+    assert_eq!(hook.linear(&p, "B", "Issue")?.0, 403);
+    assert_eq!(other.linear(&second, "B", "Issue")?, ack("duplicate"));
+    // The other explicitly authorized team still dispatches only the owner's saved task.
+    #[cfg(unix)]
+    dispatch_saved(&chats, bot, root.path())?;
     Ok(())
 }

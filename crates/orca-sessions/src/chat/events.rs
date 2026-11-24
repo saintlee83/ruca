@@ -1,6 +1,6 @@
 //! Local admission of normalized Orca events. Only the owner's saved prompt is executed.
 use super::*;
-use crate::chat::schedule::Dispatch;
+use crate::chat::{external::ExternalScope, schedule::Dispatch};
 
 const GITHUB: &[&str] = &[
     "issue_opened",
@@ -96,6 +96,15 @@ fn check_text(value: &str, max: usize) -> io::Result<()> {
     Ok(())
 }
 
+pub enum EventTarget<'a> {
+    Trigger(Uuid),
+    Default {
+        scope: &'a ExternalScope,
+        classified_trigger: &'a str,
+        delivery_key: Option<&'a str>,
+    },
+}
+
 impl Chats {
     pub fn register_event_trigger(
         &self,
@@ -173,13 +182,46 @@ impl Chats {
         subject: Option<&str>,
         occurred_at: Option<u64>,
     ) -> io::Result<Receipt> {
+        self.accept_routed_event(
+            EventTarget::Trigger(trigger),
+            source,
+            kind,
+            key,
+            subject,
+            occurred_at,
+        )
+    }
+
+    pub fn accept_routed_event(
+        &self,
+        target: EventTarget<'_>,
+        source: &str,
+        kind: &str,
+        key: &str,
+        subject: Option<&str>,
+        occurred_at: Option<u64>,
+    ) -> io::Result<Receipt> {
         check_text(key, 256)?;
         if let Some(value) = subject {
             check_text(value, 200)?;
         }
-        let trigger = trigger.to_string();
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
+        let (trigger, scope) = match target {
+            EventTarget::Trigger(id) => (id.to_string(), None),
+            EventTarget::Default {
+                scope,
+                classified_trigger,
+                delivery_key,
+            } => {
+                let scope_key = scope.key()?;
+                let active = super::external::default_id(&tx, &scope_key)?;
+                if scope.provider() != source || classified_trigger != active {
+                    return Err(super::external::unavailable());
+                }
+                (active, Some((scope_key, delivery_key.unwrap_or(key))))
+            }
+        };
         let binding=tx.query_row("SELECT id,bot,name,prompt,source,event,subject,enabled,created FROM bot_event_triggers WHERE id=?",
             [&trigger], Trigger::row).optional().map_err(db_err)?.ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"unknown event trigger"))?;
         if source != binding.source
@@ -193,22 +235,71 @@ impl Chats {
                 "event source, kind or subject does not match this trigger",
             ));
         }
+        if let Some((scope_key, delivery_key)) = &scope {
+            check_text(delivery_key, 256)?;
+            let prior = tx
+                .query_row(
+                    "SELECT chat FROM bot_external_seen WHERE scope=? AND key=?",
+                    params![scope_key, delivery_key],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db_err)?;
+            if let Some(chat) = prior {
+                return Ok(Receipt {
+                    chat,
+                    status: "duplicate",
+                });
+            }
+        }
+
+        let receipt = self.queue_event(
+            &tx,
+            &binding,
+            key,
+            subject,
+            occurred_at,
+            scope.as_ref().map(|(scope, _)| scope.as_str()),
+        )?;
+        if let Some((scope_key, delivery_key)) = scope {
+            tx.execute(
+                "INSERT INTO bot_external_seen(scope,key,chat) VALUES(?,?,?)",
+                params![scope_key, delivery_key, receipt.chat],
+            )
+            .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(receipt)
+    }
+
+    fn queue_event(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        binding: &Trigger,
+        key: &str,
+        subject: Option<&str>,
+        occurred_at: Option<u64>,
+        scope: Option<&str>,
+    ) -> io::Result<Receipt> {
+        let trigger = &binding.id;
         let prior = tx
             .query_row(
-                "SELECT chat,subject,occurred FROM bot_events WHERE trigger_id=? AND key=?",
+                "SELECT e.chat,e.subject,e.occurred,w.scope FROM bot_events e LEFT JOIN bot_external_work w ON w.chat=e.chat WHERE e.trigger_id=? AND e.key=?",
                 params![trigger, key],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, Option<String>>(1)?,
                         r.get::<_, u64>(2)?,
+                        r.get::<_,Option<String>>(3)?,
                     ))
                 },
             )
             .optional()
             .map_err(db_err)?;
-        if let Some((chat, original_subject, original_time)) = prior {
-            if original_subject.as_deref() != subject
+        if let Some((chat, original_subject, original_time, original_scope)) = prior {
+            if original_scope.as_deref() != scope
+                || original_subject.as_deref() != subject
                 || occurred_at.is_some_and(|s| s != original_time)
             {
                 return Err(invalid(
@@ -230,8 +321,8 @@ impl Chats {
         // Successive updates on the same subject fold into its pending or in-flight work.
         let mut active = None;
         if let Some(subject) = subject {
-            let latest=tx.query_row("SELECT chat FROM bot_events WHERE trigger_id=? AND subject=? ORDER BY occurred DESC,rowid DESC LIMIT 1",
-                params![trigger,subject],|r|r.get::<_,String>(0)).optional().map_err(db_err)?;
+            let latest=tx.query_row("SELECT e.chat FROM bot_events e LEFT JOIN bot_external_work w ON w.chat=e.chat WHERE e.trigger_id=? AND e.subject=? AND w.scope IS ? ORDER BY e.occurred DESC,e.rowid DESC LIMIT 1",
+                params![trigger,subject,scope],|r|r.get::<_,String>(0)).optional().map_err(db_err)?;
             if let Some(chat) = latest {
                 self.reconcile(chat.parse().map_err(io::Error::other)?)?;
                 let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM bot_event_queue WHERE chat=?1)
@@ -252,6 +343,13 @@ impl Chats {
                     params![chat, trigger],
                 )
                 .map_err(db_err)?;
+                if let Some(scope) = scope {
+                    tx.execute(
+                        "INSERT INTO bot_external_work(chat,scope) VALUES(?,?)",
+                        params![chat, scope],
+                    )
+                    .map_err(db_err)?;
+                }
                 (chat, "queued")
             }
         };
@@ -260,7 +358,6 @@ impl Chats {
             params![trigger, key, subject, occurred, chat],
         )
         .map_err(db_err)?;
-        tx.commit().map_err(db_err)?;
         Ok(Receipt { chat, status })
     }
 
