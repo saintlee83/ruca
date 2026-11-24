@@ -42,3 +42,22 @@ The guest listener accepts GET and HEAD. It verifies the exact configured origin
 HTML snapshots render under a sandboxed Content Security Policy. Inline styles and embedded data images are permitted. Script execution, forms and external subresources are disabled. Markdown uses CommonMark with table, strikethrough and task-list extensions. Inline HTML in Markdown is escaped. The rendered body is limited to 32 MiB. The listener sends a no-store cache policy and suppresses referrers. Revocation applies to subsequent requests. Recipients retain previously downloaded bytes.
 
 For a self-hosted HTTPS deployment, run the loopback listener behind a dedicated HTTPS origin and pass that same origin to both `serve --origin` and `share --origin`. Forward the original Host header. All administrative changes still go through the owner's CLI. Production Orca Cloud sign-in, hosted edit tokens and cloud API compatibility need separate verification.
+
+## Paired publishing
+
+Start the guest listener for a registered worktree, then select its origin, public lifetime in seconds and an exact source key when starting the pairing host. Each key is unique on this host. Pairing credentials with only the ordinary artifact read grant keep their existing list, show and chunk operations. A mobile credential cannot use a publishing grant.
+
+```sh
+ruca-host --pairing-file runtime.link --manage-artifact "$worktree" release-notes http://127.0.0.1:8174 3600
+ruca-remote --pairing-file runtime.link artifact --worktree "$worktree" get-published-link --source-key release-notes
+ruca-remote --pairing-file runtime.link artifact --worktree "$worktree" publish --source-key release-notes --input ./release.md --file-name release.md --content-type text/markdown --if-match "$condition"
+ruca-remote --environment paired-ssh artifact --worktree "$worktree" update --source-key release-notes --input ./release.md --file-name release.md --content-type text/markdown --if-match "$next_condition"
+```
+
+Copy each condition from `result.rucaPublication.ifMatch` in the most recent response for that source or item. The CLI reads the selected input on the client and sends its text. The server uses the source key as an opaque label. Requests cannot name a host file, an API URL or a cloud credential. The serialized write parameters have an 800 KiB limit. The owner's ordinary local publishing path accepts up to 10 MiB.
+
+The six paired methods return the upstream `status: "ok"` operation. Published-link lookup returns `value: {shareUrl}` or null. Publish returns `value: {change, item}`, where change is created or updated. Share and update return the item, including the public URL and the original artifact metadata fields. Successful unshare and delete omit the void value. Ruca adds the condition, document slug, revision and non-secret share ID under `rucaPublication`. The owner chooses the public origin and lifetime before pairing.
+
+Publish updates the current shared item in place. Update requires a live link. Explicit share creates a fresh item if the source already has a live link. Prior items keep their own URLs and expiration. To delete a prior item, use `get-published-link --source-key KEY --id OLD_SLUG` to obtain its condition, then `delete OLD_SLUG --if-match CONDITION`. Unshare by source key retires its current document and public link, as in the upstream RPC. The owner's local `ruca artifact unshare` can separately revoke only the public link and preserve the paired snapshot.
+
+A condition covers the authorized source, registration, serving host instance, document revision and link lifetime. After a conflict or lost response, look up the result before issuing another write. The first host that grants a source can accept an upstream request without a condition against the initial owner-approved state. A changed source or restarted host requires an explicit condition. Replacing the worktree or removing and re-registering the project invalidates the running grant. These operations use the local Ruca database and operator-managed origin; no cloud sign-in is required.

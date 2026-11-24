@@ -1307,7 +1307,7 @@ async fn run(cli: Cli) -> Result<bool> {
             .await?;
             return Ok(true);
         }
-        Action::Artifact(options) => options.request(),
+        Action::Artifact(options) => options.request(pairing_stdin)?,
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::WslList => unreachable!(),
         #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]

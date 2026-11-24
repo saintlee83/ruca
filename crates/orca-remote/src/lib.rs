@@ -82,7 +82,7 @@ async fn text<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 mod artifacts;
-pub use artifacts::ArtifactQuery;
+pub use artifacts::{ArtifactQuery, ArtifactWrite, ArtifactWriteKind};
 
 /// A person’s decision on a pending introduction.
 #[derive(Clone, Copy, Debug, clap::ValueEnum, serde::Deserialize, serde::Serialize)]

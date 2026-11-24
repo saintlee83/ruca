@@ -102,6 +102,23 @@ impl Artifacts {
         seconds: u32,
         registration: &str,
     ) -> io::Result<PublicLink> {
+        let mut c = self.writer()?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let result = self.share_in(&tx, id, revision, origin, seconds, registration)?;
+        tx.commit().map_err(sql)?;
+        Ok(result)
+    }
+    pub(super) fn share_in(
+        &self,
+        tx: &Connection,
+        id: &str,
+        revision: u64,
+        origin: &PublicOrigin,
+        seconds: u32,
+        registration: &str,
+    ) -> io::Result<PublicLink> {
         if slug(registration).is_err() {
             return Err(bad("A current project registration is required"));
         }
@@ -109,11 +126,7 @@ impl Artifacts {
             return Err(bad("Supply a positive link lifetime in seconds"));
         }
         let id = slug(id)?;
-        let mut c = self.writer()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql)?;
-        let actual = self.get(&tx, id)?.revision;
+        let actual = self.get(tx, id)?.revision;
         if revision != actual {
             return Err(conflict());
         }
@@ -141,7 +154,6 @@ impl Artifacts {
                 link,
             )
             .map_err(sql)?;
-        tx.commit().map_err(sql)?;
         Ok(result)
     }
     pub fn shared_link(&self, source: &str, registration: &str) -> io::Result<Option<PublicLink>> {
@@ -149,9 +161,31 @@ impl Artifacts {
         let Some(c) = self.link_reader()? else {
             return Ok(None);
         };
+        self.shared_link_in(&c, source, registration)
+    }
+    pub(super) fn shared_link_in(
+        &self,
+        c: &Connection,
+        source: &str,
+        registration: &str,
+    ) -> io::Result<Option<PublicLink>> {
         c.query_row(
             &format!("{SELECT_LINK} AND a.source=?4"),
             params![self.scope, registration, now_ms()?, source],
+            link,
+        )
+        .optional()
+        .map_err(sql)
+    }
+    pub(super) fn shared_link_id_in(
+        &self,
+        c: &Connection,
+        id: &str,
+        registration: &str,
+    ) -> io::Result<Option<PublicLink>> {
+        c.query_row(
+            &format!("{SELECT_LINK} AND a.slug=?4"),
+            params![self.scope, registration, now_ms()?, id],
             link,
         )
         .optional()

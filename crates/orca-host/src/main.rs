@@ -244,6 +244,9 @@ struct Args {
     /// Share locally published artifact snapshots in this active, registered worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_artifacts: Vec<PathBuf>,
+    /// Allow a desktop to publish the supplied source key at this owner-selected public origin.
+    #[arg(long, num_args=4, value_names=["WORKTREE","SOURCE_KEY","ORIGIN","TTL_SECONDS"], action=clap::ArgAction::Append)]
+    manage_artifact: Vec<String>,
     /// Allow runtime clients to format unsaved text with this worktree's owner-selected formatter.
     #[arg(long)]
     format_files: Vec<PathBuf>,
@@ -447,6 +450,7 @@ struct Host {
     share_reference_origins: bool,
     files: shares::Shares,
     artifacts: shares::Shares,
+    artifact_publishers: artifacts::publish::Grants,
     binary_files: shares::Shares,
     binary_protected: Vec<same_file::Handle>,
     search_grants: files::SearchGrants,
@@ -517,6 +521,7 @@ type Socket = orca_relay_client::Socket;
 impl Host {
     fn accepts_large_requests(&self) -> bool {
         self.formatters.enabled()
+            || self.artifact_publishers.enabled()
             || self.cleanup.enabled()
             || !self.prepare_session_handoff.is_empty()
             || !self.share_session_history.is_empty()
@@ -764,6 +769,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 || (method == "aiVault.listSessions" && !host.share_session_history.is_empty())
                 || (method == "aiVault.resolveSessionTitles"
                     && !host.share_session_titles.is_empty())
+                || (host.artifact_publishers.enabled()
+                    && artifacts::publish::WRITE.contains(&method.as_str()))
                 || (method == "files.formatText" && host.formatters.enabled())
                 || (host.cleanup.enabled()
                     && matches!(
@@ -1385,7 +1392,17 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     return worker.diagnostics.diagnose(&worker.store, &params);
                 }
                 if method.starts_with("artifacts.") {
-                    if caller.is_some() || worker.artifacts.is_empty() {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    if artifacts::publish::managed(&method) {
+                        return worker.artifact_publishers.dispatch(
+                            &worker.store,
+                            &method,
+                            &params,
+                        );
+                    }
+                    if worker.artifacts.is_empty() {
                         return Err(shares::DENIED);
                     }
                     return artifacts::dispatch(&worker.store, &worker.artifacts, &method, &params);
@@ -2108,6 +2125,8 @@ async fn serve_host(
     credentials.extend(pending_ssh.credentials().map(Some));
     credentials.extend(ssh_moves.credentials().map(Some));
     let credentials = credentials.as_slice();
+    let artifact_publishers =
+        artifacts::publish::Grants::open(&store, &args.manage_artifact, credentials)?;
     let cleanup =
         git_inspection::cleanup::Grants::open(&store, &args.share_cleanup_worktree, credentials)?;
     let folders = folders::Grants::open(
@@ -2336,6 +2355,7 @@ async fn serve_host(
         binary_files,
         binary_protected,
         artifacts,
+        artifact_publishers,
         search_grants,
         file_links,
         watches,

@@ -1,5 +1,7 @@
 //! Administrator-published local snapshots, scoped to the name and identity of one worktree.
 mod document;
+mod publisher;
+pub use publisher::{Publication, PublicationAction, PublicationView};
 mod public;
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub use document::read_document;
@@ -272,12 +274,17 @@ impl Artifacts {
         Ok(())
     }
     pub fn publish(&self, key: &str, doc: &Document<'_>) -> io::Result<Metadata> {
-        let key = source_key(key)?;
-        doc.validate()?;
         let mut c = self.writer()?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
+        let result = self.publish_in(&tx, key, doc)?;
+        tx.commit().map_err(sql)?;
+        Ok(result)
+    }
+    fn publish_in(&self, tx: &Connection, key: &str, doc: &Document<'_>) -> io::Result<Metadata> {
+        let key = source_key(key)?;
+        doc.validate()?;
         let existing: Option<String> = tx
             .query_row(
                 "SELECT slug FROM artifacts WHERE scope=?1 AND source=?2",
@@ -287,55 +294,66 @@ impl Artifacts {
             .optional()
             .map_err(sql)?;
         let id = if let Some(id) = existing {
-            if !self.equal(&tx, &id, doc)? {
+            if !self.equal(tx, &id, doc)? {
                 return Err(conflict());
             }
             id
         } else {
-            self.quota(&tx, doc.content.len(), None)?;
+            self.quota(tx, doc.content.len(), None)?;
             let id = Uuid::new_v4().to_string();
             tx.execute("INSERT INTO artifacts(scope,slug,source,revision,filename,title,mime,content,bytes,created,updated) VALUES(?1,?2,?3,1,?4,?5,?6,?7,?8,strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now'))",params![self.scope,id,key,doc.filename,doc.title,doc.mime,doc.content.as_bytes(),doc.content.len()]).map_err(sql)?;
             id
         };
-        let r = self.get(&tx, &id)?;
-        tx.commit().map_err(sql)?;
-        Ok(r)
+        self.get(tx, &id)
     }
     pub fn update(&self, id: &str, expected: u64, doc: &Document<'_>) -> io::Result<Metadata> {
+        let mut c = self.writer()?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let result = self.update_in(&tx, id, expected, doc)?;
+        tx.commit().map_err(sql)?;
+        Ok(result)
+    }
+    fn update_in(
+        &self,
+        tx: &Connection,
+        id: &str,
+        expected: u64,
+        doc: &Document<'_>,
+    ) -> io::Result<Metadata> {
         if expected == 0 {
             return Err(bad("Expected a positive artifact revision"));
         }
         doc.validate()?;
-        let mut c = self.writer()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql)?;
-        let old = self.get(&tx, id)?;
+        let old = self.get(tx, id)?;
         let doc = Document {
             title: doc.title.or(old.title.as_deref()),
             ..*doc
         };
-        let equal = self.equal(&tx, id, &doc)?;
+        let equal = self.equal(tx, id, &doc)?;
         if old.revision != expected && !(equal && old.revision.checked_sub(1) == Some(expected)) {
             return Err(conflict());
         }
         if !equal {
-            self.quota(&tx, doc.content.len(), Some(old.byte_size))?;
+            self.quota(tx, doc.content.len(), Some(old.byte_size))?;
             tx.execute("UPDATE artifacts SET revision=revision+1,filename=?3,title=?4,mime=?5,content=?6,bytes=?7,updated=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE scope=?1 AND slug=?2",params![self.scope,id,doc.filename,doc.title,doc.mime,doc.content.as_bytes(),doc.content.len()]).map_err(sql)?;
         }
-        let r = self.get(&tx, id)?;
-        tx.commit().map_err(sql)?;
-        Ok(r)
+        self.get(tx, id)
     }
     pub fn unpublish(&self, id: &str, expected: u64) -> io::Result<()> {
-        if expected == 0 {
-            return Err(bad("Expected a positive artifact revision"));
-        }
-        slug(id)?;
         let mut c = self.writer()?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
+        self.unpublish_in(&tx, id, expected)?;
+        tx.commit().map_err(sql)
+    }
+    fn unpublish_in(&self, tx: &Connection, id: &str, expected: u64) -> io::Result<()> {
+        if expected == 0 {
+            return Err(bad("Expected a positive artifact revision"));
+        }
+        slug(id)?;
         let state: Option<(u64, bool)> = tx
             .query_row(
                 "SELECT revision,source IS NULL FROM artifacts WHERE scope=?1 AND slug=?2",
@@ -354,7 +372,7 @@ impl Artifacts {
         }
         tx.execute("DELETE FROM artifact_public_links WHERE slug=?1", [id])
             .map_err(sql)?;
-        tx.commit().map_err(sql)
+        Ok(())
     }
     pub fn read(&self, id: &str, revision: u64, offset: u64, limit: u32) -> io::Result<Chunk> {
         if revision == 0 || offset > MAX_BYTES as u64 || !(1..=MAX_CHUNK).contains(&limit) {

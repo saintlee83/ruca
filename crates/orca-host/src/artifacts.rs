@@ -1,3 +1,4 @@
+pub(super) mod publish;
 use crate::shares::{DENIED, Fault, INVALID, Shares};
 use orca_artifacts::{Artifacts, MAX_CHUNK};
 use orca_workspace::Store;
@@ -37,6 +38,7 @@ fn chunk() -> u32 {
 }
 fn fault(e: io::Error) -> Fault {
     match e.kind() {
+        io::ErrorKind::PermissionDenied => DENIED,
         io::ErrorKind::NotFound => ("not_found", "This artifact is unavailable"),
         io::ErrorKind::AlreadyExists => ("conflict", "The published artifact revision changed"),
         io::ErrorKind::InvalidInput => INVALID,
