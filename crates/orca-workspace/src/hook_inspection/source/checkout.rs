@@ -13,12 +13,25 @@ impl CheckoutObjects {
     }
 
     pub fn open(git: LocalGit, profile: &Path, commits: [Oid; 2]) -> io::Result<Self> {
+        Self::build(git, profile, &commits, false)
+    }
+    /// Bound expanded checkout bytes, including repeated references to the same blob.
+    pub fn for_new_worktree(git: LocalGit, profile: &Path, commit: Oid) -> io::Result<Self> {
+        Self::build(git, profile, &[commit], true)
+    }
+    fn build(
+        git: LocalGit,
+        profile: &Path,
+        commits: &[Oid],
+        bound_checkout: bool,
+    ) -> io::Result<Self> {
         let mut objects = Objects::open(git.objects, git.format, profile)?;
         let mut paths = BTreeMap::new();
         let mut verified = HashSet::new();
         let mut budget = 128 * 1024 * 1024usize;
         let mut visits = 0;
-        for (side, id) in commits.into_iter().enumerate() {
+        let mut expanded = 0u64;
+        for (side, id) in commits.iter().copied().enumerate() {
             if verified.insert((id, ObjectType::Commit as i32)) {
                 objects.verify(id, ObjectType::Commit, 4 * 1024 * 1024)?;
             }
@@ -68,6 +81,13 @@ impl CheckoutObjects {
                     if verified.insert((id, ObjectType::Blob as i32)) {
                         objects.verify(id, ObjectType::Blob, budget.min(16 * 1024 * 1024))?;
                         budget -= objects.repo.find_blob(id).map_err(io::Error::other)?.size();
+                    }
+                    if bound_checkout {
+                        expanded +=
+                            objects.repo.find_blob(id).map_err(io::Error::other)?.size() as u64;
+                        if expanded > 128 * 1024 * 1024 {
+                            return Err(unsafe_storage());
+                        }
                     }
                     // A configured external driver or an encoding transform may be necessary for
                     // these files. The private Git view must never silently materialize raw bytes.

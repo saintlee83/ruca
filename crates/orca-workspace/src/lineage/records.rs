@@ -284,7 +284,7 @@ impl CreateParent {
         })
     }
 
-    pub(crate) fn record(
+    pub fn record(
         &self,
         store: &Store,
         project: &Project,
@@ -343,7 +343,7 @@ impl CreateParent {
 }
 /// A published local Git identity. The workspace key is stable across reads;
 /// removing the registration or replacing the physical checkout invalidates its instance.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CallerParent {
     pub installation_id: String,

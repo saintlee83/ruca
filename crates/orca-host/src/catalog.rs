@@ -49,7 +49,7 @@ pub(super) fn worktree_name<'a>(project: &'a Project, worktree: &'a Workspace) -
     }
 }
 
-fn worktree_row(repo: &str, project: &Project, w: &Workspace) -> Value {
+pub(super) fn worktree_row(repo: &str, project: &Project, w: &Workspace) -> Value {
     json!({"id":format!("{repo}::{}",w.path.display()),"repoId":repo,"hostId":"local",
            "path":w.path,"displayName":worktree_name(project,w),"branch":w.branch,"comment":"",
            "linkedIssue":null,"linkedPR":null,"linkedLinearIssue":null,"isArchived":false,"isUnread":false,

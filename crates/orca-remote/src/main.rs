@@ -313,6 +313,21 @@ enum Action {
     WorktreeLineageList,
     /// Resolve a parent from the selected runtime’s explicitly shared caller context.
     WorktreeResolveCallerParent(orca_remote::CallerContext),
+    /// Create the exact local Git checkout approved by the runtime owner.
+    WorktreeCreate {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        base_branch: Option<String>,
+        #[arg(long, conflicts_with = "no_parent")]
+        parent_worktree: Option<String>,
+        #[arg(long)]
+        no_parent: bool,
+        #[command(flatten)]
+        context: orca_remote::CallerContext,
+    },
     /// Read generated names already reserved in a shared project.
     WorktreeRetiredNames {
         #[arg(long)]
@@ -2075,6 +2090,21 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::RemoteTerminalCapabilities { target }
         }
         Action::SshAgents { target } => RuntimeRequest::RemoteAgents { target },
+        Action::WorktreeCreate {
+            repo,
+            name,
+            base_branch: base,
+            parent_worktree: parent,
+            no_parent,
+            context,
+        } => RuntimeRequest::CreateGrantedWorktree {
+            repo,
+            name,
+            base,
+            parent,
+            no_parent,
+            context,
+        },
         Action::WorktreeResolveCallerParent(context) => {
             RuntimeRequest::WorktreeResolveCallerParent(context)
         }

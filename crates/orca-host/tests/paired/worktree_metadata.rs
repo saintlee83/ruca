@@ -436,3 +436,77 @@ fn caller_parent_terminal_requires_its_original_published_git_instance() -> Resu
     assert!(resolve().is_none());
     Ok(())
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn paired_create_uses_an_exact_local_grant_and_an_isolated_checkout() -> Result<()> {
+    let temp = tempdir()?;
+    let profile = temp.path().join("profile");
+    let raw = temp.path().join("repo");
+    fs::create_dir(&profile)?;
+    fs::create_dir(&raw)?;
+    git(&raw, &["init", "-b", "main"])?;
+    fs::write(raw.join("tracked.txt"), b"ordinary checkout\n")?;
+    git(&raw, &["add", "tracked.txt"])?;
+    git(&raw, &["commit", "-m", "fixture"])?;
+    let store = Store::new(profile.clone());
+    let p = store.add(&raw)?;
+    let sha = store.workspaces(&p, false)?[0].head.clone().unwrap();
+    let link = profile.join("runtime.link");
+    let mobile = profile.join("mobile.link");
+    let mut host = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    host.arg("--allow-create-worktree")
+        .arg(&p.path)
+        .args(["chosen", &sha]);
+    let _host = start_command(
+        host,
+        &profile,
+        "127.0.0.1:0",
+        &link,
+        Some(&mobile),
+        &[("--resolve-worktree-parent", &p.path)],
+    )?;
+    let hook = p.path.join(".git/hooks/post-checkout");
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(&hook, b"#!/bin/sh\ntouch hook-ran\nexit 1\n")?;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700))?;
+    let mut peer = super::peer::Peer::open(&link).await?;
+    let method = "worktree.create";
+    let raw = serde_json::json!({"repo":format!("id:{}",p.runtime_id()),"name":"chosen","baseBranch":sha,"displayName":"chosen","displayNameKind":"user","noParent":false,"runHooks":false,"activate":false,"envParentWorkspace":p.path,"cliProvenanceRequest":{}});
+    let phone = orca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?;
+    let mut phone = super::peer::Peer::authenticate(phone, false).await?;
+    assert_eq!(
+        phone.call(method, raw.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    for (field, value) in [
+        ("name", serde_json::json!("other")),
+        ("runHooks", true.into()),
+        ("startupCommand", "unrequested".into()),
+        ("baseBranch", "main".into()),
+        ("path", "/unrequested".into()),
+    ] {
+        let mut wrong = raw.clone();
+        wrong[field] = value;
+        assert!(peer.call(method, wrong).await?["error"]["code"].is_string());
+    }
+    let created = peer.call(method, raw.clone()).await?;
+    assert_eq!(created["ok"], true, "{created}");
+    let result = &created["result"];
+    let path = Path::new(result["worktree"]["path"].as_str().unwrap());
+    assert_eq!(fs::read(path.join("tracked.txt"))?, b"ordinary checkout\n");
+    assert!(!path.join("hook-ran").exists());
+    assert_eq!(
+        result["lineage"]["capture"],
+        serde_json::json!({"source":"env-workspace","confidence":"inferred"})
+    );
+    assert_eq!(result["warnings"][0]["code"], "CLI_PROVENANCE_UNAVAILABLE");
+    assert!(result["workspaceLineage"].is_object());
+    fs::write(path.join("tracked.txt"), b"owner edits")?;
+    assert_eq!(
+        peer.call(method, raw).await?["error"]["code"],
+        "worktree_exists"
+    );
+    assert_eq!(fs::read(path.join("tracked.txt"))?, b"owner edits");
+    Ok(())
+}

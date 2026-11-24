@@ -253,6 +253,14 @@ pub enum RuntimeRequest {
     },
     WorktreeLineageList,
     WorktreeResolveCallerParent(CallerContext),
+    CreateGrantedWorktree {
+        repo: String,
+        name: String,
+        base: Option<String>,
+        parent: Option<String>,
+        no_parent: bool,
+        context: CallerContext,
+    },
     RetiredWorktreeNames {
         repo: String,
     },
@@ -1401,6 +1409,26 @@ impl RuntimeRequest {
                 },
                 Some(serde_json::json!({"repo":selector})),
             ),
+            Self::CreateGrantedWorktree {
+                repo,
+                name,
+                base,
+                parent,
+                no_parent,
+                context,
+            } => {
+                let mut value = serde_json::json!(context);
+                value["repo"] = repo.into();
+                value["name"] = name.into();
+                value["noParent"] = no_parent.into();
+                if let Some(base) = base {
+                    value["baseBranch"] = base.into()
+                }
+                if let Some(parent) = parent {
+                    value["parentWorktree"] = parent.into()
+                }
+                ("worktree.create", Some(value))
+            }
             Self::WorktreeResolveCallerParent(context) => (
                 "worktree.resolveCallerParent",
                 Some(serde_json::json!(context)),

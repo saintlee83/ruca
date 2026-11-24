@@ -6,7 +6,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub(super) struct View {
+pub(in crate::git_inspection) struct View {
     common: tempfile::TempDir,
     git: PathBuf,
     work: StableDir,
@@ -76,7 +76,7 @@ impl StableDir {
 }
 
 impl View {
-    pub(super) fn open(
+    pub(in crate::git_inspection) fn open(
         pin: &Pinned,
         repo: &Repository,
         store: &Store,
@@ -178,10 +178,10 @@ impl View {
             work: StableDir::open(&pin.share.path, pin.share.directory())?,
         })
     }
-    pub(super) fn path(&self) -> &Path {
+    pub(in crate::git_inspection) fn path(&self) -> &Path {
         self.common.path()
     }
-    pub(super) fn command(&self, odb: &Path) -> Command {
+    pub(in crate::git_inspection) fn command(&self, odb: &Path) -> Command {
         let mut c = Command::new(&self.git);
         let root = self.common.path();
         c.env_clear()

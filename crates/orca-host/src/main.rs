@@ -217,6 +217,9 @@ struct Args {
     /// Publish this active Git checkout as a possible parent for paired runtime callers.
     #[arg(long, value_name = "WORKTREE")]
     resolve_worktree_parent: Vec<PathBuf>,
+    /// Permit a runtime pairing to create this one named local branch and managed checkout at the exact commit.
+    #[arg(long, num_args=3,value_names=["PRIMARY_GIT_PROJECT","NAME","FULL_BASE_COMMIT"])]
+    allow_create_worktree: Vec<String>,
     /// Permit listing the physically nested Git checkouts under this linked worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_worktree_removal_preview: Vec<PathBuf>,
@@ -586,6 +589,7 @@ struct Host {
     retired_worktrees: repo_settings::Grants,
     worktree_lineage: worktree_lineage::Grants,
     caller_parents: worktree_lineage::Grants,
+    create_worktree: Option<git_inspection::new_worktree::Grant>,
     memory: Option<Mutex<memory::Memory>>,
     worktree_memory: Option<memory::Worktrees>,
     share_host_targets: bool,
@@ -1746,6 +1750,21 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .nested_projects
                         .query(&worker.store, &method, &params);
                 }
+                if method == "worktree.create" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .create_worktree
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .create(
+                            &worker.store,
+                            &worker.caller_parents,
+                            &worker.terminals,
+                            params,
+                        );
+                }
                 if method == "worktree.resolveCallerParent" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -2748,6 +2767,11 @@ async fn serve_host(
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let port_stops = ports::Stops::open(&store, &args.stop_worktree_port, credentials).await?;
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
+    let create_worktree = git_inspection::new_worktree::Grant::open(
+        &store,
+        &args.allow_create_worktree,
+        credentials,
+    )?;
     let caller_parents =
         worktree_lineage::Grants::open_caller(&store, &args.resolve_worktree_parent, credentials)?;
     let worktree_lineage =
@@ -3080,6 +3104,7 @@ async fn serve_host(
         retired_worktrees,
         worktree_lineage,
         caller_parents,
+        create_worktree,
         share_references: args.share_references,
         share_reference_origins: args.share_reference_origins,
         persistent_identity: args.identity_file.is_some(),

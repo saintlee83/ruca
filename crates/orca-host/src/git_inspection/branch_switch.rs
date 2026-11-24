@@ -22,7 +22,7 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
-mod view;
+pub(super) mod view;
 use unicode_normalization::UnicodeNormalization;
 use view::View;
 
@@ -46,7 +46,7 @@ const CHECK: Fault = (
 // Git can store several spellings of a name that macOS or Windows map to one file.
 /// Only ordinary non-ASCII letters, numbers and accents are admitted. Validate the portable
 /// spelling too (e.g. a compatibility character must not turn into a slash or reserved name).
-fn portable_component(name: &str) -> Result<String, Fault> {
+pub(super) fn portable_component(name: &str) -> Result<String, Fault> {
     if !crate::files::valid_edit_name(name)
         || name.chars().any(|c| {
             !c.is_ascii()
@@ -67,7 +67,7 @@ fn portable_component(name: &str) -> Result<String, Fault> {
     }
     Ok(folded)
 }
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     !matches!(name, "" | "HEAD" | "@")
         && !name.starts_with(['-', '.'])
         && !name.starts_with("refs/")
@@ -199,7 +199,11 @@ fn guard(
     Ok(())
 }
 
-fn run(mut cmd: Command, args: &[&str], detect_output: bool) -> Result<(bool, bool), Fault> {
+pub(super) fn run(
+    mut cmd: Command,
+    args: &[&str],
+    detect_output: bool,
+) -> Result<(bool, bool), Fault> {
     let mut capture = tempfile::tempfile().map_err(|_| BAD)?;
     let mut child = cmd
         .args(args)

@@ -1402,3 +1402,16 @@ ruca-remote agent-teams launch --directory "$client_dir" --claude /absolute/path
 ```
 
 The shim installs inside that directory. Keep its private `team.json` and pairing file owner-readable. A server restart, a foreign pane or a removed/re-registered checkout invalidates the team. Start a fresh host and prepare a new client directory after replacing the tmux server. Mobile and native Windows hosts do not expose this grant. The headless launcher uses the selected client installation's existing authentication. Arbitrary worker startup commands, credential provisioning and Electron pane layout are outside its scope.
+
+### Let a paired desktop create one approved local Git checkout
+
+On macOS or Linux, the owner can grant a specific project, branch name and complete local commit ID. The destination is the managed checkout directory selected by the host profile. For example, with `BASE` set to the full commit ID:
+
+```sh
+ruca-host --pairing-file /private/hub.link --allow-create-worktree /checkouts/main topic "$BASE" --resolve-worktree-parent /checkouts/main
+ruca-remote --pairing-file /private/hub.link worktree-create --repo /checkouts/main --name topic --base-branch "$BASE" --parent-worktree /checkouts/main
+```
+
+Use the same subcommand with `--environment my-ssh-gateway` for an SSH host. Choose `--no-parent` to create an independent checkout. The existing caller-parent grant controls any environment, cwd or terminal parent selected on this runtime. A terminal additionally requires `--share-terminals`. File or lineage read grants alone cannot create a checkout. The result includes the worktree and any saved same-repository lineage in both runtime formats.
+
+This headless `worktree.create` accepts ordinary local files, up to 128 MiB of expanded checkout contents and 16 MiB per blob. It checks the approved local commit and uses private Git configuration for checkout. A symlink, submodule, external filter or unsupported attribute setup requires the owner CLI. The peer cannot supply a destination, fetch, run a hook or agent, auto-activate, or select an existing branch. An approved creation can populate the branch once. A concurrent or later request that encounters an existing branch or destination returns an error and preserves it. If the host stops between publishing Git metadata and recording lineage, inspect the exact approved branch and managed directory before retrying. External orchestration, mobile mutation IDs and descriptive upstream CLI provenance are outside this contract. A basic original desktop CLI provenance request receives a warning in the result. [Orca worktree-create RPC](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/rpc/methods/workspaces/worktree.ts) · [Orca create result](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/worktree/catalog/runtime-worktree-contracts.ts)
