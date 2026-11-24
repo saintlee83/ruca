@@ -214,7 +214,7 @@ impl Grants {
                         .map(|v| v.unwrap_or(false))
                 };
                 let stats = boolean("includeLineStats")?;
-                boolean("reuseLineStats")?;
+                let reuse = boolean("reuseLineStats")?;
                 boolean("includeIgnored")?;
                 let refresh_tracking = boolean("bypassEffectiveUpstreamNegativeCache")?;
                 let base = p
@@ -225,7 +225,9 @@ impl Grants {
                             .ok_or(INVALID)
                     })
                     .transpose()?;
-                let mut view = if stats || (base.is_some() && p.get("includeLineStats").is_none()) {
+                let mut view = if stats
+                    || ((reuse || base.is_some()) && p.get("includeLineStats").is_none())
+                {
                     status::detailed(
                         store,
                         pin,

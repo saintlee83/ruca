@@ -189,7 +189,12 @@ impl Inputs<'_> {
         use git2::{AttrCheckFlags, AttrValue};
         let a = old.data().ok_or(())?;
         let b = new.data().ok_or(())?;
-        let flags = AttrCheckFlags::FILE_THEN_INDEX | AttrCheckFlags::NO_SYSTEM;
+        // A staged-only read can rely on the granted index without reading working attributes.
+        let flags = if working {
+            AttrCheckFlags::FILE_THEN_INDEX
+        } else {
+            AttrCheckFlags::INDEX_ONLY
+        } | AttrCheckFlags::NO_SYSTEM;
         let attr = |name| {
             self.repo
                 .get_attr_bytes(Path::new(path), name, flags)
