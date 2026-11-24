@@ -130,6 +130,10 @@ async fn paired_ssh_address_move_preserves_credentials_and_fences_older_ssh_gran
     let (_new, restart, _) = start_move("restart", true)?;
     let fresh = inspect(Offer::read_file(&restart)?, typed()).await?;
     assert_eq!(fresh["result"], a["result"]);
+    fs::write(&secret, fs::read(&restart)?)?;
+    let refused = inspect(Offer::read_file(&restart)?, typed()).await?;
+    assert_eq!(refused["error"]["code"], "permission_denied");
+    fs::write(&secret, &original)?;
     for next_label in ["Separately approved label", label] {
         let edit = RuntimeRequest::SshUpdateLabel {
             target: name.into(),

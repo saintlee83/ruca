@@ -75,7 +75,8 @@ impl Moves {
     pub fn matches(&self, params: &Value) -> bool {
         self.target(params).is_some()
     }
-    pub fn apply(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+    /// None denotes a different label on a verified registration. A separate owner grant may allow it.
+    pub fn apply(&self, store: &Store, params: &Value) -> Result<Option<Value>, Fault> {
         if params.as_object().is_none_or(|p| p.len() != 2) {
             return Err(INVALID);
         }
@@ -86,12 +87,14 @@ impl Moves {
         if key != grant.destination().host_key {
             return Err(DENIED);
         }
-        store
-            .apply_ssh_move(grant, label, &hash)
-            .map_err(|_| DENIED)?;
+        match store.apply_ssh_move(grant, label, &hash) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => return Ok(None),
+            Err(_) => return Err(DENIED),
+        }
         target["id"] = id.into();
         target["source"] = "manual".into();
         target["connected"] = false.into();
-        Ok(json!({"target":target}))
+        Ok(Some(json!({"target":target})))
     }
 }

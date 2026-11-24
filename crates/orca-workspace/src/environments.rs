@@ -275,16 +275,17 @@ impl Store {
             return Err(denied());
         }
         self.change_catalog(|c| {
-            if c.ssh_labels.get(name).unwrap_or(name) != label {
-                return Err(denied());
-            }
             let saved = c.environments.get(name).ok_or_else(denied)?;
             let id = c.ssh_grant_ids.get(name).ok_or_else(denied)?;
-            if saved == &change.destination && id == &change.next {
-                return Ok(());
-            }
-            if saved != &change.expected.1 || id != &change.expected.0 {
+            let replay = saved == &change.destination && id == &change.next;
+            if !replay && (saved != &change.expected.1 || id != &change.expected.0) {
                 return Err(denied());
+            }
+            if c.ssh_labels.get(name).unwrap_or(name) != label {
+                return Err(invalid("The address move preserves the current label"));
+            }
+            if replay {
+                return Ok(());
             }
             c.environments
                 .insert(name.clone(), change.destination.clone());

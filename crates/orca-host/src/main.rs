@@ -625,17 +625,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 .await
                 .map_err(|_| anyhow::anyhow!("SSH update interrupted"))?;
                 match moved {
-                    Ok(mut result) => {
+                    Ok(Some(mut result)) => {
                         result["target"]["connected"] =
                             host.ssh_targets.connected_after_move(&id).await.into();
                         Ok(result)
                     }
                     // A fresh host may approve a replay and independent label edits at the same address.
-                    Err(e) if host.ssh_targets.can_label() => host
-                        .ssh_targets
-                        .update_label(&host.store, &params)
-                        .await
-                        .map_err(|_| e),
+                    Ok(None) if host.ssh_targets.can_label() => {
+                        host.ssh_targets.update_label(&host.store, &params).await
+                    }
+                    Ok(None) => Err(shares::DENIED),
                     Err(e) => Err(e),
                 }
             } else if host.ssh_targets.can_label() {
