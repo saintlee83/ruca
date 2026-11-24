@@ -307,14 +307,25 @@ enum ProjectAction {
 
 #[derive(Subcommand)]
 enum AgentCommand {
+    /// Show or update the profile's default and disabled choices in terminal agent pickers.
+    Preferences {
+        /// An agent ID, blank for a shell, or auto for automatic selection.
+        #[arg(long)]
+        default: Option<String>,
+        #[arg(long)]
+        enable: Vec<String>,
+        #[arg(long)]
+        disable: Vec<String>,
+    },
     /// Run the selected installed native launcher with --version.
     Version { agent: String },
     /// List supported agents with a native executable on PATH.
     Installed,
     /// Start an installed agent on the caller's terminal.
     Launch {
+        /// Choose an agent explicitly, or omit it to use this profile's picker settings.
         #[arg(long)]
-        agent: String,
+        agent: Option<String>,
         #[arg(long, default_value = "active")]
         worktree: PathBuf,
         #[arg(long, allow_hyphen_values = true)]
@@ -991,6 +1002,42 @@ fn run(cli: Cli) -> io::Result<i32> {
                 [changes.text.trim_end_matches('\n')],
             )?;
         }
+        Command::Agent(AgentCommand::Preferences {
+            default,
+            enable,
+            disable,
+        }) => {
+            let prefs = if default.is_none() && enable.is_empty() && disable.is_empty() {
+                store.agent_preferences()?
+            } else {
+                store.update_agent_preferences(
+                    default.as_deref(),
+                    &enable,
+                    &disable,
+                    agents::supported,
+                )?
+            };
+            print(
+                cli.json,
+                "settings",
+                &prefs,
+                [
+                    format!(
+                        "Default: {}",
+                        prefs.default_tui_agent.as_deref().unwrap_or("auto")
+                    ),
+                    format!(
+                        "Disabled: {}",
+                        prefs
+                            .disabled_tui_agents
+                            .iter()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                ],
+            )?;
+        }
         Command::Agent(AgentCommand::Installed) => {
             let available = agents::installed();
             print(
@@ -1005,16 +1052,34 @@ fn run(cli: Cli) -> io::Result<i32> {
             worktree,
             prompt,
         }) => {
-            let available = agents::installed()
-                .into_iter()
-                .find(|a| a.id == agent)
-                .ok_or_else(|| {
+            let installed = agents::installed();
+            let chosen = if let Some(agent) = agent {
+                Some(installed.iter().find(|a| a.id == agent).ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::NotFound,
                         format!("Agent '{agent}' unavailable. See 'ruca agent installed'."),
                     )
-                })?;
-            return launch(&worktree, &available.argv(prompt.as_deref())?);
+                })?)
+            } else {
+                let prefs = store.agent_preferences()?;
+                agents::pick(
+                    &installed,
+                    prefs.default_tui_agent.as_deref(),
+                    &prefs.disabled_tui_agents,
+                )
+            };
+            return match chosen {
+                Some(agent) => launch(&worktree, &agent.argv(prompt.as_deref())?),
+                None if prompt
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty()) =>
+                {
+                    Err(io::Error::other(
+                        "Select an installed agent to receive a prompt",
+                    ))
+                }
+                None => launch(&worktree, &[]),
+            };
         }
         Command::Exec { worktree, argv } => return launch(&worktree, &argv),
         Command::Project {

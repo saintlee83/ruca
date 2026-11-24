@@ -280,6 +280,15 @@ enum Action {
         #[arg(long)]
         refresh: bool,
     },
+    /// List installed agent IDs and the owner's picker preferences on the selected host.
+    InstalledAgents {
+        #[arg(long, allow_hyphen_values = true)]
+        worktree_id: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        repo_id: Option<String>,
+        #[arg(long, requires = "worktree_id")]
+        worktree_host_id: Option<String>,
+    },
     /// Check PowerShell 7 availability on the paired Windows host.
     HostPwshAvailable,
     /// Check Git for Windows Bash availability on the paired host.
@@ -1493,6 +1502,15 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::BrowseServerDir { path } => RuntimeRequest::BrowseServerDir { path },
         Action::EnvironmentDoctor { path } => RuntimeRequest::EnvironmentDoctor { path },
         Action::HostAgents { refresh } => RuntimeRequest::DetectAgents { refresh },
+        Action::InstalledAgents {
+            worktree_id,
+            repo_id,
+            worktree_host_id,
+        } => RuntimeRequest::InstalledAgents {
+            worktree_id,
+            repo_id,
+            worktree_host_id,
+        },
         Action::HostPwshAvailable => RuntimeRequest::HostPwshAvailable,
         Action::HostGitBashAvailable => RuntimeRequest::HostGitBashAvailable,
         Action::HostWslAvailable => RuntimeRequest::HostWslAvailable,

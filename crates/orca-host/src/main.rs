@@ -1376,6 +1376,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.folders.query(&worker.store, &method, params);
                 }
+                if method == "preflight.installedAgents" {
+                    if caller.is_some() || !worker.share_host_diagnostics {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.diagnostics.installed_agents(&worker.store, &params);
+                }
                 if matches!(
                     method.as_str(),
                     "preflight.detectAgents"
@@ -1445,6 +1451,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     if result["deviceScope"] == "runtime" {
                         let caps = result["capabilities"].as_array_mut().unwrap();
+                        if worker.share_host_diagnostics {
+                            caps.push(json!("preflight.installedAgents.v1"));
+                        }
                         if worker.browse_root.is_some() {
                             caps.push(json!("files.browseServerDir.v1"));
                         }

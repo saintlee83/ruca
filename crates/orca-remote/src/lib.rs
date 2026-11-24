@@ -209,6 +209,11 @@ pub enum RuntimeRequest {
     DetectAgents {
         refresh: bool,
     },
+    InstalledAgents {
+        worktree_id: Option<String>,
+        repo_id: Option<String>,
+        worktree_host_id: Option<String>,
+    },
     /// Check PowerShell 7 availability on the paired Windows host.
     HostPwshAvailable,
     /// Check Git for Windows Bash availability on the paired host.
@@ -938,6 +943,23 @@ impl RuntimeRequest {
                 }),
             ),
             Self::HostPlatform => ("host.platform", None),
+            Self::InstalledAgents {
+                worktree_id,
+                repo_id,
+                worktree_host_id,
+            } => {
+                let mut params = serde_json::json!({});
+                for (key, value) in [
+                    ("worktreeId", worktree_id),
+                    ("repoId", repo_id),
+                    ("worktreeHostId", worktree_host_id),
+                ] {
+                    if let Some(value) = value {
+                        params[key] = value.into();
+                    }
+                }
+                ("preflight.installedAgents", Some(params))
+            }
             Self::DetectAgents { refresh: true } => (
                 "preflight.refreshAgents",
                 Some(serde_json::json!({"userInitiated":true})),

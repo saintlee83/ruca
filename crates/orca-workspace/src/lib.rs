@@ -1,4 +1,5 @@
 pub mod accounts;
+pub mod agent_preferences;
 mod api;
 mod changes;
 pub mod composio;
@@ -84,6 +85,11 @@ pub struct Store {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Catalog {
+    #[serde(
+        default,
+        skip_serializing_if = "agent_preferences::Preferences::is_empty"
+    )]
+    agent_preferences: agent_preferences::Preferences,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     github_check_policy: Option<github::checks::refresh::Policy>,
     version: u32,

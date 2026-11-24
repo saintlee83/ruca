@@ -951,6 +951,18 @@ The `ssh.updateTarget` request preserves the registration ID, label, runtime cre
 
 An identical move can be retried after a lost reply or restart with the same approval. An intervening local edit, removal and re-registration, or changed credential requires fresh owner authorization. Up to eight explicit moves are supported. Address changes use the dedicated `ssh.updateTarget.approvedAddress.v1` capability. Label edits have their own grant. The request permits the same fixed editable address fields as registration, with `allowRemoteCliControl` omitted or false. It cannot replace credentials, issue commands, change labels or select an unapproved destination. [Pinned Orca SSH update contract](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/rpc/methods/ssh/ssh.ts)
 
+## Read installed agent choices
+
+Start the host with `--share-host-diagnostics` to share detected launcher IDs and the profile's agent picker settings. Add `--diagnose-workspace PATH` to allow queries qualified by that local checkout, repository or folder ID. A workspace on another execution host must be queried through its own runtime.
+
+```sh
+ruca agent preferences --default codex --disable aider
+ruca-remote --environment build installed-agents
+ruca-remote --environment build installed-agents --worktree-id "$WORKTREE_ID" --worktree-host-id local
+```
+
+Discovery checks the host's executable search path. The reply lists installed IDs, including hidden choices, plus the separate `defaultTuiAgent` and `disabledTuiAgents` settings. The owner can change those settings while the host is running.
+
 ## Show other connected desktops
 
 Start the host with `--share-peer-desktops`. A desktop declares its installation ID on a long-lived runtime connection. Multiple connections from the same installation appear once. The host keeps its name visible for 60 seconds after its last connection closes.

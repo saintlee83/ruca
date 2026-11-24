@@ -188,6 +188,74 @@ fn discover(path: &OsStr, omp_config: Option<&Path>) -> Vec<Agent> {
         .collect()
 }
 
+// Picker precedence is independent of executable discovery order, which callers also use.
+const PICK_ORDER: &[&str] = &[
+    "claude",
+    "claude-agent-teams",
+    "openclaude",
+    "codex",
+    "grok",
+    "copilot",
+    "opencode2",
+    "opencode",
+    "mimo-code",
+    "ante",
+    "trae",
+    "muse",
+    "dsh",
+    "qoder",
+    "qoder-cn",
+    "zcode",
+    "pi",
+    "omp",
+    "prime-agent",
+    "gemini",
+    "antigravity",
+    "aider",
+    "goose",
+    "amp",
+    "kilo",
+    "kiro",
+    "crush",
+    "aug",
+    "autohand",
+    "cline",
+    "codebuff",
+    "freebuff",
+    "command-code",
+    "continue",
+    "cursor",
+    "droid",
+    "kimi",
+    "mistral-vibe",
+    "qwen-code",
+    "rovo",
+    "hermes",
+    "devin",
+    "openclaw",
+    "codebuddy",
+    "jcode",
+];
+
+pub fn supported(id: &str) -> bool {
+    PICK_ORDER.contains(&id)
+}
+
+pub fn pick<'a>(
+    installed: &'a [Agent],
+    preferred: Option<&str>,
+    disabled: &std::collections::BTreeSet<String>,
+) -> Option<&'a Agent> {
+    if preferred == Some("blank") {
+        return None;
+    }
+    preferred
+        .into_iter()
+        .chain(PICK_ORDER.iter().copied())
+        .filter(|id| !disabled.contains(*id))
+        .find_map(|id| installed.iter().find(|agent| agent.id == id))
+}
+
 /// List actual native launchers on absolute PATH directories without executing a discovery probe.
 pub fn installed() -> Vec<Agent> {
     env::var_os("PATH")
@@ -233,6 +301,17 @@ mod tests {
         let config = path.join("fresh-session.yml");
         fs::write(&config, "autoResume: false\n").unwrap();
         let agents = discover(path.as_os_str(), Some(&config));
+        assert!(CATALOG.iter().all(|spec| supported(spec.id)));
+        let disabled = ["grok".to_owned()].into_iter().collect();
+        assert_eq!(
+            pick(&agents, Some("grok"), &disabled).map(|a| a.id),
+            Some("opencode2")
+        );
+        assert_eq!(
+            pick(&agents, Some("codebuddy"), &disabled).map(|a| a.id),
+            Some("codebuddy")
+        );
+        assert!(pick(&agents, Some("blank"), &disabled).is_none());
         let get = |id: &str| {
             agents
                 .iter()

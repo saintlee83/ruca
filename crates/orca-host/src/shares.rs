@@ -33,6 +33,84 @@ pub(super) struct Share {
 pub(super) struct Shares(pub Vec<Share>);
 
 impl Shares {
+    pub fn installed_agents(
+        &self,
+        store: &Store,
+        params: &serde_json::Value,
+    ) -> Result<serde_json::Value, Fault> {
+        let fields = params.as_object().ok_or(INVALID)?;
+        for (key, value) in fields {
+            if !matches!(key.as_str(), "worktreeId" | "repoId" | "worktreeHostId")
+                || value
+                    .as_str()
+                    .is_none_or(|s| s.is_empty() || s.len() > 4096)
+            {
+                return Err(INVALID);
+            }
+        }
+        let tree = params["worktreeId"].as_str();
+        let repo = params["repoId"].as_str();
+        if let Some(host) = params["worktreeHostId"].as_str() {
+            if tree.is_none() {
+                return Err(INVALID);
+            }
+            if host != "local" {
+                return Err((
+                    "worktree_execution_host_unresolved",
+                    "Select the runtime that owns this workspace",
+                ));
+            }
+        }
+        let grant = if tree.is_some() || repo.is_some() {
+            let share = self
+                .0
+                .iter()
+                .find(|s| {
+                    let repo_id = s.id.split_once("::").map(|(repo, _)| repo);
+                    if repo.is_some() && repo_id != repo {
+                        return false;
+                    }
+                    match tree {
+                        None => true,
+                        Some(id) if id.starts_with("folder:") => {
+                            s.path == s.project
+                                && store.folder_registration(&s.path).is_ok_and(|r| {
+                                    Some(r.folder_workspace_id.as_str())
+                                        == id.strip_prefix("folder:")
+                                })
+                        }
+                        Some(id) => id.strip_prefix("worktree:").unwrap_or(id) == s.id,
+                    }
+                })
+                .ok_or(DENIED)?;
+            #[cfg(windows)]
+            if orca_workspace::wsl_unc_distro(&share.path).is_some() {
+                return Err((
+                    "worktree_execution_host_unresolved",
+                    "Query the runtime inside the workspace's WSL distribution",
+                ));
+            }
+            share.active(store)?;
+            Some(share)
+        } else {
+            None
+        };
+        let agents: Vec<_> = orca_terminal::agents::installed()
+            .into_iter()
+            .map(|agent| agent.id)
+            .collect();
+        let settings = store.agent_preferences().map_err(|_| {
+            (
+                "internal_error",
+                "Could not read terminal agent preferences",
+            )
+        })?;
+        if let Some(share) = grant {
+            share.active(store)?;
+        }
+        Ok(serde_json::json!({"agents":agents,"settings":settings}))
+    }
+
     pub fn diagnose(
         &self,
         store: &Store,

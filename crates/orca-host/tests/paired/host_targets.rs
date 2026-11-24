@@ -129,6 +129,15 @@ async fn runtime_can_detect_and_refresh_installed_agent_ids_without_starting_any
     let root = temp.path();
     let no_grant = root.join("disabled.link");
     let closed = start(root, "127.0.0.1:0", &no_grant, None, false, &[])?;
+    let inventory = |worktree_id, repo_id, worktree_host_id| RuntimeRequest::InstalledAgents {
+        worktree_id,
+        repo_id,
+        worktree_host_id,
+    };
+    assert_eq!(
+        inspect(Offer::read_file(&no_grant)?, inventory(None, None, None)).await?["error"]["code"],
+        "permission_denied"
+    );
     assert_eq!(
         inspect(
             Offer::read_file(&no_grant)?,
@@ -151,11 +160,59 @@ async fn runtime_can_detect_and_refresh_installed_agent_ids_without_starting_any
         Ok(())
     };
     install("cbc")?;
+    let project_dir = orca_workspace::canonical_path(root)?.join("project");
+    fs::create_dir(&project_dir)?;
+    let store = Store::new(root.to_owned());
+    let project = store.add_as(&project_dir, ProjectKind::Folder)?;
+    let folder_id = format!(
+        "folder:{}",
+        store.folder_registration(&project_dir)?.folder_workspace_id
+    );
     let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
     command.arg("--share-host-diagnostics").env("PATH", &tools);
     let runtime = root.join("allowed.link");
-    let _host = start_command(command, root, "127.0.0.1:0", &runtime, None, &[])?;
+    let _host = start_command(
+        command,
+        root,
+        "127.0.0.1:0",
+        &runtime,
+        None,
+        &[("--diagnose-workspace", &project_dir)],
+    )?;
     let read = |req| inspect(Offer::read_file(&runtime).unwrap(), req);
+    assert_eq!(
+        read(inventory(None, None, None)).await?["result"],
+        json!({"agents":["codebuddy"],"settings":{"defaultTuiAgent":null,"disabledTuiAgents":[]}})
+    );
+    store.update_agent_preferences(
+        Some("codebuddy"),
+        &[],
+        &["grok".into()],
+        orca_terminal::agents::supported,
+    )?;
+    let scoped = read(inventory(
+        Some(folder_id.clone()),
+        Some(project.runtime_id()),
+        Some("local".into()),
+    ))
+    .await?;
+    assert_eq!(
+        scoped["result"]["settings"],
+        json!({"defaultTuiAgent":"codebuddy","disabledTuiAgents":["grok"]})
+    );
+    assert_eq!(
+        read(inventory(
+            Some(folder_id.clone()),
+            Some("other".into()),
+            None
+        ))
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        read(inventory(Some(folder_id), None, Some("ssh:other".into()))).await?["error"]["code"],
+        "worktree_execution_host_unresolved"
+    );
     let platform = read(RuntimeRequest::HostPlatform).await?["result"]["platform"].clone();
     assert!(matches!(platform.as_str(), Some("linux" | "darwin")));
     assert_eq!(
