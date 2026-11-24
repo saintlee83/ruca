@@ -64,6 +64,23 @@ orca-session chat history CHAT_UUID
 
 `bot list`는 등록된 봇을, `bot prompts BOT_UUID`는 저장된 작업을 조회합니다. 저장된 작업은 `run`으로 실행합니다. 시간에 따른 실행은 로컬 일정을, 정규화된 이벤트로 시작하는 작업은 이벤트 트리거를 사용합니다.
 
+**봇 간 작업 위임**
+
+같은 프로필의 소유자는 발신 봇에서 수신 봇으로 가는 권한을 명시적으로 등록합니다. `bot send --type handoff`에는 발신 봇이 소유한 작업의 대화 ID와 수신 봇에 저장된 프롬프트 이름이 필요합니다. 수신 봇은 자신의 작업공간·역할과 해당 시점의 저장 프롬프트로 새 대화를 시작합니다.
+
+```sh
+orca-session bot allow-handoff --from SENDER_BOT_UUID --to TARGET_BOT_UUID
+orca-session bot handoff-targets SENDER_BOT_UUID
+orca-session bot send --type handoff --from SENDER_BOT_UUID --parent PARENT_CHAT_UUID --to TARGET_BOT_UUID --saved draft --request-id REQUEST_UUID --wait
+orca-session bot requests --parent PARENT_CHAT_UUID
+orca-session bot request REQUEST_UUID
+orca-session bot revoke-handoff --from SENDER_BOT_UUID --to TARGET_BOT_UUID
+```
+
+`--request-id`에는 작업마다 새로 만든 UUID를 지정하고 같은 요청을 재시도할 때 그대로 사용합니다. 영수증은 부모 작업·자식 대화·첫 턴을 연결합니다. 동시 요청에도 공급자는 한 번만 시작합니다. 로컬 프로세스가 첫 턴을 예약하고 실행하기 전에 중단되면 해당 요청은 `interrupted`로 표시됩니다. 소유자가 결과를 확인해 새 UUID로 작업을 다시 요청할 수 있습니다. 권한 철회는 대기 중인 첫 턴의 실행을 차단합니다. 이미 실행 중인 작업은 계속되며 영수증은 철회한 뒤에도 조회할 수 있습니다. 권한을 다시 등록하면 새 요청 ID가 필요합니다.
+
+로컬 위임은 한 단계입니다. 순환 권한과 자식 작업의 재위임은 거부합니다. 소유자는 영수증에서 자식의 첫 답변을 읽을 수 있습니다. 부모 대화의 텍스트와 공급자 세션 ID는 자식 입력에 포함되지 않으며, 자식의 결과도 자동으로 부모에게 전송되지 않습니다. 수신 공급자는 설치된 CLI의 로컬 설정과 OS 사용자 권한을 사용합니다. 위임 실행은 경로·홈 디렉터리·언어·임시 디렉터리 등의 기본 환경만 전달합니다. 환경 변수로만 제공한 API 키는 위임에서 사용할 수 없습니다. 이 CLI 경로가 지원하는 원본 요청 유형은 `handoff`입니다.
+
 **로컬 반복 일정**
 
 ```sh
@@ -124,3 +141,42 @@ orca-session github-webhook --listen 127.0.0.1:8787 --trigger TRIGGER_UUID \
 | `pull_request_review_comment` / created | `review_comment` |
 
 같은 트리거에 같은 원본 본문을 보내면 SHA-256 본문 키로 기존 접수를 찾습니다. 배달 ID가 바뀌거나 수신기가 재시작돼도 중복 작업은 생기지 않습니다. `orca-session scheduler`가 대기열을 처리하며, `--once`로 한 번만 처리할 수 있습니다. 봇에는 트리거 등록 시 저장한 프롬프트가 전달됩니다. 이슈 본문, 댓글 및 PR 제목은 프롬프트에 포함되지 않습니다.
+
+**Slack Events API와 Linear 웹훅**
+
+수신기 하나는 로컬 이벤트 트리거 하나에 연결됩니다. HTTPS 프록시에서 Slack은 `POST /slack`, Linear는 `POST /linear`를 해당 루프백 주소로 전달합니다. 원본 JSON 바이트와 서명 헤더를 보존하세요. 각 명령의 `--secret-file`에는 해당 공급자의 웹훅 서명 비밀을 넣습니다. 수신기는 1 MiB까지 읽고 SQLite에 접수한 뒤 응답합니다. `orca-session scheduler`가 트리거에 저장한 프롬프트를 실행합니다.
+
+```sh
+orca-session bot trigger BOT_UUID --saved draft --on slack.mentioned
+orca-session slack-webhook --trigger TRIGGER_UUID --listen 127.0.0.1:8788 \
+  --team-id T0123 --app-id A0123 --bot-user-id UBOT123 --owner-user-id UOWNER123 \
+  --channel-id C0123 --secret-file /private/slack-signing-secret
+```
+
+Slack 앱에서 워크스페이스의 채널 메시지 또는 반응 추가 이벤트를 구독하세요. 서명 검증에 성공하면 Slack의 URL 확인 요청에 `challenge`로 응답합니다. `X-Slack-Request-Timestamp`가 현재 시각에서 5분 이내인지 확인하고, `X-Slack-Signature`를 원본 요청과 대조합니다. 서명된 워크스페이스와 앱 ID를 확인하며 `--channel-id`로 채널을 제한할 수 있습니다. [Slack 요청 검증](https://docs.slack.dev/authentication/verifying-requests-from-slack/) · [Slack Events API](https://docs.slack.dev/apis/events-api/)
+
+| 트리거 | 수신 대상 |
+| --- | --- |
+| `slack.message` | 일반 채널 메시지. 스레드 답글을 받으려면 트리거 등록 시 `--subject 'TEAM:CHANNEL:THREAD_TS'`를 지정합니다. |
+| `slack.mentioned` | 메시지가 `--owner-user-id`의 사용자를 직접 언급할 때. 봇을 호출한 메시지, 봇이 보낸 메시지, 수정 알림과 외부 공유 채널은 건너뜁니다. |
+| `slack.reaction` | 메시지에 대한 `reaction_added`. 대상은 반응이 달린 메시지의 `TEAM:CHANNEL:TS`입니다. |
+
+```sh
+orca-session bot trigger BOT_UUID --saved draft --on linear.issue_moved --subject ENG-123
+orca-session linear-webhook --trigger TRIGGER_UUID --listen 127.0.0.1:8789 \
+  --organization-id ORGANIZATION_UUID --owner-user-id OWNER_UUID --team-id TEAM_UUID \
+  --webhook-id SUBSCRIPTION_UUID --secret-file /private/linear-webhook-secret
+```
+
+Linear 설정에서 이슈 변경 또는 이슈 댓글 생성을 구독하세요. `Linear-Signature`로 원본 본문을 검증하고, 본문의 `webhookTimestamp`가 현재 시각에서 60초 이내인지 확인합니다. `Linear-Event`는 서명된 본문의 리소스 유형과 일치해야 합니다. `--organization-id`는 필수이며, `--team-id`와 `--webhook-id`는 범위를 좁힙니다. 팀 제한을 설정하면 제공된 데이터로 팀을 확인할 수 있는 이벤트만 처리합니다. [Linear 웹훅](https://linear.app/developers/webhooks)
+
+| 트리거 | 수신 대상 |
+| --- | --- |
+| `linear.issue_created` | 워크스페이스의 다른 사용자가 이슈를 생성했을 때 |
+| `linear.issue_moved` | 이슈의 이전 상태 ID와 새 상태 ID가 다를 때 |
+| `linear.assigned` | 다른 사용자가 이슈를 생성하거나 담당자를 변경해 `--owner-user-id`에 배정했을 때 |
+| `linear.mentioned` | 새 이슈 댓글에 `--owner-profile-url https://linear.app/WORKSPACE/profiles/USERNAME`으로 지정한 프로필 URL이 일반 텍스트 단어로 나타날 때 |
+
+Linear의 사용자 멘션은 워크스페이스 프로필 URL로 표현할 수 있습니다. 이 수신기는 소유자의 현재 URL을 정확히 대조합니다. 코드, 인용, 링크 표기 등 해석이 필요한 Markdown이나 여러 프로필을 담은 댓글은 건너뜁니다. [Linear의 Markdown 멘션](https://linear.app/developers/graphql#adding-mentions-in-markdown)
+
+두 수신기 모두 트리거 등록 전 발생한 이벤트를 건너뜁니다. Slack은 서명된 `event_id`, Linear는 이슈 변경 식별값·발생 시각 또는 댓글 ID로 중복을 판별합니다. 재전송 헤더나 배달 시각이 바뀌어도 같은 이벤트로 처리합니다. SQLite에는 이벤트 식별값을 기록하고 메시지나 댓글 본문은 봇에 전달하지 않습니다.

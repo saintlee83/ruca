@@ -50,26 +50,44 @@ fn blob(repo: &Repository, commit: Oid, name: &Path) -> Result<Side, Fault> {
 }
 pub(super) fn commit_diff(repo: &Repository, p: &Value) -> Answer {
     let commit = oid(p["commitOid"].as_str().ok_or(INVALID)?)?;
+    let parent = p
+        .get("parentOid")
+        .filter(|v| !v.is_null())
+        .map(|v| oid(v.as_str().ok_or(INVALID)?))
+        .transpose()?;
+    if let Some(parent) = parent
+        && !repo
+            .find_commit(commit)
+            .map_err(|_| BAD)?
+            .parent_ids()
+            .any(|id| id == parent)
+    {
+        return Err(INVALID);
+    }
+    file_diff(repo, p, parent, commit)
+}
+
+pub(super) fn branch_diff(repo: &Repository, p: &Value) -> Answer {
+    let pair = &p["compare"];
+    let base = oid(pair["mergeBase"].as_str().ok_or(INVALID)?)?;
+    let head = oid(pair["headOid"].as_str().ok_or(INVALID)?)?;
+    if base != head && !repo.graph_descendant_of(head, base).map_err(|_| BAD)? {
+        return Err(INVALID);
+    }
+    file_diff(repo, p, Some(base), head)
+}
+
+fn file_diff(repo: &Repository, p: &Value, base: Option<Oid>, head: Oid) -> Answer {
     let file = path(p["filePath"].as_str().ok_or(INVALID)?)?;
     let old = p
         .get("oldPath")
         .map(|v| path(v.as_str().ok_or(INVALID)?))
         .transpose()?
         .unwrap_or(file);
-    let right = blob(repo, commit, file)?;
-    let left = if let Some(v) = p.get("parentOid").filter(|v| !v.is_null()) {
-        let parent = oid(v.as_str().ok_or(INVALID)?)?;
-        if !repo
-            .find_commit(commit)
-            .map_err(|_| BAD)?
-            .parent_ids()
-            .any(|id| id == parent)
-        {
-            return Err(INVALID);
-        }
-        blob(repo, parent, old)?
-    } else {
-        Side::Missing
+    let right = blob(repo, head, file)?;
+    let left = match base {
+        Some(id) => blob(repo, id, old)?,
+        None => Side::Missing,
     };
     let mut result = json!({"kind":if left.binary()||right.binary(){"binary"}else{"text"},"originalContent":left.content(),"modifiedContent":right.content(),"originalIsBinary":left.binary(),"modifiedIsBinary":right.binary()});
     if matches!(left, Side::Large) || matches!(right, Side::Large) {

@@ -20,6 +20,26 @@ orca git commit -m 'Handle an empty array'
 
 경로는 워크트리 루트 기준이며 대괄호와 별표도 파일 이름으로 취급합니다. 다른 등록 경로를 선택할 때는 `--worktree <경로>`를 지정합니다. 커밋은 현재 인덱스와 저장소의 Git 훅·서명 설정을 사용합니다. 여러 줄 메시지는 `-F <파일>` 또는 `-F -`로 전달합니다.
 
+## API 계정 선택
+
+`orca account`는 Rust 프로필에서 GitHub, GitLab, Linear, Jira의 기본 계정을 서비스별로 선택합니다. `--token-env` 등에는 현재 프로세스가 읽을 **환경 변수 이름**을 지정합니다. 자격 증명은 API 요청 시 그 변수에서 읽으며 프로필 파일에는 변수 이름과 선택만 저장합니다.
+
+```sh
+orca account set github work --token-env WORK_GITHUB_TOKEN
+orca account select github work
+orca pr list
+orca account set gitlab personal --token-env PERSONAL_GITLAB_TOKEN
+orca account set linear work --token-env WORK_LINEAR_KEY
+orca account set jira work --token-env WORK_JIRA_TOKEN --email-env WORK_JIRA_EMAIL --site-env WORK_JIRA_SITE
+orca account list --json
+orca account select jira work
+orca jira connection
+orca account select github --default
+orca account remove github work
+```
+
+선택한 계정의 변수가 누락되었거나 제어 문자를 포함하면 요청이 중단됩니다. Jira는 선택한 계정의 사이트·이메일·토큰을 함께 사용하며, Cloud ID를 쓰는 계정은 `--cloud-id-env`로 등록합니다. 계정을 등록만 하면 기존 기본값을 유지합니다. `select SERVICE --default`로 해당 서비스의 표준 환경으로 돌아갑니다. 선택된 계정을 삭제하려면 먼저 다른 계정이나 기본 환경을 선택합니다.
+
 ## GitHub PR 생성, 리뷰와 병합
 
 ```sh
@@ -56,7 +76,7 @@ PR 명령과 같은 등록 워크트리와 GitHub 인증을 사용합니다. 목
 
 ## Linear
 
-프로세스 환경의 `LINEAR_API_KEY`로 연결합니다. 이슈 키·UUID·Linear 이슈 URL로 조회할 수 있습니다.
+선택한 계정 또는 기본 환경의 `LINEAR_API_KEY`로 연결합니다. 이슈 키·UUID·Linear 이슈 URL로 조회할 수 있습니다.
 
 ```sh
 orca linear issue ENG-23 --comments
@@ -79,12 +99,17 @@ orca linear comment edit "$COMMENT_UUID" --body-file revised.md
 ```sh
 orca plugin worker install --path /path/to/hello-orca
 orca plugin worker show hello-orca
+orca plugin worker show hello-orca --snapshot
 orca plugin worker run hello-orca hello-ping
 orca plugin worker list
 orca plugin worker remove hello-orca
 ```
 
-설치는 원본 v2 `orca-plugin.json`의 `execution: trusted-worker`와 그 폴더 안의 단일 ES 모듈을 프로필에 복사합니다. 명령을 실행할 때 Rust 호스트가 QuickJS를 시작합니다. `--args`에는 JSON을 받을 수 있습니다. `workspace:read`는 등록 프로젝트·워크트리 목록 조회, `storage:own`은 플러그인의 영구 키·값 저장소를 허용합니다. 명령 실패 시 저장소 변경을 되돌립니다. 제거하면 해당 플러그인의 상태도 삭제됩니다.
+설치는 v2 `orca-plugin.json`의 `execution: trusted-worker`를 확인하고 패키지 안의 UTF-8 `.js`·`.mjs` 모듈을 프로필에 저장합니다. 결과의 `snapshotId`는 직렬화한 매니페스트와 모듈 경로·내용의 SHA-256 식별자입니다. 원본 폴더를 옮기거나 수정해도 실행에는 설치한 버전을 사용합니다. 변경 사항은 같은 경로에서 다시 설치하면 적용되며 저장한 키·값도 유지됩니다. 이전 버전에서 설치한 단일 파일 워커도 바로 실행할 수 있습니다. 이 워커의 `snapshotId`는 재설치할 때 발급됩니다.
+
+정적 `import`·`export … from`과 동적 `import()`는 현재 모듈의 `./` 또는 `../` 상대 경로로 패키지 안에서만 연결합니다. 확장자를 생략하면 `.js`, `.mjs`, `/index.js`, `/index.mjs` 순서로 찾습니다. 설치 시 QuickJS가 진입점의 정적 의존성을 컴파일합니다. 동적으로만 불러오는 모듈은 처음 사용할 때 컴파일합니다. 배포하려는 TypeScript 소스는 미리 JavaScript로 변환하세요. 숨김 항목과 `node_modules`는 수집에서 제외하며, 패키지 루트와 수집 대상에는 심볼릭 링크를 사용할 수 없습니다. 모듈은 최대 128개, 파일당 1 MiB, 합계 4 MiB입니다. 디렉터리 순회는 깊이 24단계와 항목 2,048개로 제한됩니다.
+
+명령을 실행할 때 Rust 호스트가 QuickJS를 시작합니다. `--args`에는 JSON을 받을 수 있습니다. `workspace:read`는 등록 프로젝트·워크트리 목록 조회, `storage:own`은 플러그인의 영구 키·값 저장소를 허용합니다. 명령 실패 시 저장소 변경을 되돌립니다. 제거하면 해당 플러그인의 상태도 삭제됩니다.
 
 매니페스트에 선언한 이벤트는 `orca plugin worker emit <플러그인> <이벤트> --payload '<JSON>'`으로 전달할 수 있습니다. `orca worktree create`는 워크트리가 생성된 뒤 권한을 가진 구독자에게 `workspace.created`를 전달합니다. 실행 시간은 호출당 2초, QuickJS 힙은 48 MiB, 저장소는 플러그인당 5 MiB입니다. 헤드리스 SDK가 제공하는 메서드는 `sdk.host.has`로 확인할 수 있습니다. Node.js 모듈, 네트워크, 파일시스템과 UI 패널을 요구하는 플러그인은 추가 이식이 필요합니다.
 

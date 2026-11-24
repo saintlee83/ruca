@@ -38,6 +38,56 @@ fn visible(root: &Path, name: &str, nested: &[PathBuf], blocked: &[Handle]) -> b
     }
     true
 }
+pub(super) fn check_ignored(
+    repo: &Repository,
+    p: &Value,
+    root: &Path,
+    nested: &[PathBuf],
+) -> Answer {
+    let paths = p["paths"].as_array().ok_or(INVALID)?;
+    if paths.len() > MAX_ROWS {
+        return Err(INVALID);
+    }
+    let blocked = nested
+        .iter()
+        .map(|p| identity(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    let index = repo.index().map_err(|_| BAD)?;
+    let mut visited = std::collections::HashSet::new();
+    let mut ignored = Vec::new();
+    for value in paths {
+        let raw = value.as_str().ok_or(INVALID)?;
+        let name = raw.strip_suffix('/').unwrap_or(raw);
+        let relative = path(name)?;
+        if !visited.insert(raw) || !visible(root, name, nested, &blocked) {
+            continue;
+        }
+        // check-ignore omits tracked entries (including unresolved stages), tracked directories
+        // and the contents of gitlinks, even when the submodule has not been checked out.
+        if (0..=3).any(|stage| index.get_path(relative, stage).is_some())
+            || relative
+                .ancestors()
+                .skip(1)
+                .filter(|s| !s.as_os_str().is_empty())
+                .any(|parent| {
+                    index
+                        .get_path(parent, 0)
+                        .is_some_and(|e| e.mode == 0o160000)
+                })
+        {
+            continue;
+        }
+        match index.find_prefix(format!("{name}/")) {
+            Ok(_) => continue,
+            Err(e) if e.code() == git2::ErrorCode::NotFound => (),
+            Err(_) => return Err(BAD),
+        }
+        if repo.status_should_ignore(Path::new(raw)).map_err(|_| BAD)? {
+            ignored.push(raw);
+        }
+    }
+    Ok(json!(ignored))
+}
 pub(super) fn status(repo: &Repository, p: &Value, root: &Path, nested: &[PathBuf]) -> Answer {
     let ignored = p
         .get("includeIgnored")

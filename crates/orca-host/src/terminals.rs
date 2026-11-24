@@ -124,6 +124,13 @@ pub(super) fn query(
     if mutation {
         return mutate(&mut session, share, method, params, request_id);
     }
+    if method == "terminal.subscribe" {
+        return super::terminal_stream::page(
+            &session,
+            &info.state,
+            p.get("position").and_then(Value::as_u64),
+        );
+    }
     if method == "terminal.show" {
         let writable = *control && info.state == State::Running && binding == Some(true);
         let mut row = summary(&info, share, workspace, writable);

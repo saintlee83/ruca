@@ -65,6 +65,7 @@ async fn shared_git_reads_status_history_blobs_and_authorization_from_an_actual_
     git(&repo, &["config", "user.name", "Owner"])?;
     git(&repo, &["config", "user.email", "fixture@example.invalid"])?;
     fs::write(repo.join("doc"), "old\n")?;
+    fs::write(repo.join("original.txt"), "rename me\n")?;
     fs::write(repo.join("large"), vec![b'x'; 256 * 1024 + 1])?;
     fs::write(repo.join("binary"), [1, 0, 2])?;
     fs::write(
@@ -78,9 +79,20 @@ async fn shared_git_reads_status_history_blobs_and_authorization_from_an_actual_
     let project = store.add(&repo)?;
     let active = store.create_worktree(&project, "topic", Some(&wt))?;
     fs::write(active.path.join("doc"), "old\n새 줄\n")?;
+    git(&wt, &["mv", "original.txt", "renamed.txt"])?;
     git(&wt, &["add", "doc"])?;
     git(&wt, &["commit", "-qm", "second"])?;
     let tip = git(&wt, &["rev-parse", "HEAD"])?;
+    git(&repo, &["tag", "-a", "release", "-m", "release", &base])?;
+    git(&repo, &["update-ref", "refs/remotes/origin/main", &base])?;
+    git(
+        &repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    )?;
     fs::write(wt.join("doc"), "staged\n")?;
     git(&wt, &["add", "doc"])?;
     fs::write(wt.join("doc"), "not committed\n")?;
@@ -119,6 +131,67 @@ async fn shared_git_reads_status_history_blobs_and_authorization_from_an_actual_
     let listed = read(Op::Branches).await?;
     assert_eq!(listed["result"]["current"], "topic", "{listed}");
     assert_eq!(listed["result"]["branches"], json!(["topic", "main"]));
+    let refs = read(Op::Refs {
+        query: Some("REFS/REMOTES".into()),
+    })
+    .await?;
+    assert_eq!(
+        refs["result"],
+        json!([{"id":"refs/remotes/origin/main","name":"origin/main","revision":base,"category":"remote branches"}])
+    );
+    let tags = read(Op::Refs {
+        query: Some("release".into()),
+    })
+    .await?;
+    assert_eq!(tags["result"][0]["revision"], base);
+    let compare = |name: &str| Op::BranchCompare {
+        base_ref: name.into(),
+    };
+    let branch = read(compare("origin/main")).await?;
+    let summary = &branch["result"]["summary"];
+    assert_eq!(summary["status"], "ready", "{branch}");
+    assert_eq!(summary["mergeBase"], base);
+    assert_eq!(summary["headOid"], tip);
+    assert_eq!(summary["commitsAhead"], 1);
+    assert_eq!(summary["commitsBehind"], 0);
+    assert_eq!(summary["changedFiles"], 2);
+    let commit = |id: &str| Op::CommitCompare { commit: id.into() };
+    let changed = read(commit(&tip)).await?;
+    let entries = changed["result"]["entries"].as_array().unwrap();
+    assert_eq!(changed["result"]["summary"]["parentOid"], base);
+    assert_eq!(changed["result"]["entries"], branch["result"]["entries"]);
+    assert!(
+        entries
+            .iter()
+            .any(|v| v["path"] == "doc" && v["added"] == 1 && v["removed"] == 0)
+    );
+    assert!(entries.iter().any(|v| v["path"] == "renamed.txt"
+        && v["status"] == "renamed"
+        && v["oldPath"] == "original.txt"));
+    let root = read(commit(&base)).await?;
+    assert_eq!(root["result"]["summary"]["baseRef"], "empty tree");
+    assert_eq!(root["result"]["summary"]["parentOid"], Value::Null);
+    let root_rows = root["result"]["entries"].as_array().unwrap();
+    assert!(root_rows.iter().all(|v| v["status"] == "added"));
+    for name in ["binary", "large"] {
+        assert!(
+            root_rows
+                .iter()
+                .any(|v| v["path"] == name && v.get("added").is_none())
+        );
+    }
+    assert_eq!(
+        read(commit(&"1".repeat(40))).await?["result"]["summary"]["status"],
+        "invalid-commit"
+    );
+    assert_eq!(
+        read(compare("missing")).await?["result"]["summary"]["status"],
+        "invalid-base"
+    );
+    assert_eq!(
+        read(compare("refs/heads/../../private")).await?["ok"],
+        false
+    );
     let s = read(Op::Status { ignored: true }).await?;
     let rows = s["result"]["entries"].as_array().unwrap();
     assert!(
@@ -199,6 +272,16 @@ async fn shared_git_reads_status_history_blobs_and_authorization_from_an_actual_
         path: path.into(),
         old_path: None,
     };
+    let side = |left: &str, right: &str| Op::BranchDiff {
+        merge_base: left.into(),
+        head: right.into(),
+        path: "renamed.txt".into(),
+        old_path: Some("original.txt".into()),
+    };
+    let moved = read(side(&base, &tip)).await?;
+    assert_eq!(moved["result"]["originalContent"], "rename me\n");
+    assert_eq!(moved["result"]["modifiedContent"], "rename me\n");
+    assert_eq!(read(side(&tip, &base)).await?["ok"], false);
     let file = read(diff("doc")).await?;
     assert_eq!(file["result"]["originalContent"], "old\n");
     assert_eq!(file["result"]["modifiedContent"], "old\n새 줄\n");
@@ -264,5 +347,196 @@ async fn shared_git_reads_status_history_blobs_and_authorization_from_an_actual_
         read(Op::Branches).await?["error"]["code"],
         "permission_denied"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn ignored_path_scope_and_upstream_policy_match_local_git() -> Result<()> {
+    let tmp = tempdir()?;
+    let profile = tmp.path().join("profile");
+    let wt = tmp.path().join("shared");
+    let foreign = tmp.path().join("elsewhere");
+    fs::create_dir(&wt)?;
+    fs::create_dir(&foreign)?;
+    git(&wt, &["init", "-q", "-b", "main"])?;
+    git(&wt, &["config", "user.name", "Owner"])?;
+    git(&wt, &["config", "user.email", "owner@example.invalid"])?;
+    fs::create_dir(wt.join("tracked-dir"))?;
+    fs::write(wt.join("tracked-dir/member"), "tracked\n")?;
+    fs::write(wt.join("tracked.cache"), "tracked, even when ignored\n")?;
+    git(&wt, &["add", "."])?;
+    git(&wt, &["commit", "-qm", "base"])?;
+    let base = git(&wt, &["rev-parse", "HEAD"])?;
+    git(&wt, &["checkout", "-qb", "topic"])?;
+    fs::write(wt.join("change"), "committed patch\n")?;
+    git(&wt, &["add", "change"])?;
+    git(&wt, &["commit", "-qm", "local edit"])?;
+    let head = git(&wt, &["rev-parse", "HEAD"])?;
+    fs::write(
+        wt.join(".gitignore"),
+        "*.cache\n!important.cache\ntracked-dir/\n",
+    )?;
+    let nested = wt.join("private");
+    fs::create_dir(&nested)?;
+    let sub = wt.join("subrepo");
+    fs::create_dir(&sub)?;
+    git(&sub, &["init", "-q"])?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&foreign, wt.join("alias"))?;
+    let store = Store::new(profile.clone());
+    store.add(&wt)?;
+    store.add_as(&nested, ProjectKind::Folder)?;
+    store.add_as(&foreign, ProjectKind::Folder)?;
+    let runtime = profile.join("runtime.link");
+    let mobile = profile.join("mobile.link");
+    let _host = start(&profile, &wt, &runtime, &mobile)?;
+    let read = |op| {
+        inspect(
+            Offer::read_file(&runtime).unwrap(),
+            RuntimeRequest::Git {
+                worktree: wt.to_str().unwrap().into(),
+                operation: op,
+            },
+        )
+    };
+    let check = |paths: &[&str]| Op::CheckIgnored {
+        paths: paths.iter().map(|p| (*p).into()).collect(),
+    };
+    let mut candidates = vec![
+        "a.cache",
+        "tracked.cache",
+        "important.cache",
+        "a.cache",
+        "tracked-dir",
+        "tracked-dir/",
+        "tracked-dir/member",
+        "tracked-dir/new",
+        "private/private.cache",
+        "subrepo/foreign.cache",
+        "missing.cache/",
+    ];
+    if cfg!(unix) {
+        candidates.push("alias/foreign.cache");
+    }
+    let ignored = read(check(&candidates)).await?;
+    assert_eq!(
+        ignored["result"],
+        json!(["a.cache", "tracked-dir/new", "missing.cache/"]),
+        "{ignored}"
+    );
+    for bad in ["../private.cache", "/foreign.cache", ".Git/hidden", ""] {
+        assert_eq!(read(check(&[bad])).await?["ok"], false);
+    }
+    assert_eq!(read(check(&[])).await?["result"], json!([]));
+    let normal = || Op::UpstreamStatus { push_target: None };
+    let target = |r: &str, b: &str| Op::UpstreamStatus {
+        push_target: Some((r.into(), b.into())),
+    };
+    let no = json!({"hasUpstream":false,"ahead":0,"behind":0});
+    assert_eq!(read(normal()).await?["result"], no);
+    assert_eq!(
+        read(target("fork", "new")).await?["result"],
+        json!({"hasUpstream":false,"upstreamName":"fork/new","ahead":0,"behind":0,"hasConfiguredPushTarget":true})
+    );
+    for (r, b) in [
+        ("../bad", "branch"),
+        ("origin", "../main"),
+        ("origin", "HEAD"),
+        ("origin", "-head"),
+    ] {
+        assert_eq!(read(target(r, b)).await?["ok"], false);
+    }
+    git(
+        &wt,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/upstream.git",
+        ],
+    )?;
+    git(&wt, &["update-ref", "refs/remotes/origin/main", &base])?;
+    git(&wt, &["branch", "--set-upstream-to=origin/main", "topic"])?;
+    assert_eq!(
+        read(normal()).await?["result"],
+        json!({"hasUpstream":true,"upstreamName":"origin/main","ahead":1,"behind":0})
+    );
+    git(&wt, &["update-ref", "refs/remotes/origin/topic", &head])?;
+    assert_eq!(
+        read(normal()).await?["result"],
+        json!({"hasUpstream":true,"upstreamName":"origin/topic","ahead":0,"behind":0})
+    );
+    git(&wt, &["update-ref", "-d", "refs/remotes/origin/topic"])?;
+    git(&wt, &["branch", "--set-upstream-to=main", "topic"])?;
+    assert_eq!(
+        read(normal()).await?["result"],
+        json!({"hasUpstream":true,"upstreamName":"main","ahead":1,"behind":0})
+    );
+    git(&wt, &["tag", "main", &base])?;
+    assert_eq!(
+        read(normal()).await?["result"]["upstreamName"],
+        "heads/main"
+    );
+    git(&wt, &["tag", "-d", "main"])?;
+    git(&wt, &["branch", "--unset-upstream", "topic"])?;
+    git(&wt, &["config", "branch.topic.remote", "fork"])?;
+    git(&wt, &["config", "branch.topic.merge", "refs/heads/topic"])?;
+    assert_eq!(
+        read(normal()).await?["result"],
+        json!({"hasUpstream":false,"ahead":0,"behind":0,"hasConfiguredPushTarget":true})
+    );
+    git(&wt, &["config", "branch.topic.base", "fork/topic"])?;
+    assert_eq!(read(normal()).await?["result"], no);
+    git(
+        &wt,
+        &["remote", "add", "fork", "https://example.invalid/fork.git"],
+    )?;
+    git(
+        &wt,
+        &[
+            "config",
+            "branch.topic.remote",
+            "https://example.invalid/fork.git",
+        ],
+    )?;
+    git(&wt, &["config", "--unset", "branch.topic.base"])?;
+    git(&wt, &["update-ref", "refs/remotes/fork/topic", &base])?;
+    assert_eq!(
+        read(normal()).await?["result"],
+        json!({"hasUpstream":true,"upstreamName":"fork/topic","ahead":1,"behind":0})
+    );
+    // Same delta, distinct commit identity. Only local objects participate in the proof.
+    git(&wt, &["checkout", "-qb", "alternate", &base])?;
+    git(&wt, &["cherry-pick", "-n", &head])?;
+    git(&wt, &["commit", "-qm", "cherry picked"])?;
+    git(&wt, &["update-ref", "refs/remotes/path/fork/side", "HEAD"])?;
+    git(&wt, &["checkout", "-q", "topic"])?;
+    assert_eq!(
+        read(target("path/fork", "side")).await?["result"],
+        json!({"hasUpstream":true,"upstreamName":"path/fork/side","ahead":1,"behind":1,"behindCommitsArePatchEquivalent":true})
+    );
+    git(&wt, &["checkout", "-q", "alternate"])?;
+    fs::write(wt.join("upstream-only"), "distinct patch")?;
+    git(&wt, &["add", "upstream-only"])?;
+    git(&wt, &["commit", "-qm", "upstream-only change"])?;
+    git(&wt, &["update-ref", "refs/remotes/path/fork/side", "HEAD"])?;
+    git(&wt, &["checkout", "-q", "topic"])?;
+    assert_eq!(
+        read(target("path/fork", "side")).await?["result"],
+        json!({"hasUpstream":true,"upstreamName":"path/fork/side","ahead":1,"behind":2,"behindCommitsArePatchEquivalent":false})
+    );
+    git(&wt, &["checkout", "-q", "--detach", &head])?;
+    assert_eq!(read(normal()).await?["result"], no);
+    for op in [check(&["a.cache"]), normal()] {
+        let out = inspect(
+            Offer::read_file(&runtime)?,
+            RuntimeRequest::Git {
+                worktree: foreign.to_str().unwrap().into(),
+                operation: op,
+            },
+        )
+        .await?;
+        assert_eq!(out["ok"], false);
+    }
     Ok(())
 }

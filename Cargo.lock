@@ -3738,6 +3738,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
 ]
@@ -3956,11 +3957,14 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-tungstenite",
  "url",
  "uuid",
  "webpki-roots 1.0.11",
+ "windows-sys 0.61.2",
+ "winreg",
 ]
 
 [[package]]
@@ -4051,6 +4055,7 @@ dependencies = [
 name = "orca-workspace"
 version = "0.1.0"
 dependencies = [
+ "cap-fs-ext",
  "cap-std",
  "dirs 6.0.0",
  "dunce",

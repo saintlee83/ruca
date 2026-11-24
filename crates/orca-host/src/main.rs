@@ -5,6 +5,7 @@ mod files;
 mod git_inspection;
 mod relay;
 mod shares;
+mod terminal_stream;
 mod terminals;
 use devices::{Devices, random_token};
 
@@ -254,11 +255,22 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         } else {
             SMALL_FRAME
         };
+    let mut streams = terminal_stream::Streams::default();
+    let mut tick = tokio::time::interval(Duration::from_millis(120));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        let request: Value = serde_json::from_str(
-            &channel
-                .open_text(&timeout(Duration::from_secs(60), receive(&mut ws, limit)).await??)?,
-        )?;
+        let frame = if streams.active() {
+            tokio::select! {
+                frame = receive(&mut ws, limit) => frame?,
+                _ = tick.tick() => {
+                    streams.poll(&mut ws, &mut channel, &host).await?;
+                    continue;
+                }
+            }
+        } else {
+            timeout(Duration::from_secs(60), receive(&mut ws, limit)).await??
+        };
+        let request: Value = serde_json::from_str(&channel.open_text(&frame)?)?;
         ensure!(
             request["deviceToken"]
                 .as_str()
@@ -287,6 +299,26 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         let worker = Arc::clone(&host);
         let caller = device.clone();
         let answer = if matches!(
+            method.as_str(),
+            "terminal.subscribe" | "terminal.unsubscribe"
+        ) {
+            if device.is_some() || (host.terminals.is_empty() && host.terminal_controls.is_empty())
+            {
+                Err(shares::DENIED)
+            } else if method == "terminal.unsubscribe" {
+                streams
+                    .unsubscribe(&mut ws, &mut channel, &host, &params)
+                    .await?
+            } else {
+                match streams
+                    .subscribe(&mut ws, &mut channel, &host, id, &params)
+                    .await?
+                {
+                    None => continue,
+                    Some(fault) => Err(fault),
+                }
+            }
+        } else if matches!(
             method.as_str(),
             "pairing.provisionRelay" | "pairing.getEndpoints"
         ) && let Some(b) = &basis
@@ -323,6 +355,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 if matches!(
                     method.as_str(),
                     "git.status"
+                        | "git.upstreamStatus"
+                        | "git.checkIgnored"
+                        | "git.refs"
+                        | "git.branchCompare"
+                        | "git.branchDiff"
+                        | "git.commitCompare"
                         | "git.history"
                         | "git.localBranches"
                         | "git.commitDiff"
@@ -427,10 +465,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if (!worker.terminals.is_empty() || !worker.terminal_controls.is_empty())
                         && result["deviceScope"] == "runtime"
                     {
-                        result["capabilities"]
-                            .as_array_mut()
-                            .unwrap()
-                            .push(json!("terminal.readOnly.v1"));
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!("terminal.readOnly.v1"),
+                            json!("terminal.jsonStream.v1"),
+                        ]);
                     }
                     if !worker.terminal_controls.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]

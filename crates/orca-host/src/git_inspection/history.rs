@@ -186,3 +186,41 @@ pub(super) fn history(
     }
     Ok(result)
 }
+
+pub(super) fn refs(repo: &Repository, p: &Value) -> Answer {
+    let query = p
+        .get("query")
+        .map(|v| {
+            v.as_str()
+                .filter(|s| s.encode_utf16().count() <= 1000)
+                .ok_or(INVALID)
+        })
+        .transpose()?
+        .unwrap_or("")
+        .to_lowercase();
+    let mut rows = Vec::new();
+    for (i, reference) in repo.references().map_err(|_| BAD)?.enumerate() {
+        if i >= MAX_REFS {
+            return Err(LARGE);
+        }
+        let reference = reference.map_err(|_| BAD)?;
+        let id = reference.name().map_err(|_| BAD)?;
+        if reference.symbolic_target_bytes().is_some() || !id.to_lowercase().contains(&query) {
+            continue;
+        }
+        let Some((name, category)) = [
+            ("refs/heads/", "branches"),
+            ("refs/remotes/", "remote branches"),
+            ("refs/tags/", "tags"),
+        ]
+        .iter()
+        .find_map(|(prefix, group)| id.strip_prefix(prefix).map(|name| (name, group))) else {
+            continue;
+        };
+        if let Ok(commit) = reference.peel_to_commit() {
+            rows.push((id.to_owned(), json!({"id":id, "name":name, "category":category, "revision":commit.id().to_string()})));
+        }
+    }
+    rows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Ok(Value::Array(rows.into_iter().map(|(_, row)| row).collect()))
+}

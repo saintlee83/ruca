@@ -37,6 +37,49 @@ pub enum BotAction {
     },
     /// List the bot's named prompts.
     Prompts { id: Uuid },
+    /// Allow a source bot to hand a local saved task to one target bot.
+    AllowHandoff {
+        #[arg(long)]
+        from: Uuid,
+        #[arg(long)]
+        to: Uuid,
+    },
+    /// Remove a directed handoff grant.
+    RevokeHandoff {
+        #[arg(long)]
+        from: Uuid,
+        #[arg(long)]
+        to: Uuid,
+    },
+    /// List this sender's allowed target bot IDs.
+    HandoffTargets { id: Uuid },
+    /// Hand a target's saved task to it in a fresh conversation.
+    Send {
+        #[arg(long)]
+        from: Uuid,
+        #[arg(long)]
+        parent: Uuid,
+        #[arg(long)]
+        to: Uuid,
+        #[arg(long = "type", default_value = "handoff", value_parser = ["handoff"])]
+        purpose: String,
+        #[arg(long)]
+        saved: String,
+        /// Reuse the same UUID on every retry of this handoff.
+        #[arg(long)]
+        request_id: Uuid,
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Read a handoff receipt and its first turn's final answer.
+    Request { id: Uuid },
+    /// List recent handoff receipts for a parent task.
+    Requests {
+        #[arg(long)]
+        parent: Uuid,
+        #[arg(long, default_value_t = 25)]
+        limit: u16,
+    },
     /// Start a task in a new conversation. Read from stdin if both options are omitted.
     Run {
         id: Uuid,
@@ -170,6 +213,40 @@ fn calendar_expression(raw: String, time: Option<String>, day: Option<u8>) -> io
 pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
     let chats = store.chats()?;
     match action {
+        BotAction::AllowHandoff { from, to } => chats.allow_handoff(from, to)?,
+        BotAction::RevokeHandoff { from, to } => chats.revoke_handoff(from, to)?,
+        BotAction::HandoffTargets { id } => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.handoff_targets(id)?)?
+        ),
+        BotAction::Send {
+            from,
+            parent,
+            to,
+            purpose: _,
+            saved,
+            request_id,
+            wait,
+        } => {
+            let mut receipt =
+                chats.send_handoff(request_id, from, parent, to, &saved, &env::current_exe()?)?;
+            if wait && matches!(receipt.state.as_str(), "running" | "queued") {
+                let child = receipt.child_chat.parse().map_err(io::Error::other)?;
+                wait_turn(&chats, child, receipt.turn)?;
+                receipt = chats.handoff(request_id)?;
+            }
+            println!("{}", serde_json::to_string_pretty(&receipt)?);
+            if wait && receipt.state != "completed" {
+                return Err(io::Error::other("handoff did not complete"));
+            }
+        }
+        BotAction::Request { id } => {
+            println!("{}", serde_json::to_string_pretty(&chats.handoff(id)?)?)
+        }
+        BotAction::Requests { parent, limit } => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.handoffs(parent, limit)?)?
+        ),
         BotAction::Schedule {
             id,
             saved,

@@ -4,6 +4,12 @@ mod offer;
 pub mod relay;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod ssh;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod stdio_tunnel;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod terminal_follow;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod wsl;
 use anyhow::{Context, Result, anyhow, ensure};
 use futures_util::{SinkExt, StreamExt};
 pub use mobile::MobileProfile;
@@ -91,13 +97,34 @@ pub enum GitOperation {
     Status {
         ignored: bool,
     },
+    UpstreamStatus {
+        push_target: Option<(String, String)>,
+    },
+    CheckIgnored {
+        paths: Vec<String>,
+    },
     Branches,
+    Refs {
+        query: Option<String>,
+    },
+    BranchCompare {
+        base_ref: String,
+    },
+    CommitCompare {
+        commit: String,
+    },
     History {
         limit: Option<u16>,
         skip: Option<u32>,
         refs: Vec<String>,
         all: bool,
         token: Option<String>,
+    },
+    BranchDiff {
+        merge_base: String,
+        head: String,
+        path: String,
+        old_path: Option<String>,
     },
     CommitDiff {
         commit: String,
@@ -118,7 +145,31 @@ impl GitOperation {
                 p["includeIgnored"] = ignored.into();
                 "git.status"
             }
+            Self::UpstreamStatus { push_target } => {
+                if let Some((remote, branch)) = push_target {
+                    p["pushTarget"] = serde_json::json!({"remoteName":remote,"branchName":branch});
+                }
+                "git.upstreamStatus"
+            }
+            Self::CheckIgnored { paths } => {
+                p["paths"] = serde_json::json!(paths);
+                "git.checkIgnored"
+            }
             Self::Branches => "git.localBranches",
+            Self::Refs { query } => {
+                if let Some(query) = query {
+                    p["query"] = query.into();
+                }
+                "git.refs"
+            }
+            Self::BranchCompare { base_ref } => {
+                p["baseRef"] = base_ref.into();
+                "git.branchCompare"
+            }
+            Self::CommitCompare { commit } => {
+                p["commitId"] = commit.into();
+                "git.commitCompare"
+            }
             Self::History {
                 limit,
                 skip,
@@ -141,6 +192,19 @@ impl GitOperation {
                     p["historyToken"] = v.into();
                 }
                 "git.history"
+            }
+            Self::BranchDiff {
+                merge_base,
+                head,
+                path,
+                old_path,
+            } => {
+                p["compare"] = serde_json::json!({"mergeBase":merge_base,"headOid":head});
+                p["filePath"] = path.into();
+                if let Some(old_path) = old_path {
+                    p["oldPath"] = old_path.into();
+                }
+                "git.branchDiff"
             }
             Self::CommitDiff {
                 commit,

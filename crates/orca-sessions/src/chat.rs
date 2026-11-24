@@ -1,5 +1,6 @@
 //! User-initiated local provider turns. A resumed turn uses the provider's own native thread ID.
 pub mod bots;
+pub mod delegation;
 pub mod events;
 pub mod import;
 mod opencode;
@@ -122,6 +123,11 @@ impl Store {
           CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY, cwd BLOB NOT NULL, provider TEXT NOT NULL, role TEXT NOT NULL, created INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS bot_prompts(bot TEXT NOT NULL,name TEXT NOT NULL,prompt TEXT NOT NULL,PRIMARY KEY(bot,name));
           CREATE TABLE IF NOT EXISTS bot_work(chat TEXT PRIMARY KEY,bot TEXT NOT NULL,title TEXT NOT NULL,created INTEGER NOT NULL,error TEXT);
+          CREATE TABLE IF NOT EXISTS bot_handoff_grants(sender TEXT NOT NULL,target TEXT NOT NULL,generation TEXT NOT NULL,
+              PRIMARY KEY(sender,target),CHECK(sender!=target));
+          CREATE TABLE IF NOT EXISTS bot_handoffs(id TEXT PRIMARY KEY,sender TEXT NOT NULL,target TEXT NOT NULL,grant_generation TEXT NOT NULL,
+              parent TEXT NOT NULL,child TEXT NOT NULL UNIQUE,turn INTEGER NOT NULL UNIQUE,saved TEXT NOT NULL);
+          CREATE INDEX IF NOT EXISTS bot_handoffs_parent ON bot_handoffs(parent,turn);
           CREATE TABLE IF NOT EXISTS scheduled_work(schedule TEXT NOT NULL,slot INTEGER NOT NULL,chat TEXT NOT NULL UNIQUE,PRIMARY KEY(schedule,slot));
           CREATE TABLE IF NOT EXISTS bot_event_triggers(id TEXT PRIMARY KEY,bot TEXT NOT NULL,name TEXT NOT NULL,prompt TEXT NOT NULL,
               source TEXT NOT NULL,event TEXT NOT NULL,subject TEXT,enabled INTEGER NOT NULL,created INTEGER NOT NULL);
@@ -331,14 +337,25 @@ impl Chats {
             ));
         }
         let n = self.db.last_insert_rowid() as u64;
+        self.start_provider_turn(sid, &info.cwd, info.provider, &worker)?;
+        Ok(n)
+    }
+
+    fn start_provider_turn(
+        &self,
+        sid: Uuid,
+        cwd: &Path,
+        provider: Provider,
+        worker: &Path,
+    ) -> io::Result<()> {
         let args = [
             worker.as_os_str().to_owned(),
             TURN_WORKER.into(),
             sid.to_string().into(),
         ];
-        if let Err(err) =
-            self.store
-                .start_as(sid, &info.cwd, &args, &worker, Some(info.provider.name()))
+        if let Err(err) = self
+            .store
+            .start_as(sid, cwd, &args, worker, Some(provider.name()))
         {
             self.db
                 .execute(
@@ -348,7 +365,7 @@ impl Chats {
                 .map_err(db_err)?;
             return Err(err);
         }
-        Ok(n)
+        Ok(())
     }
 }
 
@@ -405,7 +422,11 @@ pub(super) fn run_turn_if_requested() -> bool {
 
 impl Chats {
     fn run_provider(&self, sid: Uuid) -> io::Result<()> {
-        let (id,prompt,previous):(String,String,Option<String>)=self.db.query_row("SELECT chat,prompt,thread FROM turns JOIN chats ON chats.id=turns.chat WHERE session=?",[sid.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(db_err)?;
+        let (id, prompt, previous, handoff): (String, String, Option<String>, bool) = self.db.query_row(
+            "SELECT chat,prompt,thread,EXISTS(SELECT 1 FROM bot_handoffs WHERE turn=turns.number)
+             FROM turns JOIN chats ON chats.id=turns.chat WHERE session=?",
+            [sid.to_string()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
+        ).map_err(db_err)?;
         let info = self.info(id.parse().map_err(io::Error::other)?)?;
         let prompt = if previous.is_none() {
             self.bot_context(&id, prompt)?
@@ -415,6 +436,9 @@ impl Chats {
         let provider = info.provider;
         let exe = provider.executable()?;
         let mut cmd = Command::new(&exe);
+        if handoff {
+            delegation::provider_environment(&mut cmd);
+        }
         cmd.current_dir(&info.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

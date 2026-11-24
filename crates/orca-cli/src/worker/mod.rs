@@ -1,4 +1,5 @@
 mod engine;
+mod package;
 
 use clap::Subcommand;
 use orca_workspace::{
@@ -17,7 +18,7 @@ use std::{
 
 #[derive(Subcommand)]
 pub enum Action {
-    /// Snapshot a local v2 worker manifest and its self-contained ECMAScript module.
+    /// Snapshot a local v2 worker manifest and its package-local ECMAScript modules.
     Install {
         #[arg(long)]
         path: PathBuf,
@@ -26,6 +27,9 @@ pub enum Action {
     /// Show a worker's declared commands, events and capabilities.
     Show {
         plugin: String,
+        /// Show the installed snapshot ID and module count.
+        #[arg(long)]
+        snapshot: bool,
     },
     /// Invoke one command declared by this plugin.
     Run {
@@ -146,26 +150,55 @@ fn database(profile: &Path) -> io::Result<Connection> {
     .map_err(io::Error::other)?;
     db.busy_timeout(Duration::from_secs(5))
         .map_err(io::Error::other)?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS workers (id TEXT PRIMARY KEY, origin TEXT NOT NULL, manifest TEXT NOT NULL, source TEXT NOT NULL, state TEXT NOT NULL DEFAULT '{}')").map_err(io::Error::other)?;
+    db.execute_batch("PRAGMA foreign_keys=ON;
+        CREATE TABLE IF NOT EXISTS workers (id TEXT PRIMARY KEY, origin TEXT NOT NULL, manifest TEXT NOT NULL, source TEXT NOT NULL, state TEXT NOT NULL DEFAULT '{}');
+        CREATE TABLE IF NOT EXISTS worker_packages (
+            worker_id TEXT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE,
+            format INTEGER NOT NULL CHECK(format=1), snapshot_id TEXT NOT NULL, dependencies TEXT NOT NULL
+        );").map_err(io::Error::other)?;
     Ok(db)
 }
 
-fn install(db: &Connection, path: &Path) -> io::Result<Value> {
-    let path = canonical_path(path)?;
+fn install(db: &mut Connection, path: &Path) -> io::Result<Value> {
+    let (path, folder) = PluginFolder::open_worker(path)?;
     let origin = path
         .to_str()
         .ok_or_else(|| invalid("Worker directory must be UTF-8"))?;
-    let folder = PluginFolder::open(&path)?;
-    let raw = folder.json("orca-plugin.json")?;
+    let raw = folder.worker_manifest()?;
     let id = plugin_key(&raw)?;
     let manifest = Manifest::parse(&raw)?;
-    let source = String::from_utf8(folder.read(&manifest.main)?)
-        .map_err(|_| invalid("Worker module must be UTF-8"))?;
-    let changed=db.execute("INSERT INTO workers(id,origin,manifest,source) VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET manifest=excluded.manifest,source=excluded.source WHERE workers.origin=excluded.origin",params![id,origin,raw.to_string(),source]).map_err(io::Error::other)?;
+    let mut sources = folder.worker_sources()?;
+    let main = package::entry(&manifest.main, &sources)?;
+    engine::validate(main, &sources)?;
+    let raw = raw.to_string();
+    let snapshot = package::snapshot_id(&raw, &sources);
+    let count = sources.len();
+    let source = sources.remove(main).unwrap();
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(io::Error::other)?;
+    let changed = tx
+        .execute(
+            "INSERT INTO workers(id,origin,manifest,source) VALUES(?1,?2,?3,?4)
+         ON CONFLICT(id) DO UPDATE SET manifest=excluded.manifest,source=excluded.source
+         WHERE workers.origin=excluded.origin",
+            params![id, origin, raw, source],
+        )
+        .map_err(io::Error::other)?;
     if changed == 0 {
         return Err(invalid("This worker ID belongs to another directory"));
     }
-    Ok(json!({"id":id,"name":manifest.name,"version":manifest.version}))
+    tx.execute(
+        "INSERT INTO worker_packages(worker_id,format,snapshot_id,dependencies) VALUES(?1,1,?2,?3)
+         ON CONFLICT(worker_id) DO UPDATE SET format=1,snapshot_id=excluded.snapshot_id,
+         dependencies=excluded.dependencies",
+        params![id, snapshot, serde_json::to_string(&sources)?],
+    )
+    .map_err(io::Error::other)?;
+    tx.commit().map_err(io::Error::other)?;
+    Ok(
+        json!({"id":id,"name":manifest.name,"version":manifest.version,"snapshotId":snapshot,"moduleCount":count}),
+    )
 }
 
 fn catalog(store: &Store) -> io::Result<(Value, Value)> {
@@ -227,6 +260,33 @@ fn invoke(
         .map_err(io::Error::other)?
         .ok_or_else(|| invalid("Unknown worker"))?;
     let m = Manifest::parse(&serde_json::from_str(&raw)?)?;
+    let package: Option<(i64, String, String)> = tx
+        .query_row(
+            "SELECT format,snapshot_id,dependencies FROM worker_packages WHERE worker_id=?1",
+            [plugin],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(io::Error::other)?;
+    let (main, sources) = if let Some((version, snapshot, dependencies)) = package {
+        if version != 1 {
+            return Err(invalid("Unsupported worker package format"));
+        }
+        let mut sources: package::Sources = serde_json::from_str(&dependencies)?;
+        let path = m.main.strip_prefix("./").unwrap_or(&m.main);
+        sources.insert(path.to_owned(), source);
+        let main = package::entry(&m.main, &sources)?;
+        if package::snapshot_id(&raw, &sources) != snapshot {
+            return Err(invalid("Worker package snapshot checksum mismatch"));
+        }
+        (main, sources)
+    } else {
+        // Original databases stored only the entry, compiled under this virtual name.
+        (
+            "worker.mjs",
+            package::Sources::from([("worker.mjs".into(), source)]),
+        )
+    };
     let commands: Vec<_> = m
         .contributes
         .commands
@@ -261,7 +321,8 @@ fn invoke(
         json!({})
     };
     let reply = engine::run(
-        &source,
+        main,
+        &sources,
         &json!({"commands":commands,"events":events,"capabilities":caps,"projects":projects,"workspaces":workspaces,"state":state,"kind":kind,"name":name,"args":args}),
     )?;
     let result = reply
@@ -338,7 +399,7 @@ pub fn workspace_created(
 pub fn run(store: &Store, action: Action, json_output: bool) -> io::Result<()> {
     let mut db = database(store.profile_dir())?;
     let result = match action {
-        Action::Install { path } => install(&db, &path)?,
+        Action::Install { path } => install(&mut db, &path)?,
         Action::List => {
             let mut q = db
                 .prepare("SELECT id FROM workers ORDER BY id")
@@ -350,7 +411,26 @@ pub fn run(store: &Store, action: Action, json_output: bool) -> io::Result<()> {
                 .map_err(io::Error::other)?;
             json!(ids)
         }
-        Action::Show { plugin } => {
+        Action::Show {
+            plugin,
+            snapshot: true,
+        } => {
+            let (id, count): (Option<String>, usize) = db
+                .query_row(
+                    "SELECT p.snapshot_id, 1 + (SELECT count(*) FROM json_each(p.dependencies))
+                 FROM workers w LEFT JOIN worker_packages p ON p.worker_id=w.id WHERE w.id=?1",
+                    [&plugin],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(io::Error::other)?
+                .ok_or_else(|| invalid("Unknown worker"))?;
+            json!({"id":plugin,"snapshotId":id,"moduleCount":count})
+        }
+        Action::Show {
+            plugin,
+            snapshot: false,
+        } => {
             let raw: String = db
                 .query_row("SELECT manifest FROM workers WHERE id=?1", [plugin], |r| {
                     r.get(0)

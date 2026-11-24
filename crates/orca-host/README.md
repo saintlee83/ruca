@@ -130,8 +130,15 @@ Start the host with `--share-git WORKTREE` for each registered active Git worktr
 ```sh
 orca-host --pairing-file /private/git.link --share-git /projects/example
 orca-remote git-status --worktree /projects/example --pairing-file /private/git.link
+orca-remote git-upstream-status --worktree /projects/example --push-remote origin --push-branch main --pairing-file /private/git.link
+orca-remote git-check-ignored --worktree /projects/example --path target/cache.bin --path src/main.rs --pairing-file /private/git.link
 orca-remote git-history --worktree /projects/example --limit 20 --pairing-file /private/git.link
 orca-remote git-branches --worktree /projects/example --pairing-file /private/git.link
+orca-remote git-refs --worktree /projects/example --query origin --pairing-file /private/git.link
+orca-remote git-branch-compare --worktree /projects/example --base-ref origin/main --pairing-file /private/git.link
+orca-remote git-commit-compare --worktree /projects/example --commit "$commit" --pairing-file /private/git.link
+orca-remote git-branch-diff --worktree /projects/example --merge-base "$merge_base" --head "$head_oid" \
+    --path src/main.rs --pairing-file /private/git.link
 orca-remote git-commit-diff --worktree /projects/example --commit "$commit" --parent "$parent" \
     --path src/main.rs --pairing-file /private/git.link
 orca-remote git-blame --worktree /projects/example --path src/main.rs --pairing-file /private/git.link
@@ -140,9 +147,51 @@ orca-remote git-blame --worktree /projects/example --path src/main.rs --pairing-
 | Upstream RPC | Rust host contract |
 | --- | --- |
 | `git.status` | Returns staged, unstaged, untracked and unresolved conflict entries, branch/HEAD, and counts against the locally known upstream. `--ignored` adds ignored paths. The limit is 2,000 rows. Line statistics and submodule-internal changes are outside this view. |
+| `git.upstreamStatus` | Returns ahead/behind counts for the configured upstream or explicit `pushTarget` (`--push-remote` and `--push-branch`). Resolves local upstream branches, the same-name origin publish branch, URL-mapped remotes and configured push targets without a tracking ref. Diverged histories may include `behindCommitsArePatchEquivalent` for up to 32 commits, 64 paths per commit and 4 MiB of ordinary text blobs. Merges, binary content and larger histories omit that optional field. |
+| `git.checkIgnored` | Returns the ignored members of up to 2,000 relative paths in input order. Repeat `--path` for each name. Tracked files and directories, submodule contents and paths inside other registered projects are excluded. |
 | `git.history` | Returns commit IDs, parents, author, message, timestamp and pagination fields. Select HEAD, `--all`, or repeat `--ref` with a full local/remote/tag ref, simple local branch or SHA-1. Use `--skip` and the previous `--token` to keep the original commit tips as branches move. Each grant retains 32 snapshots. Unknown tokens return `historyChanged`. Pages contain 1–200 commits with a maximum skip of 10,000. Branch-only/base comparisons and per-commit statistics are outside this view. |
 | `git.localBranches` | Returns the current branch, local names and commit times in epoch milliseconds. The current branch is listed first. The optional map of other worktree paths is omitted. Up to 1,000 refs. |
+| `git.refs` | Searches branch, remote-tracking and tag names case-insensitively. Returns the full ref, short name, category and peeled commit. Symbolic refs and tags pointing at non-commit objects are omitted. The host examines up to 1,000 refs and omits private checkout paths. |
+| `git.branchCompare`, `git.commitCompare` | Returns merge base, ahead/behind counts and changed paths for a branch, or changes against a commit’s first parent (empty tree for the initial commit). Up to 2,000 changed paths. Text line counts are optional for blobs above 256 KiB or a comparison above 8 MiB. Those larger comparisons detect exact-content renames. |
+| `git.branchDiff` | Reads before/after contents using the merge-base and HEAD IDs returned by `git.branchCompare`. Both revisions are pinned even if a branch subsequently moves. Supply `--old-path` for renames. |
 | `git.commitDiff` | Compares the committed blob at `--path` with the same path or `--old-path` in an explicit parent commit. Omit the parent for an empty original side. Returns UTF-8 content or binary/size flags. Binary previews and text conversion are excluded. |
 | `git.blame` | Returns the committed HEAD text, attribution commits and flat line-range triples. `--known-head` supports unchanged replies, including shallow HEAD markers. Large blobs or more than 2,000 attribution hunks return `too-large`. |
 
 Git data is read in-process through libgit2. The host registers no external diff drivers or filters and never fetches on behalf of a reader. Each blob is limited to 256 KiB and each response to 1 MiB of JSON. The grant supports SHA-1 repositories with a local `.git` directory, including normal linked worktrees, and requires a self-contained object database. The host pins the filesystem identities of the worktree and its Git directories and rechecks registration, archive state and repository identity. Mobile pairings keep their existing permissions.
+
+## Live terminal output
+
+Start the host with `--share-terminals WORKTREE` (or the existing `--control-terminals` permission) and take the terminal ID from `orca-remote terminals`. The following command prints one JSON object per line until the PTY exits. It emits an initial screen and scrollback, raw output chunks and a final `end` event. JSON encoding preserves terminal control bytes as data. Direct, SSH and WSL connections use the same protocol.
+
+```sh
+orca-remote terminal-follow TERMINAL_UUID --pairing-file /private/runtime.link
+```
+
+`terminal.subscribe` and `terminal.unsubscribe` use request IDs scoped to their authenticated connection. Up to four desktop JSON subscriptions share a socket. Output is paged at 32 KiB. A subscriber that falls behind the retained journal gets a fresh snapshot. The host rechecks the active worktree and terminal's launch directory on every read. Closing the client releases its subscriptions. Binary multiplexing, mobile leases, viewport claims and cross-connection resume require further protocol support.
+
+## Local WSL distributions
+
+On Windows, `orca-remote wsl-list` reads the current user's WSL registrations from `HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss`. It prints each user distribution's name, registration UUID, and WSL version if recorded. Listing starts no distribution. An explicit `--wsl <name>` query can start the selected distribution. Docker Desktop's internal distributions are excluded.
+
+Install the matching Linux `orca-remote` binary at `/usr/local/bin/orca-remote` inside the distribution. Register projects and start the paired host there. For instance, from the guest shell:
+
+```sh
+sudo install -m 0755 ./orca-remote /usr/local/bin/orca-remote
+mkdir -p -m 700 "$HOME/.orca-rust-host"
+orca repo add --path "$HOME/projects/demo"
+orca-host --listen 127.0.0.1:47329 --identity-file "$HOME/.orca-rust-host/host.db" \
+  --pairing-file "$HOME/.orca-rust-host/desktop.link" --share-files "$HOME/projects/demo"
+```
+
+In PowerShell, choose a Windows file containing the desktop/runtime link or provide its explicit guest UNC path. The following example uses a distribution named `Ubuntu` and a Linux user named `alex`:
+
+```powershell
+orca-remote.exe wsl-list
+$link = '\\wsl.localhost\Ubuntu\home\alex\.orca-rust-host\desktop.link'
+orca-remote.exe --wsl Ubuntu --pairing-file $link status
+orca-remote.exe --wsl Ubuntu --pairing-file $link read-file --worktree '/home/alex/projects/demo' --path 'docs/design notes.md'
+```
+
+A redirected stdin stream is also accepted. Interactive terminal input is refused for this route. The Windows client launches the system `wsl.exe` with `--distribution <registered name> --exec /usr/local/bin/orca-remote wsl-stdio <loopback socket>`. The Windows client authenticates the host's pinned key before sending its credential through the encrypted connection. The executable arguments contain only the distribution, fixed guest command, and loopback socket. Use Linux catalog paths for worktrees and project files. A local `write-file --input` path is read by the Windows client. Direct runtime scopes, per-worktree grants, conflict checks and terminal permissions apply inside the guest.
+
+After the access link is read, a one-shot query has a 20-second deadline. The guest bridge handles one loopback connection, with a one-hour lifetime and a 512 MiB limit per direction. This CLI path requires an owner-installed guest client and an active host listener. Upstream WSL agent provisioning, daemon supervision, account routing, UNC project migration and distribution lifecycle management remain separate features. The Linux guest bridge was tested over real binary pipes. Paired protocol tests used a substitute for `wsl.exe`. The Windows x64 binary under Wine also read an isolated Lxss registry and invoked a System32 test executable with the expected six arguments. A native Windows installation with WSL was unavailable for an end-to-end test.

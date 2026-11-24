@@ -22,9 +22,22 @@ struct Cli {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     #[arg(long, global = true, conflicts_with = "relay_mobile")]
     ssh: Option<String>,
+    /// Inspect a loopback runtime in a registered local WSL distribution from Windows.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[arg(long, global = true, conflicts_with_all = ["ssh","relay_mobile"])]
+    wsl: Option<String>,
 }
 #[derive(Subcommand)]
 enum Action {
+    /// List the current Windows account's registered WSL distributions.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    WslList,
+    /// Internal guest-side stdio bridge for the Windows WSL client.
+    #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
+    #[command(hide = true)]
+    WslStdio {
+        target: String,
+    },
     Status,
     Repositories,
     Worktrees,
@@ -37,6 +50,43 @@ enum Action {
         worktree: String,
         #[arg(long)]
         ignored: bool,
+    },
+    /// Compare HEAD to its locally known upstream or the specified remote-tracking branch.
+    GitUpstreamStatus {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long, requires = "push_branch")]
+        push_remote: Option<String>,
+        #[arg(long, requires = "push_remote")]
+        push_branch: Option<String>,
+    },
+    /// Return ignored untracked paths from the given worktree-relative names.
+    GitCheckIgnored {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long = "path", allow_hyphen_values = true)]
+        paths: Vec<String>,
+    },
+    /// Search local branches, remote-tracking refs and commit tags.
+    GitRefs {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        query: Option<String>,
+    },
+    /// Compare the shared branch's HEAD with its merge base.
+    GitBranchCompare {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        base_ref: String,
+    },
+    /// List files changed by a commit relative to its first parent.
+    GitCommitCompare {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        commit: String,
     },
     GitBranches {
         #[arg(long)]
@@ -55,6 +105,19 @@ enum Action {
         all: bool,
         #[arg(long)]
         token: Option<String>,
+    },
+    /// Read a file on both sides of a pinned branch comparison.
+    GitBranchDiff {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        merge_base: String,
+        #[arg(long)]
+        head: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        old_path: Option<String>,
     },
     GitCommitDiff {
         #[arg(long)]
@@ -90,6 +153,11 @@ enum Action {
         limit: Option<u16>,
         #[arg(long)]
         preview: bool,
+    },
+    /// Follow scrollback and live terminal bytes until exit, emitting one JSON event per line.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    TerminalFollow {
+        terminal: uuid::Uuid,
     },
     /// Show the session state, title and most recent screen preview.
     TerminalShow {
@@ -188,7 +256,34 @@ async fn main() {
 }
 
 async fn run(cli: Cli) -> Result<bool> {
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if let Action::WslList = cli.query {
+        anyhow::ensure!(
+            cli.ssh.is_none() && cli.wsl.is_none() && !cli.relay_mobile,
+            "wsl-list reads local Windows registrations"
+        );
+        serde_json::to_writer_pretty(io::stdout().lock(), &orca_remote::wsl::distributions()?)?;
+        println!();
+        return Ok(true);
+    }
+    #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
+    if let Action::WslStdio { target } = &cli.query {
+        // A closed peer can leave Tokio's blocking stdin reader waiting. The bridge is a
+        // dedicated subprocess, so exit immediately after flushing its final bytes.
+        let result = orca_remote::wsl::guest_stdio(target).await;
+        std::process::exit(if result.is_ok() { 0 } else { 1 });
+    }
+    #[cfg(not(any(windows, target_os = "ios", target_os = "android")))]
+    anyhow::ensure!(cli.wsl.is_none(), "Local WSL access requires Windows");
     let pairing_stdin = cli.pairing_file == std::path::Path::new("-");
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if cli.wsl.is_some() && pairing_stdin {
+        use std::io::IsTerminal;
+        anyhow::ensure!(
+            !io::stdin().is_terminal(),
+            "Use --pairing-file or redirect the runtime access link through stdin for WSL"
+        );
+    }
     let reader: Box<dyn Read> = if pairing_stdin {
         Box::new(io::stdin().lock())
     } else {
@@ -196,6 +291,34 @@ async fn run(cli: Cli) -> Result<bool> {
     };
     use orca_remote::GitOperation;
     let request = match cli.query {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::WslList => unreachable!(),
+        #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
+        Action::WslStdio { .. } => unreachable!(),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::TerminalFollow { terminal } => {
+            use orca_remote::terminal_follow::{Route, follow};
+            use std::io::Write;
+            anyhow::ensure!(
+                !cli.relay_mobile,
+                "Terminal output requires a runtime pairing"
+            );
+            let route = if let Some(alias) = cli.ssh.as_deref() {
+                Route::Ssh(alias)
+            } else if let Some(distro) = cli.wsl.as_deref() {
+                Route::Wsl(distro)
+            } else {
+                Route::Direct
+            };
+            let mut output = io::stdout().lock();
+            follow(Offer::read(reader)?, route, terminal, |event| {
+                writeln!(output, "{event}")?;
+                output.flush()?;
+                Ok(())
+            })
+            .await?;
+            return Ok(true);
+        }
         Action::Status => Query::Status.into(),
         Action::Repositories => Query::Repositories.into(),
         Action::Worktrees => Query::Worktrees.into(),
@@ -205,6 +328,32 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::GitStatus { worktree, ignored } => RuntimeRequest::Git {
             worktree,
             operation: GitOperation::Status { ignored },
+        },
+        Action::GitUpstreamStatus {
+            worktree,
+            push_remote,
+            push_branch,
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::UpstreamStatus {
+                push_target: push_remote.zip(push_branch),
+            },
+        },
+        Action::GitCheckIgnored { worktree, paths } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::CheckIgnored { paths },
+        },
+        Action::GitRefs { worktree, query } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::Refs { query },
+        },
+        Action::GitBranchCompare { worktree, base_ref } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::BranchCompare { base_ref },
+        },
+        Action::GitCommitCompare { worktree, commit } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::CommitCompare { commit },
         },
         Action::GitBranches { worktree } => RuntimeRequest::Git {
             worktree,
@@ -225,6 +374,21 @@ async fn run(cli: Cli) -> Result<bool> {
                 refs,
                 all,
                 token,
+            },
+        },
+        Action::GitBranchDiff {
+            worktree,
+            merge_base,
+            head,
+            path,
+            old_path,
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::BranchDiff {
+                merge_base,
+                head,
+                path,
+                old_path,
             },
         },
         Action::GitCommitDiff {
@@ -380,9 +544,14 @@ async fn run(cli: Cli) -> Result<bool> {
         let offer = Offer::read(reader)?;
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
-            match cli.ssh {
-                Some(alias) => orca_remote::ssh::inspect_via_ssh(&alias, offer, request).await?,
-                None => inspect(offer, request).await?,
+            match (cli.ssh, cli.wsl) {
+                (Some(alias), _) => {
+                    orca_remote::ssh::inspect_via_ssh(&alias, offer, request).await?
+                }
+                (_, Some(distro)) => {
+                    orca_remote::wsl::inspect_via_wsl(&distro, offer, request).await?
+                }
+                _ => inspect(offer, request).await?,
             }
         }
         #[cfg(any(target_os = "ios", target_os = "android"))]

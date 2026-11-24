@@ -61,10 +61,11 @@ fn repository(path: &Path) -> io::Result<String> {
     Ok(format!("{}/pulls", repository_url(path)?))
 }
 
-fn token() -> Option<String> {
-    ["GH_TOKEN", "GITHUB_TOKEN"]
-        .iter()
-        .find_map(|name| std::env::var(name).ok().filter(|s| !s.is_empty()))
+fn token() -> io::Result<Option<String>> {
+    crate::accounts::token(
+        crate::accounts::Service::Github,
+        &["GH_TOKEN", "GITHUB_TOKEN"],
+    )
 }
 
 fn request(
@@ -126,7 +127,7 @@ pub fn pulls(path: &Path) -> io::Result<Vec<PullRequest>> {
         "?state=open&per_page=100",
         "application/vnd.github+json",
         None,
-        token().as_deref(),
+        token()?.as_deref(),
     )?)?;
     Ok(rows
         .into_iter()
@@ -150,7 +151,7 @@ pub fn pull_diff(path: &Path, number: u64) -> io::Result<crate::Changes> {
         &format!("/{number}"),
         "application/vnd.github.diff",
         None,
-        token().as_deref(),
+        token()?.as_deref(),
     )?;
     let mut data = Vec::new();
     const LIMIT: usize = 256 * 1024;
@@ -299,7 +300,7 @@ pub fn review(path: &Path, number: u64, action: ReviewAction<'_>) -> io::Result<
         &suffix,
         "application/vnd.github+json",
         data,
-        token().as_deref(),
+        token()?.as_deref(),
     )?)
 }
 
@@ -429,7 +430,7 @@ impl PullAction<'_> {
     }
 }
 pub fn pull_action(path: &Path, action: PullAction<'_>) -> io::Result<Value> {
-    action.send(&repository(path)?, token().as_deref())
+    action.send(&repository(path)?, token()?.as_deref())
 }
 
 #[cfg(test)]

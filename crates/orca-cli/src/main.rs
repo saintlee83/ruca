@@ -1,3 +1,4 @@
+mod account;
 mod body;
 mod git;
 mod gitlab;
@@ -36,6 +37,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Select named GitHub, GitLab, Linear or Jira credential environments.
+    #[command(subcommand)]
+    Account(account::Action),
     /// Import existing projects, folders, and on-disk worktree archive flags.
     #[command(subcommand)]
     Profile(ProfileAction),
@@ -52,7 +56,7 @@ enum Command {
     Gitlab(gitlab::Gitlab),
     /// Read and update issues on the configured Jira Cloud site.
     Jira(jira::Options),
-    /// Work with the Linear account selected by LINEAR_API_KEY.
+    /// Work with issues and teams in the selected Linear account.
     #[command(subcommand)]
     Linear(linear::Action),
     /// Manage local v2 theme packs and headless worker plugins.
@@ -377,6 +381,7 @@ fn run(cli: Cli) -> io::Result<i32> {
         orca_terminal::run_foreground(&resolve_workspace(&store, worktree)?.1.path, argv)
     };
     match cli.command {
+        Command::Account(action) => account::run(&store, action, cli.json)?,
         Command::Profile(ProfileAction::Import { file }) => {
             let data = store.import_profile(io::BufReader::new(std::fs::File::open(file)?))?;
             let summary = format!(

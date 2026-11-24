@@ -111,9 +111,7 @@ impl GitLab {
             .unwrap()
             .pop_if_empty()
             .push(project);
-        let token = std::env::var("GITLAB_TOKEN")
-            .ok()
-            .filter(|s| !s.is_empty())
+        let token = crate::accounts::token(crate::accounts::Service::Gitlab, &["GITLAB_TOKEN"])?
             .map(|s| {
                 let mut v = HeaderValue::from_str(&s)
                     .map_err(|_| invalid("Invalid GITLAB_TOKEN header"))?;

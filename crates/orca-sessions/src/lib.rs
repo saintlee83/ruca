@@ -412,6 +412,24 @@ impl Session {
         Ok((first, data, completed))
     }
 
+    /// Read a bounded journal page. Return its real start and the last published position
+    /// from the same SQLite snapshot so a reader can detect retention gaps or catch up.
+    pub fn output_page(&self, after: u64, limit: usize) -> io::Result<(u64, Vec<u8>, u64)> {
+        let tx = self.db.unchecked_transaction().map_err(db_err)?;
+        let (first, end): (u64, u64) = tx
+            .query_row(
+                "SELECT coalesce((SELECT end-length(data) FROM output ORDER BY end LIMIT 1),0),
+                    coalesce((SELECT max(end) FROM output),0)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(db_err)?;
+        let start = after.max(first);
+        let (_, bytes) = self.output_between(start, start.saturating_add(limit as u64))?;
+        tx.commit().map_err(db_err)?;
+        Ok((start, bytes, end))
+    }
+
     /// (First retained byte offset, bytes) for journal positions in [after, through).
     pub fn output_between(&self, after: u64, through: u64) -> io::Result<(u64, Vec<u8>)> {
         let mut result = Vec::new();

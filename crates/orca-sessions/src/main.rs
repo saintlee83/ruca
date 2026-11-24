@@ -1,5 +1,8 @@
 mod bot_cli;
 mod github_webhook;
+mod linear_webhook;
+mod slack_webhook;
+mod webhook;
 use clap::{Parser, Subcommand};
 #[cfg(windows)]
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -23,6 +26,10 @@ struct Cli {
 enum Action {
     /// Admit signed GitHub deliveries for one local event trigger.
     GithubWebhook(github_webhook::Args),
+    /// Admit signed Slack Events API callbacks for one local event trigger.
+    SlackWebhook(slack_webhook::Args),
+    /// Admit signed Linear webhooks for one local event trigger.
+    LinearWebhook(linear_webhook::Args),
     /// Dispatch due schedules and queued bot events in this terminal. --once processes one batch and exits.
     Scheduler {
         #[arg(long)]
@@ -200,6 +207,8 @@ fn run(cli: Cli) -> io::Result<()> {
     let store = Store::open_default()?;
     match cli.action {
         Action::GithubWebhook(args) => github_webhook::run(store, args)?,
+        Action::SlackWebhook(args) => slack_webhook::run(store, args)?,
+        Action::LinearWebhook(args) => linear_webhook::run(store, args)?,
         Action::Scheduler { once } => {
             let chats = store.chats()?;
             let exe = env::current_exe()?;

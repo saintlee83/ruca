@@ -30,12 +30,13 @@ pub struct Linear {
 }
 impl Linear {
     pub fn from_env() -> io::Result<Self> {
-        let token = std::env::var("LINEAR_API_KEY").map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Set LINEAR_API_KEY for this account",
-            )
-        })?;
+        let token = crate::accounts::token(crate::accounts::Service::Linear, &["LINEAR_API_KEY"])?
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Set LINEAR_API_KEY for this account",
+                )
+            })?;
         Self::new(&token)
     }
     fn new(token: &str) -> io::Result<Self> {

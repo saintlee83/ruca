@@ -1,3 +1,4 @@
+pub mod accounts;
 mod api;
 mod changes;
 mod environments;
@@ -68,6 +69,8 @@ struct Catalog {
     appearance: Appearance,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     environments: BTreeMap<String, Environment>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    accounts: BTreeMap<accounts::Service, accounts::Accounts>,
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -122,6 +125,7 @@ impl Store {
                     archived: BTreeMap::new(),
                     appearance: Appearance::default(),
                     environments: BTreeMap::new(),
+                    accounts: BTreeMap::new(),
                 });
             }
             Err(e) => return Err(e),

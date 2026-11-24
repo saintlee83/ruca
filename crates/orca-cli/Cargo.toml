@@ -10,7 +10,8 @@ name = "orca"
 path = "src/main.rs"
 
 [dependencies]
-rquickjs = "0.14"
+rquickjs = { version = "0.14", features = ["loader"] }
+sha2 = "0.10"
 rusqlite.workspace = true
 orca-remote = { path = "../orca-remote" }
 tokio = { version = "1", features = ["rt", "net", "time"] }

@@ -922,3 +922,218 @@ async fn paired_control_is_bound_to_the_original_live_pty_and_replays_once() -> 
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn live_terminal_sends_one_snapshot_deltas_and_end_and_rechecks_the_grant() -> Result<()> {
+    use orca_remote::terminal_follow::{Route, follow};
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    let root = tmp.path().join("work");
+    fs::create_dir(&home)?;
+    fs::create_dir(&root)?;
+    let store = Store::new(home.clone());
+    store.add_as(&root, ProjectKind::Folder)?;
+    let sessions = orca_sessions::Store::at(&home)?;
+    let worker = std::env::current_exe()?;
+    let start_session = || {
+        sessions.start(&root,&["/bin/sh".into(),"-c".into(),
+        "stty -echo; printf 'initial-only\\n'; IFS= read -r line; printf '두번째:%s\\n' \"$line\"".into()],&worker)
+    };
+    let mut terminal = start_session()?;
+    let wait_ready = |s: &orca_sessions::Session| -> Result<()> {
+        let end = Instant::now() + Duration::from_secs(6);
+        while !String::from_utf8_lossy(&s.screen()?.bytes).contains("initial-only") {
+            anyhow::ensure!(Instant::now() < end, "PTY never published its first screen");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        Ok(())
+    };
+    wait_ready(&terminal)?;
+    let pairing = home.join("runtime.link");
+    let mobile = home.join("mobile.link");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &pairing,
+        Some(&mobile),
+        false,
+        &[("--share-terminals", &root)],
+    )?;
+    let mut stages = Vec::new();
+    let mut chunks = String::new();
+    let id = terminal.id();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        follow(Offer::read_file(&pairing)?, Route::Direct, id, |event| {
+            let kind = event["type"].as_str().unwrap();
+            stages.push(kind.to_owned());
+            match kind {
+                "scrollback" => {
+                    assert!(
+                        event["lines"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|v| v == "initial-only")
+                    );
+                    terminal.send(b"the result\n")?;
+                }
+                "data" => chunks.push_str(event["chunk"].as_str().unwrap()),
+                "end" => (),
+                _ => anyhow::bail!("unexpected terminal event"),
+            }
+            Ok(())
+        }),
+    )
+    .await??;
+    assert_eq!(stages.first().unwrap(), "scrollback");
+    assert_eq!(stages.last().unwrap(), "end");
+    assert!(!chunks.contains("initial-only"));
+    assert_eq!(chunks.matches("두번째:the result").count(), 1);
+    // The invitation's scope hint may be edited; the host checks the actual credential.
+    let mobile = fs::read_to_string(mobile)?;
+    let mut hint: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD.decode(mobile.trim().strip_prefix("orca://pair?code=").unwrap())?,
+    )?;
+    hint["scope"] = "runtime".into();
+    let denied = follow(
+        Offer::read(URL_SAFE_NO_PAD.encode(hint.to_string()).as_bytes())?,
+        Route::Direct,
+        id,
+        |_| anyhow::bail!("Unexpected mobile output"),
+    )
+    .await
+    .unwrap_err();
+    assert!(denied.to_string().contains("permission_denied"), "{denied}");
+    let another = start_session()?;
+    wait_ready(&another)?;
+    let archived = root.with_file_name("moved");
+    let closed = tokio::time::timeout(
+        Duration::from_secs(6),
+        follow(
+            Offer::read_file(&pairing)?,
+            Route::Direct,
+            another.id(),
+            |event| {
+                assert_eq!(event["type"], "scrollback");
+                fs::rename(&root, &archived)?;
+                fs::create_dir(&root)?;
+                Ok(())
+            },
+        ),
+    )
+    .await?
+    .unwrap_err();
+    another.stop()?;
+    assert!(closed.to_string().contains("permission_denied"), "{closed}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn terminal_unsubscribe_uses_the_request_and_connection_that_owns_the_stream() -> Result<()> {
+    use futures_util::{SinkExt, StreamExt};
+    use orca_transport::{
+        offer::ParsedOffer,
+        paired::{ClientHandshake, Session, Transport},
+    };
+    use serde_json::json;
+    use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
+    type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+    struct Peer {
+        socket: Socket,
+        channel: Session,
+        token: String,
+    }
+    impl Peer {
+        async fn open(path: &Path) -> Result<Self> {
+            let offer = ParsedOffer::runtime(fs::File::open(path)?)?;
+            let (mut socket, _) = tokio_tungstenite::connect_async(offer.endpoint.as_str()).await?;
+            let client = ClientHandshake::start(offer.key, Transport::Direct)?;
+            socket
+                .send(Message::text(client.hello().to_string()))
+                .await?;
+            let mut channel = client.accept_ready(&serde_json::from_str(
+                socket.next().await.unwrap()?.to_text()?,
+            )?)?;
+            socket
+                .send(Message::text(channel.seal_token_auth(&offer.token, true)?))
+                .await?;
+            channel.accept_token_auth(socket.next().await.unwrap()?.to_text()?)?;
+            Ok(Self {
+                socket,
+                channel,
+                token: offer.token,
+            })
+        }
+        async fn send(&mut self, id: &str, method: &str, params: Value) -> Result<()> {
+            let p = orca_transport::catalog::rpc_request(id, method, &self.token, Some(params));
+            self.socket
+                .send(Message::text(self.channel.seal_text(&p.to_string())?))
+                .await?;
+            Ok(())
+        }
+        async fn recv(&mut self) -> Result<Value> {
+            let frame = tokio::time::timeout(Duration::from_secs(4), self.socket.next())
+                .await?
+                .unwrap()?;
+            Ok(serde_json::from_str(
+                &self.channel.open_text(frame.to_text()?)?,
+            )?)
+        }
+    }
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    let root = tmp.path().join("work");
+    fs::create_dir(&home)?;
+    fs::create_dir(&root)?;
+    Store::new(home.clone()).add_as(&root, ProjectKind::Folder)?;
+    let terminal = orca_sessions::Store::at(&home)?.start(
+        &root,
+        &["/bin/sh".into(), "-c".into(), "IFS= read -r line".into()],
+        &std::env::current_exe()?,
+    )?;
+    let id = terminal.id().to_string();
+    let link = home.join("runtime.link");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &link,
+        None,
+        false,
+        &[("--share-terminals", &root)],
+    )?;
+    let mut owner = Peer::open(&link).await?;
+    let mut other = Peer::open(&link).await?;
+    let p = json!({"terminal":id});
+    owner.send("first", "terminal.subscribe", p.clone()).await?;
+    assert_eq!(owner.recv().await?["result"]["type"], "scrollback");
+    let cancel = |key| json!({"subscriptionId":id,"requestId":key});
+    other
+        .send("foreign", "terminal.unsubscribe", cancel("first"))
+        .await?;
+    assert_eq!(other.recv().await?["result"]["unsubscribed"], true);
+    owner.send("second", "terminal.subscribe", p).await?;
+    let old = owner.recv().await?;
+    assert_eq!(old["id"], "first");
+    assert_eq!(old["result"]["type"], "end");
+    assert_eq!(owner.recv().await?["result"]["type"], "scrollback");
+    owner
+        .send("stale", "terminal.unsubscribe", cancel("first"))
+        .await?;
+    assert_eq!(owner.recv().await?["id"], "stale");
+    owner.send("catalog", "repo.list", json!({})).await?;
+    assert_eq!(owner.recv().await?["ok"], true);
+    owner
+        .send("cancel", "terminal.unsubscribe", cancel("second"))
+        .await?;
+    let end = owner.recv().await?;
+    assert_eq!(end["id"], "second");
+    assert_eq!(end["result"]["type"], "end");
+    let ack = owner.recv().await?;
+    assert_eq!(ack["id"], "cancel");
+    assert_eq!(ack["result"]["unsubscribed"], true);
+    terminal.stop()?;
+    Ok(())
+}

@@ -99,6 +99,23 @@ pub struct Create<'a> {
 }
 impl Jira {
     pub fn from_env(selected: Option<&str>) -> io::Result<Self> {
+        if let Some(refs) = crate::accounts::selected(crate::accounts::Service::Jira)? {
+            use crate::accounts::required;
+            // Validation on read ensures every selected Jira account has both of these references.
+            let site = required(
+                refs.site_env
+                    .as_deref()
+                    .ok_or_else(|| invalid("Missing Jira site reference"))?,
+            )?;
+            let email = required(
+                refs.email_env
+                    .as_deref()
+                    .ok_or_else(|| invalid("Missing Jira email reference"))?,
+            )?;
+            let token = required(&refs.token_env)?;
+            let cloud = refs.cloud_id_env.as_deref().map(required).transpose()?;
+            return Self::new(&site, cloud.as_deref(), email, token, selected);
+        }
         let site = env_required("JIRA_SITE")?;
         let email = env_required("JIRA_EMAIL")?;
         let token = env_required("JIRA_API_TOKEN")?;

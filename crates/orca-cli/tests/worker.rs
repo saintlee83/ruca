@@ -198,3 +198,264 @@ fn worktree_creation_dispatches_to_capability_scoped_installed_workers() {
             .unwrap()
     );
 }
+
+fn worker(profile: &Path, args: &[&str]) -> Output {
+    let mut argv = vec!["plugin", "worker"];
+    argv.extend_from_slice(args);
+    call(profile, &argv)
+}
+
+#[test]
+fn package_snapshots_resolve_static_cycles_directory_indexes_and_dynamic_imports() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    let pkg = temp.path().join("pkg");
+    fs::create_dir_all(pkg.join("src/lib")).unwrap();
+    write_plugin(&pkg, json!([{"kind":"storage:own"}]));
+    let manifest = pkg.join("orca-plugin.json");
+    let mut raw: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    raw["main"] = json!("src/main.mjs");
+    fs::write(manifest, raw.to_string()).unwrap();
+    fs::remove_file(pkg.join("main.mjs")).unwrap();
+    fs::write(
+        pkg.join("src/main.mjs"),
+        r#"
+        import {value} from './lib';
+        export default orca => orca.commands.register('read',async name => {
+            const {suffix} = await import(name);
+            const n = (await orca.storage.get('runs') ?? 0) + 1;
+            await orca.storage.set('runs',n);
+            return [value(),suffix,n];
+        });
+    "#,
+    )
+    .unwrap();
+    fs::write(pkg.join("src/lib/index.js"), "import {two} from '../../counter'; export function one(){return 1} export function value(){return two()}").unwrap();
+    fs::write(
+        pkg.join("counter.mjs"),
+        "import {one} from './src/lib/'; export function two(){return one()+1}",
+    )
+    .unwrap();
+    fs::write(pkg.join("lazy.mjs"), "export const suffix='from snapshot'").unwrap();
+    let install = || worker(&profile, &["install", "--path", pkg.to_str().unwrap()]);
+    let run = |name: &str| {
+        worker(
+            &profile,
+            &["run", "counter", "read", "--args", &json!(name).to_string()],
+        )
+    };
+    let original = result(install());
+    let id = original["snapshotId"].as_str().unwrap();
+    assert!(id.starts_with("sha256:") && id.len() == 71);
+    assert_eq!(original["moduleCount"], 4);
+    assert_eq!(
+        result(worker(&profile, &["show", "counter", "--snapshot"])),
+        json!({"id":"counter","snapshotId":id,"moduleCount":4})
+    );
+    assert_eq!(result(install())["snapshotId"], id);
+    assert_eq!(
+        result(run("../lazy.mjs"))["value"],
+        json!([2, "from snapshot", 1])
+    );
+    fs::write(pkg.join("counter.js"), "export function two(){return 3}").unwrap();
+    fs::write(pkg.join("lazy.mjs"), "export const suffix='replacement'").unwrap();
+    assert_eq!(
+        result(run("../lazy.mjs"))["value"],
+        json!([2, "from snapshot", 2])
+    );
+    for forbidden in [
+        "node:fs",
+        "../outside.js",
+        "../../outside.js",
+        "/tmp/x.js",
+        "https://example.invalid/p.js",
+        "file:///tmp/p.js",
+        "../.git/HEAD",
+        "../node_modules/pkg/index.js",
+        "../%2e%2e/a.js",
+        "lib",
+        "..\\outside.js",
+        "../lazy.mjs?x",
+    ] {
+        assert!(!run(forbidden).status.success(), "{forbidden}");
+    }
+    assert_ne!(result(install())["snapshotId"], id);
+    fs::remove_dir_all(&pkg).unwrap();
+    assert_eq!(
+        result(run("../lazy.mjs"))["value"],
+        json!([3, "replacement", 3])
+    );
+}
+
+#[test]
+fn failed_static_resolution_and_limits_leave_the_previous_bundle_installed() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    let pkg = temp.path().join("plugin");
+    fs::create_dir(&pkg).unwrap();
+    write_plugin(&pkg, json!([{"kind":"storage:own"}]));
+    fs::write(temp.path().join("outside.js"), "export default 9").unwrap();
+    let install = || worker(&profile, &["install", "--path", pkg.to_str().unwrap()]);
+    result(install());
+    result(worker(
+        &profile,
+        &[
+            "emit",
+            "counter",
+            "workspace.created",
+            "--payload",
+            r#"{"path":"preserved"}"#,
+        ],
+    ));
+    for spec in [
+        "../outside.js",
+        "./missing.mjs",
+        "node:fs",
+        "bare",
+        "https://example.invalid/x.js",
+    ] {
+        fs::write(
+            pkg.join("main.mjs"),
+            format!("import {}; export default () => {{}}", json!(spec)),
+        )
+        .unwrap();
+        assert!(!install().status.success(), "{spec}");
+    }
+    fs::write(pkg.join("main.mjs"), "import './bad.mjs';").unwrap();
+    fs::write(pkg.join("bad.mjs"), "export * this is not JavaScript").unwrap();
+    assert!(!install().status.success());
+    fs::write(pkg.join("main.mjs"), "throw Error('only at execution')").unwrap();
+    fs::write(pkg.join("bad.mjs"), vec![b' '; 1024 * 1024 + 1]).unwrap();
+    assert!(!install().status.success());
+    fs::remove_file(pkg.join("bad.mjs")).unwrap();
+    for i in 0..128 {
+        fs::write(pkg.join(format!("{i}.mjs")), "").unwrap();
+    }
+    assert!(!install().status.success());
+    assert_eq!(
+        result(worker(&profile, &["run", "counter", "read"]))["value"][0],
+        "preserved"
+    );
+    fs::remove_file(pkg.join("127.mjs")).unwrap();
+    result(install()); // Installation compiles the static graph without executing its top level.
+    assert!(
+        !worker(&profile, &["run", "counter", "read"])
+            .status
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn package_links_cannot_reach_other_directories_or_supply_a_manifest() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    let pkg = temp.path().join("plugin");
+    let other = temp.path().join("other");
+    fs::create_dir(&pkg).unwrap();
+    fs::create_dir(&other).unwrap();
+    write_plugin(&pkg, json!([]));
+    write_plugin(&other, json!([]));
+    let install = |dir: &Path| worker(&profile, &["install", "--path", dir.to_str().unwrap()]);
+    symlink(&other, pkg.join("helpers")).unwrap();
+    assert!(!install(&pkg).status.success());
+    fs::remove_file(pkg.join("helpers")).unwrap();
+    symlink(other.join("main.mjs"), pkg.join("helpers.js")).unwrap();
+    assert!(!install(&pkg).status.success());
+    fs::remove_file(pkg.join("helpers.js")).unwrap();
+    let root_link = temp.path().join("root-link");
+    symlink(&pkg, &root_link).unwrap();
+    assert!(!install(&root_link).status.success());
+    fs::remove_file(pkg.join("orca-plugin.json")).unwrap();
+    symlink(other.join("orca-plugin.json"), pkg.join("orca-plugin.json")).unwrap();
+    assert!(!install(&pkg).status.success());
+    assert_eq!(result(worker(&profile, &["list"])), json!([]));
+}
+
+#[test]
+fn original_single_file_database_runs_offline_and_upgrades_without_losing_storage() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    let pkg = temp.path().join("plugin");
+    fs::create_dir(&pkg).unwrap();
+    fs::create_dir(&profile).unwrap();
+    write_plugin(&pkg, json!([{"kind":"storage:own"}]));
+    let db_path = profile.join("plugin-workers.sqlite3");
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute_batch("CREATE TABLE workers(id TEXT PRIMARY KEY,origin TEXT NOT NULL,manifest TEXT NOT NULL,source TEXT NOT NULL,state TEXT NOT NULL DEFAULT '{}');").unwrap();
+    db.execute(
+        "INSERT INTO workers VALUES('counter',?1,?2,?3,?4)",
+        rusqlite::params![
+            orca_workspace::canonical_path(&pkg).unwrap().to_str(),
+            fs::read_to_string(pkg.join("orca-plugin.json")).unwrap(),
+            fs::read_to_string(pkg.join("main.mjs")).unwrap(),
+            r#"{"path":"legacy state"}"#,
+        ],
+    )
+    .unwrap();
+    fs::remove_file(pkg.join("main.mjs")).unwrap();
+    let read = || worker(&profile, &["run", "counter", "read"]);
+    assert_eq!(
+        result(worker(&profile, &["show", "counter", "--snapshot"])),
+        json!({"id":"counter","snapshotId":null,"moduleCount":1})
+    );
+    assert_eq!(result(read())["value"][0], "legacy state");
+    fs::write(pkg.join("main.mjs"),"import {load} from './load.js'; export default orca=>orca.commands.register('read',()=>load(orca))").unwrap();
+    fs::write(
+        pkg.join("load.js"),
+        "export const load=orca=>orca.storage.get('path')",
+    )
+    .unwrap();
+    result(worker(
+        &profile,
+        &["install", "--path", pkg.to_str().unwrap()],
+    ));
+    assert_eq!(result(read())["value"], "legacy state");
+    db.execute(
+        "UPDATE worker_packages SET dependencies='{}' WHERE worker_id='counter'",
+        [],
+    )
+    .unwrap();
+    let damaged = read();
+    assert!(!damaged.status.success());
+    assert!(String::from_utf8_lossy(&damaged.stderr).contains("checksum mismatch"));
+    result(worker(&profile, &["remove", "counter"]));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM worker_packages", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn snapshot_limits_total_bytes_and_walk_depth_and_skips_unshipped_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    let pkg = temp.path().join("plugin");
+    fs::create_dir(&pkg).unwrap();
+    write_plugin(&pkg, json!([]));
+    for ignored in [".git", "node_modules"] {
+        fs::create_dir(pkg.join(ignored)).unwrap();
+        fs::write(pkg.join(ignored).join("huge.mjs"), vec![0; 1024 * 1024 + 1]).unwrap();
+    }
+    let install = || worker(&profile, &["install", "--path", pkg.to_str().unwrap()]);
+    assert_eq!(result(install())["moduleCount"], 1);
+    let bytes = vec![b' '; 1024 * 1024];
+    for i in 0..4 {
+        fs::write(pkg.join(format!("large{i}.js")), &bytes).unwrap();
+    }
+    let oversized = install();
+    assert!(!oversized.status.success());
+    assert!(String::from_utf8_lossy(&oversized.stderr).contains("exceed 4 MiB"));
+    fs::remove_file(pkg.join("large3.js")).unwrap();
+    let mut nested = pkg.clone();
+    for _ in 0..25 {
+        nested.push("d");
+    }
+    fs::create_dir_all(&nested).unwrap();
+    let deep = install();
+    assert!(!deep.status.success());
+    assert!(String::from_utf8_lossy(&deep.stderr).contains("24 directory levels"));
+}

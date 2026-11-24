@@ -1,7 +1,9 @@
 //! Runtime-scoped Git inspection. No network transports, external diff tools or filters are registered.
+mod compare;
 mod history;
 mod objects;
 mod status;
+mod upstream;
 use crate::shares::{DENIED, Fault, INVALID, Share, Shares};
 use anyhow::{Result, ensure};
 use git2::{BranchType, ErrorCode, Oid, Repository, RepositoryOpenFlags};
@@ -158,8 +160,14 @@ impl Grants {
         let repo = pin.repository()?;
         let result = match method {
             "git.status" => status(&repo, p, &pin.share.path, &nested),
+            "git.upstreamStatus" => upstream::status(&repo, p.get("pushTarget")),
+            "git.checkIgnored" => status::check_ignored(&repo, p, &pin.share.path, &nested),
             "git.localBranches" => branches(&repo),
+            "git.refs" => history::refs(&repo, p),
+            "git.branchCompare" => compare::branch(&repo, p),
+            "git.commitCompare" => compare::commit(&repo, p),
             "git.history" => history(&repo, p, &pin.snapshots),
+            "git.branchDiff" => objects::branch_diff(&repo, p),
             "git.commitDiff" => commit_diff(&repo, p),
             "git.blame" => blame(&repo, p),
             _ => Err(INVALID),

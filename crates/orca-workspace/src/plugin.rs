@@ -1,15 +1,36 @@
 use crate::invalid;
-use cap_std::{ambient_authority, fs::Dir};
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, File, OpenOptions},
+};
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
     io::{self, Read},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 pub struct PluginFolder(Dir);
 impl PluginFolder {
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(Self(Dir::open_ambient_dir(path, ambient_authority())?))
+    }
+    /// Open the chosen package by handle. The final directory and every package artifact
+    /// must be real entries, even if a concurrent rename replaces a checked name.
+    pub fn open_worker(path: &Path) -> io::Result<(PathBuf, Self)> {
+        let requested = std::path::absolute(path)?;
+        let name = requested
+            .file_name()
+            .ok_or_else(|| invalid("Choose a worker package directory"))?;
+        let path = crate::canonical_path(requested.parent().unwrap())?.join(name);
+        let volume = path.ancestors().last().unwrap();
+        let mut dir = Dir::open_ambient_dir(volume, ambient_authority())?;
+        for component in path.strip_prefix(volume).unwrap().iter() {
+            dir = open_worker_dir(&dir, component)?;
+        }
+        Ok((path, Self(dir)))
     }
     pub fn read(&self, path: &str) -> io::Result<Vec<u8>> {
         if path.is_empty()
@@ -26,20 +47,124 @@ impl PluginFolder {
         opts.read(true);
         #[cfg(unix)]
         cap_std::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NONBLOCK);
-        let file = self.0.open_with(path, &opts)?;
-        if !file.metadata()?.is_file() {
-            return Err(invalid("Expected a regular plugin file"));
-        }
-        let mut bytes = Vec::new();
-        file.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
-        if bytes.len() > 1024 * 1024 {
-            return Err(invalid("Plugin artifact exceeds 1 MiB"));
-        }
-        Ok(bytes)
+        read_artifact(self.0.open_with(path, &opts)?)
     }
     pub fn json(&self, path: &str) -> io::Result<Value> {
         Ok(serde_json::from_slice(&self.read(path)?)?)
     }
+
+    pub fn worker_manifest(&self) -> io::Result<Value> {
+        Ok(serde_json::from_slice(&read_worker_file(
+            &self.0,
+            "orca-plugin.json",
+        )?)?)
+    }
+
+    /// Snapshot candidate ES modules, including modules first imported dynamically at runtime.
+    pub fn worker_sources(&self) -> io::Result<BTreeMap<String, String>> {
+        let mut snapshot = WorkerFiles::default();
+        snapshot.collect(&self.0, "", 0)?;
+        Ok(snapshot.sources)
+    }
+}
+
+#[derive(Default)]
+struct WorkerFiles {
+    sources: BTreeMap<String, String>,
+    entries: usize,
+    total: usize,
+}
+
+impl WorkerFiles {
+    fn collect(&mut self, dir: &Dir, prefix: &str, depth: usize) -> io::Result<()> {
+        for entry in dir.entries()? {
+            self.entries += 1;
+            if self.entries > 2048 {
+                return Err(invalid("Worker package exceeds 2048 directory entries"));
+            }
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name.starts_with('.') || name.eq_ignore_ascii_case("node_modules") {
+                continue;
+            }
+            let ty = entry.file_type()?;
+            if ty.is_symlink() {
+                return Err(invalid("Worker package contains a symbolic link"));
+            }
+            let path = format!("{prefix}{name}");
+            if path.len() > 1024 {
+                return Err(invalid("Worker package path exceeds 1024 bytes"));
+            }
+            if ty.is_dir() {
+                if depth >= 24 {
+                    return Err(invalid("Worker package exceeds 24 directory levels"));
+                }
+                self.collect(
+                    &open_worker_dir(dir, name.as_ref())?,
+                    &format!("{path}/"),
+                    depth + 1,
+                )?;
+            } else if name.ends_with(".js") || name.ends_with(".mjs") {
+                if self.sources.len() >= 128 || !ty.is_file() {
+                    return Err(invalid(
+                        "Worker package requires at most 128 regular ES modules",
+                    ));
+                }
+                let bytes = read_worker_file(dir, name)?;
+                self.total += bytes.len();
+                if self.total > 4 * 1024 * 1024 {
+                    return Err(invalid("Worker sources exceed 4 MiB"));
+                }
+                let source =
+                    String::from_utf8(bytes).map_err(|_| invalid("Worker module must be UTF-8"))?;
+                self.sources.insert(path, source);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn read_worker_file(dir: &Dir, name: &str) -> io::Result<Vec<u8>> {
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    cap_std::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = dir.open_with(name, &options)?;
+    #[cfg(windows)]
+    reject_reparse(&file.metadata()?)?;
+    read_artifact(file)
+}
+
+fn open_worker_dir(dir: &Dir, name: &OsStr) -> io::Result<Dir> {
+    let child = dir.open_dir_nofollow(name)?;
+    #[cfg(windows)]
+    reject_reparse(&child.dir_metadata()?)?;
+    Ok(child)
+}
+
+#[cfg(windows)]
+fn reject_reparse(metadata: &cap_std::fs::Metadata) -> io::Result<()> {
+    use cap_std::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(invalid(
+            "Worker packages cannot contain Windows reparse points",
+        ));
+    }
+    Ok(())
+}
+
+fn read_artifact(file: File) -> io::Result<Vec<u8>> {
+    if !file.metadata()?.is_file() {
+        return Err(invalid("Expected a regular plugin file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(invalid("Plugin artifact exceeds 1 MiB"));
+    }
+    Ok(bytes)
 }
 pub fn plugin_key(manifest: &Value) -> io::Result<String> {
     Ok(match manifest.get("publisher") {

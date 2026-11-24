@@ -68,6 +68,10 @@ pub struct Task {
     pub slot_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event: Option<events::Event>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_chat: Option<String>,
     pub chat: Uuid,
     pub title: String,
     pub created_ms: u64,
@@ -241,7 +245,9 @@ impl Chats {
 
     pub fn work(&self, bot: Uuid, limit: u16) -> io::Result<Vec<Task>> {
         self.bot(bot)?;
-        let mut q=self.db.prepare("SELECT w.chat,w.title,w.created,w.error,sw.schedule,sw.slot FROM bot_work w LEFT JOIN scheduled_work sw ON sw.chat=w.chat WHERE w.bot=? ORDER BY w.created DESC,w.chat LIMIT ?").map_err(db_err)?;
+        let mut q=self.db.prepare("SELECT w.chat,w.title,w.created,w.error,sw.schedule,sw.slot,h.id,h.parent
+            FROM bot_work w LEFT JOIN scheduled_work sw ON sw.chat=w.chat LEFT JOIN bot_handoffs h ON h.child=w.chat
+            WHERE w.bot=? ORDER BY w.created DESC,w.chat LIMIT ?").map_err(db_err)?;
         let mut rows = q
             .query(params![bot.to_string(), limit.clamp(1, 100)])
             .map_err(db_err)?;
@@ -283,6 +289,8 @@ impl Chats {
                     .map_err(io::Error::other)?,
                 slot_ms: row.get(5).map_err(db_err)?,
                 event,
+                request_id: row.get(6).map_err(db_err)?,
+                parent_chat: row.get(7).map_err(db_err)?,
                 chat,
                 title: row.get(1).map_err(db_err)?,
                 created_ms,

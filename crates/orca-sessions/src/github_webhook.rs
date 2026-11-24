@@ -1,29 +1,13 @@
 //! Local GitHub webhook receiver. Delivery bytes authenticate the event and determine its replay key.
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::{
-    Request, Response, StatusCode,
-    body::{Bytes, Incoming},
-    server::conn::http1,
-    service::service_fn,
-};
-use hyper_util::rt::{TokioIo, TokioTimer};
+use crate::webhook::{self, BAD, Delivery, Fault, Receiver, one};
+use hyper::StatusCode;
 use orca_sessions::{Store, Uuid};
-use ring::{digest, hmac};
-use serde_json::{Value, json};
-use std::{
-    convert::Infallible,
-    fs::File,
-    io::{self, Read},
-    net::SocketAddr,
-    path::PathBuf,
-    sync::Arc,
-    time::Duration,
-};
-use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
-use zeroize::Zeroizing;
+use ring::digest;
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
+use std::{io, net::SocketAddr, path::PathBuf};
 
-const MAX_BODY: usize = 1024 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(8);
 const SUPPORTED: &[&str] = &[
     "issue_opened",
     "issue_closed",
@@ -54,191 +38,55 @@ pub struct Args {
     #[arg(long)]
     secret_file: PathBuf,
 }
-struct Hook {
-    key: hmac::Key,
-    store: Store,
-    trigger: Uuid,
-    repository: u64,
-    kind: String,
-    subject: Option<String>,
-}
-fn invalid(s: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, s)
-}
-
 pub fn run(store: Store, args: Args) -> io::Result<()> {
-    if !args.listen.ip().is_loopback() {
-        return Err(invalid("Choose a loopback listen address"));
-    }
-    let id = args.trigger.to_string();
-    let binding = store
-        .chats()?
-        .event_triggers(None)?
-        .into_iter()
-        .find(|t| t.id == id && t.source == "github" && SUPPORTED.contains(&t.event.as_str()))
-        .ok_or_else(|| {
-            invalid("Choose a saved GitHub issue, pull request, comment or review trigger")
-        })?;
-    let f = File::open(args.secret_file)?;
-    if !f.metadata()?.is_file() {
-        return Err(invalid("Choose a regular secret file"));
-    }
-    let mut secret = Zeroizing::new(Vec::new());
-    f.take(4097).read_to_end(&mut secret)?;
-    if secret.len() > 4096 {
-        return Err(invalid("Secret file exceeds 4096 bytes"));
-    }
-    let key = secret
-        .strip_suffix(b"\r\n")
-        .or_else(|| secret.strip_suffix(b"\n"))
-        .unwrap_or(&secret);
-    if key.is_empty() || key.iter().any(|b| matches!(b, b'\r' | b'\n' | 0)) {
-        return Err(invalid("Expected a nonempty single-line webhook secret"));
-    }
-    let hook = Arc::new(Hook {
-        key: hmac::Key::new(hmac::HMAC_SHA256, key),
+    let binding = webhook::binding(&store, args.trigger, "github", SUPPORTED)?;
+    let receiver = Receiver {
         store,
         trigger: args.trigger,
-        kind: binding.event,
-        subject: binding.subject,
-        repository: args.repository_id,
-    });
-    drop(secret);
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(async {
-            let server = TcpListener::bind(args.listen).await?;
-            println!(
-                "{}",
-                json!({"listening":format!("http://{}/github",server.local_addr()?)})
-            );
-            let slots = Arc::new(Semaphore::new(16));
-            loop {
-                let permit = slots
-                    .clone()
-                    .acquire_owned()
-                    .await
-                    .map_err(io::Error::other)?;
-                let (socket, _) = server.accept().await?;
-                let handler = hook.clone();
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    let conn = http1::Builder::new()
-                        .max_buf_size(16 * 1024)
-                        .max_headers(48)
-                        .keep_alive(false)
-                        .timer(TokioTimer::new())
-                        .header_read_timeout(TIMEOUT)
-                        .serve_connection(
-                            TokioIo::new(socket),
-                            service_fn(move |req| {
-                                let handler = handler.clone();
-                                async move {
-                                    let (code, body) = match handle(req, handler).await {
-                                        Ok(status) => (StatusCode::OK, status),
-                                        Err((code, status)) => (code, status),
-                                    };
-                                    Ok::<_, Infallible>(
-                                        Response::builder()
-                                            .status(code)
-                                            .header("content-type", "application/json")
-                                            .body(Full::new(Bytes::from(
-                                                json!({"status":body}).to_string(),
-                                            )))
-                                            .unwrap(),
-                                    )
-                                }
-                            }),
-                        );
-                    let _ = timeout(Duration::from_secs(16), conn).await;
-                });
+        binding,
+    };
+    webhook::serve(
+        args.listen,
+        "/github",
+        &args.secret_file,
+        receiver,
+        move |key, headers, body, _| {
+            webhook::verify(
+                key,
+                body,
+                one(headers, "x-hub-signature-256").and_then(|s| s.strip_prefix("sha256=")),
+            )?;
+            let event = one(headers, "x-github-event").ok_or(BAD)?;
+            let payload: Value = serde_json::from_slice(body).map_err(|_| BAD)?;
+            let repo = &payload["repository"];
+            if repo["id"].as_u64() != Some(args.repository_id) {
+                return Err((StatusCode::FORBIDDEN, "wrong_repository"));
             }
-        })
-}
-
-type Fault = (StatusCode, &'static str);
-const BAD: Fault = (StatusCode::BAD_REQUEST, "invalid_payload");
-const UNSIGNED: Fault = (StatusCode::UNAUTHORIZED, "invalid_signature");
-
-async fn handle(req: Request<Incoming>, hook: Arc<Hook>) -> Result<&'static str, Fault> {
-    if req
-        .uri()
-        .path_and_query()
-        .is_none_or(|p| p.as_str() != "/github")
-    {
-        return Err((StatusCode::NOT_FOUND, "unknown_path"));
-    }
-    if req.method() != hyper::Method::POST {
-        return Err((StatusCode::METHOD_NOT_ALLOWED, "expected_post"));
-    }
-    let one = |name| {
-        let mut values = req.headers().get_all(name).iter();
-        let first = values.next()?.to_str().ok()?;
-        values.next().is_none().then_some(first)
-    };
-    if !one("content-type")
-        .and_then(|s| s.split(';').next())
-        .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
-    {
-        return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, "expected_json"));
-    }
-    let mut signature = [0u8; 32];
-    hex::decode_to_slice(
-        one("x-hub-signature-256")
-            .and_then(|s| s.strip_prefix("sha256="))
-            .ok_or(UNSIGNED)?,
-        &mut signature,
+            if event == "ping" && payload["zen"].is_string() && payload["hook"].is_object() {
+                return Ok(Delivery::Status("pong"));
+            }
+            let Some((kind, number)) = classify(event, &payload)? else {
+                return Ok(Delivery::Status("ignored"));
+            };
+            let name = repo["full_name"].as_str().ok_or(BAD)?;
+            let (owner, repository) = name.split_once('/').ok_or(BAD)?;
+            if [owner, repository].iter().any(|part| {
+                part.is_empty()
+                    || !part
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+            }) {
+                return Err(BAD);
+            }
+            // GitHub signs only the body. Unauthenticated identifiers never contribute to replay keys.
+            Ok(Delivery::Event {
+                kind,
+                key: hex::encode(digest::digest(&digest::SHA256, body)),
+                subject: format!("{name}#{number}"),
+                occurred: None,
+            })
+        },
     )
-    .map_err(|_| UNSIGNED)?;
-    let event = one("x-github-event").ok_or(BAD)?.to_owned();
-    let body = timeout(TIMEOUT, Limited::new(req.into_body(), MAX_BODY).collect())
-        .await
-        .map_err(|_| (StatusCode::REQUEST_TIMEOUT, "body_timeout"))?
-        .map_err(|_| (StatusCode::PAYLOAD_TOO_LARGE, "invalid_or_large_body"))?
-        .to_bytes();
-    hmac::verify(&hook.key, &body, &signature).map_err(|_| UNSIGNED)?;
-    let payload: Value = serde_json::from_slice(&body).map_err(|_| BAD)?;
-    let repo = &payload["repository"];
-    if repo["id"].as_u64() != Some(hook.repository) {
-        return Err((StatusCode::FORBIDDEN, "wrong_repository"));
-    }
-    if event == "ping" && payload["zen"].is_string() && payload["hook"].is_object() {
-        return Ok("pong");
-    }
-    let Some((kind, number)) = classify(&event, &payload)? else {
-        return Ok("ignored");
-    };
-    let name = repo["full_name"].as_str().ok_or(BAD)?;
-    let (owner, repository) = name.split_once('/').ok_or(BAD)?;
-    if [owner, repository].iter().any(|part| {
-        part.is_empty()
-            || !part
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
-    }) {
-        return Err(BAD);
-    }
-    let subject = format!("{name}#{number}");
-    if kind != hook.kind || hook.subject.as_ref().is_some_and(|s| s != &subject) {
-        return Ok("ignored");
-    }
-    // GitHub signs only the body. Unsigned delivery IDs and event headers never contribute to replay keys.
-    let key = hex::encode(digest::digest(&digest::SHA256, &body));
-    tokio::task::spawn_blocking(move || {
-        hook.store
-            .chats()?
-            .accept_event(hook.trigger, "github", kind, &key, Some(&subject), None)
-            .map(|r| r.status)
-    })
-    .await
-    .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "queue_unavailable"))?
-    .map_err(|e| match e.kind() {
-        io::ErrorKind::InvalidInput | io::ErrorKind::NotFound => {
-            (StatusCode::CONFLICT, "trigger_unavailable")
-        }
-        _ => (StatusCode::SERVICE_UNAVAILABLE, "queue_unavailable"),
-    })
 }
 
 fn positive(v: &Value) -> Result<u64, Fault> {
