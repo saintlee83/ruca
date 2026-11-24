@@ -483,3 +483,15 @@ All runtime pairings for this host share this allowlist. The default grants no J
 Each encrypted reply has the original request ID and an ordered `chunk` or `end` event. The CLI writes the events as JSON lines, with the same REST issue object or comment page and UTF-16 boundaries as local `ruca jira --stream`. Treat the text as incomplete until `end` arrives. This interface returns the Ruca CLI payload. Upstream renderer-specific issue models and attachment media references require additional mapping.
 
 Closing the connection, including stopping the remote CLI, cancels the active Jira fetch. A runtime using a persistent connection may send `ruca.jira.cancelStream` with its own active `requestId`. Its acknowledgement is `{"cancelled":true}` and it does not mark partial data complete. Each connection can have one Jira stream, with four concurrent across the host. Each provider response is bounded to 8 MiB.
+
+### File change subscriptions
+
+Start the host with `--watch-files /registered/worktree src` to watch the visible tree under `src`. Select `.` explicitly to watch the whole registered worktree. Each worktree accepts one directory. Open a runtime pairing and run the following command.
+
+```sh
+ruca-remote --pairing-file runtime.link file-watch --worktree /registered/worktree
+```
+
+The command prints one JSON object per line. Ctrl-C or `--batches N` unsubscribes on the same connection. `files.watch({worktree,batchCadence?})` emits `starting` and `ready` with its subscription ID, then `changed` with the submitted worktree selector and an events array. Events report `kind`, `absolutePath` and, when known, `isDirectory`. `files.unwatch({subscriptionId})` sends `end` on the original request before acknowledging `{unsubscribed:true}`. Disconnecting releases the watch. Reconnect or restart with a new subscription and baseline. Mobile credentials, unrelated worktrees and other connections cannot use or cancel the grant.
+
+The host samples metadata every 750 ms after the previous scan. Interval cadence delivers changes at the next sample. The default waits for a quiet sample, with at most three deferred samples. A rename across samples appears as deletion and creation. A change that happens and reverts between samples can be missed. A lost selection or an incomplete scan produces `error` then `end`. The watch skips hidden names, build/cache directories named `target`, `node_modules` and `__pycache__`, symlinks, files with multiple hard links, nested worktrees, and protected host directories. It does not read file contents. A scan visits up to 4,096 entries and retains at most 512 KiB of path names. More than 128 changes or 32 KiB of path data per batch produces an `overflow` for the selected directory, which tells consumers to refresh their view. Each connection can own one watch, with four active watches per host.

@@ -1562,3 +1562,5 @@ async fn jira_host_flags_bind_the_selected_account_and_the_exact_issue_list_befo
     drop(host);
     Ok(())
 }
+#[path = "paired/file_watch.rs"]
+mod file_watch;

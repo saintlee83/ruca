@@ -63,6 +63,15 @@ impl TransferFile {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Follow changed file names in an owner-selected directory. Ctrl-C unsubscribes.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    FileWatch {
+        #[arg(long)]
+        worktree: String,
+        /// Unsubscribe after this many changed batches.
+        #[arg(long, value_parser=clap::value_parser!(u16).range(1..))]
+        batches: Option<u16>,
+    },
     /// Stream one approved Jira issue or comment page as chunk/end JSON lines.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     JiraStream {
@@ -611,6 +620,25 @@ async fn run(cli: Cli) -> Result<bool> {
             .await?;
             serde_json::to_writer_pretty(io::stdout().lock(), &reply)?;
             println!();
+            return Ok(true);
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::FileWatch { worktree, batches } => {
+            use std::io::Write;
+            anyhow::ensure!(!cli.relay_mobile, "File watches require a runtime pairing");
+            let mut out = io::stdout().lock();
+            orca_remote::file_watch::follow(
+                runtime_offer()?,
+                route(),
+                &worktree,
+                batches,
+                |event| {
+                    writeln!(out, "{event}")?;
+                    out.flush()?;
+                    Ok(())
+                },
+            )
+            .await?;
             return Ok(true);
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]

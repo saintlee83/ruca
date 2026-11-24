@@ -86,6 +86,9 @@ struct Args {
     /// Share files in this active worktree with runtime clients. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_files: Vec<PathBuf>,
+    /// Watch visible file metadata under one worktree-relative directory (use . for the root).
+    #[arg(long, value_names = ["WORKTREE", "DIRECTORY"], num_args = 2)]
+    watch_files: Vec<PathBuf>,
     /// Permit bounded byte-range reads in this registered worktree. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_binary_files: Vec<PathBuf>,
@@ -179,6 +182,7 @@ struct Host {
     binary_files: shares::Shares,
     binary_protected: Vec<same_file::Handle>,
     search_grants: files::SearchGrants,
+    watches: files::watch::Grants,
     git: git_inspection::Grants,
     git_index: git_inspection::Grants,
     git_index_protected: Vec<same_file::Handle>,
@@ -348,6 +352,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let mut upload = files::upload::Session::default();
     let mut streams = terminal_stream::Streams::default();
     let mut jira = jira::Stream::default();
+    let mut watch: Option<files::watch::Watch> = None;
+    let mut heartbeat = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(20),
+        Duration::from_secs(20),
+    );
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut tick = tokio::time::interval(Duration::from_millis(120));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -356,6 +366,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             frame = timeout(Duration::from_secs(60), receive(&mut ws, limit)) => frame??,
             _ = tick.tick(), if streams.active() => {
                 streams.poll(&mut ws, &mut channel, &host).await?;
+                continue;
+            }
+            _ = heartbeat.tick(), if watch.is_some() => {
+                timeout(Duration::from_secs(10),send(&mut ws,&mut channel,json!({"_keepalive":true}))).await??;
+                continue;
+            }
+            event = async { watch.as_mut().unwrap().next().await }, if watch.is_some() => {
+                terminal_stream::emit(&mut ws,&mut channel,&host.id,&watch.as_ref().unwrap().request,event.clone()).await?;
+                if event["type"] == "end" {watch=None;}
                 continue;
             }
             (id,event) = jira.next(), if jira.active() => {
@@ -395,7 +414,52 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         let operation_id = id.to_owned();
         let worker = Arc::clone(&host);
         let caller = device.clone();
-        let answer = if matches!(
+        let answer = if matches!(method.as_str(), "files.watch" | "files.unwatch") {
+            if caller.is_some() || !host.watches.enabled() {
+                Err(shares::DENIED)
+            } else if method == "files.unwatch" {
+                match params["subscriptionId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 256)
+                {
+                    None => Err(shares::INVALID),
+                    Some(key) if watch.as_ref().is_some_and(|w| w.subscription == key) => {
+                        let id = watch.take().unwrap().unsubscribe().await?;
+                        terminal_stream::emit(
+                            &mut ws,
+                            &mut channel,
+                            &host.id,
+                            &id,
+                            json!({"type":"end"}),
+                        )
+                        .await?;
+                        Ok(json!({"unsubscribed":true}))
+                    }
+                    _ => Err(shares::DENIED),
+                }
+            } else if watch.is_some() {
+                Err((
+                    "watch_limit",
+                    "A file watch is already active on this connection",
+                ))
+            } else {
+                match files::watch::Watch::start(worker, id, &params) {
+                    Ok(w) => {
+                        terminal_stream::emit(
+                            &mut ws,
+                            &mut channel,
+                            &host.id,
+                            id,
+                            json!({"type":"starting","subscriptionId":w.subscription}),
+                        )
+                        .await?;
+                        watch = Some(w);
+                        continue;
+                    }
+                    Err(fault) => Err(fault),
+                }
+            }
+        } else if matches!(
             method.as_str(),
             "files.saveBegin" | "files.saveChunk" | "files.saveCommit" | "files.saveAbort"
         ) {
@@ -789,6 +853,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!("terminal.byteCursor.v1"),
                         ]);
                     }
+                    if worker.watches.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("files.watch.v1"));
+                    }
                     if worker.folders.can_edit() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -924,6 +994,7 @@ async fn serve_host(
         args.mobile_pairing_file.as_deref(),
         args.relay_token_file.as_deref(),
     ];
+    let watches = files::watch::Grants::open(&store, &args.watch_files, credentials)?;
     let index_shares = shares::Shares::open(&store, &args.edit_git_index)?;
     let git_index_protected = files::validate_edits(&index_shares.0, &store, credentials)?;
     let git_index = git_inspection::Grants::from_shares(&store, index_shares)?;
@@ -948,6 +1019,7 @@ async fn serve_host(
         binary_protected,
         artifacts,
         search_grants,
+        watches,
         git,
         git_index,
         git_index_protected,

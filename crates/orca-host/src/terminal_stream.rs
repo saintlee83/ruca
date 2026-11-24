@@ -98,7 +98,7 @@ pub(super) struct Streams {
     slots: Vec<Slot>,
 }
 
-async fn emit(
+pub(super) async fn emit(
     ws: &mut Socket,
     channel: &mut Session,
     runtime: &str,

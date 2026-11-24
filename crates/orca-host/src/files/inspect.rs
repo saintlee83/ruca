@@ -20,6 +20,7 @@ mod search;
 mod transfer;
 pub(crate) mod upload;
 mod walk;
+pub(crate) mod watch;
 
 pub(crate) fn is_search(method: &str) -> bool {
     matches!(

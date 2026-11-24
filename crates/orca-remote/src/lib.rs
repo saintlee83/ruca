@@ -4,6 +4,8 @@ mod folder_args;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub use folder_args::{FolderPathArgs, FolderUpdateArgs};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod file_watch;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod jira_stream;
 mod mobile;
 mod offer;
