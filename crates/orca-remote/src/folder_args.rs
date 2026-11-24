@@ -8,7 +8,7 @@ pub struct FolderPathArgs {
     #[arg(long, allow_hyphen_values = true)]
     id: Option<String>,
     /// Registered project group whose base directory should be checked.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     group: Option<String>,
     /// Absolute folder path on the selected host.
     #[arg(long)]
@@ -90,7 +90,7 @@ impl FolderDeleteArgs {
 #[derive(clap::Args)]
 pub struct FolderCreateArgs {
     /// Saved project group ID.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     group: String,
     /// Existing local folder. Defaults to the group's saved parent directory.
     #[arg(long)]

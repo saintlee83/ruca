@@ -8,7 +8,19 @@ async fn folder_relink_reconnects_only_the_approved_registration_and_replays_the
     let tmp = tempdir()?;
     let root = fs::canonicalize(tmp.path())?;
     let home = root.join("private");
-    let old = root.join("previous");
+    // The base64url prefix of a valid catalog ID can begin with a hyphen.
+    let old = (0..10_000)
+        .map(|n| root.join(format!("previous-{n}")))
+        .find(|p| {
+            orca_workspace::Project {
+                path: p.to_owned(),
+                name: String::new(),
+                kind: ProjectKind::Folder,
+            }
+            .runtime_id()
+            .starts_with('-')
+        })
+        .unwrap();
     let to = root.join("moved");
     let hidden = root.join("other");
     fs::create_dir(&old)?;
@@ -17,6 +29,7 @@ async fn folder_relink_reconnects_only_the_approved_registration_and_replays_the
     let store = Store::new(home.clone());
     store.add_as(&old, ProjectKind::Folder)?;
     let id = store.folders()?.rows.pop().unwrap().id;
+    assert!(id.starts_with('-'));
     fs::rename(&old, &to)?;
     let pairing = home.join("direct");
     let mobile = home.join("mobile");

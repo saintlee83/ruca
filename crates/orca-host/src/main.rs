@@ -84,13 +84,13 @@ struct Args {
     #[arg(long, value_name = "FOLDER")]
     edit_folder: Vec<PathBuf>,
     /// Reconnect this exact missing folder ID to the owner-selected existing local directory.
-    #[arg(long, num_args = 2, value_names = ["FOLDER_ID","DESTINATION"], action = clap::ArgAction::Append)]
+    #[arg(long, num_args = 2, value_names = ["FOLDER_ID","DESTINATION"], allow_hyphen_values=true, action = clap::ArgAction::Append)]
     allow_relink_folder: Vec<String>,
     /// Permit runtime pairings to forget this exact plain-folder registration. May be repeated.
     #[arg(long, value_name = "PATH")]
     allow_remove_folder: Vec<PathBuf>,
     /// Permit runtime pairings to register this existing plain directory in this project group.
-    #[arg(long, num_args = 2, value_names = ["GROUP_ID","EXISTING_PATH"], action = clap::ArgAction::Append)]
+    #[arg(long, num_args = 2, value_names = ["GROUP_ID","EXISTING_PATH"], allow_hyphen_values=true, action = clap::ArgAction::Append)]
     allow_create_folder: Vec<String>,
     /// Share terminal state and chat provider names in active registered workspaces.
     #[arg(long)]
