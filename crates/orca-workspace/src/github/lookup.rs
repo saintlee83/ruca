@@ -7,6 +7,7 @@ use std::{
     path::Path,
 };
 const ACCEPT: &str = "application/vnd.github+json";
+pub mod field_options;
 pub enum Lookup<'a> {
     Auth,
     Labels {
@@ -40,6 +41,16 @@ fn page(suffix: &str, base: &str, token: Option<&str>, page: u32, limit: u16) ->
     let delim = if suffix.contains('?') { '&' } else { '?' };
     let path = format!("{suffix}{delim}per_page={limit}&page={page}");
     let res = request(Method::GET, base, &path, ACCEPT, None, token)?;
+    let (items, more) = page_rows(res, limit)?;
+    Ok(json!({"items":items,"nextPage":if more{page.checked_add(1)}else{None}}))
+}
+fn page_rows(res: reqwest::blocking::Response, limit: u16) -> io::Result<(Vec<Value>, bool)> {
+    if !res.status().is_success() {
+        return Err(io::Error::other(format!(
+            "GitHub returned HTTP {}",
+            res.status().as_u16()
+        )));
+    }
     let more = res
         .headers()
         .get(reqwest::header::LINK)
@@ -49,7 +60,7 @@ fn page(suffix: &str, base: &str, token: Option<&str>, page: u32, limit: u16) ->
     if items.len() > usize::from(limit) {
         return Err(invalid("Invalid GitHub page length"));
     }
-    Ok(json!({"items":items,"nextPage":if more{page.checked_add(1)}else{None}}))
+    Ok((items, more))
 }
 fn lookup(base: &str, token: Option<&str>, action: Lookup<'_>) -> io::Result<Value> {
     let (origin, repo) = base

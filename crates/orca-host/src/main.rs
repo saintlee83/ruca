@@ -160,6 +160,9 @@ struct Args {
     /// Allow runtime clients to list issue types for this registered repository and GitHub account.
     #[arg(long, value_name = "PROJECT")]
     share_github_issue_types: Vec<PathBuf>,
+    /// Share GitHub label and assignable-user suggestions for this registered project.
+    #[arg(long, value_name = "PROJECT")]
+    share_github_field_options: Vec<PathBuf>,
     /// Cadence for conditional validation of timer-driven PR checks on this host.
     #[arg(
         long,
@@ -336,6 +339,7 @@ struct Host {
     github_check_details: repo_settings::github::CheckGrants,
     github_checks: repo_settings::github::CheckGrants,
     github_issue_types: repo_settings::github::CheckGrants,
+    github_field_options: repo_settings::github::CheckGrants,
     github_merge_queue: repo_settings::github::CheckGrants,
     issue_commands: repo_settings::Grants,
     issue_edits: repo_settings::Grants,
@@ -925,13 +929,21 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return scheduler_state(&worker.store, resume);
                 }
-                if method == "github.project.listIssueTypesBySlug" {
+                if matches!(
+                    method.as_str(),
+                    "github.project.listIssueTypesBySlug"
+                        | "github.project.listLabelsBySlug"
+                        | "github.project.listAssignableUsersBySlug"
+                ) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
                     }
-                    return worker
-                        .github_issue_types
-                        .issue_types(&worker.store, &params);
+                    let grant = if method == "github.project.listIssueTypesBySlug" {
+                        &worker.github_issue_types
+                    } else {
+                        &worker.github_field_options
+                    };
+                    return grant.project_options(&worker.store, &method, &params);
                 }
                 if matches!(
                     method.as_str(),
@@ -1328,6 +1340,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("github.prMergeQueueStatus.v1"));
                     }
+                    if worker.github_field_options.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!("github.project.listLabelsBySlug.v1"),
+                            json!("github.project.listAssignableUsersBySlug.v1"),
+                        ]);
+                    }
                     if worker.github_issue_types.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -1702,6 +1720,11 @@ async fn serve_host(
         &args.share_github_merge_queue,
         credentials,
     )?;
+    let github_field_options = repo_settings::github::CheckGrants::open(
+        &store,
+        &args.share_github_field_options,
+        credentials,
+    )?;
     let github_issue_types = repo_settings::github::CheckGrants::open(
         &store,
         &args.share_github_issue_types,
@@ -1778,6 +1801,7 @@ async fn serve_host(
         github_check_details,
         github_merge_queue,
         github_issue_types,
+        github_field_options,
         github_checks,
         issue_commands,
         issue_edits,

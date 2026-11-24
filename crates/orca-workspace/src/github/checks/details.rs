@@ -566,6 +566,19 @@ impl RuntimeBinding {
     pub fn read(&self, s: RunSelection<'_>) -> io::Result<Value> {
         self.with_api(None, |api| run_details(api, s, None))
     }
+    pub fn field_options(
+        &self,
+        selection: crate::github::lookup::field_options::FieldOptions<'_>,
+        still_selected: impl Fn() -> bool,
+    ) -> io::Result<Value> {
+        self.with_api(None, |api| {
+            selection.list_at(api.base, api.token, || {
+                still_selected()
+                    && instance::token(self.account.as_ref().map(|(_, key)| key.as_str()))
+                        .is_ok_and(|now| now.as_deref() == api.token)
+            })
+        })
+    }
     pub fn issue_types(&self) -> io::Result<Value> {
         self.with_api(None, |api| {
             crate::github::projects::issue_types::list_at(api.base, api.slug()?, api.token)

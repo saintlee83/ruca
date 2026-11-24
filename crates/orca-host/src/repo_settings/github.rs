@@ -69,13 +69,21 @@ impl CheckGrants {
             cadence: Cadence::Default,
         })
     }
-    pub fn issue_types(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+    pub fn project_options(
+        &self,
+        store: &Store,
+        method: &str,
+        params: &Value,
+    ) -> Result<Value, Fault> {
+        use orca_workspace::github::lookup::field_options::FieldOptions;
+        let assignees = method == "github.project.listAssignableUsersBySlug";
         if !self.enabled() {
             return Err(DENIED);
         }
         if params.as_object().is_none_or(|m| {
-            m.keys()
-                .any(|k| !matches!(k.as_str(), "owner" | "repo" | "host"))
+            m.keys().any(|k| {
+                !(matches!(k.as_str(), "owner" | "repo" | "host") || assignees && k == "seedLogins")
+            })
         }) {
             return Err(INVALID);
         }
@@ -113,16 +121,50 @@ impl CheckGrants {
         let _slot = slots
             .try_acquire()
             .map_err(|_| ("github_busy", "This project's GitHub reads are busy"))?;
-        let result = pin.issue_types().map_err(|_| {
-            (
-                "github_issue_types_unavailable",
-                "Could not read issue types for the selected GitHub repository",
-            )
-        })?;
+        let result = match method {
+            "github.project.listIssueTypesBySlug" => pin.issue_types().map_err(|_| {
+                (
+                    "github_issue_types_unavailable",
+                    "Could not read issue types for the selected GitHub repository",
+                )
+            }),
+            "github.project.listLabelsBySlug" | "github.project.listAssignableUsersBySlug" => {
+                let seeds = match params.get("seedLogins") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(Value::Array(values)) if values.len() <= 256 => values
+                        .iter()
+                        .map(|v| {
+                            v.as_str()
+                                .filter(|s| {
+                                    !s.is_empty()
+                                        && s.len() <= 100
+                                        && !s.chars().any(char::is_control)
+                                })
+                                .map(str::to_owned)
+                                .ok_or(INVALID)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                    _ => return Err(INVALID),
+                };
+                let field = if assignees {
+                    FieldOptions::Assignees(&seeds)
+                } else {
+                    FieldOptions::Labels
+                };
+                pin.field_options(field, || binding(grant, store).is_ok_and(|now| now == *pin))
+                    .map_err(|_| {
+                        (
+                            "github_field_options_unavailable",
+                            "Could not read field options for the selected GitHub repository",
+                        )
+                    })
+            }
+            _ => Err(INVALID),
+        };
         if binding(grant, store)? != *pin {
             return Err(DENIED);
         }
-        Ok(result)
+        result
     }
     pub fn with_cadence(mut self, cadence: Cadence) -> Self {
         self.cadence = cadence;

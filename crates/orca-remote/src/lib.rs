@@ -244,6 +244,13 @@ pub enum RuntimeRequest {
         selector: String,
         name: String,
     },
+    GithubFieldOptions {
+        owner: String,
+        repo: String,
+        host: Option<String>,
+        /// None selects labels. Some selects assignees with optional current logins.
+        seed_logins: Option<Vec<String>>,
+    },
     GithubIssueTypes {
         owner: String,
         repo: String,
@@ -666,6 +673,7 @@ impl RuntimeRequest {
                     | Self::GithubPrChecks { .. }
                     | Self::GithubPrMergeQueue { .. }
                     | Self::GithubIssueTypes { .. }
+                    | Self::GithubFieldOptions { .. }
             ) {
                 30
             } else {
@@ -877,6 +885,24 @@ impl RuntimeRequest {
                 "repo.setBaseRef",
                 Some(serde_json::json!({"repo":selector,"ref":name})),
             ),
+            Self::GithubFieldOptions {
+                owner,
+                repo,
+                host,
+                seed_logins,
+            } => {
+                let mut p = serde_json::json!({"owner":owner,"repo":repo});
+                if let Some(h) = host {
+                    p["host"] = h.into();
+                }
+                let method = if let Some(seeds) = seed_logins {
+                    p["seedLogins"] = serde_json::json!(seeds);
+                    "github.project.listAssignableUsersBySlug"
+                } else {
+                    "github.project.listLabelsBySlug"
+                };
+                (method, Some(p))
+            }
             Self::GithubIssueTypes { owner, repo, host } => {
                 let mut p = serde_json::json!({"owner":owner,"repo":repo});
                 if let Some(h) = host {

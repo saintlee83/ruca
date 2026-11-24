@@ -94,6 +94,15 @@ impl DocPreview {
     }
 }
 
+#[derive(clap::Args)]
+struct GithubRepository {
+    #[arg(long)]
+    owner: String,
+    #[arg(long)]
+    repo: String,
+    #[arg(long)]
+    host: Option<String>,
+}
 #[derive(Subcommand)]
 enum Action {
     /// Read aggregate bytes and rollout count. Ctrl-C releases this consumer on its connection.
@@ -476,6 +485,15 @@ enum Action {
         repo: String,
         #[arg(value_name = "REF")]
         name: String,
+    },
+    /// List labels from the shared GitHub repository.
+    GithubLabels(GithubRepository),
+    /// List assignable users from the shared GitHub repository.
+    GithubAssignees {
+        #[command(flatten)]
+        repository: GithubRepository,
+        #[arg(long = "seed-login")]
+        seed_logins: Vec<String>,
     },
     /// List issue types for an explicitly shared GitHub repository.
     GithubIssueTypes {
@@ -1378,6 +1396,23 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::RepoSetBaseRef { repo, name } => RuntimeRequest::RepoSetBaseRef {
             selector: repo,
             name,
+        },
+        Action::GithubLabels(GithubRepository { owner, repo, host }) => {
+            RuntimeRequest::GithubFieldOptions {
+                owner,
+                repo,
+                host,
+                seed_logins: None,
+            }
+        }
+        Action::GithubAssignees {
+            repository: GithubRepository { owner, repo, host },
+            seed_logins,
+        } => RuntimeRequest::GithubFieldOptions {
+            owner,
+            repo,
+            host,
+            seed_logins: Some(seed_logins),
         },
         Action::GithubIssueTypes { owner, repo, host } => {
             RuntimeRequest::GithubIssueTypes { owner, repo, host }

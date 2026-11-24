@@ -228,6 +228,13 @@ struct ProjectOptions {
 }
 #[derive(Subcommand)]
 enum ProjectCommand {
+    /// List labels offered by the selected checkout.
+    Labels,
+    /// List assignable users, including current selections missing from GitHub's suggestions.
+    Assignees {
+        #[arg(long = "seed-login")]
+        seed_logins: Vec<String>,
+    },
     /// List the selected checkout's GitHub issue types (up to 50).
     IssueTypes,
     /// Assign an enabled issue type from this checkout's GitHub repository.
@@ -295,6 +302,14 @@ impl ProjectOptions {
             .run(path)
         };
         let selection = match &self.command {
+            ProjectCommand::Labels => {
+                return github::lookup::field_options::FieldOptions::Labels
+                    .run(path, self.owner.as_deref());
+            }
+            ProjectCommand::Assignees { seed_logins } => {
+                return github::lookup::field_options::FieldOptions::Assignees(seed_logins)
+                    .run(path, self.owner.as_deref());
+            }
             ProjectCommand::IssueTypes => {
                 return projects::issue_types::run(
                     path,
