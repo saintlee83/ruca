@@ -3,6 +3,7 @@ pub mod activity;
 pub mod capacity;
 pub mod chat;
 pub mod control;
+pub mod legacy_restore;
 mod private;
 pub mod stop;
 mod worker;
@@ -137,6 +138,12 @@ pub struct LaunchApproval {
     sha256: Vec<u8>,
 }
 
+#[derive(Clone, Copy)]
+struct ApprovedLaunch<'a> {
+    approval: &'a LaunchApproval,
+    recovered: bool,
+}
+
 impl LaunchApproval {
     pub fn capture(
         project: &Path,
@@ -162,6 +169,12 @@ impl LaunchApproval {
             program: control::file_id(program)?.to_vec(),
             sha256: hash.finish().as_ref().to_vec(),
         })
+    }
+    fn fingerprint(&self, cwd: &Path, argv: &[OsString]) -> io::Result<Vec<u8>> {
+        let bytes = serde_json::to_vec(&(cwd.as_os_str(), argv, self))?;
+        Ok(ring::digest::digest(&ring::digest::SHA256, &bytes)
+            .as_ref()
+            .to_vec())
     }
     fn check_catalog(&self, profile: &Path) -> io::Result<()> {
         let store = orca_workspace::Store::new(profile.to_owned());
@@ -267,7 +280,17 @@ impl Store {
             .filter(|p| p.is_absolute())
             .ok_or_else(|| invalid("Approved executable must be absolute"))?;
         approval.check(cwd, program)?;
-        self.start_as(id, cwd, argv, worker_exe, None, Some(approval))
+        self.start_as(
+            id,
+            cwd,
+            argv,
+            worker_exe,
+            None,
+            Some(ApprovedLaunch {
+                approval,
+                recovered: false,
+            }),
+        )
     }
 
     fn start_as(
@@ -277,8 +300,9 @@ impl Store {
         argv: &[OsString],
         worker_exe: &Path,
         title: Option<&str>,
-        approval: Option<&LaunchApproval>,
+        launch: Option<ApprovedLaunch<'_>>,
     ) -> io::Result<Session> {
+        let approval = launch.map(|l| l.approval);
         let cwd = cwd.canonicalize()?;
         if !cwd.is_dir() {
             return Err(invalid("workspace must be a directory"));
@@ -289,35 +313,13 @@ impl Store {
         let reservation = policy
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        let claim = approval
-            .map(|a| -> io::Result<Vec<u8>> {
-                let bytes = serde_json::to_vec(&(cwd.as_os_str(), argv, a))?;
-                Ok(ring::digest::digest(&ring::digest::SHA256, &bytes)
-                    .as_ref()
-                    .to_vec())
-            })
-            .transpose()?;
+        let claim = approval.map(|a| a.fingerprint(&cwd, argv)).transpose()?;
         if let Some(claim) = &claim
             && self.root.join(id.to_string()).try_exists()?
         {
             let existing = self.open(id)?;
-            let claimed: bool = existing
-                .db
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema
-                                   WHERE name='approved_start' AND type='table')",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(db_err)?;
-            if claimed {
-                let saved: Vec<u8> = existing
-                    .db
-                    .query_row("SELECT fingerprint FROM approved_start", [], |r| r.get(0))
-                    .map_err(db_err)?;
-                if saved == *claim {
-                    return Ok(existing);
-                }
+            if existing.approval_matches(claim)? {
+                return Ok(existing);
             }
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -364,10 +366,13 @@ impl Store {
             )
             .map_err(db_err)?;
             if let Some(claim) = &claim {
-                db.execute_batch("CREATE TABLE approved_start(fingerprint BLOB NOT NULL)")
+                db.execute_batch("CREATE TABLE approved_start(fingerprint BLOB NOT NULL, recovered INTEGER NOT NULL)")
                     .map_err(db_err)?;
-                db.execute("INSERT INTO approved_start VALUES(?)", [claim])
-                    .map_err(db_err)?;
+                db.execute(
+                    "INSERT INTO approved_start VALUES(?,?)",
+                    params![claim, launch.is_some_and(|l| l.recovered)],
+                )
+                .map_err(db_err)?;
             }
             drop(db);
             fs::File::create_new(init.join("owner.lock"))?;
@@ -472,6 +477,20 @@ impl Store {
 }
 
 impl Session {
+    fn approval_matches(&self, expected: &[u8]) -> io::Result<bool> {
+        let claimed = self.db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='approved_start' AND type='table')",
+                [], |row| row.get::<_,bool>(0)).map_err(db_err)?;
+        if !claimed {
+            return Ok(false);
+        }
+        self.db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM approved_start WHERE fingerprint=?1)",
+                [expected],
+                |r| r.get(0),
+            )
+            .map_err(db_err)
+    }
     pub fn id(&self) -> Uuid {
         self.id
     }

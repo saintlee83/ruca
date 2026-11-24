@@ -394,6 +394,35 @@ Linux and macOS inspect descendants of the identified workers. Windows uses an a
 
 To change only the private override, the owner grants `--edit-issue-command PROJECT`. Run `ruca-remote --environment build repo-write-issue-command --repo name:example --input command.txt`, or use `--clear` to select the shared command from `orca.yaml`. Edits change the ruca profile. Clearing preserves any existing legacy file. The owner can restore legacy lookup with `ruca repo settings --repo PATH issue-command --clear`. Reading command text requires its own grant.
 
+### Retry a refused provider terminal
+
+A terminal that previously ran an approved `codex resume UUID` or `claude --resume UUID` command can be selected for recovery after it exits or is stopped. The selected executable, arguments, worktree and directory identity must match the stored launch fingerprint. The provider UUID must be canonical. The operator selects the original ruca PTY UUID separately. Each restore grant permits one source. It replaces ordinary terminal creation on that host.
+
+The following commands assume that the original approved PTY used the fixed program and thread shown. The remote host uses an existing identity and a private directory for the pairing file.
+
+```sh
+grant=(--identity-file "$IDENTITY" --start-terminal "$WORKTREE"
+       --terminal-program "$CODEX" --terminal-arg resume --terminal-arg "$THREAD"
+       --restore-terminal-source "$PREVIOUS_PTY")
+ruca-host "${grant[@]}" --pairing-file "$LINK" --allow-resume-automatic-work
+```
+
+The operator can inspect the selected runtime's record locally and explicitly retry it. A runtime pairing can do the same over direct or pinned SSH transport.
+
+```sh
+ruca-host "${grant[@]}" legacy-terminal-restore --status
+ruca-host "${grant[@]}" legacy-terminal-restore
+ruca-remote --pairing-file "$LINK" automatic-work-status
+ruca-remote --pairing-file "$LINK" --ssh "$SSH_URI" terminal-restore "$WORKTREE" "$PREVIOUS_PTY"
+```
+
+A full terminal capacity or active critical scheduler pressure records the refusal under `legacyRestores`. The row identifies the previous terminal, reason, time, agent, directory, worktree, fixed provider command and approval fingerprint. Its `rucaRecoveryPty` UUID identifies the target journal if the runtime exits during a retry. An ambiguous or failed target preserves the prior record for inspection. The runtime needs the selected restore grant and automatic-work status access to read the row. A pairing with resume permission may clear the scheduling pause. Retrying the selected terminal is a separate action. Caller-supplied commands, environments, executable paths and provider thread IDs are never accepted over the wire.
+
+Ruca keeps up to 256 refused provider claims per persistent runtime identity for 14 days. An unrelated runtime or a host sharing only scheduler status cannot list the row. Equivalent approved provider claims from different historical terminals share a recovery PTY. The most recent refusal for that claim retains its selected source. A confirmed launch clears the record for the runtime that started or reconciled it. The old terminal and journal remain available. To recover a later generation, select the most recent finished recovery PTY as the source.
+
+Orca records undecorated legacy daemon create-or-attach requests based on the agent claim or resume command and binds records to its protocol-specific marker. Ruca exposes an explicitly approved extension to `terminal.create` and uses its existing terminal launch records and runtime identities. A current critical state refuses immediately. Operator and crash pauses defer retry without inventing a new pressure observation. This implementation does not import Orca marker files or saved environments. [Pinned Orca admission](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/daemon/admission/legacy-restore-admission.ts) · [Pinned Orca records](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/daemon/admission/legacy-restore-records.ts)
+
+
 ## Set the base for new worktrees
 
 With `ruca-host --edit-repo-base PROJECT`, a paired runtime can run `ruca-remote --environment build repo-set-base-ref --repo name:example refs/heads/release`. The response reports the stored `repo.worktreeBaseRef`. The host stores the fully qualified name of a selected branch or tag, so adding a same-named tag or branch later preserves the original choice. Future worktrees use this ref when the owner omits an explicit base. Existing branches keep their current commits. Select a local branch, remote-tracking branch, tag, HEAD or full commit ID. When a tag and branch share a short name, pass the fully qualified ref. Both SHA-1 and SHA-256 IDs follow the selected repository's object format.

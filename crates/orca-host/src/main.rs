@@ -315,6 +315,9 @@ struct Args {
     /// Permit runtime clients to start the fixed program in this one registered worktree.
     #[arg(long, value_name = "WORKTREE", requires = "terminal_program")]
     start_terminal: Option<PathBuf>,
+    /// Only retry this finished approved Codex/Claude resume PTY. Replaces ordinary creation for the grant.
+    #[arg(long, value_name="SOURCE_UUID", requires_all=["start_terminal","identity_file"])]
+    restore_terminal_source: Option<uuid::Uuid>,
     /// Absolute path to the operator-approved executable.
     #[arg(long, value_name = "EXECUTABLE", requires = "start_terminal")]
     terminal_program: Option<PathBuf>,
@@ -350,6 +353,11 @@ enum Action {
         #[command(subcommand)]
         command: git_inspection::cleanup::Owner,
     },
+    /// Inspect or retry the selected legacy restore with the current owner's exact terminal grant.
+    LegacyTerminalRestore {
+        #[arg(long)]
+        status: bool,
+    },
     /// Initialize or inspect the stable public host identity used by the relay issuer.
     RelayIdentity,
     /// Send an authenticated introduction or manage this host's approval inbox.
@@ -375,17 +383,26 @@ enum Action {
     Revoke { device_id: String },
 }
 
-fn scheduler_state(store: &Store, resume: bool) -> Result<serde_json::Value, shares::Fault> {
+fn scheduler_state(host: &Host, resume: bool) -> Result<serde_json::Value, shares::Fault> {
     let unavailable = (
         "scheduler_unavailable",
         "Could not access this host's scheduler state",
     );
-    let chats = orca_sessions::Store::at(store.profile_dir())
+    let chats = orca_sessions::Store::at(host.store.profile_dir())
         .and_then(|s| s.chats())
         .map_err(|_| unavailable)?;
     let paused = |p: orca_sessions::chat::schedule::Pause| json!({"kind":"paused","reason":p.reason,"since":p.since});
     let normal = json!({"kind":"normal"});
     let mut status = json!({"admission":"enforce","rucaScope":"schedules-and-events"});
+    if let Some(grant) = &host.terminal_start
+        && grant.restore.is_some()
+    {
+        match grant.records(&host.store, &host.id) {
+            Ok(records) => status["legacyRestores"] = records,
+            Err(shares::DENIED) => status["legacyRestores"] = json!([]),
+            Err(e) => return Err(e),
+        }
+    }
     let (state, critical) = chats.scheduler_snapshot(resume).map_err(|_| unavailable)?;
     if critical {
         status["rucaPressureCritical"] = json!(true);
@@ -1152,7 +1169,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if params.as_object().is_none_or(|fields| !fields.is_empty()) {
                         return Err(shares::INVALID);
                     }
-                    return scheduler_state(&worker.store, resume);
+                    return scheduler_state(&worker, resume);
                 }
                 if matches!(
                     method.as_str(),
@@ -1572,7 +1589,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .terminal_start
                         .as_ref()
                         .ok_or(shares::DENIED)?
-                        .create(&worker.store, &params);
+                        .create(&worker.store, &worker.id, &params);
                 }
                 if method == "terminal.stopExact" {
                     if caller.is_some() {
@@ -1979,7 +1996,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         result["capabilities"]
                             .as_array_mut()
                             .unwrap()
-                            .push(json!(orca_transport::catalog::APPROVED_TERMINAL_CREATE));
+                            .push(json!(if worker
+                                .terminal_start
+                                .as_ref()
+                                .is_some_and(|g| g.restore.is_some())
+                            {
+                                orca_transport::catalog::APPROVED_LEGACY_RESTORE
+                            } else {
+                                orca_transport::catalog::APPROVED_TERMINAL_CREATE
+                            }));
                     }
                     if !worker.terminal_stops.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
@@ -2069,6 +2094,35 @@ async fn main() -> Result<()> {
         match action {
             Action::Cleanup { .. } => {
                 unreachable!("cleanup review completed before opening host credentials")
+            }
+            Action::LegacyTerminalRestore { status } => {
+                let store = Store::open_default()?;
+                let empty = shares::Shares(vec![]);
+                let source = args
+                    .restore_terminal_source
+                    .context("Choose --restore-terminal-source")?;
+                let grant = terminals::launch::Grant::open(
+                    &store,
+                    args.start_terminal,
+                    args.terminal_program,
+                    args.terminal_arg,
+                    Some(source),
+                    [&empty; 4],
+                    &[args.identity_file.as_deref()],
+                )?
+                .context("Choose --start-terminal and a permitted provider resume executable")?;
+                let (runtime, _) = devices.identity()?;
+                let result = if status {
+                    grant
+                        .records(&store, &runtime)
+                        .map(|rows| json!({"legacyRestores":rows}))
+                } else {
+                    grant.retry(&store, &runtime)
+                };
+                println!(
+                    "{}",
+                    result.map_err(|(code, msg)| anyhow::anyhow!("{code}: {msg}"))?
+                );
             }
             Action::RelayIdentity => {
                 let (_, key) = devices.identity()?;
@@ -2263,6 +2317,7 @@ async fn serve_host(
         args.start_terminal,
         args.terminal_program,
         args.terminal_arg,
+        args.restore_terminal_source,
         [&edits, &uploads, &creates, &transfers],
         credentials,
     )?;

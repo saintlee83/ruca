@@ -410,6 +410,10 @@ pub enum RuntimeRequest {
         limit: Option<u16>,
         preview: bool,
     },
+    TerminalRestore {
+        worktree: String,
+        source: uuid::Uuid,
+    },
     TerminalCreate {
         worktree: String,
         mutation_id: uuid::Uuid,
@@ -1348,6 +1352,10 @@ impl RuntimeRequest {
                 }
                 ("terminal.list", Some(p))
             }
+            Self::TerminalRestore { worktree, source } => (
+                "terminal.create",
+                Some(serde_json::json!({"worktree":worktree,"rucaRestoreSource":source})),
+            ),
             Self::TerminalCreate {
                 worktree,
                 mutation_id,
@@ -1702,6 +1710,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::RepoHooks { .. } => Some((
                 orca_transport::catalog::CHECKOUT_HOOKS,
                 "Host did not advertise read-only checkout hook inspection",
+            )),
+            RuntimeRequest::TerminalRestore { .. } => Some((
+                orca_transport::catalog::APPROVED_LEGACY_RESTORE,
+                "Host did not advertise the selected operator-approved provider restore",
             )),
             RuntimeRequest::TerminalCreate { .. } => Some((
                 orca_transport::catalog::APPROVED_TERMINAL_CREATE,

@@ -797,6 +797,11 @@ enum Action {
         #[arg(long, value_parser = clap::value_parser!(u64).range(..=i64::MAX as u64))]
         after_byte: Option<u64>,
     },
+    /// Retry the operator-selected, previously approved provider resume terminal.
+    TerminalRestore {
+        worktree: String,
+        source: uuid::Uuid,
+    },
     /// Start the host-approved PTY command; retry using the same UUID to recover the original terminal.
     TerminalCreate {
         worktree: String,
@@ -1924,6 +1929,9 @@ async fn run(cli: Cli) -> Result<bool> {
             limit,
             preview,
         },
+        Action::TerminalRestore { worktree, source } => {
+            RuntimeRequest::TerminalRestore { worktree, source }
+        }
         Action::TerminalCreate {
             worktree,
             request_id,

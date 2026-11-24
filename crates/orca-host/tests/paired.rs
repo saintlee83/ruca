@@ -1430,6 +1430,9 @@ mod worktree_metadata;
 #[cfg(unix)]
 #[path = "paired/approved_terminal.rs"]
 mod approved_terminal;
+#[cfg(unix)]
+#[path = "paired/legacy_restore.rs"]
+mod legacy_restore;
 
 #[cfg(unix)]
 #[path = "paired/terminal_reconnect.rs"]

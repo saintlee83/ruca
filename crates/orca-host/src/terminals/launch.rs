@@ -1,7 +1,7 @@
 //! The operator selects one executable and argv at host startup; only its workspace and a retry ID cross the wire.
 use super::{DENIED, Fault, INVALID, Sessions, Share, Shares, State, Store, Uuid};
 use anyhow::{Context, Result, ensure};
-use orca_sessions::LaunchApproval;
+use orca_sessions::{LaunchApproval, legacy_restore::Restore};
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
@@ -13,6 +13,7 @@ pub(crate) struct Grant {
     workspace: Share,
     argv: Vec<OsString>,
     approval: LaunchApproval,
+    pub(crate) restore: Option<Restore>,
     // Keep the approved inode alive across requests and prevent Windows replacement.
     _program: fs::File,
 }
@@ -23,6 +24,7 @@ impl Grant {
         worktree: Option<PathBuf>,
         program: Option<PathBuf>,
         args: Vec<OsString>,
+        restore_source: Option<Uuid>,
         writes: [&Shares; 4],
         credentials: &[Option<&Path>],
     ) -> Result<Option<Self>> {
@@ -81,7 +83,20 @@ impl Grant {
         )?;
         let mut argv = vec![program.into_os_string()];
         argv.extend(args);
+        let restore = restore_source
+            .map(|source| -> Result<Restore> {
+                Ok(Restore::capture(
+                    &Sessions::at(store.profile_dir())?,
+                    source,
+                    &workspace.session_cwd,
+                    &workspace.id,
+                    &argv,
+                    &approval,
+                )?)
+            })
+            .transpose()?;
         Ok(Some(Self {
+            restore,
             workspace,
             argv,
             approval,
@@ -89,8 +104,55 @@ impl Grant {
         }))
     }
 
-    pub fn create(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+    pub fn records(&self, store: &Store, runtime: &str) -> Result<Value, Fault> {
+        self.workspace.active(store)?;
+        let restore = self.restore.as_ref().ok_or(DENIED)?;
+        let sessions = Sessions::at(store.profile_dir()).map_err(|_| UNAVAILABLE)?;
+        let records = restore
+            .records(&sessions, runtime.parse().map_err(|_| UNAVAILABLE)?)
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound => DENIED,
+                _ => UNAVAILABLE,
+            })?;
+        Ok(json!(records))
+    }
+
+    pub fn retry(&self, store: &Store, runtime: &str) -> Result<Value, Fault> {
+        self.workspace.active(store)?;
+        let restore = self.restore.as_ref().ok_or(DENIED)?;
+        let sessions = Sessions::at(store.profile_dir()).map_err(|_| UNAVAILABLE)?;
+        let worker = std::env::current_exe().map_err(|_| UNAVAILABLE)?;
+        let child=restore.start(&sessions,runtime.parse().map_err(|_|UNAVAILABLE)?,&self.workspace.session_cwd,&self.argv,&worker,&self.approval).map_err(|e|match e.kind(){
+            io::ErrorKind::WouldBlock => ("terminal_restore_retryable","The restore was refused. Inspect automatic-work status and retry this source after capacity or pressure allows it"),
+            io::ErrorKind::Interrupted => ("automatic_work_paused","Automatic work is paused"),
+            io::ErrorKind::PermissionDenied => DENIED,
+            _=>UNAVAILABLE
+        })?;
+        let state = child.info().map_err(|_| UNAVAILABLE)?.state;
+        Ok(
+            json!({"terminal":child.id(),"ptyId":child.id(),"state":state,"rucaRestoreSource":restore.source}),
+        )
+    }
+
+    pub fn create(&self, store: &Store, runtime: &str, params: &Value) -> Result<Value, Fault> {
         let fields = params.as_object().ok_or(INVALID)?;
+        if let Some(restore) = &self.restore {
+            if fields.len() != 2 || fields.get("rucaRestoreSource").is_none() {
+                return Err(DENIED);
+            }
+            let workspace = fields
+                .get("worktree")
+                .and_then(Value::as_str)
+                .ok_or(INVALID)?;
+            let source = fields["rucaRestoreSource"]
+                .as_str()
+                .and_then(|v| v.parse::<Uuid>().ok())
+                .ok_or(INVALID)?;
+            if source != restore.source || !self.workspace.matches(workspace) {
+                return Err(DENIED);
+            }
+            return self.retry(store, runtime);
+        }
         if fields
             .keys()
             .any(|s| !matches!(s.as_str(), "worktree" | "clientMutationId"))
