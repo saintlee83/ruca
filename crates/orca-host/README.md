@@ -209,7 +209,7 @@ The owner can grant a runtime credential access to the issue command for one reg
 
 ## Receive attachments for a chat
 
-Start the host with `--receive-chat-attachments CHAT_ID` for each local conversation that may receive uploads. Send a file with `ruca-remote --environment build chat-upload --chat "$chat_id" --input photo.png`. The returned attachment ID can be selected by the owner in a later message. The host keeps each upload on one authenticated connection, verifies the digest before commit and discards incomplete bytes after disconnect. The limit is 8 MiB per file in 64 KiB chunks. No message is sent by uploading a file.
+Start the host with `--receive-chat-attachments CHAT_ID` for each local conversation that may receive uploads. Send a file with `ruca-remote --environment build chat-upload --chat "$chat_id" --input photo.png`. The returned attachment ID can be selected by the owner in a later message. The host keeps each upload on one authenticated connection, verifies the digest before commit and discards incomplete bytes after disconnect. The limit is 50 MiB per file in 384 KiB chunks. No message is sent by uploading a file.
 
 To read committed attachments, grant `--share-chat-attachments CHAT_ID` and use the `path` returned in the receipt:
 

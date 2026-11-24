@@ -1,7 +1,10 @@
 use clap::Subcommand;
 use orca_sessions::{
     Uuid,
-    chat::{Chats, attachments::CHUNK},
+    chat::{
+        Chats,
+        attachments::{CHUNK, WRITE_CHUNK},
+    },
 };
 use serde::Serialize;
 use serde_json::json;
@@ -32,7 +35,7 @@ pub enum Action {
         #[arg(long)]
         sha256: Option<String>,
     },
-    /// Append up to 65536 bytes from this file or stdin (-) at the given byte offset.
+    /// Append up to 384 KiB from this file or stdin (-) at the given byte offset.
     Append {
         chat: Uuid,
         id: Uuid,
@@ -88,7 +91,7 @@ pub fn run(chats: &Chats, action: Action) -> io::Result<()> {
                 Box::new(File::open(file)?)
             };
             let mut part = Vec::new();
-            r.take(CHUNK as u64 + 1).read_to_end(&mut part)?;
+            r.take(WRITE_CHUNK as u64 + 1).read_to_end(&mut part)?;
             output(chats.attachment_append(chat, id, offset, &part)?)
         }
         Action::Upload { chat, file, sha256 } => {
@@ -104,7 +107,7 @@ pub fn run(chats: &Chats, action: Action) -> io::Result<()> {
             let item = chats.attachment_start(chat, name, m.len(), sha256.as_deref())?;
             let upload = (|| {
                 let mut offset = 0;
-                let mut buf = vec![0; CHUNK];
+                let mut buf = vec![0; WRITE_CHUNK];
                 loop {
                     let n = input.read(&mut buf)?;
                     if n == 0 {

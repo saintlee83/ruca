@@ -210,7 +210,8 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
             result["byteLength"].as_u64() == Some(size)
                 && result["name"] == *name
                 && result["attachmentId"] == id.to_string()
-                && result["path"] == format!("ruca-attachment:{chat}/{id}")
+                && result["path"]
+                    == format!("ruca-attachment:/agent-session-attachments/{chat}/{id}/{name}")
         }
     };
     ensure!(valid && result["sha256"] == digest, "{uncertain}");

@@ -4,7 +4,9 @@ use serde::Serialize;
 use std::io;
 
 pub const CHUNK: usize = 64 * 1024;
-pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
+pub const WRITE_CHUNK: usize = 384 * 1024;
+pub const READ_CHUNK: usize = 256 * 1024;
+pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attachment {
@@ -63,7 +65,7 @@ impl Chats {
             || expected.is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
         {
             return Err(invalid(
-                "Choose a filename up to 255 bytes and an attachment up to 8 MiB; optional SHA-256 must have 64 hex digits",
+                "Choose a filename up to 255 bytes and an attachment up to 50 MiB; optional SHA-256 must have 64 hex digits",
             ));
         }
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
@@ -111,12 +113,19 @@ impl Chats {
         offset: u64,
         bytes: &[u8],
     ) -> io::Result<Attachment> {
-        if bytes.is_empty() || bytes.len() > CHUNK {
-            return Err(invalid("Choose a chunk of 1 to 65536 bytes"));
+        if bytes.len() > WRITE_CHUNK {
+            return Err(invalid("Choose a chunk up to 384 KiB"));
         }
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
         let old = get(&tx, chat, id)?;
+        if bytes.is_empty() {
+            return if offset == 0 && old.size == 0 && !old.ready {
+                Ok(old)
+            } else {
+                Err(invalid("Unexpected empty attachment chunk"))
+            };
+        }
         if offset < old.received {
             let prior: Option<Vec<u8>> = tx
                 .query_row(
@@ -278,8 +287,8 @@ impl Chats {
         offset: u64,
         length: usize,
     ) -> io::Result<(Attachment, Vec<u8>)> {
-        if length == 0 || length > CHUNK {
-            return Err(invalid("Read length must be 1 to 65536 bytes"));
+        if length == 0 || length > READ_CHUNK {
+            return Err(invalid("Read length must be 1 to 262144 bytes"));
         }
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
         let item = get(&tx, chat, id)?;

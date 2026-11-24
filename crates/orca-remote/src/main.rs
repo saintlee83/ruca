@@ -561,7 +561,7 @@ enum Action {
         path: String,
         #[arg(long, default_value_t = 0)]
         offset: u64,
-        #[arg(long,default_value_t=65536,value_parser=clap::value_parser!(u32).range(1..=65536))]
+        #[arg(long,default_value_t=65536,value_parser=clap::value_parser!(u32).range(1..=262144))]
         length: u32,
         #[arg(long)]
         snapshot: Option<String>,

@@ -12,7 +12,10 @@ use std::{
     process::Command,
 };
 
+const IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+
 struct Image {
+    name: String,
     format: ImageFormat,
     bytes: Vec<u8>,
 }
@@ -43,7 +46,11 @@ fn load(db: &Connection, chat: Uuid, id: Uuid, remaining: u64) -> io::Result<Ima
         Ok(f @ (ImageFormat::Jpeg | ImageFormat::Png)) => f,
         _ => return Err(invalid("Choose a PNG or JPEG image")),
     };
-    Ok(Image { format, bytes })
+    Ok(Image {
+        name: item.name,
+        format,
+        bytes,
+    })
 }
 
 fn verify_pixels(image: &Image) -> io::Result<()> {
@@ -64,10 +71,10 @@ impl super::Chats {
         chat: Uuid,
         id: Uuid,
         limit: u64,
-    ) -> io::Result<(&'static str, Vec<u8>)> {
+    ) -> io::Result<(String, &'static str, Vec<u8>)> {
         let image = load(&self.db, chat, id, limit.min(attachments::MAX_BYTES))?;
         verify_pixels(&image)?;
-        Ok((image.format.to_mime_type(), image.bytes))
+        Ok((image.name, image.format.to_mime_type(), image.bytes))
     }
 }
 
@@ -75,7 +82,7 @@ pub(super) fn validate(db: &Connection, chat: Uuid, ids: &[Uuid]) -> io::Result<
     if ids.len() > 4 || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
         return Err(invalid("Choose up to four different image attachments"));
     }
-    let mut remaining = attachments::MAX_BYTES;
+    let mut remaining = IMAGE_BYTES;
     for &id in ids {
         let image = load(db, chat, id, remaining)?;
         remaining -= image.bytes.len() as u64;
@@ -137,7 +144,7 @@ pub(super) fn input(
         Provider::Claude | Provider::Gemini => None,
     };
     let mut blocks = Vec::new();
-    let mut remaining = attachments::MAX_BYTES;
+    let mut remaining = IMAGE_BYTES;
     for &id in ids {
         let image = load(db, chat, id, remaining)?;
         remaining -= image.bytes.len() as u64;

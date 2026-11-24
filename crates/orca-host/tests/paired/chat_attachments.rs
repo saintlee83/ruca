@@ -79,6 +79,21 @@ async fn chat_upload_is_bound_to_the_conversation_connection_and_committed_diges
         json!({"aborted":true})
     );
     assert!(chats.attachments(chat)?.is_empty());
+    let limit = 50 * 1024 * 1024;
+    let at_limit = a.call(begin, start(chat, limit)).await?["result"]["uploadId"].clone();
+    assert!(at_limit.is_string());
+    a.call(abort, json!({"uploadId":at_limit})).await?;
+    assert_eq!(a.call(begin, start(chat, limit + 1)).await?["ok"], false);
+    let empty = a.call(begin, start(chat, 0)).await?["result"]["uploadId"].clone();
+    assert_eq!(
+        a.call(
+            append,
+            json!({"uploadId":empty,"offset":0,"contentBase64":""})
+        )
+        .await?["result"]["receivedBytes"],
+        0
+    );
+    a.call(abort, json!({"uploadId":empty})).await?;
     let item = a.call(begin, start(chat, 5)).await?["result"]["uploadId"].clone();
     assert!(item.is_string());
     drop(a);
@@ -90,7 +105,8 @@ async fn chat_upload_is_bound_to_the_conversation_connection_and_committed_diges
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let data = vec![0xa5; orca_transport::catalog::CHAT_UPLOAD_CHUNK + 13];
+    let boundary = orca_transport::catalog::CHAT_UPLOAD_CHUNK;
+    let data = vec![0xa5; boundary + 13];
     let path = work.path().join("선택.bin");
     fs::write(&path, &data)?;
     let digest = ring::digest::digest(&ring::digest::SHA256, &data);
@@ -104,9 +120,15 @@ async fn chat_upload_is_bound_to_the_conversation_connection_and_committed_diges
     )
     .await?;
     let id = Uuid::parse_str(r["result"]["attachmentId"].as_str().unwrap())?;
-    assert_eq!(r["result"]["path"], format!("ruca-attachment:{chat}/{id}"));
+    assert_eq!(
+        r["result"]["path"],
+        format!("ruca-attachment:/agent-session-attachments/{chat}/{id}/선택.bin")
+    );
     assert_eq!(r["result"]["sha256"], hash);
-    assert_eq!(chats.read_attachment(chat, id, 65536, 13)?.1, data[65536..]);
+    assert_eq!(
+        chats.read_attachment(chat, id, boundary as u64, 13)?.1,
+        data[boundary..]
+    );
     assert!(chats.read_attachment(private, id, 0, 1).is_err());
     assert!(chats.history(chat, None, 20)?.is_empty());
     assert_eq!(chats.attachments(chat)?.len(), 1);
@@ -127,10 +149,16 @@ async fn chat_upload_is_bound_to_the_conversation_connection_and_committed_diges
         client.call(begin, start(chat, 1)).await?["error"]["code"],
         "permission_denied"
     );
-    let reply = client.call(read, range(reference, 65536, 13)).await?;
+    let reply = client
+        .call(read, range(reference, boundary as u64, 13))
+        .await?;
     assert_eq!(
         reply["result"],
-        json!({"snapshot":hash,"size":data.len(),"bytesRead":13,"eof":true,"contentBase64":STANDARD.encode(&data[65536..])})
+        json!({"snapshot":hash,"size":data.len(),"bytesRead":13,"eof":true,"contentBase64":STANDARD.encode(&data[boundary..])})
+    );
+    assert_eq!(
+        client.call(read, range(reference, 0, 256 * 1024)).await?["result"]["bytesRead"],
+        256 * 1024
     );
     let mut wrong = range(reference, 0, 100);
     wrong["expectedSnapshot"] = "0".repeat(64).into();
@@ -153,7 +181,10 @@ async fn chat_upload_is_bound_to_the_conversation_connection_and_committed_diges
     let file = chats.attachment_start(chat, "preview.png", bytes.len() as u64, None)?;
     chats.attachment_append(chat, file.id, 0, &bytes)?;
     chats.attachment_commit(chat, file.id)?;
-    let p = format!("ruca-attachment:{chat}/{}", file.id);
+    let p = format!(
+        "ruca-attachment:/agent-session-attachments/{chat}/{}/preview.png",
+        file.id
+    );
     let r = client.call(preview, json!({"path":p})).await?;
     assert_eq!(
         r["result"],

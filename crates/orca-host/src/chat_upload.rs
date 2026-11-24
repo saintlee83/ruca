@@ -12,6 +12,11 @@ use serde_json::{Value, json};
 use tokio::sync::OwnedSemaphorePermit;
 use uuid::Uuid;
 
+const _: () = assert!(
+    attachments::WRITE_CHUNK == orca_transport::catalog::CHAT_UPLOAD_CHUNK
+        && attachments::MAX_BYTES == orca_transport::catalog::CHAT_UPLOAD_MAX
+);
+
 const IO: Fault = (
     "attachment_unavailable",
     "Could not access the selected chat attachment",
@@ -115,7 +120,7 @@ impl Session {
                 let offset = p["offset"].as_u64().ok_or(INVALID)?;
                 let content = p["contentBase64"]
                     .as_str()
-                    .filter(|s| s.len() <= attachments::CHUNK.div_ceil(3) * 4)
+                    .filter(|s| s.len() <= attachments::WRITE_CHUNK.div_ceil(3) * 4)
                     .ok_or(INVALID)?;
                 let data = STANDARD.decode(content).map_err(|_| INVALID)?;
                 let item = pending
@@ -136,7 +141,10 @@ impl Session {
                     .attachment_commit_verified(pending.chat, id, hash)
                     .map_err(fault)?;
                 pending.finished = true;
-                let path = format!("ruca-attachment:{}/{}", pending.chat, id);
+                let path = format!(
+                    "ruca-attachment:/agent-session-attachments/{}/{}/{}",
+                    pending.chat, id, item.name
+                );
                 self.0 = None;
                 Ok(
                     json!({"path":path,"name":item.name,"byteLength":item.size,"attachmentId":id,"sha256":item.sha256}),
@@ -164,10 +172,16 @@ pub(super) fn read(host: &Host, method: &str, p: &Value) -> Result<Value, Fault>
     } else {
         fields(p, &["path"])?;
     }
-    let (chat, attachment) = p["path"]
-        .as_str()
-        .and_then(|s| s.strip_prefix("ruca-attachment:"))
-        .and_then(|s| s.split_once('/'))
+    let path = p["path"].as_str().ok_or(INVALID)?;
+    let (key, name) =
+        if let Some(v) = path.strip_prefix("ruca-attachment:/agent-session-attachments/") {
+            let (key, name) = v.rsplit_once('/').ok_or(DENIED)?;
+            (key, Some(name))
+        } else {
+            (path.strip_prefix("ruca-attachment:").ok_or(DENIED)?, None)
+        };
+    let (chat, attachment) = key
+        .split_once('/')
         .and_then(|(a, b)| Some((Uuid::parse_str(a).ok()?, Uuid::parse_str(b).ok()?)))
         .ok_or(DENIED)?;
     if !host.share_chat_attachments.contains(&chat) {
@@ -181,7 +195,7 @@ pub(super) fn read(host: &Host, method: &str, p: &Value) -> Result<Value, Fault>
         let length = p["length"]
             .as_u64()
             .and_then(|v| usize::try_from(v).ok())
-            .filter(|v| (1..=attachments::CHUNK).contains(v))
+            .filter(|v| (1..=attachments::READ_CHUNK).contains(v))
             .ok_or(INVALID)?;
         let expected = p
             .get("expectedSnapshot")
@@ -198,6 +212,9 @@ pub(super) fn read(host: &Host, method: &str, p: &Value) -> Result<Value, Fault>
         let (item, data) = chats
             .read_attachment(chat, attachment, offset, length)
             .map_err(fault)?;
+        if name.is_some_and(|v| v != item.name) {
+            return Err(DENIED);
+        }
         let sha = item.sha256.ok_or(IO)?;
         if expected.is_some_and(|v| v != sha) {
             return Err((
@@ -209,7 +226,7 @@ pub(super) fn read(host: &Host, method: &str, p: &Value) -> Result<Value, Fault>
             json!({"snapshot":sha,"size":item.size,"contentBase64":STANDARD.encode(&data),"bytesRead":data.len(),"eof":offset+data.len() as u64==item.size}),
         );
     }
-    let (mime, bytes) = chats
+    let (saved_name, mime, bytes) = chats
         .attachment_preview(chat, attachment, 256 * 1024)
         .map_err(|_| {
             (
@@ -217,5 +234,8 @@ pub(super) fn read(host: &Host, method: &str, p: &Value) -> Result<Value, Fault>
                 "Choose a committed PNG or JPEG attachment up to 256 KiB",
             )
         })?;
+    if name.is_some_and(|v| v != saved_name) {
+        return Err(DENIED);
+    }
     Ok(json!({"content":STANDARD.encode(bytes),"isBinary":true,"isImage":true,"mimeType":mime}))
 }
