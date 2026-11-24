@@ -14,9 +14,10 @@ use std::{
     time::SystemTime,
 };
 
+pub(crate) const BRANCH_EXISTS: Fault = ("git_branch_exists", "A local branch already exists");
 const EXISTS: Fault = (
-    "git_branch_exists",
-    "A local branch or a conflicting ref already exists",
+    "runtime_error",
+    "A conflicting local ref or reflog already exists",
 );
 const BUSY: Fault = ("git_ref_locked", "Git's ref is locked by another operation");
 
@@ -30,6 +31,29 @@ fn absent(d: &Dir, name: &str) -> Result<(), Fault> {
         Err(_) => Err(DENIED),
     }
 }
+fn absent_ref(dir: &Dir, name: &str, repo: &git2::Repository) -> Result<(), Fault> {
+    match dir.symlink_metadata(name) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(m) if m.is_file() => {
+            let raw = refs::ref_file(dir, name, 2048)
+                .map_err(|_| DENIED)?
+                .ok_or(DENIED)?;
+            let raw = raw.trim_end();
+            if oid(repo, raw).is_ok()
+                || raw
+                    .strip_prefix("ref: ")
+                    .is_some_and(|r| r.starts_with("refs/") && git2::Reference::is_valid_name(r))
+            {
+                Err(BRANCH_EXISTS)
+            } else {
+                Err(EXISTS)
+            }
+        }
+        Ok(_) => Err(EXISTS),
+        Err(_) => Err(DENIED),
+    }
+}
+
 fn directory(root: &Dir, names: &[&str], create: bool, protected: &[Handle]) -> Result<Dir, Fault> {
     let mut d = root.try_clone().map_err(|_| DENIED)?;
     for name in names {
@@ -66,8 +90,10 @@ fn packed_collision(common: &Dir, target: &str) -> Result<(), Fault> {
         .filter(|l| !l.starts_with(['#', '^']))
     {
         let (_, name) = line.split_once(' ').ok_or(BAD)?;
-        if target == name
-            || name.starts_with(&prefix)
+        if target == name {
+            return Err(BRANCH_EXISTS);
+        }
+        if name.starts_with(&prefix)
             || target
                 .strip_prefix(name)
                 .is_some_and(|s| s.starts_with('/'))
@@ -236,7 +262,7 @@ impl BranchCreates {
             {
                 return Err(BUSY);
             }
-            absent(&parent, leaf)
+            absent_ref(&parent, leaf, &repo)
         };
         ready()?;
         let publish = crate::files::publish_new(

@@ -74,6 +74,15 @@ async fn creates_only_new_local_branches_from_pinned_commits_and_tags() -> Resul
                 tip
             );
         }
+        for existing in ["nested/initial", "packed/existing"] {
+            let duplicate = create(existing, &tip).await?;
+            assert_eq!(duplicate["error"]["code"], "runtime_error");
+            assert_eq!(
+                duplicate["error"]["data"],
+                json!({"existingBranch":existing})
+            );
+        }
+        assert!(create("packed", &tip).await?["error"].get("data").is_none());
         let (a, b) = tokio::join!(create("race", &tip), create("race", &tip));
         let wins = [a?, b?].into_iter().filter(|r| r["ok"] == true).count();
         assert_eq!(wins, 1);

@@ -1860,7 +1860,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             })
             .await?
         };
-        let reply = rpc_reply(&host.id, id, answer);
+        let mut reply = rpc_reply(&host.id, id, answer);
+        if reply["error"]["code"] == git_inspection::BRANCH_EXISTS.0
+            && request["method"] == "git.createBranch"
+            && let Some(name) = request["params"]["name"].as_str()
+        {
+            reply["error"] = json!({"code":"runtime_error","message":format!("A local branch named {name} already exists. Switch to that branch instead."),"data":{"existingBranch":name}});
+        }
         timeout(Duration::from_secs(15), send(&mut ws, &mut channel, reply)).await??;
     }
 }
