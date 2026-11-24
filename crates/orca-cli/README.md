@@ -475,7 +475,23 @@ ruca gitlab --worktree /work/source --host git.example.org:8443 --project-ref 89
 
 `ruca repo settings --repo <경로> hooks`는 설정의 setup·archive 스크립트와 이슈 명령을 읽습니다. `issue-command --file <파일>`로 개인 프로필의 이슈 명령을 지정하고, `--clear`로 기존 `.orca/issue-command` 또는 `orca.yaml` 값으로 되돌립니다.
 
-`ruca repo settings --repo <경로> setup-imports`는 Git 프로젝트의 package.json과 잠금 파일에서 npm·pnpm·Yarn·Bun 설치 명령을 찾아 표시합니다. packageManager 지정이 우선하며, 서로 다른 관리자의 잠금 파일이 섞이면 자동 선택을 건너뜁니다. `ruca doctor --worktree <경로> --json`의 workspace.checks는 Git과 체크아웃에 필요한 Rust·Go·Python·Ruby·JavaScript 도구를 PATH에서 찾고 누락된 명령을 표시합니다. 체크아웃이 있는 볼륨의 가용 공간도 바이트로 보고하고 1 GiB 미만은 실패, 5 GiB 미만은 경고로 표시합니다.
+소유자 CLI의 `ruca --json repo settings --repo <경로> setup-imports`는 등록된 Git 프로젝트의 설정을 읽어 `result.candidates`를 반환합니다. 후보의 `files`는 출처, `setup`과 선택 사항인 `archive`는 검토할 명령문, `unsupportedFields`는 건너뛴 필드 이름입니다. 조회 중 파일과 훅 설정은 읽기 전용으로 열며 명령문은 출력 데이터로만 취급합니다.
+
+| 후보 우선순위 | 설정 파일 | 가져오는 값 |
+|---|---|---|
+| Superset | `.superset/config.json`, `config.local.json` | setup·teardown. 로컬 문자열·목록은 교체하고 로컬 before·after는 기본 명령 앞뒤에 붙입니다. |
+| Conductor | `.conductor/settings.toml`, `settings.local.toml`, `conductor.json` | scripts.setup·archive. 로컬 TOML이 키별로 우선하며 유효한 공유 TOML이 있으면 레거시 JSON을 건너뜁니다. |
+| Codex | `.codex/environments/environment.toml` | 유효한 TOML의 setup.script·cleanup.script 문자열. actions는 별도 필드로 표시합니다. |
+| cmux | `.cmux/cmux.json`, `cmux.json` | 이름·제목 또는 키워드가 설정 작업을 가리키는 첫 command 문자열입니다. |
+| Cursor | `.cursor/environment.json` | install 문자열 또는 목록. 주석과 후행 쉼표를 허용합니다. |
+| Capy | `.capy/setup.json` | scripts.initialize. refresh·startup·commands는 별도 표시합니다. |
+| 패키지 관리자 | `package.json`, 패키지 잠금 파일 | npm·pnpm·Yarn·Bun의 install 명령. packageManager가 우선하며 잠금 파일의 관리자가 충돌하면 자동 선택을 건너뜁니다. |
+| GitHub Copilot | `.github/workflows/copilot-setup-steps.yml` | 전용 job의 sh·bash run 단계. checkout은 생략하고 다른 Actions, 조건·단계별 환경·runner 전용 명령과 프로젝트 밖 작업 디렉터리는 별도 표시합니다. |
+| Dev Container | `.devcontainer/devcontainer.json`, `.devcontainer.json` | onCreateCommand·updateContentCommand·postCreateCommand 순서. 문자열, 셸 인용이 필요 없는 argv, 이름 있는 명령을 읽습니다. |
+
+Copilot·Dev Container의 워크스페이스 경로와 이름은 원본 호환 환경 변수 `${ORCA_WORKTREE_PATH}`와 `${ORCA_WORKSPACE_NAME}`로 표시합니다. 파일 크기는 256 KiB, 명령문은 64 KiB, 명령 목록은 256개, 미지원 필드 목록은 128개까지입니다. YAML은 데이터 값과 제한된 별칭·병합을 지원합니다. 사용자 정의 태그·여러 문서, 잘못된 UTF-8, 심볼릭 링크와 등록된 하위 프로젝트 안의 설정 파일은 건너뜁니다.
+
+`ruca doctor --worktree <경로> --json`의 workspace.checks는 Git과 체크아웃에 필요한 Rust·Go·Python·Ruby·JavaScript 도구를 PATH에서 찾고 누락된 명령을 표시합니다. 체크아웃이 있는 볼륨의 가용 공간도 바이트로 보고하고 1 GiB 미만은 실패, 5 GiB 미만은 경고로 표시합니다.
 
 로컬 Ollama를 사용하는 경우, `ruca git models`로 설치 모델을 조회하고 `ruca git draft --model <이름>`으로 스테이징한 변경의 커밋 초안을 만듭니다. `--review-base main`을 추가하면 기준 브랜치와 HEAD 차이에서 PR 제목과 본문을 생성합니다. 응답은 검토할 텍스트로 출력되며 현재 서버는 127.0.0.1, 기본 포트는 11434입니다. [Ollama 생성 API](https://docs.ollama.com/api/generate) · [모델 목록](https://docs.ollama.com/api/tags)
 

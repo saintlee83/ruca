@@ -16,7 +16,7 @@ enum Action {
         #[arg(long)]
         worktree: Option<PathBuf>,
     },
-    /// Inspect setup commands suggested by the project package manager.
+    /// Inspect setup and archive commands suggested by repository configuration files.
     SetupImports,
     /// Show the issue command or override it privately for this repository.
     IssueCommand {
@@ -52,17 +52,7 @@ impl Options {
         let path = &self.repo;
         let settings = match self.action {
             Action::SetupImports => {
-                let project = store.get(path)?;
-                let mut candidates = Vec::new();
-                if project.kind == orca_workspace::ProjectKind::Git {
-                    let dir = cap_std::fs::Dir::open_ambient_dir(
-                        project.path,
-                        cap_std::ambient_authority(),
-                    )?;
-                    if let Some(manager) = orca_workspace::manifest_tools::package_manager(&dir)? {
-                        candidates.push(manager.setup_candidate());
-                    }
-                }
+                let candidates = store.setup_imports(path)?;
                 return super::print(
                     json,
                     "candidates",

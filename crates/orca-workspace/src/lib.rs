@@ -30,6 +30,7 @@ mod provision;
 pub mod references;
 pub mod repo_hooks;
 pub mod repo_settings;
+mod setup_imports;
 mod themes;
 pub mod workspace_meta;
 pub use themes::{Appearance, Theme, ThemePack};

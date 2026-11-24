@@ -13,6 +13,7 @@ ryu-js = "1"
 ignore = "0.4"
 percent-encoding = "2"
 serde_yaml_ng = "0.10"
+toml_edit = { version = "0.20.2", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 cap-fs-ext = "4"
 cap-std = "4"

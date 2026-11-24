@@ -97,12 +97,12 @@ fn id(dir: &Dir) -> io::Result<FileId> {
     Ok((m.dev(), m.ino()))
 }
 #[derive(Default)]
-struct Protected {
+pub(crate) struct Protected {
     roots: std::collections::HashSet<FileId>,
     parents: std::collections::HashSet<FileId>,
 }
 impl Protected {
-    fn load(root: &Dir, store: &Store) -> io::Result<Self> {
+    pub(crate) fn load(root: &Dir, store: &Store) -> io::Result<Self> {
         let root = id(root)?;
         let mut protected = Self::default();
         for path in store
@@ -136,7 +136,11 @@ fn check_discard_path(root: &Dir, p: &Path, protected: &Protected) -> io::Result
     checked_parent(root.try_clone()?, &components(p)?, protected).map(|_| ())
 }
 
-fn checked_parent(mut dir: Dir, parts: &[&str], protected: &Protected) -> io::Result<Option<Dir>> {
+pub(crate) fn checked_parent(
+    mut dir: Dir,
+    parts: &[&str],
+    protected: &Protected,
+) -> io::Result<Option<Dir>> {
     for (i, name) in parts.iter().enumerate() {
         let last = i + 1 == parts.len();
         let meta = match dir.symlink_metadata(name) {
