@@ -2,6 +2,8 @@
 use super::{PullIdentity, select_pr};
 use crate::github::{checks::details::Api, instance::Target, manage};
 use crate::invalid;
+use cap_fs_ext::MetadataExt;
+use cap_std::fs::Dir;
 use serde_json::{Value, json};
 use std::{io, path::Path, time::Duration};
 
@@ -64,9 +66,13 @@ pub fn change(path: &Path, number: u64, head: &str, op: Change<'_>) -> io::Resul
         return Err(invalid("Supply the observed GitHub merge queue entry ID"));
     }
     let selected = Target::selection(path)?;
-    let directory = same_file::Handle::from_path(path)?;
+    let open_root = || Dir::open_ambient_dir(path, cap_std::ambient_authority());
+    let directory = open_root()?;
+    let initial = directory.dir_metadata()?;
     let current = || -> io::Result<()> {
-        if same_file::Handle::from_path(path)? != directory || Target::selection(path)? != selected
+        let now = open_root()?.dir_metadata()?;
+        if (now.dev(), now.ino()) != (initial.dev(), initial.ino())
+            || Target::selection(path)? != selected
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
