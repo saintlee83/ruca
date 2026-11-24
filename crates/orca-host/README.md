@@ -207,6 +207,18 @@ Paired worktree lists and detail reads include the owner’s saved display name,
 
 The owner can grant a runtime credential access to the issue command for one registered project with `--share-issue-command PROJECT`. Use `ruca-remote --environment build repo-issue-command --repo name:example` to see the private, shared and effective text. The host checks the profile override, the legacy `.orca/issue-command` and the shared `orca.yaml` in that order. A profile override includes `localStorage: "profile"`. The command text stays inert. A stopped WSL distribution returns its name and an error status. Sharing other project settings requires its own grant.
 
+## Edit saved sparse checkout presets
+
+Grant `--edit-sparse-presets PROJECT` on the host to manage the directory presets in one registered Git project's ruca profile. To list presets as well, enable `--share-repo-settings PROJECT`. The active checkout keeps its current sparse configuration.
+
+```sh
+ruca-remote --environment build repo-save-sparse-preset --repo name:example --name backend crates docs
+ruca-remote --environment build repo-save-sparse-preset --repo name:example --id "$preset_id" --name server crates/server
+ruca-remote --environment build repo-remove-sparse-preset --repo name:example --id "$preset_id"
+```
+
+Use the ID returned in `result.preset.id` for edits and removal. A rename retains the ID and creation time. Names are unique within a ruca project. Repeating the same create returns the existing preset, and repeating a removal succeeds. The host verifies the project registration again when it commits the catalog change.
+
 ## Read settings for a paired project
 
 Pass `--share-repo-settings PROJECT` for each registered primary project a desktop runtime credential may inspect. The same commands work with direct pairing, a registered SSH environment or a local WSL runtime connection.
@@ -295,7 +307,7 @@ An untracked symlink configured by the owner in the project's `symlinkPaths` or 
 
 One path calls `git.stage` or `git.unstage`. Repeated paths call `git.bulkStage` or `git.bulkUnstage` with an explicit list. All changes in a request share one Git index transaction. Staging takes the current contents of each regular file or records a tracked deletion. Unstaging restores its HEAD index entry, or removes a new entry before the first commit. Both leave the working files intact. On a busy index the host returns `git_index_locked`.
 
-Use up to 128 literal file names, 4 MiB per file and 16 MiB of file content per request. The index limit is 64 MiB. Directories, links, nested projects, ignored new files, external clean filters, custom working-tree encodings and whole-worktree `scope` values require the owner’s local Git CLI. Mobile credentials cannot use this grant.
+Use up to 128 literal file names, 4 MiB per file and 16 MiB of file content per request. The index limit is 64 MiB. Directories, links, nested projects, ignored new files, external clean filters, and custom working-tree encodings require the owner’s local Git CLI. Mobile credentials cannot use this grant.
 
 ## Live terminal output
 

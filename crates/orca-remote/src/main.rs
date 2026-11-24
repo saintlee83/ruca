@@ -332,6 +332,24 @@ enum Action {
         #[arg(long)]
         repo: String,
     },
+    /// Save a sparse preset in the host profile. Pass its current ID to edit or rename it.
+    RepoSaveSparsePreset {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        id: Option<uuid::Uuid>,
+        #[arg(long)]
+        name: String,
+        #[arg(required = true)]
+        directories: Vec<String>,
+    },
+    /// Remove one saved sparse preset by its stable ID.
+    RepoRemoveSparsePreset {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        id: uuid::Uuid,
+    },
     /// List saved sparse checkout directory presets for an explicitly shared project.
     RepoSparsePresets {
         #[arg(long)]
@@ -945,6 +963,20 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::RepoIssueCommand { repo } => RuntimeRequest::RepoIssueCommand { selector: repo },
         Action::RepoBaseRefDefault { repo } => {
             RuntimeRequest::RepoBaseRefDefault { selector: repo }
+        }
+        Action::RepoSaveSparsePreset {
+            repo,
+            id,
+            name,
+            directories,
+        } => RuntimeRequest::RepoSaveSparsePreset {
+            selector: repo,
+            id,
+            name,
+            directories,
+        },
+        Action::RepoRemoveSparsePreset { repo, id } => {
+            RuntimeRequest::RepoRemoveSparsePreset { selector: repo, id }
         }
         Action::RepoSparsePresets { repo } => RuntimeRequest::RepoSparsePresets { selector: repo },
         Action::Repository { selector } => RuntimeRequest::Repository { selector },

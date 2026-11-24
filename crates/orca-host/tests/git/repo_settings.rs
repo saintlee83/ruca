@@ -369,3 +369,115 @@ async fn paired_issue_command_reads_only_explicit_project_and_sources() -> Resul
     assert_eq!(read().await?["error"]["code"], "permission_denied");
     Ok(())
 }
+
+#[tokio::test]
+async fn sparse_edits_preserve_identity_and_require_current_project_write_grant() -> Result<()> {
+    let tmp = tempdir()?;
+    let profile = tmp.path().join("profile");
+    let repo = tmp.path().join("checkout");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-qb", "main"])?;
+    let store = Store::new(profile.clone());
+    let project = store.add(&repo)?;
+    let link = profile.join("edit.link");
+    let mobile = profile.join("edit.mobile");
+    let _writer = start_with(&profile, &repo, &link, &mobile, &["--edit-sparse-presets"])?;
+    let read_link = profile.join("read.link");
+    let _reader = start_with(
+        &profile,
+        &repo,
+        &read_link,
+        &profile.join("read.mobile"),
+        &["--share-repo-settings"],
+    )?;
+    let select = project.runtime_id();
+    let save = |id, name: &str, dir: &str| RuntimeRequest::RepoSaveSparsePreset {
+        selector: select.clone(),
+        id,
+        name: name.into(),
+        directories: vec![dir.into()],
+    };
+    let remove = |id| RuntimeRequest::RepoRemoveSparsePreset {
+        selector: select.clone(),
+        id,
+    };
+    let call = |req| inspect(Offer::read_file(&link).unwrap(), req);
+    let r = inspect(Offer::read_file(&read_link)?, save(None, "one", "src")).await?;
+    assert_eq!(r["error"]["code"], "permission_denied");
+    let one = call(save(None, "one", "src/")).await?["result"]["preset"].clone();
+    let id = uuid::Uuid::parse_str(one["id"].as_str().unwrap())?;
+    assert_eq!(one["directories"], json!(["src"]));
+    assert_eq!(
+        call(save(None, "one", "src")).await?["result"]["preset"],
+        one
+    );
+    assert_eq!(
+        call(save(None, "one", "another")).await?["error"]["code"],
+        "preset_name_conflict"
+    );
+    assert_eq!(
+        call(save(Some(id), "renamed", "../private")).await?["error"]["code"],
+        "invalid_params"
+    );
+    assert_eq!(
+        call(save(Some(uuid::Uuid::new_v4()), "renamed", "lib")).await?["error"]["code"],
+        "invalid_params"
+    );
+    store.sparse_preset(&repo, "owner", Some(&["owner-dir".into()]))?;
+    assert_eq!(
+        call(save(Some(id), "owner", "new")).await?["error"]["code"],
+        "preset_name_conflict"
+    );
+    let renamed = call(save(Some(id), "renamed", "lib")).await?["result"]["preset"].clone();
+    assert_eq!(renamed["id"], one["id"]);
+    assert_eq!(renamed["createdAt"], one["createdAt"]);
+    assert_eq!(renamed["directories"], json!(["lib"]));
+    let listed = query(&read_link, &select, 2).await?;
+    assert!(
+        listed["result"]["presets"]
+            .as_array()
+            .unwrap()
+            .contains(&renamed)
+    );
+    assert_eq!(
+        query(&link, &select, 2).await?["error"]["code"],
+        "permission_denied"
+    );
+    let code = fs::read_to_string(mobile)?;
+    let mut hint: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD.decode(code.trim().strip_prefix("ruca://pair?code=").unwrap())?,
+    )?;
+    hint["scope"] = "runtime".into();
+    let forged = format!(
+        "ruca://pair?code={}",
+        URL_SAFE_NO_PAD.encode(hint.to_string())
+    );
+    assert_eq!(
+        inspect(Offer::read(forged.as_bytes())?, remove(id)).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(store.sparse_preset_records(&project)?.len(), 2);
+    for _ in 0..2 {
+        assert_eq!(call(remove(id)).await?["result"], json!({"removed":true}));
+    }
+    assert_eq!(store.sparse_preset_records(&project)?[0].name, "owner");
+    let epoch = store.grant_repo_settings(&project)?;
+    store.remove(&repo)?;
+    let replacement = store.add(&repo)?;
+    store.grant_repo_settings(&replacement)?;
+    assert_eq!(
+        call(save(None, "one", "src")).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        store
+            .save_shared_sparse_preset(&replacement, &epoch, None, "one", &["src".into()])
+            .err()
+            .unwrap()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert!(store.sparse_preset_records(&replacement)?.is_empty());
+    assert!(!repo.join("lib").exists());
+    Ok(())
+}

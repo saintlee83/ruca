@@ -97,6 +97,9 @@ struct Args {
     /// Share the private and shared issue command text for this registered primary project.
     #[arg(long, value_name = "PROJECT")]
     share_issue_command: Vec<PathBuf>,
+    /// Permit paired runtime clients to save and remove sparse presets on this Git project.
+    #[arg(long, value_name = "PROJECT")]
+    edit_sparse_presets: Vec<PathBuf>,
     /// Share locally published artifact snapshots in this active, registered worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_artifacts: Vec<PathBuf>,
@@ -198,6 +201,7 @@ struct Host {
     ssh_targets: ssh_targets::Targets,
     repo_settings: repo_settings::Grants,
     issue_commands: repo_settings::Grants,
+    sparse_edits: repo_settings::Grants,
     diagnostics: shares::Shares,
     share_host_targets: bool,
     share_host_diagnostics: bool,
@@ -621,6 +625,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             "not_a_ticket" => ("not_a_ticket", "Credential is not an invite"),
                             _ => ("internal_error", "Could not exchange the ticket"),
                         });
+                }
+                if matches!(
+                    method.as_str(),
+                    "repo.saveSparsePreset" | "repo.removeSparsePreset"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.sparse_edits.query(&worker.store, &method, &params);
                 }
                 if method == "repo.issueCommandRead" {
                     if caller.is_some() {
@@ -1121,6 +1134,7 @@ async fn serve_host(
     files::validate_edits(&diagnostics.0, &store, credentials)?;
     let repo_settings =
         repo_settings::Grants::open(&store, &args.share_repo_settings, credentials)?;
+    let sparse_edits = repo_settings::Grants::open(&store, &args.edit_sparse_presets, credentials)?;
     let issue_commands =
         repo_settings::Grants::open(&store, &args.share_issue_command, credentials)?;
     let index_shares = shares::Shares::open(&store, &args.edit_git_index)?;
@@ -1148,6 +1162,7 @@ async fn serve_host(
         folders,
         repo_settings,
         issue_commands,
+        sparse_edits,
         key,
         token: random_token(),
         id,

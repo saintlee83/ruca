@@ -167,6 +167,16 @@ pub enum RuntimeRequest {
     RepoBaseRefDefault {
         selector: String,
     },
+    RepoSaveSparsePreset {
+        selector: String,
+        id: Option<uuid::Uuid>,
+        name: String,
+        directories: Vec<String>,
+    },
+    RepoRemoveSparsePreset {
+        selector: String,
+        id: uuid::Uuid,
+    },
     RepoSparsePresets {
         selector: String,
     },
@@ -623,6 +633,23 @@ impl RuntimeRequest {
             Self::RepoBaseRefDefault { selector } => (
                 "repo.baseRefDefault",
                 Some(serde_json::json!({"repo":selector})),
+            ),
+            Self::RepoSaveSparsePreset {
+                selector,
+                id,
+                name,
+                directories,
+            } => {
+                let mut p =
+                    serde_json::json!({"repo":selector, "name":name, "directories":directories});
+                if let Some(id) = id {
+                    p["id"] = serde_json::json!(id);
+                }
+                ("repo.saveSparsePreset", Some(p))
+            }
+            Self::RepoRemoveSparsePreset { selector, id } => (
+                "repo.removeSparsePreset",
+                Some(serde_json::json!({"repo":selector,"presetId":id})),
             ),
             Self::RepoSparsePresets { selector } => (
                 "repo.sparsePresets",

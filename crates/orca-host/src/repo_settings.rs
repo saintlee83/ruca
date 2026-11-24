@@ -176,6 +176,45 @@ impl Grants {
                 },
                 None => base::empty(),
             },
+            "repo.saveSparsePreset" | "repo.removeSparsePreset" if repo.is_none() => {
+                return Err(DENIED);
+            }
+            "repo.saveSparsePreset" => {
+                let obj = params.as_object().ok_or(INVALID)?;
+                if obj
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "repo" | "id" | "name" | "directories"))
+                {
+                    return Err(INVALID);
+                }
+                let id = obj.get("id").map(preset_id).transpose()?;
+                let name = params["name"].as_str().ok_or(INVALID)?;
+                let raw = params["directories"]
+                    .as_array()
+                    .filter(|a| a.len() <= 512)
+                    .ok_or(INVALID)?;
+                let dirs = raw
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_owned).ok_or(INVALID))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let preset = store
+                    .save_shared_sparse_preset(&grant.project, &grant.registration, id, name, &dirs)
+                    .map_err(preset_error)?;
+                json!({"preset":preset})
+            }
+            "repo.removeSparsePreset" => {
+                if params
+                    .as_object()
+                    .is_none_or(|o| o.keys().any(|k| !matches!(k.as_str(), "repo" | "presetId")))
+                {
+                    return Err(INVALID);
+                }
+                let id = preset_id(&params["presetId"])?;
+                store
+                    .remove_shared_sparse_preset(&grant.project, &grant.registration, id)
+                    .map_err(preset_error)?;
+                json!({"removed":true})
+            }
             "repo.sparsePresets" => {
                 let mut presets = store
                     .sparse_preset_records(&grant.project)
@@ -205,4 +244,25 @@ impl Grants {
 
 fn empty_issue_command() -> Value {
     json!({"localContent":null,"sharedContent":null,"effectiveContent":null,"localFilePath":"","source":"none"})
+}
+
+fn preset_id(value: &Value) -> Result<&str, Fault> {
+    value
+        .as_str()
+        .filter(|s| s.len() == 36 && uuid::Uuid::parse_str(s).is_ok())
+        .ok_or(INVALID)
+}
+fn preset_error(error: std::io::Error) -> Fault {
+    match error.kind() {
+        std::io::ErrorKind::PermissionDenied => DENIED,
+        std::io::ErrorKind::AlreadyExists => (
+            "preset_name_conflict",
+            "A saved preset already uses this name",
+        ),
+        std::io::ErrorKind::InvalidInput => INVALID,
+        _ => (
+            "repo_settings_unavailable",
+            "Could not save the shared project settings",
+        ),
+    }
 }

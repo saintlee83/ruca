@@ -84,6 +84,108 @@ pub(super) fn resolve_base(project: &Project, name: &str) -> io::Result<String> 
     Ok(git::git_line(&out)?.to_owned())
 }
 
+fn preset_name(name: &str) -> io::Result<&str> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+        return Err(invalid("Expected a preset name of 1 to 80 characters"));
+    }
+    Ok(name)
+}
+
+fn preset_directories(dirs: &[String]) -> io::Result<Vec<String>> {
+    let mut normalized = Vec::new();
+    if dirs.len() > 512 {
+        return Err(invalid("At most 512 sparse directories are supported"));
+    }
+    for raw in dirs {
+        let entry = raw.trim().replace('\\', "/");
+        let path = entry.trim_end_matches('/');
+        if path.is_empty()
+            || path.len() > 4096
+            || entry.starts_with('/')
+            || path.starts_with('-')
+            || path.contains(':')
+            || path.chars().any(char::is_control)
+            || path
+                .split('/')
+                .any(|s| s.is_empty() || s == "." || s == ".." || s.eq_ignore_ascii_case(".git"))
+        {
+            return Err(invalid("Expected a repository-relative directory"));
+        }
+        if !normalized.iter().any(|s| s == path) {
+            normalized.push(path.to_owned());
+        }
+    }
+    if normalized.is_empty() {
+        return Err(invalid("Select at least one sparse directory"));
+    }
+    Ok(normalized)
+}
+
+impl StoredSettings {
+    fn record(&self, project: &Project, name: &str, directories: &[String]) -> SparsePreset {
+        SparsePreset {
+            metadata: self
+                .preset_metadata
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| legacy_metadata(project, name)),
+            repo_id: project.runtime_id(),
+            name: name.into(),
+            directories: directories.to_vec(),
+        }
+    }
+
+    fn save_preset(
+        &mut self,
+        project: &Project,
+        old_name: Option<&str>,
+        name: &str,
+        directories: Vec<String>,
+    ) -> io::Result<SparsePreset> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_millis() as u64;
+        let mut metadata = match old_name {
+            Some(old) => {
+                self.settings.sparse_presets.remove(old);
+                self.preset_metadata
+                    .remove(old)
+                    .unwrap_or_else(|| legacy_metadata(project, old))
+            }
+            None => PresetMetadata {
+                id: uuid::Uuid::new_v4().to_string(),
+                created: now,
+                updated: now,
+            },
+        };
+        metadata.updated = now.max(metadata.updated);
+        self.preset_metadata.insert(name.into(), metadata.clone());
+        self.settings
+            .sparse_presets
+            .insert(name.into(), directories.clone());
+        Ok(SparsePreset {
+            metadata,
+            repo_id: project.runtime_id(),
+            name: name.into(),
+            directories,
+        })
+    }
+
+    fn name_for_id(&self, project: &Project, id: &str) -> Option<String> {
+        self.settings
+            .sparse_presets
+            .keys()
+            .find(|name| {
+                self.preset_metadata
+                    .get(*name)
+                    .map_or_else(|| legacy_metadata(project, name).id == id, |m| m.id == id)
+            })
+            .cloned()
+    }
+}
+
 impl Store {
     pub fn repo_settings(&self, path: &Path) -> io::Result<Settings> {
         let c = self.catalog()?;
@@ -147,16 +249,7 @@ impl Store {
             .settings
             .sparse_presets
             .iter()
-            .map(|(name, dirs)| SparsePreset {
-                metadata: stored
-                    .preset_metadata
-                    .get(name)
-                    .cloned()
-                    .unwrap_or_else(|| legacy_metadata(current, name)),
-                repo_id: current.runtime_id(),
-                name: name.clone(),
-                directories: dirs.clone(),
-            })
+            .map(|(name, dirs)| stored.record(current, name, dirs))
             .collect())
     }
 
@@ -199,41 +292,8 @@ impl Store {
         name: &str,
         dirs: Option<&[String]>,
     ) -> io::Result<Settings> {
-        let name = name.trim();
-        if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
-            return Err(invalid("Expected a preset name of 1 to 80 characters"));
-        }
-        let dirs = dirs
-            .map(|dirs| {
-                let mut normalized = Vec::new();
-                if dirs.len() > 512 {
-                    return Err(invalid("At most 512 sparse directories are supported"));
-                }
-                for raw in dirs {
-                    let entry = raw.trim().replace('\\', "/");
-                    let path = entry.trim_end_matches('/');
-                    if path.is_empty()
-                        || path.len() > 4096
-                        || entry.starts_with('/')
-                        || path.starts_with('-')
-                        || path.contains(':')
-                        || path.chars().any(char::is_control)
-                        || path.split('/').any(|s| {
-                            s.is_empty() || s == "." || s == ".." || s.eq_ignore_ascii_case(".git")
-                        })
-                    {
-                        return Err(invalid("Expected a repository-relative directory"));
-                    }
-                    if !normalized.iter().any(|s| s == path) {
-                        normalized.push(path.to_owned());
-                    }
-                }
-                if normalized.is_empty() {
-                    return Err(invalid("Select at least one sparse directory"));
-                }
-                Ok(normalized)
-            })
-            .transpose()?;
+        let name = preset_name(name)?;
+        let dirs = dirs.map(preset_directories).transpose()?;
         self.change_catalog(|c| {
             let p = &c.projects[project_index(&c.projects, path)?];
             if p.kind != ProjectKind::Git {
@@ -242,31 +302,12 @@ impl Store {
             let settings = c.repo_settings.entry(p.path.clone()).or_default();
             match dirs {
                 Some(list) => {
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_err(io::Error::other)?
-                        .as_millis() as u64;
-                    let existed = settings
+                    let old = settings
                         .settings
                         .sparse_presets
-                        .insert(name.to_owned(), list)
-                        .is_some();
-                    let metadata =
-                        settings
-                            .preset_metadata
-                            .entry(name.into())
-                            .or_insert_with(|| {
-                                if existed {
-                                    legacy_metadata(p, name)
-                                } else {
-                                    PresetMetadata {
-                                        id: uuid::Uuid::new_v4().to_string(),
-                                        created: now,
-                                        updated: now,
-                                    }
-                                }
-                            });
-                    metadata.updated = now.max(metadata.updated);
+                        .contains_key(name)
+                        .then_some(name);
+                    settings.save_preset(p, old, name, list)?;
                 }
                 None => {
                     settings
@@ -278,6 +319,82 @@ impl Store {
                 }
             }
             Ok(settings.settings.clone())
+        })
+    }
+    // Read the grant and change the preset under the same catalog lock. A new project at the
+    // same path must never inherit an earlier registration's write access.
+    fn edit_shared_presets<T>(
+        &self,
+        project: &Project,
+        registration: &str,
+        edit: impl FnOnce(&mut StoredSettings) -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.change_catalog(|c| {
+            if !c
+                .projects
+                .iter()
+                .any(|p| p.path == project.path && p.kind == ProjectKind::Git)
+                || c.archived
+                    .get(&project.path)
+                    .is_some_and(|paths| paths.contains(&project.path))
+            {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            let settings = c
+                .repo_settings
+                .get_mut(&project.path)
+                .filter(|s| s.sharing_registration.as_deref() == Some(registration))
+                .ok_or_else(|| io::Error::from(io::ErrorKind::PermissionDenied))?;
+            edit(settings)
+        })
+    }
+    pub fn save_shared_sparse_preset(
+        &self,
+        project: &Project,
+        registration: &str,
+        id: Option<&str>,
+        name: &str,
+        dirs: &[String],
+    ) -> io::Result<SparsePreset> {
+        let name = preset_name(name)?;
+        let dirs = preset_directories(dirs)?;
+        self.edit_shared_presets(project, registration, |settings| {
+            let old = id
+                .map(|id| {
+                    settings
+                        .name_for_id(project, id)
+                        .ok_or_else(|| invalid("Unknown preset ID"))
+                })
+                .transpose()?;
+            if let Some(existing) = settings.settings.sparse_presets.get(name) {
+                if (old.is_none() || old.as_deref() == Some(name)) && *existing == dirs {
+                    return Ok(settings.record(project, name, existing));
+                }
+                if old.as_deref() != Some(name) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "A preset already uses that name",
+                    ));
+                }
+            }
+            if old.is_none() && settings.settings.sparse_presets.len() >= 512 {
+                return Err(invalid("Too many sparse presets"));
+            }
+            settings.save_preset(project, old.as_deref(), name, dirs)
+        })
+    }
+    pub fn remove_shared_sparse_preset(
+        &self,
+        project: &Project,
+        registration: &str,
+        id: &str,
+    ) -> io::Result<()> {
+        self.edit_shared_presets(project, registration, |settings| {
+            if let Some(name) = settings.name_for_id(project, id) {
+                settings.settings.sparse_presets.remove(&name);
+                settings.preset_metadata.remove(&name);
+            }
+            Ok(())
         })
     }
     pub fn reorder_projects(&self, paths: &[PathBuf]) -> io::Result<Vec<Project>> {
