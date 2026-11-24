@@ -9,9 +9,6 @@ use std::{collections::BTreeMap, io, path::Path};
 pub type Pointers = (Option<Oid>, Option<Oid>);
 pub fn pointers(repo: &Repository, path: &Path) -> io::Result<Pointers> {
     let index = repo.index().map_err(io::Error::other)?;
-    if (1..=3).any(|s| index.get_path(path, s).is_some()) {
-        return Err(invalid("Unmerged Git link"));
-    }
     let cached = index
         .get_path(path, 0)
         .filter(|e| e.mode == 0o160000)
@@ -194,6 +191,9 @@ pub fn entries(
     visible: impl Fn(&str) -> bool,
     counts: bool,
 ) -> io::Result<Vec<Value>> {
+    if let Some(row) = super::conflict_entry(parent, name).map_err(io::Error::other)? {
+        return Ok(vec![row]);
+    }
     let (before, cached) = links;
     let ignore = rules.ignore(parent, name)?;
     let now = head_id(module).map_err(io::Error::other)?;

@@ -41,18 +41,10 @@ pub fn rows(
             continue;
         }
         if flags.is_conflicted() {
-            let c = repo.index().and_then(|i| i.conflict_get(Path::new(name)))?;
-            let kind = match (c.ancestor.is_some(), c.our.is_some(), c.their.is_some()) {
-                (true, true, true) => "both_modified",
-                (false, true, true) => "both_added",
-                (true, false, false) => "both_deleted",
-                (false, true, false) => "added_by_us",
-                (false, false, true) => "added_by_them",
-                (true, true, false) => "deleted_by_them",
-                (true, false, true) => "deleted_by_us",
-                _ => return Err(git2::Error::from_str("Invalid Git conflict stages")),
-            };
-            entries.push(json!({"path":name,"status":"modified","area":"unstaged","conflictKind":kind,"conflictStatus":"unresolved","conflictStatusSource":"git"}));
+            entries.push(
+                conflict_entry(repo, name)?
+                    .ok_or_else(|| git2::Error::from_str("Missing Git conflict stages"))?,
+            );
             count += 1;
             continue;
         }
@@ -135,6 +127,26 @@ pub fn rows(
     Ok(result)
 }
 
+pub fn conflict_entry(repo: &Repository, name: &str) -> Result<Option<Value>, git2::Error> {
+    let c = match repo.index()?.conflict_get(Path::new(name)) {
+        Ok(c) => c,
+        Err(e) if e.code() == ErrorCode::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let kind = match (c.ancestor.is_some(), c.our.is_some(), c.their.is_some()) {
+        (true, true, true) => "both_modified",
+        (false, true, true) => "both_added",
+        (true, false, false) => "both_deleted",
+        (false, true, false) => "added_by_us",
+        (false, false, true) => "added_by_them",
+        (true, true, false) => "deleted_by_them",
+        (true, false, true) => "deleted_by_us",
+        _ => return Err(git2::Error::from_str("Invalid Git conflict stages")),
+    };
+    Ok(Some(
+        json!({"path":name,"status":"modified","area":"unstaged","conflictKind":kind,"conflictStatus":"unresolved","conflictStatusSource":"git"}),
+    ))
+}
 pub fn conflict_operation(repo: &Repository) -> &'static str {
     match repo.state() {
         RepositoryState::Merge => "merge",

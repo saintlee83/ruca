@@ -257,7 +257,7 @@ pub(super) fn parent_rows(
     if parent.submodules.is_empty() || view["didHitLimit"] == true {
         return Ok(());
     }
-    let rules = links::Rules::read(&parent.share.root, repo).map_err(|_| BAD)?;
+    let mut rules = None;
     let mut additional = Vec::new();
     let mut seen = HashSet::new();
     let mut observed = Vec::new();
@@ -283,7 +283,11 @@ pub(super) fn parent_rows(
         let visible = |name: &str| status::visible(root, name, &nested, &blocked, &grant.protected);
         let before = links::pointers(repo, &grant.relative).map_err(|_| BAD)?;
         let tip = head_id(&module)?;
-        let rows = links::entries(repo, &name, &module, &rules, before, visible, stats)
+        let policy = rules
+            .get_or_insert_with(|| links::Rules::read(&parent.share.root, repo))
+            .as_ref()
+            .map_err(|_| BAD)?;
+        let rows = links::entries(repo, &name, &module, policy, before, visible, stats)
             .map_err(|_| BAD)?;
         observed.push((grant, before, tip, nested));
         additional.extend(rows);
