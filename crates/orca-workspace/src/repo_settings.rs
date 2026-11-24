@@ -244,19 +244,27 @@ impl Store {
         project: &Project,
         registration: &str,
     ) -> io::Result<bool> {
+        Ok(self.repo_settings_registration(project)?.as_deref() == Some(registration))
+    }
+
+    /// Read the existing sharing generation without granting access or updating the catalog.
+    pub fn repo_settings_registration(&self, project: &Project) -> io::Result<Option<String>> {
         let c = self.catalog()?;
-        Ok(c.projects
+        if !c
+            .projects
             .iter()
             .any(|p| p.path == project.path && p.kind == project.kind)
-            && !c
-                .archived
+            || c.archived
                 .get(&project.path)
                 .is_some_and(|paths| paths.contains(&project.path))
-            && c.repo_settings
-                .get(&project.path)
-                .and_then(|s| s.sharing_registration.as_deref())
-                == Some(registration))
+        {
+            return Ok(None);
+        }
+        Ok(c.repo_settings
+            .get(&project.path)
+            .and_then(|s| s.sharing_registration.clone()))
     }
+
     pub fn sparse_preset_records(&self, project: &Project) -> io::Result<Vec<SparsePreset>> {
         let c = self.catalog()?;
         let current = &c.projects[project_index(&c.projects, &project.path)?];

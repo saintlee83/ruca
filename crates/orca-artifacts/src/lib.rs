@@ -1,7 +1,9 @@
 //! Administrator-published local snapshots, scoped to the name and identity of one worktree.
 mod document;
+mod public;
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub use document::read_document;
+pub use public::{PublicDocument, PublicLink, PublicOrigin};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use std::{
@@ -142,6 +144,7 @@ fn slug(s: &str) -> io::Result<&str> {
 pub struct Artifacts {
     database: PathBuf,
     scope: Vec<u8>,
+    directory: File,
 }
 impl Artifacts {
     pub fn at(profile: &Path, worktree: &Path) -> io::Result<Self> {
@@ -162,6 +165,7 @@ impl Artifacts {
         Ok(Self {
             database: std::fs::canonicalize(profile)?.join("published-artifacts.sqlite3"),
             scope,
+            directory: handle.try_clone()?,
         })
     }
     fn reader(&self) -> io::Result<Option<Connection>> {
@@ -197,6 +201,13 @@ impl Artifacts {
         .map_err(sql)?;
         conn.busy_timeout(Duration::from_secs(5)).map_err(sql)?;
         conn.execute_batch("PRAGMA trusted_schema=OFF;CREATE TABLE IF NOT EXISTS artifacts(scope BLOB NOT NULL,slug TEXT NOT NULL PRIMARY KEY,source TEXT,revision INTEGER NOT NULL,filename TEXT NOT NULL,title TEXT,mime TEXT NOT NULL,content BLOB,bytes INTEGER NOT NULL,created TEXT NOT NULL,updated TEXT NOT NULL,UNIQUE(scope,source));CREATE INDEX IF NOT EXISTS artifact_listing ON artifacts(scope,slug) WHERE source IS NOT NULL;").map_err(sql)?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS artifact_public_links (
+            slug TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, origin TEXT NOT NULL,
+            registration TEXT NOT NULL, expires_ms INTEGER NOT NULL
+        )",
+        )
+        .map_err(sql)?;
         Ok(conn)
     }
     fn get(&self, c: &Connection, id: &str) -> io::Result<Metadata> {
@@ -342,6 +353,8 @@ impl Artifacts {
             Some(_) => return Err(conflict()),
             None => return Err(missing()),
         }
+        tx.execute("DELETE FROM artifact_public_links WHERE slug=?1", [id])
+            .map_err(sql)?;
         tx.commit().map_err(sql)
     }
     pub fn read(&self, id: &str, revision: u64, offset: u64, limit: u32) -> io::Result<Chunk> {

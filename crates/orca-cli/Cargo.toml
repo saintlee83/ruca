@@ -14,11 +14,15 @@ cap-std = "4"
 cap-fs-ext = "4"
 orca-artifacts = { path = "../orca-artifacts" }
 dirs = "6"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rquickjs = { version = "0.14", features = ["loader"] }
 sha2 = "0.10"
 rusqlite.workspace = true
 orca-remote = { path = "../orca-remote" }
-tokio = { version = "1", features = ["rt", "net", "time", "process", "io-util", "macros"] }
+tokio = { version = "1", features = ["rt", "net", "time", "process", "io-util", "macros", "sync"] }
 clap = { version = "4", features = ["derive"] }
 orca-workspace = { workspace = true, features = ["git-inspection","hook-sources","ports"] }
 orca-terminal.workspace = true

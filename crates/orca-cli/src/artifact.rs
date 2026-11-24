@@ -1,3 +1,4 @@
+mod serve;
 use clap::{Args, Subcommand};
 use orca_artifacts::{Artifacts, Document, MAX_CHUNK, read_document};
 use orca_workspace::Store;
@@ -22,6 +23,35 @@ struct Input {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Issue a public read link for the current published revision. A live link is reused.
+    Share {
+        slug: String,
+        #[arg(long)]
+        revision: u64,
+        #[arg(long)]
+        origin: String,
+        #[arg(long, value_name = "SECONDS")]
+        expires_in: u32,
+    },
+    /// Look up a live public URL by its local source key.
+    SharedLink {
+        #[arg(long)]
+        source_key: String,
+    },
+    /// Revoke this public link and retain the paired artifact.
+    Unshare {
+        slug: String,
+        #[arg(long)]
+        revision: u64,
+    },
+    /// Serve guest reads for this worktree on a dedicated loopback HTTP listener.
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:0")]
+        listen: std::net::SocketAddr,
+        /// HTTPS origin of the operator's reverse proxy, or the local origin printed at startup.
+        #[arg(long)]
+        origin: Option<String>,
+    },
     Publish {
         #[arg(long)]
         source_key: String,
@@ -90,7 +120,57 @@ impl Options {
                 };
                 Ok(json!(meta))
             };
+        let epoch = || store.grant_repo_settings(&project);
         let (key, data) = match self.action {
+            Action::Share {
+                slug,
+                revision,
+                origin,
+                expires_in,
+            } => (
+                "link",
+                json!(db.share(
+                    &slug,
+                    revision,
+                    &orca_artifacts::PublicOrigin::parse(&origin)?,
+                    expires_in,
+                    &epoch()?
+                )?),
+            ),
+            Action::SharedLink { source_key } => (
+                "link",
+                json!(match store.repo_settings_registration(&project)? {
+                    Some(registration) => db.shared_link(&source_key, &registration)?,
+                    None => None,
+                }),
+            ),
+            Action::Unshare { slug, revision } => (
+                "revoked",
+                json!(
+                    db.unshare(
+                        &slug,
+                        revision,
+                        &store
+                            .repo_settings_registration(&project)?
+                            .unwrap_or_default()
+                    )?
+                ),
+            ),
+            Action::Serve { listen, origin } => {
+                let registration = epoch()?;
+                return serve::run(
+                    serve::Scope {
+                        store: store.clone(),
+                        project,
+                        path: ws.path,
+                        db,
+                        registration,
+                    },
+                    listen,
+                    origin.as_deref(),
+                    as_json,
+                );
+            }
             Action::Publish { source_key, input } => {
                 ("artifact", put(input, Some(&source_key), None)?)
             }
