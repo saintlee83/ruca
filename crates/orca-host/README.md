@@ -1032,14 +1032,14 @@ Ruca requests up to 100 pages of 100 entries and reports an error when the provi
 
 ### Formatting unsaved text
 
-Select a dedicated stdin/stdout formatter installed outside all shared or editable worktrees. The local profile records the absolute executable, its digest, the exact argument list and project-relative include patterns. For example, select the installed rustfmt executable in your Rust toolchain.
+Select a dedicated stdin/stdout formatter installed outside all shared or editable worktrees. The local profile records the absolute executable, its digest, the exact argument list and project-relative include patterns. This Unix example wraps paragraphs using the system fmt executable.
 
 ```sh
 ruca repo settings --repo /work/sample formatter \
-  --program /opt/rust/bin/rustfmt --arg=--emit --arg=stdout --include '**/*.rs'
+  --program /usr/bin/fmt --include '**/*.txt'
 ruca-host --listen 127.0.0.1:7700 --pairing-file /private/runtime.link --format-files /work/sample
 ruca-remote --pairing-file /private/runtime.link format-text --worktree /work/sample \
-  --path src/lib.rs --input draft.rs
+  --path notes.txt --input draft.txt
 ```
 
 Include patterns support `*`, `?`, character classes, brace alternatives within a component and recursive `**`. Spell hidden path components with a leading dot.
