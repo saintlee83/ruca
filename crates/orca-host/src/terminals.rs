@@ -1,3 +1,4 @@
+pub(crate) mod launch;
 use crate::shares::{DENIED, Fault, INVALID, Share, Shares};
 use orca_sessions::{Info, Session, State, Store as Sessions, Uuid};
 use orca_workspace::{Store, Workspace};

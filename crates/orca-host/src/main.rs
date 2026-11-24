@@ -122,6 +122,15 @@ struct Args {
     /// Permit exact stops of existing interactive PTYs in this registered worktree.
     #[arg(long, value_name = "WORKTREE")]
     stop_terminals: Vec<PathBuf>,
+    /// Permit runtime clients to start the fixed program in this one registered worktree.
+    #[arg(long, value_name = "WORKTREE", requires = "terminal_program")]
+    start_terminal: Option<PathBuf>,
+    /// Absolute path to the operator-approved executable.
+    #[arg(long, value_name = "EXECUTABLE", requires = "start_terminal")]
+    terminal_program: Option<PathBuf>,
+    /// One fixed argument for that program. Repeat and use = for values beginning with a dash.
+    #[arg(long, value_name = "VALUE", requires = "terminal_program")]
+    terminal_arg: Vec<std::ffi::OsString>,
     /// New access-link file in a private directory. Restarting the host invalidates the link.
     #[arg(long)]
     pairing_file: Option<PathBuf>,
@@ -201,6 +210,7 @@ struct Host {
     terminals: shares::Shares,
     terminal_controls: shares::Shares,
     terminal_stops: shares::Shares,
+    terminal_start: Option<terminals::launch::Grant>,
     persistent_identity: bool,
     devices: Mutex<Devices>,
 }
@@ -713,6 +723,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         },
                     );
                 }
+                if method == "terminal.create" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .terminal_start
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .create(&worker.store, &params);
+                }
                 if method == "terminal.stopExact" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -881,6 +901,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("jira.issueReadStream.v1"));
                     }
+                    if worker.terminal_start.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::APPROVED_TERMINAL_CREATE));
+                    }
                     if !worker.terminal_stops.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -917,6 +943,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    if orca_sessions::run_pty_worker_if_requested() {
+        return Ok(());
+    }
     let args = Args::parse();
     ensure!(
         !args.listen.ip().is_unspecified(),
@@ -1018,6 +1047,14 @@ async fn serve_host(
     let search_grants = files::SearchGrants::open(&files, &edits, &store, credentials);
     let terminals = shares::Shares::open(&store, &args.share_terminals)?;
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
+    let terminal_start = terminals::launch::Grant::open(
+        &store,
+        args.start_terminal,
+        args.terminal_program,
+        args.terminal_arg,
+        [&edits, &uploads, &creates, &transfers],
+        credentials,
+    )?;
     let terminal_stops = shares::Shares::open(&store, &args.stop_terminals)?;
     let host = Arc::new(Host {
         jira,
@@ -1046,6 +1083,7 @@ async fn serve_host(
         terminals,
         terminal_controls,
         terminal_stops,
+        terminal_start,
         share_activity: args.share_activity,
         share_host_targets: args.share_host_targets,
         share_host_diagnostics: args.share_host_diagnostics,

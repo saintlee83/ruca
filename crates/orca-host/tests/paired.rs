@@ -1389,6 +1389,10 @@ mod published_artifacts;
 mod worktree_metadata;
 
 #[cfg(unix)]
+#[path = "paired/approved_terminal.rs"]
+mod approved_terminal;
+
+#[cfg(unix)]
 #[path = "paired/terminal_reconnect.rs"]
 mod terminal_reconnect;
 

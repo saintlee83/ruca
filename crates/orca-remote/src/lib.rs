@@ -153,6 +153,10 @@ pub enum RuntimeRequest {
         limit: Option<u16>,
         preview: bool,
     },
+    TerminalCreate {
+        worktree: String,
+        mutation_id: uuid::Uuid,
+    },
     TerminalStopExact {
         worktree: String,
         terminal: uuid::Uuid,
@@ -574,6 +578,13 @@ impl RuntimeRequest {
                 }
                 ("terminal.list", Some(p))
             }
+            Self::TerminalCreate {
+                worktree,
+                mutation_id,
+            } => (
+                "terminal.create",
+                Some(serde_json::json!({"worktree":worktree,"clientMutationId":mutation_id})),
+            ),
             Self::TerminalStopExact {
                 worktree,
                 terminal,
@@ -827,6 +838,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             } => *id,
             _ => uuid::Uuid::new_v4(),
         };
+        if matches!(request, RuntimeRequest::TerminalCreate { .. }) {
+            let status = self.call(Query::Status.method(), None).await?;
+            ensure!(
+                status["ok"] == true
+                    && status["result"]["capabilities"]
+                        .as_array()
+                        .is_some_and(|caps| caps
+                            .iter()
+                            .any(|c| c == orca_transport::catalog::APPROVED_TERMINAL_CREATE)),
+                "Host did not advertise an operator-approved PTY launch"
+            );
+        }
         let (method, params) = request.rpc();
         let reply = self.call_with_id(method, params, id).await?;
         if method == "ssh.listEditableTargets" && reply["error"]["code"] == "method_not_found" {

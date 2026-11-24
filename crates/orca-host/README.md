@@ -497,3 +497,27 @@ ruca-remote --pairing-file runtime.link file-watch --worktree /registered/worktr
 The command prints one JSON object per line. Ctrl-C or `--batches N` unsubscribes on the same connection. `files.watch({worktree,batchCadence?})` emits `starting` and `ready` with its subscription ID, then `changed` with the submitted worktree selector and an events array. Events report `kind`, `absolutePath` and, when known, `isDirectory`. `files.unwatch({subscriptionId})` sends `end` on the original request before acknowledging `{unsubscribed:true}`. Disconnecting releases the watch. Reconnect or restart with a new subscription and baseline. Mobile credentials, unrelated worktrees and other connections cannot use or cancel the grant.
 
 The host samples metadata every 750 ms after the previous scan. Interval cadence delivers changes at the next sample. The default waits for a quiet sample, with at most three deferred samples. A rename across samples appears as deletion and creation. A change that happens and reverts between samples can be missed. A lost selection or an incomplete scan produces `error` then `end`. The watch skips hidden names, build/cache directories named `target`, `node_modules` and `__pycache__`, symlinks, files with multiple hard links, nested worktrees, and protected host directories. It does not read file contents. A scan visits up to 4,096 entries and retains at most 512 KiB of path names. More than 128 changes or 32 KiB of path data per batch produces an `overflow` for the selected directory, which tells consumers to refresh their view. Each connection can own one watch, with four active watches per host.
+
+## Start an approved local PTY from a paired runtime
+
+The host operator can approve one registered worktree and one installed executable, with a fixed argument list, for the lifetime of the host. For example, the following host lets a paired user start `/bin/pwd -P` in `/projects/demo`. The separate read grant allows the user to follow its output.
+
+```sh
+ruca repo add --kind folder --path /projects/demo
+ruca-session capacity --limit 4
+ruca-host --pairing-file /private/runtime.link \
+  --start-terminal /projects/demo --terminal-program /bin/pwd --terminal-arg=-P \
+  --share-terminals /projects/demo
+```
+
+On the paired client, generate one UUID per intended launch. Keep it for retries, including after a disconnect. The successful reply supplies the PTY UUID and current state. A duplicate recovers the same session even after the process exits or the host restarts with the same approval. Refresh the runtime link after a host restart. A failed or lost worker retains its request UUID. An unrelated session, a changed command, or a different registered worktree cannot reuse it.
+
+```sh
+REQUEST_ID=$(uuidgen)
+ruca-remote --pairing-file /private/runtime.link terminal-create /projects/demo --request-id "$REQUEST_ID"
+ruca-remote --pairing-file /private/runtime.link terminal-follow "$REQUEST_ID" --after-byte 0
+```
+
+Retry the follow command with the last observed byte position to continue from the retained journal. The normal profile-wide terminal capacity includes these workers. The operator may set or change it with `ruca-session capacity`. Input, output and stop access each require a separate grant. The process runs with the host OS account’s filesystem and environment access. Use an installed program outside the worktrees granted terminal start or file mutation, and approve its arguments and any scripts or configuration it loads as part of the command. A changed executable requires restarting the host to approve the new file. Host and worker verify the executable identity and SHA-256 and the identity of the active launch directory. On Windows the operator supplies an absolute path to a native `.exe`.
+
+The direct runtime CLI checks `terminal.create.approved.v1` before sending `terminal.create`. This implements the `worktree` and UUID `clientMutationId` subset. A raw request containing any other field is rejected, including command text, arguments, environment changes, shell, working directory overrides, SSH execution targets, agent launch or layout options. The reply identifies the local Rust PTY. [Pinned terminal-create parameters](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/terminal/terminal-unary-params.ts)

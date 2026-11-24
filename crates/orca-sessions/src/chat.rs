@@ -505,7 +505,7 @@ impl Chats {
         ];
         if let Err(err) = self
             .store
-            .start_as(sid, cwd, &args, worker, Some(provider.name()))
+            .start_as(sid, cwd, &args, worker, Some(provider.name()), None)
         {
             self.db
                 .execute(

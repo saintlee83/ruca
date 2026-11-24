@@ -315,6 +315,12 @@ enum Action {
         #[arg(long, value_parser = clap::value_parser!(u64).range(..=i64::MAX as u64))]
         after_byte: Option<u64>,
     },
+    /// Start the host-approved PTY command; retry using the same UUID to recover the original terminal.
+    TerminalCreate {
+        worktree: String,
+        #[arg(long)]
+        request_id: uuid::Uuid,
+    },
     /// Stop the named interactive PTY and verify the remaining live set.
     TerminalStopExact {
         worktree: String,
@@ -882,6 +888,24 @@ async fn run(cli: Cli) -> Result<bool> {
             limit,
             preview,
         },
+        Action::TerminalCreate {
+            worktree,
+            request_id,
+        } => {
+            anyhow::ensure!(
+                !cli.relay_mobile,
+                "Approved PTY creation requires a direct runtime pairing"
+            );
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            anyhow::ensure!(
+                cli.ssh.is_none() && cli.wsl.is_none(),
+                "Approved PTY creation requires a direct runtime pairing"
+            );
+            RuntimeRequest::TerminalCreate {
+                worktree,
+                mutation_id: request_id,
+            }
+        }
         Action::TerminalStopExact {
             worktree,
             terminal,

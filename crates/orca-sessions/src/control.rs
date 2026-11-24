@@ -26,7 +26,7 @@ pub enum Accepted {
 }
 
 #[cfg(unix)]
-fn directory_id(dir: &File) -> io::Result<[u8; 16]> {
+pub(super) fn file_id(dir: &File) -> io::Result<[u8; 16]> {
     use std::os::unix::fs::MetadataExt;
     let m = dir.metadata()?;
     let mut id = [0; 16];
@@ -35,7 +35,7 @@ fn directory_id(dir: &File) -> io::Result<[u8; 16]> {
     Ok(id)
 }
 #[cfg(windows)]
-fn directory_id(dir: &File) -> io::Result<[u8; 24]> {
+pub(super) fn file_id(dir: &File) -> io::Result<[u8; 24]> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
@@ -81,7 +81,7 @@ impl Session {
             Err(e) => return Err(e),
         };
         // A filesystem without stable directory IDs can still host a local terminal.
-        let Ok(id) = directory_id(&dir) else {
+        let Ok(id) = file_id(&dir) else {
             return Ok(());
         };
         self.db
@@ -94,7 +94,7 @@ impl Session {
         if !bound {
             return Ok(None);
         }
-        let id = directory_id(directory)?;
+        let id = file_id(directory)?;
         self.db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM control_workspace WHERE id=?)",

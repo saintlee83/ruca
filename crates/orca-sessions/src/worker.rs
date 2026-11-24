@@ -37,6 +37,16 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     if boot.interactive_workspace {
         session.bind_control_workspace()?;
     }
+    if let Some(approval) = &boot.approval {
+        let program = boot
+            .argv
+            .first()
+            .map(Path::new)
+            .ok_or_else(|| invalid("Missing approved executable"))?;
+        // "." is the directory the worker actually entered, including after a pathname swap.
+        approval.check(Path::new("."), program)?;
+        approval.check_catalog(Path::new(&boot.profile))?;
+    }
     let mut pty = PtySession::open_recording(
         if boot.interactive_workspace {
             Path::new(".")

@@ -115,6 +115,83 @@ struct Bootstrap {
     argv: Vec<OsString>,
     #[serde(default)]
     interactive_workspace: bool,
+    #[serde(default)]
+    approval: Option<LaunchApproval>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct LaunchApproval {
+    project: OsString,
+    worktree: OsString,
+    directory: Vec<u8>,
+    program: Vec<u8>,
+    sha256: Vec<u8>,
+}
+
+impl LaunchApproval {
+    pub fn capture(
+        project: &Path,
+        worktree: &Path,
+        directory: &fs::File,
+        mut program: &fs::File,
+    ) -> io::Result<Self> {
+        use std::io::Seek;
+        program.rewind()?;
+        let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut buffer = [0; 32 * 1024];
+        loop {
+            let count = program.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            hash.update(&buffer[..count]);
+        }
+        Ok(Self {
+            project: project.as_os_str().into(),
+            worktree: worktree.as_os_str().into(),
+            directory: control::file_id(directory)?.to_vec(),
+            program: control::file_id(program)?.to_vec(),
+            sha256: hash.finish().as_ref().to_vec(),
+        })
+    }
+    fn check_catalog(&self, profile: &Path) -> io::Result<()> {
+        let store = orca_workspace::Store::new(profile.to_owned());
+        let denied = || {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Approved worktree is no longer active",
+            )
+        };
+        let project = store
+            .list()?
+            .into_iter()
+            .find(|p| p.path == Path::new(&self.project))
+            .ok_or_else(denied)?;
+        if !store
+            .workspaces(&project, false)?
+            .iter()
+            .any(|w| w.path == Path::new(&self.worktree))
+        {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
+    fn check(&self, cwd: &Path, program: &Path) -> io::Result<()> {
+        let observed = Self::capture(
+            Path::new(&self.project),
+            Path::new(&self.worktree),
+            &control::open_directory(cwd)?,
+            &fs::File::open(program)?,
+        )?;
+        if self != &observed {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Approved launch directory or executable changed",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Store {
@@ -158,7 +235,25 @@ impl Store {
     }
 
     pub fn start(&self, cwd: &Path, argv: &[OsString], worker_exe: &Path) -> io::Result<Session> {
-        self.start_as(Uuid::new_v4(), cwd, argv, worker_exe, None)
+        self.start_as(Uuid::new_v4(), cwd, argv, worker_exe, None, None)
+    }
+
+    /// Launch or recover the same operator-approved PTY, including after host restart.
+    pub fn start_approved(
+        &self,
+        id: Uuid,
+        cwd: &Path,
+        argv: &[OsString],
+        worker_exe: &Path,
+        approval: &LaunchApproval,
+    ) -> io::Result<Session> {
+        let program = argv
+            .first()
+            .map(Path::new)
+            .filter(|p| p.is_absolute())
+            .ok_or_else(|| invalid("Approved executable must be absolute"))?;
+        approval.check(cwd, program)?;
+        self.start_as(id, cwd, argv, worker_exe, None, Some(approval))
     }
 
     fn start_as(
@@ -168,6 +263,7 @@ impl Store {
         argv: &[OsString],
         worker_exe: &Path,
         title: Option<&str>,
+        approval: Option<&LaunchApproval>,
     ) -> io::Result<Session> {
         let cwd = cwd.canonicalize()?;
         if !cwd.is_dir() {
@@ -179,14 +275,59 @@ impl Store {
         let reservation = policy
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err)?;
+        let claim = approval
+            .map(|a| -> io::Result<Vec<u8>> {
+                let bytes = serde_json::to_vec(&(cwd.as_os_str(), argv, a))?;
+                Ok(ring::digest::digest(&ring::digest::SHA256, &bytes)
+                    .as_ref()
+                    .to_vec())
+            })
+            .transpose()?;
+        if let Some(claim) = &claim
+            && self.root.join(id.to_string()).try_exists()?
+        {
+            let existing = self.open(id)?;
+            let claimed: bool = existing
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+                                   WHERE name='approved_start' AND type='table')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(db_err)?;
+            if claimed {
+                let saved: Vec<u8> = existing
+                    .db
+                    .query_row("SELECT fingerprint FROM approved_start", [], |r| r.get(0))
+                    .map_err(db_err)?;
+                if saved == *claim {
+                    return Ok(existing);
+                }
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Request ID belongs to another terminal launch",
+            ));
+        }
         if let Some(limit) = Self::read_limit(&reservation)?
             && self.capacity_counts(Some(limit))?.available == Some(0)
         {
-            return Err(io::Error::other(
+            return Err(io::Error::new(
+                if approval.is_some() {
+                    io::ErrorKind::WouldBlock
+                } else {
+                    io::ErrorKind::Other
+                },
                 "Configured terminal capacity has been reached",
             ));
         }
         let init = self.root.join(format!(".new-{id}"));
+        if approval.is_some() && init.try_exists()? {
+            // This lock excludes live creators. A crash can leave an unpublished partial database.
+            private::directory(&init)?;
+            fs::remove_dir_all(&init)?;
+        }
         private::directory(&init)?;
         let interactive_workspace = title.is_none();
         let title = title.map(str::to_owned).unwrap_or_else(|| {
@@ -208,6 +349,12 @@ impl Store {
                 params![serde_json::to_vec(cwd.as_os_str())?, title, now()],
             )
             .map_err(db_err)?;
+            if let Some(claim) = &claim {
+                db.execute_batch("CREATE TABLE approved_start(fingerprint BLOB NOT NULL)")
+                    .map_err(db_err)?;
+                db.execute("INSERT INTO approved_start VALUES(?)", [claim])
+                    .map_err(db_err)?;
+            }
             drop(db);
             fs::File::create_new(init.join("owner.lock"))?;
             fs::rename(&init, &directory)
@@ -224,6 +371,7 @@ impl Store {
             id,
             argv: argv.to_vec(),
             interactive_workspace,
+            approval: approval.cloned(),
         };
         let started = (|| {
             let mut command = Command::new(&worker_exe);
@@ -542,9 +690,11 @@ impl Session {
 }
 
 pub fn run_worker_if_requested() -> bool {
-    if chat::run_turn_if_requested() {
-        return true;
-    }
+    chat::run_turn_if_requested() || run_pty_worker_if_requested()
+}
+
+/// The paired host can be its own detached PTY worker without exposing chat runner entry points.
+pub fn run_pty_worker_if_requested() -> bool {
     if env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(WORKER)) {
         return false;
     }
