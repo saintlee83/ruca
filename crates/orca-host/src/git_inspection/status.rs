@@ -139,7 +139,8 @@ pub(super) fn detailed(
         .iter()
         .flat_map(|g| &g.0)
         .find(|s| s.path == pin.share.path && search.allowed.contains(&s.id));
-    let _slot = pin.stats.admit(p["admissionTier"].as_str()).map_err(|_| {
+    let cache = pin.stats.get_or_init(Default::default);
+    let _slot = cache.admit(p["admissionTier"].as_str()).map_err(|_| {
         (
             "git_busy",
             "The selected worktree's statistics queue is busy",
@@ -184,7 +185,7 @@ pub(super) fn detailed(
         },
         &can_see,
         &read,
-        Some(&pin.stats),
+        Some(cache),
     )
     .map_err(|_| BAD)?;
     if let Some(s) = share {

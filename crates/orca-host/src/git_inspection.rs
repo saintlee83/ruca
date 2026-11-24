@@ -40,7 +40,7 @@ pub(super) struct Pinned {
     objects: Handle,
     snapshots: std::sync::Mutex<VecDeque<Snapshot>>,
     submodules: Vec<local::Submodule>,
-    stats: orca_workspace::index::status::lines::Cache,
+    stats: std::sync::OnceLock<Box<orca_workspace::index::status::lines::Cache>>,
 }
 pub(super) struct Grants(Vec<Pinned>);
 
