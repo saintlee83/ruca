@@ -23,6 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 mod view;
+use unicode_normalization::UnicodeNormalization;
 use view::View;
 
 const LOCAL: Fault = (
@@ -42,6 +43,30 @@ const CHECK: Fault = (
     "Inspect this worktree before retrying. Git could not verify all files and metadata after checkout",
 );
 
+// Git can store several spellings of a name that macOS or Windows map to one file.
+/// Only ordinary non-ASCII letters, numbers and accents are admitted. Validate the portable
+/// spelling too (e.g. a compatibility character must not turn into a slash or reserved name).
+fn portable_component(name: &str) -> Result<String, Fault> {
+    if !crate::files::valid_edit_name(name)
+        || name.chars().any(|c| {
+            !c.is_ascii()
+                && !c.is_alphanumeric()
+                && !matches!(c, '\u{300}'..='\u{34e}'|'\u{350}'..='\u{36f}')
+        })
+    {
+        return Err(LOCAL);
+    }
+    let folded: String = name
+        .nfkc()
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .nfkc()
+        .collect();
+    if !crate::files::valid_edit_name(&folded) {
+        return Err(LOCAL);
+    }
+    Ok(folded)
+}
 fn valid_name(name: &str) -> bool {
     !matches!(name, "" | "HEAD" | "@")
         && !name.starts_with(['-', '.'])
@@ -298,19 +323,20 @@ impl BranchWrites {
         let mut spellings = HashMap::new();
         for (relative, [was_tracked, will_be_tracked]) in &objects.paths {
             path(relative)?;
-            if relative
-                .split('/')
-                .any(|part| !crate::files::valid_edit_name(part))
-                || !relative.is_ascii()
-            {
-                return Err(LOCAL);
-            }
-            // Guard all file and directory spellings, even when an added path is currently absent.
-            for ancestor in Path::new(relative).ancestors() {
-                let s = ancestor.to_str().ok_or(LOCAL)?;
+            // Check every component, including an absent parent and a file-to-directory transition.
+            let mut key = String::new();
+            let mut offset = 0;
+            for part in relative.split('/') {
+                if !key.is_empty() {
+                    key.push('/');
+                    offset += 1;
+                }
+                key.push_str(&portable_component(part)?);
+                offset += part.len();
+                let spelled = &relative[..offset];
                 if spellings
-                    .insert(s.to_ascii_lowercase(), s)
-                    .is_some_and(|prior| prior != s)
+                    .insert(key.clone(), spelled)
+                    .is_some_and(|other| other != spelled)
                 {
                     return Err(LOCAL);
                 }
@@ -488,5 +514,21 @@ impl BranchWrites {
             response["warning"]="Git moved HEAD. Inspect the working files because a clean checkout could not be confirmed.".into();
         }
         Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn portable_paths_detect_case_and_unicode_aliases() {
+        for (a, b) in [("자료", "자료"), ("é", "e\u{301}"), ("Straße", "STRASSE")] {
+            assert_eq!(
+                portable_component(a).unwrap(),
+                portable_component(b).unwrap()
+            );
+        }
+        assert!(portable_component("ＦＯＯ／ＢＡＲ").is_err());
+        assert!(portable_component("ＣＯＮ").is_err());
     }
 }

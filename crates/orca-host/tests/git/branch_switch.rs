@@ -21,6 +21,8 @@ async fn only_the_approved_clean_checkout_switches_existing_local_branches() -> 
         git(&root, &["switch", "-qc", "feature"])?;
         fs::write(root.join("a"), "updated\n")?;
         fs::write(root.join("new"), "extra\n")?;
+        fs::create_dir(root.join("한글"))?;
+        fs::write(root.join("한글/자료.txt"), "자료\n")?;
         git(&root, &["add", "."])?;
         git(&root, &["commit", "-qm", "feature"])?;
         let target = git(&root, &["rev-parse", "HEAD"])?;
@@ -164,6 +166,7 @@ async fn only_the_approved_clean_checkout_switches_existing_local_branches() -> 
         assert_eq!(git(&root, &["rev-parse", "HEAD"])?, base);
         assert_eq!(fs::read_to_string(wt.join("a"))?, "updated\n");
         assert_eq!(fs::read_to_string(wt.join("new"))?, "extra\n");
+        assert_eq!(fs::read_to_string(wt.join("한글/자료.txt"))?, "자료\n");
         assert_eq!(git(&wt, &["status", "--porcelain"])?, "");
         assert!(!wt.join("ran-switch-hook").exists());
         assert_eq!(
