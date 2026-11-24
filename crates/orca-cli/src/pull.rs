@@ -42,6 +42,20 @@ enum Action {
         #[arg(long)]
         commit: Option<String>,
     },
+    /// Add this exact PR head to the base branch's merge queue.
+    Enqueue {
+        number: u64,
+        #[arg(long)]
+        commit: String,
+    },
+    /// Remove the observed queue entry. GitHub checks the PR ID on the write.
+    Dequeue {
+        number: u64,
+        #[arg(long)]
+        commit: String,
+        #[arg(long)]
+        entry: String,
+    },
     /// Inspect one check or workflow on this PR head, including annotations and failed job excerpts.
     CheckDetails {
         number: u64,
@@ -510,6 +524,32 @@ impl Pull {
                 return display(
                     "mergeQueue",
                     github::merge_queue::read(path, number, commit.as_deref())?,
+                );
+            }
+            Action::Enqueue { number, commit } => {
+                return display(
+                    "mergeQueue",
+                    github::merge_queue::change(
+                        path,
+                        number,
+                        &commit,
+                        github::merge_queue::Change::Enqueue,
+                    )?,
+                );
+            }
+            Action::Dequeue {
+                number,
+                commit,
+                entry,
+            } => {
+                return display(
+                    "mergeQueue",
+                    github::merge_queue::change(
+                        path,
+                        number,
+                        &commit,
+                        github::merge_queue::Change::Dequeue { entry: &entry },
+                    )?,
                 );
             }
             Action::CheckDetails {

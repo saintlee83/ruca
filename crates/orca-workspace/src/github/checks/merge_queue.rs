@@ -1,5 +1,7 @@
 //! Read the queue policy and membership for one PR's verified repository, base branch and head.
+mod change;
 use super::{details::Api, instance::Target, invalid, valid_check_head};
+pub use change::{Change, change};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{io, path::Path, time::Duration};
@@ -19,6 +21,22 @@ pub fn read(path: &Path, number: u64, head: Option<&str>) -> io::Result<Value> {
     read_at(&api, number, head)
 }
 pub(super) fn read_at(api: &Api<'_>, number: u64, head: Option<&str>) -> io::Result<Value> {
+    let selection = select_pr(api, number, head)?;
+    let slug = api.slug()?;
+    let (owner, repo) = slug
+        .split_once('/')
+        .ok_or_else(|| invalid("Invalid repository slug"))?;
+    let branch = &selection.branch;
+    let graph=api.queue_query(json!({"owner":owner,"repo":repo,"number":number,"branch":branch,"qualified":format!("refs/heads/{branch}")}))?;
+    project(&graph["repository"], slug, number, branch, &selection.head)
+}
+
+struct PullIdentity {
+    head: String,
+    branch: String,
+    node: Option<String>,
+}
+fn select_pr(api: &Api<'_>, number: u64, head: Option<&str>) -> io::Result<PullIdentity> {
     api.require_account()?;
     if !(1..=i32::MAX as u64).contains(&number) || head.is_some_and(|s| !valid_check_head(s)) {
         return Err(invalid(
@@ -26,9 +44,6 @@ pub(super) fn read_at(api: &Api<'_>, number: u64, head: Option<&str>) -> io::Res
         ));
     }
     let slug = api.slug()?;
-    let (owner, repo) = slug
-        .split_once('/')
-        .ok_or_else(|| invalid("Invalid repository slug"))?;
     let rest = api.json(&format!("/pulls/{number}"))?;
     let sha = rest["head"]["sha"]
         .as_str()
@@ -46,8 +61,11 @@ pub(super) fn read_at(api: &Api<'_>, number: u64, head: Option<&str>) -> io::Res
     {
         return Err(invalid("The selected repository, PR or head changed"));
     }
-    let graph=api.queue_query(json!({"owner":owner,"repo":repo,"number":number,"branch":branch,"qualified":format!("refs/heads/{branch}")}))?;
-    project(&graph["repository"], slug, number, branch, sha)
+    Ok(PullIdentity {
+        head: sha.to_ascii_lowercase(),
+        branch: branch.to_owned(),
+        node: rest["node_id"].as_str().map(str::to_owned),
+    })
 }
 fn queue_required(repo: &Value, branch: &str) -> io::Result<Option<bool>> {
     let queue = repo

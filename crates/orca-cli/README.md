@@ -189,6 +189,10 @@ GitHub.com과 Enterprise Server에서 선택한 계정에 PR·기준 브랜치�
 
 `mergeQueueEntry`는 그 PR이 대기열에 있을 때 GitHub가 보고한 상태·순번·등록 시각·예상 대기 시간(초)을 담습니다. 대기열에 없는 PR은 `null`입니다. 서버가 GraphQL 필드를 지원하지 않거나 접근을 거부하면 호출은 실패합니다. [GitHub 병합 대기열 필드](https://docs.github.com/en/graphql/reference/pulls#mergequeueentry) · [GHES GraphQL 엔드포인트](https://docs.github.com/en/enterprise-server@3.20/graphql/guides/forming-calls-with-graphql#the-graphql-endpoint)
 
+소유자는 등록한 GitHub 저장소에서 `ruca pr enqueue 12 --commit "$head" --worktree "$checkout"`로 해당 커밋을 대기열에 등록합니다. `ruca pr merge-queue 12 --commit "$head" --worktree "$checkout"`의 `mergeQueueEntry.id`를 확인한 뒤 `ruca pr dequeue 12 --commit "$head" --entry "$entry" --worktree "$checkout"`로 제거합니다. 두 명령은 선택 계정의 저장소 쓰기 권한, PR 번호·노드 ID·기준 브랜치·현재 head를 확인합니다. 이미 같은 head가 대기열에 있거나 제거하려는 PR이 이미 빠져 있으면 `changed: false`를 반환합니다. 등록은 GitHub에도 `expectedHeadOid`를 전송합니다. [GitHub 대기열 등록 API](https://docs.github.com/en/graphql/reference/pulls#enqueuepullrequestinput)
+
+제거 API는 PR 노드 ID를 기준으로 처리합니다. Ruca는 요청 직전 사용자가 선택한 항목과 응답의 항목 ID·PR·head를 대조합니다. 그 사이 GitHub에서 항목이 교체될 수 있습니다. 이때나 응답 유실 시에는 결과 미확인 오류가 표시되므로 현재 대기열을 다시 조회하세요. 성공 결과의 `entryId`는 등록 또는 제거된 항목을 가리킵니다. 페어링 대기열 조회 권한은 읽기 전용입니다. [GitHub 대기열 제거 API](https://docs.github.com/en/graphql/reference/pulls#dequeuepullrequestinput)
+
 PR 리뷰어는 GitHub 사용자 이름과 팀 슬러그로 추가하거나 해제합니다. 스레드와 반응에는 GitHub GraphQL 노드 ID를 전달합니다. CLI가 해당 노드의 PR을 확인한 뒤 변경합니다. 실패한 체크를 다시 실행할 때는 PR의 현재 head SHA와 같은 체크 스위트를 가진 워크플로를 선택합니다. 여러 잡이 같은 워크플로에 속하면 요청은 한 번입니다. 일부 재실행만 접수되면 오류에 그 목록이 표시됩니다. [GitHub 리뷰 요청 API](https://docs.github.com/en/rest/pulls/review-requests) · [GitHub Actions 재실행 API](https://docs.github.com/en/rest/actions/workflow-runs)
 
 ```sh

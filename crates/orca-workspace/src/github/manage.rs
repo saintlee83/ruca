@@ -121,7 +121,7 @@ pub enum Change<'a> {
     },
     DisableAutoMerge,
 }
-fn write_error(e: impl std::fmt::Display) -> io::Error {
+pub(super) fn write_error(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!(
         "GitHub write outcome unverified ({e}). Inspect the selected pull request before retrying."
     ))
