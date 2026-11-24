@@ -61,6 +61,19 @@ class StateDiskTests(unittest.TestCase):
         self.assertEqual(self.exercise(mounted="8:16"), ["findmnt"])
 
 
+class ContainerTests(unittest.TestCase):
+    def test_cell_settings_reach_current_and_older_images(self):
+        cfg = {"origin": "https://cell.example.test", "region": "fixture", "issuer": "issuer",
+               "audience": "audience", "image": "fixture@sha256:" + "0" * 64}
+        with patch.object(os, "execvp") as execute:
+            cell.serve(cfg)
+        command = execute.call_args.args[1]
+        settings = dict(command[i + 1].split("=", 1) for i, arg in enumerate(command) if arg == "--env")
+        self.assertEqual(settings["RUCA_RELAY_CELL_URL"], cfg["origin"])
+        for key in ("CELL_URL", "REGION", "DATA_DIR", "JWKS_FILE", "DIRECTOR_KEY_FILE"):
+            self.assertEqual(settings["RUCA_RELAY_" + key], settings["ORCA_RELAY_" + key])
+
+
 class MaterialTests(unittest.TestCase):
     def test_pinned_secret_files_and_short_lived_registry_login(self):
         names = {k: f"fixture-{k}/versions/2" for k in cell.SECRETS}

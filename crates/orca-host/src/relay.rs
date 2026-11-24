@@ -295,7 +295,7 @@ pub async fn start(
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10));
-    if let Some(path) = std::env::var_os("ORCA_RELAY_CA_FILE") {
+    if let Some(path) = orca_relay_client::ca_file() {
         http = http.tls_certs_only(reqwest::Certificate::from_pem_bundle(&fs::read(path)?)?)
     }
     let config = Config {

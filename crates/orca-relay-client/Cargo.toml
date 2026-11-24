@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+ruca-env.workspace = true
 anyhow = "1"
 base64 = "0.22"
 futures-util = { version = "0.3",features = ["sink"] }

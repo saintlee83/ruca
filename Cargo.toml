@@ -10,6 +10,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+ruca-env = { path = "crates/ruca-env" }
 orca-workspace = { path = "crates/orca-workspace" }
 orca-terminal = { path = "crates/orca-terminal" }
 serde = { version = "1", features = ["derive"] }

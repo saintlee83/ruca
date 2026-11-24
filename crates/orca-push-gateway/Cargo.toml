@@ -10,6 +10,7 @@ name = "ruca-push-gateway"
 path = "src/main.rs"
 
 [dependencies]
+ruca-env.workspace = true
 anyhow = "1"
 base64 = "0.22"
 hex = "0.4"

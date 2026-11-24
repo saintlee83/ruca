@@ -47,7 +47,7 @@ impl FcmAuth {
     }
 
     pub fn read() -> Result<Self> {
-        if let Some(path) = env::var_os("ORCA_PUSH_FCM_ACCESS_TOKEN_FILE") {
+        if let Some(path) = ruca_env::var_os("RUCA_PUSH_FCM_ACCESS_TOKEN_FILE") {
             return Ok(Self::file(path.into()));
         }
         let source = if let Some(path) = env::var_os("GOOGLE_APPLICATION_CREDENTIALS") {

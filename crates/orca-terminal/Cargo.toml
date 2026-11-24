@@ -9,6 +9,7 @@ publish.workspace = true
 pty = ["dep:portable-pty", "dep:vt100", "dep:libc"]
 
 [dependencies]
+ruca-env.workspace = true
 which = "8"
 serde.workspace = true
 portable-pty = { version = "0.9", optional = true }

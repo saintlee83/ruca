@@ -71,22 +71,22 @@ chmod 444 "$tmp/tls.pem" "$tmp/tls.key" "$tmp/ca.pem" "$tmp/secret" "$tmp/jwks" 
 docker network create --opt com.docker.network.bridge.enable_ip_masquerade=false "$network" >/dev/null
 docker volume create "$volume" >/dev/null
 docker create --pull=never --name "$edge" --network "$network" --network-alias edge --env-file "$tmp/edge.env" \
-    --mount "type=volume,src=$volume,dst=/data" -e ORCA_RELAY_DATA_DIR=/data -e ORCA_RELAY_DIRECTOR_KEY_FILE=/tmp/secret \
-    -e ORCA_RELAY_CELL_URL=https://edge:8080 -e ORCA_RELAY_JWKS_FILE=/tmp/jwks -e RELAY_JWT_AUDIENCE=orca-relay \
+    --mount "type=volume,src=$volume,dst=/data" -e RUCA_RELAY_DATA_DIR=/data -e RUCA_RELAY_DIRECTOR_KEY_FILE=/tmp/secret \
+    -e RUCA_RELAY_CELL_URL=https://edge:8080 -e RUCA_RELAY_JWKS_FILE=/tmp/jwks -e RELAY_JWT_AUDIENCE=orca-relay \
     -e TLS_CERT_FILE=/tmp/tls.pem -e TLS_KEY_FILE=/tmp/tls.key "$image" ruca-relay-edge >/dev/null
 docker create --pull=never --name "$ingress" --network "$network" -p 127.0.0.1::8080 \
     -e INGRESS_NAME=smoke -e INGRESS_ORIGIN=https://127.0.0.1 -e UPSTREAM_URL=https://edge:8080 \
     -e UPSTREAM_CA_FILE=/tmp/ca.pem -e INGRESS_SECRET_FILE=/tmp/secret \
     -e TLS_CERT_FILE=/tmp/tls.pem -e TLS_KEY_FILE=/tmp/tls.key "$image" ruca-relay-ingress >/dev/null
 docker create --pull=never --name "$push" --network "$network" -p 127.0.0.1::8080 \
-    -e ORCA_PUSH_MODE=validation -e ORCA_PUSH_PUBLIC_URL=http://127.0.0.1:8080 "$image" ruca-push-gateway >/dev/null
+    -e RUCA_PUSH_MODE=validation -e RUCA_PUSH_PUBLIC_URL=http://127.0.0.1:8080 "$image" ruca-push-gateway >/dev/null
 docker create --pull=never --name "$wake" --network "$network" -p 127.0.0.1::8080 \
-    -e ORCA_WAKE_JWKS_FILE=/tmp/jwks -e WAKE_ADMIN_KEY_FILE=/tmp/secret -e WAKE_ADMIN_ISSUER=smoke-connector "$image" ruca-connector-wake >/dev/null
+    -e RUCA_WAKE_JWKS_FILE=/tmp/jwks -e WAKE_ADMIN_KEY_FILE=/tmp/secret -e WAKE_ADMIN_ISSUER=smoke-connector "$image" ruca-connector-wake >/dev/null
 docker create --pull=never --name "$fence" --network "$network" -p 127.0.0.1::8080 --mount "type=volume,src=$volume,dst=/data" \
-    -e ORCA_RELAY_FENCE_SOURCE_DATA_DIR=/data -e ORCA_RELAY_FENCE_SOURCE_CELL_ID=source -e ORCA_RELAY_FENCE_SOURCE_ORIGIN=https://edge:8080 \
-    -e ORCA_RELAY_FENCE_IMAGE_COMMIT=1234567890123456789012345678901234567890 -e ORCA_RELAY_FENCE_TARGET_CELL_IDS=target \
-    -e ORCA_RELAY_FENCE_JWKS_FILE=/tmp/jwks -e ORCA_RELAY_FENCE_REQUEST_ISSUER=smoke -e ORCA_RELAY_FENCE_REQUEST_SUBJECT=operator \
-    -e ORCA_RELAY_FENCE_REQUEST_AUDIENCE=private-broker -e ORCA_RELAY_FENCE_SIGNING_KEY_FILE=/tmp/fence.der \
+    -e RUCA_RELAY_FENCE_SOURCE_DATA_DIR=/data -e RUCA_RELAY_FENCE_SOURCE_CELL_ID=source -e RUCA_RELAY_FENCE_SOURCE_ORIGIN=https://edge:8080 \
+    -e RUCA_RELAY_FENCE_IMAGE_COMMIT=1234567890123456789012345678901234567890 -e RUCA_RELAY_FENCE_TARGET_CELL_IDS=target \
+    -e RUCA_RELAY_FENCE_JWKS_FILE=/tmp/jwks -e RUCA_RELAY_FENCE_REQUEST_ISSUER=smoke -e RUCA_RELAY_FENCE_REQUEST_SUBJECT=operator \
+    -e RUCA_RELAY_FENCE_REQUEST_AUDIENCE=private-broker -e RUCA_RELAY_FENCE_SIGNING_KEY_FILE=/tmp/fence.der \
     -e TLS_CERT_FILE=/tmp/tls.pem -e TLS_KEY_FILE=/tmp/tls.key "$image" ruca-relay-fence-broker >/dev/null
 for file in tls.pem tls.key jwks fence.der; do docker cp "$tmp/$file" "$fence:/tmp/$file"; done
 for file in jwks secret; do docker cp "$tmp/$file" "$wake:/tmp/$file"; done
@@ -187,11 +187,11 @@ chmod 444 "$tmp/cells.json" "$tmp/target.key"
 docker volume create "$target" >/dev/null
 docker volume create "$director" >/dev/null
 docker create --pull=never --name "$target" --network "$network" -p 127.0.0.1::8080 \
-    --mount "type=volume,src=$target,dst=/data" -e ORCA_RELAY_DATA_DIR=/data -e ORCA_RELAY_DIRECTOR_KEY_FILE=/tmp/target.key \
-    -e ORCA_RELAY_CELL_URL=https://target:8080 -e ORCA_RELAY_JWKS_FILE=/tmp/jwks -e RELAY_JWT_AUDIENCE=orca-relay "$image" >/dev/null
+    --mount "type=volume,src=$target,dst=/data" -e RUCA_RELAY_DATA_DIR=/data -e RUCA_RELAY_DIRECTOR_KEY_FILE=/tmp/target.key \
+    -e RUCA_RELAY_CELL_URL=https://target:8080 -e RUCA_RELAY_JWKS_FILE=/tmp/jwks -e RELAY_JWT_AUDIENCE=orca-relay "$image" >/dev/null
 docker create --pull=never --name "$director" --network "$network" -p 127.0.0.1::8080 \
-    --mount "type=volume,src=$director,dst=/data" -e ORCA_RELAY_DATA_DIR=/data -e ORCA_RELAY_CELLS_FILE=/tmp/cells.json \
-    -e ORCA_RELAY_CELL_URL=https://director.test -e ORCA_RELAY_JWKS_FILE=/tmp/jwks -e RELAY_JWT_AUDIENCE=orca-relay "$image" >/dev/null
+    --mount "type=volume,src=$director,dst=/data" -e RUCA_RELAY_DATA_DIR=/data -e RUCA_RELAY_CELLS_FILE=/tmp/cells.json \
+    -e RUCA_RELAY_CELL_URL=https://director.test -e RUCA_RELAY_JWKS_FILE=/tmp/jwks -e RELAY_JWT_AUDIENCE=orca-relay "$image" >/dev/null
 for file in jwks target.key; do docker cp "$tmp/$file" "$target:/tmp/$file"; done
 for file in jwks target.key secret cells.json; do docker cp "$tmp/$file" "$director:/tmp/$file"; done
 docker start "$target" "$director" >/dev/null
@@ -217,7 +217,7 @@ PY
 docker stop "$target" "$director" >/dev/null
 docker create --pull=never --name "$move" --network none \
     --mount "type=volume,src=$volume,dst=/source" --mount "type=volume,src=$target,dst=/target" --mount "type=volume,src=$director,dst=/data" \
-    -e ORCA_RELAY_DATA_DIR=/data -e ORCA_RELAY_CELLS_FILE=/tmp/cells.json -e ORCA_RELAY_CELL_URL=https://director.test \
+    -e RUCA_RELAY_DATA_DIR=/data -e RUCA_RELAY_CELLS_FILE=/tmp/cells.json -e RUCA_RELAY_CELL_URL=https://director.test \
     "$image" ruca-relay-edge evacuate /source /target target /tmp/fence.pub /tmp/receipt.json >/dev/null
 for file in target.key secret cells.json fence.pub receipt.json; do docker cp "$tmp/$file" "$move:/tmp/$file"; done
 for repeated in false true; do

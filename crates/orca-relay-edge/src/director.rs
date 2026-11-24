@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -45,9 +45,9 @@ fn key(path: &Path) -> Result<Zeroizing<String>> {
 }
 impl Role {
     pub(super) fn from_env(public_origin: &str) -> Result<Self> {
-        let cells = env::var_os("ORCA_RELAY_CELLS_FILE");
-        let managed = env::var_os("ORCA_RELAY_DIRECTOR_KEY_FILE");
-        let ca = env::var_os("ORCA_RELAY_CELL_CA_FILE");
+        let cells = ruca_env::var_os("RUCA_RELAY_CELLS_FILE");
+        let managed = ruca_env::var_os("RUCA_RELAY_DIRECTOR_KEY_FILE");
+        let ca = ruca_env::var_os("RUCA_RELAY_CELL_CA_FILE");
         match (cells, managed) {
             (Some(config), None) => Ok(Self::Director(Director::load(
                 public_origin,

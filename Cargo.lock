@@ -4010,6 +4010,7 @@ dependencies = [
  "orca-relay-edge",
  "reqwest",
  "ring",
+ "ruca-env",
  "rusqlite",
  "rustls",
  "serde",
@@ -4133,6 +4134,7 @@ dependencies = [
  "orca-push-contract",
  "reqwest",
  "ring",
+ "ruca-env",
  "rusqlite",
  "rustls",
  "serde",
@@ -4152,6 +4154,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "ring",
+ "ruca-env",
  "rustls",
  "serde_json",
  "tokio",
@@ -4173,6 +4176,7 @@ dependencies = [
  "orca-transport",
  "reqwest",
  "ring",
+ "ruca-env",
  "rusqlite",
  "rustls",
  "serde",
@@ -4278,6 +4282,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "portable-pty",
+ "ruca-env",
  "serde",
  "tempfile",
  "vt100",
@@ -5058,6 +5063,10 @@ checksum = "cee271d0eeba64f0915b846cb7ae02e16faf3dfdffdca91731101d9d30fe3423"
 dependencies = [
  "cc",
 ]
+
+[[package]]
+name = "ruca-env"
+version = "0.1.0"
 
 [[package]]
 name = "rusqlite"

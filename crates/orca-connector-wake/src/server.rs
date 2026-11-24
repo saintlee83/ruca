@@ -378,7 +378,7 @@ async fn connection<I: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
 }
 pub async fn run() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let jwks = match env::var_os("ORCA_WAKE_JWKS_FILE") {
+    let jwks = match ruca_env::var_os("RUCA_WAKE_JWKS_FILE") {
         Some(file) => fs::read_to_string(file)?,
         None => env::var("WAKE_JWKS").context("missing wake JWKS")?,
     };
@@ -403,7 +403,7 @@ pub async fn run() -> Result<()> {
         env::var("WAKE_ADMIN_ISSUER")?,
         &keys,
     )?;
-    let dir = env::var_os("ORCA_WAKE_DATA_DIR")
+    let dir = ruca_env::var_os("RUCA_WAKE_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("data/connector-wake"));
     let svc = Arc::new(Service {

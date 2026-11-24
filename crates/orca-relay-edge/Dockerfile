@@ -12,6 +12,7 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifica
 COPY --from=build /out/ /usr/local/bin/
 RUN mkdir -p /data && chown 65532:65532 /data && chmod 0700 /data
 USER 65532:65532
+# Image defaults use legacy aliases so either spelling can override a mounted data directory.
 ENV HOST=0.0.0.0 PORT=8080 ORCA_RELAY_DATA_DIR=/data/relay ORCA_PUSH_DATA_DIR=/data/push ORCA_WAKE_DATA_DIR=/data/wake
 EXPOSE 8080
 CMD ["ruca-relay-edge"]

@@ -3,15 +3,15 @@
 `ruca-connector-wake` notifies a connected machine that it should poll its connector. The service implements the original machine WebSocket and signed publisher HTTP routes. The machine’s existing polling API retrieves the work.
 
 ```sh
-ORCA_WAKE_JWKS_FILE=/etc/orca/auth-public.jwks \
+RUCA_WAKE_JWKS_FILE=/etc/ruca/auth-public.jwks \
 WAKE_AUTH_ISSUER=https://auth.example.test \
 WAKE_ADMIN_ISSUER=https://connector.example.test \
-WAKE_ADMIN_KEY_FILE=/etc/orca/wake-admin.key \
-ORCA_WAKE_DATA_DIR=/var/lib/orca/wake \
+WAKE_ADMIN_KEY_FILE=/etc/ruca/wake-admin.key \
+RUCA_WAKE_DATA_DIR=/var/lib/ruca/wake \
 cargo run --locked -p orca-connector-wake
 ```
 
-- `ORCA_WAKE_JWKS_FILE` loads public ES256 P-256 verification keys at startup. `WAKE_JWKS` supplies the same JSON directly. Set `WAKE_AUTH_ISSUER` to bind the machine token to the issuing service. Include overlapping public keys during rotation.
+- `RUCA_WAKE_JWKS_FILE` loads public ES256 P-256 verification keys at startup. `WAKE_JWKS` supplies the same JSON directly. Set `WAKE_AUTH_ISSUER` to bind the machine token to the issuing service. Include overlapping public keys during rotation.
 - The publisher and service share a private HS256 key of at least 32 characters. Use `WAKE_ADMIN_KEY_FILE` for a mounted secret or `WAKE_ADMIN_KEY` for its literal value. `WAKE_ADMIN_KEY_NEXT_FILE` and `WAKE_ADMIN_KEY_NEXT` admit a second key during rotation. Set `WAKE_ADMIN_ISSUER` to the publisher's issuer claim.
 - `HOST` and `PORT` default to `127.0.0.1:8080`. Set `TLS_CERT_FILE` and `TLS_KEY_FILE` for native TLS, or terminate HTTPS at a reverse proxy. Each instance owns its local SQLite data directory and live machine sockets. Route socket upgrades and wake requests for the same deployment to that instance.
 - `GET /health` checks liveness. `GET /__health/object` checks SQLite readiness.

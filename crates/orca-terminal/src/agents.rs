@@ -270,7 +270,7 @@ pub fn installed() -> Vec<Agent> {
 pub fn installed_on(path: &OsStr) -> Vec<Agent> {
     discover(
         path,
-        env::var_os("ORCA_OMP_FRESH_CONFIG")
+        ruca_env::var_os("RUCA_OMP_FRESH_CONFIG")
             .as_deref()
             .map(Path::new),
     )

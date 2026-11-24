@@ -289,22 +289,22 @@ async fn serve(
 }
 
 pub async fn run() -> Result<()> {
-    let origin = env::var("ORCA_PUSH_PUBLIC_URL")?;
+    let origin = ruca_env::var("RUCA_PUSH_PUBLIC_URL")?;
     let url = Url::parse(&origin)?;
     ensure!(
         url.origin().ascii_serialization() == origin
             && (url.scheme() == "https"
                 || (url.scheme() == "http"
                     && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))),
-        "ORCA_PUSH_PUBLIC_URL must be a canonical HTTPS origin or HTTP loopback origin"
+        "RUCA_PUSH_PUBLIC_URL must be a canonical HTTPS origin or HTTP loopback origin"
     );
-    let validate = match env::var("ORCA_PUSH_MODE").as_deref() {
+    let validate = match ruca_env::var("RUCA_PUSH_MODE").as_deref() {
         Ok("validation") => true,
         Ok("active") | Err(_) => false,
-        _ => anyhow::bail!("Invalid ORCA_PUSH_MODE"),
+        _ => anyhow::bail!("Invalid RUCA_PUSH_MODE"),
     };
     ensure!(
-        env::var("ORCA_PUSH_DATABASE_URL")
+        ruca_env::var("RUCA_PUSH_DATABASE_URL")
             .unwrap_or_default()
             .is_empty(),
         "This gateway uses a local SQLite data directory"
@@ -312,9 +312,9 @@ pub async fn run() -> Result<()> {
     let providers = Providers::read()?;
     ensure!(
         validate || providers.active(),
-        "Configure APNs credentials or ORCA_PUSH_FCM_PROJECT_ID for active delivery"
+        "Configure APNs credentials or RUCA_PUSH_FCM_PROJECT_ID for active delivery"
     );
-    let data = env::var_os("ORCA_PUSH_DATA_DIR")
+    let data = ruca_env::var_os("RUCA_PUSH_DATA_DIR")
         .map_or_else(|| PathBuf::from("data/push-rust"), PathBuf::from);
     let gateway = Arc::new(Gateway {
         db: Store::open(&data)?,

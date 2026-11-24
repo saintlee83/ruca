@@ -16,13 +16,13 @@ ruca-relay-fence-broker public-key receipt-key.der > receipt-public.txt
 
 | Environment variable | Value |
 | --- | --- |
-| `ORCA_RELAY_FENCE_SOURCE_DATA_DIR` | The configured managed cell's existing writable relay directory, including `relay.lock` and its SQLite database. |
-| `ORCA_RELAY_FENCE_SOURCE_CELL_ID`, `ORCA_RELAY_FENCE_SOURCE_ORIGIN` | Stable operator cell ID and exact canonical HTTPS origin last recorded by the relay. |
-| `ORCA_RELAY_FENCE_TARGET_CELL_IDS` | Comma-separated IDs allowed as intended targets in the proof. Each request can name up to 16. |
-| `ORCA_RELAY_FENCE_IMAGE_COMMIT` | The operator-approved, 40-character lowercase hex deployment revision. Pin this value and the deployed image together. |
-| `ORCA_RELAY_FENCE_JWKS_FILE` | ES256 operator issuer's public JWK set. Loaded on startup. |
-| `ORCA_RELAY_FENCE_REQUEST_ISSUER`, `ORCA_RELAY_FENCE_REQUEST_SUBJECT`, `ORCA_RELAY_FENCE_REQUEST_AUDIENCE` | Exact issuer, operator subject and broker-specific audience for inbound bearer JWTs. Tokens require `exp` and an `iat` within the last five minutes. The broker honors `nbf` when present. |
-| `ORCA_RELAY_FENCE_SIGNING_KEY_FILE` | Private Ed25519 PKCS#8 DER file for signed receipts. |
+| `RUCA_RELAY_FENCE_SOURCE_DATA_DIR` | The configured managed cell's existing writable relay directory, including `relay.lock` and its SQLite database. |
+| `RUCA_RELAY_FENCE_SOURCE_CELL_ID`, `RUCA_RELAY_FENCE_SOURCE_ORIGIN` | Stable operator cell ID and exact canonical HTTPS origin last recorded by the relay. |
+| `RUCA_RELAY_FENCE_TARGET_CELL_IDS` | Comma-separated IDs allowed as intended targets in the proof. Each request can name up to 16. |
+| `RUCA_RELAY_FENCE_IMAGE_COMMIT` | The operator-approved, 40-character lowercase hex deployment revision. Pin this value and the deployed image together. |
+| `RUCA_RELAY_FENCE_JWKS_FILE` | ES256 operator issuer's public JWK set. Loaded on startup. |
+| `RUCA_RELAY_FENCE_REQUEST_ISSUER`, `RUCA_RELAY_FENCE_REQUEST_SUBJECT`, `RUCA_RELAY_FENCE_REQUEST_AUDIENCE` | Exact issuer, operator subject and broker-specific audience for inbound bearer JWTs. Tokens require `exp` and an `iat` within the last five minutes. The broker honors `nbf` when present. |
+| `RUCA_RELAY_FENCE_SIGNING_KEY_FILE` | Private Ed25519 PKCS#8 DER file for signed receipts. |
 | `TLS_CERT_FILE`, `TLS_KEY_FILE` | PEM certificate chain and private key. Required unless the broker listens on loopback. |
 | `HOST`, `PORT` | Default `127.0.0.1:8080`. |
 
@@ -55,17 +55,17 @@ A successful response retains the upstream `ok`, `operationId` and `fenceCommit`
 
 `ruca-relay-edge evacuate` relocates all of a fenced cell’s hosts to one approved managed cell during an outage window. Keep the original director HTTPS origin and its trust configuration reachable by clients. The target must accept the host issuer, audiences and keys used by the source. Update all serving binaries before the move. The director and destination must each have started once with this version to record their roles. A source already fenced by the preceding broker version can be migrated from its persisted epoch-1 data.
 
-Add stable `cellId` fields to the source and destination entries of the director’s `ORCA_RELAY_CELLS_FILE`. The source ID and public origin must match the signed proof, and its entry must have `"draining": true`. The destination ID must appear in the proof's `targetCellIds`; its inventory entry must accept assignments. Each cell has its own director API key.
+Add stable `cellId` fields to the source and destination entries of the director’s `RUCA_RELAY_CELLS_FILE`. The source ID and public origin must match the signed proof, and its entry must have `"draining": true`. The destination ID must appear in the proof's `targetCellIds`; its inventory entry must accept assignments. Each cell has its own director API key.
 
 1. Drain the source, stop its service and obtain its signed fence receipt using the broker. Stop the director and target relay. Keep supervisor restarts disabled throughout the operation.
 2. Mount the three authoritative data directories locally under stable absolute paths. Use storage with reliable exclusive locks, durable flushes and SQLite rollback-journal support, and keep recoverable backups. The command needs write access to the director and target databases and their journal directories. It opens the existing source database read-only and locks all three process lock files.
 3. Run the command with the director's environment, trusted Ed25519 public key and saved broker receipt. It checks the recorded origins, roles, source fence, target, host ownership and all assignment epochs. Existing target hosts keep their own placements. Overlapping host assignments or credentials fail the operation.
 
 ```sh
-ORCA_RELAY_CELL_URL=https://director.example.test \
-ORCA_RELAY_CELLS_FILE=/etc/orca/cells.json \
-ORCA_RELAY_DATA_DIR=/mnt/director \
-ruca-relay-edge evacuate /mnt/source /mnt/target us-west /etc/orca/receipt-public.txt /var/lib/orca/fence-receipt.json
+RUCA_RELAY_CELL_URL=https://director.example.test \
+RUCA_RELAY_CELLS_FILE=/etc/ruca/cells.json \
+RUCA_RELAY_DATA_DIR=/mnt/director \
+ruca-relay-edge evacuate /mnt/source /mnt/target us-west /etc/ruca/receipt-public.txt /var/lib/ruca/fence-receipt.json
 ```
 
 The response includes the operation ID, source, target, number of relocated hosts and `alreadyCompleted`. The command preserves current and grace resume hashes, credential versions, expiration times, invite attempt counts and idempotency records. New host control sessions present the incremented assignment epoch and prove possession of the host key again. Control rebind secrets, live streams, pending attachment tickets and invite reservation holds expire across the move. A director placement recorded before a failed remote registration can move with its recorded owner and a new epoch.

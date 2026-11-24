@@ -59,7 +59,7 @@ impl RelayOffer {
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(4));
-        if let Some(path) = std::env::var_os("ORCA_RELAY_CA_FILE") {
+        if let Some(path) = orca_relay_client::ca_file() {
             let certs = reqwest::Certificate::from_pem_bundle(&std::fs::read(path)?)?;
             ensure!(!certs.is_empty(), "Empty relay CA file");
             builder = builder.tls_certs_only(certs);

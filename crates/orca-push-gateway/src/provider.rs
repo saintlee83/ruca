@@ -19,7 +19,7 @@ use ring::{
     signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair},
 };
 use serde_json::{Value, json};
-use std::{env, sync::Mutex, time::Duration};
+use std::{sync::Mutex, time::Duration};
 
 pub struct Providers {
     client: Client,
@@ -64,7 +64,7 @@ impl Apple {
 }
 
 fn setting(key: &str) -> Option<String> {
-    env::var(key).ok().filter(|s| !s.trim().is_empty())
+    ruca_env::var(key).ok().filter(|s| !s.trim().is_empty())
 }
 impl Providers {
     pub fn read() -> Result<Self> {
@@ -74,9 +74,9 @@ impl Providers {
             .timeout(Duration::from_secs(10))
             .build()?;
         let apple = match (
-            setting("ORCA_PUSH_APNS_KEY"),
-            setting("ORCA_PUSH_APNS_KEY_ID"),
-            setting("ORCA_PUSH_APPLE_TEAM_ID"),
+            setting("RUCA_PUSH_APNS_KEY"),
+            setting("RUCA_PUSH_APNS_KEY_ID"),
+            setting("RUCA_PUSH_APPLE_TEAM_ID"),
         ) {
             (None, None, None) => None,
             (Some(pem), Some(kid), Some(team)) => {
@@ -109,7 +109,7 @@ impl Providers {
             }
             _ => anyhow::bail!("Supply the APNs key, key ID and Apple team ID together"),
         };
-        let project = setting("ORCA_PUSH_FCM_PROJECT_ID");
+        let project = setting("RUCA_PUSH_FCM_PROJECT_ID");
         if let Some(id) = &project {
             ensure!(
                 (4..=64).contains(&id.len())
@@ -127,7 +127,7 @@ impl Providers {
             fcm_auth: project.as_ref().map(|_| FcmAuth::read()).transpose()?,
             project,
             apple,
-            topic: setting("ORCA_PUSH_APNS_TOPIC").unwrap_or_else(|| APNS_TOPIC.into()),
+            topic: setting("RUCA_PUSH_APNS_TOPIC").unwrap_or_else(|| APNS_TOPIC.into()),
         })
     }
 

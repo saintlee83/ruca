@@ -8,7 +8,7 @@ use rustls::{
     pki_types::{CertificateDer, pem::PemObject},
 };
 use serde_json::Value;
-use std::{env, sync::Arc, time::Duration};
+use std::{ffi::OsString, sync::Arc, time::Duration};
 use tokio::{net::TcpStream, time::timeout};
 use tokio_tungstenite::{
     Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config,
@@ -16,6 +16,9 @@ use tokio_tungstenite::{
 };
 use url::Url;
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub fn ca_file() -> Option<OsString> {
+    ruca_env::var_os("RUCA_RELAY_CA_FILE")
+}
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -59,7 +62,7 @@ pub async fn connect(
         req.headers_mut()
             .insert("x-orca-host-capabilities", "pending-conn-details".parse()?);
     }
-    let connector = if let Some(file) = env::var_os("ORCA_RELAY_CA_FILE") {
+    let connector = if let Some(file) = ca_file() {
         let mut roots = RootCertStore::empty();
         for cert in CertificateDer::pem_file_iter(file)? {
             roots.add(cert?)?

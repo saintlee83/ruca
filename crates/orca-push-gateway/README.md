@@ -5,7 +5,7 @@ A single-instance Rust push gateway for the Orca v1 host and mobile notification
 Run the health and storage checks locally without provider credentials.
 
 ```sh
-ORCA_PUSH_MODE=validation ORCA_PUSH_PUBLIC_URL=http://127.0.0.1:8080 \
+RUCA_PUSH_MODE=validation RUCA_PUSH_PUBLIC_URL=http://127.0.0.1:8080 \
   cargo run --locked -p orca-push-gateway
 ```
 
@@ -17,14 +17,14 @@ cargo test --locked -p orca-push-gateway
 
 | Variable | Use |
 | --- | --- |
-| `ORCA_PUSH_PUBLIC_URL` | Exact canonical public origin included in the signed proof transcript. HTTPS is required outside loopback. |
+| `RUCA_PUSH_PUBLIC_URL` | Exact canonical public origin included in the signed proof transcript. HTTPS is required outside loopback. |
 | `HOST`, `PORT` | HTTP listen address and port. Defaults to `127.0.0.1` and `8080`. Terminate public TLS at the reverse proxy. |
-| `ORCA_PUSH_MODE` | `active` (default) or `validation`. Active mode requires at least one provider. |
-| `ORCA_PUSH_DATA_DIR` | Durable local storage. Defaults to `./data/push-rust`. One process holds the directory lock. |
-| `ORCA_PUSH_APNS_KEY`, `ORCA_PUSH_APNS_KEY_ID`, `ORCA_PUSH_APPLE_TEAM_ID` | PEM PKCS#8 P-256 signing key and both ten-character Apple identifiers. Supply all three to enable APNs. |
-| `ORCA_PUSH_APNS_TOPIC` | Defaults to `dev.ruca.mobile`. For an existing upstream deployment, set its original bundle ID explicitly. The registration chooses production or sandbox. |
-| `ORCA_PUSH_FCM_PROJECT_ID` | Enables the Firebase HTTP v1 provider for the named project. |
-| `ORCA_PUSH_FCM_ACCESS_TOKEN_FILE` | Optional file containing a short-lived OAuth access token. The worker rereads it for each Android send. |
+| `RUCA_PUSH_MODE` | `active` (default) or `validation`. Active mode requires at least one provider. |
+| `RUCA_PUSH_DATA_DIR` | Durable local storage. Defaults to `./data/push-rust`. One process holds the directory lock. |
+| `RUCA_PUSH_APNS_KEY`, `RUCA_PUSH_APNS_KEY_ID`, `RUCA_PUSH_APPLE_TEAM_ID` | PEM PKCS#8 P-256 signing key and both ten-character Apple identifiers. Supply all three to enable APNs. |
+| `RUCA_PUSH_APNS_TOPIC` | Defaults to `dev.ruca.mobile`. For an existing upstream deployment, set its original bundle ID explicitly. The registration chooses production or sandbox. |
+| `RUCA_PUSH_FCM_PROJECT_ID` | Enables the Firebase HTTP v1 provider for the named project. |
+| `RUCA_PUSH_FCM_ACCESS_TOKEN_FILE` | Optional file containing a short-lived OAuth access token. The worker rereads it for each Android send. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Google service-account JSON used when the token file is absent. Without either file the worker requests a token from Google instance metadata. Other ADC credential types require a managed token file. |
 
 The host decrypts a Curve25519-XSalsa20-Poly1305 challenge and proves possession with HMAC-SHA-256. A successful proof can mint one session, and a new session replaces the host's previous one. The store keeps hashes of the expected proof and bearer token. Registered provider tokens and pending notification payloads are stored in the data directory, which should be accessible only by the service account. New data directories and SQLite files on Unix use owner-only permissions.

@@ -106,12 +106,12 @@ fn signing_key(path: &Path) -> Result<Ed25519KeyPair> {
 }
 impl Broker {
     fn load() -> Result<Self> {
-        let source = required("ORCA_RELAY_FENCE_SOURCE_CELL_ID")?;
-        let origin_url = required("ORCA_RELAY_FENCE_SOURCE_ORIGIN")?;
+        let source = required("RUCA_RELAY_FENCE_SOURCE_CELL_ID")?;
+        let origin_url = required("RUCA_RELAY_FENCE_SOURCE_ORIGIN")?;
         origin(&origin_url)?;
-        let dir = fs::canonicalize(required("ORCA_RELAY_FENCE_SOURCE_DATA_DIR")?)?;
+        let dir = fs::canonicalize(required("RUCA_RELAY_FENCE_SOURCE_DATA_DIR")?)?;
         ensure!(dir.is_dir(), "expected a managed cell directory");
-        let raw = required("ORCA_RELAY_FENCE_TARGET_CELL_IDS")?;
+        let raw = required("RUCA_RELAY_FENCE_TARGET_CELL_IDS")?;
         let targets: HashSet<_> = raw.split(',').map(str::to_owned).collect();
         ensure!(
             cell_id(&source)
@@ -120,11 +120,11 @@ impl Broker {
                 && targets.iter().all(|id| cell_id(id) && id != &source),
             "invalid source or allowed targets"
         );
-        let commit = required("ORCA_RELAY_FENCE_IMAGE_COMMIT")?;
+        let commit = required("RUCA_RELAY_FENCE_IMAGE_COMMIT")?;
         ensure!(lower_hex(&commit, 40), "invalid image commit");
-        let audience = required("ORCA_RELAY_FENCE_REQUEST_AUDIENCE")?;
-        let issuer = required("ORCA_RELAY_FENCE_REQUEST_ISSUER")?;
-        let subject = required("ORCA_RELAY_FENCE_REQUEST_SUBJECT")?;
+        let audience = required("RUCA_RELAY_FENCE_REQUEST_AUDIENCE")?;
+        let issuer = required("RUCA_RELAY_FENCE_REQUEST_ISSUER")?;
+        let subject = required("RUCA_RELAY_FENCE_REQUEST_SUBJECT")?;
         ensure!(
             [&audience, &issuer, &subject]
                 .iter()
@@ -141,9 +141,9 @@ impl Broker {
             issuer,
             subject,
             keys: Es256Keys::new(&fs::read_to_string(required(
-                "ORCA_RELAY_FENCE_JWKS_FILE",
+                "RUCA_RELAY_FENCE_JWKS_FILE",
             )?)?)?,
-            signer: signing_key(Path::new(&required("ORCA_RELAY_FENCE_SIGNING_KEY_FILE")?))?,
+            signer: signing_key(Path::new(&required("RUCA_RELAY_FENCE_SIGNING_KEY_FILE")?))?,
         })
     }
     fn authorized(&self, token: &str) -> bool {

@@ -104,9 +104,9 @@ def prepare(cfg):
 
 def serve(cfg):
     env = {
-        "HOST": "0.0.0.0", "PORT": "8080", "ORCA_RELAY_CELL_URL": cfg["origin"],
-        "ORCA_RELAY_REGION": cfg["region"], "ORCA_RELAY_DATA_DIR": "/data/relay",
-        "ORCA_RELAY_JWKS_FILE": "/config/jwks.json", "ORCA_RELAY_DIRECTOR_KEY_FILE": "/config/director.key",
+        "HOST": "0.0.0.0", "PORT": "8080", "RUCA_RELAY_CELL_URL": cfg["origin"],
+        "RUCA_RELAY_REGION": cfg["region"], "RUCA_RELAY_DATA_DIR": "/data/relay",
+        "RUCA_RELAY_JWKS_FILE": "/config/jwks.json", "RUCA_RELAY_DIRECTOR_KEY_FILE": "/config/director.key",
         "RELAY_AUTH_ISSUER": cfg["issuer"], "RELAY_JWT_AUDIENCE": cfg["audience"],
         "TLS_CERT_FILE": "/config/tls.pem", "TLS_KEY_FILE": "/config/tls.key",
     }
@@ -116,6 +116,9 @@ def serve(cfg):
             "--mount", f"type=bind,src={RUNTIME}/secrets,dst=/config,readonly"]
     for key, value in env.items():
         args.extend(["--env", f"{key}={value}"])
+        if key.startswith("RUCA_"):
+            # Older pinned cell images still read the original names.
+            args.extend(["--env", f"ORCA_{key[5:]}={value}"])
     os.execvp("docker", [*args, cfg["image"], "ruca-relay-edge"])
 
 

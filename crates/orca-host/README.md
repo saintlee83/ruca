@@ -163,7 +163,7 @@ cargo run --locked -p orca-host -- --identity-file ./host.db \
   --mobile-pairing-file ./mobile.link
 ```
 
-The host reads the JWT file at startup and checks for a renewed token while connected. The director assigns the cell over authenticated HTTPS. The host validates the challenge origin, identity, key and expiration before sending its proof. For an installation using a private CA, set `ORCA_RELAY_CA_FILE` to a PEM trust bundle on the host and client. A new control connection establishes a fresh generation. A phone can reconnect with its saved resume credential.
+The host reads the JWT file at startup and checks for a renewed token while connected. The director assigns the cell over authenticated HTTPS. The host validates the challenge origin, identity, key and expiration before sending its proof. For an installation using a private CA, set `RUCA_RELAY_CA_FILE` to a PEM trust bundle on the host and client. A new control connection establishes a fresh generation. A phone can reconnect with its saved resume credential.
 
 Open the link in the native mobile application to persist a paired profile. The mobile client exchanges its inner device ticket, installs a hash of its separately generated relay resume token, and confirms each resumed session inside the encrypted channel. The fork uses the cell pinned by the invite. After an offline cell evacuation, the saved Rust client can resolve its new cell through the invite’s director and resume with its existing credential. A CLI can also read the catalog during the invite window without storing a profile.
 

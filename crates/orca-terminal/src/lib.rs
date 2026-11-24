@@ -83,7 +83,7 @@ fn default_shell() -> PathBuf {
 
 #[cfg(windows)]
 fn default_shell() -> PathBuf {
-    if let Some(shell) = env::var_os("ORCA_TERMINAL_WINDOWS_SHELL").filter(|s| !s.is_empty()) {
+    if let Some(shell) = ruca_env::var_os("RUCA_TERMINAL_WINDOWS_SHELL").filter(|s| !s.is_empty()) {
         return shell.into();
     }
     let root = env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());

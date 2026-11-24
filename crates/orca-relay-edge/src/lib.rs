@@ -412,7 +412,7 @@ pub async fn serve(
     }
 }
 fn required(key: &str) -> Result<String> {
-    env::var(key).with_context(|| format!("missing {key}"))
+    ruca_env::var(key).with_context(|| format!("missing {key}"))
 }
 fn tls_from_env() -> Result<Option<TlsAcceptor>> {
     match (env::var_os("TLS_CERT_FILE"), env::var_os("TLS_KEY_FILE")) {
@@ -432,7 +432,7 @@ fn tls_from_env() -> Result<Option<TlsAcceptor>> {
 pub async fn run() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let shared_config = env::var_os("RUCA_RELAY_DIRECTOR_POSTGRES_FILE");
-    let dir = env::var_os("ORCA_RELAY_DATA_DIR")
+    let dir = ruca_env::var_os("RUCA_RELAY_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("./data/relay-rust"));
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -461,7 +461,7 @@ pub async fn run() -> Result<()> {
         };
         request.validate()?;
         let director::Role::Director(d) =
-            director::Role::from_env(&required("ORCA_RELAY_CELL_URL")?)?
+            director::Role::from_env(&required("RUCA_RELAY_CELL_URL")?)?
         else {
             anyhow::bail!("drain needs the director inventory and the selected cell's key");
         };
@@ -482,7 +482,7 @@ pub async fn run() -> Result<()> {
         );
         let origin = args[2].to_str().context("invalid cell origin")?;
         let director::Role::Director(d) =
-            director::Role::from_env(&required("ORCA_RELAY_CELL_URL")?)?
+            director::Role::from_env(&required("RUCA_RELAY_CELL_URL")?)?
         else {
             anyhow::bail!("import needs the director inventory")
         };
@@ -496,16 +496,16 @@ pub async fn run() -> Result<()> {
         return Ok(());
     }
     let tls = tls_from_env()?;
-    let jwks = match env::var_os("ORCA_RELAY_JWKS_FILE") {
+    let jwks = match ruca_env::var_os("RUCA_RELAY_JWKS_FILE") {
         Some(p) => fs::read_to_string(p)?,
         None => required("RELAY_JWKS")?,
     };
-    let origin = required("ORCA_RELAY_CELL_URL")?;
+    let origin = required("RUCA_RELAY_CELL_URL")?;
     let role = director::Role::from_env(&origin)?;
     let director_only = matches!(role, director::Role::Director(_));
     ensure!(
         matches!(role, director::Role::Standalone)
-            || env::var_os("ORCA_RELAY_DIRECTOR_PORT").is_none(),
+            || ruca_env::var_os("RUCA_RELAY_DIRECTOR_PORT").is_none(),
         "managed deployments use a dedicated listener"
     );
     let routes = if let Some(path) = shared_config {
@@ -519,7 +519,7 @@ pub async fn run() -> Result<()> {
     let mut cell = Cell::new(
         &dir,
         origin,
-        env::var("ORCA_RELAY_REGION").unwrap_or_else(|_| "us-central1".into()),
+        ruca_env::var("RUCA_RELAY_REGION").unwrap_or_else(|_| "us-central1".into()),
         &jwks,
         env::var("RELAY_AUTH_ISSUER").ok(),
         required("RELAY_JWT_AUDIENCE")?,
@@ -552,7 +552,7 @@ pub async fn run() -> Result<()> {
         .unwrap_or_else(|_| "8080".into())
         .parse::<u16>()?;
     let listener = TcpListener::bind((host.as_str(), port)).await?;
-    let director = match env::var("ORCA_RELAY_DIRECTOR_PORT") {
+    let director = match ruca_env::var("RUCA_RELAY_DIRECTOR_PORT") {
         Ok(p) => Some(TcpListener::bind((host.as_str(), p.parse::<u16>()?)).await?),
         Err(_) => None,
     };
