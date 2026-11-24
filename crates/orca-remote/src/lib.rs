@@ -209,6 +209,9 @@ pub enum RuntimeRequest {
     DetectAgents {
         refresh: bool,
     },
+    ProjectLaunchContext {
+        repo: String,
+    },
     InstalledAgents {
         worktree_id: Option<String>,
         repo_id: Option<String>,
@@ -966,6 +969,10 @@ impl RuntimeRequest {
                 Some(serde_json::json!({"userInitiated":true})),
             ),
             Self::DetectAgents { refresh: false } => ("preflight.detectAgents", None),
+            Self::ProjectLaunchContext { repo } => (
+                "preflight.detectAgents",
+                Some(serde_json::json!({"project":{"repo":repo}})),
+            ),
             Self::HostPwshAvailable => ("host.pwsh.isAvailable", None),
             Self::HostGitBashAvailable => ("host.gitBash.isAvailable", None),
             Self::HostWslAvailable => ("host.wsl.isAvailable", None),

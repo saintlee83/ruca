@@ -982,9 +982,10 @@ Start the host with `--share-host-diagnostics` to share detected launcher IDs an
 ruca agent preferences --default codex --disable aider
 ruca-remote --environment build installed-agents
 ruca-remote --environment build installed-agents --worktree-id "$WORKTREE_ID" --worktree-host-id local
+ruca-remote --environment build project-launch-context "name:demo"
 ```
 
-Discovery checks the host's executable search path. The reply lists installed IDs, including hidden choices, plus the separate `defaultTuiAgent` and `disabledTuiAgents` settings. The owner can change those settings while the host is running.
+Discovery checks the host's executable search path. The reply lists installed IDs, including hidden choices, plus the separate `defaultTuiAgent` and `disabledTuiAgents` settings. The owner can change those settings while the host is running. For an approved primary checkout, `project-launch-context` returns the detected agent IDs, the folder or Git worktree kind, and the current native runtime identity.
 
 ## Show other connected desktops
 

@@ -280,6 +280,11 @@ enum Action {
         #[arg(long)]
         refresh: bool,
     },
+    /// Resolve the launcher's execution host and workspace kind for an approved repository.
+    ProjectLaunchContext {
+        #[arg(allow_hyphen_values = true)]
+        repo: String,
+    },
     /// List installed agent IDs and the owner's picker preferences on the selected host.
     InstalledAgents {
         #[arg(long, allow_hyphen_values = true)]
@@ -1512,6 +1517,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::BrowseServerDir { path } => RuntimeRequest::BrowseServerDir { path },
         Action::EnvironmentDoctor { path } => RuntimeRequest::EnvironmentDoctor { path },
         Action::HostAgents { refresh } => RuntimeRequest::DetectAgents { refresh },
+        Action::ProjectLaunchContext { repo } => RuntimeRequest::ProjectLaunchContext { repo },
         Action::InstalledAgents {
             worktree_id,
             repo_id,

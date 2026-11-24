@@ -200,6 +200,20 @@ async fn runtime_can_detect_and_refresh_installed_agent_ids_without_starting_any
         Some("local".into()),
     ))
     .await?;
+    let context = |repo: String| RuntimeRequest::ProjectLaunchContext { repo };
+    let info = read(context(project.runtime_id())).await?;
+    let runtime = &info["result"]["executionContext"]["projectRuntime"]["runtime"];
+    assert_eq!(info["result"]["workspaceKind"], "folder");
+    assert_eq!(info["result"]["agents"], json!(["codebuddy"]));
+    assert_eq!(runtime["kind"], "local-host");
+    assert_eq!(
+        runtime["projectId"],
+        format!("repo:{}", project.runtime_id())
+    );
+    assert_eq!(
+        read(context("missing".to_owned())).await?["error"]["code"],
+        "permission_denied"
+    );
     assert_eq!(
         scoped["result"]["settings"],
         json!({"defaultTuiAgent":"codebuddy","disabledTuiAgents":["grok"]})

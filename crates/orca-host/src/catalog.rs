@@ -227,7 +227,7 @@ fn reference_workspace(
     }
 }
 
-fn platform() -> &'static str {
+pub(super) fn platform() -> &'static str {
     match std::env::consts::OS {
         "windows" => "win32",
         "macos" => "darwin",
@@ -252,11 +252,7 @@ pub(super) fn query(
             {
                 return Err(INVALID);
             }
-            let ids: Vec<_> = orca_terminal::agents::installed()
-                .into_iter()
-                .map(|agent| agent.id)
-                .collect();
-            Ok(json!(ids))
+            Ok(json!(orca_terminal::agents::installed_ids()))
         }
         "ruca.host.terminalCapabilities" if p.is_empty() => {
             let unavailable = (

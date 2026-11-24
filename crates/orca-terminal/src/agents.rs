@@ -256,6 +256,10 @@ pub fn pick<'a>(
         .find_map(|id| installed.iter().find(|agent| agent.id == id))
 }
 
+pub fn installed_ids() -> Vec<&'static str> {
+    installed().into_iter().map(|agent| agent.id).collect()
+}
+
 /// List actual native launchers on absolute PATH directories without executing a discovery probe.
 pub fn installed() -> Vec<Agent> {
     env::var_os("PATH")

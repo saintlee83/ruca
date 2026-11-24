@@ -1379,11 +1379,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.folders.query(&worker.store, &method, params);
                 }
-                if method == "preflight.installedAgents" {
+                if method == "preflight.installedAgents"
+                    || method == "preflight.detectAgents" && params.get("project").is_some()
+                {
                     if caller.is_some() || !worker.share_host_diagnostics {
                         return Err(shares::DENIED);
                     }
-                    return worker.diagnostics.installed_agents(&worker.store, &params);
+                    return if method == "preflight.installedAgents" {
+                        worker.diagnostics.installed_agents(&worker.store, &params)
+                    } else {
+                        worker
+                            .diagnostics
+                            .project_launch_context(&worker.store, &params)
+                    };
                 }
                 if matches!(
                     method.as_str(),
@@ -1456,6 +1464,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         let caps = result["capabilities"].as_array_mut().unwrap();
                         if worker.share_host_diagnostics {
                             caps.push(json!("preflight.installedAgents.v1"));
+                            if !worker.diagnostics.is_empty() {
+                                caps.push(json!("preflight.detectAgents.project.v1"));
+                            }
                         }
                         if worker.browse_root.is_some() {
                             caps.push(json!("files.browseServerDir.v1"));
