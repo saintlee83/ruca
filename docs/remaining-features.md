@@ -2,7 +2,7 @@
 
 **앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 0종은 전용 진입점을 찾지 못했고, 79종은 추가 구현이 필요하며, 11종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 79종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
-원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 121개, 동일 이름의 분기가 없는 것은 1,038개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
+원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 122개, 동일 이름의 분기가 없는 것은 1,037개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
 ## 계산 기준
 
@@ -72,7 +72,7 @@
 | GitHub 이슈와 PR의 기본 조회·생성·수정·댓글·리뷰·병합 | 비앱 | 일부 | 로컬 API 명령을 제공한다. 모든 원본 필드·원격 호출 경로의 동등성은 확인되지 않았다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1644) · `crates/orca-cli/src/pull.rs` · `crates/orca-cli/src/issue.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | GitHub PR 체크·커밋 상태 확인 | 비앱 | 일부 | GitHub.com·승인한 Enterprise Server의 체크·커밋 상태·승인 대기 목록과 상세·주석·실패 로그를 소유자 CLI와 직접·SSH 페어링에서 읽는다. 목록과 상세는 프로젝트별 독립 권한이며 목록은 현재 PR head를 앞뒤로 확인한다. Enterprise 계정과 로그 스토리지는 HTTPS 호스트·포트에 고정한다. 호스트 주기별 ETag 재검증, 동시 다운로드 공유, 완료 로그 발췌와 수동 새로고침을 지원한다. 공급자 호출을 생략하는 타이머 응답, 실행 중 주기 변경과 전체 목록 단위 최신 결과 조정은 남아 있다. | [원본 RPC 2](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1658) · `crates/orca-cli/src/pull.rs` · `crates/orca-workspace/src/github/checks/tests.rs` · `crates/orca-workspace/src/github/checks/list.rs` · `crates/orca-host/tests/git/github_check_details.rs` · `crates/orca-workspace/src/github/instance.rs` · `crates/orca-workspace/src/github/checks/refresh.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | GitHub 리뷰어·자동 병합·체크 재실행·리뷰 상태 관리 | 비앱 | 일부 | 리뷰어 변경, 자동 병합, 검사의 재실행, 초안 상태·파일 읽음·스레드 해결·반응을 제공한다. 소유자·별도 승인된 데스크톱은 현재 PR의 기준 브랜치 대기열 정책과 해당 PR의 순번·상태를 조회한다. 대기열 등록·제거 및 스택 단위 병합이 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1655) · `crates/orca-cli/src/pull.rs` · `crates/orca-workspace/src/github/checks/tests.rs` · `crates/orca-workspace/src/github/checks/merge_queue.rs` · [사용 가이드](../crates/orca-cli/README.md) |
-| GitHub Projects 뷰·아이템·필드와 조직 단위 접근 | 비앱 | 일부 | 사용자·조직별 프로젝트·뷰·필드·아이템을 조회하고, 소속과 쓰기 권한을 확인해 여섯 필드 형식의 값을 수정·해제한다. 저장소에 지정한 GitHub Enterprise 계정은 일치하는 호스트의 GraphQL API로 조회·수정한다. 실제 Enterprise 서버의 버전별 지원과 원본의 저장소별 이슈 유형 편집은 남아 있다. | [원본 RPC 16](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1663) · `crates/orca-cli/src/pull.rs` · `crates/orca-workspace/src/github/projects.rs` · `crates/orca-workspace/src/github/projects/edit.rs` · [사용 가이드](../crates/orca-cli/README.md) |
+| GitHub Projects 뷰·아이템·필드와 조직 단위 접근 | 비앱 | 일부 | 사용자·조직별 프로젝트·뷰·필드·아이템을 조회하고, 소속과 쓰기 권한을 확인해 여섯 필드 형식의 값을 수정·해제한다. 저장소에 지정한 GitHub Enterprise 계정은 일치하는 호스트의 GraphQL API로 조회·수정한다. 저장소별 이슈 유형을 소유자 CLI에서 조회·지정·해제하고, 승인한 프로젝트의 목록은 직접·SSH에서 읽는다. 실 Enterprise 버전별 검증과 페어링 유형 변경, 원본의 프로젝트 테이블 투영은 남아 있다. | [원본 RPC 16](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1663) · `crates/orca-cli/src/pull.rs` · `crates/orca-workspace/src/github/projects.rs` · `crates/orca-workspace/src/github/projects/edit.rs` · `crates/orca-workspace/src/github/projects/issue_types.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 호스팅된 리뷰와 스택 리뷰 생성 | 비앱 | 일부 | 스택의 브랜치 쌍·커밋·게시 상태를 미리 확인하고 같은 원격의 두 브랜치로 GitHub PR·GitLab MR을 생성한다. 전체 스택의 일괄 생성·폴백과 교차 포크 액션이 남아 있다. | [원본 RPC 4](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1771) · `crates/orca-cli/tests/projects.rs` · `crates/orca-cli/src/pull.rs` · `crates/orca-cli/src/gitlab.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | GitLab 이슈·MR 조회와 논의·병합 및 파이프라인 결과 | 비앱 | 일부 | 로컬 CLI는 IID·고정 SHA 검증과 작업·트리거 상태 요약을 제공한다. 원본 작업 항목의 전체 형태는 미확인이다. | [원본 RPC 10](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1698) · `crates/orca-cli/src/gitlab.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | GitLab 작업 로그와 재시도, MR 리뷰어 갱신·할 일 조회 | 비앱 | 제공 | 선택한 프로젝트에서 작업 목록·로그·재시도와 MR 리뷰어 교체, 계정의 할 일 목록을 지원한다. 로그는 UTF-8 최대 8 MiB이다. | [원본 RPC 4](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1703) · `crates/orca-cli/src/gitlab.rs` · `crates/orca-workspace/src/gitlab/manage.rs` · [사용 가이드](../crates/orca-cli/README.md) |
@@ -231,7 +231,7 @@
 | `files` | 42 | 25 | 17 | 0 |
 | `folderWorkspace` | 5 | 5 | 0 | 0 |
 | `git` | 47 | 18 | 29 | 0 |
-| `github` | 54 | 2 | 52 | 0 |
+| `github` | 54 | 3 | 51 | 0 |
 | `gitlab` | 22 | 0 | 22 | 0 |
 | `google` | 43 | 0 | 43 | 0 |
 | `host` | 8 | 5 | 3 | 0 |
@@ -280,7 +280,7 @@
 | `workspaceCleanup` | 7 | 0 | 7 | 1 |
 | `workspacePorts` | 5 | 2 | 3 | 0 |
 | `worktree` | 24 | 5 | 19 | 0 |
-| 합계 | 1159 | 121 | 1038 | 77 |
+| 합계 | 1159 | 122 | 1037 | 77 |
 
 ## 재현
 

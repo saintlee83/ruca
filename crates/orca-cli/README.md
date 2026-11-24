@@ -210,7 +210,13 @@ ruca pr project fields 4 --owner my-org
 ruca pr project items 4 --owner my-org --view 2 --limit 25
 ruca pr project set-field 4 ITEM_ID FIELD_ID --owner my-org --value '{"number":3.5}'
 ruca pr project clear-field 4 ITEM_ID FIELD_ID --owner my-org
+ruca pr project issue-types --worktree /projects/example
+ruca pr project set-issue-type 42 ISSUE_TYPE_ID --worktree /projects/example
+ruca pr project clear-issue-type 42 --worktree /projects/example
 ```
+
+Issue types are scoped to the checkout's repository and account. The list returns up to 50 IDs, names, colors and descriptions. Assignment and clearing require GitHub's `viewerCanType` permission on the selected issue. Set accepts an enabled type from that repository. Ruca verifies the repository and issue IDs, rechecks the account and origin before sending one mutation, and checks the issue type in the returned issue. A GitHub Enterprise version missing the repository issue types field returns an empty list after a separate visibility check. Authentication and permission failures remain errors. [GitHub issue objects and mutations](https://docs.github.com/en/graphql/reference/issues)
+
 
 선택한 프로젝트에서 조회한 아이템 ID와 필드 ID를 사용합니다. 이 작업에는 해당 프로젝트의 쓰기 권한이 필요합니다. 변경 전에 소유자·프로젝트 번호와 두 ID의 소속을 확인합니다. `set-field`는 `text`, `number`, `date`, `singleSelectOptionId`, `multiSelectOptionIds`, `iterationId` 중 하나가 든 JSON 객체를 받습니다. 날짜 형식은 `YYYY-MM-DD`입니다. 선택 항목 ID는 `project fields`에서 확인합니다. [GitHub Projects 공식 문서](https://docs.github.com/en/graphql/reference/projects)
 

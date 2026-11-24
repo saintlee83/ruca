@@ -821,3 +821,14 @@ ruca-remote --pairing-file /private/hub.link ssh-update-address staging --addres
 The `ssh.updateTarget` request preserves the registration ID, label, runtime credential file and pinned runtime public key. The host rechecks the credential bytes before the catalog transaction. A new registration generation invalidates prior connection, browsing, removal and label grants. The host performing the move closes its stale tunnel before replying. An independently running host refuses further requests on its stale registration and drops an idle tunnel at its next maintenance check, normally within 20 seconds. The move does not dial the new address. To permit a paired connection there, restart a host with a fresh `--connect-ssh-target ID` grant and the operator’s trusted OpenSSH host key for that address.
 
 An identical move can be retried after a lost reply or restart with the same approval. An intervening local edit, removal and re-registration, or changed credential requires fresh owner authorization. Up to eight explicit moves are supported. Address changes use the dedicated `ssh.updateTarget.approvedAddress.v1` capability. Label edits have their own grant. The request permits the same fixed editable address fields as registration, with `allowRemoteCliControl` omitted or false. It cannot replace credentials, issue commands, change labels or select an unapproved destination. [Pinned Orca SSH update contract](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/rpc/methods/ssh/ssh.ts)
+
+## Share GitHub issue types
+
+Start the paired host with `--share-github-issue-types /projects/example` for each registered primary Git checkout. The approved direct origin must match the GitHub instance selected for its account. Runtime credentials can use the repository slug to list up to 50 visible types through a direct or saved SSH environment.
+
+```sh
+ruca-remote --pairing-file /private/host.link github-issue-types --owner my-org --repo example
+ruca-remote --environment build github-issue-types --owner my-org --repo example --host git.company.example:8443
+```
+
+The RPC is `github.project.listIssueTypesBySlug`. An optional host disambiguates identical slugs on different instances. Ambiguous approvals fail closed. Ruca verifies the account, checkout and origin again before returning results. Raw tokens, other GitHub read grants and issue edits stay outside this grant. Issue type assignment and clearing are available on the local owner CLI.

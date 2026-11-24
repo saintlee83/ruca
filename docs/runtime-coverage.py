@@ -65,7 +65,7 @@ EVIDENCE = {
     "artifacts": "crates/orca-artifacts/README.md", "capacity": "crates/orca-sessions/src/capacity.rs",
     "run-tests": "crates/orca-sessions/tests/groups.rs", "bot-import": "crates/orca-sessions/src/chat/config.rs",
     "git-remote": "crates/orca-cli/tests/git_remote.rs", "gh-projects": "crates/orca-workspace/src/github/projects.rs",
-    "gh-fields": "crates/orca-workspace/src/github/projects/edit.rs", "gh-queue": "crates/orca-workspace/src/github/checks/merge_queue.rs", "introductions": "crates/orca-host/tests/paired/introductions.rs",
+    "gh-issue-types": "crates/orca-workspace/src/github/projects/issue_types.rs", "gh-fields": "crates/orca-workspace/src/github/projects/edit.rs", "gh-queue": "crates/orca-workspace/src/github/checks/merge_queue.rs", "introductions": "crates/orca-host/tests/paired/introductions.rs",
     "gl-manage": "crates/orca-workspace/src/gitlab/manage.rs", "vault": "crates/orca-sessions/src/chat/vault.rs",
     "items": "crates/orca-sessions/tests/items.rs", "memory": "crates/orca-sessions/src/chat/memory.rs",
 }
@@ -101,7 +101,7 @@ HP|변경 폐기와 위험 파일·서브모듈 점검|git:discard,bulkDiscard,a
 HP|GitHub 이슈와 PR의 기본 조회·생성·수정·댓글·리뷰·병합|github:addIssueComment,addPRReviewComment,addPRReviewCommentReply,createIssue,issue,listIssues,mergePR,prComments,updateIssue,updatePR,updatePRState,updatePRTitle|github,gh-issue|로컬 API 명령을 제공한다. 모든 원본 필드·원격 호출 경로의 동등성은 확인되지 않았다.
 HP|GitHub PR 체크·커밋 상태 확인|github:prChecks,prCheckDetails|github,checks,check-list,check-details,checks-instance,checks-refresh|GitHub.com·승인한 Enterprise Server의 체크·커밋 상태·승인 대기 목록과 상세·주석·실패 로그를 소유자 CLI와 직접·SSH 페어링에서 읽는다. 목록과 상세는 프로젝트별 독립 권한이며 목록은 현재 PR head를 앞뒤로 확인한다. Enterprise 계정과 로그 스토리지는 HTTPS 호스트·포트에 고정한다. 호스트 주기별 ETag 재검증, 동시 다운로드 공유, 완료 로그 발췌와 수동 새로고침을 지원한다. 공급자 호출을 생략하는 타이머 응답, 실행 중 주기 변경과 전체 목록 단위 최신 결과 조정은 남아 있다.
 HP|GitHub 리뷰어·자동 병합·체크 재실행·리뷰 상태 관리|github:markPRDraft,markPRReadyForReview,removePRReviewers,requestPRReviewers,rerunPRChecks,resolveReviewThread,setPRAutoMerge,setPRCommentReaction,setPRFileViewed|github,checks,gh-queue|리뷰어 변경, 자동 병합, 검사의 재실행, 초안 상태·파일 읽음·스레드 해결·반응을 제공한다. 소유자·별도 승인된 데스크톱은 현재 PR의 기준 브랜치 대기열 정책과 해당 PR의 순번·상태를 조회한다. 대기열 등록·제거 및 스택 단위 병합이 남아 있다.
-HP|GitHub Projects 뷰·아이템·필드와 조직 단위 접근|github:project.*|github,gh-projects,gh-fields|사용자·조직별 프로젝트·뷰·필드·아이템을 조회하고, 소속과 쓰기 권한을 확인해 여섯 필드 형식의 값을 수정·해제한다. 저장소에 지정한 GitHub Enterprise 계정은 일치하는 호스트의 GraphQL API로 조회·수정한다. 실제 Enterprise 서버의 버전별 지원과 원본의 저장소별 이슈 유형 편집은 남아 있다.
+HP|GitHub Projects 뷰·아이템·필드와 조직 단위 접근|github:project.*|github,gh-projects,gh-fields,gh-issue-types|사용자·조직별 프로젝트·뷰·필드·아이템을 조회하고, 소속과 쓰기 권한을 확인해 여섯 필드 형식의 값을 수정·해제한다. 저장소에 지정한 GitHub Enterprise 계정은 일치하는 호스트의 GraphQL API로 조회·수정한다. 저장소별 이슈 유형을 소유자 CLI에서 조회·지정·해제하고, 승인한 프로젝트의 목록은 직접·SSH에서 읽는다. 실 Enterprise 버전별 검증과 페어링 유형 변경, 원본의 프로젝트 테이블 투영은 남아 있다.
 HP|호스팅된 리뷰와 스택 리뷰 생성|hostedReview:*|projects,github,gitlab|스택의 브랜치 쌍·커밋·게시 상태를 미리 확인하고 같은 원격의 두 브랜치로 GitHub PR·GitLab MR을 생성한다. 전체 스택의 일괄 생성·폴백과 교차 포크 액션이 남아 있다.
 HP|GitLab 이슈·MR 조회와 논의·병합 및 파이프라인 결과|gitlab:addIssueComment,addMRComment,addMRInlineComment,createIssue,listIssues,listMRs,mergeMR,resolveMRDiscussion,workItemByPath,workItemDetails|gitlab,cli|로컬 CLI는 IID·고정 SHA 검증과 작업·트리거 상태 요약을 제공한다. 원본 작업 항목의 전체 형태는 미확인이다.
 HY|GitLab 작업 로그와 재시도, MR 리뷰어 갱신·할 일 조회|gitlab:jobTrace,retryJob,updateMRReviewers,todos|gitlab,gl-manage|선택한 프로젝트에서 작업 목록·로그·재시도와 MR 리뷰어 교체, 계정의 할 일 목록을 지원한다. 로그는 UTF-8 최대 8 MiB이다.
