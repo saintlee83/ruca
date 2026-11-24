@@ -215,3 +215,145 @@ impl Cache {
         result.map(|(body, _)| body)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::mpsc, thread};
+    fn tag() -> HeaderValue {
+        HeaderValue::from_static("\"abc\"")
+    }
+    fn body() -> io::Result<Response> {
+        Ok(Response::Body(b"approved".to_vec(), Some(tag())))
+    }
+    #[test]
+    fn only_current_validators_release_bytes_and_auth_failure_removes_cached_data() {
+        let cache = Cache::default();
+        let until = Instant::now() + Duration::from_secs(2);
+        let read = |key: &str, token, intent, expected: bool, result: io::Result<Response>| {
+            cache.read(fingerprint(token), key.into(), intent, until, |v| {
+                assert_eq!(v.is_some(), expected);
+                result
+            })
+        };
+        read("1:head:job", Some("one"), Intent::Ordinary, false, body()).unwrap();
+        assert_eq!(
+            &*read(
+                "1:head:job",
+                Some("one"),
+                Intent::Timed(Cadence::Reduced),
+                true,
+                Ok(Response::Unchanged)
+            )
+            .unwrap(),
+            b"approved"
+        );
+        read(
+            "1:head:job",
+            Some("two"),
+            Intent::Timed(Cadence::Off),
+            false,
+            Ok(Response::Unchanged),
+        )
+        .unwrap_err();
+        read(
+            "1:shifted:job",
+            Some("one"),
+            Intent::Timed(Cadence::Off),
+            false,
+            Ok(Response::Unchanged),
+        )
+        .unwrap_err();
+        read("1:head:job", Some("one"), Intent::Fresh, false, body()).unwrap();
+        read(
+            "1:head:job",
+            Some("one"),
+            Intent::Timed(Cadence::Off),
+            true,
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "changed")),
+        )
+        .unwrap_err();
+        read(
+            "1:head:job",
+            Some("one"),
+            Intent::Timed(Cadence::Off),
+            false,
+            Ok(Response::Unchanged),
+        )
+        .unwrap_err();
+        for (mode, seconds) in [(Cadence::Reduced, 300), (Cadence::Minimal, 600)] {
+            assert!(Intent::Timed(mode).accepts(Duration::from_secs(seconds - 1)));
+            assert!(!Intent::Timed(mode).accepts(Duration::from_secs(seconds)));
+        }
+        assert!(!Intent::Timed(Cadence::Default).accepts(Duration::ZERO));
+    }
+    #[test]
+    fn joining_shares_a_body_only_after_separate_authorization_and_user_refresh_does_not_wait() {
+        let cache = Arc::new(Cache::default());
+        let (began, observed) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let tok = fingerprint(Some("one"));
+        thread::scope(|s| {
+            let c = cache.clone();
+            let producer = s.spawn(move || {
+                c.read(tok, "same".into(), Intent::Ordinary, deadline, |old| {
+                    assert!(old.is_none());
+                    began.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(4)).unwrap();
+                    body()
+                })
+            });
+            observed.recv_timeout(Duration::from_secs(2)).unwrap();
+            let c = cache.clone();
+            let joiner = s.spawn(move || {
+                c.read(tok, "same".into(), Intent::Ordinary, deadline, |old| {
+                    assert_eq!(old, Some(&tag()));
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "now revoked",
+                    ))
+                })
+            });
+            while !cache
+                .state
+                .lock()
+                .unwrap()
+                .flights
+                .values()
+                .any(|f| Arc::strong_count(f) > 2)
+            {
+                assert!(Instant::now() < deadline);
+                thread::yield_now();
+            }
+            cache
+                .read(tok, "same".into(), Intent::Fresh, deadline, |old| {
+                    assert!(old.is_none());
+                    Ok(Response::Body(
+                        b"latest".to_vec(),
+                        Some(HeaderValue::from_static("\"new\"")),
+                    ))
+                })
+                .unwrap();
+            release.send(()).unwrap();
+            assert_eq!(&*producer.join().unwrap().unwrap(), b"approved");
+            assert_eq!(
+                joiner.join().unwrap().unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            let data = cache
+                .read(
+                    tok,
+                    "same".into(),
+                    Intent::Timed(Cadence::Off),
+                    deadline,
+                    |old| {
+                        assert_eq!(old.unwrap(), "\"new\"");
+                        Ok(Response::Unchanged)
+                    },
+                )
+                .unwrap();
+            assert_eq!(&*data, b"latest");
+        });
+    }
+}
