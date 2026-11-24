@@ -438,6 +438,19 @@ If the kernel rename succeeds and the final destination identity has changed, th
 
 A macOS paired-host test covers concurrent creators, stale signatures, nested roots, symlinks, hard links and credential scope. A synchronized Unix race test verifies both surviving file contents after `rename_identity_changed`. The Win64 host and CLI also copied UTF-8 and binary data, renamed across directories and rejected an occupied destination and a stale SHA-256 under Wine. Native Windows filesystem behavior remains a separate check.
 
+### Keep an approved SSH runtime connected
+
+On the host, register the remote ruca runtime with its pairing file and known SSH host key. Approve that saved name at startup. From a runtime client paired to the host, open or inspect that destination.
+
+```sh
+ruca environment add build --ssh my-build-alias --pairing-file /private/build.link
+ruca-host --pairing-file /private/hub.link --connect-ssh-target build
+ruca-remote --pairing-file /private/hub.link ssh-connect build
+ruca-remote --pairing-file /private/hub.link ssh-state build
+```
+
+The host authenticates OpenSSH and the pinned runtime and reports its OS. Concurrent calls for one target reuse its tunnel. The host checks a connected target every 20 seconds. After a broken connection, a new `ssh-connect` request retries. Editing, renaming or removing the registration revokes the grant, including when the same name is added again. Restart the host to approve its replacement. Each grant accepts runtime credentials and up to eight names per host. Add `--share-host-targets` to expose the saved target list with its last observed connection status. Other CLI operations continue to use their selected transport. The remote runtime must already be running.
+
 ### Check the agent tools on a paired host
 
 Start the host with `--diagnose-workspace /absolute/path` to share tool and disk checks for that active worktree. Run `ruca-remote --environment lab environment-doctor --path /absolute/path`. The report lists required commands, their availability and free space on the workspace volume. It only inspects fixed manifest files and the host’s executable search path. Removing the worktree from the catalog withdraws access.

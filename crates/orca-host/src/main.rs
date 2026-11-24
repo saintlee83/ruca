@@ -13,6 +13,7 @@ mod peer_mail;
 mod relay;
 mod shares;
 mod shells;
+mod ssh_targets;
 mod terminal_stream;
 mod terminals;
 use devices::{Devices, random_token};
@@ -74,6 +75,9 @@ struct Args {
     /// Allow runtime clients to query issue and review links attached to registered worktrees.
     #[arg(long)]
     share_references: bool,
+    /// Allow runtime clients to connect this saved, pinned SSH environment. May be repeated.
+    #[arg(long, value_name = "NAME")]
+    connect_ssh_target: Vec<String>,
     /// Allow runtime clients to list this host's registered SSH targets and WSL distributions.
     #[arg(long)]
     share_host_targets: bool,
@@ -181,6 +185,7 @@ enum Action {
 struct Host {
     jira: Option<jira::Grant>,
     folders: folders::Grants,
+    ssh_targets: ssh_targets::Targets,
     diagnostics: shares::Shares,
     share_host_targets: bool,
     share_host_diagnostics: bool,
@@ -428,7 +433,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         let operation_id = id.to_owned();
         let worker = Arc::clone(&host);
         let caller = device.clone();
-        let answer = if matches!(method.as_str(), "files.watch" | "files.unwatch") {
+        let answer = if matches!(method.as_str(), "ssh.connect" | "ssh.getState") {
+            if caller.is_some() || host.ssh_targets.is_empty() {
+                Err(shares::DENIED)
+            } else {
+                host.ssh_targets.query(&method, &params).await
+            }
+        } else if matches!(method.as_str(), "files.watch" | "files.unwatch") {
             if caller.is_some() || !host.watches.enabled() {
                 Err(shares::DENIED)
             } else if method == "files.unwatch" {
@@ -812,6 +823,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     return Err(shares::DENIED);
                 }
                 let mut result = catalog::query(&worker.store, &worker.id, &method, params)?;
+                if matches!(
+                    method.as_str(),
+                    "ssh.listTargets" | "ssh.listTargetSummaries" | "ssh.listEditableTargets"
+                ) {
+                    worker.ssh_targets.annotate(&worker.store, &mut result)?;
+                }
                 if method == "status.get" && !probe {
                     result["deviceScope"] = json!(if caller.is_some() {
                         "mobile"
@@ -900,6 +917,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .as_array_mut()
                             .unwrap()
                             .push(json!("jira.issueReadStream.v1"));
+                    }
+                    if !worker.ssh_targets.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::APPROVED_SSH_CONNECT));
                     }
                     if worker.terminal_start.is_some() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
@@ -1018,6 +1041,7 @@ async fn serve_host(
     let listener = TcpListener::bind(args.listen).await?;
     let addr = listener.local_addr()?;
     let (id, key) = devices.identity()?;
+    let ssh_targets = ssh_targets::Targets::open(&store, args.connect_ssh_target)?;
     let folders = folders::Grants::open(&store, args.share_folder, args.edit_folder)?;
     let files = shares::Shares::open(&store, &args.share_files)?;
     let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;
@@ -1086,6 +1110,7 @@ async fn serve_host(
         terminal_start,
         share_activity: args.share_activity,
         share_host_targets: args.share_host_targets,
+        ssh_targets,
         share_host_diagnostics: args.share_host_diagnostics,
         diagnostics,
         share_references: args.share_references,

@@ -182,6 +182,25 @@ pub(crate) async fn connect(alias: &str, offer: Offer) -> Result<Connection<Tunn
     .await
 }
 
+/// A live, authenticated OpenSSH forwarding session for an owner-registered runtime.
+pub struct RuntimeSession(Connection<Tunnel>);
+
+impl RuntimeSession {
+    pub async fn open(address: &str, offer: Offer) -> Result<Self> {
+        Ok(Self(connect(address, offer).await?))
+    }
+
+    pub async fn platform(&mut self) -> Result<&'static str> {
+        let reply = self.0.request(RuntimeRequest::HostPlatform).await?;
+        match reply["result"]["platform"].as_str() {
+            Some("linux") => Ok("linux"),
+            Some("darwin") => Ok("darwin"),
+            Some("win32") => Ok("win32"),
+            _ => anyhow::bail!("SSH runtime did not return a platform"),
+        }
+    }
+}
+
 pub async fn inspect_via_ssh(
     alias: &str,
     offer: Offer,

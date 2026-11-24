@@ -339,3 +339,113 @@ async fn workspace_doctor_checks_only_the_registered_grant_without_running_proje
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn opening_an_ssh_target_requires_the_current_grant_and_redacts_transport_errors()
+-> Result<()> {
+    use orca_workspace::Environment;
+    use std::os::unix::fs::PermissionsExt;
+    let profile = tempdir()?;
+    let root = profile.path();
+    let origin = root.join("remote.link");
+    let origin_host = start(root, "127.0.0.1:0", &origin, None, false, &[])?;
+    let store = Store::new(root.to_owned());
+    let saved = Environment {
+        pairing_file: origin.clone(),
+        host_key: Offer::read_file(&origin)?.pinned_host_key(),
+        ssh: Some("test.example.invalid".into()),
+    };
+    store.add_environment("My Build", saved.clone())?;
+    store.add_environment("Other", saved.clone())?;
+    assert_eq!(
+        inspect(
+            Offer::read_file(&origin)?,
+            RuntimeRequest::SshState {
+                target: "My Build".into()
+            }
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert!(
+        inspect(
+            Offer::read_file(&origin)?,
+            RuntimeRequest::SshConnect {
+                target: "My Build".into()
+            }
+        )
+        .await
+        .is_err()
+    );
+    drop(origin_host);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    let bin = root.join("bin");
+    fs::create_dir(&bin)?;
+    let marker = bin.join("attempts");
+    let ssh = bin.join("ssh");
+    fs::write(
+        &ssh,
+        "#!/bin/sh\necho attempted >> \"$ATTEMPTS\"\necho private-debug >&2\nexit 1\n",
+    )?;
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700))?;
+    command.env("ATTEMPTS", &marker).env("PATH", &bin).args([
+        "--share-host-targets",
+        "--connect-ssh-target",
+        "My Build",
+    ]);
+    let link = root.join("hub.link");
+    let mobile = root.join("mobile-for-ssh.link");
+    let _host = start_command(command, root, "127.0.0.1:0", &link, Some(&mobile), &[])?;
+    let read = |r| inspect(Offer::read_file(&link).unwrap(), r);
+    let state = || RuntimeRequest::SshState {
+        target: "My Build".into(),
+    };
+    let connect = || RuntimeRequest::SshConnect {
+        target: "My Build".into(),
+    };
+    assert_eq!(
+        read(state()).await?["result"]["state"]["status"],
+        "disconnected"
+    );
+    assert_eq!(
+        read(RuntimeRequest::SshConnect {
+            target: "Other".into()
+        })
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    let mut peer = super::peer::Peer::open(&link).await?;
+    assert_eq!(
+        peer.call(
+            "ssh.connect",
+            json!({"targetId":"My Build","host":"unexpected"})
+        )
+        .await?["error"]["code"],
+        "invalid_params"
+    );
+    let phone_offer =
+        orca_transport::offer::ParsedOffer::read_for(fs::File::open(&mobile)?, "mobile")?;
+    let mut phone = super::peer::Peer::authenticate(phone_offer, false).await?;
+    assert_eq!(
+        phone
+            .call("ssh.connect", json!({"targetId":"My Build"}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert!(!marker.exists());
+    let err = read(connect()).await?;
+    assert_eq!(err["error"]["code"], "ssh_connection_unavailable");
+    assert!(
+        !err.to_string().contains("test.example") && !err.to_string().contains("private-debug")
+    );
+    assert_eq!(read(state()).await?["result"]["state"]["status"], "error");
+    assert_eq!(fs::read_to_string(&marker)?, "attempted\n");
+    store.remove_environment("My Build")?;
+    store.add_environment("My Build", saved)?;
+    for req in [state(), connect()] {
+        assert_eq!(read(req).await?["error"]["code"], "permission_denied");
+    }
+    assert_eq!(fs::read_to_string(&marker)?, "attempted\n");
+    Ok(())
+}

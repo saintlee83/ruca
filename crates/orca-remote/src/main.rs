@@ -134,6 +134,14 @@ enum Action {
     /// Read explicitly registered SSH destinations on the paired host.
     #[command(visible_alias = "ssh-editable-targets")]
     SshTargets,
+    /// Read the current connection state for an owner-approved SSH destination.
+    SshState {
+        target: String,
+    },
+    /// Open or reuse the host's pinned connection to an owner-approved SSH destination.
+    SshConnect {
+        target: String,
+    },
     /// Read the names and IDs of registered SSH destinations.
     SshTargetSummaries,
     /// Read the last displayed labels for removed SSH destinations.
@@ -873,6 +881,8 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::HostGitBashAvailable => RuntimeRequest::HostGitBashAvailable,
         Action::HostWslAvailable => RuntimeRequest::HostWslAvailable,
         Action::HostWslDistros => RuntimeRequest::HostWslDistros,
+        Action::SshState { target } => RuntimeRequest::SshState { target },
+        Action::SshConnect { target } => RuntimeRequest::SshConnect { target },
         Action::SshTargets => RuntimeRequest::SshTargets,
         Action::SshTargetSummaries => RuntimeRequest::SshTargetSummaries,
         Action::SshRemovedTargetLabels => RuntimeRequest::SshRemovedTargetLabels,

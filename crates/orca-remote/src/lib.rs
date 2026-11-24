@@ -123,6 +123,12 @@ pub enum RuntimeRequest {
     HostWslDistros,
     /// Read explicitly registered SSH destinations on the paired host.
     SshTargets,
+    SshState {
+        target: String,
+    },
+    SshConnect {
+        target: String,
+    },
     /// Read the names and IDs of registered SSH destinations.
     SshTargetSummaries,
     /// Read the last displayed labels for removed SSH destinations.
@@ -553,6 +559,12 @@ impl RuntimeRequest {
             Self::HostGitBashAvailable => ("host.gitBash.isAvailable", None),
             Self::HostWslAvailable => ("host.wsl.isAvailable", None),
             Self::HostWslDistros => ("host.wsl.listDistros", None),
+            Self::SshState { target } => {
+                ("ssh.getState", Some(serde_json::json!({"targetId":target})))
+            }
+            Self::SshConnect { target } => {
+                ("ssh.connect", Some(serde_json::json!({"targetId":target})))
+            }
             Self::SshTargets => ("ssh.listEditableTargets", None),
             Self::SshRemovedTargetLabels => ("ssh.listRemovedTargetLabels", None),
             Self::SshTargetSummaries => ("ssh.listTargetSummaries", None),
@@ -838,16 +850,25 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             } => *id,
             _ => uuid::Uuid::new_v4(),
         };
-        if matches!(request, RuntimeRequest::TerminalCreate { .. }) {
+        let approval = match &request {
+            RuntimeRequest::TerminalCreate { .. } => Some((
+                orca_transport::catalog::APPROVED_TERMINAL_CREATE,
+                "Host did not advertise an operator-approved PTY launch",
+            )),
+            RuntimeRequest::SshConnect { .. } => Some((
+                orca_transport::catalog::APPROVED_SSH_CONNECT,
+                "Host did not advertise an operator-approved SSH target",
+            )),
+            _ => None,
+        };
+        if let Some((required, message)) = approval {
             let status = self.call(Query::Status.method(), None).await?;
             ensure!(
                 status["ok"] == true
                     && status["result"]["capabilities"]
                         .as_array()
-                        .is_some_and(|caps| caps
-                            .iter()
-                            .any(|c| c == orca_transport::catalog::APPROVED_TERMINAL_CREATE)),
-                "Host did not advertise an operator-approved PTY launch"
+                        .is_some_and(|caps| caps.iter().any(|c| c == required)),
+                "{message}"
             );
         }
         let (method, params) = request.rpc();

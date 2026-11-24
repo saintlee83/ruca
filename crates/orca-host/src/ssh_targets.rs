@@ -1,0 +1,211 @@
+//! Reuse pinned runtime tunnels only for SSH destinations chosen by the host owner.
+use crate::shares::{DENIED, Fault, INVALID};
+use anyhow::{Context, Result, ensure};
+use orca_remote::{Offer, ssh::RuntimeSession};
+use orca_workspace::{Environment, Store};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::time::timeout;
+
+pub struct Targets(BTreeMap<String, Arc<Target>>);
+
+#[derive(Clone, Copy)]
+enum Status {
+    Disconnected,
+    Connecting,
+    Connected(&'static str),
+    Error,
+}
+
+struct Target {
+    name: String,
+    saved: (String, Environment),
+    store: Store,
+    status: Mutex<Status>,
+    connection: tokio::sync::Mutex<Option<RuntimeSession>>,
+}
+
+impl Target {
+    async fn active(&self) -> bool {
+        let store = self.store.clone();
+        let name = self.name.clone();
+        tokio::task::spawn_blocking(move || {
+            store
+                .pinned_ssh_environments()
+                .map(|mut all| all.remove(&name))
+        })
+        .await
+        .is_ok_and(|r| r.is_ok_and(|current| current.as_ref() == Some(&self.saved)))
+    }
+
+    fn snapshot(&self) -> Value {
+        let state = *self.status.lock().unwrap();
+        let mut result = json!({"targetId":self.name,"reconnectAttempt":0,"error":null,"supportsFolderDownload":false});
+        result["status"] = match state {
+            Status::Disconnected => "disconnected",
+            Status::Connecting => "connecting",
+            Status::Connected(platform) => {
+                result["remotePlatform"] = platform.into();
+                "connected"
+            }
+            Status::Error => {
+                result["error"] = "SSH connection unavailable".into();
+                "error"
+            }
+        }
+        .into();
+        result
+    }
+
+    async fn refresh(&self, connection: &mut Option<RuntimeSession>) -> bool {
+        if let Some(link) = connection {
+            if let Ok(Ok(platform)) = timeout(Duration::from_secs(3), link.platform()).await {
+                *self.status.lock().unwrap() = Status::Connected(platform);
+                return true;
+            }
+            *connection = None;
+            *self.status.lock().unwrap() = Status::Disconnected;
+        }
+        false
+    }
+
+    async fn maintain(&self) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            let mut link = self.connection.lock().await;
+            if link.is_some() {
+                if self.active().await {
+                    self.refresh(&mut link).await;
+                } else {
+                    *link = None;
+                    *self.status.lock().unwrap() = Status::Disconnected;
+                }
+            }
+        }
+    }
+
+    async fn connect(&self) -> Result<(), Fault> {
+        let mut connection = self.connection.lock().await;
+        if !self.active().await {
+            *connection = None;
+            *self.status.lock().unwrap() = Status::Disconnected;
+            return Err(DENIED);
+        }
+        if self.refresh(&mut connection).await {
+            return Ok(());
+        }
+        *self.status.lock().unwrap() = Status::Connecting;
+        let saved = self.saved.1.clone();
+        let opened = timeout(Duration::from_secs(9), async {
+            let offer =
+                tokio::task::spawn_blocking(move || Offer::read_environment(&saved)).await??;
+            let mut link =
+                RuntimeSession::open(self.saved.1.ssh.as_deref().unwrap(), offer).await?;
+            let platform = link.platform().await?;
+            anyhow::Ok((link, platform))
+        })
+        .await;
+        if !self.active().await {
+            *self.status.lock().unwrap() = Status::Disconnected;
+            return Err(DENIED);
+        }
+        if let Ok(Ok((link, platform))) = opened {
+            *connection = Some(link);
+            *self.status.lock().unwrap() = Status::Connected(platform);
+            Ok(())
+        } else {
+            *self.status.lock().unwrap() = Status::Error;
+            Err(("ssh_connection_unavailable", "SSH connection unavailable"))
+        }
+    }
+}
+
+impl Targets {
+    pub fn open(store: &Store, names: Vec<String>) -> Result<Self> {
+        ensure!(names.len() <= 8, "Choose at most eight SSH targets");
+        let mut targets = BTreeMap::new();
+        if !names.is_empty() {
+            for name in names {
+                ensure!(
+                    !targets.contains_key(&name),
+                    "Choose each SSH target only once"
+                );
+                let (id, env) = store.pin_ssh_environment(&name)?;
+                ensure!(
+                    env.ssh
+                        .as_deref()
+                        .is_some_and(orca_remote::ssh::valid_alias),
+                    "Choose a registered SSH environment"
+                );
+                Offer::read_environment(&env).context("Check the saved pinned runtime pairing")?;
+                let target = Arc::new(Target {
+                    name: name.clone(),
+                    saved: (id, env),
+                    store: store.clone(),
+                    status: Mutex::new(Status::Disconnected),
+                    connection: Default::default(),
+                });
+                targets.insert(name, target);
+            }
+        }
+        for target in targets.values().cloned() {
+            tokio::spawn(async move {
+                target.maintain().await;
+            });
+        }
+        Ok(Self(targets))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub async fn query(&self, method: &str, params: &Value) -> Result<Value, Fault> {
+        let fields = params.as_object().ok_or(INVALID)?;
+        let connect = method == "ssh.connect";
+        if fields
+            .iter()
+            .any(|(k, v)| k != "targetId" && !(connect && k == "automatic" && v.is_boolean()))
+        {
+            return Err(INVALID);
+        }
+        let id = params["targetId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or(INVALID)?;
+        let target = self.0.get(id).ok_or(DENIED)?;
+        if !target.active().await {
+            return Err(DENIED);
+        }
+        if connect {
+            target.connect().await?;
+        }
+        Ok(json!({"state":target.snapshot()}))
+    }
+
+    pub fn annotate(&self, store: &Store, rows: &mut Value) -> Result<(), Fault> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        let current = store.pinned_ssh_environments().map_err(|_| DENIED)?;
+        for row in rows["targets"].as_array_mut().ok_or(INVALID)? {
+            let Some(target) = row["id"].as_str().and_then(|id| self.0.get(id)) else {
+                continue;
+            };
+            if current.get(&target.name) != Some(&target.saved) {
+                continue;
+            }
+            let state = target.snapshot();
+            row["connected"] = (state["status"] == "connected").into();
+            row["connectionStatus"] = state["status"].clone();
+            if let Some(platform) = state.get("remotePlatform") {
+                row["remotePlatform"] = platform.clone();
+            }
+        }
+        Ok(())
+    }
+}

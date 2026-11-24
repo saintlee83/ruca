@@ -105,6 +105,8 @@ struct Catalog {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     removed_ssh_targets: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ssh_grant_ids: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     accounts: BTreeMap<accounts::Service, accounts::Accounts>,
 }
 

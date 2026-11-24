@@ -162,6 +162,8 @@ pub const UPLOAD_NEW: &str = "files.upload.new.v1";
 pub const UPLOAD_CHUNK_BYTES: usize = 384 * 1024;
 pub const UPLOAD_MAX_BYTES: u64 = 50 * 1024 * 1024;
 
+/// Connect only a registered, owner-approved SSH target.
+pub const APPROVED_SSH_CONNECT: &str = "ssh.connect.approved.v1";
 /// Start only a fixed operator-approved PTY command in its registered workspace.
 pub const APPROVED_TERMINAL_CREATE: &str = "terminal.create.approved.v1";
 

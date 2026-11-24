@@ -16,6 +16,7 @@ impl Catalog {
             .environments
             .remove(name)
             .ok_or_else(|| invalid("Unknown environment"))?;
+        self.ssh_grant_ids.remove(name);
         if env.ssh.is_some() {
             self.removed_ssh_targets.retain(|s| s != name);
             self.removed_ssh_targets.push(name.to_owned());
@@ -28,6 +29,35 @@ impl Catalog {
 }
 
 impl Store {
+    /// Pin one saved SSH registration at the owner's request. Editing or removing it invalidates the grant.
+    pub fn pin_ssh_environment(&self, name: &str) -> io::Result<(String, Environment)> {
+        self.change_catalog(|catalog| {
+            let env = catalog
+                .environments
+                .get(name)
+                .filter(|env| env.ssh.is_some())
+                .ok_or_else(|| invalid("Choose a registered SSH environment"))?
+                .clone();
+            let id = catalog
+                .ssh_grant_ids
+                .entry(name.to_owned())
+                .or_insert_with(|| uuid::Uuid::new_v4().to_string());
+            Ok((id.clone(), env))
+        })
+    }
+
+    pub fn pinned_ssh_environments(&self) -> io::Result<BTreeMap<String, (String, Environment)>> {
+        let mut catalog = self.catalog()?;
+        Ok(catalog
+            .ssh_grant_ids
+            .into_iter()
+            .filter_map(|(name, id)| {
+                let env = catalog.environments.remove(&name)?;
+                Some((name, (id, env)))
+            })
+            .collect())
+    }
+
     pub fn removed_ssh_labels(&self) -> io::Result<BTreeMap<String, String>> {
         Ok(self
             .catalog()?
@@ -87,6 +117,7 @@ impl Store {
                 c.forget_environment(key)?;
             }
             if env.ssh.is_some() { c.removed_ssh_targets.retain(|s| s != name); }
+            if c.environments.get(name) != Some(&env) { c.ssh_grant_ids.remove(name); }
             c.environments.insert(name.to_owned(), env);
             Ok(())
         })
