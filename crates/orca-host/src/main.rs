@@ -20,6 +20,7 @@ mod shells;
 mod ssh_targets;
 mod terminal_stream;
 mod terminals;
+mod worktree_ps;
 use devices::{Devices, random_token};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -209,6 +210,9 @@ struct Args {
     /// Share read-only terminal output for this active worktree. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_terminals: Vec<PathBuf>,
+    /// Share only this registered worktree’s PTY counts and structured agent state.
+    #[arg(long, value_name = "WORKTREE")]
+    share_worktree_ps: Vec<PathBuf>,
     /// Allow runtime credentials to read and control existing interactive PTYs in this worktree.
     #[arg(long, value_name = "WORKTREE")]
     control_terminals: Vec<PathBuf>,
@@ -347,6 +351,7 @@ struct Host {
     transfer_protected: Vec<same_file::Handle>,
     create_protected: Vec<same_file::Handle>,
     terminals: shares::Shares,
+    worktree_ps: worktree_ps::Grants,
     terminal_controls: shares::Shares,
     terminal_stops: shares::Shares,
     terminal_start: Option<terminals::launch::Grant>,
@@ -951,6 +956,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.detected_worktrees.detected(&worker.store, &params);
                 }
+                if method == "worktree.ps" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.worktree_ps.query(&worker.store, &params);
+                }
                 if method == "worktree.previewNestedRemoval" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -1286,6 +1297,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!("files.write.identical-noop.v1"),
                         ]);
                     }
+                    if worker.worktree_ps.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("worktree.ps.v1"));
+                    }
                     if (!worker.terminals.is_empty() || !worker.terminal_controls.is_empty())
                         && result["deviceScope"] == "runtime"
                     {
@@ -1554,6 +1571,7 @@ async fn serve_host(
     let create_protected = files::validate_edits(&creates.0, &store, credentials)?;
     let binary_protected = files::validate_edits(&binary_files.0, &store, credentials)?;
     let search_grants = files::SearchGrants::open(&files, &edits, &store, credentials);
+    let worktree_ps = worktree_ps::Grants::open(&store, &args.share_worktree_ps, credentials)?;
     let terminals = shares::Shares::open(&store, &args.share_terminals)?;
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
     let terminal_start = terminals::launch::Grant::open(
@@ -1621,6 +1639,7 @@ async fn serve_host(
         transfer_protected,
         create_protected,
         terminals,
+        worktree_ps,
         terminal_controls,
         terminal_stops,
         terminal_start,

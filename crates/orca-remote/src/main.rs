@@ -133,6 +133,19 @@ enum Action {
     Status,
     Repositories,
     Worktrees,
+    /// Read explicitly shared worktree PTY counts and structured provider activity.
+    WorktreePs {
+        #[arg(long)]
+        limit: Option<u64>,
+        #[arg(long)]
+        snapshot: bool,
+        #[arg(long)]
+        after_snapshot_id: Option<String>,
+        #[arg(long)]
+        accept_row_delta: bool,
+        #[arg(long)]
+        include_agent_wait: bool,
+    },
     Activity,
     /// Read explicitly shared plain folder records.
     FolderWorkspaces,
@@ -1022,6 +1035,19 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::Status => Query::Status.into(),
         Action::Repositories => Query::Repositories.into(),
+        Action::WorktreePs {
+            limit,
+            snapshot,
+            after_snapshot_id,
+            accept_row_delta,
+            include_agent_wait,
+        } => RuntimeRequest::WorktreePs {
+            limit,
+            snapshot,
+            after: after_snapshot_id,
+            delta: accept_row_delta,
+            include_agent_wait,
+        },
         Action::Worktrees => Query::Worktrees.into(),
         Action::Activity => Query::Activity.into(),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]

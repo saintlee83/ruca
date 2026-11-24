@@ -37,7 +37,7 @@ pub(super) fn repo_matches(project: &Project, selector: &str) -> bool {
     }
 }
 
-fn worktree_name<'a>(project: &'a Project, worktree: &'a Workspace) -> &'a str {
+pub(super) fn worktree_name<'a>(project: &'a Project, worktree: &'a Workspace) -> &'a str {
     if worktree.is_main {
         &project.name
     } else {

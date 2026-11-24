@@ -127,6 +127,13 @@ pub enum RuntimeRequest {
         length: u32,
         snapshot: Option<String>,
     },
+    WorktreePs {
+        limit: Option<u64>,
+        snapshot: bool,
+        after: Option<String>,
+        delta: bool,
+        include_agent_wait: bool,
+    },
     AutomaticWorkStatus,
     AutomaticWorkResume,
     HostPlatform,
@@ -884,6 +891,28 @@ impl RuntimeRequest {
                     p["prRepo"] = r;
                 }
                 ("github.prCheckDetails", Some(p))
+            }
+            Self::WorktreePs {
+                limit,
+                snapshot,
+                after,
+                delta,
+                include_agent_wait,
+            } => {
+                let mut p = serde_json::json!({});
+                if let Some(limit) = limit {
+                    p["limit"] = limit.into();
+                }
+                if snapshot || after.is_some() {
+                    p["afterSnapshotId"] = serde_json::json!(after);
+                }
+                if delta {
+                    p["acceptRowDelta"] = true.into();
+                }
+                if include_agent_wait {
+                    p["includeAgentWait"] = true.into();
+                }
+                ("worktree.ps", Some(p))
             }
             Self::RepoSearchRefs {
                 selector,
