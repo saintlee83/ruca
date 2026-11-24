@@ -11,8 +11,12 @@ use std::{
 mod connection;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use connection::PinnedProcess;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod stop;
 #[cfg(target_os = "macos")]
 pub use connection::audit_token;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub use stop::StopTarget;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]

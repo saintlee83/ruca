@@ -147,3 +147,84 @@ async fn workspace_ports_grant_filters_projects_and_registration_generations() -
     );
     Ok(())
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[tokio::test]
+async fn stop_grants_bind_a_live_process_port_and_checkout() -> Result<()> {
+    #[cfg(unix)]
+    if Command::new("lsof").arg("-v").output().is_err() {
+        return Ok(());
+    }
+    let area = tempdir()?;
+    let root = area.path().join("checkout");
+    let home = area.path().join("profile");
+    fs::create_dir(&root)?;
+    fs::create_dir(&home)?;
+    let store = Store::new(home.clone());
+    store.add_as(&root, ProjectKind::Folder)?;
+    let (mut first, ports) = listen(&root, &home)?;
+    let (mut second, more) = listen(&root, &home)?;
+    let (mut unshared, private) = listen(&root, &home)?;
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    for (pid, port) in [(first.0.id(), ports[0]), (second.0.id(), more[0])] {
+        cmd.arg("--stop-worktree-port")
+            .arg(&root)
+            .args([pid.to_string(), port.to_string()]);
+    }
+    let link = home.join("runtime");
+    let phone = home.join("phone");
+    let _host = start_command(
+        cmd,
+        &home,
+        "127.0.0.1:0",
+        &link,
+        Some(&phone),
+        &[("--share-ports", &root)],
+    )?;
+    let mut peer = Peer::open(&link).await?;
+    let mut mobile = Peer::authenticate(
+        ParsedOffer::read_for(fs::File::open(phone)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let kill = "workspacePorts.kill";
+    let on_host = "workspacePorts.killHost";
+    let params = json!({"pid":first.0.id(),"port":ports[0]});
+    assert_eq!(
+        mobile.call(kill, params.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let mut wrong_repo = params.clone();
+    wrong_repo["repoId"] = "another-project".into();
+    assert_eq!(
+        peer.call(kill, wrong_repo).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(kill, json!({"pid":unshared.0.id(),"port":private[0]}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    let mut scoped = json!({"pid":first.0.id(),"port":ports[0],"worktree":root,"executionHostId":"another-host"});
+    assert_eq!(
+        peer.call(on_host, scoped.clone()).await?["result"]["ok"],
+        false
+    );
+    assert!(first.0.try_wait()?.is_none());
+    scoped["executionHostId"] = "local".into();
+    assert_eq!(peer.call(on_host, scoped).await?["result"]["ok"], true);
+    let until = Instant::now() + Duration::from_secs(4);
+    while first.0.try_wait()?.is_none() {
+        anyhow::ensure!(Instant::now() < until, "Approved listener survived");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    store.remove(&root)?;
+    store.add_as(&root, ProjectKind::Folder)?;
+    assert_eq!(
+        peer.call(kill, json!({"pid":second.0.id(),"port":more[0]}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert!(second.0.try_wait()?.is_none() && unshared.0.try_wait()?.is_none());
+    Ok(())
+}

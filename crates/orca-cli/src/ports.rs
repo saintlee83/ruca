@@ -1,5 +1,3 @@
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod target;
 use crate::print;
 use crate::resolve_workspace;
 use clap::{Args, Subcommand};
@@ -18,8 +16,8 @@ pub struct Options {
 enum Action {
     /// List local TCP listeners owned by this user whose process works in this checkout.
     List,
-    /// Request a graceful shutdown of this user's selected worktree listener.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    /// Stop the selected worktree listener (SIGTERM on Unix, TerminateProcess on Windows).
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     Stop {
         #[arg(long)]
         pid: u32,
@@ -43,6 +41,7 @@ impl Options {
         }
         #[cfg(windows)]
         match self.action {
+            Action::Stop { pid, port } => stop(store, &w.path, pid, port, output),
             Action::List => print_list(output, &ports::list(store, &w.path, None)?),
             Action::Check { pid, port } => {
                 let (addr, line) = ports::check(store, &w.path, pid, port, |path| {
@@ -52,6 +51,49 @@ impl Options {
             }
         }
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn stop(
+    store: &Store,
+    root: &std::path::Path,
+    pid: u32,
+    port: u16,
+    output: bool,
+) -> io::Result<()> {
+    let target = ports::StopTarget::open(pid)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(18);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let rows = runtime.block_on(ports::selected_listener(store, root, pid, port, deadline))?;
+    let projects = store.list()?;
+    let owned = rows.iter().any(|r| {
+        r.cwd.starts_with(root) && r.cwd.ancestors().take_while(|p| *p != root).all(|p| {
+            p.file_name().is_some_and(|name| name != ".git")
+                && !projects.iter().any(|project| project.path == p)
+                && matches!(std::fs::symlink_metadata(p.join(".git")), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        })
+    });
+    if !owned || !target.active() || resolve_workspace(store, root)?.1.path != root {
+        return Err(io::Error::other(
+            "Listener no longer belongs to this worktree",
+        ));
+    }
+    target.terminate()?;
+    let signal = if cfg!(windows) {
+        "TerminateProcess"
+    } else {
+        "SIGTERM"
+    };
+    print(
+        output,
+        "stop",
+        &serde_json::json!({"pid":pid,"port":port,"signal":signal}),
+        [format!(
+            "Sent {signal} to PID {pid} listening on port {port}"
+        )],
+    )
 }
 
 fn print_list(output: bool, rows: &BTreeSet<Listener>) -> io::Result<()> {
@@ -94,23 +136,7 @@ mod local {
         let rows = || ports::list(store, root, None);
         match action {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Action::Stop { pid, port } => {
-                let mut target = target::pin(pid)?;
-                if !rows()?.iter().any(|row| row.pid == pid && row.port == port) {
-                    return Err(io::Error::other(
-                        "Listener no longer belongs to this worktree",
-                    ));
-                }
-                target.terminate()?;
-                print(
-                    output,
-                    "stop",
-                    &serde_json::json!({"pid":pid,"port":port,"signal":"SIGTERM"}),
-                    [format!(
-                        "Sent SIGTERM to PID {pid} listening on port {port}"
-                    )],
-                )
-            }
+            Action::Stop { pid, port } => stop(store, root, pid, port, output),
             Action::List => {
                 let rows = rows()?;
                 print_list(output, &rows)

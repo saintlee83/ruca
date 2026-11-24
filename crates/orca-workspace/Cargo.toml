@@ -7,7 +7,7 @@ publish.workspace = true
 
 [features]
 activity-stats = ["dep:rusqlite"]
-ports = ["dep:tokio","dep:sysinfo","windows-sys/Win32_NetworkManagement_IpHelper","windows-sys/Win32_Networking_WinSock","windows-sys/Win32_System_Threading"]
+ports = ["rustix/process","dep:tokio","dep:sysinfo","windows-sys/Win32_NetworkManagement_IpHelper","windows-sys/Win32_Networking_WinSock","windows-sys/Win32_System_Threading"]
 git-inspection = ["dep:git2"]
 hook-sources = ["dep:git2"]
 

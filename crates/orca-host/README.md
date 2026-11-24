@@ -768,6 +768,8 @@ Rows identify the listening PID, port, bound and connect addresses, and the sele
 
 On macOS and Linux the observer uses `lsof`. On Windows it uses the IPv4/IPv6 TCP owner tables and checks the Windows user and process cwd on local disks. Mobile credentials have no port scan grant. This read-only scan omits external and container rows, process command lines and terminal-advertised URLs. The local owner CLI retains its `ruca ports list` and loopback HTTP check.
 
+To stop a development server, start the host with `--stop-worktree-port WORKTREE PID PORT` while that process owns the listener. Use `ruca-remote workspace-port-stop PID PORT --repo REPO_ID` or `ruca-remote workspace-host-port-stop WORKTREE local PID PORT`. The host binds the grant to the running process, checks its current user, worktree and TCP port, then sends SIGTERM on macOS/Linux or calls TerminateProcess on Windows. Replacing the process or re-registering the checkout requires a new grant. A successful response means the operating system accepted the stop request. Use a fresh port scan to observe the result.
+
 ### Probe a development server's page
 
 Start the development server first. Record its PID and listening port with `ruca ports list --worktree WORKTREE`, then start the host with a separate page grant.

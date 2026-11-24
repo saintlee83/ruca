@@ -327,6 +327,10 @@ struct Args {
     /// Share the current user's TCP listeners in this exact registered worktree with runtime clients.
     #[arg(long, value_name = "WORKTREE")]
     share_ports: Vec<PathBuf>,
+    /// Allow stopping this exact running development listener in the specified registered worktree.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[arg(long,num_args=3,value_names=["WORKTREE","PID","PORT"])]
+    stop_worktree_port: Vec<String>,
     /// Permit a page probe to this exact running local service. Repeat with another URL path to allow a redirect or icon.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[arg(long,num_args=3,value_names=["WORKTREE","PID","LOOPBACK_URL"])]
@@ -539,6 +543,8 @@ struct Host {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     page_probes: ports::page::Pages,
     port_scans: ports::Grants,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    port_stops: ports::Stops,
     diagnostics: shares::Shares,
     removal_previews: nested_worktrees::Previews,
     detected_worktrees: repo_settings::Grants,
@@ -1695,6 +1701,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     return worker.removal_previews.query(&worker.store, &params);
                 }
                 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                if matches!(
+                    method.as_str(),
+                    "workspacePorts.kill" | "workspacePorts.killHost"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.port_stops.stop(&worker.store, &method, &params);
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 if method == "workspacePorts.probePage" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -2622,6 +2638,8 @@ async fn serve_host(
     )
     .await?;
     let port_scans = ports::Grants::open(&store, &args.share_ports, credentials)?;
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let port_stops = ports::Stops::open(&store, &args.stop_worktree_port, credentials).await?;
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
     let worktree_lineage =
         worktree_lineage::Grants::open(&store, &args.share_worktree_lineage, credentials)?;
@@ -2929,6 +2947,8 @@ async fn serve_host(
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         page_probes,
         port_scans,
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        port_stops,
         removal_previews,
         detected_worktrees,
         retired_worktrees,

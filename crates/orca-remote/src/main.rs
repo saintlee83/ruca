@@ -216,6 +216,23 @@ enum Action {
         #[arg(long, allow_hyphen_values = true)]
         repo: Option<String>,
     },
+    /// Stop an approved running listener, optionally confirming the observed repository ID.
+    WorkspacePortStop {
+        pid: u32,
+        #[arg(value_parser=clap::value_parser!(u16).range(1..))]
+        port: u16,
+        #[arg(long, allow_hyphen_values = true)]
+        repo: Option<String>,
+    },
+    /// Stop the approved listener on the execution host returned by workspace-host-ports.
+    WorkspaceHostPortStop {
+        #[arg(allow_hyphen_values = true)]
+        worktree: String,
+        execution_host_id: String,
+        pid: u32,
+        #[arg(value_parser=clap::value_parser!(u16).range(1..))]
+        port: u16,
+    },
     /// List owned TCP listeners for the execution host of this shared worktree.
     WorkspaceHostPorts {
         #[arg(long, allow_hyphen_values = true)]
@@ -1875,6 +1892,20 @@ async fn run(cli: Cli) -> Result<bool> {
             protocol,
         },
         Action::WorkspacePorts { repo } => RuntimeRequest::WorkspacePorts { repo },
+        Action::WorkspacePortStop { repo, pid, port } => {
+            RuntimeRequest::WorkspacePortStop { repo, pid, port }
+        }
+        Action::WorkspaceHostPortStop {
+            worktree,
+            execution_host_id,
+            pid,
+            port,
+        } => RuntimeRequest::WorkspaceHostPortStop {
+            worktree,
+            execution_host_id,
+            pid,
+            port,
+        },
         Action::WorkspaceHostPorts { worktree } => RuntimeRequest::WorkspaceHostPorts { worktree },
         Action::Stats => RuntimeRequest::ActivityStats,
         Action::HostMemory => RuntimeRequest::HostMemory,

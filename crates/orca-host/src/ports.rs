@@ -1,6 +1,8 @@
 //! Read-only, account- and checkout-scoped TCP listener observations.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) mod page;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod stop;
 use crate::{
     catalog::{repo_id, worktree_name},
     files,
@@ -16,6 +18,8 @@ use std::{
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(super) use stop::Stops;
 
 struct Grant {
     share: Share,

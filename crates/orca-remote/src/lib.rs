@@ -317,6 +317,17 @@ pub enum RuntimeRequest {
     WorkspacePorts {
         repo: Option<String>,
     },
+    WorkspacePortStop {
+        repo: Option<String>,
+        pid: u32,
+        port: u16,
+    },
+    WorkspaceHostPortStop {
+        worktree: String,
+        execution_host_id: String,
+        pid: u32,
+        port: u16,
+    },
     WorkspaceHostPorts {
         worktree: String,
     },
@@ -1151,6 +1162,24 @@ impl RuntimeRequest {
                 }
                 ("workspacePorts.scan", Some(params))
             }
+            Self::WorkspacePortStop { repo, pid, port } => {
+                let mut params = serde_json::json!({"pid":pid,"port":port});
+                if let Some(id) = repo {
+                    params["repoId"] = id.into();
+                }
+                ("workspacePorts.kill", Some(params))
+            }
+            Self::WorkspaceHostPortStop {
+                worktree,
+                execution_host_id,
+                pid,
+                port,
+            } => (
+                "workspacePorts.killHost",
+                Some(
+                    serde_json::json!({"worktree":worktree,"executionHostId":execution_host_id,"pid":pid,"port":port}),
+                ),
+            ),
             Self::WorkspaceHostPorts { worktree } => (
                 "workspacePorts.scanHost",
                 Some(serde_json::json!({"worktree":worktree})),
