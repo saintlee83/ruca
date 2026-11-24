@@ -328,7 +328,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         let caller = device.clone();
         let answer = if matches!(
             method.as_str(),
-            "terminal.subscribe" | "terminal.unsubscribe"
+            "terminal.subscribe" | "terminal.subscribeBytes" | "terminal.unsubscribe"
         ) {
             if device.is_some() || (host.terminals.is_empty() && host.terminal_controls.is_empty())
             {
@@ -339,7 +339,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     .await?
             } else {
                 match streams
-                    .subscribe(&mut ws, &mut channel, &host, id, &params)
+                    .subscribe(
+                        &mut ws,
+                        &mut channel,
+                        &host,
+                        id,
+                        &params,
+                        method == "terminal.subscribeBytes",
+                    )
                     .await?
                 {
                     None => continue,
@@ -585,6 +592,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         result["capabilities"].as_array_mut().unwrap().extend([
                             json!("terminal.readOnly.v1"),
                             json!("terminal.jsonStream.v1"),
+                            json!("terminal.byteCursor.v1"),
                         ]);
                     }
                     if !worker.terminal_controls.is_empty() && result["deviceScope"] == "runtime" {

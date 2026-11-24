@@ -124,6 +124,13 @@ pub(super) fn query(
     if mutation {
         return mutate(&mut session, share, method, params, request_id);
     }
+    if method == "terminal.subscribeBytes" {
+        return super::terminal_stream::byte_page(
+            &session,
+            &info.state,
+            p["position"].as_u64().ok_or(INVALID)?,
+        );
+    }
     if method == "terminal.subscribe" {
         return super::terminal_stream::page(
             &session,

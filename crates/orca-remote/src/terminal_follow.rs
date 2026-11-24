@@ -1,5 +1,6 @@
 use super::{Connection, Offer, check_reply, rpc_request, text};
 use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::SinkExt;
 use serde_json::{Value, json};
 use std::{io::ErrorKind, time::Duration};
@@ -65,8 +66,24 @@ pub async fn follow_with_reconnect(
     route: Route<'_>,
     terminal: uuid::Uuid,
     retries: u8,
+    callback: impl FnMut(Value) -> Result<()>,
+) -> Result<()> {
+    follow_from(offer, route, terminal, retries, None, callback).await
+}
+
+/// In byte mode advance only after the caller has successfully received a contiguous page.
+pub async fn follow_from(
+    offer: Offer,
+    route: Route<'_>,
+    terminal: uuid::Uuid,
+    retries: u8,
+    mut after_byte: Option<u64>,
     mut callback: impl FnMut(Value) -> Result<()>,
 ) -> Result<()> {
+    ensure!(
+        after_byte.is_none_or(|p| p <= i64::MAX as u64),
+        "Invalid terminal byte offset"
+    );
     ensure!(
         retries <= MAX_RECONNECTS,
         "Choose at most {MAX_RECONNECTS} reconnect attempts"
@@ -82,16 +99,32 @@ pub async fn follow_with_reconnect(
                 {
                     StreamEnd::Disconnected(e)
                 }
-                result => stream(result?, terminal, attempt, &mut callback).await?,
+                result => {
+                    stream(result?, terminal, attempt, &mut after_byte, &mut callback).await?
+                }
             },
             Route::Ssh(alias) => {
                 let connection = timeout(WAIT, super::ssh::connect(alias, offer.clone())).await??;
-                stream(connection, terminal, attempt, &mut callback).await?
+                stream(
+                    connection,
+                    terminal,
+                    attempt,
+                    &mut after_byte,
+                    &mut callback,
+                )
+                .await?
             }
             Route::Wsl(distro) => {
                 let connection =
                     timeout(WAIT, super::wsl::connect(distro, offer.clone())).await??;
-                stream(connection, terminal, attempt, &mut callback).await?
+                stream(
+                    connection,
+                    terminal,
+                    attempt,
+                    &mut after_byte,
+                    &mut callback,
+                )
+                .await?
             }
         };
         let StreamEnd::Disconnected(error) = end else {
@@ -109,15 +142,18 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
     mut connection: Connection<S>,
     terminal: uuid::Uuid,
     attempt: u8,
+    after_byte: &mut Option<u64>,
     callback: &mut impl FnMut(Value) -> Result<()>,
 ) -> Result<StreamEnd> {
     let id = uuid::Uuid::new_v4().to_string();
-    let request = rpc_request(
-        &id,
-        "terminal.subscribe",
-        &connection.token,
-        Some(json!({"terminal":terminal})),
-    );
+    let (method, params) = match *after_byte {
+        Some(offset) => (
+            "terminal.subscribeBytes",
+            json!({"terminal":terminal,"afterByte":offset}),
+        ),
+        None => ("terminal.subscribe", json!({"terminal":terminal})),
+    };
+    let request = rpc_request(&id, method, &connection.token, Some(params));
     let frame = connection.channel.seal_text(&request.to_string())?;
     timeout(WAIT, connection.socket.send(Message::text(frame))).await??;
     let mut started = false;
@@ -157,14 +193,27 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
             .filter(|kind| !kind.is_empty())
             .context("Missing terminal event type")?;
         let end = kind == "end";
-        ensure!(
-            started || kind == "scrollback" || end,
-            "Missing initial terminal scrollback"
-        );
+        let next_offset = if let Some(offset) = *after_byte {
+            match (started, kind) {
+                (false, "cursor") if result["offset"].as_u64() == Some(offset) => None,
+                (true, "bytes") => Some(verify_bytes(&result, offset)?),
+                (true, "end") => None,
+                _ => bail!("Unexpected event or cursor in terminal byte stream"),
+            }
+        } else {
+            ensure!(
+                started || kind == "scrollback" || end,
+                "Missing initial terminal scrollback"
+            );
+            None
+        };
         if !started && attempt > 0 && !end {
             result["reconnectAttempt"] = attempt.into();
         }
         callback(result)?;
+        if let Some(next) = next_offset {
+            *after_byte = Some(next);
+        }
         if end {
             return Ok(StreamEnd::TerminalExited);
         }
@@ -172,9 +221,48 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
+fn verify_bytes(event: &Value, offset: u64) -> Result<u64> {
+    ensure!(
+        event["offset"].as_u64() == Some(offset),
+        "Non-contiguous terminal byte stream"
+    );
+    let encoded = event["base64"].as_str().context("Missing terminal bytes")?;
+    ensure!(
+        encoded.len() <= 32_768usize.div_ceil(3) * 4,
+        "Terminal byte page is too large"
+    );
+    let data = STANDARD
+        .decode(encoded)
+        .context("Invalid terminal byte encoding")?;
+    ensure!(
+        !data.is_empty() && data.len() <= 32_768,
+        "Invalid terminal byte page size"
+    );
+    let next = offset
+        .checked_add(data.len() as u64)
+        .context("Terminal byte offset overflow")?;
+    ensure!(
+        event["nextOffset"].as_u64() == Some(next),
+        "Terminal byte count mismatch"
+    );
+    Ok(next)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_pages_require_exact_offsets_lengths_and_valid_binary_data() {
+        let mut event =
+            json!({"offset":7, "nextOffset":10,"base64":STANDARD.encode([0u8,0xff,0xfe])});
+        assert_eq!(verify_bytes(&event, 7).unwrap(), 10);
+        assert!(verify_bytes(&event, 8).is_err());
+        event["nextOffset"] = 11.into();
+        assert!(verify_bytes(&event, 7).is_err());
+        event["base64"] = json!("????");
+        assert!(verify_bytes(&event, 7).is_err());
+    }
 
     #[test]
     fn only_transport_resets_and_network_io_trigger_resubscription() {

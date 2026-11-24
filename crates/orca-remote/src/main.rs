@@ -196,6 +196,9 @@ enum Action {
         /// Number of resubscription attempts after losing a live stream (0–8).
         #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=8))]
         reconnect: u8,
+        /// Stream the retained raw PTY journal from this byte offset (base64 JSON).
+        #[arg(long, value_parser = clap::value_parser!(u64).range(..=i64::MAX as u64))]
+        after_byte: Option<u64>,
     },
     /// Show the session state, title and most recent screen preview.
     TerminalShow {
@@ -457,8 +460,9 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::TerminalFollow {
             terminal,
             reconnect,
+            after_byte,
         } => {
-            use orca_remote::terminal_follow::{Route, follow_with_reconnect};
+            use orca_remote::terminal_follow::{Route, follow_from};
             use std::io::Write;
             anyhow::ensure!(
                 !cli.relay_mobile,
@@ -472,11 +476,18 @@ async fn run(cli: Cli) -> Result<bool> {
                 Route::Direct
             };
             let mut output = io::stdout().lock();
-            follow_with_reconnect(runtime_offer()?, route, terminal, reconnect, |event| {
-                writeln!(output, "{event}")?;
-                output.flush()?;
-                Ok(())
-            })
+            follow_from(
+                runtime_offer()?,
+                route,
+                terminal,
+                reconnect,
+                after_byte,
+                |event| {
+                    writeln!(output, "{event}")?;
+                    output.flush()?;
+                    Ok(())
+                },
+            )
             .await?;
             return Ok(true);
         }

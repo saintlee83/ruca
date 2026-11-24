@@ -997,6 +997,71 @@ async fn live_terminal_sends_one_snapshot_deltas_and_end_and_rechecks_the_grant(
     assert_eq!(stages.last().unwrap(), "end");
     assert!(!chunks.contains("initial-only"));
     assert_eq!(chunks.matches("두번째:the result").count(), 1);
+    // A byte cursor may bisect a multibyte character; the retained journal is authoritative.
+    let (_, journal) = terminal.output_between(0, i64::MAX as u64)?;
+    let offset = journal
+        .windows("두".len())
+        .position(|w| w == "두".as_bytes())
+        .unwrap()
+        + 1;
+    let mut raw = Vec::new();
+    let mut kinds = Vec::new();
+    orca_remote::terminal_follow::follow_from(
+        Offer::read_file(&pairing)?,
+        Route::Direct,
+        id,
+        0,
+        Some(offset as u64),
+        |event| {
+            kinds.push(event["type"].as_str().unwrap().to_owned());
+            if event["type"] == "bytes" {
+                raw.extend(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(event["base64"].as_str().unwrap())?,
+                );
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    assert_eq!(kinds.first().unwrap(), "cursor");
+    assert_eq!(kinds.last().unwrap(), "end");
+    assert_eq!(raw, journal[offset..]);
+    let ahead = orca_remote::terminal_follow::follow_from(
+        Offer::read_file(&pairing)?,
+        Route::Direct,
+        id,
+        0,
+        Some(journal.len() as u64 + 1),
+        |_| anyhow::bail!("Unexpected out-of-range cursor"),
+    )
+    .await
+    .unwrap_err();
+    assert!(ahead.to_string().contains("cursor_ahead"));
+    // Reproduce the worker's retention operation on this exited fixture.
+    let db = rusqlite::Connection::open(
+        home.join("sessions")
+            .join(id.to_string())
+            .join("session.sqlite3"),
+    )?;
+    assert!(
+        db.execute(
+            "DELETE FROM output WHERE end < (SELECT max(end) FROM output)",
+            []
+        )? > 0
+    );
+    drop(db);
+    let expired = orca_remote::terminal_follow::follow_from(
+        Offer::read_file(&pairing)?,
+        Route::Direct,
+        id,
+        0,
+        Some(0),
+        |_| anyhow::bail!("Unexpected output for expired cursor"),
+    )
+    .await
+    .unwrap_err();
+    assert!(expired.to_string().contains("cursor_expired"));
     // The invitation's scope hint may be edited; the host checks the actual credential.
     let mobile = fs::read_to_string(mobile)?;
     let mut hint: Value = serde_json::from_slice(

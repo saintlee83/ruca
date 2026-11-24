@@ -5,6 +5,7 @@ use crate::{
     terminals,
 };
 use anyhow::Result;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use orca_sessions::{Session as Terminal, State};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -58,12 +59,38 @@ pub(super) fn page(session: &Terminal, state: &State, after: Option<u64>) -> Res
     Ok(json!({"position":screen.position,"event":event,"end":false}))
 }
 
+pub(super) fn byte_page(session: &Terminal, state: &State, after: u64) -> Result<Value, Fault> {
+    let (start, bytes, end) = session.output_page(after, PAGE).map_err(|_| UNAVAILABLE)?;
+    if start != after {
+        return Err((
+            "cursor_expired",
+            "The requested terminal bytes have left the retained journal",
+        ));
+    }
+    if after > end {
+        return Err((
+            "cursor_ahead",
+            "The requested byte position exceeds the terminal journal",
+        ));
+    }
+    let next = after + bytes.len() as u64;
+    let event = (!bytes.is_empty()).then(|| {
+        json!({
+            "type":"bytes", "offset":after, "nextOffset":next, "base64":STANDARD.encode(bytes)
+        })
+    });
+    let ended = !matches!(state, State::Starting | State::Running) && next == end;
+    Ok(json!({"position":next,"event":event,"end":ended}))
+}
+
 struct Slot {
     request: String,
     key: String,
     terminal: String,
     position: Option<u64>,
     budget: Option<usize>,
+    byte_stream: bool,
+    acknowledged: bool,
 }
 
 #[derive(Default)]
@@ -96,6 +123,7 @@ impl Streams {
         host: &Arc<Host>,
         id: &str,
         p: &Value,
+        byte_stream: bool,
     ) -> Result<Option<Fault>> {
         let parsed = || -> Result<Slot, Fault> {
             let terminal = p["terminal"]
@@ -137,11 +165,23 @@ impl Streams {
                         .ok_or(INVALID)
                 })
                 .transpose()?;
+            let position = if byte_stream {
+                Some(
+                    p["afterByte"]
+                        .as_u64()
+                        .filter(|n| *n <= i64::MAX as u64)
+                        .ok_or(INVALID)?,
+                )
+            } else {
+                None
+            };
             Ok(Slot {
                 request: id.to_owned(),
                 key,
                 terminal,
-                position: None,
+                position,
+                byte_stream,
+                acknowledged: false,
                 budget,
             })
         };
@@ -211,13 +251,18 @@ impl Streams {
         while i < self.slots.len() {
             let slot = &mut self.slots[i];
             let params = json!({"terminal":slot.terminal,"position":slot.position});
+            let method = if slot.byte_stream {
+                "terminal.subscribeBytes"
+            } else {
+                "terminal.subscribe"
+            };
             let worker = Arc::clone(host);
             let result = tokio::task::spawn_blocking(move || {
                 terminals::query(
                     &worker.terminals,
                     &worker.terminal_controls,
                     &worker.store,
-                    "terminal.subscribe",
+                    method,
                     &params,
                     "",
                 )
@@ -226,6 +271,17 @@ impl Streams {
             match result {
                 Ok(mut result) => {
                     let pos = result["position"].as_u64().expect("local journal position");
+                    if slot.byte_stream && !slot.acknowledged {
+                        emit(
+                            ws,
+                            channel,
+                            &host.id,
+                            &slot.request,
+                            json!({"type":"cursor","offset":slot.position}),
+                        )
+                        .await?;
+                        slot.acknowledged = true;
+                    }
                     slot.position = Some(pos);
                     let mut event = result["event"].take();
                     if event["type"] == "scrollback"

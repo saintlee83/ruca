@@ -201,7 +201,11 @@ Start the host with `--share-terminals WORKTREE` (or the existing `--control-ter
 
 ```sh
 ruca-remote terminal-follow TERMINAL_UUID --pairing-file /private/runtime.link
+ruca-remote terminal-follow TERMINAL_UUID --environment lab --after-byte 0 --reconnect 3
 ```
+
+For a byte-exact recording, pass `--after-byte OFFSET` to start at a known journal position. The host first acknowledges the offset, then sends base64-encoded raw PTY bytes with `offset` and `nextOffset`. Save `nextOffset` after consuming each complete event. With `--reconnect`, the same process reauthenticates and continues from its last delivered byte. A later invocation can use the saved offset for the same host and terminal UUID. If retention has removed the requested bytes, the host returns `cursor_expired`. A position past the end returns `cursor_ahead`. The usual scrollback mode is available for a fresh visual snapshot.
+
 
 Use `--reconnect 3` to reopen a lost live subscription up to three times using the original pairing and route. The default is zero, and the maximum is eight over the life of the command. Attempts wait 250 ms, 500 ms, 1 second, and then 2 seconds each. A reconnected scrollback includes `"reconnectAttempt": 1` (or the later attempt number). Replace the displayed screen and history with this snapshot before applying subsequent live data. Output beyond the host’s retained history can be lost. A new subscription sends no terminal input.
 
