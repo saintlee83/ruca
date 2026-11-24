@@ -66,6 +66,7 @@ async fn session_titles_use_only_granted_chats_and_treat_transcript_hints_as_unt
 async fn session_search_consent_requires_an_independent_write_grant() -> Result<()> {
     let data = tempdir()?;
     let profile = data.path().join("profile");
+    fs::create_dir(&profile)?;
     let mut children = Vec::new();
     let mut links = Vec::new();
     for (name, grant) in [
