@@ -67,12 +67,22 @@ async fn text<S: AsyncRead + AsyncWrite + Unpin>(
 mod artifacts;
 pub use artifacts::ArtifactQuery;
 
+/// An authenticated box between two pinned, persistent host identities.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PeerEnvelope {
+    pub sender_key: String,
+    pub nonce: String,
+    pub ciphertext: String,
+}
+
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
     Artifact {
         worktree: String,
         operation: ArtifactQuery,
     },
+    PeerMail(PeerEnvelope),
     ServerIntroduction {
         sender_key: String,
         nonce: String,
@@ -376,6 +386,7 @@ impl RuntimeRequest {
                 worktree,
                 operation,
             } => operation.rpc(worktree),
+            Self::PeerMail(envelope) => ("ruca.peerMail", Some(serde_json::json!(envelope))),
             Self::ServerIntroduction {
                 sender_key,
                 nonce,

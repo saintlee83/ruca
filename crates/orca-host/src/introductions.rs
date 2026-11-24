@@ -1,11 +1,15 @@
 //! Owner-mediated introductions between two reciprocally pinned runtime hosts.
-use crate::{Devices, Host, shares};
+use crate::{
+    Devices, Host,
+    peer_box::{self, public_key},
+    shares,
+};
 use anyhow::{Context, Result, bail, ensure};
+#[cfg(test)]
 use base64::{Engine, engine::general_purpose::STANDARD};
 use clap::{Subcommand, ValueEnum};
-use libsodium_rs::crypto_box::{self, KeyPair, Nonce, PublicKey};
-use orca_remote::{Offer, RuntimeRequest};
-use orca_workspace::Store;
+use libsodium_rs::crypto_box::{KeyPair, PublicKey};
+use orca_remote::{PeerEnvelope, RuntimeRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -116,73 +120,30 @@ impl Request {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Envelope {
-    sender_key: String,
-    nonce: String,
-    ciphertext: String,
-}
-
 const DOMAIN: &[u8] = b"ruca/paired-server-introduction/v1\0";
-
-fn public_key(encoded: &str) -> Result<PublicKey> {
-    ensure!(encoded.len() == 44, "Invalid host key");
-    Ok(PublicKey::from_bytes(&STANDARD.decode(encoded)?)?)
-}
-
-// crypto_box is symmetric for the pair. Bind both directions and the protocol inside the MAC.
-fn header(sender: &PublicKey, receiver: &PublicKey) -> Vec<u8> {
-    [DOMAIN, sender.as_bytes(), receiver.as_bytes()].concat()
-}
 
 fn seal(key: &KeyPair, recipient: &PublicKey, request: &Request) -> Result<RuntimeRequest> {
     request.validate()?;
-    ensure!(&key.public_key != recipient, "Choose a different host");
-    let mut message = header(&key.public_key, recipient);
-    serde_json::to_writer(&mut message, request)?;
-    let nonce = Nonce::generate();
+    let PeerEnvelope {
+        sender_key,
+        nonce,
+        ciphertext,
+    } = peer_box::seal(key, recipient, DOMAIN, request)?;
     Ok(RuntimeRequest::ServerIntroduction {
-        sender_key: STANDARD.encode(key.public_key.as_bytes()),
-        nonce: STANDARD.encode(nonce.as_bytes()),
-        ciphertext: STANDARD.encode(crypto_box::seal(
-            &message,
-            &nonce,
-            recipient,
-            &key.secret_key,
-        )?),
+        sender_key,
+        nonce,
+        ciphertext,
     })
 }
-
-fn open(key: &KeyPair, envelope: &Envelope) -> Result<Request> {
-    ensure!(
-        envelope.nonce.len() == 32 && envelope.ciphertext.len() <= 16_384,
-        "Invalid envelope"
-    );
-    let sender = public_key(&envelope.sender_key)?;
-    ensure!(sender != key.public_key, "Invalid sender");
-    let nonce = STANDARD
-        .decode(&envelope.nonce)?
-        .try_into()
-        .ok()
-        .context("Invalid nonce")?;
-    let message = crypto_box::open(
-        &STANDARD.decode(&envelope.ciphertext)?,
-        &Nonce::from_bytes_exact(nonce),
-        &sender,
-        &key.secret_key,
-    )?;
-    let payload = message
-        .strip_prefix(header(&sender, &key.public_key).as_slice())
-        .context("Invalid context")?;
-    let request: Request = serde_json::from_slice(payload)?;
+fn open(key: &KeyPair, envelope: &PeerEnvelope) -> Result<Request> {
+    let request: Request = peer_box::open(key, DOMAIN, envelope)?;
     request.validate()?;
     Ok(request)
 }
 
 const FAILED: shares::Fault = ("introduction_failed", "Could not record this introduction");
 pub(super) fn receive(host: &Host, params: Value) -> std::result::Result<Value, shares::Fault> {
-    let envelope: Envelope = serde_json::from_value(params).map_err(|_| shares::INVALID)?;
+    let envelope: PeerEnvelope = serde_json::from_value(params).map_err(|_| shares::INVALID)?;
     let request = open(&host.key, &envelope).map_err(|_| shares::DENIED)?;
     let (name, _) = host
         .store
@@ -215,11 +176,7 @@ pub(super) async fn run(action: Command, mut devices: Devices) -> Result<Value> 
                 .chats()?
                 .info(root_session)
                 .context("Unknown local root chat")?;
-            let env = Store::open_default()?
-                .environments()?
-                .remove(&environment)
-                .context("Unknown environment")?;
-            let offer = Offer::read_environment(&env)?;
+            let env = peer_box::environment(&environment)?;
             let request = Request {
                 request_id,
                 bot,
@@ -232,10 +189,7 @@ pub(super) async fn run(action: Command, mut devices: Devices) -> Result<Value> 
                 &public_key(&env.host_key)?,
                 &request,
             )?;
-            let reply = match env.ssh {
-                Some(alias) => orca_remote::ssh::inspect_via_ssh(&alias, offer, proof).await?,
-                None => orca_remote::inspect(offer, proof).await?,
-            };
+            let reply = peer_box::exchange(env, proof).await?;
             if reply["ok"] != true {
                 let error = match reply["error"]["code"].as_str() {
                     Some("request_conflict") => "Request ID already belongs to different contents",
@@ -270,10 +224,7 @@ pub(super) async fn run(action: Command, mut devices: Devices) -> Result<Value> 
                 .chats()?
                 .bot(bot)
                 .context("Unknown local bot")?;
-            let env = Store::open_default()?
-                .environments()?
-                .remove(&environment)
-                .context("Unknown environment")?;
+            let env = peer_box::environment(&environment)?;
             let key = public_key(&env.host_key)?;
             ensure!(
                 key != devices.identity()?.1.public_key,
@@ -313,12 +264,13 @@ mod tests {
         else {
             unreachable!()
         };
-        let mut envelope = Envelope {
+        let mut envelope = PeerEnvelope {
             sender_key,
             nonce,
             ciphertext,
         };
         assert_eq!(open(&bob, &envelope)?.request_id, request.request_id);
+        assert!(peer_box::open::<Request>(&bob, crate::peer_mail::DOMAIN, &envelope).is_err());
         assert!(open(&other, &envelope).is_err());
         envelope.sender_key = STANDARD.encode(other.public_key.as_bytes());
         assert!(open(&bob, &envelope).is_err());

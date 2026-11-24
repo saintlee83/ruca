@@ -336,3 +336,39 @@ ruca-remote --pairing-file /private/path/runtime.link host-wsl-distros
 `host.wsl.isAvailable` returns a boolean from the Windows system WSL status command. `host.wsl.listDistros` reads the current user's registered distribution names, filtering internal Docker entries. On macOS and Linux the responses are `false` and `[]`. The existing `ruca-remote wsl-list` command reads registrations on the Windows client itself. Mobile credentials and hosts started without the sharing option cannot list these targets.
 
 The paired integration test exercises the four queries, live catalog edits, disabled sharing and mobile credential scope. The Windows registry and status functions also ran under Wine against an isolated Lxss registry and a System32 test executable. That fixture covered distribution filtering, a missing executable, successful and failed status, and timeout. Native WSL service behavior still needs verification on Windows.
+
+## Paired host mail
+
+The sender's operator can deliver a subject and up to 4,096 bytes of UTF-8 text to a bot on another Ruca host. The receiver's operator reads the private inbox and acknowledges messages in order. A conversation uses an existing chat UUID on the sending host. Each message gets a sender-chosen UUID and a receiver-assigned sequence number within that sender, conversation and destination bot.
+
+First save each host's runtime environment on its peer, as described in the introductions section. On the receiving host, authorize the sender for this bot and explicitly enable the mailbox.
+
+```sh
+ruca-host --identity-file host.db introductions allow --environment origin --bot "$BOT"
+ruca-host --identity-file host.db mail allow --environment origin --bot "$BOT"
+ruca-host --identity-file host.db mail grants --bot "$BOT"
+```
+
+On the sending host, retain the conversation and message IDs for retries and receipt lookup. Use `--body-file` to keep the text out of the process argument list.
+
+```sh
+ruca-host --identity-file host.db mail send --environment destination --bot "$BOT" \
+  --conversation "$CHAT" --message-id "$MESSAGE" --subject 'Review notes' --body-file notes.txt
+ruca-host --identity-file host.db mail status --environment destination --bot "$BOT" \
+  --conversation "$CHAT" --message-id "$MESSAGE"
+```
+
+On the receiving host, read the inbox and acknowledge through a sequence that was actually delivered. `inbox` supports `--unacknowledged`, `--before CURSOR` and `--limit 1..200`. Reading the list leaves acknowledgment to the operator.
+
+```sh
+ruca-host --identity-file host.db mail inbox --bot "$BOT" --environment origin --conversation "$CHAT"
+ruca-host --identity-file host.db mail ack --bot "$BOT" --environment origin \
+  --conversation "$CHAT" --through-sequence 1
+ruca-host --identity-file host.db mail revoke --bot "$BOT" --server-key "$ORIGIN_PUBLIC_KEY"
+```
+
+A retry with identical contents returns the existing receipt. Changing the contents for the same message ID fails. Receipts expose the sequence, the acknowledged position and the delivery status. The sender can only look up its own messages for the authorized bot. The receiver can hold 128 unacknowledged messages per sending host and bot. Acknowledging opens space for subsequent deliveries. Inbox contents and acknowledgment positions survive a restart.
+
+Removing either mailbox permission or the underlying introduction allowance stops new deliveries and remote receipt lookups. Restoring an introduction allowance requires a fresh mailbox opt-in. Removing the saved sender environment also stops incoming access. The receiver keeps its local history, including after revocation.
+
+Mail content is stored in the private host identity database. Only the local operator's inbox command reads the text. The protocol authenticates the sending host's stable key with a mail-specific encrypted envelope inside the paired runtime connection. This Rust protocol implements text delivery and through-sequence acknowledgment. Upstream attachments, pull-based agent replies, worker dispatch and lifecycle settlements are separate capabilities. [Upstream peer-mail contract](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/orchestration/orchestration-peer-mail-params.ts)

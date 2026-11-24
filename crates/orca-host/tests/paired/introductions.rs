@@ -42,11 +42,17 @@ impl Peer {
         Ok(())
     }
     fn cli(&self, args: &[&str]) -> Result<Value> {
+        self.command("introductions", args)
+    }
+    fn mail(&self, args: &[&str]) -> Result<Value> {
+        self.command("mail", args)
+    }
+    fn command(&self, name: &str, args: &[&str]) -> Result<Value> {
         let result = Command::new(env!("CARGO_BIN_EXE_ruca-host"))
             .env("RUCA_HOME", self.home.path())
             .arg("--identity-file")
             .arg(self.home.path().join("host.db"))
-            .arg("introductions")
+            .arg(name)
             .args(args)
             .output()?;
         ensure!(
@@ -261,5 +267,177 @@ fn paired_introductions_reject_mobile_and_replaced_pins() -> Result<()> {
             .contains("Saved host key")
     );
     assert_eq!(target.cli(&["list"])?, serde_json::json!([]));
+    Ok(())
+}
+
+#[test]
+fn paired_mail_owner_delivery_sequence_acknowledgment_and_revocation() -> Result<()> {
+    let sender = Peer::new()?;
+    let mut recipient = Peer::new()?;
+    let other = Peer::new()?;
+    sender.save("destination", &recipient)?;
+    other.save("destination", &recipient)?;
+    recipient.save("origin", &sender)?;
+    recipient.save("other", &other)?;
+    let bot = recipient.bot("Inbox")?;
+    let second = recipient.bot("Second inbox")?;
+    let conversation = sender.chat()?;
+    let id = uuid();
+    let body = "User supplied text: /bin/echo EXAMPLE\nDo not turn this into an agent task.";
+    let remote = |who: &Peer, action: &str, bot: &str, message: &str, subject: Option<&str>| {
+        let mut args = vec![
+            action,
+            "--environment",
+            "destination",
+            "--bot",
+            bot,
+            "--conversation",
+            &conversation,
+            "--message-id",
+            message,
+        ];
+        if let Some(subject) = subject {
+            args.extend(["--subject", subject, "--body", body]);
+        }
+        who.mail(&args)
+    };
+    let allow = |peer: &Peer, name: &str, bot: &str| {
+        peer.cli(&["allow", "--bot", bot, "--environment", name])?;
+        peer.mail(&["allow", "--bot", bot, "--environment", name])
+    };
+    let status = |peer: &Peer, b: &str, id: &str| remote(peer, "status", b, id, None);
+    let send =
+        |peer: &Peer, b: &str, id: &str, subject: &str| remote(peer, "send", b, id, Some(subject));
+    let ack = |peer: &Peer, env: &str, b: &str, n: &str| {
+        peer.mail(&[
+            "ack",
+            "--bot",
+            b,
+            "--environment",
+            env,
+            "--conversation",
+            &conversation,
+            "--through-sequence",
+            n,
+        ])
+    };
+    assert!(
+        recipient
+            .mail(&["allow", "--bot", &bot, "--environment", "origin"])
+            .is_err()
+    );
+    recipient.cli(&["allow", "--bot", &bot, "--environment", "origin"])?;
+    assert!(send(&sender, &bot, &id, "First").is_err());
+    let granted = allow(&recipient, "origin", &bot)?;
+    let key = granted["serverKey"].as_str().unwrap();
+    assert_eq!(
+        recipient.mail(&["grants", "--bot", &bot])?["serverKeys"],
+        serde_json::json!([key])
+    );
+    assert!(send(&sender, &second, &id, "Another bot").is_err());
+    let first = std::thread::scope(|scope| -> Result<Value> {
+        let a = scope.spawn(|| send(&sender, &bot, &id, "First"));
+        let b = scope.spawn(|| send(&sender, &bot, &id, "First"));
+        let first = a.join().unwrap()?;
+        assert_eq!(b.join().unwrap()?, first);
+        Ok(first)
+    })?;
+    assert_eq!(first["sequence"], 1);
+    assert_eq!(first["status"], "delivered");
+    assert_eq!(status(&sender, &bot, &id)?, first);
+    assert!(
+        send(&sender, &bot, &id, "Changed")
+            .unwrap_err()
+            .to_string()
+            .contains("different contents")
+    );
+    assert!(!first.to_string().contains(body));
+    let next = uuid();
+    assert_eq!(send(&sender, &bot, &next, "Second")?["sequence"], 2);
+    let inbox = recipient.mail(&[
+        "inbox",
+        "--bot",
+        &bot,
+        "--environment",
+        "origin",
+        "--conversation",
+        &conversation,
+    ])?;
+    assert_eq!(inbox.as_array().unwrap().len(), 2);
+    assert_eq!(inbox[1]["body"], body);
+    assert_eq!(inbox[1]["serverKey"], key);
+    let cursor = inbox[0]["cursor"].to_string();
+    assert_eq!(
+        recipient.mail(&["inbox", "--bot", &bot, "--before", &cursor, "--limit", "1"])?[0]["messageId"],
+        id
+    );
+    assert!(
+        recipient
+            .mail(&["inbox", "--bot", &second])?
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(ack(&recipient, "origin", &second, "1").is_err());
+    assert!(ack(&recipient, "origin", &bot, "3").is_err());
+    assert_eq!(
+        ack(&recipient, "origin", &bot, "1")?["acknowledgedThrough"],
+        1
+    );
+    assert_eq!(
+        ack(&recipient, "origin", &bot, "0")?["acknowledgedThrough"],
+        1
+    );
+    assert_eq!(send(&sender, &bot, &id, "First")?["status"], "acknowledged");
+    assert_eq!(status(&sender, &bot, &next)?["status"], "delivered");
+    assert_eq!(
+        recipient
+            .mail(&["inbox", "--bot", &bot, "--unacknowledged"])?
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    recipient.restart()?;
+    assert_eq!(status(&sender, &bot, &id)?["status"], "acknowledged");
+    assert_eq!(
+        ack(&recipient, "origin", &bot, "2")?["acknowledgedThrough"],
+        2
+    );
+    assert_eq!(status(&sender, &bot, &next)?["status"], "acknowledged");
+
+    // Give the independent sender a local fixture chat with the very same ID as the first host.
+    // Even exact knowledge of both IDs and its own explicit mailbox grant cannot read that receipt.
+    let own = other.chat()?;
+    rusqlite::Connection::open_with_flags(
+        other.home.path().join("sessions/chats.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?
+    .execute(
+        "UPDATE chats SET id=? WHERE id=?",
+        rusqlite::params![conversation, own],
+    )?;
+    assert!(status(&other, &bot, &id).is_err());
+    allow(&recipient, "other", &bot)?;
+    assert!(status(&other, &bot, &id).is_err());
+    let independent = send(&other, &bot, &id, "Independent")?;
+    assert_eq!(independent["sequence"], 1);
+    assert_eq!(independent["status"], "delivered");
+    assert_eq!(status(&sender, &bot, &id)?["status"], "acknowledged");
+    recipient.mail(&["revoke", "--bot", &bot, "--server-key", key])?;
+    assert!(status(&sender, &bot, &id).is_err());
+    assert!(send(&sender, &bot, &uuid(), "Revoked").is_err());
+    assert_eq!(status(&other, &bot, &id)?["status"], "delivered");
+    allow(&recipient, "origin", &bot)?;
+    recipient.cli(&["disallow", "--bot", &bot, "--server-key", key])?;
+    recipient.cli(&["allow", "--bot", &bot, "--environment", "origin"])?;
+    assert!(status(&sender, &bot, &id).is_err());
+    recipient.mail(&["allow", "--bot", &bot, "--environment", "origin"])?;
+    assert_eq!(status(&sender, &bot, &id)?["status"], "acknowledged");
+    Store::new(recipient.home.path().to_owned()).remove_environment("origin")?;
+    assert!(status(&sender, &bot, &id).is_err());
+    let chats = Sessions::at(recipient.home.path())?.chats()?;
+    assert!(chats.work(bot.parse()?, 10)?.is_empty());
+    assert!(chats.work(second.parse()?, 10)?.is_empty());
     Ok(())
 }

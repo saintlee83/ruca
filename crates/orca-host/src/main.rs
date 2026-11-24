@@ -6,6 +6,8 @@ mod files;
 mod git_inspection;
 mod hosted_account;
 mod introductions;
+mod peer_box;
+mod peer_mail;
 mod relay;
 mod shares;
 mod terminal_stream;
@@ -114,6 +116,11 @@ enum Action {
     Introductions {
         #[command(subcommand)]
         command: introductions::Command,
+    },
+    /// Send user-authored mail between paired hosts and acknowledge local inbox entries.
+    Mail {
+        #[command(subcommand)]
+        command: peer_mail::Command,
     },
     /// Sign in to an operator-selected organizational OIDC issuer.
     Auth {
@@ -373,11 +380,18 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 .map_err(|_| ("relay_unavailable", "Relay credential operation failed"))
         } else {
             tokio::task::spawn_blocking(move || {
-                if method == "pairedServerAsks.introduce" {
+                if matches!(
+                    method.as_str(),
+                    "pairedServerAsks.introduce" | "ruca.peerMail"
+                ) {
                     if caller.is_some() || !worker.persistent_identity {
                         return Err(shares::DENIED);
                     }
-                    return introductions::receive(&worker, params);
+                    return if method == "ruca.peerMail" {
+                        peer_mail::receive(&worker, params)
+                    } else {
+                        introductions::receive(&worker, params)
+                    };
                 }
                 if method == "pairing.exchangeTicket" {
                     let id = caller
@@ -681,6 +695,10 @@ async fn main() -> Result<()> {
                     serde_json::to_string_pretty(&introductions::run(command, devices).await?)?
                 );
             }
+            Action::Mail { command } => println!(
+                "{}",
+                serde_json::to_string_pretty(&peer_mail::run(command, devices).await?)?
+            ),
             Action::Auth { command } => hosted_account::run(command, devices).await?,
             Action::Devices => println!("{}", serde_json::to_string_pretty(&devices.list()?)?),
             Action::Revoke { device_id } => devices.revoke(&device_id)?,
