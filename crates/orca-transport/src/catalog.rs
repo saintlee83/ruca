@@ -20,6 +20,7 @@ impl Query {
 
 use serde_json::Value;
 
+pub const GIT_REVERT_CONFLICT: &str = "git.conflict-operation.revert.v1";
 pub const SEARCH_CANONICAL_REFS: &str = "repo.search-canonical-refs.v1";
 pub const SEARCH_QUALIFIED_REFS: &str = "repo.search-qualified-refs.v1";
 /// An explicit checkout hook preview that keeps approvals and scripts inert.

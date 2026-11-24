@@ -35,7 +35,7 @@ async fn accept_request(
     let hash = channel.transcript_hash_base64();
     assert_eq!(
         auth,
-        json!({"v":2,"type":"e2ee_auth","transcriptHashB64":hash,"deviceToken":"test-only","clientCapabilities":["caller.orca-cli.v1","repo.search-qualified-refs.v1","repo.search-canonical-refs.v1"]})
+        json!({"v":2,"type":"e2ee_auth","transcriptHashB64":hash,"deviceToken":"test-only","clientCapabilities":["caller.orca-cli.v1","repo.search-qualified-refs.v1","repo.search-canonical-refs.v1","git.conflict-operation.revert.v1"]})
     );
     let ok = json!({"v":2,"type":"e2ee_authenticated","transcriptHashB64":hash});
     ws.send(Message::text(channel.seal_text(&ok.to_string())?))

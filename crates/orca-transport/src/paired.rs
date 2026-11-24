@@ -304,7 +304,8 @@ impl Session {
             auth["clientCapabilities"] = json!([
                 "caller.orca-cli.v1",
                 crate::catalog::SEARCH_QUALIFIED_REFS,
-                crate::catalog::SEARCH_CANONICAL_REFS
+                crate::catalog::SEARCH_CANONICAL_REFS,
+                crate::catalog::GIT_REVERT_CONFLICT
             ]);
         }
         self.seal_text(&Zeroizing::new(auth.to_string()))

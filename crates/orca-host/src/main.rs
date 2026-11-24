@@ -496,17 +496,40 @@ async fn send(ws: &mut Socket, channel: &mut Session, value: Value) -> Result<()
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct ClientCapabilities {
+    ref_selectors: repo_settings::SelectorForm,
+    revert_conflict: bool,
+}
+impl ClientCapabilities {
+    fn read(auth: &Value) -> Self {
+        let caps = &auth["clientCapabilities"];
+        Self {
+            ref_selectors: repo_settings::SelectorForm::from_capabilities(caps),
+            revert_conflict: caps.as_array().is_some_and(|xs| {
+                xs.iter()
+                    .any(|v| v == orca_transport::catalog::GIT_REVERT_CONFLICT)
+            }),
+        }
+    }
+    fn git_result(self, method: &str, mut reply: Value) -> Value {
+        if !self.revert_conflict {
+            match method {
+                "git.conflictOperation" if reply == "revert" => return json!("unknown"),
+                "git.status" | "git.submoduleStatus" if reply["conflictOperation"] == "revert" => {
+                    reply["conflictOperation"] = "unknown".into()
+                }
+                _ => (),
+            }
+        }
+        reply
+    }
+}
 async fn authenticate(
     mut ws: Socket,
     host: &Host,
     basis: Option<&relay::Basis>,
-) -> Result<(
-    Socket,
-    Session,
-    String,
-    Option<String>,
-    repo_settings::SelectorForm,
-)> {
+) -> Result<(Socket, Session, String, Option<String>, ClientCapabilities)> {
     let transport = match basis {
         Some(b) => Transport::Relay(
             b.control.endpoint["relayHostId"]
@@ -553,8 +576,7 @@ async fn authenticate(
         json!({"type":"e2ee_authenticated","v":2,"transcriptHashB64":hash}),
     )
     .await?;
-    let refs = repo_settings::SelectorForm::from_capabilities(&auth["clientCapabilities"]);
-    Ok((ws, channel, token, device, refs))
+    Ok((ws, channel, token, device, ClientCapabilities::read(&auth)))
 }
 
 async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
@@ -580,7 +602,7 @@ async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
     serve_socket(ws, host, None).await
 }
 async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) -> Result<()> {
-    let (mut ws, mut channel, token, device, ref_selectors) = timeout(
+    let (mut ws, mut channel, token, device, capabilities) = timeout(
         Duration::from_secs(10),
         authenticate(ws, &host, basis.as_ref()),
     )
@@ -1053,9 +1075,11 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if caller.is_some() {
                         return Err(shares::DENIED);
                     }
-                    return worker
-                        .repo_refs
-                        .search_refs(&worker.store, &params, ref_selectors);
+                    return worker.repo_refs.search_refs(
+                        &worker.store,
+                        &params,
+                        capabilities.ref_selectors,
+                    );
                 }
                 if matches!(
                     method.as_str(),
@@ -1158,13 +1182,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if caller.is_some() {
                         return Err(shares::DENIED);
                     }
-                    return worker.git.query(
+                    let reply = worker.git.query(
                         &worker.store,
                         &method,
                         &params,
                         [&worker.files, &worker.edits],
                         &worker.search_grants,
-                    );
+                    )?;
+                    return Ok(capabilities.git_result(&method, reply));
                 }
                 if method == "worktree.detectedList" {
                     if caller.is_some() {
