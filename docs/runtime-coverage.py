@@ -41,7 +41,7 @@ EVIDENCE = {
     "wake": "crates/orca-connector-wake/tests/protocol.rs", "push": "crates/orca-push-gateway/README.md",
     "update": "crates/orca-update/tests/releases.rs", "build": "BUILD.md",
     "managed": "crates/orca-update/tests/managed.rs", "catalog-migration": "docs/legacy-migration.md",
-    "git-activity": "crates/orca-cli/tests/git_remote.rs", "gh-attachment": "crates/orca-workspace/src/github/attachments.rs",
+    "git-activity": "crates/orca-cli/tests/git_remote.rs", "targets": "crates/orca-host/tests/paired/host_targets.rs", "gh-attachment": "crates/orca-workspace/src/github/attachments.rs",
     "desktop": "crates/orca-desktop/src/main.rs", "browser": "crates/orca-desktop/src/browser.rs",
     "mobile": "crates/orca-mobile/README.md", "web": "crates/orca-web/README.md",
     "usage": "crates/orca-sessions/src/main.rs",
@@ -104,7 +104,7 @@ HP|Linear 이슈·프로젝트 생성, 관계·링크·사용자 정의 뷰 관�
 HP|Jira 이슈·필드·전환·담당자·우선순위·댓글 관리|jira:addIssueComment,createIssue,getIssue,issueComments,listAssignableUsers,listCreateFields,listIssueTypes,listIssues,listPriorities,listProjects,listTransitions,searchIssues,updateIssue|jira,accounts|테넌트를 검증한 환경 기반 CLI를 제공한다. 지원하는 업데이트 필드와 조회 형태에 제한이 있다.
 HP|Jira 첨부 이미지·스트리밍·즐겨찾기·AI 요약|jira:attachmentImage,*GenerateIssueSummary,generateIssueSummary,getIssueStream,issueCommentsStream,listFavouriteFilters|jira,accounts|즐겨찾기 필터 및 이슈에 속한 첨부 목록을 조회하고, 크기와 이미지 형식을 확인해 이미지를 내려받는다. 스트리밍과 AI 요약이 남아 있다.
 HP|외부 서비스 인증 진단·대상 선택과 OAuth 연동|gitlab:diagnoseAuth jira:connect,disconnect,selectSite,testConnection linear:connect,disconnect,selectWorkspace,testConnection|accounts,jira,linear|선택된 네 서비스 계정으로 연결을 실제 요청해 확인할 수 있다. 대화형 OAuth 교환·갱신이 남아 있다.
-HP|Git 일괄 스테이징과 작업 중 상태 조회|git:bulkStage,bulkUnstage,conflictOperation,mutationInFlight|git,git-activity|지정 경로들을 함께 스테이징·해제하고 로컬·페어링·SSH에서 워크트리별 Git 변경 진행 여부와 실제 병합·리베이스·체리픽·되돌리기 충돌을 조회한다. 원본의 scope 기반 일괄 선택과 원격 쓰기는 남아 있다.
+HP|Git 일괄 스테이징과 작업 중 상태 조회|git:bulkStage,bulkUnstage,conflictOperation,mutationInFlight|git,git-activity|지정 경로들을 함께 스테이징·해제하고 로컬·페어링·SSH에서 워크트리별 Git 변경 진행 여부와 실제 병합·리베이스·체리픽·되돌리기 충돌을 조회한다. 로컬에서는 파일 목록 없이 추적 파일 또는 전체 변경을 Git 인덱스에 적용한다. 원격 스테이징과 원본 공유 링크 제외 설정은 남아 있다.
 HY|커밋·파일의 호스팅 서비스 URL 만들기|git:remoteCommitUrl,remoteFileUrl|git-remote,git|원본이 지원하는 공개 GitHub·GitLab·Bitbucket에서 고정 커밋과 파일·줄 범위 링크를 만든다. HTTPS·SSH 별칭·SCP·단축 이름·Git 주소의 15개 입력에서 커밋·파일 결과 30개가 기준 구현과 일치했다. 체크아웃을 벗어난 경로는 거부한다.
 HP|GitHub 보조 조회와 첨부 업로드|github:listAssignableUsers,listLabels,prFileContents,prForBranch,rateLimit,uploadAttachment|github,gh-attachment|담당자·라벨·할당량, 브랜치별 PR과 원격 파일을 조회한다. 선택한 GitHub.com 저장소에 최대 10 MiB의 이미지 파일을 올리는 소유자 CLI가 있다. 실제 계정 업로드와 기업 전용 도메인·모바일 청크 연동은 미검증이다.
 HP|호스팅 서비스 통합 작업 항목 목록과 리포지터리 식별|github:countWorkItems,listWorkItems,repoSlug,repoUpstream,workItem,workItemByOwnerRepo,workItemDetails gitlab:listWorkItems|github,gitlab|선택한 GitHub 저장소·GitLab 프로젝트의 이슈와 리뷰를 함께 검색·집계하고 유형별로 조회한다. 서비스 간 집계, 전체 원본 쿼리 문법과 자동 upstream 대체가 남아 있다.
@@ -131,7 +131,7 @@ HP|오케스트레이션 승인 게이트·질의·응답|orchestration:approval
 HP|봇 그룹·토론 스레드와 작업 항목 보드 관리|bots:groups.*,items.*|session,items|로컬 그룹·멤버·토론 스레드와 답장, 태스크 보드의 상태·링크·스누즈를 관리한다. 호스트 간 토론과 첨부는 남아 있다.
 HP|봇 기억 편집·되돌리기와 공유 발행|bots:memory.*,share.*|session,memory|봇 기억을 추가·수정·삭제하고 개정 이력을 조회·복원한다. 작업 실행의 프롬프트에 적용한다. 외부 공유 검토·발행은 남아 있다.
 HP|봇 도구 카탈로그·Composio 연결·로그인|bots:tools.*,composio.*|composio,cli|툴킷·도구 검색, 사용자별 비공개 연결 조회·호스팅 로그인 링크·연결 해제와 봇·사용자별 도구 선택을 제공한다. 실제 OAuth 승인, 제공자 토큰 철회와 선택한 도구 실행은 남아 있다.
-HN|조직 내 봇 채택·외부 기본 봇과 계정 권한 관리|bots:slack.*,github.*,linear.*,connect.*,access.*|hooks,session|서명 이벤트 수신은 가능하다. Slack 앱 이양·GitHub/Linear 기본 봇·초대 권한 운영은 없다.
+HP|조직 내 봇 채택·외부 기본 봇과 계정 권한 관리|bots:slack.*,github.*,linear.*,connect.*,access.*|hooks,session|GitHub 조직·설치·저장소와 Linear 조직·팀에 등록된 봇 및 트리거를 연결해 서명된 이벤트를 받는다. 재전송을 중복 처리하지 않고 연결을 철회하면 해당 범위의 대기 작업을 취소한다. Slack 앱 이양·공급자 OAuth·멤버 초대는 남아 있다.
 HP|Google Workspace에서 메일·일정·문서·시트·Drive 관리|google:* bots:googleSetup.*|google,cli|환경에 지정한 액세스 토큰으로 Gmail·Calendar·Drive·Docs·Sheets·연락처를 다루는 CLI가 있다. 원본의 전체 작업·대화형 OAuth·계정 갱신과 실제 테넌트 검증이 남아 있다.
 HP|외부 커넥터로 회신·반응·Slack 미러 전송|connector:*|wake,hooks|로컬 소유자는 등록된 Slack 트리거의 내부 스레드에 답글을 보내거나 반응을 추가한다. Slack 미러, 다른 커넥터 발신과 실제 테넌트 검증이 남아 있다.
 HP|웹훅 수신과 트리거 운영|webhooks:*|hooks,events|세 서비스의 서명 이벤트를 사전 등록 작업으로 전달한다. 원본 사용자 웹훅 카드·호출 기록·비밀 회전 API는 남아 있다.
@@ -146,7 +146,7 @@ SP|터미널 탭·색상·모드·패널 식별과 복원|terminal:clearBuffer,c
 SU|실행 중 터미널의 에이전트·프로세스·Claude 뷰 식별|terminal:agentId,agentStatus,createAgentSession,ensureAgentSession,inferCodexQuestionSkip,inspectProcess,isRunningAgent,readKittyFile,subscribeClaudeAgentViews,viewClaudeAgent agentHooks:* orcad:terminalCensus|ag,pty|Rust는 자체 PTY를 관리한다. 원본 에이전트 감지·후킹·뷰의 개별 의미 대응은 미확인이다.
 # 호스트·개발 도구·배포
 HP|호스트 상태와 암호화된 페어링·릴레이 자격 연결|status:get pairing:*|paired,relayed,edge|초대·기기 키·자격 철회·릴레이 연결을 제공한다. 모든 등록·위임 모바일 동기화 메서드는 처리하지 않는다.
-HP|SSH 대상 선택과 WSL 게스트 접근|ssh:* host:wsl.listDistros,wsl.isAvailable|host,paired,cli|저장된 이름으로 직접·OpenSSH 환경을 선택하고 고정 호스트 키 확인, 연결 설정 수정, WSL 게스트 연결을 수행한다. 터미널 출력 스트림은 연결이 끊기면 지정한 횟수 안에서 다시 인증하고 새 화면을 받는다. 보존된 PTY 출력은 바이트 위치에서 재개해 SSH 단절 중 출력도 복구한다. 보존 기간이 지난 위치는 오류로 알린다. WSL 자동 준비와 전체 대상 설정 화면이 남아 있다.
+HP|SSH 대상 선택과 WSL 게스트 접근|ssh:* host:wsl.listDistros,wsl.isAvailable|host,targets,cli|저장된 이름으로 직접·OpenSSH 환경을 선택하고 고정 호스트 키 확인, 연결 설정 수정, WSL 게스트 연결을 수행한다. 터미널 출력 스트림은 연결이 끊기면 지정한 횟수 안에서 다시 인증하고 새 화면을 받는다. 보존된 PTY 출력은 바이트 위치에서 재개해 SSH 단절 중 출력도 복구한다. 보존 기간이 지난 위치는 오류로 알린다. 별도 권한을 받은 데스크톱은 등록 SSH 대상 목록과 WSL 가용성·배포판을 조회한다. WSL 자동 준비와 실제 Windows WSL 서비스 검증이 남아 있다.
 HP|관리 런타임·서버 설치·업데이트·복구와 레시피 VM 깨우기|managedRuntime:* managedServer:* runtimeEnvironment:*|managed,build|지정한 게시자의 서명을 확인해 현재 플랫폼의 백엔드 10종을 설치·검사·업데이트·롤백하고 손상된 설치를 복구한다. 관리 서버의 상시 감독, 원격 업데이트와 레시피 VM 준비는 남아 있다.
 HP|기존 orcad 카탈로그·블롭·스냅샷의 트랜잭션 이전|orcad:migration.*|profiles,catalog-migration|원본 v1 이전 요청을 기록한 파일의 청크·매니페스트·해시를 검사해 등록된 프로젝트·그룹·활성 폴더를 한 번만 반영하고 블롭·스냅샷을 보관한다. 진행 중인 원본 호스트와의 라이브 이전, 보관 기록의 실행 상태 복원은 남아 있다.
 HP|서버 간 사용자 승인 요청과 허용 목록|pairedServerAsks:*|host,introductions|서로 키를 등록한 두 ruca 호스트는 봇·송신 세션을 지정해 소개를 주고받는다. 수신자는 한 번 승인·거절·봇별 허용과 철회를 저장한다. 원본 서버와의 요청 형식 호환성은 미검증이다.
@@ -200,7 +200,7 @@ HY|릴레이 디렉터의 셀 배정·자격 조회와 드레인|@cloud/apps/rel
 HY|정지한 셀을 펜싱하고 자격 증명과 배정을 이전|@cloud/apps/relay-fence-broker/src|fence,edge|오프라인 셀 퇴역 영수증과 승인을 사용한다. 활성 연결의 생존 이전과 분리된 작업이다.
 HY|독립 푸시 큐와 머신 깨우기 서비스 운용|@cloud/apps/push/src @cloud/apps/connector-wake/src|push,wake|APNs·FCM 큐, 머신 소켓과 서명된 게시자 경로를 제공한다. 실제 클라우드 계정 접근은 검증 조건 밖이다.
 HP|운영 중인 셀에서 코호트별 호스트를 점진적으로 드레인|@cloud/apps/relay/src/edge-relay-evacuation.ts|edge,fence|관리 셀에서 선택한 호스트들의 새 연결을 함께 차단하고 기존 연결 수를 조회하거나 다시 열 수 있다. 기존 연결과 초대는 유지하고 셀을 재시작해도 차단 상태가 남는다. 다른 셀로 배정·자격을 이동할 때는 원본 셀의 정지와 펜싱이 필요하다.
-HN|PostgreSQL을 사용하는 다중 인스턴스 릴레이 운영|@cloud/README.md @cloud/apps/relay/src/database/database.ts|edge|원본은 운영 PostgreSQL을 문서화한다. Rust는 단일 프로세스 소유 SQLite·정적 셀 목록을 사용한다. 자동 리전 장애 전환의 동등성은 검증하지 않았다.
+HP|PostgreSQL을 사용하는 다중 인스턴스 릴레이 운영|@cloud/README.md @cloud/apps/relay/src/database/database.ts|edge|여러 디렉터가 PostgreSQL의 동일한 호스트 소유자·셀 배정을 사용한다. PostgreSQL 17에서 동시 최초 배정, 두 디렉터의 실제 초대·자격 조회, 재시작과 다른 클러스터 거부를 검증했다. 셀의 소켓·자격은 해당 셀에 있고 데이터베이스 기반 셀 이전과 자동 리전 장애 전환은 남아 있다.
 HN|관리 클라우드의 인프라 제어·배포|@cloud/apps/relay-fence-broker/src/google-metadata.ts @cloud/apps/relay-edge/wrangler.jsonc|fence,build|자체 호스팅 바이너리·컨테이너가 있다. 관리형 GCE·Cloudflare 리소스를 만드는 전체 운영 절차가 남아 있다.
 """
 
