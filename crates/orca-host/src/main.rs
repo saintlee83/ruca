@@ -138,6 +138,9 @@ struct Args {
     /// Permit desktop runtime credentials to list checks, commit statuses and approval blockers for this GitHub project.
     #[arg(long, value_name = "PROJECT")]
     share_github_checks: Vec<PathBuf>,
+    /// Permit desktop credentials to read PR merge queue status for this GitHub project.
+    #[arg(long, value_name = "PROJECT")]
+    share_github_merge_queue: Vec<PathBuf>,
     /// Share the private and shared issue command text for this registered primary project.
     #[arg(long, value_name = "PROJECT")]
     share_issue_command: Vec<PathBuf>,
@@ -286,6 +289,7 @@ struct Host {
     repo_refs: repo_settings::Grants,
     github_check_details: repo_settings::github::CheckGrants,
     github_checks: repo_settings::github::CheckGrants,
+    github_merge_queue: repo_settings::github::CheckGrants,
     issue_commands: repo_settings::Grants,
     issue_edits: repo_settings::Grants,
     receive_chat_attachments: Vec<uuid::Uuid>,
@@ -807,14 +811,17 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return scheduler_state(&worker.store, resume);
                 }
-                if matches!(method.as_str(), "github.prCheckDetails" | "github.prChecks") {
+                if matches!(
+                    method.as_str(),
+                    "github.prCheckDetails" | "github.prChecks" | "github.prMergeQueueStatus"
+                ) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
                     }
-                    let grants = if method == "github.prChecks" {
-                        &worker.github_checks
-                    } else {
-                        &worker.github_check_details
+                    let grants = match method.as_str() {
+                        "github.prChecks" => &worker.github_checks,
+                        "github.prMergeQueueStatus" => &worker.github_merge_queue,
+                        _ => &worker.github_check_details,
                     };
                     return grants.query(&worker.store, &method, &params);
                 }
@@ -1142,6 +1149,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!(orca_transport::catalog::SOURCE_HOOKS));
                     }
+                    if worker.github_merge_queue.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("github.prMergeQueueStatus.v1"));
+                    }
                     if worker.github_checks.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -1448,6 +1461,11 @@ async fn serve_host(
         hook_sources.only_git(),
         "Choose a registered primary Git checkout to share hook sources"
     );
+    let github_merge_queue = repo_settings::github::CheckGrants::open(
+        &store,
+        &args.share_github_merge_queue,
+        credentials,
+    )?;
     let github_checks =
         repo_settings::github::CheckGrants::open(&store, &args.share_github_checks, credentials)?;
     let github_check_details = repo_settings::github::CheckGrants::open(
@@ -1508,6 +1526,7 @@ async fn serve_host(
         hook_sources,
         repo_refs,
         github_check_details,
+        github_merge_queue,
         github_checks,
         issue_commands,
         issue_edits,

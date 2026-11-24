@@ -1,5 +1,6 @@
 pub mod attachments;
 pub mod checks;
+pub use checks::merge_queue;
 pub mod issues;
 pub mod lookup;
 pub mod manage;

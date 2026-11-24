@@ -209,6 +209,12 @@ pub enum RuntimeRequest {
         selector: String,
         name: String,
     },
+    GithubPrMergeQueue {
+        selector: String,
+        number: u64,
+        sha: Option<String>,
+        pr_repo: Option<Value>,
+    },
     GithubPrChecks {
         selector: String,
         number: u64,
@@ -605,7 +611,9 @@ impl RuntimeRequest {
         Duration::from_secs(
             if matches!(
                 self,
-                Self::GithubPrCheckDetails { .. } | Self::GithubPrChecks { .. }
+                Self::GithubPrCheckDetails { .. }
+                    | Self::GithubPrChecks { .. }
+                    | Self::GithubPrMergeQueue { .. }
             ) {
                 30
             } else {
@@ -781,6 +789,21 @@ impl RuntimeRequest {
                 "repo.setBaseRef",
                 Some(serde_json::json!({"repo":selector,"ref":name})),
             ),
+            Self::GithubPrMergeQueue {
+                selector,
+                number,
+                sha,
+                pr_repo,
+            } => {
+                let mut p = serde_json::json!({"repo":selector,"prNumber":number});
+                if let Some(s) = sha {
+                    p["headSha"] = s.into();
+                }
+                if let Some(r) = pr_repo {
+                    p["prRepo"] = r;
+                }
+                ("github.prMergeQueueStatus", Some(p))
+            }
             Self::GithubPrChecks {
                 selector,
                 number,

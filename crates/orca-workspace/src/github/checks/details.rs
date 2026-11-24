@@ -120,6 +120,30 @@ impl<'a> Api<'a> {
     pub(super) fn json(&self, path: &str) -> io::Result<Value> {
         json_response(self.response(path)?)
     }
+    pub(super) fn require_account(&self) -> io::Result<&str> {
+        self.token.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Select a GitHub account token for this GraphQL query",
+            )
+        })
+    }
+    pub(super) fn queue_query(&self, variables: Value) -> io::Result<Value> {
+        let origin = self
+            .base
+            .rsplit_once("/repos/")
+            .ok_or_else(|| invalid("Invalid API repository URL"))?
+            .0;
+        let graph = if let Some(host) = origin.strip_suffix("/api/v3") {
+            format!("{host}/api/graphql")
+        } else {
+            format!("{origin}/graphql")
+        };
+        let reply = api_request(&self.client, Method::POST, &graph, "application/vnd.github+json", Some(self.require_account()?))
+            .json(&json!({"operationName":"RucaMergeQueue","query":super::merge_queue::QUERY,"variables":variables}))
+            .timeout(self.remaining()?).send().map_err(|error| if error.is_timeout(){deadline_error()}else{io::Error::other("Could not read GitHub merge queue")})?;
+        crate::github::manage::graph_data(json_response(reply)?)
+    }
     pub(super) fn head(&self, number: u64) -> io::Result<String> {
         let pr = self.json(&format!("/pulls/{number}"))?;
         if id(&pr["number"]) != Some(number) {
@@ -335,6 +359,9 @@ impl RuntimeBinding {
     }
     pub fn read(&self, s: RunSelection<'_>) -> io::Result<Value> {
         self.with_api(|api| run_details(api, s, None))
+    }
+    pub fn merge_queue(&self, number: u64, head: Option<&str>) -> io::Result<Value> {
+        self.with_api(|api| super::merge_queue::read_at(api, number, head))
     }
     pub fn list(&self, number: u64, head: Option<&str>) -> io::Result<Value> {
         self.with_api(|api| {

@@ -2,6 +2,7 @@
 pub mod details;
 mod instance;
 mod list;
+pub mod merge_queue;
 mod rerun;
 use super::{PullAction, check_commit, invalid, read_json, repository_url, request, token};
 pub use rerun::rerun;

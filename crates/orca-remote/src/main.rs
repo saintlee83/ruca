@@ -382,6 +382,17 @@ enum Action {
         #[arg(value_name = "REF")]
         name: String,
     },
+    /// Read queue policy and membership for a PR in an approved GitHub project.
+    GithubPrMergeQueue {
+        #[arg(long)]
+        repo: String,
+        #[arg(long, value_parser=clap::value_parser!(u64).range(1..=2_147_483_647))]
+        pr_number: u64,
+        #[arg(long, alias = "commit")]
+        head_sha: Option<String>,
+        #[arg(long)]
+        pr_repo: Option<String>,
+    },
     /// List an approved GitHub project's checks for the current head of a pull request.
     GithubPrChecks {
         #[arg(long)]
@@ -1174,6 +1185,17 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::RepoSetBaseRef { repo, name } => RuntimeRequest::RepoSetBaseRef {
             selector: repo,
             name,
+        },
+        Action::GithubPrMergeQueue {
+            repo,
+            pr_number,
+            head_sha,
+            pr_repo,
+        } => RuntimeRequest::GithubPrMergeQueue {
+            selector: repo,
+            number: pr_number,
+            sha: head_sha,
+            pr_repo: github_target(pr_repo.as_deref())?,
         },
         Action::GithubPrChecks {
             repo,

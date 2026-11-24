@@ -112,6 +112,26 @@ impl CheckGrants {
                 .transpose()
         };
         let response = match method {
+            "github.prMergeQueueStatus" => {
+                if params.as_object().is_none_or(|o| {
+                    o.keys()
+                        .any(|k| !matches!(k.as_str(), "repo" | "prNumber" | "headSha" | "prRepo"))
+                }) {
+                    return Err(INVALID);
+                }
+                let pr = number("prNumber")?
+                    .filter(|n| *n <= i32::MAX as u64)
+                    .ok_or(INVALID)?;
+                let head = params
+                    .get("headSha")
+                    .map(|v| {
+                        v.as_str()
+                            .filter(|s| orca_workspace::github::checks::valid_check_head(s))
+                            .ok_or(INVALID)
+                    })
+                    .transpose()?;
+                pinned.merge_queue(pr, head)
+            }
             "github.prChecks" => {
                 for k in ["noCache", "userRefresh"] {
                     if params.get(k).is_some_and(|v| !v.is_boolean()) {
@@ -134,7 +154,12 @@ impl CheckGrants {
         }
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::TimedOut {
-                ("github_timeout", "Timed out reading GitHub checks")
+                ("github_timeout", "Timed out reading GitHub data")
+            } else if method == "github.prMergeQueueStatus" {
+                (
+                    "github_queue_unavailable",
+                    "Could not read the selected pull request merge queue",
+                )
             } else {
                 (
                     "github_check_unavailable",

@@ -36,6 +36,12 @@ enum Action {
         #[arg(long)]
         commit: Option<String>,
     },
+    /// Read queue policy, membership, position and state for this PR and its base branch.
+    MergeQueue {
+        number: u64,
+        #[arg(long)]
+        commit: Option<String>,
+    },
     /// Inspect one check or workflow on this PR head, including annotations and failed job excerpts.
     CheckDetails {
         number: u64,
@@ -441,6 +447,12 @@ impl Pull {
                             commit: commit.as_deref(),
                         },
                     )?,
+                );
+            }
+            Action::MergeQueue { number, commit } => {
+                return display(
+                    "mergeQueue",
+                    github::merge_queue::read(path, number, commit.as_deref())?,
                 );
             }
             Action::CheckDetails {

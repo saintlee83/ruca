@@ -155,6 +155,10 @@ pub(super) fn graph_operation(
         Some(json!({"query":query,"variables":variables,"operationName":operation})),
         token,
     )?)?;
+    graph_data(reply)
+}
+
+pub(super) fn graph_data(reply: Value) -> io::Result<Value> {
     if reply
         .get("errors")
         .is_some_and(|errors| errors.as_array().is_none_or(|e| !e.is_empty()))
