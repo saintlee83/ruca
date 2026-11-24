@@ -4192,6 +4192,7 @@ dependencies = [
  "orca-transport",
  "orca-workspace",
  "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

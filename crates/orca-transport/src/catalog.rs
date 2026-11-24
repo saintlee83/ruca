@@ -212,3 +212,8 @@ mod tests {
         assert_eq!((total, partial), (2, true));
     }
 }
+
+/// Connection-scoped creation of a new binary file with an end-to-end digest.
+pub const UPLOAD_NEW: &str = "files.upload.new.v1";
+pub const UPLOAD_CHUNK_BYTES: usize = 384 * 1024;
+pub const UPLOAD_MAX_BYTES: u64 = 50 * 1024 * 1024;

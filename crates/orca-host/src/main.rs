@@ -91,6 +91,9 @@ struct Args {
     /// Allow runtime clients to copy or rename regular files within this active worktree.
     #[arg(long, value_name = "WORKTREE")]
     transfer_files: Vec<PathBuf>,
+    /// Permit a paired runtime to upload new binary files into this registered worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    upload_files: Vec<PathBuf>,
     /// Share read-only terminal output for this active worktree. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_terminals: Vec<PathBuf>,
@@ -165,6 +168,9 @@ struct Host {
     git: git_inspection::Grants,
     edits: shares::Shares,
     creates: shares::Shares,
+    uploads: shares::Shares,
+    upload_protected: Vec<same_file::Handle>,
+    upload_slots: Arc<Semaphore>,
     transfers: shares::Shares,
     transfer_protected: Vec<same_file::Handle>,
     create_protected: Vec<same_file::Handle>,
@@ -292,7 +298,7 @@ async fn authenticate(
 
 async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
     // A 128 KiB UTF-8 edit can expand sixfold in JSON and again under base64 encryption.
-    let limit = if host.edits.is_empty() {
+    let limit = if host.edits.is_empty() && host.uploads.is_empty() {
         SMALL_FRAME
     } else {
         EDIT_FRAME
@@ -313,16 +319,21 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         authenticate(ws, &host, basis.as_ref()),
     )
     .await??;
-    let limit =
-        if device.is_none() && (!host.edits.is_empty() || !host.terminal_controls.is_empty()) {
-            EDIT_FRAME
-        } else {
-            SMALL_FRAME
-        };
+    let limit = if device.is_none()
+        && (!host.edits.is_empty()
+            || !host.terminal_controls.is_empty()
+            || !host.uploads.is_empty())
+    {
+        EDIT_FRAME
+    } else {
+        SMALL_FRAME
+    };
+    let mut upload = files::upload::Session::default();
     let mut streams = terminal_stream::Streams::default();
     let mut tick = tokio::time::interval(Duration::from_millis(120));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
+        upload.expire();
         let frame = if streams.active() {
             tokio::select! {
                 frame = receive(&mut ws, limit) => frame?,
@@ -363,6 +374,21 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         let worker = Arc::clone(&host);
         let caller = device.clone();
         let answer = if matches!(
+            method.as_str(),
+            "files.saveBegin" | "files.saveChunk" | "files.saveCommit" | "files.saveAbort"
+        ) {
+            if caller.is_some() || worker.uploads.is_empty() {
+                Err(shares::DENIED)
+            } else {
+                let (state, result) = tokio::task::spawn_blocking(move || {
+                    let result = upload.request(&worker, &method, &params);
+                    (upload, result)
+                })
+                .await?;
+                upload = state;
+                result
+            }
+        } else if matches!(
             method.as_str(),
             "terminal.subscribe" | "terminal.subscribeBytes" | "terminal.unsubscribe"
         ) {
@@ -673,6 +699,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("files.search.v1"));
                     }
+                    if !worker.uploads.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::UPLOAD_NEW));
+                    }
                     if !worker.transfers.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -799,6 +831,7 @@ async fn main() -> Result<()> {
     let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;
     let git = git_inspection::Grants::open(&store, &args.share_git)?;
     let edits = shares::Shares::open(&store, &args.edit_files)?;
+    let uploads = shares::Shares::open(&store, &args.upload_files)?;
     let transfers = shares::Shares::open(&store, &args.transfer_files)?;
     let creates = shares::Shares::open(&store, &args.create_files)?;
     let binary_files = shares::Shares::open(&store, &args.share_binary_files)?;
@@ -809,6 +842,7 @@ async fn main() -> Result<()> {
         args.relay_token_file.as_deref(),
     ];
     files::validate_edits(&edits.0, &store, credentials)?;
+    let upload_protected = files::validate_edits(&uploads.0, &store, credentials)?;
     let transfer_protected = files::validate_edits(&transfers.0, &store, credentials)?;
     let create_protected = files::validate_edits(&creates.0, &store, credentials)?;
     let binary_protected = files::validate_edits(&binary_files.0, &store, credentials)?;
@@ -830,6 +864,9 @@ async fn main() -> Result<()> {
         git,
         edits,
         creates,
+        uploads,
+        upload_protected,
+        upload_slots: Arc::new(Semaphore::new(8)),
         transfers,
         transfer_protected,
         create_protected,

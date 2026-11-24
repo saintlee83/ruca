@@ -406,6 +406,19 @@ enum Action {
         #[arg(long)]
         path: String,
     },
+    /// Send a local regular file as a new file in a worktree with an explicit upload grant.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    UploadFile {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        input: PathBuf,
+        /// Abort if the submitted bytes differ from this lowercase SHA-256.
+        #[arg(long)]
+        sha256: Option<String>,
+    },
     /// Copy a regular file into an absent destination in the same shared worktree.
     CopyFile(TransferFile),
     /// Rename a regular file into an absent destination in the same shared worktree.
@@ -526,6 +539,36 @@ async fn run(cli: Cli) -> Result<bool> {
 
     use orca_remote::GitOperation;
     let request = match cli.query {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::UploadFile {
+            worktree,
+            path,
+            input,
+            sha256,
+        } => {
+            use orca_remote::terminal_follow::Route;
+            anyhow::ensure!(
+                !cli.relay_mobile,
+                "Uploading a file requires a runtime pairing"
+            );
+            let route = match (cli.ssh.as_deref(), cli.wsl.as_deref()) {
+                (Some(alias), _) => Route::Ssh(alias),
+                (_, Some(distro)) => Route::Wsl(distro),
+                _ => Route::Direct,
+            };
+            let reply = orca_remote::upload::create(
+                runtime_offer()?,
+                route,
+                &worktree,
+                &path,
+                &input,
+                sha256.as_deref(),
+            )
+            .await?;
+            serde_json::to_writer_pretty(io::stdout().lock(), &reply)?;
+            println!();
+            return Ok(true);
+        }
         Action::Artifact(options) => options.request(),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::WslList => unreachable!(),

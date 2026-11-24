@@ -2,7 +2,7 @@
 use crate::shares::{DENIED, Fault, INVALID, Shares};
 mod create;
 mod inspect;
-pub(crate) use inspect::{SearchGrants, inspect, is_search};
+pub(crate) use inspect::{SearchGrants, inspect, is_search, upload};
 mod edit;
 mod git_diff;
 pub(crate) use create::is_create;

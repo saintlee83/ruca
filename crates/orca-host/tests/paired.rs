@@ -1115,56 +1115,8 @@ async fn live_terminal_sends_one_snapshot_deltas_and_end_and_rechecks_the_grant(
 #[cfg(unix)]
 #[tokio::test]
 async fn terminal_unsubscribe_uses_the_request_and_connection_that_owns_the_stream() -> Result<()> {
-    use futures_util::{SinkExt, StreamExt};
-    use orca_transport::{
-        offer::ParsedOffer,
-        paired::{ClientHandshake, Session, Transport},
-    };
+    use peer::Peer;
     use serde_json::json;
-    use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
-    type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
-    struct Peer {
-        socket: Socket,
-        channel: Session,
-        token: String,
-    }
-    impl Peer {
-        async fn open(path: &Path) -> Result<Self> {
-            let offer = ParsedOffer::runtime(fs::File::open(path)?)?;
-            let (mut socket, _) = tokio_tungstenite::connect_async(offer.endpoint.as_str()).await?;
-            let client = ClientHandshake::start(offer.key, Transport::Direct)?;
-            socket
-                .send(Message::text(client.hello().to_string()))
-                .await?;
-            let mut channel = client.accept_ready(&serde_json::from_str(
-                socket.next().await.unwrap()?.to_text()?,
-            )?)?;
-            socket
-                .send(Message::text(channel.seal_token_auth(&offer.token, true)?))
-                .await?;
-            channel.accept_token_auth(socket.next().await.unwrap()?.to_text()?)?;
-            Ok(Self {
-                socket,
-                channel,
-                token: offer.token,
-            })
-        }
-        async fn send(&mut self, id: &str, method: &str, params: Value) -> Result<()> {
-            let p = orca_transport::catalog::rpc_request(id, method, &self.token, Some(params));
-            self.socket
-                .send(Message::text(self.channel.seal_text(&p.to_string())?))
-                .await?;
-            Ok(())
-        }
-        async fn recv(&mut self) -> Result<Value> {
-            let frame = tokio::time::timeout(Duration::from_secs(4), self.socket.next())
-                .await?
-                .unwrap()?;
-            Ok(serde_json::from_str(
-                &self.channel.open_text(frame.to_text()?)?,
-            )?)
-        }
-    }
     let tmp = tempdir()?;
     let home = tmp.path().join("profile");
     let root = tmp.path().join("work");
@@ -1445,6 +1397,11 @@ mod introductions;
 
 #[path = "paired/host_targets.rs"]
 mod host_targets;
+
+#[path = "paired/peer.rs"]
+mod peer;
+#[path = "paired/upload.rs"]
+mod upload;
 
 #[path = "paired/file_transfer.rs"]
 mod file_transfer;

@@ -18,6 +18,7 @@ use std::{
 };
 mod search;
 mod transfer;
+pub(crate) mod upload;
 mod walk;
 
 pub(crate) fn is_search(method: &str) -> bool {
