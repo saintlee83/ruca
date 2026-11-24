@@ -107,6 +107,9 @@ struct Args {
     /// Allow runtime clients to change this exact SSH registration's display label.
     #[arg(long, value_name = "NAME")]
     allow_label_ssh_target: Vec<String>,
+    /// Permit one existing SSH registration to move to this exact address, retaining its runtime credential.
+    #[arg(long,num_args=2,value_names=["ID","NEW_ADDRESS"],action=clap::ArgAction::Append)]
+    allow_move_ssh_target: Vec<String>,
     /// Share the profile scheduler's pause state with paired runtime clients.
     #[arg(long)]
     share_automatic_work: bool,
@@ -305,6 +308,7 @@ struct Host {
     folders: folders::Grants,
     ssh_targets: ssh_targets::Targets,
     ssh_additions: ssh_targets::add::Additions,
+    ssh_moves: ssh_targets::move_address::Moves,
     repo_settings: repo_settings::Grants,
     repo_hooks: repo_settings::Grants,
     hook_sources: repo_settings::Grants,
@@ -609,10 +613,25 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 host.ssh_targets.inspect(&method, &params).await
             }
         } else if method == "ssh.updateTarget" {
-            if caller.is_some() || !host.ssh_targets.can_label() {
+            if caller.is_some() {
                 Err(shares::DENIED)
-            } else {
+            } else if host.ssh_moves.matches(&params) {
+                let id = params["targetId"].as_str().unwrap().to_owned();
+                let changing = Arc::clone(&host);
+                let mut moved = tokio::task::spawn_blocking(move || {
+                    changing.ssh_moves.apply(&changing.store, &params)
+                })
+                .await
+                .map_err(|_| anyhow::anyhow!("SSH update interrupted"))?;
+                if let Ok(result) = &mut moved {
+                    result["target"]["connected"] =
+                        host.ssh_targets.connected_after_move(&id).await.into();
+                }
+                moved
+            } else if host.ssh_targets.can_label() {
                 host.ssh_targets.update_label(&host.store, &params).await
+            } else {
+                Err(shares::DENIED)
             }
         } else if method == "ssh.removeTarget" {
             if caller.is_some() || !host.ssh_targets.can_remove() {
@@ -1360,6 +1379,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!(orca_transport::catalog::APPROVED_SSH_REMOVE));
                     }
+                    if worker.ssh_moves.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::APPROVED_SSH_MOVE));
+                    }
                     if worker.ssh_additions.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -1495,6 +1520,12 @@ async fn serve_host(
         args.mobile_pairing_file.as_deref(),
         args.relay_token_file.as_deref(),
     ];
+    let ssh_moves = ssh_targets::move_address::Moves::open(
+        &store,
+        &args.allow_move_ssh_target,
+        &output_paths,
+        args.share_files.iter().chain(&args.share_git),
+    )?;
     let pending_ssh = ssh_targets::add::Pending::open(
         &args.allow_add_ssh_target,
         &output_paths,
@@ -1524,6 +1555,7 @@ async fn serve_host(
     let binary_files = shares::Shares::open(&store, &args.share_binary_files)?;
     let mut credentials = output_paths.to_vec();
     credentials.extend(pending_ssh.credentials().map(Some));
+    credentials.extend(ssh_moves.credentials().map(Some));
     let credentials = credentials.as_slice();
     let watches = files::watch::Grants::open(&store, &args.watch_files, credentials)?;
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
@@ -1649,6 +1681,7 @@ async fn serve_host(
         share_host_targets: args.share_host_targets,
         ssh_targets,
         ssh_additions,
+        ssh_moves,
         share_host_diagnostics: args.share_host_diagnostics,
         memory: args
             .share_runtime_memory

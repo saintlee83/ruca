@@ -1646,3 +1646,6 @@ mod ssh_add;
 
 #[path = "paired/worktree_ps.rs"]
 mod worktree_ps;
+
+#[path = "paired/ssh_move.rs"]
+mod ssh_move;

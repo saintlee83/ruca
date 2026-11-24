@@ -8,7 +8,7 @@ pub mod file_metadata;
 pub mod folders;
 pub mod jira;
 pub mod linear;
-pub use environments::Environment;
+pub use environments::{Environment, SshAddressMove};
 mod git;
 pub mod git_draft;
 pub mod github;

@@ -1,5 +1,6 @@
 //! Reuse pinned runtime tunnels only for SSH destinations chosen by the host owner.
 pub mod add;
+pub mod move_address;
 use crate::shares::{DENIED, Fault, INVALID};
 use anyhow::{Context, Result, ensure};
 use orca_remote::{
@@ -14,6 +15,19 @@ use std::{
     time::Duration,
 };
 use tokio::time::timeout;
+
+/// Compare the complete wire projection. Orca accepts an omitted false remote-control flag.
+fn exact_editable(input: &Value, address: &str, label: &str) -> Option<Value> {
+    let mut expected = orca_remote::ssh::editable_fields(address, label)?;
+    if input.get("allowRemoteCliControl").is_none() {
+        expected.as_object_mut()?.remove("allowRemoteCliControl");
+    }
+    if &expected != input {
+        return None;
+    }
+    expected["allowRemoteCliControl"] = false.into();
+    Some(expected)
+}
 
 pub struct Targets {
     connections: BTreeMap<String, Arc<Target>>,
@@ -51,6 +65,11 @@ impl Target {
         .is_ok_and(|r| r.is_ok_and(|current| current.as_ref() == Some(&self.saved)))
     }
 
+    fn disconnect(&self, connection: &mut Option<RuntimeSession>) {
+        *connection = None;
+        *self.status.lock().unwrap() = Status::Disconnected;
+    }
+
     fn snapshot(&self) -> Value {
         let state = *self.status.lock().unwrap();
         let mut result = json!({"targetId":self.name,"reconnectAttempt":0,"error":null,"supportsFolderDownload":false});
@@ -76,8 +95,7 @@ impl Target {
                 *self.status.lock().unwrap() = Status::Connected(platform);
                 return true;
             }
-            *connection = None;
-            *self.status.lock().unwrap() = Status::Disconnected;
+            self.disconnect(connection);
         }
         false
     }
@@ -90,8 +108,7 @@ impl Target {
                 if self.active().await {
                     self.refresh(&mut link).await;
                 } else {
-                    *link = None;
-                    *self.status.lock().unwrap() = Status::Disconnected;
+                    self.disconnect(&mut link);
                 }
             }
         }
@@ -107,16 +124,14 @@ impl Target {
                 )
             })?;
         if !self.active().await {
-            *connection = None;
-            *self.status.lock().unwrap() = Status::Disconnected;
+            self.disconnect(&mut connection);
             return Err(DENIED);
         }
         if self.refresh(&mut connection).await {
             if self.active().await {
                 return Ok(());
             }
-            *connection = None;
-            *self.status.lock().unwrap() = Status::Disconnected;
+            self.disconnect(&mut connection);
             return Err(DENIED);
         }
         *self.status.lock().unwrap() = Status::Connecting;
@@ -213,6 +228,17 @@ impl Targets {
         })
     }
 
+    /// Once the catalog changes, an in-flight dial performs its own epoch check before returning.
+    pub async fn connected_after_move(&self, id: &str) -> bool {
+        if let Some(target) = self.connections.get(id) {
+            let mut connection = target.connection.lock().await;
+            if !target.active().await {
+                target.disconnect(&mut connection);
+            }
+            return matches!(*target.status.lock().unwrap(), Status::Connected(_));
+        }
+        false
+    }
     pub fn can_connect(&self) -> bool {
         !self.connections.is_empty()
     }
@@ -233,18 +259,15 @@ impl Targets {
         let id = params["targetId"].as_str().ok_or(INVALID)?;
         let (name, registration) = self.labels.get_key_value(id).ok_or(DENIED)?;
         let label = params["target"]["label"].as_str().ok_or(INVALID)?;
-        let mut target =
-            orca_remote::ssh::editable_fields(registration.1.ssh.as_deref().ok_or(DENIED)?, label)
-                .ok_or(DENIED)?;
-        if params["target"].get("allowRemoteCliControl").is_none() {
-            target
-                .as_object_mut()
-                .unwrap()
-                .remove("allowRemoteCliControl");
-        }
-        if params.as_object().is_none_or(|p| p.len() != 2) || params["target"] != target {
+        if params.as_object().is_none_or(|p| p.len() != 2) {
             return Err(INVALID);
         }
+        let mut target = exact_editable(
+            &params["target"],
+            registration.1.ssh.as_deref().ok_or(DENIED)?,
+            label,
+        )
+        .ok_or(INVALID)?;
         let (store, name, label, registration) = (
             store.clone(),
             name.clone(),
@@ -258,7 +281,6 @@ impl Targets {
                 std::io::ErrorKind::InvalidInput => INVALID,
                 _ => DENIED,
             })?;
-        target["allowRemoteCliControl"] = false.into();
         target["id"] = id.into();
         target["connected"] = self
             .connections
@@ -315,6 +337,8 @@ impl Targets {
         if connect {
             target.connect().await?;
         } else if !target.active().await {
+            let mut connection = target.connection.lock().await;
+            target.disconnect(&mut connection);
             return Err(DENIED);
         }
         Ok(json!({"state":target.snapshot()}))
@@ -354,6 +378,7 @@ impl Targets {
             .await
             .map_err(|_| unavailable)?;
         if !target.active().await {
+            target.disconnect(&mut connection);
             return Err(DENIED);
         }
         let link = connection.as_mut().ok_or(unavailable)?;
@@ -386,12 +411,12 @@ impl Targets {
                 ));
             }
             _ => {
-                *connection = None;
-                *target.status.lock().unwrap() = Status::Disconnected;
+                target.disconnect(&mut connection);
                 return Err(unavailable);
             }
         };
         if !target.active().await {
+            target.disconnect(&mut connection);
             return Err(DENIED);
         }
         Ok(result)

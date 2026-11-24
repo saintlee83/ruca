@@ -221,6 +221,14 @@ enum Action {
         #[arg(long)]
         address: String,
     },
+    /// Move an approved SSH registration to its owner's chosen address while preserving its current label.
+    SshUpdateAddress {
+        target: String,
+        #[arg(long)]
+        address: String,
+        #[arg(long)]
+        label: Option<String>,
+    },
     /// Change the display label of a registered SSH address approved by the host owner.
     SshUpdateLabel {
         target: String,
@@ -1243,6 +1251,22 @@ async fn run(cli: Cli) -> Result<bool> {
                 "Expected a valid SSH address"
             );
             RuntimeRequest::SshAdd { target, address }
+        }
+        Action::SshUpdateAddress {
+            target,
+            address,
+            label,
+        } => {
+            let label = label.unwrap_or_else(|| target.clone());
+            anyhow::ensure!(
+                orca_remote::ssh::editable_fields(&address, &label).is_some(),
+                "Expected a valid SSH address"
+            );
+            RuntimeRequest::SshUpdateAddress {
+                target,
+                address,
+                label,
+            }
         }
         Action::SshUpdateLabel {
             target,

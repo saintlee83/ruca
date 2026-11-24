@@ -171,6 +171,11 @@ pub enum RuntimeRequest {
         target: String,
         address: String,
     },
+    SshUpdateAddress {
+        target: String,
+        address: String,
+        label: String,
+    },
     SshUpdateLabel {
         target: String,
         address: String,
@@ -754,7 +759,12 @@ impl RuntimeRequest {
                 "ssh.addTarget",
                 Some(serde_json::json!({"target":ssh::editable_fields(&address,&target)})),
             ),
-            Self::SshUpdateLabel {
+            Self::SshUpdateAddress {
+                target,
+                address,
+                label,
+            }
+            | Self::SshUpdateLabel {
                 target,
                 address,
                 label,
@@ -1270,6 +1280,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::SshAdd { .. } => Some((
                 orca_transport::catalog::APPROVED_SSH_ADD,
                 "Host did not advertise approved SSH target registration",
+            )),
+            RuntimeRequest::SshUpdateAddress { .. } => Some((
+                orca_transport::catalog::APPROVED_SSH_MOVE,
+                "Host did not advertise approved SSH address changes",
             )),
             RuntimeRequest::SshUpdateLabel { .. } => Some((
                 orca_transport::catalog::APPROVED_SSH_LABEL,

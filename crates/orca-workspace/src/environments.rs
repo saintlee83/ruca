@@ -23,13 +23,63 @@ fn validate_name(name: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn ssh_add_prefix(env: &Environment, credential_hash: &[u8]) -> io::Result<String> {
+fn ssh_binding_prefix(
+    operation: &str,
+    env: &Environment,
+    credential_hash: &[u8],
+) -> io::Result<String> {
     use sha2::{Digest, Sha256};
     if env.ssh.is_none() || credential_hash.len() != 32 {
         return Err(invalid("Choose an SSH destination and a runtime pairing"));
     }
     let fingerprint = Sha256::digest(serde_json::to_vec(&(env, credential_hash))?);
-    Ok(format!("add-{fingerprint:x}-"))
+    Ok(format!("{operation}-{fingerprint:x}-"))
+}
+/// Immutable owner approval. A retry can recognize only this move and this registration generation.
+pub struct SshAddressMove {
+    name: String,
+    expected: (String, Environment),
+    destination: Environment,
+    credential_hash: Vec<u8>,
+    next: String,
+}
+impl SshAddressMove {
+    pub fn new(
+        name: String,
+        expected: (String, Environment),
+        address: String,
+        credential_hash: Vec<u8>,
+    ) -> io::Result<Self> {
+        use sha2::{Digest, Sha256};
+        if expected.1.ssh.is_none() || address.is_empty() {
+            return Err(invalid(
+                "Choose an existing SSH registration and its new SSH address",
+            ));
+        }
+        let mut destination = expected.1.clone();
+        destination.ssh = Some(address);
+        let prefix = ssh_binding_prefix("move", &destination, &credential_hash)?;
+        let next = if expected.1 == destination {
+            if !expected.0.starts_with(&prefix) {
+                return Err(invalid(
+                    "Choose a new SSH address for this exact credential",
+                ));
+            }
+            expected.0.clone()
+        } else {
+            format!("{prefix}{:x}", Sha256::digest(expected.0.as_bytes()))
+        };
+        Ok(Self {
+            name,
+            expected,
+            destination,
+            credential_hash,
+            next,
+        })
+    }
+    pub fn destination(&self) -> &Environment {
+        &self.destination
+    }
 }
 impl Catalog {
     fn forget_environment(&mut self, name: &str) -> io::Result<()> {
@@ -156,7 +206,7 @@ impl Store {
             let mut reserved = Vec::with_capacity(requested.len());
             for (name, env, credential_hash) in requested {
                 validate_name(name)?;
-                let prefix = ssh_add_prefix(env, credential_hash)?;
+                let prefix = ssh_binding_prefix("add", env, credential_hash)?;
                 let saved = c
                     .ssh_grant_ids
                     .get(name)
@@ -190,7 +240,7 @@ impl Store {
         credential_hash: &[u8],
         registration: &str,
     ) -> io::Result<()> {
-        let approved = ssh_add_prefix(env, credential_hash)?;
+        let approved = ssh_binding_prefix("add", env, credential_hash)?;
         self.change_catalog(|c| {
             if !registration.starts_with(&approved)
                 || c.ssh_grant_ids
@@ -210,6 +260,35 @@ impl Store {
                 c.removed_ssh_targets.retain(|s| s != name);
                 c.environments.insert(name.into(), env.clone());
             }
+            Ok(())
+        })
+    }
+    pub fn apply_ssh_move(
+        &self,
+        change: &SshAddressMove,
+        label: &str,
+        credential_hash: &[u8],
+    ) -> io::Result<()> {
+        let name = &change.name;
+        let denied = || io::Error::new(io::ErrorKind::PermissionDenied, "SSH registration changed");
+        if credential_hash != change.credential_hash {
+            return Err(denied());
+        }
+        self.change_catalog(|c| {
+            if c.ssh_labels.get(name).unwrap_or(name) != label {
+                return Err(denied());
+            }
+            let saved = c.environments.get(name).ok_or_else(denied)?;
+            let id = c.ssh_grant_ids.get(name).ok_or_else(denied)?;
+            if saved == &change.destination && id == &change.next {
+                return Ok(());
+            }
+            if saved != &change.expected.1 || id != &change.expected.0 {
+                return Err(denied());
+            }
+            c.environments
+                .insert(name.clone(), change.destination.clone());
+            c.ssh_grant_ids.insert(name.clone(), change.next.clone());
             Ok(())
         })
     }
@@ -304,6 +383,38 @@ impl Store {
 mod tests {
     use super::*;
 
+    #[test]
+    fn competing_ssh_address_changes_cannot_claim_each_others_registration() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = Store::new(tmp.path().join("profile"));
+        let file = tmp.path().join("pair");
+        fs::write(&file, "fixture")?;
+        let name = "target";
+        let env = Environment {
+            pairing_file: canonical_path(&file)?,
+            host_key: "pinned".into(),
+            ssh: Some("old".into()),
+        };
+        store.add_environment(name, env.clone())?;
+        let pinned = store.pin_ssh_environment(name)?;
+        let make = |from, address: &str, hash| {
+            SshAddressMove::new(name.into(), from, address.into(), vec![hash; 32])
+        };
+        let right = make(pinned.clone(), "new", 1)?;
+        let other = make(pinned, "other", 1)?;
+        assert!(store.apply_ssh_move(&right, name, &[2; 32]).is_err());
+        store.apply_ssh_move(&right, name, &[1; 32])?;
+        assert!(store.apply_ssh_move(&other, name, &[1; 32]).is_err());
+        store.apply_ssh_move(&right, name, &[1; 32])?;
+        let completed = store.pin_ssh_environment(name)?;
+        assert_ne!(completed.0, right.expected.0);
+        assert_eq!(completed.1.host_key, env.host_key);
+        assert_eq!(completed.1.pairing_file, env.pairing_file);
+        assert!(make(completed.clone(), "new", 2).is_err());
+        let replay = make(completed, "new", 1)?;
+        store.apply_ssh_move(&replay, name, &[1; 32])?;
+        Ok(())
+    }
     #[test]
     fn vacant_ssh_reservations_are_revocable_and_batches_are_atomic() -> io::Result<()> {
         let tmp = tempfile::tempdir()?;

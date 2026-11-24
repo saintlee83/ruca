@@ -21,7 +21,7 @@ struct Grant {
 pub struct Additions(BTreeMap<String, Grant>);
 pub struct Pending(Vec<(String, Environment, Vec<u8>)>);
 
-fn credential(path: &Path) -> Result<(String, Vec<u8>)> {
+pub(super) fn credential(path: &Path) -> Result<(String, Vec<u8>)> {
     let dir = Dir::open_ambient_dir(
         path.parent().context("Missing credential directory")?,
         cap_std::ambient_authority(),
@@ -36,6 +36,30 @@ fn credential(path: &Path) -> Result<(String, Vec<u8>)> {
     );
     let key = Offer::read(text.as_bytes())?.pinned_host_key();
     Ok((key, digest(&SHA256, text.as_bytes()).as_ref().to_vec()))
+}
+pub(super) fn checked_path(
+    supplied: &Path,
+    outputs: &[Option<&Path>],
+    roots: &[same_file::Handle],
+) -> Result<PathBuf> {
+    ensure!(
+        std::fs::symlink_metadata(supplied)?.is_file(),
+        "Choose a regular runtime pairing file"
+    );
+    let path = canonical_path(supplied)?;
+    for out in outputs.iter().flatten() {
+        ensure!(
+            canonical_path(out).ok().as_ref() != Some(&path),
+            "Use a separate runtime credential for the SSH destination"
+        );
+    }
+    for parent in path.ancestors().skip(1) {
+        ensure!(
+            !roots.contains(&same_file::Handle::from_path(parent)?),
+            "Keep the SSH runtime pairing outside shared file and Git directories"
+        );
+    }
+    Ok(path)
 }
 impl Pending {
     pub fn open<'a>(
@@ -62,24 +86,7 @@ impl Pending {
                     && editable_fields(address, id).is_some(),
                 "Choose each SSH ID once with a valid SSH address"
             );
-            let supplied = PathBuf::from(&triple[2]);
-            ensure!(
-                std::fs::symlink_metadata(&supplied)?.is_file(),
-                "Choose a regular runtime pairing file"
-            );
-            let path = canonical_path(&supplied)?;
-            for out in outputs.iter().flatten() {
-                ensure!(
-                    canonical_path(out).ok().as_ref() != Some(&path),
-                    "Use a separate runtime credential for the SSH destination"
-                );
-            }
-            for parent in path.ancestors().skip(1) {
-                ensure!(
-                    !roots.contains(&same_file::Handle::from_path(parent)?),
-                    "Keep the SSH runtime pairing outside shared file and Git directories"
-                );
-            }
+            let path = checked_path(Path::new(&triple[2]), outputs, &roots)?;
             let (host_key, hash) = credential(&path)?;
             requested.push((
                 id.to_owned(),
@@ -127,17 +134,8 @@ impl Additions {
         let input = &params["target"];
         let id = input["label"].as_str().ok_or(INVALID)?;
         let grant = self.0.get(id).ok_or(DENIED)?;
-        let mut target =
-            editable_fields(grant.env.ssh.as_deref().ok_or(DENIED)?, id).ok_or(DENIED)?;
-        if input.get("allowRemoteCliControl").is_none() {
-            target
-                .as_object_mut()
-                .unwrap()
-                .remove("allowRemoteCliControl");
-        }
-        if *input != target {
-            return Err(DENIED);
-        }
+        let mut target = super::exact_editable(input, grant.env.ssh.as_deref().ok_or(DENIED)?, id)
+            .ok_or(DENIED)?;
         let (key, hash) = credential(&grant.env.pairing_file).map_err(|_| DENIED)?;
         if key != grant.env.host_key || hash != grant.hash {
             return Err(DENIED);
@@ -148,7 +146,6 @@ impl Additions {
         target["id"] = id.into();
         target["source"] = "manual".into();
         target["connected"] = false.into();
-        target["allowRemoteCliControl"] = false.into();
         Ok(json!({"target":target,"repoReadoptions":[]}))
     }
 }

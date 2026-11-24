@@ -795,3 +795,16 @@ A retry after a lost response or host restart returns the same registration when
 ### Detected checkouts
 
 Start the host with `--share-detected-worktrees PROJECT` to share the registered project's current local checkout inventory, including paths, names, comments, lineage and logical archive state. Run `ruca-remote worktree-detected-list --repo PROJECT --pairing-file LINK` directly or with the existing SSH transport. A successful scan includes primary and linked checkouts. A scan overlapping an observed ruca mutation on the project root sets `authoritative` to false. The primary checkout has `selectedCheckout: true`. Archived rows have `visible: false`. A failed scan returns an error, and removing and registering the project again requires a new grant. Custom visibility rules, cached offline rows and checkout creator classification are pending.
+
+## Move a registered SSH address
+
+To change the address of an existing SSH registration, the owner selects the target ID and exact new destination when starting the hub. The paired client supplies the matching address and current display label. The label defaults to the registration ID in the CLI.
+
+```sh
+ruca-host --pairing-file /private/hub.link --allow-move-ssh-target staging ssh://ops@new.example:2222
+ruca-remote --pairing-file /private/hub.link ssh-update-address staging --address ssh://ops@new.example:2222 --label "Staging build"
+```
+
+The `ssh.updateTarget` request preserves the registration ID, label, runtime credential file and pinned runtime public key. The host rechecks the credential bytes before the catalog transaction. A new registration generation invalidates prior connection, browsing, removal and label grants. The host performing the move closes its stale tunnel before replying. An independently running host refuses further requests on its stale registration and drops an idle tunnel at its next maintenance check, normally within 20 seconds. The move does not dial the new address. To permit a paired connection there, restart a host with a fresh `--connect-ssh-target ID` grant and the operator’s trusted OpenSSH host key for that address.
+
+An identical move can be retried after a lost reply or restart with the same approval. An intervening local edit, removal and re-registration, or changed credential requires fresh owner authorization. Up to eight explicit moves are supported. Address changes use the dedicated `ssh.updateTarget.approvedAddress.v1` capability. Label edits have their own grant. The request permits the same fixed editable address fields as registration, with `allowRemoteCliControl` omitted or false. It cannot replace credentials, issue commands, change labels or select an unapproved destination. [Pinned Orca SSH update contract](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/rpc/methods/ssh/ssh.ts)
