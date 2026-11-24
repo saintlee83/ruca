@@ -228,6 +228,18 @@ struct ProjectOptions {
 }
 #[derive(Subcommand)]
 enum ProjectCommand {
+    /// List the selected checkout's GitHub issue types (up to 50).
+    IssueTypes,
+    /// Assign an enabled issue type from this checkout's GitHub repository.
+    SetIssueType {
+        number: u32,
+        issue_type_id: String,
+    },
+    /// Remove the selected issue's type.
+    ClearIssueType {
+        number: u32,
+    },
+
     List {
         #[arg(long)]
         query: Option<String>,
@@ -283,6 +295,36 @@ impl ProjectOptions {
             .run(path)
         };
         let selection = match &self.command {
+            ProjectCommand::IssueTypes => {
+                return projects::issue_types::run(
+                    path,
+                    self.owner.as_deref(),
+                    projects::issue_types::Edit::List,
+                );
+            }
+            ProjectCommand::SetIssueType {
+                number,
+                issue_type_id,
+            } => {
+                return projects::issue_types::run(
+                    path,
+                    self.owner.as_deref(),
+                    projects::issue_types::Edit::Set {
+                        number: *number,
+                        kind: Some(issue_type_id),
+                    },
+                );
+            }
+            ProjectCommand::ClearIssueType { number } => {
+                return projects::issue_types::run(
+                    path,
+                    self.owner.as_deref(),
+                    projects::issue_types::Edit::Set {
+                        number: *number,
+                        kind: None,
+                    },
+                );
+            }
             ProjectCommand::SetField {
                 number,
                 item,
