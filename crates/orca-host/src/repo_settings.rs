@@ -127,8 +127,8 @@ impl Grants {
         if method == "repo.issueCommandWrite"
             && params.as_object().is_none_or(|o| {
                 o.iter().any(|(k, v)| {
-                    !matches!(k.as_str(), "repo" | "content")
-                        && !(k == "wakeWslDistro" && v == false)
+                    !(matches!(k.as_str(), "repo" | "content")
+                        || k == "wakeWslDistro" && v == false)
                 })
             })
         {
