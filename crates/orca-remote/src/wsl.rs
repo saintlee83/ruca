@@ -5,7 +5,6 @@ use anyhow::bail;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::Value;
-use std::time::Duration;
 #[cfg(any(windows, test))]
 use {super::stdio_tunnel, std::path::Path, tokio::process::Command};
 
@@ -200,7 +199,10 @@ pub async fn inspect_via_wsl(
 
 #[cfg(unix)]
 pub async fn guest_stdio(target: &str) -> Result<()> {
-    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+    use std::{
+        net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+        time::Duration,
+    };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
