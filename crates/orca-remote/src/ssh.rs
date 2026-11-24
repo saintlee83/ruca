@@ -198,6 +198,23 @@ impl RuntimeSession {
         Ok(Self(connect(address, offer).await?))
     }
 
+    /// Request only names and directory flags from the pinned destination runtime.
+    pub async fn browse_directory(&mut self, path: &str) -> Result<Inventory<Value>> {
+        let reply = self
+            .0
+            .call(
+                "ruca.ssh.readDirectory",
+                Some(serde_json::json!({"dirPath":path})),
+            )
+            .await?;
+        if let Some(failure) = inventory_error(&reply) {
+            return Ok(failure);
+        }
+        Ok(Inventory::Available(browse::checked_listing(
+            &reply["result"],
+        )?))
+    }
+
     pub async fn terminal_capabilities(&mut self) -> Result<Inventory<Value>> {
         let reply = self
             .0

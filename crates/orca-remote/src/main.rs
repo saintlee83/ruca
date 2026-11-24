@@ -158,6 +158,11 @@ enum Action {
     SshConnect {
         target: String,
     },
+    /// Browse a directory on an approved, connected SSH target. Use ~ for its shared root.
+    SshBrowseDir {
+        target: String,
+        path: String,
+    },
     /// Read the names and IDs of registered SSH destinations.
     SshTargetSummaries,
     /// Read the last displayed labels for removed SSH destinations.
@@ -1042,6 +1047,7 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::SshAgents { target } => RuntimeRequest::RemoteAgents { target },
         Action::SshRemove { target } => RuntimeRequest::SshRemove { target },
+        Action::SshBrowseDir { target, path } => RuntimeRequest::SshBrowseDir { target, path },
         Action::SshState { target } => RuntimeRequest::SshState { target },
         Action::SshConnect { target } => RuntimeRequest::SshConnect { target },
         Action::SshTargets => RuntimeRequest::SshTargets,

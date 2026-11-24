@@ -171,6 +171,8 @@ pub const UPLOAD_MAX_BYTES: u64 = 50 * 1024 * 1024;
 
 /// Connect only a registered, owner-approved SSH target.
 pub const APPROVED_SSH_CONNECT: &str = "ssh.connect.approved.v1";
+/// The gateway browses through a pinned runtime with an explicitly shared directory.
+pub const APPROVED_SSH_BROWSE: &str = "ssh.browseDirectory.approved.v1";
 /// Forget only an owner-approved SSH registration generation.
 pub const APPROVED_SSH_REMOVE: &str = "ssh.remove.approved.v1";
 /// Start only a fixed operator-approved PTY command in its registered workspace.

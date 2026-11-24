@@ -31,6 +31,7 @@ struct Target {
     name: String,
     saved: (String, Environment),
     store: Store,
+    browse: bool,
     status: Mutex<Status>,
     connection: tokio::sync::Mutex<Option<RuntimeSession>>,
 }
@@ -143,7 +144,12 @@ impl Target {
 }
 
 impl Targets {
-    pub fn open(store: &Store, names: Vec<String>, remove: Vec<String>) -> Result<Self> {
+    pub fn open(
+        store: &Store,
+        names: Vec<String>,
+        remove: Vec<String>,
+        browse: Vec<String>,
+    ) -> Result<Self> {
         ensure!(
             remove.len() <= 8,
             "Choose at most eight SSH targets for removal"
@@ -158,6 +164,10 @@ impl Targets {
             removals.insert(name, registration);
         }
         ensure!(names.len() <= 8, "Choose at most eight SSH targets");
+        ensure!(
+            browse.len() <= 8 && browse.iter().all(|name| names.contains(name)),
+            "Choose a --connect-ssh-target for each approved directory browser"
+        );
         let mut targets = BTreeMap::new();
         for name in names {
             ensure!(
@@ -174,6 +184,7 @@ impl Targets {
             Offer::read_environment(&env).context("Check the saved pinned runtime pairing")?;
             let target = Arc::new(Target {
                 name: name.clone(),
+                browse: browse.contains(&name),
                 saved: (id, env),
                 store: store.clone(),
                 status: Mutex::new(Status::Disconnected),
@@ -195,6 +206,10 @@ impl Targets {
 
     pub fn can_connect(&self) -> bool {
         !self.connections.is_empty()
+    }
+
+    pub fn can_browse(&self) -> bool {
+        self.connections.values().any(|target| target.browse)
     }
 
     pub fn can_remove(&self) -> bool {
@@ -253,15 +268,32 @@ impl Targets {
         Ok(json!({"state":target.snapshot()}))
     }
 
-    pub async fn diagnostics(&self, method: &str, params: &Value) -> Result<Value, Fault> {
-        let id = params["connectionId"]
+    pub async fn inspect(&self, method: &str, params: &Value) -> Result<Value, Fault> {
+        let browsing = method == "ssh.browseDir";
+        let id = params[if browsing { "targetId" } else { "connectionId" }]
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or(INVALID)?;
-        if params.as_object().is_none_or(|p| p.len() != 1) {
+        if params
+            .as_object()
+            .is_none_or(|p| p.len() != if browsing { 2 } else { 1 })
+        {
             return Err(INVALID);
         }
         let target = self.connections.get(id).ok_or(DENIED)?;
+        let directory = if browsing {
+            if !target.browse {
+                return Err(DENIED);
+            }
+            Some(
+                params["dirPath"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 4096 && !s.contains('\0'))
+                    .ok_or(INVALID)?,
+            )
+        } else {
+            None
+        };
         let unavailable = (
             "ssh_connection_unavailable",
             "Connect the approved SSH runtime first",
@@ -274,6 +306,9 @@ impl Targets {
         }
         let link = connection.as_mut().ok_or(unavailable)?;
         let probe = async {
+            if let Some(path) = directory {
+                return link.browse_directory(path).await;
+            }
             if method == "preflight.detectRemoteWindowsTerminalCapabilities" {
                 return link.terminal_capabilities().await;
             }
@@ -286,6 +321,12 @@ impl Targets {
         let result = match timeout(Duration::from_secs(14), probe).await {
             Ok(Ok(Inventory::Available(result))) => result,
             Ok(Ok(Inventory::Denied)) => return Err(DENIED),
+            Ok(Ok(Inventory::Unsupported)) if browsing => {
+                return Err((
+                    "directory_unavailable",
+                    "The destination could not list this directory",
+                ));
+            }
             Ok(Ok(Inventory::Unsupported)) => {
                 return Err((
                     "inventory_unavailable",

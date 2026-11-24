@@ -499,6 +499,8 @@ async fn opening_an_ssh_target_requires_the_current_grant_and_redacts_transport_
         "--share-host-targets",
         "--connect-ssh-target",
         "My Build",
+        "--allow-browse-ssh-target",
+        "My Build",
     ]);
     let link = root.join("hub.link");
     let mobile = root.join("mobile-for-ssh.link");
@@ -522,6 +524,29 @@ async fn opening_an_ssh_target_requires_the_current_grant_and_redacts_transport_
         "permission_denied"
     );
     let mut peer = super::peer::Peer::open(&link).await?;
+    for (params, code) in [
+        (
+            json!({"targetId":"My Build", "dirPath":"~"}),
+            "ssh_connection_unavailable",
+        ),
+        (
+            json!({"targetId":"Other", "dirPath":"~"}),
+            "permission_denied",
+        ),
+        (
+            json!({"targetId":"My Build", "dirPath":""}),
+            "invalid_params",
+        ),
+        (
+            json!({"targetId":"My Build", "dirPath":"~", "followSymlinks":true}),
+            "invalid_params",
+        ),
+    ] {
+        assert_eq!(
+            peer.call("ssh.browseDir", params).await?["error"]["code"],
+            code
+        );
+    }
     assert_eq!(
         peer.call(
             "preflight.detectRemoteAgents",
@@ -544,6 +569,15 @@ async fn opening_an_ssh_target_requires_the_current_grant_and_redacts_transport_
     assert_eq!(
         phone
             .call("ssh.connect", json!({"targetId":"My Build"}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        phone
+            .call(
+                "ssh.browseDir",
+                json!({"targetId":"My Build","dirPath":"~"})
+            )
             .await?["error"]["code"],
         "permission_denied"
     );

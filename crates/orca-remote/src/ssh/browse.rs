@@ -2,7 +2,8 @@
 use super::{capture, fixed_command};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 const LIMIT: usize = 4096;
 const MARKER: &[u8] = b"ruca-dir-v1";
@@ -37,11 +38,55 @@ pub struct Listing {
     pub entries: Vec<Entry>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub name: String,
     pub is_directory: bool,
+}
+
+fn valid_name(name: &str, windows: bool) -> bool {
+    !matches!(name, "" | "." | "..")
+        && name.len() <= 4096
+        && !name.contains(['/', '\0'])
+        && !(windows && name.contains('\\'))
+}
+
+pub(super) fn checked_listing(value: &Value) -> Result<Value> {
+    let path = value["resolvedPath"]
+        .as_str()
+        .context("Missing directory path")?;
+    let flavor = match value["pathFlavor"].as_str() {
+        Some("win32")
+            if path.starts_with(r"\\")
+                || (path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                    && path.get(1..3).is_some_and(|p| matches!(p, ":\\" | ":/"))) =>
+        {
+            "win32"
+        }
+        Some("posix") if path.starts_with('/') => "posix",
+        _ => anyhow::bail!("Invalid directory path flavor"),
+    };
+    ensure!(
+        path.len() <= 4096 && !path.contains('\0'),
+        "Invalid directory path"
+    );
+    let rows = value["entries"]
+        .as_array()
+        .context("Missing directory entries")?;
+    ensure!(rows.len() <= LIMIT, "Directory exceeds the listing limit");
+    let entries: Vec<Entry> = serde_json::from_value(value["entries"].clone())?;
+    ensure!(
+        entries
+            .iter()
+            .all(|e| valid_name(&e.name, flavor == "win32")),
+        "Invalid remote directory entry"
+    );
+    Ok(serde_json::to_value(Listing {
+        resolved_path: path.to_owned(),
+        path_flavor: flavor,
+        entries,
+    })?)
 }
 
 fn parse(bytes: &[u8], windows: bool) -> Result<Listing> {
@@ -67,11 +112,7 @@ fn parse(bytes: &[u8], windows: bool) -> Result<Listing> {
         let (&kind, name) = raw.split_first().context("Missing entry kind")?;
         let name = std::str::from_utf8(name)?;
         ensure!(matches!(kind, b'd' | b'f'), "Invalid remote entry kind");
-        let separator = name.contains('/') || (windows && name.contains('\\'));
-        ensure!(
-            !matches!(name, "" | "." | "..") && !separator,
-            "Invalid remote directory entry"
-        );
+        ensure!(valid_name(name, windows), "Invalid remote directory entry");
         entries.push(Entry {
             name: name.to_owned(),
             is_directory: kind == b'd',
@@ -113,6 +154,26 @@ pub async fn browse(alias: &str, path: &str, windows: bool) -> Result<Listing> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pinned_directory_response_only_returns_public_names_and_valid_paths() {
+        use serde_json::json;
+        let mut reply = json!({"pathFlavor":"win32","resolvedPath":r"C:\work","secret":"private",
+            "entries":[{"name":"자료","isDirectory":true,"content":"hidden"}]});
+        let row = checked_listing(&reply).unwrap();
+        assert_eq!(
+            row,
+            json!({"pathFlavor":"win32","resolvedPath":r"C:\work",
+            "entries":[{"name":"자료","isDirectory":true}]})
+        );
+        reply["entries"][0]["name"] = r"..\escape".into();
+        assert!(checked_listing(&reply).is_err());
+        reply["entries"] = json!([]);
+        reply["resolvedPath"] = "C:relative".into();
+        assert!(checked_listing(&reply).is_err());
+        reply["pathFlavor"] = "posix".into();
+        reply["resolvedPath"] = "/자료".into();
+        assert!(checked_listing(&reply).is_ok());
+    }
     #[test]
     fn listing_preserves_literal_names_and_rejects_invalid_or_truncated_frames() {
         let listing = parse(b"ruca-dir-v1\0/a b\0ffile\nname\0d.DIR\0", false).unwrap();

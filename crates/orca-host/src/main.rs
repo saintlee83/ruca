@@ -80,6 +80,9 @@ struct Args {
     /// Allow runtime clients to connect this saved, pinned SSH environment. May be repeated.
     #[arg(long, value_name = "NAME")]
     connect_ssh_target: Vec<String>,
+    /// Permit directory browsing on this connected SSH target within its destination's shared root.
+    #[arg(long, value_name = "NAME")]
+    allow_browse_ssh_target: Vec<String>,
     /// Allow runtime clients to remove only this exact saved SSH registration. May be repeated.
     #[arg(long, value_name = "NAME")]
     allow_remove_ssh_target: Vec<String>,
@@ -530,7 +533,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             {
                 Err(shares::DENIED)
             } else {
-                host.ssh_targets.diagnostics(&method, &params).await
+                host.ssh_targets.inspect(&method, &params).await
+            }
+        } else if method == "ssh.browseDir" {
+            if caller.is_some() || !host.ssh_targets.can_browse() {
+                Err(shares::DENIED)
+            } else {
+                host.ssh_targets.inspect(&method, &params).await
             }
         } else if method == "ssh.removeTarget" {
             if caller.is_some() || !host.ssh_targets.can_remove() {
@@ -1140,6 +1149,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!(orca_transport::catalog::APPROVED_SSH_CONNECT));
                     }
+                    if worker.ssh_targets.can_browse() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::APPROVED_SSH_BROWSE));
+                    }
                     if worker.ssh_targets.can_remove() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -1267,6 +1282,7 @@ async fn serve_host(
         &store,
         args.connect_ssh_target,
         args.allow_remove_ssh_target,
+        args.allow_browse_ssh_target,
     )?;
     let folders = folders::Grants::open(&store, args.share_folder, args.edit_folder)?;
     let files = shares::Shares::open(&store, &args.share_files)?;

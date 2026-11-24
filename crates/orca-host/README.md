@@ -533,6 +533,16 @@ ruca-remote --pairing-file /private/hub.link ssh-state build
 
 The host authenticates OpenSSH and the pinned runtime and reports its OS. Concurrent calls for one target reuse its tunnel. The host checks a connected target every 20 seconds. After a broken connection, a new `ssh-connect` request retries. Editing, renaming or removing the registration revokes the grant, including when the same name is added again. Restart the host to approve its replacement. Each grant accepts runtime credentials and up to eight names per host. Add `--share-host-targets` to expose the saved target list with its last observed connection status. Other CLI operations continue to use their selected transport. The remote runtime must already be running.
 
+To browse a remote folder before registering it as a project, start the destination host with `--share-browse-root /srv/projects` and start the gateway with `--connect-ssh-target build --allow-browse-ssh-target build`. Connect once, then list directory names and types on the same authenticated SSH connection.
+
+```sh
+ruca-remote --pairing-file /private/hub.link ssh-connect build
+ruca-remote --pairing-file /private/hub.link ssh-browse-dir build '~'
+ruca-remote --pairing-file /private/hub.link ssh-browse-dir build '~/my-project'
+```
+
+The destination resolves `~` to the shared root and also accepts absolute paths within it. Directory names are limited to 4,096 entries per listing. Browsing requires a runtime credential and a current grant on each host.
+
 To let a paired runtime forget one saved registration, specify `--allow-remove-ssh-target build` when starting the host and run `ruca-remote --pairing-file /private/hub.link ssh-remove build`. The destination can be offline. Removing it drops the saved registration and the host's retained connection. Its pairing file, data and remote machine stay intact. A repeated removal succeeds while the name is absent. Reusing the name requires a new grant. This permission is independent of `--connect-ssh-target`.
 
 To inspect installed launchers over the retained connection, enable `--share-host-diagnostics` on both hosts and run `ruca-remote --pairing-file /private/hub.link ssh-agents build`. The destination checks its own search path and returns agent IDs. An inventory request requires a live connection and never initiates an SSH login.

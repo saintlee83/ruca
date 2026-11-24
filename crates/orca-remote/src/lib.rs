@@ -150,6 +150,11 @@ pub enum RuntimeRequest {
     SshConnect {
         target: String,
     },
+    /// Browse a directory on an approved, connected SSH target. Use ~ for its shared root.
+    SshBrowseDir {
+        target: String,
+        path: String,
+    },
     /// Read the names and IDs of registered SSH destinations.
     SshTargetSummaries,
     /// Read the last displayed labels for removed SSH destinations.
@@ -651,6 +656,10 @@ impl RuntimeRequest {
                 "preflight.detectRemoteAgents",
                 Some(serde_json::json!({"connectionId":target})),
             ),
+            Self::SshBrowseDir { target, path } => (
+                "ssh.browseDir",
+                Some(serde_json::json!({"targetId":target,"dirPath":path})),
+            ),
             Self::SshState { target } => {
                 ("ssh.getState", Some(serde_json::json!({"targetId":target})))
             }
@@ -1010,6 +1019,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::SshRemove { .. } => Some((
                 orca_transport::catalog::APPROVED_SSH_REMOVE,
                 "Host did not advertise an operator-approved SSH registration removal",
+            )),
+            RuntimeRequest::SshBrowseDir { .. } => Some((
+                orca_transport::catalog::APPROVED_SSH_BROWSE,
+                "Host did not advertise an operator-approved SSH directory browser",
             )),
             RuntimeRequest::SshConnect { .. } => Some((
                 orca_transport::catalog::APPROVED_SSH_CONNECT,
