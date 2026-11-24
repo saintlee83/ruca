@@ -4,6 +4,23 @@ use serde_json::{Value, json};
 
 #[derive(Subcommand)]
 pub enum Issues {
+    /// List issues in the shared organizations using workflow filters or agent summaries.
+    List {
+        #[arg(long)]
+        workspace: Option<String>,
+        #[arg(long,value_parser=["assigned","created","completed","all","open"])]
+        filter: Option<String>,
+        #[arg(long)]
+        limit: Option<u16>,
+        #[arg(long, conflicts_with = "attribute_filter")]
+        agent: bool,
+        /// Resolve a team ID or key for agent results.
+        #[arg(long, requires = "agent")]
+        team: Option<String>,
+        /// Original Linear facet JSON (stateIds, priorities, assignee, labelIds).
+        #[arg(long)]
+        attribute_filter: Option<Value>,
+    },
     /// Show one issue by UUID or identifier, including its child issue summaries.
     Show {
         id: String,
@@ -24,6 +41,37 @@ pub enum Issues {
 impl Issues {
     pub(super) fn rpc(self) -> (&'static str, Option<Value>) {
         let (method, workspace, mut p) = match self {
+            Self::List {
+                workspace,
+                filter,
+                limit,
+                agent,
+                team,
+                attribute_filter,
+            } => {
+                let mut p = json!({});
+                if let Some(s) = filter {
+                    p["filter"] = s.into();
+                }
+                if let Some(n) = limit {
+                    p["limit"] = n.into();
+                }
+                if let Some(s) = team {
+                    p["teamInput"] = s.into();
+                }
+                if let Some(v) = attribute_filter {
+                    p["attributeFilter"] = v;
+                }
+                (
+                    if agent {
+                        "linear.agentIssueList"
+                    } else {
+                        "linear.listIssues"
+                    },
+                    workspace,
+                    p,
+                )
+            }
             Self::Show { id, workspace } => ("linear.getIssue", workspace, json!({"id":id})),
             Self::Search {
                 query,

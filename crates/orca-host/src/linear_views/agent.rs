@@ -1,6 +1,6 @@
 use super::{DENIED, Fault, Grants, INVALID, Store, TeamRead, Value, bounded, json};
 
-fn team_summary(team: &Value, include_url: bool) -> Value {
+pub(super) fn team_summary(team: &Value, include_url: bool) -> Value {
     let mut summary = json!({"id":team["id"],"name":team["name"],"key":team["key"],
         "workspace":{"id":team["workspaceId"],"name":team["workspaceName"]}});
     if include_url && let Some(url) = team["url"].as_str() {
@@ -9,7 +9,7 @@ fn team_summary(team: &Value, include_url: bool) -> Value {
     summary
 }
 
-fn resolve_team<'a>(teams: &'a [Value], input: &str) -> Result<&'a Value, Fault> {
+pub(super) fn resolve_team<'a>(teams: &'a [Value], input: &str) -> Result<&'a Value, Fault> {
     for field in ["id", "key"] {
         let mut matches = teams.iter().filter(|t| {
             t[field]

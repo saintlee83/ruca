@@ -116,3 +116,14 @@ query SearchIssueDirectory($term: String!, $first: Int!, $agent: Boolean!) {
     totalCount @include(if: $agent)
   }
 }
+
+query IssueDirectory($first: Int!, $after: String, $filter: IssueFilter) {
+  viewer { ...Workspace }
+  rows: issues(first: $first, after: $after, filter: $filter, orderBy: updatedAt) { nodes { ...IssueDetailRow } pageInfo { ...PageCursor } }
+}
+query AssignedIssueDirectory($first: Int!, $after: String, $filter: IssueFilter) {
+  viewer { ...Workspace rows: assignedIssues(first: $first, after: $after, filter: $filter, orderBy: updatedAt) { nodes { ...IssueDetailRow } pageInfo { ...PageCursor } } }
+}
+query CreatedIssueDirectory($first: Int!, $after: String, $filter: IssueFilter) {
+  viewer { ...Workspace rows: createdIssues(first: $first, after: $after, filter: $filter, orderBy: updatedAt) { nodes { ...IssueDetailRow } pageInfo { ...PageCursor } } }
+}

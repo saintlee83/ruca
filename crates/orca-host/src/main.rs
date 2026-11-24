@@ -1597,6 +1597,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 }
                 if matches!(
                     method.as_str(),
+                    "linear.listIssues" | "linear.agentIssueList"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.issue_list(
+                        &worker.store,
+                        method == "linear.agentIssueList",
+                        &params,
+                    );
+                }
+                if matches!(
+                    method.as_str(),
                     "linear.getIssue" | "linear.searchIssues" | "linear.agentSearchIssues"
                 ) {
                     if caller.is_some() {

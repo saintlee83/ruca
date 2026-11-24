@@ -1,4 +1,6 @@
+mod list;
 use super::{Account, DOCUMENT, Linear, Store, fields, invalid, map_issue, nested, uuid};
+pub use list::IssueList;
 use serde_json::{Value, json};
 use std::{cmp::Reverse, collections::BTreeSet, io};
 
@@ -120,6 +122,11 @@ fn agent_issue(mut row: Value, org: &Value) -> Value {
         Some(4) => "low",
         _ => "none",
     };
+    for field in ["project", "assignee"] {
+        if row.get(field).is_none() {
+            row[field] = Value::Null;
+        }
+    }
     row["priorityLabel"] = priority.into();
     row["workspace"] = json!({"id":org["id"],"name":org["name"]});
     row

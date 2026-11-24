@@ -6,7 +6,7 @@ use crate::{
     Store,
     accounts::{self, Service},
 };
-pub use issues::{IssueRead, newest_issues_first};
+pub use issues::{IssueList, IssueRead, newest_issues_first};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -606,6 +606,45 @@ mod tests {
         let mut swapped = second;
         swapped["team"]["id"] = ITEM.into();
         assert!(responses(vec![first, swapped], read).0.is_err());
+    }
+    #[test]
+    fn issue_list_filters_apply_before_paging_and_each_page_keeps_the_same_viewer() {
+        let facets = json!({"stateIds":[VIEW,VIEW],"priorities":[2],"labelIds":[ITEM],"assignee":{"kind":"unassigned"}});
+        let query = IssueList::new("assigned", None, Some(&facets)).unwrap();
+        assert!(query.scoped);
+        let page = |id, more| {
+            let mut user = viewer();
+            user["rows"] = json!({"nodes":[{"id":id,"identifier":"X-1","title":"x","priority":1,"url":"https://linear.test/x","updatedAt":"2026-03-02T12:00:00Z","labels":{"nodes":[]}}],
+                "pageInfo":{"hasNextPage":more,"endCursor":"next"}});
+            json!({"viewer":user})
+        };
+        let read = |a: &Account, c: &Linear| a.fetch_issue_list(c, &query, usize::MAX, true);
+        let (result, req) = responses(vec![page(ITEM, true), page(ORG, false)], read);
+        assert_eq!(result.unwrap()["items"].as_array().unwrap().len(), 2);
+        assert_eq!(req[0].payload["operationName"], "AssignedIssueDirectory");
+        assert_eq!(
+            req[0].payload["variables"]["filter"],
+            json!({"state":{"id":{"in":[VIEW]},"type":{"nin":["completed","canceled"]}},"priority":{"in":[2]},"labels":{"some":{"id":{"in":[ITEM]}}},"assignee":{"null":true}})
+        );
+        assert_eq!(req[1].payload["variables"]["after"], "next");
+        let mut swapped = page(ORG, false);
+        swapped["viewer"]["id"] = ITEM.into();
+        assert_eq!(
+            responses(vec![page(ITEM, true), swapped], read)
+                .0
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert!(
+            responses(vec![page(ITEM, true), page(ITEM, false)], read)
+                .0
+                .is_err()
+        );
+        assert!(IssueList::new("all", None, Some(&json!({"stateIds":[]}))).is_err());
+        let mut invalid = facets;
+        invalid["priorities"] = json!([5]);
+        assert!(IssueList::new("open", None, Some(&invalid)).is_err());
     }
     #[test]
     fn issue_queries_pin_returned_ids_and_project_only_requested_fields() {
