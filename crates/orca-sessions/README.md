@@ -40,14 +40,16 @@ OpenCode 2.x는 `--provider opencode`로 선택합니다. Rust 채팅과 봇은 
 orca-session chat import rollout.jsonl --provider codex --cwd .
 orca-session chat import claude-session.jsonl --provider claude
 orca-session chat import gemini-session.jsonl --provider gemini
+orca-session chat import opencode-backup.db --provider opencode --source-session ses_7e6a123456
 orca-session chat import journal-backup.sqlite --journal-session ORIGINAL_ORCA_SESSION_ID
 orca-session chat history CHAT_UUID
 ```
 
 - Codex는 세션 메타데이터가 포함된 rollout JSONL의 기존 메시지 형식과 페이지형 `item_completed` 형식을 지원합니다. Claude는 동일 `sessionId`를 가진 대화 JSONL을 읽습니다. Gemini는 `messages` 배열이 있는 기존 `.json`과 수정·순서 변경·되감기 레코드가 있는 `.jsonl`을 읽습니다.
+- OpenCode SQLite 백업은 `--source-session`으로 지정한 세션 하나를 읽습니다. OpenCode 2.x의 `session_v2`·`session_message`와 기존 `session`·`message`·`part` 형식을 지원합니다. 완료된 독립 세션을 선택하세요. 분기·하위·되감기 세션, 미완료·실패한 턴, 분기 여부를 판별할 수 없는 스키마는 가져오기를 중단합니다. 사용자·어시스턴트의 공개 텍스트만 가져옵니다. SQLite 백업 또는 쓰기를 중지하고 체크포인트를 완료한 DB를 사용하세요. 선택한 세션의 메시지·파트 행은 합계 100,000개, JSON 데이터는 행당 4 MiB, 전체 64 MiB까지 읽습니다.
 - Orca 네이티브 채팅은 현재 도메인 SQLite 저널에서 지정한 세션과 활성 epoch의 사용자·어시스턴트 텍스트를 읽습니다. `journal_text_tail`의 추가 텍스트도 복원합니다. 앱을 닫아 체크포인트가 끝난 저널이나 SQLite 백업을 사용하세요. 파일을 가져오는 동안 원본에 쓰지 않습니다.
-- 가져온 대화는 읽기 전용입니다. `chat list`의 `imported` 필드에서 원래 세션 ID를 확인합니다. 사용자·어시스턴트 메시지의 텍스트를 시간순 턴으로 저장합니다. 도구 데이터, 첨부 파일, 추론 블록, 계정 설정은 제외합니다. 공급자 파일은 Codex·Claude·Gemini를 지원하며 Orca 저널에서는 OpenCode 대화도 읽을 수 있습니다.
-- 같은 형식·세션 ID로 다시 가져오면 같은 로컬 ID를 반환합니다. 마지막 답변의 연장과 새 턴은 기존 기록에 추가합니다. 이전 내용이 변경되거나 파일이 잘리거나 손상되면 전체 가져오기를 취소합니다. 공급자 파일과 세션 텍스트는 각각 최대 64 MiB, JSONL 한 줄은 4 MiB, 대화는 50,000턴까지 지원합니다. 턴별 프롬프트·답변 한도는 로컬 채팅과 같습니다.
+- 가져온 대화는 읽기 전용입니다. `chat list`의 `imported` 필드에서 원래 세션 ID를 확인합니다. 사용자·어시스턴트 메시지의 텍스트를 시간순 턴으로 저장합니다. 도구 데이터, 첨부 파일, 추론 블록, 계정 설정은 제외합니다. Orca 저널에서도 OpenCode 대화를 읽을 수 있습니다.
+- 같은 형식·세션 ID로 다시 가져오면 같은 로컬 ID를 반환합니다. 새 턴은 기존 기록에 추가합니다. OpenCode SQLite에서 이미 가져온 턴은 완료된 상태이므로 마지막 답변의 변경도 거부합니다. 다른 형식에서는 마지막 답변의 연장도 반영합니다. 이전 내용이 변경되거나 파일이 잘리거나 손상되면 전체 가져오기를 취소합니다. JSON·JSONL 파일과 세션 텍스트는 각각 최대 64 MiB, JSONL 한 줄은 4 MiB, 대화는 50,000턴까지 지원합니다. 턴별 프롬프트·답변 한도는 로컬 채팅과 같습니다.
 
 **로컬 봇과 수동 작업**
 

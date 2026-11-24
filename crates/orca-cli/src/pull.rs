@@ -20,6 +20,13 @@ enum Action {
     Show {
         number: u64,
     },
+    /// Read the current head's check runs, legacy statuses and approval blockers.
+    Checks {
+        number: u64,
+        /// Require this exact 40-character head SHA.
+        #[arg(long)]
+        commit: Option<String>,
+    },
     /// Open a pull request from a published branch. For forks use OWNER:BRANCH for --head.
     Create {
         #[arg(long)]
@@ -143,6 +150,34 @@ fn show_pull(path: &Path, json: bool, action: PullAction<'_>) -> io::Result<()> 
 impl Pull {
     pub fn run(self, path: &Path, json: bool) -> io::Result<()> {
         let output = match self.action {
+            Action::Checks { number, commit } => {
+                let report = github::checks::read(path, number, commit.as_deref())?;
+                let heading = format!(
+                    "#{} {}  {} ({} passed, {} failed, {} pending, {} neutral)",
+                    number,
+                    report.head_sha,
+                    report.summary.state,
+                    report.summary.passed,
+                    report.summary.failed,
+                    report.summary.pending,
+                    report.summary.neutral
+                );
+                let rows = report.checks.iter().map(|row| {
+                    format!(
+                        "{}  {}  {}  {}",
+                        row.kind,
+                        row.status,
+                        row.conclusion.unwrap_or("-"),
+                        row.name.escape_debug()
+                    )
+                });
+                return super::print(
+                    json,
+                    "checks",
+                    &report,
+                    std::iter::once(heading).chain(rows),
+                );
+            }
             Action::Show { number } => return show_pull(path, json, PullAction::Show(number)),
             Action::Create {
                 head,

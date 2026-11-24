@@ -11,7 +11,10 @@ pub mod github;
 pub mod gitlab;
 mod import;
 mod index;
-pub use index::{GitInspect, commit_staged, inspect_git, stage_paths};
+pub use index::{
+    BranchAction, GitInspect, SequenceOperation, change_branch, commit_staged, inspect_git,
+    stage_paths,
+};
 pub mod plugin;
 mod themes;
 pub use themes::{Appearance, Theme, ThemePack};

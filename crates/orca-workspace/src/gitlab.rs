@@ -1,4 +1,5 @@
 //! GitLab.com REST API v4 for the selected worktree's origin project.
+mod pipeline;
 use crate::{api, canonical_path, git, invalid};
 use reqwest::{
     Method, Url,

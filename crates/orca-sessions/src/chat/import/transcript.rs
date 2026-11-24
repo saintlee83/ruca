@@ -81,7 +81,7 @@ pub(super) fn read(path: &Path, provider: Provider) -> io::Result<Archive> {
     match provider {
         Provider::OpenCode => {
             return Err(invalid(
-                "use --journal-session to import OpenCode history from an Orca journal",
+                "OpenCode SQLite import requires --source-session ID",
             ));
         }
         Provider::Codex => codex(&mut a, &bytes)?,

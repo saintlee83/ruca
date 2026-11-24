@@ -268,3 +268,117 @@ fn index_commands_preserve_literal_paths_working_changes_and_git_hooks() {
         assert!(!git(&["diff", "--cached", "--name-only"]).stdout.is_empty());
     }
 }
+
+#[test]
+fn local_branch_changes_protect_unrelated_work_and_recover_conflicted_picks() {
+    let tmp = tempdir().unwrap();
+    let work = tmp.path().join("repo");
+    fs::create_dir(&work).unwrap();
+    let git = |args: &[&str]| {
+        let o = Command::new("git")
+            .current_dir(&work)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "{:?}: {}",
+            args,
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8(o.stdout).unwrap().trim().to_owned()
+    };
+    let action = |args: &[&str], success: bool| {
+        let mut command = vec!["git", "--json"];
+        command.extend(args);
+        let o = orca(tmp.path(), &work, &command);
+        assert_eq!(
+            o.status.success(),
+            success,
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        if success {
+            json(o)["result"]["git"]["commit"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        } else {
+            String::new()
+        }
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "Owner"]);
+    git(&["config", "user.email", "owner@example.invalid"]);
+    fs::write(work.join("value"), "base\n").unwrap();
+    git(&["add", "value"]);
+    git(&["commit", "-qm", "base"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    json(orca(
+        tmp.path(),
+        &work,
+        &["repo", "add", "--path", ".", "--json"],
+    ));
+    assert_eq!(
+        action(&["branch-create", "topic", "--start", &base], true),
+        base
+    );
+    assert_eq!(git(&["branch", "--show-current"]), "main");
+    action(&["branch-create", "topic", "--start", &base], false);
+    action(&["branch-create", "bad..name", "--start", &base], false);
+    action(&["detach", "HEAD~1"], false);
+    action(&["switch", "topic"], true);
+    fs::write(work.join("value"), "topic\n").unwrap();
+    git(&["commit", "-qam", "topic change"]);
+    let topic = git(&["rev-parse", "HEAD"]);
+    action(&["switch", "main"], true);
+    fs::write(work.join("value"), "dirty\n").unwrap();
+    action(&["switch", "topic"], false);
+    assert_eq!(fs::read_to_string(work.join("value")).unwrap(), "dirty\n");
+    git(&["add", "value"]);
+    git(&["commit", "-qm", "diverged"]);
+    let main = git(&["rev-parse", "HEAD"]);
+    action(&["fast-forward", &topic], false);
+    action(&["cherry-pick", &topic], false);
+    assert_eq!(git(&["rev-parse", "CHERRY_PICK_HEAD"]), topic);
+    action(&["sequencer", "revert", "abort"], false);
+    assert_eq!(action(&["sequencer", "cherry-pick", "abort"], true), main);
+    action(&["cherry-pick", &topic], false);
+    fs::write(work.join("value"), "resolved\n").unwrap();
+    git(&["add", "value"]);
+    let picked = action(&["sequencer", "cherry-pick", "continue"], true);
+    assert_eq!(git(&["rev-parse", "HEAD"]), picked);
+    action(&["revert", &picked], true);
+    assert_eq!(fs::read_to_string(work.join("value")).unwrap(), "dirty\n");
+    assert_eq!(action(&["detach", &base], true), base);
+    assert!(git(&["branch", "--show-current"]).is_empty());
+    action(&["switch", "topic"], true);
+    action(&["branch-create", "ff", "--start", &base], true);
+    action(&["switch", "ff"], true);
+    assert_eq!(action(&["fast-forward", &topic], true), topic);
+    action(&["merge", &main], false);
+    assert_eq!(git(&["rev-parse", "MERGE_HEAD"]), main);
+    action(&["sequencer", "merge", "abort"], true);
+    assert_eq!(git(&["rev-parse", "HEAD"]), topic);
+    action(&["rebase", &main], false);
+    action(&["sequencer", "rebase", "abort"], true);
+    assert_eq!(git(&["branch", "--show-current"]), "ff");
+    assert_eq!(git(&["rev-parse", "HEAD"]), topic);
+    action(&["merge", &main], false);
+    fs::write(work.join("value"), "merged both\n").unwrap();
+    git(&["add", "value"]);
+    let merged = action(&["sequencer", "merge", "continue"], true);
+    assert_eq!(git(&["rev-parse", "HEAD^1"]), topic);
+    assert_eq!(git(&["rev-parse", "HEAD^2"]), main);
+    assert_eq!(action(&["rebase", &merged], true), merged);
+    action(&["branch-create", "replay", "--start", &topic], true);
+    action(&["switch", "replay"], true);
+    action(&["rebase", &main], false);
+    fs::write(work.join("value"), "rebased resolution\n").unwrap();
+    git(&["add", "value"]);
+    let rebased = action(&["sequencer", "rebase", "continue"], true);
+    assert_eq!(git(&["rev-parse", "HEAD"]), rebased);
+    assert_eq!(git(&["rev-parse", "HEAD^"]), main);
+    assert_eq!(git(&["branch", "--show-current"]), "replay");
+    assert_eq!(git(&["status", "--porcelain"]), "");
+}

@@ -1,3 +1,4 @@
+pub mod checks;
 pub mod issues;
 
 use crate::api::read_json;

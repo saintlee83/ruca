@@ -1,5 +1,7 @@
 //! Read-only archive import. Provider identity is provenance, never an executable resume handle.
 mod journal;
+mod opencode;
+mod sqlite;
 mod transcript;
 
 use super::*;
@@ -131,14 +133,35 @@ impl Chats {
         journal_session: Option<&str>,
         cwd: &Path,
     ) -> io::Result<Uuid> {
+        self.import_source(path, provider, journal_session, None, cwd)
+    }
+
+    pub fn import_source(
+        &self,
+        path: &Path,
+        provider: Option<Provider>,
+        journal_session: Option<&str>,
+        source_session: Option<&str>,
+        cwd: &Path,
+    ) -> io::Result<Uuid> {
         let cwd = cwd.canonicalize()?;
         if !cwd.is_dir() {
             return Err(invalid("import workspace must be a directory"));
         }
-        let archive = match (provider, journal_session) {
-            (Some(p), None) => transcript::read(path, p)?,
-            (None, Some(s)) => journal::read(path, s)?,
-            _ => return Err(invalid("select one provider transcript or journal session")),
+        let archive = match (provider, journal_session, source_session) {
+            (Some(Provider::OpenCode), None, Some(id)) => opencode::read(path, id)?,
+            (Some(Provider::OpenCode), None, None) => {
+                return Err(invalid(
+                    "OpenCode SQLite import requires --source-session ID",
+                ));
+            }
+            (Some(p), None, None) => transcript::read(path, p)?,
+            (None, Some(s), None) => journal::read(path, s)?,
+            _ => {
+                return Err(invalid(
+                    "use --source-session only with --provider opencode, or select an Orca journal with --journal-session",
+                ));
+            }
         };
         if archive.turns.is_empty() {
             return Err(invalid("no readable user or assistant text in transcript"));
@@ -206,6 +229,10 @@ impl Chats {
                 return Err(change());
             }
             if turn.answer != answer {
+                // Direct OpenCode snapshots only publish completed turns.
+                if source_session.is_some() {
+                    return Err(change());
+                }
                 extended = Some((number, &turn.answer));
             }
             index += 1;

@@ -89,6 +89,9 @@ enum ChatAction {
         provider: Option<orca_sessions::chat::Provider>,
         #[arg(long)]
         journal_session: Option<String>,
+        /// Exact provider session ID inside an OpenCode SQLite backup.
+        #[arg(long, requires = "provider", conflicts_with = "journal_session")]
+        source_session: Option<String>,
         #[arg(long, default_value = ".")]
         cwd: PathBuf,
     },
@@ -129,11 +132,18 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
             file,
             provider,
             journal_session,
+            source_session,
             cwd,
         } => {
             println!(
                 "{}",
-                chats.import(&file, provider, journal_session.as_deref(), &cwd)?
+                chats.import_source(
+                    &file,
+                    provider,
+                    journal_session.as_deref(),
+                    source_session.as_deref(),
+                    &cwd
+                )?
             )
         }
         ChatAction::New { cwd, provider } => println!("{}", chats.create(&cwd, provider)?),

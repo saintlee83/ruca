@@ -87,6 +87,14 @@ enum Issue {
 }
 #[derive(Subcommand)]
 enum Mr {
+    /// Read the current MR pipeline, jobs and downstream trigger states.
+    #[command(visible_alias = "checks")]
+    Pipeline {
+        iid: String,
+        /// Require this exact MR source commit (merged-result pipelines can have a separate SHA).
+        #[arg(long)]
+        sha: Option<String>,
+    },
     List(List),
     Show {
         iid: String,
@@ -170,6 +178,9 @@ impl Gitlab {
             }
             Action::Issue(Issue::Discussions { iid, page }) => {
                 ("discussions", api.discussions(issue, &iid, page.into())?)
+            }
+            Action::Mr(Mr::Pipeline { iid, sha }) => {
+                ("pipeline", api.mr_pipeline(&iid, sha.as_deref())?)
             }
             Action::Mr(Mr::List(q)) => ("mergeRequests", q.fetch(&api, mr)?),
             Action::Mr(Mr::Show { iid }) => ("mergeRequest", api.show(mr, &iid)?),

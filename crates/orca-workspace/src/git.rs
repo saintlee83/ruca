@@ -197,6 +197,20 @@ pub fn workspaces(project: &Project) -> io::Result<Vec<Workspace>> {
     Ok(result)
 }
 
+pub(super) fn check_branch(path: &Path, branch: &str) -> io::Result<()> {
+    if branch.is_empty() || branch.starts_with('-') || branch == "HEAD" {
+        return Err(invalid("Expected a local Git branch name"));
+    }
+    checked(
+        git(path)
+            .args(["check-ref-format", &format!("refs/heads/{branch}")])
+            .output()?,
+    )
+    .map_err(|_| invalid(format!("Invalid Git branch name: {branch}")))?;
+
+    Ok(())
+}
+
 pub fn create_worktree(
     project: &Project,
     branch: &str,
@@ -212,15 +226,7 @@ pub(super) fn add_worktree(
     choose_available: bool,
 ) -> io::Result<Workspace> {
     verify_checkout(project)?;
-    if branch.is_empty() || branch.starts_with('-') || branch == "HEAD" {
-        return Err(invalid("Expected a new Git branch name"));
-    }
-    checked(
-        git(&project.path)
-            .args(["check-ref-format", &format!("refs/heads/{branch}")])
-            .output()?,
-    )
-    .map_err(|_| invalid(format!("Invalid Git branch name: {branch}")))?;
+    check_branch(&project.path, branch)?;
 
     let dest = std::path::absolute(destination)?;
     let parent = directory(

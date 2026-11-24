@@ -57,9 +57,7 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
             path
         }
         GitInspect::CommitDiff { commit, path } => {
-            if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(invalid("Supply the full hexadecimal commit ID"));
-            }
+            check_oid(commit)?;
             cmd.args([
                 "show",
                 "--no-ext-diff",
@@ -124,4 +122,115 @@ pub fn commit_staged(worktree: &Path, message: &str) -> io::Result<String> {
             .output()?,
     )?;
     Ok(String::from_utf8_lossy(&out).trim_end().to_owned())
+}
+
+fn check_oid(id: &str) -> io::Result<()> {
+    if !matches!(id.len(), 40 | 64) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid("Supply the full hexadecimal commit ID"));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub enum SequenceOperation {
+    CherryPick,
+    Revert,
+    Merge,
+    Rebase,
+}
+
+pub enum BranchAction<'a> {
+    Create { name: &'a str, start: &'a str },
+    Switch { name: &'a str },
+    Detach { commit: &'a str },
+    FastForward { commit: &'a str },
+    CherryPick { commit: &'a str },
+    Revert { commit: &'a str },
+    Merge { commit: &'a str },
+    Rebase { base: &'a str },
+    Continue(SequenceOperation),
+    Abort(SequenceOperation),
+}
+
+/// Operate on a registered checkout. Git owns its ref locks, hooks and conflict recovery.
+pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<String> {
+    let mut cmd = checkout(worktree)?;
+    let mut result_ref = String::from("HEAD");
+    match action {
+        BranchAction::Create { name, start } => {
+            git::check_branch(worktree, name)?;
+            check_oid(start)?;
+            cmd.args(["branch", "--", name, start]);
+            result_ref = format!("refs/heads/{name}");
+        }
+        BranchAction::Switch { name } => {
+            git::check_branch(worktree, name)?;
+            git::checked(
+                git::git(worktree)
+                    .args(["show-ref", "--verify", &format!("refs/heads/{name}")])
+                    .output()?,
+            )?;
+            cmd.args(["switch", "--no-guess", "--", name]);
+        }
+        BranchAction::Detach { commit } => {
+            check_oid(commit)?;
+            cmd.args(["switch", "--detach", commit]);
+        }
+        BranchAction::FastForward { commit } => {
+            check_oid(commit)?;
+            cmd.args(["merge", "--ff-only", "--no-edit", commit]);
+        }
+        BranchAction::CherryPick { commit } => {
+            check_oid(commit)?;
+            cmd.args(["cherry-pick", commit]);
+        }
+        BranchAction::Revert { commit } => {
+            check_oid(commit)?;
+            cmd.args(["revert", "--no-edit", commit]);
+        }
+        BranchAction::Merge { commit } => {
+            check_oid(commit)?;
+            cmd.args(["merge", "--no-edit", commit]);
+        }
+        BranchAction::Rebase { base } => {
+            check_oid(base)?;
+            cmd.args(["rebase", base]);
+        }
+        BranchAction::Continue(kind) | BranchAction::Abort(kind) => {
+            let (operation, expected) = match kind {
+                SequenceOperation::CherryPick => ("cherry-pick", Some("CHERRY_PICK_HEAD")),
+                SequenceOperation::Revert => ("revert", Some("REVERT_HEAD")),
+                SequenceOperation::Merge => ("merge", Some("MERGE_HEAD")),
+                SequenceOperation::Rebase => ("rebase", None),
+            };
+            if let Some(expected) = expected
+                && !git::git(worktree)
+                    .args(["rev-parse", "--verify", "--quiet", expected])
+                    .output()?
+                    .status
+                    .success()
+            {
+                return Err(invalid(format!(
+                    "No conflicted {operation} to resume or abort"
+                )));
+            }
+            let step = if matches!(action, BranchAction::Continue(_)) {
+                "--continue"
+            } else {
+                "--abort"
+            };
+            cmd.env("GIT_EDITOR", "true").args([operation, step]);
+        }
+    }
+    git::checked(cmd.output()?)?;
+    let result = git::checked(
+        git::git(worktree)
+            .args(["rev-parse", "--verify", &result_ref])
+            .output()?,
+    )?;
+    let id = std::str::from_utf8(&result)
+        .map_err(io::Error::other)?
+        .trim_end();
+    check_oid(id)?;
+    Ok(id.into())
 }

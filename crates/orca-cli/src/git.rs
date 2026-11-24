@@ -19,6 +19,47 @@ enum Action {
     },
     /// List local branches, their tips and latest commit subjects.
     Branches,
+    /// Create a local branch at a pinned commit without switching checkouts.
+    BranchCreate {
+        name: String,
+        #[arg(long)]
+        start: String,
+    },
+    /// Switch to an existing local branch. Git protects overlapping working changes.
+    Switch {
+        branch: String,
+    },
+    /// Check out a pinned commit with a detached HEAD.
+    Detach {
+        commit: String,
+    },
+    /// Advance HEAD only when the new commit is a fast-forward.
+    FastForward {
+        commit: String,
+    },
+    /// Merge a pinned commit into the current branch using Git's normal merge rules.
+    Merge {
+        commit: String,
+    },
+    /// Replay the current branch on the supplied base commit.
+    Rebase {
+        base: String,
+    },
+    /// Apply an existing commit; conflicting files remain available for resolution.
+    CherryPick {
+        commit: String,
+    },
+    /// Create the opposite commit without rewriting history.
+    Revert {
+        commit: String,
+    },
+    /// Finish or abort a conflicted merge, rebase, cherry-pick or revert.
+    Sequencer {
+        #[arg(value_enum)]
+        operation: Operation,
+        #[arg(value_enum)]
+        step: Step,
+    },
     /// Show commit IDs and subjects on the current branch.
     History {
         #[arg(long, default_value_t = 30, value_parser=clap::value_parser!(u16).range(1..=1000))]
@@ -63,6 +104,19 @@ enum Action {
         message_file: Option<PathBuf>,
     },
 }
+#[derive(Clone, clap::ValueEnum)]
+enum Operation {
+    CherryPick,
+    Revert,
+    Merge,
+    Rebase,
+}
+#[derive(Clone, clap::ValueEnum)]
+enum Step {
+    Continue,
+    Abort,
+}
+
 impl Git {
     pub fn run(self, store: &Store, json_output: bool) -> io::Result<()> {
         let (project, workspace) = super::resolve_workspace(store, &self.worktree)?;
@@ -75,7 +129,35 @@ impl Git {
             }
             super::print(json_output, key, &data, [&data.text])
         };
+        let change = |operation| {
+            let commit = ws::change_branch(&workspace.path, operation)?;
+            super::print(json_output, "git", &json!({"commit": commit}), [&commit])
+        };
+        use ws::BranchAction;
         match self.action {
+            Action::BranchCreate {
+                ref name,
+                ref start,
+            } => change(BranchAction::Create { name, start }),
+            Action::Switch { ref branch } => change(BranchAction::Switch { name: branch }),
+            Action::Detach { ref commit } => change(BranchAction::Detach { commit }),
+            Action::FastForward { ref commit } => change(BranchAction::FastForward { commit }),
+            Action::CherryPick { ref commit } => change(BranchAction::CherryPick { commit }),
+            Action::Revert { ref commit } => change(BranchAction::Revert { commit }),
+            Action::Merge { ref commit } => change(BranchAction::Merge { commit }),
+            Action::Rebase { ref base } => change(BranchAction::Rebase { base }),
+            Action::Sequencer { operation, step } => {
+                let kind = match operation {
+                    Operation::CherryPick => ws::SequenceOperation::CherryPick,
+                    Operation::Revert => ws::SequenceOperation::Revert,
+                    Operation::Merge => ws::SequenceOperation::Merge,
+                    Operation::Rebase => ws::SequenceOperation::Rebase,
+                };
+                change(match step {
+                    Step::Continue => BranchAction::Continue(kind),
+                    Step::Abort => BranchAction::Abort(kind),
+                })
+            }
             Action::Status => print_view(
                 "changes",
                 ws::read_changes(&workspace.path, ChangeView::Summary)?,

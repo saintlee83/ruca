@@ -223,3 +223,326 @@ fn native_orca_journal_import_reads_current_visible_epoch_and_joins_recorded_tex
     fs::write(f.path("snapshot #1.sqlite-wal"), b"uncheckpointed").unwrap();
     assert!(!f.output(&args).status.success());
 }
+
+const NATIVE: &str = "ses_Fixture01";
+const OTHER: &str = "ses_Other02";
+const OPENCODE: [&str; 6] = [
+    "import",
+    "provider.db",
+    "--provider",
+    "opencode",
+    "--source-session",
+    NATIVE,
+];
+
+fn v2_source(f: &Fixture) -> Connection {
+    let db = Connection::open(f.path("provider.db")).unwrap();
+    db.execute_batch("CREATE TABLE session_v2(id TEXT PRIMARY KEY,title TEXT,time_created INTEGER,parent_id TEXT,fork_session_id TEXT,fork_boundary TEXT,revert TEXT,time_busy INTEGER,time_idle INTEGER);
+        CREATE TABLE session_message(id TEXT PRIMARY KEY,session_id TEXT,seq INTEGER,type TEXT,time_created INTEGER,data TEXT);
+        CREATE INDEX transcript_order ON session_message(session_id,seq);").unwrap();
+    for sid in [NATIVE, OTHER] {
+        db.execute("INSERT INTO session_v2(id,title,time_created,time_busy,time_idle) VALUES(?,'Fixture',1,12,20)",[sid]).unwrap();
+    }
+    db
+}
+
+fn message(db: &Connection, seq: i64, role: &str, data: Value) {
+    db.execute(
+        "INSERT INTO session_message VALUES(?,?,?,?,?,?)",
+        params![
+            format!("msg_{seq}"),
+            NATIVE,
+            seq,
+            role,
+            seq,
+            data.to_string()
+        ],
+    )
+    .unwrap();
+}
+
+fn failed(f: &Fixture, args: &[&str], contains: &str) {
+    let o = f.output(args);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains(contains), "{err}");
+}
+
+#[test]
+fn opencode2_archive_is_scoped_read_only_and_atomic_on_reimport() {
+    let f = Fixture::new();
+    let db = v2_source(&f);
+    // The source contains an unreadable record from a different session, with an overlapping seq.
+    db.execute(
+        "INSERT INTO session_message VALUES('other',?,1,'user',1,'bad json')",
+        [OTHER],
+    )
+    .unwrap();
+    message(
+        &db,
+        1,
+        "system",
+        json!({"text":"private service instruction"}),
+    );
+    message(
+        &db,
+        4,
+        "user",
+        json!({"text":"first","files":[{"data":"attachment credential"}]}),
+    );
+    message(
+        &db,
+        5,
+        "assistant",
+        json!({"parentID":"msg_4","content":[{"type":"reasoning","text":"private"},{"type":"text","text":"a"},{"type":"tool","text":"private"},{"type":"text","synthetic":true,"text":"private"},{"type":"text","thought":true,"text":"private"},{"type":"text","text":"b"}]}),
+    );
+    message(&db, 10, "idle", json!({"outcome":"succeeded"}));
+    message(
+        &db,
+        14,
+        "user",
+        json!({"content":[{"type":"file","text":"attachment credential"}]}),
+    );
+    message(
+        &db,
+        15,
+        "assistant",
+        json!({"text":"hidden attachment response"}),
+    );
+    message(&db, 19, "idle", json!({"outcome":"succeeded"}));
+    drop(db);
+    let path = f.path("provider.db");
+    let before = fs::read(&path).unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let chat = f.run(&OPENCODE);
+    assert_eq!(f.run(&OPENCODE), chat);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        assert!(!f.path(&format!("provider.db{suffix}")).exists());
+    }
+    let initial = f.history(&chat);
+    assert_eq!(initial.len(), 1);
+    assert_eq!(initial[0]["prompt"], "first");
+    assert_eq!(initial[0]["answer"], "a\nb");
+    assert_eq!(initial[0]["state"], "imported");
+    failed(
+        &f,
+        &["send", &chat, "--prompt", "new", "--wait"],
+        "read-only",
+    );
+    let db = Connection::open(&path).unwrap();
+    message(
+        &db,
+        22,
+        "user",
+        json!({"content":[{"type":"text","text":"next"}]}),
+    );
+    failed(&f, &OPENCODE, "incomplete");
+    assert_eq!(f.history(&chat), initial);
+    message(&db, 23, "assistant", json!({"text":"continued"}));
+    message(&db, 29, "idle", json!({"outcome":"succeeded"}));
+    assert_eq!(f.run(&OPENCODE), chat);
+    let extended = f.history(&chat);
+    assert_eq!(extended.len(), 2);
+    assert_eq!(extended[1]["prompt"], "next");
+    assert_eq!(extended[1]["answer"], "continued");
+    db.execute(
+        "UPDATE session_message SET data=? WHERE seq=23",
+        [json!({"text":"continued and rewritten"}).to_string()],
+    )
+    .unwrap();
+    failed(&f, &OPENCODE, "diverges");
+    assert_eq!(f.history(&chat), extended);
+    db.execute(
+        "UPDATE session_message SET data=? WHERE seq=23",
+        [json!({"text":"continued"}).to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE session_message SET data=? WHERE seq=4",
+        [json!({"text":"rewritten"}).to_string()],
+    )
+    .unwrap();
+    failed(&f, &OPENCODE, "diverges");
+    assert_eq!(f.history(&chat), extended);
+}
+
+#[test]
+fn opencode2_rejects_incomplete_or_unverifiable_snapshots() {
+    let f = Fixture::new();
+    let db = v2_source(&f);
+    message(&db, 1, "user", json!({"text":"question"}));
+    message(&db, 3, "assistant", json!({"text":"answer"}));
+    message(&db, 9, "idle", json!({"outcome":"failed"}));
+    failed(&f, &OPENCODE, "unsuccessful");
+    db.execute(
+        "UPDATE session_message SET data=? WHERE seq=9",
+        [json!({"outcome":"succeeded"}).to_string()],
+    )
+    .unwrap();
+    for field in ["parent_id", "fork_session_id", "fork_boundary", "revert"] {
+        db.execute(
+            &format!("UPDATE session_v2 SET {field}='value' WHERE id=?"),
+            [NATIVE],
+        )
+        .unwrap();
+        failed(&f, &OPENCODE, "lineage");
+        db.execute(
+            &format!("UPDATE session_v2 SET {field}=NULL WHERE id=?"),
+            [NATIVE],
+        )
+        .unwrap();
+    }
+    db.execute("UPDATE session_v2 SET time_busy=21 WHERE id=?", [NATIVE])
+        .unwrap();
+    failed(&f, &OPENCODE, "incomplete");
+    db.execute("UPDATE session_v2 SET time_busy=12 WHERE id=?", [NATIVE])
+        .unwrap();
+    db.execute("UPDATE session_message SET seq=1 WHERE seq=3", [])
+        .unwrap();
+    failed(&f, &OPENCODE, "ordering");
+    db.execute(
+        "UPDATE session_message SET seq=3,data=? WHERE id='msg_3'",
+        [json!({"parentID":"another_user","text":"answer"}).to_string()],
+    )
+    .unwrap();
+    failed(&f, &OPENCODE, "parent");
+    db.execute(
+        "UPDATE session_message SET data=? WHERE id='msg_3'",
+        [json!({"sessionID":OTHER,"text":"answer"}).to_string()],
+    )
+    .unwrap();
+    failed(&f, &OPENCODE, "identity");
+    failed(
+        &f,
+        &["import", "provider.db", "--provider", "opencode"],
+        "--source-session",
+    );
+    let mut args = OPENCODE;
+    args[5] = "ses_Absent";
+    failed(&f, &args, "not found");
+    args[5] = "not_a_native_id";
+    failed(&f, &args, "invalid OpenCode");
+    args = OPENCODE;
+    args[3] = "claude";
+    failed(&f, &args, "only with --provider opencode");
+    db.execute_batch(
+        "CREATE TABLE session(id TEXT PRIMARY KEY); INSERT INTO session VALUES('ses_Fixture01')",
+    )
+    .unwrap();
+    failed(&f, &OPENCODE, "both OpenCode");
+    db.execute_batch(
+        "DROP TABLE session; PRAGMA journal_mode=WAL; UPDATE session_message SET data='{}'",
+    )
+    .unwrap();
+    let wal = f.path("provider.db-wal");
+    let bytes = fs::read(&wal).unwrap();
+    assert!(!bytes.is_empty());
+    failed(&f, &OPENCODE, "checkpointed");
+    assert_eq!(fs::read(wal).unwrap(), bytes);
+    let list: Vec<Value> = serde_json::from_str(&f.run(&["list"])).unwrap();
+    assert!(list.is_empty());
+}
+
+#[test]
+fn classic_opencode_import_joins_only_visible_local_parts_and_completed_turns() {
+    let f = Fixture::new();
+    let db = Connection::open(f.path("provider.db")).unwrap();
+    db.execute_batch("CREATE TABLE session(id TEXT PRIMARY KEY,parent_id TEXT,revert TEXT,title TEXT,time_created INTEGER);
+        CREATE TABLE message(id TEXT PRIMARY KEY,session_id TEXT,time_created INTEGER,data TEXT);
+        CREATE TABLE part(id INTEGER PRIMARY KEY,session_id TEXT,message_id TEXT,data TEXT);").unwrap();
+    for sid in [NATIVE, OTHER] {
+        db.execute(
+            "INSERT INTO session VALUES(?,NULL,NULL,'fixture',123)",
+            [sid],
+        )
+        .unwrap();
+    }
+    for (id, data) in [
+        ("usr1", json!({"role":"user"})),
+        (
+            "as1",
+            json!({"role":"assistant","parentID":"usr1","time":{"completed":2},"finish":"tool-calls"}),
+        ),
+        (
+            "as2",
+            json!({"role":"assistant","parentID":"usr1","time":{"completed":4},"finish":"stop"}),
+        ),
+    ] {
+        db.execute(
+            "INSERT INTO message VALUES(?,?,1,?)",
+            params![id, NATIVE, data.to_string()],
+        )
+        .unwrap();
+    }
+    for (sid, msg, data) in [
+        (OTHER, "usr1", json!({"type":"text","text":"other session"})),
+        (NATIVE, "usr1", json!({"type":"text","text":"ask"})),
+        (
+            NATIVE,
+            "usr1",
+            json!({"type":"file","url":"private","text":"private"}),
+        ),
+        (
+            NATIVE,
+            "usr1",
+            json!({"type":"text","synthetic":true,"text":"system reminder"}),
+        ),
+        (
+            NATIVE,
+            "as1",
+            json!({"type":"tool","text":"secret tool output"}),
+        ),
+        (NATIVE, "as1", json!({"type":"text","text":"intro"})),
+        (NATIVE, "as2", json!({"type":"reasoning","text":"private"})),
+        (NATIVE, "as2", json!({"type":"text","text":"answer"})),
+        (NATIVE, "as2", json!({"type":"text","text":"last line"})),
+    ] {
+        db.execute(
+            "INSERT INTO part(session_id,message_id,data) VALUES(?,?,?)",
+            params![sid, msg, data.to_string()],
+        )
+        .unwrap();
+    }
+    let chat = f.run(&OPENCODE);
+    let turns = f.history(&chat);
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["prompt"], "ask");
+    assert_eq!(turns[0]["answer"], "intro\n\nanswer\nlast line");
+    assert_eq!(f.run(&OPENCODE), chat);
+    db.execute(
+        "INSERT INTO part(session_id,message_id,data) VALUES(?,'orphan','{}')",
+        [NATIVE],
+    )
+    .unwrap();
+    failed(&f, &OPENCODE, "missing its message");
+    db.execute("DELETE FROM part WHERE message_id='orphan'", [])
+        .unwrap();
+    db.execute(
+        "UPDATE message SET data=? WHERE id='as2'",
+        [json!({"role":"assistant","finish":"stop"}).to_string()],
+    )
+    .unwrap();
+    failed(&f, &OPENCODE, "incomplete");
+    db.execute("DELETE FROM part WHERE message_id='as2'", [])
+        .unwrap();
+    db.execute("DELETE FROM message WHERE id='as2'", [])
+        .unwrap();
+    failed(&f, &OPENCODE, "incomplete");
+    assert_eq!(f.history(&chat), turns);
+}
+
+#[test]
+fn opencode_bounds_include_filtered_rows_and_payloads() {
+    let f = Fixture::new();
+    let db = v2_source(&f);
+    db.execute("INSERT INTO session_message VALUES('large',?,0,'system',0,CAST(zeroblob(4194305) AS TEXT))",[NATIVE]).unwrap();
+    failed(&f, &OPENCODE, "too large");
+    db.execute_batch(
+        "DELETE FROM session_message;
+        WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100001)
+        INSERT INTO session_message SELECT 'msg_'||i,'ses_Fixture01',i,'system',0,'{}' FROM n;",
+    )
+    .unwrap();
+    failed(&f, &OPENCODE, "100000 rows");
+}

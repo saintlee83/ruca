@@ -20,6 +20,23 @@ orca git commit -m 'Handle an empty array'
 
 경로는 워크트리 루트 기준이며 대괄호와 별표도 파일 이름으로 취급합니다. 다른 등록 경로를 선택할 때는 `--worktree <경로>`를 지정합니다. 커밋은 현재 인덱스와 저장소의 Git 훅·서명 설정을 사용합니다. 여러 줄 메시지는 `-F <파일>` 또는 `-F -`로 전달합니다.
 
+## 로컬 브랜치와 충돌 해결
+
+`--worktree`로 등록된 체크아웃을 지정합니다. 생략하면 현재 프로젝트를 사용합니다. 브랜치를 만들거나 fast-forward, cherry-pick, revert를 실행할 때에는 전체 커밋 ID를 전달합니다. `--json`은 결과 커밋 ID를 돌려줍니다.
+
+```sh
+orca git branch-create review --start "$base_oid"
+orca git switch review
+orca git fast-forward "$tip_oid"
+orca git merge "$tip_oid"
+orca git rebase "$new_base_oid"
+orca git cherry-pick "$change_oid"
+orca git revert "$change_oid"
+orca git detach "$base_oid"
+```
+
+충돌이 나면 Git이 작업 파일과 인덱스에 충돌을 기록합니다. 수정한 파일을 `orca git stage <경로>`로 스테이징하고 `orca git sequencer cherry-pick continue`로 마무리합니다. 중단하려면 `orca git sequencer cherry-pick abort`를 사용합니다. 작업에 따라 `sequencer` 뒤에 `merge`, `rebase`, `cherry-pick`, `revert`를 지정합니다. 일반 Git의 로컬 변경 보호, 워크트리 점유 검사, 훅과 서명 설정이 적용됩니다.
+
 ## API 계정 선택
 
 `orca account`는 Rust 프로필에서 GitHub, GitLab, Linear, Jira의 기본 계정을 서비스별로 선택합니다. `--token-env` 등에는 현재 프로세스가 읽을 **환경 변수 이름**을 지정합니다. 자격 증명은 API 요청 시 그 변수에서 읽으며 프로필 파일에는 변수 이름과 선택만 저장합니다.
@@ -46,6 +63,7 @@ orca account remove github work
 orca pr list
 orca pr create --base main --head feature/build --title 'Build headless tools' --body-file pr.md --draft
 orca pr show 42 --json
+orca pr checks 42 --commit "$PR_HEAD_SHA" --json
 orca pr edit 42 --title 'Build and test headless tools'
 orca pr diff 42
 orca pr reviews 42 --page 1
@@ -58,6 +76,8 @@ orca pr reply 42 123456 --body '다음 커밋에서 반영하겠습니다.'
 `orca pr close 42`와 `orca pr reopen 42`로 열린 상태를 변경합니다. `orca pr merge 42 --commit "$PR_HEAD_SHA" --method squash`는 검토한 커밋을 지정해 일반 PR을 병합합니다. `show --json`의 `head.sha`에서 해당 값을 확인합니다. 병합 방식은 `merge`, `squash`, `rebase`입니다. [GitHub PR API](https://docs.github.com/en/rest/pulls/pulls)
 
 리뷰·댓글·답글은 선택한 GitHub.com origin의 PR에 게시됩니다. 리뷰 종류는 `approve`, `comment`, `request-changes`입니다. 인라인 댓글에는 대상 커밋의 전체 SHA와 diff의 파일 경로·줄 번호를 지정합니다. 삭제된 줄은 `--left`를 사용합니다. GitHub가 발급한 최상위 인라인 댓글 ID로 답글을 답니다. 리뷰·댓글 목록은 페이지당 최대 100개입니다. 인증은 해당 저장소 권한이 있는 `GH_TOKEN` 또는 `GITHUB_TOKEN`을 사용합니다. [GitHub 리뷰](https://docs.github.com/en/rest/pulls/reviews) · [GitHub 인라인 댓글](https://docs.github.com/en/rest/pulls/comments)
+
+`orca pr checks PR번호`는 조회를 시작할 때 PR의 head SHA를 확인하고, 같은 커밋의 체크 실행·기존 커밋 상태·실행이 없는 승인 대기 체크 스위트를 읽습니다. 같은 이름의 체크 실행과 커밋 상태는 `kind`와 숫자 ID로 구분합니다. JSON에는 커밋 SHA, 개별 결과, 통과·실패·대기·중립 건수가 들어갑니다. 조회 도중 PR의 head가 바뀌거나 페이지 건수가 맞지 않으면 새 조회가 필요합니다. 선택한 계정에는 해당 저장소의 PR, 체크 및 커밋 상태 읽기 권한이 필요합니다. 각 API 목록은 100개씩 최대 1,000개까지 읽습니다. [GitHub 체크 실행](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) · [커밋 상태](https://docs.github.com/en/rest/commits/statuses#get-the-combined-status-for-a-specific-reference) · [체크 스위트](https://docs.github.com/en/rest/checks/suites#list-check-suites-for-a-git-reference)
 
 ## GitHub 이슈
 
@@ -167,6 +187,8 @@ orca gitlab mr reply '!37' "$discussion_id" --body-file ./reply.md
 orca gitlab mr resolve '!37' "$discussion_id"
 orca gitlab mr merge '!37' --sha "$head" --squash
 ```
+
+`orca gitlab mr pipeline 42 --sha "$MR_HEAD_SHA" --json`은 현재 MR에서 선택한 파이프라인의 결과와 작업·트리거 상태를 반환합니다. `mr checks`도 같은 명령입니다. 소스 프로젝트에서 실행한 포크 파이프라인은 MR이 지정한 프로젝트 ID에서 조회합니다. 병합 결과나 병합 열차에서 생성된 커밋은 `headSha`와 `pipeline.sha`로 구별됩니다. 작업에는 GitLab 상태와 `allowFailure`가 포함되고, 트리거에는 하위 파이프라인의 ID와 상태가 표시됩니다. 하위 파이프라인의 개별 작업과 로그는 조회하지 않습니다. 작업과 트리거는 각각 최대 1,000개까지 조회합니다. 조회 도중 MR의 head나 선택된 파이프라인이 바뀌면 새 조회가 필요합니다. [GitLab 파이프라인 API](https://docs.gitlab.com/api/pipelines/) · [GitLab 작업 API](https://docs.gitlab.com/api/jobs/)
 
 이슈와 병합 요청은 해당 프로젝트의 `iid`로 선택합니다. 같은 프로젝트의 HTTPS 이슈·work_items·merge_requests 링크도 사용할 수 있습니다. 목록과 토론 페이지는 `items`, `nextPage`, 그리고 GitLab이 제공한 `totalCount`와 `totalPages`를 반환합니다. 기본 20건, 최대 100건입니다. 페이지 헤더가 없을 때 가득 찬 페이지의 다음 번호를 제시합니다. 토론에는 GitLab 원본의 문자열 `id`와 개별 `notes`가 들어 있습니다. 답글과 해결에는 토론 ID를 사용하고 `--unresolve`로 토론을 다시 엽니다. [GitLab 토론 API](https://docs.gitlab.com/api/discussions/)
 
