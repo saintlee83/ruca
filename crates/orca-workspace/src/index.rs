@@ -1,4 +1,6 @@
 pub mod activity;
+#[cfg(feature = "git-inspection")]
+pub mod committed;
 pub mod conflict;
 pub mod hosted;
 pub mod local_files;

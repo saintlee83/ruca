@@ -158,6 +158,12 @@ enum Action {
     },
     Blame {
         path: PathBuf,
+        /// Inspect the committed HEAD text and attribution ranges in the selected repository.
+        #[arg(long, conflicts_with_all=["start","end"])]
+        committed: bool,
+        /// Return unchanged if this HEAD and shallow-history marker still match.
+        #[arg(long, requires = "committed")]
+        known_head: Option<String>,
         #[arg(long, requires = "end")]
         start: Option<u32>,
         #[arg(long, requires = "start")]
@@ -425,7 +431,36 @@ impl Git {
                     },
                 )?,
             ),
-            Action::Blame { path, start, end } => print_view(
+            Action::Blame {
+                path,
+                committed: true,
+                known_head,
+                ..
+            } => {
+                let report =
+                    ws::index::committed::blame_at(&workspace.path, &path, known_head.as_deref())?;
+                let mut lines = Vec::new();
+                if let Some(ranges) = report["ranges"].as_array() {
+                    lines.push(format!("HEAD {}", report["headOid"].as_str().unwrap_or("")));
+                    for r in ranges.chunks_exact(3) {
+                        let start = r[0].as_u64().unwrap_or(1);
+                        let last = start + r[1].as_u64().unwrap_or(1).saturating_sub(1);
+                        let c = &report["commits"][r[2].as_u64().unwrap_or(0) as usize];
+                        lines.push(format!(
+                            "{start}-{last} {} {} {}",
+                            c["oid"].as_str().unwrap_or(""),
+                            c["author"].as_str().unwrap_or(""),
+                            c["summary"].as_str().unwrap_or("")
+                        ));
+                    }
+                } else {
+                    lines.push(report["kind"].as_str().unwrap_or("unavailable").into());
+                }
+                super::print(json_output, "blame", &report, lines)
+            }
+            Action::Blame {
+                path, start, end, ..
+            } => print_view(
                 "blame",
                 ws::inspect_git(
                     &workspace.path,

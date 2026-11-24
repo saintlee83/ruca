@@ -1,56 +1,15 @@
-use super::{Answer, BAD, Fault, INVALID, MAX_BLOB, MAX_ROWS, head_id, oid, path};
-use git2::{ErrorCode, ObjectType, Oid, Repository};
+use super::{Answer, BAD, Fault, INVALID, MAX_BLOB, head_id, oid, path};
+use git2::{Oid, Repository};
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::Path};
+use std::path::Path;
 
-enum Side {
-    Missing,
-    Unmerged,
-    Text(String),
-    Binary,
-    Large,
-}
-impl Side {
-    fn content(&self) -> &str {
-        if let Self::Text(s) = self { s } else { "" }
-    }
-    fn binary(&self) -> bool {
-        matches!(self, Self::Large | Self::Binary)
-    }
-}
+use orca_workspace::index::committed::{self, Side};
+
 fn blob(repo: &Repository, commit: Oid, name: &Path) -> Result<Side, Fault> {
-    let tree = repo
-        .find_commit(commit)
-        .and_then(|c| c.tree())
-        .map_err(|_| BAD)?;
-    let entry = match tree.get_path(name) {
-        Err(e) if e.code() == ErrorCode::NotFound => return Ok(Side::Missing),
-        v => v.map_err(|_| BAD)?,
-    };
-    if !matches!(entry.filemode(), 0o100644 | 0o100755) {
-        return Err(BAD);
-    }
-    blob_id(repo, entry.id())
+    committed::blob(repo, commit, name).map_err(|_| BAD)
 }
-
 fn blob_id(repo: &Repository, id: Oid) -> Result<Side, Fault> {
-    let (size, kind) = repo
-        .odb()
-        .and_then(|o| o.read_header(id))
-        .map_err(|_| BAD)?;
-    if kind != ObjectType::Blob {
-        return Err(BAD);
-    }
-    if size > MAX_BLOB {
-        return Ok(Side::Large);
-    }
-    let b = repo.find_blob(id).map_err(|_| BAD)?;
-    if b.is_binary() {
-        return Ok(Side::Binary);
-    }
-    Ok(std::str::from_utf8(b.content())
-        .map(|s| Side::Text(s.to_owned()))
-        .unwrap_or(Side::Binary))
+    committed::blob_id(repo, id).map_err(|_| BAD)
 }
 pub(super) fn commit_diff(repo: &Repository, p: &Value) -> Answer {
     let commit = oid(repo, p["commitOid"].as_str().ok_or(INVALID)?)?;
@@ -201,47 +160,9 @@ fn diff_result(left: Side, right: Side) -> Answer {
 }
 pub(super) fn blame(repo: &Repository, p: &Value) -> Answer {
     let file = path(p["filePath"].as_str().ok_or(INVALID)?)?;
-    let Some(head) = head_id(repo)? else {
-        return Ok(json!({"kind":"untracked"}));
-    };
-    let baseline = format!("{head}{}", if repo.is_shallow() { "+shallow" } else { "" });
-    if let Some(v) = p.get("knownHeadOid") {
-        let s = v.as_str().filter(|s| s.len() <= 80).ok_or(INVALID)?;
-        oid(repo, s.strip_suffix("+shallow").unwrap_or(s))?;
-        if s == baseline {
-            return Ok(json!({"kind":"unchanged"}));
-        }
-    }
-    let content = match blob(repo, head, file) {
-        Ok(Side::Text(text)) => text,
-        Ok(Side::Missing) => return Ok(json!({"kind":"untracked"})),
-        Ok(Side::Large) => return Ok(json!({"kind":"too-large"})),
-        _ => return Ok(json!({"kind":"unavailable"})),
-    };
-    let mut opts = git2::BlameOptions::new();
-    opts.newest_commit(head);
-    let hunks = repo.blame_file(file, Some(&mut opts)).map_err(|_| BAD)?;
-    let mut commits = Vec::new();
-    let mut seen = HashMap::new();
-    let mut ranges = Vec::new();
-    for h in hunks.iter() {
-        if ranges.len() >= MAX_ROWS * 3 {
-            return Ok(json!({"kind":"too-large"}));
-        }
-        let id = h.final_commit_id();
-        let index = if let Some(index) = seen.get(&id) {
-            *index
-        } else {
-            let c = repo.find_commit(id).map_err(|_| BAD)?;
-            let sig = c.author();
-            let idx = commits.len();
-            commits.push(json!({"oid":id.to_string(),"author":sig.name().unwrap_or(""),"authorEmail":sig.email().unwrap_or(""),"authorTime":sig.when().seconds().saturating_mul(1000),"summary":c.summary().ok().flatten().unwrap_or("")}));
-            seen.insert(id, idx);
-            idx
-        };
-        ranges.extend([h.final_start_line(), h.lines_in_hunk(), index]);
-    }
-    Ok(
-        json!({"kind":"ready","headOid":baseline,"headText":content,"commits":commits,"ranges":ranges}),
-    )
+    let known = p
+        .get("knownHeadOid")
+        .map(|v| v.as_str().ok_or(INVALID))
+        .transpose()?;
+    committed::blame(repo, file, known).map_err(|_| INVALID)
 }

@@ -29,7 +29,7 @@ const LARGE: Fault = (
     "result_too_large",
     "Git inspection exceeds the remote size limit",
 );
-const MAX_BLOB: usize = 256 * 1024;
+const MAX_BLOB: usize = orca_workspace::index::committed::MAX_BLOB;
 const MAX_ROWS: usize = 2000;
 const MAX_REFS: usize = 1000;
 type Answer = Result<Value, Fault>;
@@ -228,6 +228,9 @@ impl Grants {
         pin.share.active(store)?;
         pin.repository()?;
         if serde_json::to_vec(&result).map_err(|_| BAD)?.len() > 1024 * 1024 {
+            if method == "git.blame" {
+                return Ok(json!({"kind":"too-large"}));
+            }
             return Err(if method == "git.diff" {
                 (
                     "diff_too_large",
