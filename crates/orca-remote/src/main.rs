@@ -119,6 +119,13 @@ enum Action {
     /// Read Linear views and their contents from shared organizations.
     #[command(subcommand)]
     LinearViews(orca_remote::linear_views::Views),
+    /// Read a shared Linear team directory.
+    LinearTeams {
+        #[arg(long, global = true)]
+        workspace: Option<String>,
+        #[command(subcommand)]
+        action: orca_remote::linear_views::Teams,
+    },
 
     /// Manage host-approved agent CLI installations.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -2136,6 +2143,7 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::LinearTestConnection(workspace)
         }
         Action::LinearViews(q) => RuntimeRequest::LinearViews(q),
+        Action::LinearTeams { action, workspace } => RuntimeRequest::LinearTeams(action, workspace),
         Action::GithubIssueTypes { owner, repo, host } => {
             RuntimeRequest::GithubIssueTypes { owner, repo, host }
         }

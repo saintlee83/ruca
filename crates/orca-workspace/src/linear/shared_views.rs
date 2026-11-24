@@ -1,4 +1,5 @@
 //! Read saved views for an explicitly named Linear account. Every page includes its viewer identity.
+mod teams;
 use super::{Linear, invalid, uuid};
 use crate::{
     Store,
@@ -10,6 +11,7 @@ use std::{
     io,
     time::{Duration, Instant},
 };
+pub use teams::TeamRead;
 
 const DOCUMENT: &str = include_str!("shared_views.graphql");
 
@@ -104,6 +106,14 @@ impl Account {
         self.check(store)?;
         Ok(result)
     }
+    fn organization<'a>(&self, data: &'a Value) -> io::Result<&'a Value> {
+        let viewer = &data["viewer"];
+        let org = &viewer["organization"];
+        if viewer["id"] != self.viewer || org["id"] != self.workspace {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(org)
+    }
     fn fetch(&self, client: &Linear, operation: Read<'_>) -> io::Result<Value> {
         let started = Instant::now();
         let mut bytes = 0;
@@ -149,11 +159,7 @@ impl Account {
                 }
             };
             let data = client.request(DOCUMENT, op, vars)?;
-            let viewer = &data["viewer"];
-            let org = &viewer["organization"];
-            if viewer["id"] != self.viewer || org["id"] != self.workspace {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
+            let org = self.organization(&data)?;
             let view = &data["customView"];
             if let Some(id) = id {
                 if view.is_null() && matches!(operation, Read::View { .. }) {
@@ -415,6 +421,12 @@ mod tests {
         json!({"id":VIEWER,"organization":{"id":ORG,"name":"Test org","urlKey":"team"}})
     }
     fn fetch(operation: Read<'_>, data: Vec<Value>) -> (io::Result<Value>, Vec<Request>) {
+        responses(data, |a, c| a.fetch(c, operation))
+    }
+    fn responses<T>(
+        data: Vec<Value>,
+        read: impl FnOnce(&Account, &Linear) -> io::Result<T>,
+    ) -> (io::Result<T>, Vec<Request>) {
         serve(
             data.into_iter()
                 .map(|d| (200, json!({"data":d}).to_string()))
@@ -431,9 +443,38 @@ mod tests {
                     label: "Test org".into(),
                     identity: std::sync::Mutex::new(Value::Null),
                 };
-                account.fetch(&client, operation)
+                read(&account, &client)
             },
         )
+    }
+    #[test]
+    fn team_directory_checks_each_identity_and_team_and_orders_states_across_pages() {
+        let page = |id, pos, more| {
+            json!({"viewer":viewer(),"team":{"id":VIEW,"rows":{
+            "nodes":[{"id":id,"name":"Open","color":"red","type":"started","position":pos,"private":"hidden"}],
+            "pageInfo":{"hasNextPage":more,"endCursor":"second"}}}})
+        };
+        let first = page(ITEM, 1.5, true);
+        let second = page(VIEWER, 1.0, false);
+        let read = |a: &Account, c: &Linear| a.fetch_teams(c, TeamRead::States(VIEW));
+        let (rows, requests) = responses(vec![first.clone(), second.clone()], read);
+        let rows = rows.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], VIEWER);
+        assert!(rows[0].get("private").is_none());
+        assert_eq!(requests[1].payload["variables"]["after"], "second");
+        let mut swapped = second.clone();
+        swapped["viewer"]["organization"]["id"] = ITEM.into();
+        assert_eq!(
+            responses(vec![first.clone(), swapped], read)
+                .0
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let mut swapped = second;
+        swapped["team"]["id"] = ITEM.into();
+        assert!(responses(vec![first, swapped], read).0.is_err());
     }
     #[test]
     fn saved_view_reads_bind_every_page_to_the_account_and_project_only_public_fields() {

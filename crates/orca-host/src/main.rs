@@ -119,6 +119,9 @@ struct Args {
     /// Share saved views and their issue/project contents from this named Linear account. May be repeated.
     #[arg(long, value_name = "ACCOUNT")]
     share_linear_views: Vec<String>,
+    /// Share a named organization's teams, workflow states, labels and member directory (including email).
+    #[arg(long, value_name = "ACCOUNT")]
+    share_linear_teams: Vec<String>,
     /// Share cached account display names and organization IDs and allow a live Linear connection check.
     #[arg(long, value_name = "ACCOUNT")]
     share_linear_status: Vec<String>,
@@ -1485,6 +1488,18 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.linear_views.query(&worker.store, &method, &params);
                 }
+                if matches!(
+                    method.as_str(),
+                    "linear.listTeams"
+                        | "linear.teamStates"
+                        | "linear.teamLabels"
+                        | "linear.teamMembers"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.teams(&worker.store, &method, &params);
+                }
                 if matches!(method.as_str(), "linear.status" | "linear.testConnection") {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -2805,6 +2820,7 @@ async fn serve_host(
         &args.share_linear_views,
         &args.share_linear_status,
         &args.select_linear_workspace,
+        &args.share_linear_teams,
     )
     .await?;
     let ssh_additions = pending_ssh.activate(&store)?;

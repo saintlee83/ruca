@@ -37,3 +37,27 @@ query SharedProjects($id: String!, $first: Int!) {
     }
   }
 }
+
+fragment TeamCursor on PageInfo { hasNextPage endCursor }
+query SharedTeams($after: String) {
+  viewer { ...Workspace }
+  teams(first: 100, after: $after) { nodes { id name key } pageInfo { ...TeamCursor } }
+}
+query SharedTeamStates($id: String!, $after: String) {
+  viewer { ...Workspace }
+  team(id: $id) { id rows: states(first: 100, after: $after) {
+    nodes { id name type color position } pageInfo { ...TeamCursor }
+  } }
+}
+query SharedTeamLabels($id: String!, $after: String) {
+  viewer { ...Workspace }
+  team(id: $id) { id rows: labels(first: 100, after: $after) {
+    nodes { id name color isGroup } pageInfo { ...TeamCursor }
+  } }
+}
+query SharedTeamMembers($id: String!, $after: String) {
+  viewer { ...Workspace }
+  team(id: $id) { id rows: members(first: 100, after: $after) {
+    nodes { id name displayName email avatarUrl } pageInfo { ...TeamCursor }
+  } }
+}

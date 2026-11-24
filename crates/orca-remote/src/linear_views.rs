@@ -2,6 +2,32 @@ use clap::{Subcommand, ValueEnum};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+#[derive(Subcommand)]
+pub enum Teams {
+    List,
+    States { team_id: String },
+    Labels { team_id: String },
+    Members { team_id: String },
+}
+impl Teams {
+    pub(super) fn rpc(self, workspace: Option<String>) -> (&'static str, Option<Value>) {
+        let (method, id) = match self {
+            Self::List => ("linear.listTeams", None),
+            Self::States { team_id } => ("linear.teamStates", Some(team_id)),
+            Self::Labels { team_id } => ("linear.teamLabels", Some(team_id)),
+            Self::Members { team_id } => ("linear.teamMembers", Some(team_id)),
+        };
+        let mut params = json!({});
+        if let Some(id) = id {
+            params["teamId"] = id.into();
+        }
+        if let Some(id) = workspace {
+            params["workspaceId"] = id.into();
+        }
+        (method, Some(params))
+    }
+}
+
 #[derive(Clone, Copy, ValueEnum, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Model {

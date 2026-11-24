@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use orca_workspace::{
     Store,
     accounts::Service,
-    linear::shared_views::{Account, Read},
+    linear::shared_views::{Account, Read, TeamRead},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, io};
@@ -11,6 +11,7 @@ use std::{collections::BTreeSet, io};
 pub(super) struct Grants {
     accounts: Vec<Account>,
     view_names: BTreeSet<String>,
+    team_names: BTreeSet<String>,
     status_names: BTreeSet<String>,
     select_names: BTreeSet<String>,
     slots: tokio::sync::Semaphore,
@@ -21,16 +22,20 @@ impl Grants {
         names: &[String],
         status: &[String],
         select: &[String],
+        teams: &[String],
     ) -> Result<Self> {
         let view_names: BTreeSet<_> = names.iter().cloned().collect();
         let select_names: BTreeSet<_> = select.iter().cloned().collect();
         let status_names: BTreeSet<_> = status.iter().chain(select.iter()).cloned().collect();
-        ensure!(
-            view_names.union(&status_names).count() <= 8,
-            "Choose up to eight Linear accounts"
-        );
+        let team_names: BTreeSet<_> = teams.iter().cloned().collect();
+        let granted: BTreeSet<_> = view_names
+            .iter()
+            .chain(&status_names)
+            .chain(&team_names)
+            .collect();
+        ensure!(granted.len() <= 8, "Choose up to eight Linear accounts");
         let mut accounts: Vec<Account> = vec![];
-        for name in view_names.union(&status_names) {
+        for name in granted {
             let store = store.clone();
             let name = name.clone();
             let account =
@@ -44,6 +49,7 @@ impl Grants {
         Ok(Self {
             accounts,
             view_names,
+            team_names,
             status_names,
             select_names,
             slots: tokio::sync::Semaphore::new(2),
@@ -206,15 +212,6 @@ impl Grants {
         if !list && (workspace.is_none() || workspace == Some("all")) {
             return Err(INVALID);
         }
-        let default = if workspace.is_none() && self.view_names.len() > 1 {
-            store
-                .accounts()
-                .map_err(|_| DENIED)?
-                .get(&Service::Linear)
-                .and_then(|a| a.selected.clone())
-        } else {
-            None
-        };
         let _slot = self
             .slots
             .try_acquire()
@@ -230,17 +227,7 @@ impl Grants {
             })
         };
         if workspace != Some("all") {
-            let a = self
-                .accounts
-                .iter()
-                .filter(|a| self.view_names.contains(&a.name))
-                .find(|a| match workspace {
-                    Some(id) => id == a.workspace,
-                    None => {
-                        self.view_names.len() == 1 || default.as_deref() == Some(a.name.as_str())
-                    }
-                })
-                .ok_or(DENIED)?;
+            let a = self.account(store, &self.view_names, workspace)?;
             return bounded(read(a)?);
         }
         let mut items = vec![];
@@ -280,6 +267,111 @@ impl Grants {
             result["errors"] = json!(errors);
         }
         bounded(result)
+    }
+
+    fn account(
+        &self,
+        store: &Store,
+        names: &BTreeSet<String>,
+        workspace: Option<&str>,
+    ) -> Result<&Account, Fault> {
+        let selected = if workspace.is_none() && names.len() > 1 {
+            store
+                .accounts()
+                .map_err(|_| DENIED)?
+                .get(&Service::Linear)
+                .and_then(|a| a.selected.clone())
+        } else {
+            None
+        };
+        self.accounts
+            .iter()
+            .filter(|a| names.contains(&a.name))
+            .find(|a| match workspace {
+                Some(id) => a.workspace == id,
+                None => names.len() == 1 || selected.as_deref() == Some(a.name.as_str()),
+            })
+            .ok_or(DENIED)
+    }
+
+    pub fn teams(&self, store: &Store, method: &str, params: &Value) -> Result<Value, Fault> {
+        if self.team_names.is_empty() {
+            return Err(DENIED);
+        }
+        let list = method == "linear.listTeams";
+        let workspace = match params.get("workspaceId") {
+            None => None,
+            Some(v) => Some(
+                v.as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.len() <= 128)
+                    .ok_or(INVALID)?,
+            ),
+        };
+        match params {
+            Value::Null if list => (),
+            Value::Object(p)
+                if p.keys()
+                    .all(|k| k == "workspaceId" || (!list && k == "teamId")) => {}
+            _ => return Err(INVALID),
+        }
+        let op = if list {
+            TeamRead::List
+        } else {
+            let id = params["teamId"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| uuid::Uuid::parse_str(s).is_ok())
+                .ok_or(INVALID)?;
+            match method {
+                "linear.teamStates" => TeamRead::States(id),
+                "linear.teamLabels" => TeamRead::Labels(id),
+                "linear.teamMembers" => TeamRead::Members(id),
+                _ => return Err(INVALID),
+            }
+        };
+        let _slot = self
+            .slots
+            .try_acquire()
+            .map_err(|_| ("busy", "Linear requests are currently busy"))?;
+        let multiple = list && workspace == Some("all");
+        let approved = if multiple {
+            self.accounts
+                .iter()
+                .filter(|a| self.team_names.contains(&a.name) && a.check(store).is_ok())
+                .collect()
+        } else {
+            vec![self.account(store, &self.team_names, workspace.filter(|id| *id != "all"))?]
+        };
+        let mut rows = Vec::new();
+        let mut bytes = 0;
+        for a in &approved {
+            match a.teams(store, op) {
+                Ok(mut page) => {
+                    bytes += page.iter().map(|r| r.to_string().len() + 1).sum::<usize>();
+                    if bytes > 3 * 1024 * 1024 {
+                        return Err(TOO_LARGE);
+                    }
+                    rows.append(&mut page);
+                }
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(DENIED),
+                Err(e) if e.kind() == io::ErrorKind::FileTooLarge => return Err(TOO_LARGE),
+                Err(_) if multiple => (),
+                Err(_) => {
+                    return Err((
+                        "linear_unavailable",
+                        "Could not read the selected Linear team",
+                    ));
+                }
+            }
+        }
+        for a in approved {
+            a.check(store).map_err(|_| DENIED)?;
+        }
+        if list {
+            rows.sort_by_cached_key(|r| r["name"].as_str().unwrap_or("").to_lowercase());
+        }
+        bounded(Value::Array(rows))
     }
 }
 const TOO_LARGE: Fault = ("result_too_large", "Reduce the Linear view limit");

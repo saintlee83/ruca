@@ -1277,6 +1277,8 @@ The separate `--share-linear-status ACCOUNT` grant shares the cached viewer disp
 
 Use `--select-linear-workspace ACCOUNT` to permit selecting that account as the active Linear workspace in this profile. The grant includes its status. `ruca-remote linear-select-workspace ORGANIZATION_UUID` selects it, and `linear-select-workspace all` selects the aggregate view while retaining the active account. The latter requires approval for every named Linear account in the profile. The owner can use `ruca account select linear --all` locally. Removing and re-registering a name or changing its credential reference invalidates existing grants.
 
+The independent `--share-linear-teams ACCOUNT` grant exposes the organization's teams, workflow states, issue labels and member directory, including members' email addresses. List teams with `ruca-remote linear-teams list --workspace all` or choose one organization by UUID. Use `linear-teams states TEAM_UUID`, `labels TEAM_UUID` or `members TEAM_UUID` with the same workspace selector for a specific team. The host follows pagination, verifies the selected viewer and team on each page, sorts states by position and omits label groups. A directory larger than the RPC size limit returns an error.
+
 ### Update an owner's installed agent CLI
 
 Start the host with one flag per installation. A check runs the selected executable's version probe and compares it with the provider's public release metadata. The update grant also permits a paired desktop to request that installation's fixed self-update command.

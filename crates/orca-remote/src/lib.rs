@@ -172,6 +172,7 @@ pub enum RuntimeRequest {
     LinearSelectWorkspace(String),
     LinearTestConnection(Option<String>),
     LinearViews(linear_views::Views),
+    LinearTeams(linear_views::Teams, Option<String>),
     ProjectGroups,
     ProjectGroupMove {
         repo: String,
@@ -989,7 +990,10 @@ impl RuntimeRequest {
         ) {
             return Duration::from_secs(125);
         }
-        if matches!(self, Self::LinearViews(_) | Self::LinearTestConnection(_)) {
+        if matches!(
+            self,
+            Self::LinearViews(_) | Self::LinearTeams(..) | Self::LinearTestConnection(_)
+        ) {
             return Duration::from_secs(180);
         }
         Duration::from_secs(
@@ -1013,6 +1017,7 @@ impl RuntimeRequest {
     fn rpc(self) -> (&'static str, Option<Value>) {
         match self {
             Self::LinearViews(q) => q.rpc(),
+            Self::LinearTeams(q, workspace) => q.rpc(workspace),
             Self::LinearSelectWorkspace(id) => (
                 "linear.selectWorkspace",
                 Some(serde_json::json!({"workspaceId":id})),
