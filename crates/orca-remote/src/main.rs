@@ -360,7 +360,7 @@ enum Action {
         #[arg(long)]
         worktree: String,
     },
-    /// Inspect the shared worktree's current conflict operation.
+    /// Inspect ignored files at risk when the selected worktree is removed.
     GitAtRiskLocalFiles {
         #[arg(long)]
         worktree: String,
@@ -374,6 +374,7 @@ enum Action {
         #[arg(long, value_parser = ["staged","unstaged","untracked"])]
         area: Option<String>,
     },
+    /// Inspect the shared worktree's current conflict operation.
     GitConflictOperation {
         #[arg(long)]
         worktree: String,
