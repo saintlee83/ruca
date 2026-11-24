@@ -154,14 +154,39 @@ pub fn display_reply(query: Query, reply: &Value) -> Result<Report, &'static str
 
 // getDiskBaselineSignature in upstream uses two wrapping FNV lanes over JavaScript UTF-16 units.
 pub fn disk_signature(text: &str) -> String {
-    let (mut a, mut b, mut len) = (2166136261u32, 84696351u32, 0usize);
-    for unit in text.encode_utf16() {
-        a = (a ^ u32::from(unit)).wrapping_mul(16777619);
-        b = (b ^ u32::from(unit)).wrapping_mul(1099511627);
-        len += 1;
-    }
-    format!("{a:x}-{b:x}-{len:x}")
+    let mut signature = DiskSignature::default();
+    signature.update(text);
+    signature.finish()
 }
+
+/// Accumulates the editor's disk signature over complete UTF-8 segments.
+pub struct DiskSignature {
+    a: u32,
+    b: u32,
+    units: usize,
+}
+impl Default for DiskSignature {
+    fn default() -> Self {
+        Self {
+            a: 2166136261,
+            b: 84696351,
+            units: 0,
+        }
+    }
+}
+impl DiskSignature {
+    pub fn update(&mut self, text: &str) {
+        for unit in text.encode_utf16() {
+            self.a = (self.a ^ u32::from(unit)).wrapping_mul(16777619);
+            self.b = (self.b ^ u32::from(unit)).wrapping_mul(1099511627);
+            self.units += 1;
+        }
+    }
+    pub fn finish(self) -> String {
+        format!("{:x}-{:x}-{:x}", self.a, self.b, self.units)
+    }
+}
+pub const STAGED_TEXT: &str = "files.write.staged.v1";
 
 /// Connection-scoped creation of a new binary file with an end-to-end digest.
 pub const CHAT_ATTACHMENT_READ: &str = "ruca.chatAttachmentRead.v1";

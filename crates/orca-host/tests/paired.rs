@@ -1693,6 +1693,9 @@ mod ssh_move;
 #[path = "paired/history_usage.rs"]
 mod history_usage;
 
+#[path = "paired/staged_edits.rs"]
+mod staged_edits;
+
 #[path = "paired/restore_file.rs"]
 mod restore_file;
 

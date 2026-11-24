@@ -938,6 +938,13 @@ enum Action {
         #[arg(long)]
         no_clobber: bool,
     },
+    /// Compute the complete text signature of a shared editable file up to 50 MiB.
+    FileSignature {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        path: String,
+    },
     /// Atomically save existing text if its signature still matches a previous read.
     WriteFile {
         #[arg(long)]
@@ -950,7 +957,10 @@ enum Action {
         /// Restore a missing file when this worktree also has a create grant.
         #[arg(long)]
         allow_missing: bool,
-        /// Local UTF-8 input file (up to 128 KiB). Use - for stdin with --pairing-file.
+        /// Use chunked saving when the original file exceeds 128 KiB. Large input files select it automatically.
+        #[arg(long)]
+        staged: bool,
+        /// UTF-8 input file up to 50 MiB. Use - for an inline stdin edit up to 128 KiB.
         #[arg(long)]
         input: PathBuf,
     },
@@ -1915,13 +1925,43 @@ async fn run(cli: Cli) -> Result<bool> {
         },
         Action::CopyFile(input) => input.request(FileTransfer::Copy),
         Action::RenameFile(input) => input.request(FileTransfer::Rename),
+        Action::FileSignature { worktree, path } => RuntimeRequest::File {
+            operation: FileOperation::DiskSignature,
+            worktree,
+            relative_path: path,
+        },
         Action::WriteFile {
+            staged,
             worktree,
             path,
             expected_signature,
             allow_missing,
             input,
         } => {
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            if staged
+                || (input != std::path::Path::new("-") && input.metadata()?.len() > 128 * 1024)
+            {
+                anyhow::ensure!(
+                    !cli.relay_mobile && input != std::path::Path::new("-"),
+                    "Choose a regular input file and a runtime pairing for staged saving"
+                );
+                let reply = orca_remote::upload::save(
+                    runtime_offer()?,
+                    route(),
+                    &worktree,
+                    &path,
+                    &input,
+                    &expected_signature,
+                    allow_missing,
+                )
+                .await?;
+                serde_json::to_writer_pretty(io::stdout().lock(), &reply)?;
+                println!();
+                return Ok(reply["ok"] == true && reply["result"]["ok"] == true);
+            }
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            anyhow::ensure!(!staged, "Staged saving requires a desktop runtime client");
             let content = read_edit_text(&input, pairing_stdin, 128 * 1024)?;
             let operation = if allow_missing {
                 FileOperation::WriteOrRestoreIfUnchanged {

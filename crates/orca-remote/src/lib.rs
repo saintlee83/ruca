@@ -756,6 +756,7 @@ pub enum FileOperation {
     Stat,
     ReadThroughLinks,
     StatThroughLinks,
+    DiskSignature,
     ReadDirThroughLinks {
         limit: Option<u16>,
         after: Option<(String, bool)>,
@@ -1442,6 +1443,7 @@ impl RuntimeRequest {
                     }
                     FileOperation::Read | FileOperation::ReadThroughLinks => "files.read",
                     FileOperation::Stat | FileOperation::StatThroughLinks => "files.stat",
+                    FileOperation::DiskSignature => "ruca.files.diskSignature",
                     FileOperation::WriteIfUnchanged {
                         content,
                         expected_signature,

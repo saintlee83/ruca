@@ -221,6 +221,33 @@ impl Shares {
             }
             return stat::stat(&dir, leaf, &meta);
         }
+        if method == "ruca.files.diskSignature" {
+            let Access::Edit(permissions, _) = access else {
+                return Err(DENIED);
+            };
+            permissions.current(store, share, false)?;
+            if binary_extension(leaf) || parts.iter().any(|n| !valid_edit_name(n)) {
+                return Err(BINARY);
+            }
+            let file = single_regular(&dir, leaf, false)?;
+            let pin = read_baseline::pin(&dir, leaf, &file)?;
+            let revision = stat::version(pin.as_file())?;
+            let signature = edit::staged::signature(&file.into_std())?;
+            permissions.current(store, share, false)?;
+            create::check_root(share)?;
+            if dir_id(&parent(parents, &nested()?)?)? != dir_id(&dir)?
+                || Handle::from_file(single_regular(&dir, leaf, false)?.into_std())
+                    .map_err(|_| UNREADABLE)?
+                    != pin
+                || stat::version(pin.as_file())? != revision
+            {
+                return Err((
+                    "file_changed",
+                    "The file changed while reading its signature",
+                ));
+            }
+            return Ok(json!({"diskSignature":signature,"byteLength":revision.size}));
+        }
         if !meta.is_file() || method != "files.read" {
             return Err(INVALID);
         }

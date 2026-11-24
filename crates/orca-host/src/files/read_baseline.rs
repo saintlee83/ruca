@@ -46,32 +46,7 @@ impl Reads {
         file: &File,
         content: &[u8],
     ) -> Result<(), Fault> {
-        let identity = Handle::from_file(file.try_clone().map_err(|_| UNREADABLE)?.into_std())
-            .map_err(|_| UNREADABLE)?;
-        let now = super::single_regular(directory, leaf, false)?;
-        if Handle::from_file(now.into_std()).map_err(|_| UNREADABLE)? != identity {
-            return Err(DENIED);
-        }
-        #[cfg(windows)]
-        let identity = {
-            use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
-            use cap_std::fs::{OpenOptions, OpenOptionsExt};
-            use windows_sys::Win32::Storage::FileSystem::{
-                FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-                FILE_SHARE_READ, FILE_SHARE_WRITE,
-            };
-            let mut opts = OpenOptions::new();
-            opts.access_mode(FILE_READ_ATTRIBUTES)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .follow(FollowSymlinks::No);
-            let pin = directory.open_with(leaf, &opts).map_err(|_| UNREADABLE)?;
-            let pin = Handle::from_file(pin.into_std()).map_err(|_| UNREADABLE)?;
-            if pin != identity {
-                return Err(DENIED);
-            }
-            pin
-        };
+        let identity = pin(directory, leaf, file)?;
         let mut entries = self.0.lock().unwrap();
         if entries.len() == MAX_READS {
             entries.pop_front();
@@ -85,6 +60,36 @@ impl Reads {
         });
         Ok(())
     }
+}
+
+pub(super) fn pin(directory: &Dir, leaf: &str, file: &File) -> Result<Handle, Fault> {
+    let identity = Handle::from_file(file.try_clone().map_err(|_| UNREADABLE)?.into_std())
+        .map_err(|_| UNREADABLE)?;
+    let now = super::single_regular(directory, leaf, false)?;
+    if Handle::from_file(now.into_std()).map_err(|_| UNREADABLE)? != identity {
+        return Err(DENIED);
+    }
+    #[cfg(windows)]
+    let identity = {
+        use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+        use cap_std::fs::{OpenOptions, OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        };
+        let mut opts = OpenOptions::new();
+        opts.access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .follow(FollowSymlinks::No);
+        let pin = directory.open_with(leaf, &opts).map_err(|_| UNREADABLE)?;
+        let pin = Handle::from_file(pin.into_std()).map_err(|_| UNREADABLE)?;
+        if pin != identity {
+            return Err(DENIED);
+        }
+        pin
+    };
+    Ok(identity)
 }
 
 #[cfg(test)]

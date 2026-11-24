@@ -1,3 +1,4 @@
+pub(super) mod staged;
 use super::{
     BINARY, DENIED, Fault, INVALID, MAX_EDIT_BYTES, UNREADABLE, binary_extension, bounded_bytes,
     safe_component,
@@ -287,6 +288,51 @@ pub(super) fn replace(
         Err(_) => return Err(UNREADABLE),
         _ => (),
     }
+    replace_existing(
+        dir,
+        name,
+        recheck,
+        |current| {
+            let bytes = bounded_bytes(current.as_file(), MAX_EDIT_BYTES)?;
+            if bytes.len() > MAX_EDIT_BYTES {
+                return Err(("file_too_large", "Inline edit limit is 128 KiB"));
+            }
+            if baseline.is_some_and(|version| !version.matches(current, &bytes)) {
+                return Ok(Comparison::Conflict("changed"));
+            }
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                return Ok(Comparison::Conflict("not-utf8"));
+            };
+            if text.as_bytes().contains(&0) {
+                return Err(BINARY);
+            }
+            if text == content {
+                return Ok(Comparison::Identical);
+            }
+            if signature.is_some_and(|s| s != disk_signature(text)) {
+                return Ok(Comparison::Conflict("changed"));
+            }
+            Ok(Comparison::Replace(bytes))
+        },
+        |f| f.write_all(content.as_bytes()).map_err(|_| UNREADABLE),
+        |f, bytes| Ok(bytes == bounded_bytes(f, MAX_EDIT_BYTES)?),
+    )
+}
+
+enum Comparison<T> {
+    Identical,
+    Conflict(&'static str),
+    Replace(T),
+}
+
+fn replace_existing<T>(
+    dir: &Dir,
+    name: &str,
+    recheck: impl Fn() -> Result<(), Fault>,
+    compare: impl FnOnce(&Handle) -> Result<Comparison<T>, Fault>,
+    write: impl FnOnce(&mut cap_std::fs::File) -> Result<(), Fault>,
+    unchanged: impl FnOnce(&std::fs::File, T) -> Result<bool, Fault>,
+) -> Result<Value, Fault> {
     let current = Handle::from_file(super::single_regular(dir, name, true)?.into_std())
         .map_err(|_| UNREADABLE)?;
     let mut file = current.as_file();
@@ -302,35 +348,23 @@ pub(super) fn replace(
         let now = super::single_regular(dir, name, false)?;
         Ok(Handle::from_file(now.into_std()).map_err(|_| UNREADABLE)? == current)
     };
-    let bytes = bounded_bytes(&mut file, MAX_EDIT_BYTES)?;
-    if bytes.len() > MAX_EDIT_BYTES {
-        return Err(("file_too_large", "Edit limit is 128 KiB"));
-    }
-    if baseline.is_some_and(|version| !version.matches(&current, &bytes)) {
-        return Ok(conflict("changed"));
-    }
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        return Ok(conflict("not-utf8"));
+    let before = match compare(&current)? {
+        Comparison::Identical => {
+            return Ok(if check_name()? {
+                json!({"ok":true,"unchanged":true})
+            } else {
+                conflict("changed")
+            });
+        }
+        Comparison::Conflict(c) => return Ok(conflict(c)),
+        Comparison::Replace(before) => before,
     };
-    if text.as_bytes().contains(&0) {
-        return Err(BINARY);
-    }
-    if text == content {
-        return Ok(if check_name()? {
-            json!({"ok":true,"unchanged":true})
-        } else {
-            conflict("changed")
-        });
-    }
-    if signature.is_some_and(|s| s != disk_signature(text)) {
-        return Ok(conflict("changed"));
-    }
     let mut temp = cap_tempfile::TempFile::new(dir).map_err(|_| UNREADABLE)?;
     orca_workspace::file_metadata::preserve(file, temp.as_file()).map_err(|_| UNREADABLE)?;
-    temp.write_all(content.as_bytes()).map_err(|_| UNREADABLE)?;
+    write(temp.as_file_mut())?;
     temp.as_file().sync_all().map_err(|_| UNREADABLE)?;
     file.rewind().map_err(|_| UNREADABLE)?;
-    if bytes != bounded_bytes(file, MAX_EDIT_BYTES)? || !check_name()? {
+    if !unchanged(file, before)? || !check_name()? {
         return Ok(conflict("changed"));
     }
     temp.replace(name).map_err(|_| UNREADABLE)?;

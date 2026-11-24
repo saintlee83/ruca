@@ -8,7 +8,12 @@ use orca_transport::catalog::{
 };
 use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
-use std::{fs::File, io::Read, path::Path, time::Duration};
+use std::{
+    fs::File,
+    io::{Read, Seek},
+    path::Path,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     time::timeout,
@@ -17,8 +22,15 @@ use tokio::{
 const WAIT: Duration = Duration::from_secs(30);
 
 enum Destination<'a> {
-    File { worktree: &'a str, path: &'a str },
-    Chat { chat: uuid::Uuid, name: &'a str },
+    File {
+        worktree: &'a str,
+        path: &'a str,
+        precondition: Option<Value>,
+    },
+    Chat {
+        chat: uuid::Uuid,
+        name: &'a str,
+    },
 }
 
 pub async fn create(
@@ -32,9 +44,43 @@ pub async fn create(
     upload(
         offer,
         route,
-        Destination::File { worktree, path },
+        Destination::File {
+            worktree,
+            path,
+            precondition: None,
+        },
         input,
         expected,
+    )
+    .await
+}
+
+pub async fn save(
+    offer: Offer,
+    route: Route<'_>,
+    worktree: &str,
+    path: &str,
+    input: &Path,
+    signature: &str,
+    allow_missing: bool,
+) -> Result<Value> {
+    ensure!(
+        !signature.is_empty() && signature.len() <= 64,
+        "Supply a disk signature from the original file"
+    );
+    let precondition = Some(
+        json!({"expectedSignature":signature,"allowMissing":allow_missing,"requireLosslessUtf8":true}),
+    );
+    upload(
+        offer,
+        route,
+        Destination::File {
+            worktree,
+            path,
+            precondition,
+        },
+        input,
+        None,
     )
     .await
 }
@@ -130,14 +176,27 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
     let before = file.metadata()?;
     let size = before.len();
     let (capability, limit, begin_method, begin_params, id_key, label) = match &destination {
-        Destination::File { worktree, path } => (
-            UPLOAD_NEW,
-            UPLOAD_MAX_BYTES,
-            "files.saveBegin",
-            json!({"worktree":worktree,"relativePath":path,"totalBytes":size}),
-            "saveId",
-            *path,
-        ),
+        Destination::File {
+            worktree,
+            path,
+            precondition,
+        } => {
+            let mut p = json!({"worktree":worktree,"relativePath":path,"totalBytes":size});
+            let capability = if precondition.is_some() {
+                orca_transport::catalog::STAGED_TEXT
+            } else {
+                p["createOnly"] = true.into();
+                UPLOAD_NEW
+            };
+            (
+                capability,
+                UPLOAD_MAX_BYTES,
+                "files.saveBegin",
+                p,
+                "saveId",
+                *path,
+            )
+        }
         Destination::Chat { chat, name } => (
             CHAT_UPLOAD,
             CHAT_UPLOAD_MAX,
@@ -151,6 +210,26 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
         before.is_file() && size <= limit,
         "Input must be a regular file of at most {limit} bytes"
     );
+    let checked = if matches!(
+        &destination,
+        Destination::File {
+            precondition: Some(_),
+            ..
+        }
+    ) {
+        let mut hash = Context::new(&SHA256);
+        orca_transport::text_file::read(&file, limit, |s| hash.update(s.as_bytes()))?;
+        file.rewind()?;
+        Some(
+            hash.finish()
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+        )
+    } else {
+        None
+    };
     let status = accepted(timeout(WAIT, conn.request(Query::Status.into())).await??)?;
     ensure!(
         status["capabilities"]
@@ -163,7 +242,15 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
         .as_str()
         .and_then(|s| uuid::Uuid::parse_str(s).ok())
         .context("Invalid upload ID")?;
-    let data = send_chunks(&mut conn, &destination, id, &mut file, &before, expected).await;
+    let data = send_chunks(
+        &mut conn,
+        &destination,
+        id,
+        &mut file,
+        &before,
+        checked.as_deref().or(expected),
+    )
+    .await;
     let digest = match data {
         Ok(s) => s,
         Err(e) => {
@@ -178,6 +265,14 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
     let uncertain = format!(
         "Commit receipt unavailable for {label:?} (ID {id}). Before retrying, check for {size} bytes with SHA-256 {digest}"
     );
+    let mut commit = json!({(id_key):id,"expectedSha256":digest});
+    if let Destination::File {
+        precondition: Some(pre),
+        ..
+    } = &destination
+    {
+        commit["diskPrecondition"] = pre.clone();
+    }
     let reply = timeout(
         WAIT,
         conn.call(
@@ -185,7 +280,7 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
                 Destination::File { .. } => "files.saveCommit",
                 Destination::Chat { .. } => "agentSessionAttachment.uploadCommit",
             },
-            Some(json!({(id_key):id,"expectedSha256":digest})),
+            Some(commit),
         ),
     )
     .await
@@ -202,6 +297,19 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
         );
     }
     let result = accepted(reply.clone())?;
+    if matches!(
+        &destination,
+        Destination::File {
+            precondition: Some(_),
+            ..
+        }
+    ) {
+        ensure!(
+            result["ok"] == true || result["ok"] == false && result["diskConflict"].is_string(),
+            "{uncertain}"
+        );
+        return Ok(reply);
+    }
     let valid = match &destination {
         Destination::File { .. } => {
             result["ok"] == true && result["bytesWritten"].as_u64() == Some(size)
@@ -253,7 +361,15 @@ async fn send_chunks<S: AsyncRead + AsyncWrite + Unpin>(
         hash.update(chunk);
         offset += count as u64;
         ensure!(
-            reply[count_key].as_u64() == Some(offset),
+            reply[count_key].as_u64() == Some(offset)
+                || matches!(
+                    destination,
+                    Destination::File {
+                        precondition: Some(_),
+                        ..
+                    }
+                ) && reply.get(count_key).is_none()
+                    && reply["ok"] == true,
             "Unexpected accepted byte count"
         );
     }
@@ -269,7 +385,7 @@ async fn send_chunks<S: AsyncRead + AsyncWrite + Unpin>(
         .collect();
     ensure!(
         expected.is_none_or(|value| value == digest),
-        "Input did not match --sha256"
+        "Input changed or did not match the requested SHA-256"
     );
     Ok(digest)
 }

@@ -48,6 +48,8 @@ struct Upload {
     path: String,
     parent: Dir,
     file: File,
+    editable: bool,
+    original: Option<same_file::Handle>,
     size: u64,
     received: u64,
     hash: Context,
@@ -58,12 +60,19 @@ struct Upload {
 #[derive(Default)]
 pub(crate) struct Session(Option<Upload>);
 
-fn scope<'a>(host: &'a Host, share: &'a Share) -> Result<Scope<'a>, Fault> {
+fn scope<'a>(host: &'a Host, share: &'a Share, edit: bool) -> Result<Scope<'a>, Fault> {
     create::check_root(share)?;
+    if edit {
+        host.edit_permissions.current(&host.store, share, false)?;
+    }
     Ok(Scope {
         share,
         nested: nested(share, &host.store)?,
-        protected: &host.upload_protected,
+        protected: if edit {
+            &host.edit_permissions.protected
+        } else {
+            &host.upload_protected
+        },
     })
 }
 
@@ -90,6 +99,8 @@ impl Session {
                 || params.get("expectedSshTargetId").is_some()
                 || params.get("expectedSshConnectionGeneration").is_some()
                 || params.get("followSymlinks").is_some_and(|v| v != false)
+                || params.get("resolveSymlinks").is_some_and(|v| v != false)
+                || params.get("createOnly").is_some_and(|v| !v.is_boolean())
             {
                 return Err(INVALID);
             }
@@ -98,25 +109,32 @@ impl Session {
                 .filter(|n| *n <= UPLOAD_MAX_BYTES)
                 .ok_or(INVALID)?;
             let selector = params["worktree"].as_str().ok_or(INVALID)?;
-            let share = host
-                .uploads
-                .0
-                .iter()
-                .find(|s| s.matches(selector))
-                .ok_or(DENIED)?;
+            let upload = host.uploads.0.iter().find(|s| s.matches(selector));
+            let edit = host.edits.0.iter().find(|s| s.matches(selector));
             let path = params["relativePath"].as_str().ok_or(INVALID)?;
             let names = parts(path)?;
-            // A new upload must not introduce hidden configuration or credentials.
-            if names.iter().any(|part| part.starts_with('.')) {
+            let (name, parents) = names.split_last().ok_or(INVALID)?;
+            let edit = edit.filter(|s| {
+                params["createOnly"] != true
+                    && !crate::files::binary_extension(name)
+                    && host.edit_permissions.current(&host.store, s, false).is_ok()
+            });
+            let share = edit.or(upload).ok_or(DENIED)?;
+            if edit.is_none() && names.iter().any(|part| part.starts_with('.')) {
                 return Err(DENIED);
             }
-            let (name, parents) = names.split_last().ok_or(INVALID)?;
-            let parent = scope(host, share)?.directory(parents)?.ok_or(UNREADABLE)?;
-            match parent.symlink_metadata(name) {
+            let parent = scope(host, share, edit.is_some())?
+                .directory(parents)?
+                .ok_or(UNREADABLE)?;
+            let original = match parent.symlink_metadata(name) {
+                Ok(_) if edit.is_some() => {
+                    let file = crate::files::single_regular(&parent, name, false)?;
+                    Some(crate::files::read_baseline::pin(&parent, name, &file)?)
+                }
                 Ok(_) => return Err(create::creation_fault(io::ErrorKind::AlreadyExists.into())),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
                 Err(_) => return Err(UNREADABLE),
-            }
+            };
             let slot = host
                 .upload_slots
                 .clone()
@@ -129,6 +147,8 @@ impl Session {
                 path: path.into(),
                 parent,
                 file: tempfile::tempfile().map_err(|_| UNREADABLE)?,
+                original,
+                editable: edit.is_some(),
                 size,
                 received: 0,
                 hash: Context::new(&SHA256),
@@ -177,9 +197,6 @@ impl Session {
                 Ok(json!({"ok":true, "bytesReceived":stage.received}))
             }
             "files.saveCommit" => {
-                if params.get("diskPrecondition").is_some() {
-                    return Err(INVALID);
-                }
                 if stage.received != stage.size {
                     return Err(INCOMPLETE);
                 }
@@ -204,6 +221,42 @@ impl Session {
                         return Err(HASH);
                     }
                 }
+                if let Some(pre) = params.get("diskPrecondition") {
+                    if !stage.editable {
+                        return Err(INVALID);
+                    }
+                    // Once a complete conditional commit starts, every outcome releases its slot and pin.
+                    let mut stage = self.0.take().ok_or(UNKNOWN)?;
+                    let share = host
+                        .edits
+                        .0
+                        .iter()
+                        .find(|s| s.id == stage.share_id)
+                        .ok_or(DENIED)?;
+                    let names = parts(&stage.path)?;
+                    let (name, parents) = names.split_last().ok_or(INVALID)?;
+                    let recheck = || scope(host, share, true)?.validate_dir(parents, &stage.parent);
+                    recheck()?;
+                    stage.file.rewind().map_err(|_| UNREADABLE)?;
+                    let hash = stage.hash.clone().finish();
+                    let input = crate::files::edit::staged::Input {
+                        file: &stage.file,
+                        size: stage.size,
+                        hash: hash.as_ref(),
+                    };
+                    return crate::files::edit::staged::commit(
+                        &stage.parent,
+                        name,
+                        input,
+                        stage.original.as_ref(),
+                        pre,
+                        recheck,
+                        || host.edit_permissions.current(&host.store, share, true),
+                    );
+                }
+                if stage.original.is_some() {
+                    return Err(create::creation_fault(io::ErrorKind::AlreadyExists.into()));
+                }
                 let share = host
                     .uploads
                     .0
@@ -211,8 +264,11 @@ impl Session {
                     .find(|s| s.id == stage.share_id)
                     .ok_or(DENIED)?;
                 let names = parts(&stage.path)?;
+                if names.iter().any(|part| part.starts_with('.')) {
+                    return Err(DENIED);
+                }
                 let (leaf, parents) = names.split_last().ok_or(INVALID)?;
-                let recheck = || scope(host, share)?.validate_dir(parents, &stage.parent);
+                let recheck = || scope(host, share, false)?.validate_dir(parents, &stage.parent);
                 recheck()?;
                 stage.file.rewind().map_err(|_| UNREADABLE)?;
                 create::publish(
@@ -261,6 +317,8 @@ mod tests {
             path: "dest".into(),
             parent: Dir::open_ambient_dir(root.path(), cap_std::ambient_authority())?,
             file: tempfile::tempfile()?,
+            editable: false,
+            original: None,
             size: 1,
             received: 0,
             hash: Context::new(&SHA256),

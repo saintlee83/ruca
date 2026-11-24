@@ -826,7 +826,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             method.as_str(),
             "files.saveBegin" | "files.saveChunk" | "files.saveCommit" | "files.saveAbort"
         ) {
-            if caller.is_some() || worker.uploads.is_empty() {
+            if caller.is_some() || (worker.uploads.is_empty() && worker.edits.is_empty()) {
                 Err(shares::DENIED)
             } else {
                 let (state, result) = tokio::task::spawn_blocking(move || {
@@ -1242,6 +1242,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 if matches!(
                     method.as_str(),
                     "files.read"
+                        | "ruca.files.diskSignature"
                         | "files.readDir"
                         | "files.stat"
                         | "files.write"
@@ -1253,8 +1254,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     let editable = params["worktree"]
                         .as_str()
                         .is_some_and(|s| worker.edits.0.iter().any(|g| g.matches(s)));
-                    if matches!(method.as_str(), "files.write" | "files.writeIfUnchanged")
-                        && !editable
+                    if matches!(
+                        method.as_str(),
+                        "files.write" | "files.writeIfUnchanged" | "ruca.files.diskSignature"
+                    ) && !editable
                     {
                         return Err(shares::DENIED);
                     }
@@ -1577,6 +1580,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     if !worker.edits.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
+                            json!(orca_transport::catalog::STAGED_TEXT),
                             json!("files.write.disk-precondition.v1"),
                             json!("files.write.identical-noop.v1"),
                         ]);
