@@ -239,13 +239,13 @@ pub(super) fn parent_rows(
     repo: &Repository,
     view: &mut Value,
     stats: bool,
-    base: Option<&str>,
 ) -> Result<(), Fault> {
     use orca_workspace::index::status::gitlinks as links;
     if parent.submodules.is_empty() || view["didHitLimit"] == true {
         return Ok(());
     }
     let mut rules = None;
+    let mut baseline = links::Baseline::from_view(repo, view);
     let mut additional = Vec::new();
     let mut seen = HashSet::new();
     let mut observed = Vec::new();
@@ -275,8 +275,19 @@ pub(super) fn parent_rows(
             .get_or_insert_with(|| links::Rules::read(&parent.share.root, repo))
             .as_ref()
             .map_err(|_| BAD)?;
-        let rows = links::entries(repo, &name, &module, policy, before, visible, stats)
-            .map_err(|_| BAD)?;
+        let rows = links::entries(
+            repo,
+            &name,
+            &module,
+            policy,
+            before,
+            visible,
+            links::Measurement {
+                counts: stats,
+                baseline: &mut baseline,
+            },
+        )
+        .map_err(|_| BAD)?;
         observed.push((grant, before, tip, nested));
         additional.extend(rows);
     }
@@ -289,7 +300,7 @@ pub(super) fn parent_rows(
             return Err(DENIED);
         }
     }
-    links::append(repo, view, additional, base).map_err(|_| BAD)
+    links::append(repo, view, additional, baseline).map_err(|_| BAD)
 }
 
 pub(super) fn submodule(store: &Store, parent: &Pinned, repo: &Repository, p: &Value) -> Answer {

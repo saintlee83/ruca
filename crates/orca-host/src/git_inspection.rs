@@ -245,7 +245,7 @@ impl Grants {
                     status(&repo, p, &pin.share.path, &nested, &[])
                 }?;
                 if !view["readError"].is_string() {
-                    local::parent_rows(store, pin, &repo, &mut view, measure, base)?;
+                    local::parent_rows(store, pin, &repo, &mut view, measure)?;
                     if prior.transpose().map_err(|_| BAD)?.is_some_and(|expected| {
                         orca_workspace::index::status::lines::snapshot(&repo).ok() != Some(expected)
                     }) {

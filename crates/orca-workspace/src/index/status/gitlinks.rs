@@ -188,6 +188,60 @@ enum Ignore {
     Dirty,
     All,
 }
+pub struct Baseline<'r> {
+    base: String,
+    tree: Option<git2::Tree<'r>>,
+    complete: bool,
+    extra: lines::Total,
+}
+impl<'r> Baseline<'r> {
+    pub fn from_view(parent: &'r Repository, view: &Value) -> Option<Self> {
+        let base = view["branchLineTotal"]["mergeBase"].as_str()?;
+        Some(Self {
+            base: base.into(),
+            tree: lines::base_tree(parent, base).ok(),
+            complete: true,
+            extra: Default::default(),
+        })
+    }
+    fn record(&mut self, name: &str, cached: Option<Oid>, tip: Option<Oid>, ignore: &Ignore) {
+        if *ignore == Ignore::All {
+            return;
+        }
+        let Some(tree) = &self.tree else {
+            self.complete = false;
+            return;
+        };
+        let before = match lines::tree_file(Some(tree), name) {
+            Ok(Some((id, 0o160000))) => Some(id),
+            Ok(None) => None,
+            _ => {
+                self.complete = false;
+                return;
+            }
+        };
+        if cached.is_some() && tip.is_none() {
+            self.complete = false;
+            return;
+        }
+        let after = cached.and(tip);
+        if before != after {
+            self.extra.pointer(name, before.is_some(), after.is_some());
+        }
+    }
+    fn apply(self, view: &mut Value) {
+        if self.complete && self.tree.is_some() {
+            self.extra.merge(&mut view["branchLineTotal"]);
+        } else {
+            view.as_object_mut().unwrap().remove("branchLineTotal");
+            view["branchLineTotalUnavailable"] = self.base.into();
+        }
+    }
+}
+pub struct Measurement<'a, 'r> {
+    pub counts: bool,
+    pub baseline: &'a mut Option<Baseline<'r>>,
+}
 pub fn entries(
     parent: &Repository,
     name: &str,
@@ -195,14 +249,21 @@ pub fn entries(
     rules: &Rules,
     links: Pointers,
     visible: impl Fn(&str) -> bool,
-    counts: bool,
+    measurement: Measurement<'_, '_>,
 ) -> io::Result<Vec<Value>> {
+    let Measurement { counts, baseline } = measurement;
     if let Some(row) = super::conflict_entry(parent, name).map_err(io::Error::other)? {
+        if let Some(b) = baseline {
+            b.complete = false;
+        }
         return Ok(vec![row]);
     }
     let (before, cached) = links;
     let ignore = rules.ignore(parent, name)?;
     let now = head_id(module).map_err(io::Error::other)?;
+    if let Some(b) = baseline {
+        b.record(name, cached, now, &ignore);
+    }
     let moved = cached.is_some() && now != cached && ignore != Ignore::All;
     let mut tracked = false;
     let mut untracked = false;
@@ -280,8 +341,11 @@ pub fn append(
     parent: &Repository,
     report: &mut Value,
     mut additions: Vec<Value>,
-    base: Option<&str>,
+    baseline: Option<Baseline<'_>>,
 ) -> io::Result<()> {
+    if let Some(b) = baseline {
+        b.apply(report);
+    }
     if additions.is_empty() {
         return Ok(());
     }
@@ -299,12 +363,6 @@ pub fn append(
                 r["submodule"]["restoreRecurses"] = true.into();
             }
         }
-    }
-    if let Some(base) = base
-        && report.get("branchLineTotal").is_some()
-    {
-        report.as_object_mut().unwrap().remove("branchLineTotal");
-        report["branchLineTotalUnavailable"] = base.into();
     }
     let ignored = report["ignoredPaths"].as_array().map_or(0, Vec::len);
     let earlier = report["didHitLimit"] == true;

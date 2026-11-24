@@ -318,7 +318,10 @@ fn untracked(file: &Input) -> Result<Option<usize>, ()> {
         _ => Err(()),
     }
 }
-fn tree_file(tree: Option<&git2::Tree<'_>>, path: &str) -> Result<Option<(Oid, u32)>, ()> {
+pub(super) fn tree_file(
+    tree: Option<&git2::Tree<'_>>,
+    path: &str,
+) -> Result<Option<(Oid, u32)>, ()> {
     match tree.map(|t| t.get_path(Path::new(path))) {
         Some(Ok(e)) => Ok(Some((e.id(), e.filemode() as u32))),
         Some(Err(e)) if e.code() != ErrorCode::NotFound => Err(()),
@@ -451,12 +454,30 @@ pub fn report(
 }
 
 #[derive(Default)]
-struct Total {
+pub(super) struct Total {
     all: Counts,
     test: Counts,
     generated: Counts,
 }
 impl Total {
+    pub(super) fn pointer(&mut self, path: &str, old: bool, new: bool) {
+        self.add(
+            path,
+            Counts {
+                add: usize::from(new),
+                remove: usize::from(old),
+            },
+        );
+    }
+    pub(super) fn merge(self, report: &mut Value) {
+        fn add(target: &mut Value, n: Counts) {
+            target["added"] = (target["added"].as_u64().unwrap_or(0) + n.add as u64).into();
+            target["removed"] = (target["removed"].as_u64().unwrap_or(0) + n.remove as u64).into();
+        }
+        add(report, self.all);
+        add(&mut report["test"], self.test);
+        add(&mut report["generated"], self.generated);
+    }
     fn add(&mut self, path: &str, n: Counts) {
         self.all.add += n.add;
         self.all.remove += n.remove;
@@ -559,6 +580,14 @@ impl Total {
         bucket.remove += n.remove;
     }
 }
+pub(super) fn base_tree<'r>(repo: &'r Repository, base: &str) -> Result<git2::Tree<'r>, ()> {
+    let partial = Oid::from_str_ext(base, repo.object_format()).map_err(|_| ())?;
+    let oid = repo
+        .odb()
+        .and_then(|odb| odb.exists_prefix(partial, base.len()))
+        .map_err(|_| ())?;
+    repo.find_commit(oid).and_then(|c| c.tree()).map_err(|_| ())
+}
 fn total(
     inputs: &mut Inputs<'_>,
     index: &Index,
@@ -567,15 +596,7 @@ fn total(
     base: &str,
 ) -> Result<Value, ()> {
     let repo = inputs.repo;
-    let partial = Oid::from_str_ext(base, repo.object_format()).map_err(|_| ())?;
-    let oid = repo
-        .odb()
-        .and_then(|odb| odb.exists_prefix(partial, base.len()))
-        .map_err(|_| ())?;
-    let tree = repo
-        .find_commit(oid)
-        .and_then(|c| c.tree())
-        .map_err(|_| ())?;
+    let tree = base_tree(repo, base)?;
     let mut opts = DiffOptions::new();
     opts.include_typechange(true).max_size(FILE_LIMIT as i64);
     let mut diff = repo
@@ -584,10 +605,29 @@ fn total(
     if diff.deltas().len() > MAX_ROWS {
         return Err(());
     }
+    let mut added_link = false;
+    let mut removed_link = false;
+    for d in diff.deltas() {
+        let a = d.old_file();
+        let b = d.new_file();
+        let old = a.mode() == git2::FileMode::Commit;
+        let new = b.mode() == git2::FileMode::Commit;
+        if old != new {
+            if !a.id().is_zero() && !b.id().is_zero() {
+                return Err(());
+            }
+            added_link |= new;
+            removed_link |= old;
+        }
+    }
+    // A whole-link move may be represented as a zero-line rename by Git -M.
+    if added_link && removed_link {
+        return Err(());
+    }
     let mut rename_bytes = 0usize;
     let odb = repo.odb().map_err(|_| ())?;
     for f in diff.deltas().flat_map(|d| [d.old_file(), d.new_file()]) {
-        if f.id().is_zero() {
+        if f.id().is_zero() || f.mode() == git2::FileMode::Commit {
             continue;
         }
         let (size, _) = odb.read_header(f.id()).map_err(|_| ())?;
@@ -606,6 +646,12 @@ fn total(
     for delta in diff.deltas() {
         let a = delta.old_file();
         let b = delta.new_file();
+        if a.mode() == git2::FileMode::Commit || b.mode() == git2::FileMode::Commit {
+            if delta.status() == git2::Delta::Renamed {
+                return Err(());
+            }
+            continue;
+        }
         let name = b
             .path()
             .or_else(|| a.path())
@@ -716,7 +762,6 @@ pub fn owner(
     };
     let show = |name: &str| visible(&root, name);
     let prior = (!selected.is_empty()).then(|| snapshot(&repo));
-    let base = opt.base;
     let mut view = if measure {
         report(
             &repo,
@@ -737,6 +782,7 @@ pub fn owner(
     if !selected.is_empty() && view["didHitLimit"] != true {
         let rules = super::gitlinks::Rules::read(&root, &repo)?;
         let mut added = Vec::new();
+        let mut baseline = super::gitlinks::Baseline::from_view(&repo, &view);
         let mut seen = HashSet::new();
         for rel in selected {
             if !seen.insert(rel) {
@@ -754,7 +800,10 @@ pub fn owner(
                 &rules,
                 first,
                 |n| visible(&dir, n),
-                measure,
+                super::gitlinks::Measurement {
+                    counts: measure,
+                    baseline: &mut baseline,
+                },
             )?);
             let (last, _, after) = open()?;
             if first != super::gitlinks::pointers(&repo, rel)?
@@ -767,7 +816,7 @@ pub fn owner(
         if protected != local_files::Protected::load(&root, store)? {
             return Err(invalid("Project selection changed during status"));
         }
-        super::gitlinks::append(&repo, &mut view, added, base)?;
+        super::gitlinks::append(&repo, &mut view, added, baseline)?;
     }
     if prior
         .transpose()?
