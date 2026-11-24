@@ -4250,6 +4250,7 @@ dependencies = [
  "libc",
  "orca-terminal",
  "orca-workspace",
+ "percent-encoding",
  "ring",
  "rusqlite",
  "serde",

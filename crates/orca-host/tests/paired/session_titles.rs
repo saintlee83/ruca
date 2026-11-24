@@ -275,3 +275,131 @@ async fn session_search_paginates_once_per_conversation_and_revalidates_scopes_a
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn session_history_limits_previews_and_tracks_only_the_shared_list() -> Result<()> {
+    let data = tempdir()?;
+    let profile = data.path().join("profile");
+    let chats = Sessions::at(&profile)?.chats()?;
+    let root = data.path().join("project");
+    let child = root.join("sub");
+    let sibling = data.path().join("project-old");
+    fs::create_dir_all(&child)?;
+    fs::create_dir(&sibling)?;
+    let id = Uuid::new_v4();
+    let file = data.path().join("transcript.jsonl");
+    let body=(0..4).flat_map(|i| [
+        json!({"type":"user","timestamp":"2026-01-01T00:00:00.123Z","sessionId":id,
+            "message":{"content":format!("<system-reminder>private<system-reminder>also</system-reminder>hidden</system-reminder>prompt {i}")}}),
+        json!({"type":"assistant","timestamp":"2026-01-01T00:00:01.123Z","sessionId":id,"message":{"content":format!("answer {i}")}})
+    ]).map(|v|v.to_string()).collect::<Vec<_>>().join("\n");
+    fs::write(&file, &body)?;
+    let chat = chats.import(&file, Some(Provider::Claude), None, &child)?;
+    let native = chats.create(&sibling, Provider::Codex)?;
+    let private = chats.create(&child, Provider::Gemini)?;
+    let link = profile.join("runtime");
+    let mobile = profile.join("mobile");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    for c in [chat, native] {
+        cmd.arg("--share-session-history").arg(c.to_string());
+    }
+    let _host = start_command(cmd, &profile, "127.0.0.1:0", &link, Some(&mobile), &[])?;
+    let mut peer = Peer::open(&link).await?;
+    let method = "aiVault.listSessions";
+    let list = peer.call(method, json!({"afterFingerprint":null})).await?["result"].clone();
+    assert_eq!(list["sessions"].as_array().unwrap().len(), 2);
+    assert_eq!(list["sessions"][0]["sessionId"], native.to_string());
+    let row = &list["sessions"][1];
+    assert_eq!(row["filePath"], format!("ruca-session://chat/{chat}"));
+    assert_eq!(row["sessionId"], id.to_string());
+    assert_eq!(row["title"], "prompt 0");
+    assert_eq!(row["titleKind"], "fallback");
+    assert_eq!(row["lastUserPrompt"], "prompt 3");
+    assert_eq!(row["messageCount"], 8);
+    assert_eq!(row["previewMessagesTruncated"], true);
+    assert_eq!(row["previewMessages"][0]["text"], "answer 1");
+    assert_eq!(row["previewMessages"].as_array().unwrap().len(), 5);
+    assert_eq!(row["resumeCommand"], "");
+    assert!(!list.to_string().contains(&private.to_string()));
+    assert!(!list.to_string().contains("hidden"));
+    assert_eq!(list["fingerprint"].as_str().unwrap().len(), 64);
+    let fp = &list["fingerprint"];
+    let unchanged = peer.call(method, json!({"afterFingerprint":fp})).await?;
+    assert_eq!(unchanged["result"]["unchanged"], true);
+    assert_eq!(unchanged["result"]["sessions"], json!([]));
+    assert_eq!(
+        peer.call(method, json!({"afterFingerprint":fp,"force":true}))
+            .await?["result"]["sessions"],
+        list["sessions"]
+    );
+    let scoped = peer
+        .call(
+            method,
+            json!({"scopePaths":[root],"scopeOnly":true,"executionHostId":"runtime:lab%20one"}),
+        )
+        .await?;
+    let selected = &scoped["result"]["sessions"];
+    assert_eq!(selected.as_array().unwrap().len(), 1);
+    assert_eq!(selected[0]["executionHostId"], "runtime:lab%20one");
+    assert!(
+        selected[0]["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("runtime:lab%20one:claude:")
+    );
+    assert!(scoped["result"].get("fingerprint").is_none());
+    assert_eq!(
+        peer.call(method, json!({"limit":1})).await?["result"]["sessions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        peer.call(method, json!({"limit":1,"scopePaths":[root]}))
+            .await?["result"]["sessions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    for bad in [
+        json!({"afterFingerprint":"bad"}),
+        json!({"executionHostId":"runtime:%FF"}),
+        json!({"limit":2001}),
+    ] {
+        assert_eq!(
+            peer.call(method, bad).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    assert_eq!(
+        peer.call("aiVault.searchSessions", json!({"query":"prompt"}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    let mut phone = Peer::authenticate(
+        orca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    assert_eq!(
+        phone.call(method, json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    fs::write(
+        &file,
+        format!(
+            "{body}\n{}",
+            json!({"type":"custom-title","customTitle":"renamed"})
+        ),
+    )?;
+    assert_eq!(
+        chats.import(&file, Some(Provider::Claude), None, &child)?,
+        chat
+    );
+    let changed = peer.call(method, json!({"afterFingerprint":fp})).await?;
+    assert_ne!(changed["result"]["fingerprint"], *fp);
+    assert_eq!(changed["result"]["sessions"][1]["title"], "renamed");
+    Ok(())
+}

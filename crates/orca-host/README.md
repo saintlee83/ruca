@@ -335,6 +335,12 @@ Start the host with `--share-session-search` to let paired runtimes search the e
 
 `ruca-remote --environment lab session-search-status` reads index status. Grant `--manage-session-search` separately when the paired runtime may change consent with `session-search-status --enable` or `--disable`.
 
+## List saved session history
+
+`ruca-session chat vault-list` lists native chats and previously imported transcripts in this profile. Pass `--share-session-history CHAT_ID` to `ruca-host` for each chat whose workspace path and five most recent visible messages may be disclosed. A paired client uses `ruca-remote --environment lab history-sessions` on a direct or SSH route. This read permission is independent from title sharing, search and index management.
+
+Use `--path /absolute/workspace --scope-only` for a directory and its children. Supply the previous `--after-fingerprint` to retrieve only changes, or add `--force` to refresh the full body. Rows identify a stored chat with `ruca-session://chat/UUID`. Times and message counts follow the stored turns. The store currently records no provider token totals or child transcript counts.
+
 ## Read session titles
 
 Use `ruca-session chat titles --agent claude SESSION_ID` to read names from the owner's stored history. The same command accepts Codex and batches of up to 64 IDs. A result includes the session ID, the title, and a `kind` of `named` or `fallback`. A fallback uses a short excerpt from the first visible user prompt.

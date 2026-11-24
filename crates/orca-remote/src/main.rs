@@ -246,6 +246,21 @@ enum Action {
         #[arg(long)]
         disable: bool,
     },
+    /// List the saved history rows this host shares, including their five most recent messages.
+    HistorySessions {
+        #[arg(long, conflicts_with="unlimited",value_parser=clap::value_parser!(u16).range(..=2000))]
+        limit: Option<u16>,
+        #[arg(long)]
+        unlimited: bool,
+        #[arg(long)]
+        path: Vec<String>,
+        #[arg(long, requires = "path")]
+        scope_only: bool,
+        #[arg(long)]
+        after_fingerprint: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
     /// Resolve the titles of sessions approved by this host.
     SessionTitles {
         #[arg(long, value_parser = ["claude", "codex"])]
@@ -1619,6 +1634,17 @@ async fn run(cli: Cli) -> Result<bool> {
                 RuntimeRequest::SessionSearchStatus
             }
         }
+        Action::HistorySessions {
+            limit,
+            unlimited,
+            path,
+            scope_only,
+            after_fingerprint,
+            force,
+        } => RuntimeRequest::ListSessions(
+            serde_json::json!({"limit":limit,"unlimited":unlimited,"scopePaths":path,
+                "scopeOnly":scope_only,"afterFingerprint":after_fingerprint,"force":force}),
+        ),
         Action::SessionTitles { agent, ids } => RuntimeRequest::SessionTitles { agent, ids },
         Action::BrowseServerDir { path } => RuntimeRequest::BrowseServerDir { path },
         Action::EnvironmentDoctor { path } => RuntimeRequest::EnvironmentDoctor { path },

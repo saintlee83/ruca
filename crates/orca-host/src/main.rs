@@ -219,6 +219,9 @@ struct Args {
     /// Allow paired runtimes to enable or disable indexing of the profile's stored history.
     #[arg(long)]
     manage_session_search: bool,
+    /// Share this saved chat's history row, including its workspace, title and recent messages.
+    #[arg(long, value_name = "CHAT_ID")]
+    share_session_history: Vec<uuid::Uuid>,
     /// Share the title of one recorded Claude or Codex chat with paired runtime clients.
     #[arg(long, value_name = "CHAT_ID")]
     share_session_title: Vec<uuid::Uuid>,
@@ -402,6 +405,7 @@ struct Host {
     share_session_search: bool,
     manage_session_search: bool,
     share_session_titles: Vec<uuid::Uuid>,
+    share_session_history: Vec<uuid::Uuid>,
     share_server_asks: Vec<uuid::Uuid>,
     decide_server_asks: Vec<uuid::Uuid>,
     receive_chat_attachments: Vec<uuid::Uuid>,
@@ -1094,6 +1098,27 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return session_search::query(&worker, &method, params);
                 }
+                if method == "aiVault.listSessions" {
+                    if caller.is_some() || worker.share_session_history.is_empty() {
+                        return Err(shares::DENIED);
+                    }
+                    let unavailable = (
+                        "session_unavailable",
+                        "Could not read the stored session history",
+                    );
+                    let chats = orca_sessions::Store::at(worker.store.profile_dir())
+                        .and_then(|s| s.chats())
+                        .map_err(|_| unavailable)?;
+                    return chats
+                        .vault_list(params, Some(&worker.share_session_history))
+                        .map_err(|e| {
+                            if e.kind() == std::io::ErrorKind::InvalidInput {
+                                shares::INVALID
+                            } else {
+                                unavailable
+                            }
+                        });
+                }
                 if method == "aiVault.resolveSessionTitles" {
                     if caller.is_some() || worker.share_session_titles.is_empty() {
                         return Err(shares::DENIED);
@@ -1606,6 +1631,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         }
                         if worker.manage_session_search {
                             caps.push(json!("aiVault.setSearchEnabled.v1"));
+                        }
+                        if !worker.share_session_history.is_empty() {
+                            caps.push(json!("aiVault.listSessions.v1"));
                         }
                         if !worker.share_session_titles.is_empty() {
                             caps.push(json!("aiVault.resolveSessionTitles.v1"));
@@ -2134,6 +2162,7 @@ async fn serve_host(
     if !args.receive_chat_attachments.is_empty()
         || !args.share_chat_attachments.is_empty()
         || !args.share_session_title.is_empty()
+        || !args.share_session_history.is_empty()
     {
         let chats = orca_sessions::Store::at(store.profile_dir())?.chats()?;
         ensure!(
@@ -2147,7 +2176,15 @@ async fn serve_host(
                 "Choose a Claude or Codex chat for title sharing"
             );
         }
-        for &id in &args.share_chat_attachments {
+        ensure!(
+            args.share_session_history.len() <= 64,
+            "Share at most 64 history rows"
+        );
+        for &id in args
+            .share_chat_attachments
+            .iter()
+            .chain(&args.share_session_history)
+        {
             chats.info(id)?;
         }
         for &id in &args.receive_chat_attachments {
@@ -2196,6 +2233,7 @@ async fn serve_host(
         share_session_search: args.share_session_search,
         manage_session_search: args.manage_session_search,
         share_session_titles: args.share_session_title,
+        share_session_history: args.share_session_history,
         share_chat_attachments: args.share_chat_attachments,
         sparse_edits,
         base_edits,

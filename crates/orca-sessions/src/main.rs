@@ -192,6 +192,21 @@ enum ChatAction {
         #[arg(long)]
         wait: bool,
     },
+    /// List saved history with recent message previews and a conditional freshness fingerprint.
+    VaultList {
+        #[arg(long, conflicts_with="unlimited",value_parser=clap::value_parser!(u16).range(..=2000))]
+        limit: Option<u16>,
+        #[arg(long)]
+        unlimited: bool,
+        #[arg(long)]
+        path: Vec<String>,
+        #[arg(long, requires = "path")]
+        scope_only: bool,
+        #[arg(long)]
+        after_fingerprint: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
     /// Read the names or first visible prompts of recorded Claude or Codex sessions.
     Titles {
         #[arg(long, value_parser = ["claude", "codex"])]
@@ -276,6 +291,21 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
             "{}",
             chats.create_with_account(&cwd, provider, account.as_deref())?
         ),
+        ChatAction::VaultList {
+            limit,
+            unlimited,
+            path,
+            scope_only,
+            after_fingerprint,
+            force,
+        } => {
+            let params = serde_json::json!({"limit":limit,"unlimited":unlimited,"scopePaths":path,"scopeOnly":scope_only,
+                "afterFingerprint":after_fingerprint,"force":force});
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&chats.vault_list(params, None)?)?
+            );
+        }
         ChatAction::Titles { agent, ids } => {
             use orca_sessions::chat::vault_titles::TitleRequest;
             let requests = ids

@@ -21,14 +21,24 @@ pub struct SessionTitle<'a> {
 }
 
 pub(super) fn display_title(value: &str) -> Option<String> {
+    display_text(value, 96)
+}
+
+pub(super) fn display_text(value: &str, max: usize) -> Option<String> {
     let mut visible = String::new();
     let lower = value.to_ascii_lowercase();
     let mut offset = 0;
-    // Provider-generated context can precede the actual user message.
+    let mut hidden = Vec::new();
+    // Match nested provider blocks. An unfinished block stays hidden to the end.
     while let Some(i) = lower[offset..].find('<') {
         let start = offset + i;
-        visible.push_str(&value[offset..start]);
-        let hidden = [
+        if hidden.is_empty() {
+            visible.push_str(&value[offset..start]);
+        }
+        let tail = &lower[start + 1..];
+        let closing = tail.starts_with('/');
+        let name = tail.strip_prefix('/').unwrap_or(tail);
+        let tag = [
             "system-reminder",
             "codex_internal_context",
             "goal_context",
@@ -36,25 +46,37 @@ pub(super) fn display_title(value: &str) -> Option<String> {
         ]
         .into_iter()
         .find(|tag| {
-            lower[start + 1..]
-                .strip_prefix(tag)
+            name.strip_prefix(tag)
                 .and_then(|s| s.chars().next())
                 .is_some_and(|c| c == '>' || c.is_ascii_whitespace())
         });
-        if let Some(tag) = hidden {
-            let closing = format!("</{tag}>");
-            let Some(end) = lower[start..].find(&closing) else {
-                offset = value.len();
-                break;
-            };
-            offset = start + end + closing.len();
-            visible.push(' ');
-        } else {
-            visible.push('<');
-            offset = start + 1;
+        match tag {
+            Some(tag) => {
+                let Some(end) = tail.find('>') else {
+                    offset = value.len();
+                    break;
+                };
+                if !closing {
+                    hidden.push(tag);
+                } else if hidden.last() == Some(&tag) {
+                    hidden.pop();
+                }
+                if hidden.is_empty() {
+                    visible.push(' ');
+                }
+                offset = start + end + 2;
+            }
+            None => {
+                if hidden.is_empty() {
+                    visible.push('<');
+                }
+                offset = start + 1;
+            }
         }
     }
-    visible.push_str(&value[offset..]);
+    if hidden.is_empty() {
+        visible.push_str(&value[offset..]);
+    }
     let clean = visible
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|s| !s.is_empty())
@@ -67,7 +89,7 @@ pub(super) fn display_title(value: &str) -> Option<String> {
     {
         return None;
     }
-    if clean.encode_utf16().count() <= 96 {
+    if clean.encode_utf16().count() <= max {
         return Some(clean);
     }
     let mut units = 0;
@@ -75,7 +97,7 @@ pub(super) fn display_title(value: &str) -> Option<String> {
         .chars()
         .take_while(|c| {
             units += c.len_utf16();
-            units <= 93
+            units <= max - 3
         })
         .collect();
     short.push_str("...");

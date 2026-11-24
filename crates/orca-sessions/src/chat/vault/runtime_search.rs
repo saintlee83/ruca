@@ -38,7 +38,7 @@ struct Cursor {
     k: String,
 }
 
-fn stamp(ms: i64) -> Option<String> {
+pub(super) fn stamp(ms: i64) -> Option<String> {
     jiff::Timestamp::from_millisecond(ms)
         .ok()
         .map(|t| format!("{t:.3}"))

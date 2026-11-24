@@ -2,7 +2,7 @@
 
 **앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 0종은 전용 진입점을 찾지 못했고, 76종은 추가 구현이 필요하며, 14종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 76종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
-원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 143개, 동일 이름의 분기가 없는 것은 1,016개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
+원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 144개, 동일 이름의 분기가 없는 것은 1,015개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
 ## 계산 기준
 
@@ -104,7 +104,7 @@
 | 에이전트 승인·질문 응답과 대기 메시지 편집 | 비앱 | 일부 | 대기 프롬프트를 저장·수정·제거하고 검토한 개정만 전송한다. 재시도는 기존 턴을 반환한다. 공급자가 실행 도중 요청하는 도구 승인·질문 응답은 남아 있다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1150) · `crates/orca-sessions/tests/attachments.rs` · [orca-sessions](../crates/orca-sessions/README.md) |
 | 에이전트 첨부 파일 청크 업로드와 읽기 | 비앱 | 제공 | 채팅별 청크 업로드·재시도·해시 검증·확정·취소, 바이트·텍스트 읽기와 선택한 텍스트 첨부를 실제 프롬프트에 추가한다. 수동 메시지와 재개한 대화에서 Codex·Claude Code·OpenCode·Gemini에 선택한 PNG·JPEG를 이미지로 보낼 수 있다. 호스트가 지정한 대화는 페어링·SSH에서 최대 50 MiB 파일을 384 KiB 청크로 받으며 해시·같은 연결·해당 대화 권한을 확인한다. 별도 읽기 권한으로 첨부의 해시를 지정한 범위 읽기와 256 KiB 이하 PNG·JPEG 미리보기를 제공한다. 메시지 하나에는 최대 4개·8 MiB의 이미지를 선택한다. | [원본 RPC 6](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1202) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/tests/attachments.rs` |
 | 기존 대화 가져오기·출처와 분기 계보 확인 | 비앱 | 일부 | Orca 저널과 지원 공급자 기록을 읽는다. 가져온 기록은 조회 전용이며 원본 도구·첨부와 모든 공급자 기록 형식은 남아 있다. | [원본 소스 1](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/native-chat/agent-session-journal/database/journal-database-schema.ts) · [원본 소스 2](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/opencode/transcripts/opencode-session-history.ts) · `crates/orca-sessions/tests/import.rs` · [orca-sessions](../crates/orca-sessions/README.md) |
-| 호스트 전체 대화 전문 검색과 세션 인계 준비 | 비앱 | 일부 | SQLite 전문 검색으로 저장된 채팅을 찾고 특정 시점의 세션 인계본을 내보낸다. 소유자와 공유받은 런타임은 기록된 Claude·Codex 세션의 이름 또는 첫 사용자 메시지에서 얻은 제목을 구분해 조회한다. 동의한 프로필은 페어링·SSH에서 저장된 대화의 본문을 검색하고 작업공간·공급자·날짜를 좁혀 쪽 단위로 조회한다. 검색 허용과 인덱싱 설정 변경은 독립 권한이다. 공급자의 외부 저장소 전체 탐색, 오타 보정과 모든 실행 상태 이전은 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1210) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/src/chat/vault.rs` |
+| 호스트 전체 대화 전문 검색과 세션 인계 준비 | 비앱 | 일부 | SQLite 전문 검색으로 저장된 채팅을 찾고 특정 시점의 세션 인계본을 내보낸다. 소유자와 공유받은 런타임은 기록된 Claude·Codex 세션의 이름 또는 첫 사용자 메시지에서 얻은 제목을 구분해 조회한다. 동의한 프로필은 페어링·SSH에서 저장된 대화의 본문을 검색하고 작업공간·공급자·날짜를 좁혀 쪽 단위로 조회한다. 검색 허용과 인덱싱 설정 변경은 독립 권한이다. 개별 공유된 대화 목록에는 최근 사용자·응답 최대 5건, 작업 경로, 변경 확인용 지문이 포함된다. 공급자의 외부 저장소 전체 탐색, 오타 보정과 모든 실행 상태 이전은 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1210) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/src/chat/vault.rs` |
 | 활성 봇 등록과 저장 작업 실행·상태 조회 | 비앱 | 일부 | 로컬 봇 등록과 명명된 작업을 제공한다. 원본 봇 설정 전체·원격 관리 형태는 남아 있다. | [원본 RPC 7](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1236) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/tests/events.rs` |
 | 달력·이벤트 자동화와 중복 방지 | 비앱 | 일부 | 시간대와 지원하는 RRULE, 명시적 이벤트, 서명된 GitHub·Slack·Linear를 지원한다. 수신 가능한 이벤트 소스와 예약 규칙에 범위가 있다. | [원본 RPC 7](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1226) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/tests/events.rs` · `crates/orca-sessions/tests/slack_linear_webhooks.rs` |
 | 허가된 봇 사이의 작업 인계와 결과 추적 | 비앱 | 일부 | 같은 호스트의 허가된 대상에 저장 작업 하나를 전달한다. 다단계 위임과 자유 형식 에이전트 간 요청은 남아 있다. | [원본 RPC 4](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1909) · `crates/orca-sessions/tests/delegation.rs` · [orca-sessions](../crates/orca-sessions/README.md) |
@@ -215,7 +215,7 @@
 | `agentSession` | 55 | 0 | 55 | 26 |
 | `agentSessionAttachment` | 6 | 6 | 0 | 0 |
 | `agentTeams` | 2 | 0 | 2 | 0 |
-| `aiVault` | 9 | 4 | 5 | 0 |
+| `aiVault` | 9 | 5 | 4 | 0 |
 | `artifacts` | 7 | 1 | 6 | 0 |
 | `automation` | 7 | 0 | 7 | 0 |
 | `bots` | 139 | 0 | 139 | 0 |
@@ -280,7 +280,7 @@
 | `workspaceCleanup` | 7 | 0 | 7 | 1 |
 | `workspacePorts` | 5 | 3 | 2 | 0 |
 | `worktree` | 24 | 5 | 19 | 0 |
-| 합계 | 1159 | 143 | 1016 | 77 |
+| 합계 | 1159 | 144 | 1015 | 77 |
 
 ## 재현
 
