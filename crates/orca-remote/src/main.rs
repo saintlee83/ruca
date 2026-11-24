@@ -362,6 +362,22 @@ enum Action {
         #[arg(value_name = "REF")]
         name: String,
     },
+    /// Read a shared GitHub check's annotations and failed workflow job excerpts.
+    GithubPrCheckDetails {
+        #[arg(long)]
+        repo: String,
+        #[arg(long,value_parser=clap::value_parser!(u64).range(1..=9_007_199_254_740_991))]
+        check_run: Option<u64>,
+        #[arg(long,value_parser=clap::value_parser!(u64).range(1..=9_007_199_254_740_991))]
+        workflow_run: Option<u64>,
+        #[arg(long)]
+        check_name: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        /// Confirm this OWNER/REPO matches the operator-approved GitHub.com origin.
+        #[arg(long)]
+        pr_repo: Option<String>,
+    },
     /// Search local branches and remote-tracking refs in an approved primary project.
     RepoSearchRefs {
         #[arg(long)]
@@ -1090,6 +1106,35 @@ async fn run(cli: Cli) -> Result<bool> {
             selector: repo,
             name,
         },
+        Action::GithubPrCheckDetails {
+            repo,
+            check_run,
+            workflow_run,
+            check_name,
+            url,
+            pr_repo,
+        } => {
+            let target = pr_repo
+                .as_deref()
+                .map(|s| {
+                    let (owner, repository) = s
+                        .split_once('/')
+                        .filter(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('/'))
+                        .ok_or_else(|| anyhow::anyhow!("Expected OWNER/REPO"))?;
+                    Ok::<_, anyhow::Error>(
+                        serde_json::json!({"owner":owner,"repo":repository,"host":"github.com"}),
+                    )
+                })
+                .transpose()?;
+            RuntimeRequest::GithubPrCheckDetails {
+                selector: repo,
+                check_run,
+                workflow_run,
+                check_name,
+                url,
+                pr_repo: target,
+            }
+        }
         Action::RepoSearchRefs {
             repo,
             query,

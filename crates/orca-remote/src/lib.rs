@@ -192,6 +192,14 @@ pub enum RuntimeRequest {
         selector: String,
         name: String,
     },
+    GithubPrCheckDetails {
+        selector: String,
+        check_run: Option<u64>,
+        workflow_run: Option<u64>,
+        check_name: Option<String>,
+        url: Option<String>,
+        pr_repo: Option<Value>,
+    },
     RepoSearchRefs {
         selector: String,
         query: String,
@@ -567,6 +575,14 @@ impl From<Query> for RuntimeRequest {
 }
 
 impl RuntimeRequest {
+    fn query_timeout(&self, default_seconds: u64) -> Duration {
+        Duration::from_secs(if matches!(self, Self::GithubPrCheckDetails { .. }) {
+            30
+        } else {
+            default_seconds
+        })
+    }
+
     fn rpc(self) -> (&'static str, Option<Value>) {
         match self {
             Self::Artifact {
@@ -702,6 +718,32 @@ impl RuntimeRequest {
                 "repo.setBaseRef",
                 Some(serde_json::json!({"repo":selector,"ref":name})),
             ),
+            Self::GithubPrCheckDetails {
+                selector,
+                check_run,
+                workflow_run,
+                check_name,
+                url,
+                pr_repo,
+            } => {
+                let mut p = serde_json::json!({"repo":selector});
+                if let Some(id) = check_run {
+                    p["checkRunId"] = id.into();
+                }
+                if let Some(id) = workflow_run {
+                    p["workflowRunId"] = id.into();
+                }
+                if let Some(n) = check_name {
+                    p["checkName"] = n.into();
+                }
+                if let Some(u) = url {
+                    p["url"] = u.into();
+                }
+                if let Some(r) = pr_repo {
+                    p["prRepo"] = r;
+                }
+                ("github.prCheckDetails", Some(p))
+            }
             Self::RepoSearchRefs {
                 selector,
                 query,
@@ -953,9 +995,10 @@ impl RuntimeRequest {
 }
 
 pub async fn inspect(offer: Offer, request: impl Into<RuntimeRequest>) -> Result<Value> {
-    tokio::time::timeout(Duration::from_secs(15), async {
+    let request = request.into();
+    tokio::time::timeout(request.query_timeout(15), async {
         let mut conn = Connection::open(offer, true).await?;
-        conn.request(request.into()).await
+        conn.request(request).await
     })
     .await
     .context("Runtime request timed out")?

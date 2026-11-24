@@ -110,6 +110,9 @@ struct Args {
     /// Allow runtime clients to search this registered project’s local and remote-tracking branch names.
     #[arg(long, value_name = "PROJECT")]
     share_repo_refs: Vec<PathBuf>,
+    /// Permit desktop runtime credentials to read GitHub check details and job log excerpts for this project's selected origin and account.
+    #[arg(long, value_name = "PROJECT")]
+    share_github_check_details: Vec<PathBuf>,
     /// Share the private and shared issue command text for this registered primary project.
     #[arg(long, value_name = "PROJECT")]
     share_issue_command: Vec<PathBuf>,
@@ -254,6 +257,7 @@ struct Host {
     repo_settings: repo_settings::Grants,
     repo_hooks: repo_settings::Grants,
     repo_refs: repo_settings::Grants,
+    github_checks: repo_settings::github::CheckGrants,
     issue_commands: repo_settings::Grants,
     issue_edits: repo_settings::Grants,
     receive_chat_attachments: Vec<uuid::Uuid>,
@@ -757,6 +761,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return scheduler_state(&worker.store, resume);
                 }
+                if method == "github.prCheckDetails" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.github_checks.query(&worker.store, &params);
+                }
                 if method == "repo.searchRefs" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -1058,6 +1068,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!(orca_transport::catalog::CHECKOUT_HOOKS));
                     }
+                    if worker.github_checks.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("github.prCheckDetails.v1"));
+                    }
                     if worker.repo_refs.is_enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
                             json!(orca_transport::catalog::SEARCH_QUALIFIED_REFS),
@@ -1319,6 +1335,11 @@ async fn serve_host(
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
     files::validate_edits(&diagnostics.0, &store, credentials)?;
     let repo_hooks = repo_settings::Grants::open(&store, &args.share_repo_hooks, credentials)?;
+    let github_checks = repo_settings::github::CheckGrants::open(
+        &store,
+        &args.share_github_check_details,
+        credentials,
+    )?;
     let repo_refs = repo_settings::Grants::open(&store, &args.share_repo_refs, credentials)?;
     let repo_settings =
         repo_settings::Grants::open(&store, &args.share_repo_settings, credentials)?;
@@ -1365,6 +1386,7 @@ async fn serve_host(
         repo_settings,
         repo_hooks,
         repo_refs,
+        github_checks,
         issue_commands,
         issue_edits,
         receive_chat_attachments: args.receive_chat_attachments,

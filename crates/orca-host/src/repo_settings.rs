@@ -1,4 +1,5 @@
 mod base;
+pub(super) mod github;
 mod hooks;
 mod search;
 use crate::{

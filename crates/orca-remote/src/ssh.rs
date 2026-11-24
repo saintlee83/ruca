@@ -294,8 +294,9 @@ pub async fn inspect_via_ssh(
     offer: Offer,
     request: impl Into<RuntimeRequest>,
 ) -> Result<Value> {
-    tokio::time::timeout(Duration::from_secs(20), async {
-        connect(alias, offer).await?.request(request.into()).await
+    let request = request.into();
+    tokio::time::timeout(request.query_timeout(20), async {
+        connect(alias, offer).await?.request(request).await
     })
     .await
     .context("SSH runtime query timed out")?

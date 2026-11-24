@@ -18,6 +18,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy)]
+pub struct RunSelection<'a> {
+    pub check_run: Option<u64>,
+    pub workflow_run: Option<u64>,
+    pub name: Option<&'a str>,
+    pub url: Option<&'a str>,
+}
+
 pub struct Selection<'a> {
     pub number: u64,
     pub commit: Option<&'a str>,
@@ -213,10 +221,6 @@ fn read_at(
     if let Some(commit) = s.commit {
         check_commit(commit)?
     }
-    let repo = base
-        .rsplit_once("/repos/")
-        .ok_or_else(|| invalid("Invalid GitHub repository URL"))?
-        .1;
     let api = Api {
         base,
         token,
@@ -227,17 +231,98 @@ fn read_at(
     if s.commit.is_some_and(|v| !v.eq_ignore_ascii_case(&sha)) {
         return Err(invalid("The pull request head changed"));
     }
+    let row = run_details(
+        &api,
+        RunSelection {
+            check_run: s.check_run,
+            workflow_run: s.workflow_run,
+            name: s.name,
+            url: s.url,
+        },
+        Some(sha.clone()),
+    )?;
+    if api.head(s.number)? != sha {
+        return Err(invalid(
+            "The pull request head changed during check inspection",
+        ));
+    }
+    api.remaining()?;
+    Ok(row)
+}
+
+/// A paired grant binds the registered primary checkout, repository slug and account reference.
+/// Only the caller's fixed numeric run IDs enter API paths; no Git subprocess is used to select the destination.
+#[derive(PartialEq, Eq)]
+pub struct RuntimeBinding {
+    slug: String,
+    account: Option<(String, String)>,
+}
+impl RuntimeBinding {
+    pub fn pin(
+        store: &crate::Store,
+        project: &crate::Project,
+        raw_origin: &str,
+    ) -> io::Result<Self> {
+        let slug = super::super::slug(raw_origin)
+            .ok_or_else(|| invalid("Expected one GitHub.com origin URL for the shared project"))?
+            .to_ascii_lowercase();
+        let account = crate::accounts::github_primary_binding(store, project)?;
+        Ok(Self { slug, account })
+    }
+    pub fn slug(&self) -> &str {
+        &self.slug
+    }
+    pub fn read(&self, s: RunSelection<'_>) -> io::Result<Value> {
+        let token = match &self.account {
+            Some((_, key)) => Some(crate::accounts::required(key)?),
+            None => ["GH_TOKEN", "GITHUB_TOKEN"]
+                .iter()
+                .find_map(|key| std::env::var(key).ok().filter(|v| !v.is_empty())),
+        };
+        let base = format!("https://api.github.com/repos/{}", self.slug);
+        let api = Api {
+            base: &base,
+            token: token.as_deref(),
+            client: crate::api::client()?,
+            deadline: Instant::now() + Duration::from_secs(25),
+        };
+        run_details(&api, s, None)
+    }
+}
+fn bind_head(row: &Value, sha: &mut Option<String>) -> io::Result<()> {
+    let value = text(&row["head_sha"]).ok_or_else(|| invalid("GitHub returned no check head"))?;
+    check_commit(value)?;
+    if let Some(pinned) = sha {
+        check_head(row, pinned)
+    } else {
+        *sha = Some(value.to_ascii_lowercase());
+        Ok(())
+    }
+}
+fn run_details(api: &Api<'_>, s: RunSelection<'_>, mut sha: Option<String>) -> io::Result<Value> {
+    if [s.check_run, s.workflow_run]
+        .into_iter()
+        .flatten()
+        .any(|v| !(1..=MAX_ID).contains(&v))
+    {
+        return Err(invalid("Invalid GitHub check or workflow ID"));
+    }
+    let repo = api
+        .base
+        .rsplit_once("/repos/")
+        .ok_or_else(|| invalid("Invalid GitHub repository URL"))?
+        .1;
     let mut check = Value::Null;
     let mut annotations = Vec::new();
     let mut inferred = None;
     let mut suite = None;
     if let Some(check_id) = s.check_run {
-        let (metadata, job) = ready_at(&api, check_id)?;
+        let (metadata, job) = ready_at(api, check_id)?;
         check = metadata;
         if id(&check["id"]) != Some(check_id) {
             return Err(invalid("GitHub returned a different check run"));
         }
-        check_head(&check, &sha)?;
+        bind_head(&check, &mut sha)?;
         suite = id(&check["check_suite"]["id"]);
         inferred = if job {
             id(&check["run_id"])
@@ -277,7 +362,7 @@ fn read_at(
                     "GitHub returned a different workflow or repository",
                 ));
             }
-            check_head(&workflow, &sha)?;
+            bind_head(&workflow, &mut sha)?;
             if s.check_run.is_some()
                 && match suite {
                     Some(suite) => id(&workflow["check_suite_id"]) != Some(suite),
@@ -287,14 +372,16 @@ fn read_at(
                 return Err(invalid("Workflow does not belong to the selected check"));
             }
             if let Ok(page) = api.json(&format!("/actions/runs/{run}/jobs?per_page=100")) {
-                jobs = workflow_jobs(&api, &page, run, &sha, s.name)?;
+                jobs = workflow_jobs(
+                    api,
+                    &page,
+                    run,
+                    sha.as_deref()
+                        .ok_or_else(|| invalid("Missing workflow head"))?,
+                    s.name,
+                )?;
             }
         }
-    }
-    if api.head(s.number)? != sha {
-        return Err(invalid(
-            "The pull request head changed during check inspection",
-        ));
     }
     api.remaining()?;
     let output = &check["output"];

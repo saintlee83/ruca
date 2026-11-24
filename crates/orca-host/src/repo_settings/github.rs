@@ -1,0 +1,131 @@
+//! Bind GitHub check reads to the approved primary checkout, origin and GitHub account.
+use super::{DENIED, Fault, Grant, Grants, INVALID, Root, State, base};
+use anyhow::{Result, ensure};
+use orca_workspace::{
+    Store,
+    github::checks::details::{RunSelection, RuntimeBinding},
+};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+pub(crate) struct CheckGrants {
+    projects: Grants,
+    bindings: BTreeMap<PathBuf, (RuntimeBinding, Mutex<()>)>,
+}
+fn binding(grant: &Grant, store: &Store) -> Result<RuntimeBinding, Fault> {
+    let (State::Ready(Some(repo)), Root::Git(pin)) = (grant.active(store)?, &grant.root) else {
+        return Err(DENIED);
+    };
+    let admin = pin.admin_dir()?;
+    let before = base::ref_file(&admin, "config", 1024 * 1024)?.ok_or(DENIED)?;
+    let cfg = repo
+        .config()
+        .and_then(|c| c.open_level(git2::ConfigLevel::Local))
+        .map_err(|_| DENIED)?;
+    let mut entries = cfg
+        .entries(Some("^remote\\.origin\\.url$"))
+        .map_err(|_| DENIED)?;
+    let mut url = None;
+    while let Some(entry) = entries.next() {
+        let entry = entry.map_err(|_| DENIED)?;
+        if entry.include_depth() != 0 {
+            continue;
+        }
+        let value = std::str::from_utf8(entry.value_bytes()).map_err(|_| DENIED)?;
+        if url.replace(value.to_owned()).is_some() {
+            return Err(DENIED);
+        }
+    }
+    if base::ref_file(&admin, "config", 1024 * 1024)?.as_ref() != Some(&before) {
+        return Err(DENIED);
+    }
+    RuntimeBinding::pin(store, &grant.project, url.as_deref().ok_or(DENIED)?).map_err(|_| DENIED)
+}
+impl CheckGrants {
+    pub fn open(store: &Store, paths: &[PathBuf], credentials: [Option<&Path>; 4]) -> Result<Self> {
+        ensure!(
+            paths.len() <= 128,
+            "Share at most 128 GitHub check projects"
+        );
+        let projects = Grants::open(store, paths, credentials)?;
+        let mut bindings = BTreeMap::new();
+        for project in &projects.0 {
+            let pinned=binding(project,store).map_err(|_|anyhow::anyhow!("Choose a registered primary Git checkout with one direct GitHub.com origin and a valid account selection"))?;
+            bindings.insert(project.project.path.clone(), (pinned, Mutex::new(())));
+        }
+        Ok(Self { projects, bindings })
+    }
+    pub fn enabled(&self) -> bool {
+        self.projects.is_enabled()
+    }
+    pub fn query(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+        let project = self.projects.select(store, params)?;
+        let (pinned, lock) = self.bindings.get(&project.project.path).ok_or(DENIED)?;
+        let _slot = lock.try_lock().map_err(|_| {
+            (
+                "github_busy",
+                "A GitHub check inspection is already running for this project",
+            )
+        })?;
+        if binding(project, store)? != *pinned {
+            return Err(DENIED);
+        }
+        if let Some(target) = params.get("prRepo").filter(|v| !v.is_null()) {
+            let owner = target["owner"].as_str().ok_or(INVALID)?;
+            let repo = target["repo"].as_str().ok_or(INVALID)?;
+            if !format!("{owner}/{repo}").eq_ignore_ascii_case(pinned.slug())
+                || target.get("host").is_some_and(|v| {
+                    !v.as_str()
+                        .is_some_and(|h| h.eq_ignore_ascii_case("github.com"))
+                })
+            {
+                return Err(DENIED);
+            }
+        }
+        let number = |k: &str| {
+            params
+                .get(k)
+                .map(|v| {
+                    let n = v
+                        .as_f64()
+                        .filter(|n| n.fract() == 0.0 && (1.0..=9_007_199_254_740_991.0).contains(n))
+                        .ok_or(INVALID)?;
+                    Ok::<u64, Fault>(n as u64)
+                })
+                .transpose()
+        };
+        let optional = |k: &str, max: usize| {
+            params[k]
+                .as_str()
+                .map(|s| if s.len() <= max { Ok(s) } else { Err(INVALID) })
+                .transpose()
+        };
+        let selection = RunSelection {
+            check_run: number("checkRunId")?,
+            workflow_run: number("workflowRunId")?,
+            name: optional("checkName", 4096)?,
+            url: optional("url", 8192)?,
+        };
+        let response = pinned.read(selection).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::TimedOut {
+                ("github_timeout", "Timed out loading check details")
+            } else {
+                ("github_check_unavailable", "Could not load check details")
+            }
+        })?;
+        if binding(project, store)? != *pinned {
+            return Err(DENIED);
+        }
+        if serde_json::to_vec(&response).map_err(|_| INVALID)?.len() > 4 * 1024 * 1024 - 4096 {
+            return Err((
+                "result_too_large",
+                "The check detail response exceeds the paired frame limit",
+            ));
+        }
+        Ok(response)
+    }
+}

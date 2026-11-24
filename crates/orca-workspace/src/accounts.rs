@@ -239,6 +239,37 @@ impl Accounts {
     }
 }
 
+/// Only for an already pinned primary checkout; account lookups on paired requests never invoke Git.
+pub(crate) fn github_primary_binding(
+    store: &Store,
+    project: &Project,
+) -> io::Result<Option<(String, String)>> {
+    let catalog = store.catalog()?;
+    if !catalog
+        .projects
+        .iter()
+        .any(|p| p.kind == ProjectKind::Git && p.path == project.path)
+    {
+        return Err(invalid("Unknown primary Git project"));
+    }
+    let Some(accounts) = catalog.accounts.get(&Service::Github) else {
+        return Ok(None);
+    };
+    let Some(name) = accounts
+        .repositories
+        .get(&project.path)
+        .or(accounts.selected.as_ref())
+    else {
+        return Ok(None);
+    };
+    let refs = accounts
+        .names
+        .get(name)
+        .ok_or_else(|| invalid("Selected account no longer exists"))?;
+    refs.validate(Service::Github)?;
+    Ok(Some((name.clone(), refs.token_env.clone())))
+}
+
 pub(crate) fn selected(service: Service, path: &Path) -> io::Result<Option<References>> {
     let catalog = Store::open_default()?.catalog()?;
     let Some(accounts) = catalog.accounts.get(&service) else {

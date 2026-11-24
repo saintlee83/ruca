@@ -265,6 +265,18 @@ Plain folders return empty lists, a null base and zero remotes. On Windows, shar
 
 The host records a private identifier for the current registration when the owner starts it with this flag. Reading settings leaves the profile untouched. Archiving a project or replacing its directory blocks access. Removing and re-registering the same path requires a new host grant. Linked checkouts, unshared projects and mobile devices have no access through this grant. File reads, Git history and changes to owner settings have separate permissions.
 
+## Read GitHub check details for a paired project
+
+For each primary registered Git checkout, `--share-github-check-details PROJECT` lets desktop runtime credentials inspect check metadata, annotations and failed-job log excerpts for its GitHub.com origin. The host binds the direct local `remote.origin.url` and repository-specific GitHub account (or the selected default) at startup. Replacing or removing the project, changing the origin or changing the account binding denies the request. Additions from external Git config includes do not select credentials or repositories. Mobile devices, other projects and review comments have separate access rules.
+
+```sh
+ruca-host --pairing-file /private/checks.link --share-github-check-details /work/example
+ruca-remote --pairing-file /private/checks.link github-pr-check-details --repo name:example --check-run 123
+ruca-remote --environment build github-pr-check-details --repo name:example --workflow-run 456 --check-name build --pr-repo owner/example
+```
+
+The RPC `github.prCheckDetails` accepts `repo`, optional `checkRunId`, `workflowRunId`, `checkName`, `url`, and `prRepo` (owner, repo and optional host). A supplied `prRepo` must match the approved origin. `url` is only a display fallback. The paired contract selects immutable provider run IDs, checks their repository and head SHA, and verifies that requested jobs belong to that workflow. The owner CLI also supports pinning a pull request's current head. The host allows one active inspection per selected project, bounds the provider operation to 25 seconds, and revalidates the grant before returning results. GitHub permissions and log limits are described in the CLI guide. [GitHub checks](../orca-cli/README.md)
+
 ## Search branches in a paired project
 
 Enable `--share-repo-refs PROJECT` on the host for a registered primary project. A desktop runtime credential can then search its local and remote-tracking branch names with a direct pairing file or a registered SSH or WSL route.

@@ -876,5 +876,7 @@ mod repo_settings;
 #[path = "git/search_refs.rs"]
 mod search_refs;
 
+#[path = "git/github_check_details.rs"]
+mod github_check_details;
 #[path = "git/hook_inspection.rs"]
 mod hook_inspection;

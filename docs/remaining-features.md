@@ -2,7 +2,7 @@
 
 **앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 0종은 전용 진입점을 찾지 못했고, 79종은 추가 구현이 필요하며, 11종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 79종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
-원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 104개, 동일 이름의 분기가 없는 것은 1,055개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
+원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 105개, 동일 이름의 분기가 없는 것은 1,054개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
 ## 계산 기준
 
@@ -70,7 +70,7 @@
 | AI 커밋 메시지와 PR 필드 생성 | 비앱 | 일부 | 로컬 Ollama 모델을 찾아 스테이징한 diff의 커밋 메시지 또는 기준 ref와 HEAD 차이의 PR 제목·본문을 생성한다. 호스팅 공급자별 선택, 스트리밍·전용 취소 API가 남아 있다. | [원본 RPC 5](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1606) · `crates/orca-cli/tests/projects.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 변경 폐기와 위험 파일·서브모듈 점검 | 비앱 | 일부 | 로컬에서 경로별·일괄 폐기, 위험 파일 목록과 직접 서브모듈 상태를 확인한다. 원본 상세 위험 분류와 원격 변경은 남아 있다. | [원본 RPC 4](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1599) · `crates/orca-cli/tests/git_remote.rs` · `crates/orca-cli/src/git.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | GitHub 이슈와 PR의 기본 조회·생성·수정·댓글·리뷰·병합 | 비앱 | 일부 | 로컬 API 명령을 제공한다. 모든 원본 필드·원격 호출 경로의 동등성은 확인되지 않았다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1644) · `crates/orca-cli/src/pull.rs` · `crates/orca-cli/src/issue.rs` · [사용 가이드](../crates/orca-cli/README.md) |
-| GitHub PR 체크·커밋 상태 확인 | 비앱 | 일부 | PR head를 고정해 체크·승인 대기·상태를 집계한다. 개별 작업 전문과 모든 원본 세부 응답은 제공 범위 밖이다. | [원본 RPC 2](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1658) · `crates/orca-cli/src/pull.rs` · `crates/orca-workspace/src/github/checks/tests.rs` · [사용 가이드](../crates/orca-cli/README.md) |
+| GitHub PR 체크·커밋 상태 확인 | 비앱 | 일부 | 소유자 CLI는 PR head를 고정해 상태를 집계하고, CLI와 프로젝트별 인증 RPC는 체크 상세·주석·작업 단계·실패 로그 발췌를 읽는다. 페어링된 목록 조회 github.prChecks와 Enterprise 호스트가 남아 있다. | [원본 RPC 2](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1658) · `crates/orca-cli/src/pull.rs` · `crates/orca-workspace/src/github/checks/tests.rs` · `crates/orca-host/tests/git/github_check_details.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | GitHub 리뷰어·자동 병합·체크 재실행·리뷰 상태 관리 | 비앱 | 일부 | 리뷰어 변경, 자동 병합, 검사의 재실행, 초안 상태·파일 읽음·스레드 해결·반응을 제공한다. 스택·병합 대기열과 일부 검사 상태가 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1655) · `crates/orca-cli/src/pull.rs` · `crates/orca-workspace/src/github/checks/tests.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | GitHub Projects 뷰·아이템·필드와 조직 단위 접근 | 비앱 | 일부 | 사용자·조직별 프로젝트·뷰·필드·아이템을 조회하고, 소속과 쓰기 권한을 확인해 여섯 필드 형식의 값을 수정·해제한다. GitHub Enterprise와 원본의 저장소별 이슈 유형 편집은 미검증이다. | [원본 RPC 16](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1663) · `crates/orca-cli/src/pull.rs` · `crates/orca-workspace/src/github/projects.rs` · `crates/orca-workspace/src/github/projects/edit.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 호스팅된 리뷰와 스택 리뷰 생성 | 비앱 | 일부 | 스택의 브랜치 쌍·커밋·게시 상태를 미리 확인하고 같은 원격의 두 브랜치로 GitHub PR·GitLab MR을 생성한다. 전체 스택의 일괄 생성·폴백과 교차 포크 액션이 남아 있다. | [원본 RPC 4](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1771) · `crates/orca-cli/tests/projects.rs` · `crates/orca-cli/src/pull.rs` · `crates/orca-cli/src/gitlab.rs` · [사용 가이드](../crates/orca-cli/README.md) |
@@ -231,7 +231,7 @@
 | `files` | 42 | 23 | 19 | 0 |
 | `folderWorkspace` | 5 | 3 | 2 | 0 |
 | `git` | 47 | 18 | 29 | 0 |
-| `github` | 54 | 0 | 54 | 0 |
+| `github` | 54 | 1 | 53 | 0 |
 | `gitlab` | 22 | 0 | 22 | 0 |
 | `google` | 43 | 0 | 43 | 0 |
 | `host` | 8 | 5 | 3 | 0 |
@@ -280,7 +280,7 @@
 | `workspaceCleanup` | 7 | 0 | 7 | 1 |
 | `workspacePorts` | 5 | 0 | 5 | 0 |
 | `worktree` | 24 | 2 | 22 | 0 |
-| 합계 | 1159 | 104 | 1055 | 77 |
+| 합계 | 1159 | 105 | 1054 | 77 |
 
 ## 재현
 
