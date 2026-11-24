@@ -112,6 +112,8 @@ struct Catalog {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     folder_removal_ids: BTreeMap<PathBuf, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    folder_creations: BTreeMap<PathBuf, folders::Creation>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     accounts: BTreeMap<accounts::Service, accounts::Accounts>,
 }
 
@@ -119,6 +121,7 @@ impl Catalog {
     fn remove_project(&mut self, index: usize) -> Project {
         let project = self.projects.remove(index);
         self.folder_removal_ids.remove(&project.path);
+        self.folder_creations.remove(&project.path);
         self.archived.remove(&project.path);
         self.repo_settings.remove(&project.path);
         self.references.remove(&project.path);

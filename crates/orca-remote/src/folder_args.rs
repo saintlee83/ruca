@@ -78,3 +78,29 @@ impl FolderDeleteArgs {
         }
     }
 }
+
+#[derive(clap::Args)]
+pub struct FolderCreateArgs {
+    /// Saved project group ID.
+    #[arg(long)]
+    group: String,
+    /// Existing local folder. Defaults to the group's saved parent directory.
+    #[arg(long)]
+    path: Option<PathBuf>,
+    /// Display name for the new registration.
+    #[arg(long)]
+    name: Option<String>,
+    /// Primary issue or review as a JSON object.
+    #[arg(long, value_parser = parse_linked_task)]
+    linked_task: Option<serde_json::Value>,
+}
+fn parse_linked_task(text: &str) -> Result<serde_json::Value, serde_json::Error> {
+    serde_json::from_str(text)
+}
+impl FolderCreateArgs {
+    pub fn request(self) -> std::io::Result<orca_workspace::folders::Create> {
+        Ok(serde_json::from_value(
+            serde_json::json!({"projectGroupId":self.group,"folderPath":self.path,"name":self.name,"linkedTask":self.linked_task}),
+        )?)
+    }
+}

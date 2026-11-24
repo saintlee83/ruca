@@ -10,6 +10,8 @@ pub enum Action {
     Update(orca_remote::FolderUpdateArgs),
     /// Forget one folder registration and preserve its files and sessions.
     Delete(orca_remote::FolderDeleteArgs),
+    /// Register an existing plain folder in a project group.
+    Create(orca_remote::FolderCreateArgs),
     /// Inspect a saved folder ID, group root, or explicitly named local path.
     PathStatus(orca_remote::FolderPathArgs),
 }
@@ -18,6 +20,10 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
     match action {
         Action::Update(args) => {
             let folder = store.update_folder(args.request(), |_| true)?;
+            super::print(json, "folderWorkspace", &folder, [&folder.id])
+        }
+        Action::Create(args) => {
+            let folder = store.create_folder(args.request()?)?;
             super::print(json, "folderWorkspace", &folder, [&folder.id])
         }
         Action::Delete(args) => {

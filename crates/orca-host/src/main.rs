@@ -72,6 +72,9 @@ struct Args {
     /// Permit runtime pairings to forget this exact plain-folder registration. May be repeated.
     #[arg(long, value_name = "PATH")]
     allow_remove_folder: Vec<PathBuf>,
+    /// Permit runtime pairings to register this existing plain directory in this project group.
+    #[arg(long, num_args = 2, value_names = ["GROUP_ID","EXISTING_PATH"], action = clap::ArgAction::Append)]
+    allow_create_folder: Vec<String>,
     /// Share terminal state and chat provider names in active registered workspaces.
     #[arg(long)]
     share_activity: bool,
@@ -1081,6 +1084,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         | "folderWorkspace.getPathStatus"
                         | "folderWorkspace.update"
                         | "folderWorkspace.delete"
+                        | "folderWorkspace.create"
                 ) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -1238,6 +1242,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .as_array_mut()
                             .unwrap()
                             .push(json!("files.watch.v1"));
+                    }
+                    if worker.folders.can_create() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("ruca.folderCreation.v1"));
                     }
                     if worker.folders.can_remove() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
@@ -1410,6 +1420,7 @@ async fn serve_host(
         args.share_folder,
         args.edit_folder,
         args.allow_remove_folder,
+        args.allow_create_folder,
     )?;
     let files = shares::Shares::open(&store, &args.share_files)?;
     let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;

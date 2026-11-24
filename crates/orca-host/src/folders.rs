@@ -2,7 +2,7 @@ use crate::shares::{DENIED, Fault, INVALID};
 use anyhow::{Result, ensure};
 use orca_workspace::{
     Store,
-    folders::{Delete, RemovalGrant, Selector, Update},
+    folders::{Create, CreationGrant, Delete, RemovalGrant, Selector, Update},
 };
 use serde_json::{Value, json};
 use std::{
@@ -14,6 +14,7 @@ pub(super) struct Grants {
     readable: BTreeSet<PathBuf>,
     writable: BTreeSet<PathBuf>,
     removals: BTreeMap<String, RemovalGrant>,
+    creates: Vec<CreationGrant>,
 }
 
 impl Grants {
@@ -22,12 +23,21 @@ impl Grants {
         reads: Vec<PathBuf>,
         writes: Vec<PathBuf>,
         removes: Vec<PathBuf>,
+        creates: Vec<String>,
     ) -> Result<Self> {
         let mut grants = Self {
             readable: BTreeSet::new(),
             writable: BTreeSet::new(),
             removals: BTreeMap::new(),
+            creates: Vec::new(),
         };
+        for pair in creates.chunks_exact(2) {
+            grants.creates.push(CreationGrant::open(
+                store,
+                &pair[0],
+                Some(std::path::Path::new(&pair[1])),
+            )?);
+        }
         for path in removes {
             let pin = store.pin_folder_removal(&path)?;
             grants.removals.insert(pin.folder_workspace_id.clone(), pin);
@@ -60,6 +70,10 @@ impl Grants {
         Ok(grants)
     }
 
+    pub fn can_create(&self) -> bool {
+        !self.creates.is_empty()
+    }
+
     pub fn can_remove(&self) -> bool {
         !self.removals.is_empty()
     }
@@ -69,6 +83,31 @@ impl Grants {
     }
 
     pub fn query(&self, store: &Store, method: &str, params: Value) -> Result<Value, Fault> {
+        if method == "folderWorkspace.create" {
+            if !self.can_create() {
+                return Err(DENIED);
+            }
+            let request: Create = serde_json::from_value(params).map_err(|_| INVALID)?;
+            let grant = self
+                .creates
+                .iter()
+                .find(|g| g.matches(&request))
+                .ok_or(DENIED)?;
+            let folder = grant.create(store, request).map_err(|e| match e.kind() {
+                std::io::ErrorKind::PermissionDenied => DENIED,
+                std::io::ErrorKind::InvalidInput => INVALID,
+                std::io::ErrorKind::AlreadyExists => (
+                    "folder_conflict",
+                    "Folder registration conflicts with this request",
+                ),
+                std::io::ErrorKind::Unsupported => (
+                    "unsupported_create_options",
+                    "Only existing local folders with setup hooks skipped are supported",
+                ),
+                _ => ("internal_error", "Could not commit folder registration"),
+            })?;
+            return Ok(json!({"folderWorkspace":folder}));
+        }
         if method == "folderWorkspace.delete" {
             if !self.can_remove() {
                 return Err(DENIED);

@@ -112,6 +112,9 @@ enum Action {
     /// Forget a folder registration approved for removal by its host owner.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     FolderDelete(orca_remote::FolderDeleteArgs),
+    /// Register an existing plain folder in an approved project group.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    FolderCreate(orca_remote::FolderCreateArgs),
     Projects,
     ProjectSetups,
     /// Show the operating system of this authenticated runtime.
@@ -949,6 +952,8 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::Activity => Query::Activity.into(),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::FolderUpdate(args) => RuntimeRequest::FolderUpdate(args.request()),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::FolderCreate(args) => RuntimeRequest::FolderCreate(args.request()?),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::FolderDelete(args) => RuntimeRequest::FolderDelete(args.request()),
         Action::FolderWorkspaces => RuntimeRequest::FolderWorkspaces,

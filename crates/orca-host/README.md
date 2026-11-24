@@ -25,6 +25,17 @@ The wire request `folderWorkspace.update` takes `folderWorkspaceId`, optional `r
 
 Each runtime pairing inherits the host's explicit edit list. Mobile credentials cannot change folder metadata. This grant changes the catalog only. Requests to relocate a folder or change agent, attachment, linked-task or diff-review state are rejected in full. Supported runtime hosts advertise `ruca.folderMetadataUpdate.v1`.
 
+To let a runtime register an existing directory, pass `--allow-create-folder GROUP_ID EXISTING_PATH`. Each pair selects one directory and its project group. Supply the saved absolute path, with no symbolic links or junctions. A group with a saved parent directory restricts registration to that parent or its descendants. A group without a parent requires an explicit folder path. The runtime advertises `ruca.folderCreation.v1`.
+
+```sh
+ruca-remote --pairing-file runtime.link folder-create --group "$GROUP_ID" --path "$FOLDER" --name Research
+ruca folder create --group "$GROUP_ID" --path "$FOLDER" --name Research --json
+```
+
+`folderWorkspace.create` accepts `projectGroupId`, an optional `name` and `folderPath`, and an optional primary `linkedTask` with the same fields as folder updates. An omitted or null `folderPath` selects the group's saved parent if that exact directory was approved. The reply contains the saved `folderWorkspace`, including its ID, group, path, name, primary task, timestamps and initial ordering. To set a primary task from the CLI, pass its JSON object to `--linked-task`.
+
+Concurrent identical requests create one record. A retry returns the original creation response even after an owner edits the record. A conflicting registration, changed request, replaced directory, removed or renamed group, and a previously consumed grant for an owner-removed record all fail. The files and their contents stay in place. Catalog listing, metadata updates and removal each require their own grant. Mobile credentials cannot register folders. This operation supports local connections and skipped setup. Directory allocation, archive/setup or plugin hook execution, agent startup, multiple attachments and source-context fields are outside this implementation.
+
 To authorize unregistering one saved plain folder, start the host with `--allow-remove-folder /registered/plain/folder`. Repeat the option to select more records. The owner can obtain the exact ID with `ruca folder list --json`. To let a peer discover that ID, also pass `--share-folder` for the same folder.
 
 ```sh

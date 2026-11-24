@@ -2,7 +2,7 @@
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod folder_args;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-pub use folder_args::{FolderDeleteArgs, FolderPathArgs, FolderUpdateArgs};
+pub use folder_args::{FolderCreateArgs, FolderDeleteArgs, FolderPathArgs, FolderUpdateArgs};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod file_watch;
 mod hook_source;
@@ -108,6 +108,8 @@ pub enum RuntimeRequest {
     FolderUpdate(orca_workspace::folders::Update),
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     FolderDelete(orca_workspace::folders::Delete),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    FolderCreate(orca_workspace::folders::Create),
     Projects,
     ProjectSetups,
     ChatAttachmentPreview {
@@ -632,6 +634,8 @@ impl RuntimeRequest {
             Self::Catalog(q) => (q.method(), None),
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             Self::FolderUpdate(req) => ("folderWorkspace.update", Some(serde_json::json!(req))),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::FolderCreate(req) => ("folderWorkspace.create", Some(serde_json::json!(req))),
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             Self::FolderDelete(req) => ("folderWorkspace.delete", Some(serde_json::json!(req))),
             Self::FolderWorkspaces => ("folderWorkspace.list", None),

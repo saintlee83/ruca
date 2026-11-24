@@ -107,3 +107,106 @@ fn owner_forgets_a_missing_folder_without_destroying_its_contents() {
     }
     assert_eq!(fs::read(moved.join("keep")).unwrap(), b"draft bytes");
 }
+
+#[test]
+fn owner_registers_an_existing_plain_folder_in_a_group_and_cannot_replace_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = orca_workspace::canonical_path(tmp.path()).unwrap();
+    let profile = base.join("profile");
+    let root = base.join("existing");
+    fs::create_dir(&root).unwrap();
+    let store = orca_workspace::Store::new(profile.clone());
+    let group = store
+        .create_group("Owner group", None, Some(&root))
+        .unwrap();
+    let create = || {
+        cli(
+            &profile,
+            &["folder", "create", "--group", &group.id, "--name", "Local"],
+            true,
+        )["result"]["folderWorkspace"]
+            .clone()
+    };
+    let created = create();
+    assert_eq!(created["name"], "Local");
+    assert_eq!(created["folderPath"], json!(root));
+    assert_eq!(create(), created);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    let foreign = base.join("outside");
+    fs::create_dir(&foreign).unwrap();
+    cli(
+        &profile,
+        &[
+            "folder",
+            "create",
+            "--group",
+            &group.id,
+            "--path",
+            foreign.to_str().unwrap(),
+        ],
+        false,
+    );
+    let missing = root.join("does-not-exist");
+    cli(
+        &profile,
+        &[
+            "folder",
+            "create",
+            "--group",
+            &group.id,
+            "--path",
+            missing.to_str().unwrap(),
+        ],
+        false,
+    );
+    assert!(!missing.exists());
+    let registered = root.join("already-registered");
+    fs::create_dir(&registered).unwrap();
+    store
+        .add_as(&registered, orca_workspace::ProjectKind::Folder)
+        .unwrap();
+    cli(
+        &profile,
+        &[
+            "folder",
+            "create",
+            "--group",
+            &group.id,
+            "--path",
+            registered.to_str().unwrap(),
+        ],
+        false,
+    );
+    assert_eq!(store.groups().unwrap()[0].projects.len(), 1);
+    let git = root.join("git-project");
+    fs::create_dir_all(git.join(".git")).unwrap();
+    cli(
+        &profile,
+        &[
+            "folder",
+            "create",
+            "--group",
+            &group.id,
+            "--path",
+            git.to_str().unwrap(),
+        ],
+        false,
+    );
+    #[cfg(unix)]
+    {
+        let link = root.join("redirected");
+        std::os::unix::fs::symlink(&foreign, &link).unwrap();
+        cli(
+            &profile,
+            &[
+                "folder",
+                "create",
+                "--group",
+                &group.id,
+                "--path",
+                link.to_str().unwrap(),
+            ],
+            false,
+        );
+    }
+}

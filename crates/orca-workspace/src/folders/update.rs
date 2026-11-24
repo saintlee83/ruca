@@ -12,6 +12,8 @@ use std::{
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Fields {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) created_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) linked_task: Option<Box<LinkedTask>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) sort_order: Option<Number>,

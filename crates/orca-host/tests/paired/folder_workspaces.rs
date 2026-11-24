@@ -520,3 +520,175 @@ async fn folder_removal_is_atomic_scoped_and_preserves_files_and_sessions() -> R
     assert_eq!(chats.info(chat)?.id, chat);
     Ok(())
 }
+
+#[tokio::test]
+async fn folder_creation_registers_only_the_approved_group_directory_and_replays_once() -> Result<()>
+{
+    use super::peer::Peer;
+    use orca_transport::offer::ParsedOffer;
+    let area = tempdir()?;
+    let base = orca_workspace::canonical_path(area.path())?;
+    let home = base.join("private");
+    let group_root = base.join("group");
+    let target = group_root.join("목록");
+    let replacement = group_root.join("rename-me");
+    let fallback = base.join("default");
+    for path in [&home, &target, &replacement, &fallback] {
+        fs::create_dir_all(path)?;
+    }
+    fs::write(target.join("notes"), "kept")?;
+    let store = Store::new(home.clone());
+    let group = store.create_group("Approved", None, Some(&group_root))?;
+    let other = store.create_group("Different group", None, Some(&group_root))?;
+    let default_group = store.create_group("Parent by default", None, Some(&fallback))?;
+    let link = home.join("runtime.link");
+    let mobile = home.join("mobile.link");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    for (id, path) in [
+        (&group.id, &target),
+        (&group.id, &replacement),
+        (&default_group.id, &fallback),
+    ] {
+        cmd.arg("--allow-create-folder").arg(id).arg(path);
+    }
+    let _host = start_command(cmd, &home, "127.0.0.1:0", &link, Some(&mobile), &[])?;
+    let mut a = Peer::open(&link).await?;
+    let mut b = Peer::open(&link).await?;
+    let mut phone = Peer::authenticate(
+        ParsedOffer::read_for(fs::File::open(&mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let method = "folderWorkspace.create";
+    let task = json!({"provider":"github","type":"issue","number":8,"title":"Issue","url":"https://github.com/owner/repo/issues/8"});
+    let req = json!({"projectGroupId":group.id,"folderPath":target,"name":"Research", "linkedTask":task,
+                   "setupDecision":"skip","runHooks":false,"connectionId":null});
+    assert_eq!(
+        phone.call(method, req.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        a.call("folderWorkspace.list", json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    for bad in [
+        json!({"projectGroupId":other.id,"folderPath":target}),
+        json!({"projectGroupId":group.id,"folderPath":base}),
+        json!({"projectGroupId":group.id,"folderPath":group_root.join("not-created")}),
+        json!({"projectGroupId":group.id}),
+    ] {
+        assert_eq!(
+            a.call(method, bad).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    for (field, value, code) in [
+        (
+            "connectionId",
+            json!("other-host"),
+            "unsupported_create_options",
+        ),
+        ("runHooks", json!(true), "unsupported_create_options"),
+        ("setupDecision", json!("run"), "unsupported_create_options"),
+        ("startupCommand", json!("unsupported"), "invalid_params"),
+        ("linkedTask", json!({"provider":"bad"}), "invalid_params"),
+    ] {
+        let mut bad = req.clone();
+        bad[field] = value;
+        assert_eq!(a.call(method, bad).await?["error"]["code"], code);
+    }
+    assert!(store.folders()?.rows.is_empty());
+    assert!(!group_root.join("not-created").exists());
+    let (one, two) = tokio::join!(a.call(method, req.clone()), b.call(method, req.clone()));
+    let created = one?["result"]["folderWorkspace"].clone();
+    assert_eq!(two?["result"]["folderWorkspace"], created);
+    assert_eq!(created["folderPath"], json!(target));
+    assert_eq!(created["linkedTask"], task);
+    assert_eq!(created["name"], "Research");
+    assert_eq!(created["projectGroupId"], group.id);
+    assert!(created["createdAt"].as_u64().unwrap() > 0);
+    assert_eq!(created["updatedAt"], created["createdAt"]);
+    let folders = store.folders()?;
+    assert_eq!(folders.rows.len(), 1);
+    assert_eq!(serde_json::to_value(&folders.rows[0])?, created);
+    assert_eq!(
+        store
+            .groups()?
+            .iter()
+            .find(|g| g.id == group.id)
+            .unwrap()
+            .projects
+            .as_slice(),
+        std::slice::from_ref(&target)
+    );
+    assert_eq!(fs::read(target.join("notes"))?, b"kept");
+    assert_eq!(fs::read_dir(&target)?.count(), 1);
+
+    store.update_folder(serde_json::from_value(json!({"folderWorkspaceId":created["id"],"updates":{"name":"Later edit","comment":"owner-only note"}}))?,|_|true)?;
+    assert_eq!(
+        a.call(method, req.clone()).await?["result"]["folderWorkspace"],
+        created
+    );
+    let mut different = req.clone();
+    different["name"] = json!("Overwrite");
+    assert_eq!(
+        a.call(method, different).await?["error"]["code"],
+        "folder_conflict"
+    );
+    assert_eq!(store.folders()?.rows[0].comment, "owner-only note");
+    assert_eq!(store.folders()?.rows[0].name, "Later edit");
+
+    let fallback_request: orca_workspace::folders::Create =
+        serde_json::from_value(json!({"projectGroupId":default_group.id}))?;
+    let row = inspect(
+        Offer::read_file(&link)?,
+        orca_remote::RuntimeRequest::FolderCreate(fallback_request),
+    )
+    .await?;
+    assert_eq!(
+        row["result"]["folderWorkspace"]["folderPath"],
+        json!(fallback)
+    );
+    store.remove(&fallback)?;
+    assert_eq!(
+        a.call(
+            method,
+            json!({"projectGroupId":default_group.id,"folderPath":null})
+        )
+        .await?["error"]["code"],
+        "folder_conflict"
+    );
+
+    #[cfg(unix)]
+    {
+        fs::rename(&replacement, group_root.join("old"))?;
+        fs::create_dir(&replacement)?;
+        assert_eq!(
+            a.call(
+                method,
+                json!({"projectGroupId":group.id,"folderPath":replacement})
+            )
+            .await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    store.update_groups(vec![orca_workspace::groups::Update {
+        group_id: group.id.clone(),
+        name: Some("Changed group".into()),
+        is_collapsed: None,
+        tab_order: None,
+        color: None,
+    }])?;
+    assert_eq!(
+        a.call(method, req.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    store.delete_group(&group.id)?;
+    assert_eq!(
+        a.call(method, req).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(store.list()?.len(), 1);
+    assert_eq!(fs::read_to_string(target.join("notes"))?, "kept");
+    Ok(())
+}

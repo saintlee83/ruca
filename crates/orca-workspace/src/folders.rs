@@ -1,10 +1,13 @@
 //! Saved plain-folder metadata and bounded, local path-status reads.
 use crate::{Project, ProjectKind, Store, invalid, workspace_meta::Metadata};
+mod creation;
 mod removal;
 mod task;
 mod update;
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
+pub(crate) use creation::Creation;
+pub use creation::{Create, CreationGrant};
 pub use removal::{Delete, RemovalGrant};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
@@ -72,7 +75,7 @@ impl Folder {
                 .last_activity_at
                 .clone()
                 .unwrap_or_else(|| 0.into()),
-            created_at: 0,
+            created_at: m.folder.created_at.unwrap_or_default(),
             updated_at: m.folder.updated_at.unwrap_or_default(),
         }
     }
