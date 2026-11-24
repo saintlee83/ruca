@@ -1218,3 +1218,10 @@ Use `--manage-project-group-tree GROUP_ID` to let a paired desktop list, create,
 ruca-remote --ssh HOST --pairing-file LINK project-group-create "Design" --parent-group-id GROUP_ID
 ruca-remote --ssh HOST --pairing-file LINK project-group-delete CHILD_GROUP_ID
 ```
+
+To move a project between editable groups or back to the root, select its registration with `--move-group-project PROJECT`. The move checks both the current group and the destination, and persists an optional fractional sidebar order. On this runtime pairing, `repo.show` and `repo.list` reflect the selected project's visible placement. Removing and re-registering a project expires that grant.
+
+```sh
+ruca-remote --ssh HOST --pairing-file LINK project-group-move PROJECT --group-id GROUP_ID --order 1.5
+ruca-remote --ssh HOST --pairing-file LINK project-group-move PROJECT --ungroup
+```

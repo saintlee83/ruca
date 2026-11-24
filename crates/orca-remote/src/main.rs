@@ -107,6 +107,16 @@ struct GithubRepository {
 enum Action {
     /// List project groups shared by the paired host.
     ProjectGroups,
+    /// Move a selected registered project into an editable group or back to the root.
+    ProjectGroupMove {
+        repo: String,
+        #[arg(long, required_unless_present = "ungroup", conflicts_with = "ungroup")]
+        group_id: Option<String>,
+        #[arg(long)]
+        ungroup: bool,
+        #[arg(long, allow_hyphen_values = true)]
+        order: Option<f64>,
+    },
     /// Create a child group in a managed group tree.
     ProjectGroupCreate {
         name: String,
@@ -1929,6 +1939,22 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::RepoHooks { repo, source } => source.request(repo, false),
         Action::RepoHooksCheck { repo, source } => source.request(repo, true),
         Action::ProjectGroups => RuntimeRequest::ProjectGroups,
+        Action::ProjectGroupMove {
+            repo,
+            group_id,
+            order,
+            ..
+        } => {
+            anyhow::ensure!(
+                order.is_none_or(f64::is_finite),
+                "Expected a finite project order"
+            );
+            RuntimeRequest::ProjectGroupMove {
+                repo,
+                group_id,
+                order,
+            }
+        }
         Action::ProjectGroupCreate {
             name,
             parent_group_id,

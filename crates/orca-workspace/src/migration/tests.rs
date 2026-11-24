@@ -17,7 +17,7 @@ fn fixture(source: &Path, label: &str) -> Vec<Value> {
     let snapshot = json!({"tabId":"tab","leafId":"leaf","ref":SNAP,"sha256":digest(snapshot_bytes),"byteLength":snapshot_bytes.len()});
     let mut manifest = json!({
         "version":1,"migrationId":"from-ssh","createdAt":"2025-01-01T00:00:00Z","source":{"sshTargetId":"remote","targetLabel":"host","sshTargetGeneration":null},
-        "payload":{"repositories":[{"id":"repo","path":source.join("repository"),"displayName":label,"kind":"folder","projectGroupId":"grp","projectGroupOrder":1}],
+        "payload":{"repositories":[{"id":"repo","path":source.join("repository"),"displayName":label,"kind":"folder","projectGroupId":"grp","projectGroupOrder":1.75}],
         "projectGroups":[{"id":"grp","name":"Imported","parentPath":source,"parentGroupId":null,"tabOrder":0,"isCollapsed":false,"color":null}],
         "folderWorkspaces":[{"id":"folder","name":"Desk","folderPath":source.join("desk"),"projectGroupId":"grp","sortOrder":0},
         {"id":"archived","name":"Old","folderPath":source.join("gone"),"projectGroupId":"grp","isArchived":true}],
@@ -89,6 +89,10 @@ fn verifies_replays_and_applies_atomic_catalog_and_archived_bytes() {
     assert_eq!(
         store.groups().unwrap()[0].projects,
         vec![local.join("desk"), local.join("repository")]
+    );
+    assert_eq!(
+        store.catalog().unwrap().repo_settings[&local.join("repository")].project_group_order,
+        Some(1.75)
     );
     assert_eq!(store.migration_receipts().unwrap()["from-ssh"], receipt);
     let objects = store

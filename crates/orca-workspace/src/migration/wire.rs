@@ -97,7 +97,7 @@ pub(super) struct Repo {
     pub display_name: String,
     pub kind: Option<ProjectKind>,
     pub project_group_id: Option<String>,
-    pub project_group_order: Option<i64>,
+    pub project_group_order: Option<f64>,
     #[serde(default)]
     pub symlink_paths: Vec<String>,
 }
@@ -111,7 +111,7 @@ pub(super) struct Folder {
     pub project_group_id: String,
     #[serde(default)]
     pub is_archived: bool,
-    pub sort_order: Option<i64>,
+    pub sort_order: Option<f64>,
 }
 
 #[derive(Deserialize)]

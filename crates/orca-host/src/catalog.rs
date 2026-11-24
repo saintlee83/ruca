@@ -241,8 +241,23 @@ pub(super) fn query(
     method: &str,
     params: Value,
     include_origins: bool,
+    group_grants: Option<&crate::project_groups::Groups>,
 ) -> Result<Value, Fault> {
     let p = params.as_object().ok_or(INVALID)?;
+    let placements = || {
+        group_grants
+            .map(|g| g.placements(store))
+            .transpose()
+            .map(Option::unwrap_or_default)
+    };
+    let with_location =
+        |p: &Project, locations: &BTreeMap<String, orca_workspace::groups::Placement>| {
+            let mut row = repository(p);
+            if let Some(value) = locations.get(&p.runtime_id()) {
+                crate::project_groups::movement::annotate(&mut row, value);
+            }
+            row
+        };
     match method {
         "host.platform" if p.is_empty() => Ok(json!({"platform":platform()})),
         "ruca.host.terminalCapabilities" if p.is_empty() => {
@@ -317,7 +332,11 @@ pub(super) fn query(
         }
         "repo.list" => {
             let projects = store.list().map_err(|_| IO)?;
-            let repos: Vec<_> = projects.iter().map(repository).collect();
+            let locations = placements()?;
+            let repos: Vec<_> = projects
+                .iter()
+                .map(|p| with_location(p, &locations))
+                .collect();
             let mut result = json!({"repos":repos,"repoIconIds":{}});
             if let Some(after) = p.get("afterSnapshotId") {
                 if !after.is_null() && !after.as_str().is_some_and(|s| (1..=128).contains(&s.len()))
@@ -521,7 +540,7 @@ pub(super) fn query(
                     "Multiple repositories match this selector",
                 ));
             }
-            Ok(json!({"repo":repository(project)}))
+            Ok(json!({"repo":with_location(project,&placements()?)}))
         }
         "worktree.show" => {
             let selector = p

@@ -1,6 +1,8 @@
 mod import_request;
+mod movement;
+pub use movement::Placement;
 pub mod policy;
-use super::{Catalog, Project, ProjectKind, Store, directory, git, invalid, project_index};
+use super::{Catalog, Project, ProjectKind, Store, directory, git, invalid};
 pub use import_request::{ImportMode, ImportRequest, MAX_IMPORT_REQUEST};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -214,29 +216,6 @@ impl Store {
                     Ok(g.clone())
                 })
                 .collect()
-        })
-    }
-    pub fn move_group_project(
-        &self,
-        path: &Path,
-        id: Option<&str>,
-        position: Option<usize>,
-    ) -> io::Result<Project> {
-        self.change_catalog(|c| {
-            let p = c.projects[project_index(&c.projects, path)?].clone();
-            if id.is_some_and(|id| !c.groups.contains_key(id)) {
-                return Err(invalid("Unknown group"));
-            }
-            for g in c.groups.values_mut() {
-                g.projects.retain(|path| path != &p.path);
-            }
-            if let Some(g) = id.and_then(|id| c.groups.get_mut(id)) {
-                g.projects.insert(
-                    position.unwrap_or(g.projects.len()).min(g.projects.len()),
-                    p.path.clone(),
-                );
-            }
-            Ok(p)
         })
     }
     pub fn delete_group(&self, id: &str) -> io::Result<()> {

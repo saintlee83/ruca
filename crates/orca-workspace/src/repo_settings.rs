@@ -28,7 +28,9 @@ pub(super) struct StoredSettings {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     preset_metadata: BTreeMap<String, PresetMetadata>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    sharing_registration: Option<String>,
+    pub(super) sharing_registration: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) project_group_order: Option<f64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) shared_issue_only: bool,
 }

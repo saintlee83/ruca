@@ -1,4 +1,5 @@
 //! Expose only owner-selected project groups, without their private membership lists.
+pub(crate) mod movement;
 use crate::shares::{DENIED, Fault, INVALID, guard_wsl};
 use anyhow::{Context, Result, ensure};
 use cap_fs_ext::DirExt;
@@ -25,7 +26,10 @@ struct Grant {
     edit: bool,
     tree: bool,
 }
-pub(crate) struct Groups(BTreeMap<String, Grant>);
+pub(crate) struct Groups {
+    grants: BTreeMap<String, Grant>,
+    projects: Vec<movement::ProjectGrant>,
+}
 
 impl Grant {
     fn matches(&self, group: &Group) -> bool {
@@ -114,14 +118,22 @@ impl Groups {
         reads: &[String],
         edits: &[String],
         trees: &[String],
+        projects: &[PathBuf],
     ) -> Result<Self> {
         ensure!(
             reads.len() + edits.len() + trees.len() <= 256,
             "Choose at most 256 project groups"
         );
         let mut grants = BTreeMap::new();
+        ensure!(
+            projects.is_empty() || !edits.is_empty() || !trees.is_empty(),
+            "Group moves require an editable project group or managed tree"
+        );
         if reads.is_empty() && edits.is_empty() && trees.is_empty() {
-            return Ok(Self(grants));
+            return Ok(Self {
+                grants,
+                projects: Vec::new(),
+            });
         }
         let rows = store.group_catalog()?;
         for (id, edit, tree) in reads
@@ -155,22 +167,29 @@ impl Groups {
                 },
             );
         }
-        Ok(Self(grants))
+        Ok(Self {
+            grants,
+            projects: movement::open(store, projects)?,
+        })
     }
     pub fn enabled(&self) -> bool {
-        !self.0.is_empty()
+        !self.grants.is_empty()
     }
     pub fn editable(&self) -> bool {
-        self.0.values().any(|g| g.edit)
+        self.grants.values().any(|g| g.edit)
     }
     pub fn manageable(&self) -> bool {
-        self.0.values().any(|grant| grant.tree)
+        self.grants.values().any(|grant| grant.tree)
     }
 
     fn managed(&self, catalog: &Catalog, id: &str) -> Option<&Grant> {
         let mut row = catalog.get(id)?;
         for _ in 0..catalog.len() {
-            if let Some(grant) = self.0.get(&row.id).filter(|g| g.tree && g.matches(row)) {
+            if let Some(grant) = self
+                .grants
+                .get(&row.id)
+                .filter(|g| g.tree && g.matches(row))
+            {
                 return Some(grant);
             }
             row = catalog.get(row.parent_group_id.as_deref()?)?;
@@ -179,7 +198,7 @@ impl Groups {
     }
 
     fn visible(&self, catalog: &Catalog, id: &str, edit: bool) -> bool {
-        self.0.get(id).is_some_and(|grant| {
+        self.grants.get(id).is_some_and(|grant| {
             (!edit || grant.edit) && catalog.get(id).is_some_and(|row| grant.matches(row))
         }) || (self.manageable() && self.managed(catalog, id).is_some())
     }
@@ -250,6 +269,7 @@ impl Groups {
                     json!({"groups":rows.into_iter().map(|g|self.view(&catalog,g)).collect::<Vec<_>>()}),
                 )
             }
+            "projectGroup.moveProject" => self.move_project(store, params),
             "projectGroup.create" => {
                 if !self.manageable() {
                     return Err(DENIED);
@@ -305,7 +325,7 @@ impl Groups {
                     return Err(INVALID);
                 }
                 let id = params["groupId"].as_str().ok_or(INVALID)?;
-                let grant = self.0.get(id).ok_or(DENIED)?;
+                let grant = self.grants.get(id).ok_or(DENIED)?;
                 let lookup = || {
                     store
                         .groups()

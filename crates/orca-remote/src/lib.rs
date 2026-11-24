@@ -128,6 +128,11 @@ pub struct AgentScope {
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
     ProjectGroups,
+    ProjectGroupMove {
+        repo: String,
+        group_id: Option<String>,
+        order: Option<f64>,
+    },
     ProjectGroupCreate {
         name: String,
         parent_group_id: String,
@@ -1215,6 +1220,17 @@ impl RuntimeRequest {
                 Some(serde_json::json!({"worktree":worktree})),
             ),
             Self::ProjectGroups => ("projectGroup.list", None),
+            Self::ProjectGroupMove {
+                repo,
+                group_id,
+                order,
+            } => {
+                let mut p = serde_json::json!({"repo":repo,"groupId":group_id});
+                if let Some(order) = order {
+                    p["order"] = order.into();
+                }
+                ("projectGroup.moveProject", Some(p))
+            }
             Self::ProjectGroupCreate {
                 name,
                 parent_group_id,

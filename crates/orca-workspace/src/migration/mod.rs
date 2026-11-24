@@ -166,7 +166,7 @@ fn activate(payload: &Payload, catalog: &mut Catalog, mapping: Option<&PathMap>)
             )
         });
     let mut paths = BTreeSet::new();
-    let mut grouped = BTreeMap::<&str, Vec<(i64, &str, PathBuf)>>::new();
+    let mut grouped = BTreeMap::<&str, Vec<(f64, &str, PathBuf)>>::new();
     for (path, kind, name, id, group, order, links) in repos.chain(folders) {
         let mut project = Project::from_path(&local_path(path, mapping)?, kind)?;
         if let Some(m) = mapping
@@ -185,6 +185,13 @@ fn activate(payload: &Payload, catalog: &mut Catalog, mapping: Option<&PathMap>)
             project.name = name.to_owned();
         }
         let registered = register_import(catalog, project, links)?;
+        if let Some(order) = order {
+            catalog
+                .repo_settings
+                .entry(registered.path.clone())
+                .or_default()
+                .project_group_order = Some(order);
+        }
         if let Some(group) = group {
             if catalog
                 .groups
@@ -194,14 +201,17 @@ fn activate(payload: &Payload, catalog: &mut Catalog, mapping: Option<&PathMap>)
                 return Err(invalid("Project already belongs to a local group"));
             }
             grouped.entry(group).or_default().push((
-                order.unwrap_or(i64::MAX),
+                order.unwrap_or(f64::INFINITY),
                 id.as_str(),
                 registered.path,
             ));
         }
     }
     for (id, mut rows) in grouped {
-        rows.sort();
+        rows.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| (&a.1, &a.2).cmp(&(&b.1, &b.2)))
+        });
         let group = catalog
             .groups
             .get_mut(id)

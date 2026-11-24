@@ -193,3 +193,84 @@ async fn tree_grant_registers_and_removes_only_descendant_group_metadata() -> Re
     assert_eq!(fs::read(child.join("notes"))?, b"preserve");
     Ok(())
 }
+
+#[tokio::test]
+async fn group_move_persists_fractional_order_and_checks_both_groups_and_registration() -> Result<()>
+{
+    let tmp = tempdir()?;
+    let area = orca_workspace::canonical_path(tmp.path())?;
+    let profile = area.join("profile");
+    let store = Store::new(profile.clone());
+    let hidden = store.create_group("private", None, None)?;
+    let shared = store.create_group("team", None, None)?;
+    let folder = area.join("notes");
+    let other = area.join("other");
+    fs::create_dir(&folder)?;
+    fs::create_dir(&other)?;
+    let project = store.add_as(&folder, orca_workspace::ProjectKind::Folder)?;
+    let unchanged = store.add_as(&other, orca_workspace::ProjectKind::Folder)?;
+    fs::write(folder.join("preserve"), b"local data")?;
+    let link = area.join("move.link");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.arg("--edit-project-group")
+        .arg(&shared.id)
+        .arg("--move-group-project")
+        .arg(&folder);
+    let _host = start_command(cmd, &profile, "127.0.0.1:0", &link, None, &[])?;
+    let mut client = Peer::open(&link).await?;
+    let repo = project.runtime_id();
+    let rpc = "projectGroup.moveProject";
+    let initial = client
+        .call("repo.list", json!({"afterSnapshotId":null}))
+        .await?;
+    let snap = initial["result"]["snapshotId"].clone();
+    let mut params = json!({"repo":repo,"groupId":shared.id,"order":-2.75});
+    let moved = client.call(rpc, params.clone()).await?;
+    assert_eq!(moved["result"]["repo"]["projectGroupOrder"], -2.75);
+    assert_eq!(moved["result"]["repo"]["projectGroupId"], shared.id);
+    let shown = client.call("repo.show", json!({"repo":repo})).await?;
+    assert_eq!(shown["result"]["repo"], moved["result"]["repo"]);
+    let list = client
+        .call("repo.list", json!({"afterSnapshotId":snap}))
+        .await?;
+    assert_ne!(list["result"]["snapshotId"], snap);
+    let rows = list["result"]["repos"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r["id"] == unchanged.runtime_id() && r.get("projectGroupId").is_none())
+    );
+    assert_eq!(
+        store.group_catalog()?[&shared.id].projects.as_slice(),
+        std::slice::from_ref(&folder)
+    );
+    for invalid in [
+        json!({"repo":unchanged.runtime_id(),"groupId":shared.id}),
+        json!({"repo":repo,"groupId":hidden.id}),
+        json!({"repo":repo,"groupId":shared.id,"connectionId":"elsewhere"}),
+    ] {
+        assert_eq!(
+            client.call(rpc, invalid).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    params["groupId"] = Value::Null;
+    let ungroup = client.call(rpc, params.clone()).await?;
+    assert_eq!(ungroup["result"]["repo"]["projectGroupId"], Value::Null);
+    assert_eq!(ungroup["result"]["repo"]["projectGroupOrder"], -2.75);
+    store.move_group_project(&folder, Some(&hidden.id), None)?;
+    assert_eq!(
+        client.call(rpc, params.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let private = client.call("repo.show", json!({"repo":repo})).await?;
+    assert!(private["result"]["repo"].get("projectGroupId").is_none());
+    assert!(!private.to_string().contains(&hidden.id));
+    store.remove(&folder)?;
+    store.add_as(&folder, orca_workspace::ProjectKind::Folder)?;
+    assert_eq!(
+        client.call(rpc, params).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(fs::read(folder.join("preserve"))?, b"local data");
+    Ok(())
+}

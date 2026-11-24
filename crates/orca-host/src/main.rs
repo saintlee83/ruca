@@ -178,6 +178,9 @@ struct Args {
     /// Allow paired desktops to manage this project group's subtree and register child groups.
     #[arg(long, value_name = "GROUP_ID")]
     manage_project_group_tree: Vec<String>,
+    /// Allow paired desktops to move this registered project between editable groups and the root.
+    #[arg(long, value_name = "PROJECT")]
+    move_group_project: Vec<PathBuf>,
     /// Allow runtime credentials to inspect only the shared setup/archive configuration in this primary checkout.
     #[arg(long, value_name = "PROJECT")]
     share_repo_hooks: Vec<PathBuf>,
@@ -1471,6 +1474,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         | "projectGroup.checkHooks"
                         | "projectGroup.update"
                         | "projectGroup.updateMany"
+                        | "projectGroup.moveProject"
                         | "projectGroup.create"
                         | "projectGroup.delete"
                 ) {
@@ -1781,6 +1785,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     &method,
                     params,
                     worker.share_reference_origins,
+                    caller.is_none().then_some(&worker.project_groups),
                 )?;
                 if matches!(
                     method.as_str(),
@@ -1916,6 +1921,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!("projectGroup.list.v1"),
                             json!("projectGroup.checkHooks.v1"),
                         ]);
+                        if worker.project_groups.can_move() {
+                            caps.push(json!("projectGroup.moveProject.v1"));
+                        }
                         if worker.project_groups.manageable() {
                             caps.extend([
                                 json!("projectGroup.create.v1"),
@@ -2412,6 +2420,7 @@ async fn serve_host(
         &args.share_project_group,
         &args.edit_project_group,
         &args.manage_project_group_tree,
+        &args.move_group_project,
     )?;
     let repo_settings =
         repo_settings::Grants::open(&store, &args.share_repo_settings, credentials)?;

@@ -49,6 +49,8 @@ pub enum Action {
         ungroup: bool,
         #[arg(long, requires = "group")]
         position: Option<usize>,
+        #[arg(long, conflicts_with = "position", allow_hyphen_values = true)]
+        order: Option<f64>,
     },
     /// Remove the group hierarchy, keeping all repositories and their files.
     Delete {
@@ -132,9 +134,14 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
             repo,
             group,
             position,
+            order,
             ..
         } => {
-            let p = store.move_group_project(&repo, group.as_deref(), position)?;
+            let p = if let Some(order) = order {
+                store.move_group_project_order(&repo, group.as_deref(), order)?
+            } else {
+                store.move_group_project(&repo, group.as_deref(), position)?
+            };
             super::print(json, "project", &p, [p.path.display()])
         }
         Action::Delete { id } => {
