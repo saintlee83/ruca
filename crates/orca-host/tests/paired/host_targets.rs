@@ -687,12 +687,32 @@ async fn opening_an_ssh_target_requires_the_current_grant_and_redacts_transport_
     );
     assert_eq!(read(state()).await?["result"]["state"]["status"], "error");
     assert_eq!(fs::read_to_string(&marker)?, "attempted\n");
+    let local_signal = "#!/bin/sh\necho retried >> \"$ATTEMPTS\"\necho 'debug1: sshconnect2.c:authmethod_get():92 (pid=12): No more authentication methods to try.' >&2\n";
+    for (exit, code, status) in [
+        (1, "ssh_connection_unavailable", "error"),
+        (255, "ssh_authentication_failed", "auth-failed"),
+    ] {
+        fs::write(&ssh, format!("{local_signal}exit {exit}\n"))?;
+        assert_eq!(read(connect()).await?["error"]["code"], code);
+        assert_eq!(read(state()).await?["result"]["state"]["status"], status);
+        let targets = read(RuntimeRequest::SshTargetSummaries).await?;
+        let row = targets["result"]["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "My Build")
+            .unwrap();
+        assert_eq!(row["connectionStatus"], status);
+    }
     store.remove_environment("My Build")?;
     store.add_environment("My Build", saved)?;
     for req in [state(), connect()] {
         assert_eq!(read(req).await?["error"]["code"], "permission_denied");
     }
-    assert_eq!(fs::read_to_string(&marker)?, "attempted\n");
+    assert_eq!(
+        fs::read_to_string(&marker)?,
+        "attempted\nretried\nretried\n"
+    );
     Ok(())
 }
 

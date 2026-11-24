@@ -166,6 +166,7 @@ async fn connect_registered(
     stdio_tunnel::open(
         command,
         offer,
+        false,
         "Could not launch the system WSL executable",
         "WSL forwarding failed; check the installed guest client and loopback runtime listener",
     )

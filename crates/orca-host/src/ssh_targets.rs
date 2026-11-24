@@ -43,6 +43,7 @@ enum Status {
     Disconnected,
     Connecting,
     Connected(&'static str),
+    AuthFailed,
     Error,
 }
 
@@ -82,6 +83,10 @@ impl Target {
             Status::Connected(platform) => {
                 result["remotePlatform"] = platform.into();
                 "connected"
+            }
+            Status::AuthFailed => {
+                result["error"] = "SSH authentication failed".into();
+                "auth-failed"
             }
             Status::Error => {
                 result["error"] = "SSH connection unavailable".into();
@@ -156,6 +161,10 @@ impl Target {
             *connection = Some(link);
             *self.status.lock().unwrap() = Status::Connected(platform);
             Ok(())
+        } else if matches!(opened, Ok(Err(ref error)) if error.is::<orca_remote::ssh::AuthenticationFailed>())
+        {
+            *self.status.lock().unwrap() = Status::AuthFailed;
+            Err(("ssh_authentication_failed", "SSH authentication failed"))
         } else {
             *self.status.lock().unwrap() = Status::Error;
             Err(("ssh_connection_unavailable", "SSH connection unavailable"))

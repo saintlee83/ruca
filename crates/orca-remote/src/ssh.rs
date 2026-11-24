@@ -1,4 +1,6 @@
 //! Direct v2 runtime requests carried by OpenSSH stdio forwarding.
+pub(crate) mod auth;
+pub use auth::AuthenticationFailed;
 pub mod browse;
 use super::{
     Connection, Offer, RuntimeRequest,
@@ -231,10 +233,12 @@ pub async fn import_group(
 pub(crate) async fn connect(alias: &str, offer: Offer) -> Result<Connection<Tunnel>> {
     let (mut ssh, alias) = command(alias)?;
     let target = stdio_tunnel::loopback_target(&offer)?;
+    auth::configure(&mut ssh);
     ssh.args(["-W", &target, "--", &alias]);
     stdio_tunnel::open(
         ssh,
         offer,
+        true,
         "OpenSSH client is required",
         "SSH forwarding failed; check the known host key, SSH access and runtime port",
     )

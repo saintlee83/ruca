@@ -15,7 +15,8 @@ use tokio::{
 use tokio_tungstenite::client_async_with_config;
 
 pub(crate) struct Tunnel {
-    _child: Child,
+    // Attach the child once the websocket opens so a failed upgrade can check its exit.
+    _process: Option<(Child, Option<super::ssh::auth::Diagnostic>)>,
     input: ChildStdin,
     output: ChildStdout,
 }
@@ -68,6 +69,7 @@ pub(crate) fn loopback_target(offer: &Offer) -> Result<String> {
 pub(crate) async fn open(
     mut command: Command,
     offer: Offer,
+    classify_ssh_auth: bool,
     launch_error: &'static str,
     forward_error: &'static str,
 ) -> Result<Connection<Tunnel>> {
@@ -75,16 +77,31 @@ pub(crate) async fn open(
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(if classify_ssh_auth {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .spawn()
         .context(launch_error)?;
+    let mut report = child.stderr.take().map(super::ssh::auth::Diagnostic::start);
     let stream = Tunnel {
         input: child.stdin.take().context("Missing child input")?,
         output: child.stdout.take().context("Missing child output")?,
-        _child: child,
+        _process: None,
     };
-    let (socket, _) = client_async_with_config(offer.endpoint.as_str(), stream, Some(config()))
-        .await
-        .context(forward_error)?;
+    let mut socket =
+        match client_async_with_config(offer.endpoint.as_str(), stream, Some(config())).await {
+            Ok((socket, _)) => socket,
+            Err(error) => {
+                if let Some(report) = &mut report
+                    && report.rejected(&mut child).await
+                {
+                    return Err(super::ssh::AuthenticationFailed.into());
+                }
+                return Err(error).context(forward_error);
+            }
+        };
+    socket.get_mut()._process = Some((child, report));
     Connection::handshake(socket, offer, true).await
 }
