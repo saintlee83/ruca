@@ -345,6 +345,13 @@ fn index_state(repo: &Repository) -> io::Result<(Index, [u8; 32])> {
     }
     Ok((idx, h.finalize().into()))
 }
+pub fn snapshot(repo: &Repository) -> io::Result<(Option<Oid>, Option<String>, [u8; 32])> {
+    Ok((
+        head_id(repo).map_err(io::Error::other)?,
+        current(repo).map_err(io::Error::other)?,
+        index_state(repo)?.1,
+    ))
+}
 pub fn valid_base(s: &str) -> bool {
     (7..=64).contains(&s.len())
         && s.bytes()
@@ -703,6 +710,9 @@ pub fn owner(
         true
     };
     let show = |name: &str| visible(&root, name);
+    let prior = (!selected.is_empty())
+        .then(|| snapshot(&repo))
+        .transpose()?;
     let base = opt.base;
     let mut view = if measure {
         report(
@@ -749,6 +759,9 @@ pub fn owner(
             return Err(invalid("Project selection changed during status"));
         }
         super::gitlinks::append(&repo, &mut view, added, base)?;
+    }
+    if prior.is_some_and(|expected| snapshot(&repo).ok() != Some(expected)) {
+        return Err(invalid("Parent Git state changed during status"));
     }
     Ok(view)
 }

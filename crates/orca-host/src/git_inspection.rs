@@ -227,6 +227,10 @@ impl Grants {
                     .transpose()?;
                 let measure =
                     stats || ((reuse || base.is_some()) && p.get("includeLineStats").is_none());
+                let prior = (!pin.submodules.is_empty())
+                    .then(|| orca_workspace::index::status::lines::snapshot(&repo))
+                    .transpose()
+                    .map_err(|_| BAD)?;
                 let mut view = if measure {
                     status::detailed(
                         store,
@@ -243,6 +247,11 @@ impl Grants {
                     status(&repo, p, &pin.share.path, &nested, &[])
                 }?;
                 local::parent_rows(store, pin, &repo, &mut view, measure, base)?;
+                if prior.is_some_and(|expected| {
+                    orca_workspace::index::status::lines::snapshot(&repo).ok() != Some(expected)
+                }) {
+                    return Err(BAD);
+                }
                 if refresh_tracking
                     && view["didHitLimit"] != true
                     && view["branch"].is_string()

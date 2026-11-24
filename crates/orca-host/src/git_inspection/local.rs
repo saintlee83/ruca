@@ -262,6 +262,7 @@ pub(super) fn parent_rows(
     let rules = links::Rules::read(&parent.share.root, repo).map_err(|_| BAD)?;
     let mut additional = Vec::new();
     let mut seen = HashSet::new();
+    let mut observed = Vec::new();
     for grant in &parent.submodules {
         if !seen.insert(&grant.relative) {
             continue;
@@ -286,14 +287,17 @@ pub(super) fn parent_rows(
         let tip = head_id(&module)?;
         let rows = links::entries(repo, &name, &module, &rules, before, visible, stats)
             .map_err(|_| BAD)?;
-        let (after, scope) = grant.open(parent, store)?;
-        if before != links::pointers(&parent.repository()?, &grant.relative).map_err(|_| BAD)?
+        observed.push((grant, before, tip, nested));
+        additional.extend(rows);
+    }
+    for (grant, before, tip, nested) in observed {
+        let (after, now) = grant.open(parent, store)?;
+        if nested != now
             || tip != head_id(&after)?
-            || nested != scope
+            || before != links::pointers(&parent.repository()?, &grant.relative).map_err(|_| BAD)?
         {
             return Err(DENIED);
         }
-        additional.extend(rows);
     }
     links::append(repo, view, additional, base).map_err(|_| BAD)
 }
