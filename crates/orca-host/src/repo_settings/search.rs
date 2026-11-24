@@ -88,6 +88,10 @@ impl Grants {
         if matches!(grant.active(store)?, State::Stopped(_)) {
             return Err(DENIED);
         }
+        // Allow room for the encrypted RPC envelope in the common 4 MiB text frame.
+        if serde_json::to_vec(&response).map_err(|_| IO)?.len() > 4 * 1024 * 1024 - 4096 {
+            return Err(TOO_LARGE);
+        }
         Ok(response)
     }
 }
@@ -133,6 +137,10 @@ impl Refs {
                     refs.insert(name, oid, repo)?;
                 }
             }
+        } else if !matches!(admin.symlink_metadata("packed-refs"), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            // Ignoring an unsafe packed table could falsely abbreviate a colliding loose ref.
+            return Err(DENIED);
         }
         if let Some(dir) = base::subdir(admin, "refs")? {
             refs.walk(&dir, "refs", repo, 0)?;

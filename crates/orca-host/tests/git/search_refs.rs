@@ -256,6 +256,13 @@ async fn paired_search_refs_obeys_paging_capabilities_and_grant_boundaries() -> 
     );
     #[cfg(unix)]
     {
+        let packed_alias = tmp.path().join("untrusted-packed");
+        fs::hard_link(repo.join(".git/packed-refs"), &packed_alias)?;
+        assert_eq!(
+            call(&id, "", None, false).await?["error"]["code"],
+            "permission_denied"
+        );
+        fs::remove_file(packed_alias)?;
         let alias = repo.join(".git/refs/heads/private");
         std::os::unix::fs::symlink(&private, &alias)?;
         assert_eq!(
