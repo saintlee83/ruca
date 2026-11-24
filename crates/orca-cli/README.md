@@ -408,10 +408,14 @@ ruca gitlab mr merge '!37' --sha "$head" --squash
 ```sh
 ruca gitlab test-connection
 ruca gitlab labels
+ruca gitlab labels --names
+ruca gitlab assignable-users --all
 ruca gitlab members
 ruca gitlab todos --limit 20
 ruca gitlab rate-limit
 ruca gitlab issue edit '#42' --add-label backend --assignee 7
+ruca gitlab issue edit '#42' --add-assignee alice --remove-assignee former --state closed
+ruca gitlab mr edit '!37' --ready-for-review
 ruca gitlab mr reviewers '!37' --reviewer 8
 ruca gitlab mr edit '!37' --reopen
 ruca gitlab job trace 1234
@@ -421,6 +425,23 @@ ruca gitlab work-item count --search 'release'
 ruca gitlab work-item show '!37'
 ruca gitlab issue attach '#42' ./build.log
 ```
+
+이슈에서 `--add-assignee USERNAME`과 `--remove-assignee USERNAME`은 반복할 수 있으며 `@username`도 받습니다. GitLab이 현재 담당자 목록에 추가·삭제를 적용하므로 다른 사용자가 동시에 추가한 담당자를 보존합니다. `--assignee ID`와 `--clear-assignees`는 전체 교체에 사용합니다. 이슈·MR의 상태 값은 `--state opened|closed`이고, `--close`·`--reopen`도 사용할 수 있습니다. MR의 `--ready-for-review`는 초안 표시를 해제합니다. [GitLab GraphQL 변경 작업](https://docs.gitlab.com/api/graphql/reference/mutations/) · [초안 머지 요청](https://docs.gitlab.com/user/project/merge_requests/drafts/)
+
+여러 필드를 함께 지정하면 Ruca는 먼저 REST로 제목·본문·상태·라벨을 변경하고, 이어서 GitLab GraphQL로 담당자 제거·추가 또는 MR의 초안 해제를 적용합니다. 마지막에는 REST로 다시 읽어 요청한 값을 확인합니다. 중간에 실패하면 앞선 변경은 적용됐을 수 있습니다. `issue show`·`mr show`로 현재 상태를 확인한 뒤 필요한 변경만 다시 요청하세요. [GitLab 이슈 API](https://docs.gitlab.com/api/issues/#update-an-issue) · [GitLab 머지 요청 API](https://docs.gitlab.com/api/merge_requests/)
+
+`labels --names`는 전체 라벨 이름을, `assignable-users --all`은 프로젝트 사용자의 ID·사용자명·표시 이름·아바타·상태를 배열로 반환합니다. 전체 조회는 100개씩 최대 100페이지까지 읽습니다. 더 큰 프로젝트에서는 `labels`와 `assignable-users`의 `--page`·`--limit`으로 개별 페이지를 읽을 수 있습니다. `rate-limit`은 현재 워크트리 계정에서 매번 새로 조회합니다. `rest`에는 한도·잔여량·초기화 시각(Unix 밀리초), `fetchedAt`에는 조회 시각(Unix 밀리초)이 들어갑니다. 한도 헤더가 없으면 `rest`는 `null`입니다. 기존 `resetEpochSeconds`는 초 단위를 유지합니다. [프로젝트 사용자 API](https://docs.gitlab.com/api/projects/#list-all-users-of-a-project) · [GitLab 할당량 응답 헤더](https://docs.gitlab.com/administration/settings/user_and_ip_rate_limits/)
+
+원본의 여섯 RPC에 해당하는 CLI 명령은 아래 표와 같습니다. Ruca는 할당량 조회를 포함해 등록된 체크아웃의 GitLab.com 원격과 계정을 사용합니다. Ruca의 `--json` 출력은 결과를 `result.labels`, `result.assignableUsers`, `result.rateLimit`처럼 명령별 키에 담습니다. 원본의 임의 호스트 선택과 별도의 `projectRef` 재지정은 지원 범위 밖입니다. [원본 RPC 입력 계약](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/source-control/gitlab-params.ts) · [원본 공개 클라이언트 형식](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/preload/api/gitlab/gitlab-api.ts)
+
+| 원본 메서드 | Ruca 명령 |
+| --- | --- |
+| `gitlab.updateIssue` | `gitlab issue edit`의 제목·본문·상태·라벨·사용자명 담당자 변경 |
+| `gitlab.updateMR` | `gitlab mr edit`의 제목·본문·라벨·검토 준비 상태 |
+| `gitlab.updateMRState` | `gitlab mr edit --state opened\|closed` |
+| `gitlab.listAssignableUsers` | `gitlab assignable-users --all` |
+| `gitlab.listLabels` | `gitlab labels --names` |
+| `gitlab.rateLimit` | `gitlab rate-limit [--force] [--host gitlab.com]` |
 
 `work-item`은 이슈와 MR마다 페이지·건수를 유지합니다. GitLab에서 전체 건수를 보내지 않고 페이지로 확인할 수도 없으면 `countsComplete`는 `false`입니다. 첨부는 8 MiB 이하의 파일을 프로젝트에 올린 뒤 해당 이슈에 링크 댓글을 게시합니다. 업로드 후 댓글을 확인할 수 없으면 오류에 업로드 ID와 다시 사용할 마크다운이 표시됩니다. [GitLab Markdown uploads API](https://docs.gitlab.com/api/project_markdown_uploads/)
 

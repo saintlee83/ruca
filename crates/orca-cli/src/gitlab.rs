@@ -24,7 +24,21 @@ enum Action {
     #[command(subcommand)]
     Issue(Issue),
     /// List labels available in the selected project.
-    Labels(Paging),
+    Labels {
+        #[command(flatten)]
+        page: Paging,
+        /// Return label names across all pages.
+        #[arg(long,conflicts_with_all=["page","limit"])]
+        names: bool,
+    },
+    /// List project users eligible for selection by username.
+    AssignableUsers {
+        #[command(flatten)]
+        page: Paging,
+        /// Return project users across all pages in a single array.
+        #[arg(long,conflicts_with_all=["page","limit"])]
+        all: bool,
+    },
     /// List project members, including inherited group members.
     Members(Paging),
     /// List this account's pending To-Do items across projects.
@@ -34,7 +48,15 @@ enum Action {
         #[command(flatten)]
         page: Paging,
     },
-    RateLimit,
+    /// Read the current rate limit from the account selected for this worktree.
+    RateLimit {
+        /// Request a fresh snapshot. This CLI always queries GitLab directly.
+        #[arg(long)]
+        force: bool,
+        /// Match the configured GitLab.com instance.
+        #[arg(long,value_parser=["gitlab.com"],ignore_case=true)]
+        host: Option<String>,
+    },
     #[command(subcommand)]
     Job(Job),
     #[command(subcommand, visible_alias = "merge-request")]
@@ -73,6 +95,9 @@ struct Fields {
     title: Option<String>,
     #[command(flatten)]
     text: Body,
+    /// Requested GitLab issue or MR state.
+    #[arg(long, value_enum,conflicts_with_all=["close","reopen"])]
+    state: Option<EditState>,
     #[arg(long, conflicts_with = "reopen")]
     close: bool,
     #[arg(long)]
@@ -87,18 +112,26 @@ struct Fields {
     #[arg(long)]
     clear_assignees: bool,
 }
+#[derive(Clone, Copy, ValueEnum)]
+enum EditState {
+    Opened,
+    Closed,
+}
 impl Fields {
-    fn update(self, api: &GitLab, r: Resource) -> io::Result<serde_json::Value> {
+    fn into_edit(self) -> io::Result<(String, Edit)> {
         let input = Edit {
             title: self.title,
             description: self.text.read_optional()?,
-            close: (self.close || self.reopen).then_some(self.close),
+            close: self
+                .state
+                .map(|state| matches!(state, EditState::Closed))
+                .or_else(|| (self.close || self.reopen).then_some(self.close)),
             add_labels: self.add_label,
             remove_labels: self.remove_label,
             assignees: (self.clear_assignees || !self.assignee.is_empty()).then_some(self.assignee),
-            reviewers: None,
+            ..Edit::default()
         };
-        api.edit(r, &self.iid, &input)
+        Ok((self.iid, input))
     }
 }
 #[derive(Args, Clone, Copy)]
@@ -155,7 +188,16 @@ enum Issue {
         iid: String,
         file: PathBuf,
     },
-    Edit(Fields),
+    Edit {
+        #[command(flatten)]
+        fields: Fields,
+        /// Add a username to the current issue assignees (repeatable).
+        #[arg(long,conflicts_with_all=["assignee","clear_assignees"])]
+        add_assignee: Vec<String>,
+        /// Remove a username and keep other assignees (repeatable).
+        #[arg(long,conflicts_with_all=["assignee","clear_assignees"])]
+        remove_assignee: Vec<String>,
+    },
     List(List),
     Show {
         iid: String,
@@ -179,7 +221,13 @@ enum Issue {
 }
 #[derive(Subcommand)]
 enum Mr {
-    Edit(Fields),
+    Edit {
+        #[command(flatten)]
+        fields: Fields,
+        /// Mark a draft merge request ready for review.
+        #[arg(long)]
+        ready_for_review: bool,
+    },
     /// Replace the entire reviewer list, or remove all reviewers with --clear.
     Reviewers {
         iid: String,
@@ -269,7 +317,22 @@ impl Gitlab {
         let issue = Resource::Issue;
         let mr = Resource::MergeRequest;
         let (name, data) = match self.action {
-            Action::Labels(p) => ("labels", api.labels(p.into())?),
+            Action::Labels { page, names } => (
+                "labels",
+                if names {
+                    api.label_names()?
+                } else {
+                    api.labels(page.into())?
+                },
+            ),
+            Action::AssignableUsers { page, all } => (
+                "assignableUsers",
+                if all {
+                    api.all_assignable_users()?
+                } else {
+                    api.assignable_users(page.into())?
+                },
+            ),
             Action::Members(p) => ("members", api.members(p.into())?),
             Action::Todos { done, page } => ("todos", api.todos(done, page.into())?),
             Action::WorkItem(WorkItem::Show { reference }) => {
@@ -289,11 +352,27 @@ impl Gitlab {
                 )?,
             ),
             Action::TestConnection => ("connection", api.test_connection()?),
-            Action::RateLimit => ("rateLimit", api.rate_limit()?),
+            Action::RateLimit { .. } => ("rateLimit", api.rate_limit()?),
             Action::Job(Job::Trace { id }) => ("jobTrace", api.job_trace(id)?),
             Action::Job(Job::Retry { id, pipeline }) => ("job", api.retry_job(id, pipeline)?),
-            Action::Issue(Issue::Edit(e)) => ("issue", e.update(&api, issue)?),
-            Action::Mr(Mr::Edit(e)) => ("mergeRequest", e.update(&api, mr)?),
+            Action::Issue(Issue::Edit {
+                fields,
+                add_assignee,
+                remove_assignee,
+            }) => {
+                let (iid, mut edit) = fields.into_edit()?;
+                edit.add_assignees = add_assignee;
+                edit.remove_assignees = remove_assignee;
+                ("issue", api.edit(issue, &iid, &edit)?)
+            }
+            Action::Mr(Mr::Edit {
+                fields,
+                ready_for_review,
+            }) => {
+                let (iid, mut edit) = fields.into_edit()?;
+                edit.ready_for_review = ready_for_review;
+                ("mergeRequest", api.edit(mr, &iid, &edit)?)
+            }
             Action::Mr(Mr::Reviewers { iid, reviewer, .. }) => (
                 "mergeRequest",
                 api.edit(
@@ -372,5 +451,66 @@ impl Gitlab {
             }
         };
         super::print(as_json, name, &data, [serde_json::to_string_pretty(&data)?])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Cli;
+    use clap::Parser;
+    #[test]
+    fn normal_cli_accepts_native_deltas_states_ready_and_catalogs() {
+        for args in [
+            vec![
+                "issue",
+                "edit",
+                "#7",
+                "--add-assignee",
+                "@alice",
+                "--remove-assignee",
+                "other",
+                "--state",
+                "closed",
+            ],
+            vec![
+                "mr",
+                "edit",
+                "!8",
+                "--ready-for-review",
+                "--state",
+                "opened",
+            ],
+            vec!["labels", "--names"],
+            vec!["assignable-users", "--all"],
+            vec!["rate-limit", "--force", "--host", "gitlab.com"],
+        ] {
+            assert!(Cli::try_parse_from(["ruca", "gitlab"].into_iter().chain(args)).is_ok());
+        }
+        for args in [
+            vec![
+                "issue",
+                "edit",
+                "#7",
+                "--assignee",
+                "4",
+                "--add-assignee",
+                "alice",
+            ],
+            vec![
+                "issue",
+                "edit",
+                "#7",
+                "--clear-assignees",
+                "--remove-assignee",
+                "alice",
+            ],
+            vec!["mr", "edit", "!8", "--state", "closed", "--reopen"],
+            vec!["mr", "edit", "!8", "--add-assignee", "alice"],
+            vec!["issue", "edit", "#7", "--ready-for-review"],
+            vec!["labels", "--names", "--page", "2"],
+            vec!["rate-limit", "--host", "example.invalid"],
+        ] {
+            assert!(Cli::try_parse_from(["ruca", "gitlab"].into_iter().chain(args)).is_err());
+        }
     }
 }

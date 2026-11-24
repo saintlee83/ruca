@@ -1,4 +1,4 @@
-//! Project edits use one PUT. Label deltas are applied by GitLab, while ID lists explicitly replace membership.
+//! Project field edits, account catalogs and jobs for the selected GitLab project.
 use super::*;
 use std::{collections::BTreeSet, io::Read};
 
@@ -11,6 +11,9 @@ pub struct Edit {
     pub remove_labels: Vec<String>,
     pub assignees: Option<Vec<u64>>,
     pub reviewers: Option<Vec<u64>>,
+    pub add_assignees: Vec<String>,
+    pub remove_assignees: Vec<String>,
+    pub ready_for_review: bool,
 }
 fn ids(values: &[u64]) -> io::Result<BTreeSet<u64>> {
     let set: BTreeSet<_> = values.iter().copied().collect();
@@ -86,12 +89,94 @@ impl GitLab {
                 payload[field] = json!(v);
             }
         }
-        if payload.as_object().unwrap().is_empty() {
+        let add_users = super::field_updates::usernames(&input.add_assignees)?;
+        let remove_users = super::field_updates::usernames(&input.remove_assignees)?;
+        let change_users = !add_users.is_empty() || !remove_users.is_empty();
+        if change_users
+            && (r != Resource::Issue
+                || input.assignees.is_some()
+                || !add_users.is_disjoint(&remove_users))
+        {
+            return Err(invalid(
+                "Use distinct issue assignee additions and removals separately from whole-list replacement",
+            ));
+        }
+        if input.ready_for_review && r != Resource::MergeRequest {
+            return Err(invalid(
+                "Only a merge request can be marked ready for review",
+            ));
+        }
+        if input.ready_for_review
+            && input.title.as_ref().is_some_and(|title| {
+                let title = title.trim().to_ascii_lowercase();
+                ["draft:", "[draft]", "(draft)"]
+                    .iter()
+                    .any(|prefix| title.starts_with(prefix))
+            })
+        {
+            return Err(invalid("Choose a ready title without a draft prefix"));
+        }
+        let fields = !payload.as_object().unwrap().is_empty();
+        if !fields && !change_users && !input.ready_for_review {
             return Err(invalid("Select at least one GitLab field to update"));
         }
+        let path = [r.segment(), &iid.to_string()];
+        if fields {
+            let v = self
+                .object(Method::PUT, &path, Some(payload))
+                .map_err(uncertain)?;
+            Self::verify_fields(&v, iid, input, &add, &remove)?;
+            if !change_users && !input.ready_for_review {
+                return Ok(v);
+            }
+        }
+        if !remove_users.is_empty() {
+            self.change_usernames(iid, "REMOVE", &remove_users)
+                .map_err(|e| uncertain(format!("Issue assignee removal: {e}")))?;
+        }
+        if !add_users.is_empty() {
+            self.change_usernames(iid, "APPEND", &add_users)
+                .map_err(|e| uncertain(format!("Issue assignee addition: {e}")))?;
+        }
+        if input.ready_for_review {
+            self.mark_ready(iid)
+                .map_err(|e| uncertain(format!("Merge request readiness: {e}")))?;
+        }
         let v = self
-            .object(Method::PUT, &[r.segment(), &iid.to_string()], Some(payload))
-            .map_err(uncertain)?;
+            .object(Method::GET, &path, None)
+            .map_err(|e| uncertain(format!("Final issue or merge request lookup: {e}")))?;
+        Self::verify_fields(&v, iid, input, &add, &remove)?;
+        if change_users {
+            let actual = v["assignees"]
+                .as_array()
+                .and_then(|users| {
+                    users
+                        .iter()
+                        .map(|u| u["username"].as_str().map(str::to_ascii_lowercase))
+                        .collect::<Option<BTreeSet<_>>>()
+                })
+                .ok_or_else(|| uncertain("GitLab omitted the issue's current assignees"))?;
+            if !add_users.is_subset(&actual) || !remove_users.is_disjoint(&actual) {
+                return Err(uncertain(
+                    "GitLab did not return the requested assignment changes",
+                ));
+            }
+        }
+        if input.ready_for_review && v["draft"].as_bool() != Some(false) {
+            return Err(uncertain(
+                "GitLab did not confirm the merge request is ready",
+            ));
+        }
+        Ok(v)
+    }
+
+    fn verify_fields(
+        v: &Value,
+        iid: u64,
+        input: &Edit,
+        add: &BTreeSet<&str>,
+        remove: &BTreeSet<&str>,
+    ) -> io::Result<()> {
         let mismatch = || uncertain("GitLab did not return the requested fields for this IID");
         if v["iid"].as_u64() != Some(iid)
             || input
@@ -135,11 +220,72 @@ impl GitLab {
                 }
             }
         }
-        Ok(v)
+        Ok(())
     }
     pub fn labels(&self, page: Page) -> io::Result<Value> {
         self.page(self.url(&["labels"]), page)
     }
+    pub fn assignable_users(&self, page: Page) -> io::Result<Value> {
+        let mut result = self.page(self.url(&["users"]), page)?;
+        for user in result["items"]
+            .as_array_mut()
+            .ok_or_else(|| invalid("Invalid GitLab users page"))?
+        {
+            let id = user["id"]
+                .as_u64()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| invalid("Missing GitLab user ID"))?;
+            let username = user["username"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| invalid("Missing GitLab username"))?;
+            *user = json!({"id":id,"username":username,"name":user["name"],"avatarUrl":user["avatar_url"].as_str().unwrap_or(""),"state":user["state"]});
+        }
+        Ok(result)
+    }
+    pub fn label_names(&self) -> io::Result<Value> {
+        let mut names = Vec::new();
+        for label in self.catalog_pages(Self::labels)? {
+            let name = label["name"]
+                .as_str()
+                .ok_or_else(|| invalid("GitLab label has no name"))?;
+            names.push(Value::String(name.to_owned()));
+        }
+        Ok(Value::Array(names))
+    }
+
+    pub fn all_assignable_users(&self) -> io::Result<Value> {
+        Ok(Value::Array(self.catalog_pages(Self::assignable_users)?))
+    }
+
+    fn catalog_pages(&self, fetch: fn(&Self, Page) -> io::Result<Value>) -> io::Result<Vec<Value>> {
+        let mut page = 1;
+        let mut all = Vec::new();
+        for _ in 0..100 {
+            let result = fetch(self, Page { page, limit: 100 })?;
+            let next = result["nextPage"].as_u64();
+            let Value::Object(mut object) = result else {
+                return Err(invalid("Invalid GitLab catalog response"));
+            };
+            let Some(Value::Array(mut items)) = object.remove("items") else {
+                return Err(invalid("Missing GitLab catalog entries"));
+            };
+            if items.len() > 100 {
+                return Err(invalid("GitLab exceeded the requested page size"));
+            }
+            all.append(&mut items);
+            let Some(next) = next else {
+                return Ok(all);
+            };
+            page = next
+                .try_into()
+                .map_err(|_| invalid("GitLab returned an invalid page number"))?;
+        }
+        Err(invalid(
+            "GitLab catalog exceeds 100 pages. Read individual pages instead",
+        ))
+    }
+
     pub fn members(&self, page: Page) -> io::Result<Value> {
         self.page(self.url(&["members", "all"]), page)
     }
@@ -173,7 +319,15 @@ impl GitLab {
         )
     }
     pub fn rate_limit(&self) -> io::Result<Value> {
-        let response = self.send(Method::GET, self.account_url("user"), None)?;
+        let response = self.request(Method::GET, self.account_url("user"), None)?;
+        if !response.status().is_success()
+            && response.status() != reqwest::StatusCode::TOO_MANY_REQUESTS
+        {
+            return Err(io::Error::other(format!(
+                "GitLab returned HTTP {}",
+                response.status().as_u16()
+            )));
+        }
         let header = |name: &str| -> Option<u64> {
             response
                 .headers()
@@ -184,8 +338,25 @@ impl GitLab {
                 .parse()
                 .ok()
         };
+        let limit = header("ratelimit-limit");
+        let remaining = header("ratelimit-remaining");
+        let reset = header("ratelimit-reset");
+        let rest = limit.zip(remaining).map(|(limit, remaining)| {
+            json!({
+                "limit":limit,"remaining":remaining,"resetAt":reset.and_then(|s|s.checked_mul(1000))
+            })
+        });
+        if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS && rest.is_none() {
+            return Err(io::Error::other(
+                "GitLab returned HTTP 429 without a quota bucket",
+            ));
+        }
+        let fetched_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_millis() as u64;
         Ok(
-            json!({"limit":header("ratelimit-limit"),"remaining":header("ratelimit-remaining"),"resetEpochSeconds":header("ratelimit-reset")}),
+            json!({"host":"gitlab.com","fetchedAt":fetched_at,"rest":rest,"limit":limit,"remaining":remaining,"resetEpochSeconds":reset}),
         )
     }
     /// Read at most 8 MiB of UTF-8 job output from the project's trace endpoint.
@@ -336,6 +507,7 @@ mod tests {
             remove_labels: vec!["hold".into()],
             assignees: Some(vec![5]),
             reviewers: Some(vec![]),
+            ..Edit::default()
         };
         let reply = json!({"iid":3,"title":"MR","description":null,"state":"opened","assignees":[{"id":5}],"reviewers":[],"labels":["needs review","preserved"]});
         let (r, q) = serve(vec![(200, reply.to_string())], |base| {
@@ -418,5 +590,264 @@ mod tests {
             local(base).retry_job(10, Some(22))
         });
         assert!(r.is_err() && q.len() == 1);
+    }
+
+    fn graphql_receipt(resource: &str, iid: u64) -> Value {
+        json!({"data":{"update":{"errors":[],"item":{"iid":iid.to_string(),"webUrl":format!("https://gitlab.com/group/project/-/{resource}/{iid}")}}}})
+    }
+
+    #[test]
+    fn issue_username_deltas_and_labels_keep_unrelated_concurrent_assignments() {
+        let rest = json!({"iid":7,"title":"Notes","description":"","state":"closed","labels":["triage","keep"]});
+        let graph = graphql_receipt("issues", 7);
+        let mut after = rest.clone();
+        after["assignees"] = json!([{"username":"ALICE"},{"username":"concurrent-owner"}]);
+        let (answer, requests) = serve(
+            vec![
+                (200, rest.to_string()),
+                (200, graph.to_string()),
+                (200, graph.to_string()),
+                (200, after.to_string()),
+            ],
+            |base| {
+                local(base).edit(
+                    Resource::Issue,
+                    "#7",
+                    &Edit {
+                        title: Some("Notes".into()),
+                        description: Some(String::new()),
+                        close: Some(true),
+                        add_labels: vec!["triage".into()],
+                        remove_labels: vec!["old".into()],
+                        add_assignees: vec!["@Alice".into(), "alice".into()],
+                        remove_assignees: vec!["former".into()],
+                        ..Edit::default()
+                    },
+                )
+            },
+        );
+        assert_eq!(answer.unwrap(), after);
+        assert_eq!(requests[0].method, "PUT");
+        assert_eq!(
+            requests[0].payload,
+            json!({"title":"Notes","description":"","state_event":"close","add_labels":"triage","remove_labels":"old"})
+        );
+        for (req, mode, users) in [
+            (&requests[1], "REMOVE", json!(["former"])),
+            (&requests[2], "APPEND", json!(["alice"])),
+        ] {
+            assert_eq!(
+                (req.method.as_str(), req.target.as_str()),
+                ("POST", "/api/graphql")
+            );
+            assert!(req.headers.contains("authorization: bearer test-only"));
+            assert!(!req.headers.contains("private-token"));
+            assert!(
+                req.payload["query"]
+                    .as_str()
+                    .unwrap()
+                    .contains("issueSetAssignees")
+            );
+            assert_eq!(
+                req.payload["variables"]["input"],
+                json!({"projectPath":"group/project","iid":"7","operationMode":mode,"assigneeUsernames":users})
+            );
+        }
+        assert_eq!(requests[3].method, "GET");
+        assert_eq!(
+            requests[3].target,
+            "/api/v4/projects/group%2Fproject/issues/7"
+        );
+    }
+
+    #[test]
+    fn ready_merge_request_confirms_project_iid_and_final_draft_flag() {
+        let graph = graphql_receipt("merge_requests", 8);
+        let input = Edit {
+            ready_for_review: true,
+            ..Edit::default()
+        };
+        let (answer, requests) = serve(
+            vec![
+                (200, graph.to_string()),
+                (200, json!({"iid":8,"draft":false}).to_string()),
+            ],
+            |base| local(base).edit(Resource::MergeRequest, "!8", &input),
+        );
+        assert_eq!(answer.unwrap()["draft"], false);
+        assert_eq!(
+            requests[0].payload["variables"]["input"],
+            json!({"projectPath":"group/project","iid":"8","draft":false})
+        );
+        assert!(
+            requests[0].payload["query"]
+                .as_str()
+                .unwrap()
+                .contains("mergeRequestSetDraft")
+        );
+        assert_eq!(
+            requests[1].target,
+            "/api/v4/projects/group%2Fproject/merge_requests/8"
+        );
+        for reply in [
+            json!({"errors":[{"message":"private-token-fixture"}]}),
+            graphql_receipt("issues", 8),
+            graphql_receipt("merge_requests", 2),
+            json!({"data":{"update":{"errors":[],"item":{"iid":"8","webUrl":"8"}}}}),
+            json!({"data":{"update":{"errors":[],"item":{"iid":"8","webUrl":"https://gitlab.com/other/project/-/merge_requests/8"}}}}),
+            json!({"data":{"update":{"errors":["hidden-service-text"],"item":null}}}),
+        ] {
+            let (error, q) = serve(vec![(200, reply.to_string())], |base| {
+                local(base).edit(Resource::MergeRequest, "8", &input)
+            });
+            let message = error.unwrap_err().to_string();
+            assert!(
+                message.contains("not confirmed")
+                    && !message.contains("private-token-fixture")
+                    && !message.contains("hidden-service-text")
+            );
+            assert_eq!(q.len(), 1);
+        }
+        let (error, _) = serve(
+            vec![
+                (200, graph.to_string()),
+                (200, json!({"iid":8,"draft":true}).to_string()),
+            ],
+            |base| local(base).edit(Resource::MergeRequest, "8", &input),
+        );
+        assert!(error.is_err());
+    }
+
+    #[test]
+    fn invalid_or_partial_edits_do_not_write_a_replacement_or_retry() {
+        let (r, q) = serve(vec![], |base| {
+            local(base).edit(
+                Resource::MergeRequest,
+                "1",
+                &Edit {
+                    title: Some("[Draft] notes".into()),
+                    ready_for_review: true,
+                    ..Edit::default()
+                },
+            )
+        });
+        assert!(r.is_err() && q.is_empty());
+        for input in [
+            Edit {
+                assignees: Some(vec![]),
+                add_assignees: vec!["x".into()],
+                ..Edit::default()
+            },
+            Edit {
+                add_assignees: vec!["@Alice".into()],
+                remove_assignees: vec!["alice".into()],
+                ..Edit::default()
+            },
+            Edit {
+                add_assignees: vec!["alice,bob".into()],
+                ..Edit::default()
+            },
+            Edit {
+                ready_for_review: true,
+                ..Edit::default()
+            },
+        ] {
+            let (r, q) = serve(vec![], |base| {
+                local(base).edit(Resource::Issue, "1", &input)
+            });
+            assert!(r.is_err() && q.is_empty());
+        }
+        let (r, q) = serve(
+            vec![
+                (200, graphql_receipt("issues", 1).to_string()),
+                (403, "{}".into()),
+            ],
+            |base| {
+                local(base).edit(
+                    Resource::Issue,
+                    "1",
+                    &Edit {
+                        remove_assignees: vec!["old".into()],
+                        add_assignees: vec!["new".into()],
+                        ..Edit::default()
+                    },
+                )
+            },
+        );
+        assert!(r.unwrap_err().to_string().contains("not confirmed"));
+        assert_eq!(q.len(), 2);
+        let (r, q) = serve(
+            vec![
+                (200, graphql_receipt("issues", 1).to_string()),
+                (
+                    200,
+                    json!({"iid":1,"assignees":[{"username":"old"}]}).to_string(),
+                ),
+            ],
+            |base| {
+                local(base).edit(
+                    Resource::Issue,
+                    "1",
+                    &Edit {
+                        remove_assignees: vec!["old".into()],
+                        ..Edit::default()
+                    },
+                )
+            },
+        );
+        assert!(r.is_err());
+        assert_eq!(q.len(), 2);
+    }
+
+    #[test]
+    fn catalog_pages_and_rate_limit_snapshots_match_provider_fields() {
+        use crate::github::service_test::serve_raw;
+        let (r, q) = serve_raw(
+            vec![
+                (
+                    200,
+                    vec![("X-Next-Page".into(), "2".into())],
+                    br#"[{"name":"bug"}]"#.to_vec(),
+                ),
+                (200, vec![], br#"[{"name":"in review"}]"#.to_vec()),
+            ],
+            |base| local(base).label_names(),
+        );
+        assert_eq!(r.unwrap(), json!(["bug", "in review"]));
+        assert!(
+            q[0].target.ends_with("/labels?page=1&per_page=100")
+                && q[1].target.ends_with("/labels?page=2&per_page=100")
+        );
+        let (r,q)=serve(vec![(200,json!([{"id":7,"username":"alice","name":"Alice","avatar_url":"avatar","state":"active","email":"private@example.invalid"}]).to_string())],|base|local(base).all_assignable_users());
+        assert_eq!(
+            r.unwrap(),
+            json!([{"id":7,"username":"alice","name":"Alice","avatarUrl":"avatar","state":"active"}])
+        );
+        assert!(q[0].target.ends_with("/users?page=1&per_page=100"));
+        for status in [200, 429] {
+            let (r, q) = serve_raw(
+                vec![(
+                    status,
+                    vec![
+                        ("RateLimit-Limit".into(), "600".into()),
+                        ("RateLimit-Remaining".into(), "0".into()),
+                        ("RateLimit-Reset".into(), "1700000100".into()),
+                    ],
+                    vec![],
+                )],
+                |base| local(base).rate_limit(),
+            );
+            let r = r.unwrap();
+            assert_eq!(
+                r["rest"],
+                json!({"limit":600,"remaining":0,"resetAt":1700000100000_u64})
+            );
+            assert_eq!(r["resetEpochSeconds"], 1700000100);
+            assert_eq!(r["host"], "gitlab.com");
+            assert!(r["fetchedAt"].as_u64().unwrap() > 0);
+            assert_eq!(q[0].target, "/api/v4/user");
+        }
+        let (r, _) = serve(vec![(200, "{}".into())], |base| local(base).rate_limit());
+        assert!(r.unwrap()["rest"].is_null());
     }
 }

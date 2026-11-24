@@ -1,5 +1,6 @@
 //! GitLab.com REST API v4 for the selected worktree's origin project.
 mod attachment;
+mod field_updates;
 mod manage;
 mod pipeline;
 mod work_items;
@@ -187,7 +188,7 @@ impl GitLab {
             .extend(segments.iter().copied());
         url
     }
-    fn send(&self, method: Method, url: Url, payload: Option<Value>) -> io::Result<Response> {
+    fn request(&self, method: Method, url: Url, payload: Option<Value>) -> io::Result<Response> {
         if method != Method::GET && self.token.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -206,7 +207,11 @@ impl GitLab {
                 .header(CONTENT_TYPE, "application/json")
                 .body(serde_json::to_vec(&data)?);
         }
-        let response = request.send().map_err(io::Error::other)?;
+        request.send().map_err(io::Error::other)
+    }
+    fn send(&self, method: Method, url: Url, payload: Option<Value>) -> io::Result<Response> {
+        let response = self.request(method, url, payload)?;
+
         if !response.status().is_success() {
             return Err(io::Error::other(format!(
                 "GitLab returned HTTP {}",
