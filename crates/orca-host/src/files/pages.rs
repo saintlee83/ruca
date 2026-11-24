@@ -12,7 +12,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const MAX_ENTRIES: usize = 10_000;
+mod scan;
 const MAX_PAGE: usize = 5_000;
 const MAX_LISTINGS: usize = 8;
 const CACHE_BYTES: usize = 16 * 1024 * 1024;
@@ -116,48 +116,6 @@ impl Drop for Connection {
     }
 }
 
-fn collect(dir: &Dir, mut links: Option<&mut Links<'_>>) -> Result<Vec<Entry>, Fault> {
-    let mut entries = Vec::new();
-    for (i, item) in dir.entries().map_err(|_| UNREADABLE)?.enumerate() {
-        if i >= MAX_ENTRIES {
-            return Err((
-                "result_too_large",
-                "Directory exceeds the shared listing limit",
-            ));
-        }
-        let item = item.map_err(|_| UNREADABLE)?;
-        let Ok(name) = item.file_name().into_string() else {
-            continue;
-        };
-        if !safe_component(&name) {
-            continue;
-        }
-        let typ = item.file_type().map_err(|_| UNREADABLE)?;
-        #[cfg(not(windows))]
-        let is_symlink = typ.is_symlink();
-        #[cfg(windows)]
-        let is_symlink = if links.is_some() {
-            super::link_dirs::is_link(&dir.symlink_metadata(&name).map_err(|_| UNREADABLE)?)
-        } else {
-            typ.is_symlink()
-        };
-        let is_directory = if is_symlink {
-            match links.as_deref_mut() {
-                Some(check) => check.directory(&name)?,
-                None => false,
-            }
-        } else {
-            typ.is_dir()
-        };
-        entries.push(Entry {
-            name,
-            is_directory,
-            is_symlink,
-        });
-    }
-    Ok(entries)
-}
-
 fn bounded(value: Value, request_id: &str) -> Result<Value, Fault> {
     let budget =
         4 * 1024 * 1024 - 4096 - serde_json::to_vec(request_id).map_err(|_| INVALID)?.len();
@@ -258,10 +216,13 @@ impl Connection {
         let listing = if let Some(cached) = cached {
             cached
         } else {
-            let mut entries = collect(dir, links)?;
+            let limit = paged.then(|| limit.unwrap_or(MAX_PAGE as u64) as usize);
+            let (mut entries, bytes) =
+                match scan::collect(dir, links, limit, after.as_ref(), &compare, CACHE_BYTES)? {
+                    scan::ResultSet::Snapshot(entries, bytes) => (entries, bytes),
+                    scan::ResultSet::Page(page) => return bounded(page, request_id),
+                };
             entries.sort_unstable_by(compare);
-            let bytes = entries.capacity() * size_of::<Entry>()
-                + entries.iter().map(|e| e.name.capacity()).sum::<usize>();
             Listing {
                 connection: self.id,
                 workspace: workspace.into(),
@@ -276,9 +237,6 @@ impl Connection {
         };
         let total = listing.entries.len();
         if !paged {
-            if total > MAX_PAGE {
-                return Err(("result_too_large", "Request a directory page with a limit"));
-            }
             return bounded(json!(listing.entries), request_id);
         }
         let start = after.map_or(0, |cursor| {

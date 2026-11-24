@@ -150,3 +150,73 @@ async fn directory_pages_refuse_outsize_json_without_closing_the_encrypted_socke
     assert_eq!(out["result"]["hasMore"], true);
     Ok(())
 }
+
+#[tokio::test]
+async fn directory_pages_list_more_than_ten_thousand_in_cursor_order_across_changes() -> Result<()>
+{
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    let root = tmp.path().join("large");
+    fs::create_dir_all(root.join("dir10"))?;
+    fs::create_dir(root.join("dir2"))?;
+    for n in (0..10_025).rev() {
+        fs::write(root.join(format!("f{n}")), b"")?;
+    }
+    fs::write(root.join(".orca-create-stage-private"), b"")?;
+    let store = Store::new(home.clone());
+    let root = store.add_as(&root, ProjectKind::Folder)?.path;
+    let link = home.join("pairing");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &link,
+        None,
+        false,
+        &[("--share-files", &root)],
+    )?;
+    let mut peer = Peer::open(&link).await?;
+    let mut req = json!({"worktree":root,"relativePath":""});
+    let error = peer.call(METHOD, req.clone()).await?;
+    assert_eq!(error["error"]["code"], "result_too_large");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("too many to list over a remote connection.")
+    );
+    req["limit"] = 5000.into();
+    let first = peer.call(METHOD, req.clone()).await?;
+    assert_eq!(first["result"]["total"], 10027);
+    assert_eq!(first["result"]["hasMore"], true);
+    assert_eq!(names(&first).get(..2), Some(["dir2", "dir10"].as_slice()));
+    let mut all: Vec<String> = names(&first).into_iter().map(str::to_owned).collect();
+    assert_eq!(all.last().unwrap(), "f4997");
+    fs::remove_file(root.join("f6000"))?;
+    fs::write(root.join("f11000"), b"")?;
+    req["after"] = json!({"name":"f4997","isDirectory":false});
+    let second = peer.call(METHOD, req.clone()).await?;
+    assert_eq!(second["result"]["hasMore"], true);
+    all.extend(names(&second).into_iter().map(str::to_owned));
+    assert_eq!(all.last().unwrap(), "f9997");
+    req["after"] = json!({"name":"f9997","isDirectory":false});
+    let end = peer.call(METHOD, req.clone()).await?;
+    assert_eq!(end["result"]["hasMore"], false);
+    all.extend(names(&end).into_iter().map(str::to_owned));
+    let wanted: Vec<String> = ["dir2".into(), "dir10".into()]
+        .into_iter()
+        .chain((0..10025).map(|n| format!("f{n}")))
+        .collect();
+    assert_eq!(all, wanted);
+    let mut fresh = Peer::open(&link).await?;
+    req["after"] = json!({"name":"f6000","isDirectory":false});
+    req["limit"] = 1.into();
+    let next = fresh.call(METHOD, req.clone()).await?;
+    assert_eq!(names(&next), ["f6001"]);
+    assert_eq!(next["result"]["total"], 10027);
+    store.remove(&root)?;
+    assert_eq!(
+        fresh.call(METHOD, req).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}
