@@ -42,9 +42,10 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 ring = "0.17"
 zeroize = "1"
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+orca-remote = { path = "../orca-remote" }
 
 [dev-dependencies]
-orca-remote = { path = "../orca-remote" }
 orca-relay-edge = { path = "../orca-relay-edge" }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

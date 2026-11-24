@@ -73,6 +73,11 @@ pub enum RuntimeRequest {
         worktree: String,
         operation: ArtifactQuery,
     },
+    ServerIntroduction {
+        sender_key: String,
+        nonce: String,
+        ciphertext: String,
+    },
     Catalog(Query),
     Projects,
     ProjectSetups,
@@ -359,6 +364,16 @@ impl RuntimeRequest {
                 worktree,
                 operation,
             } => operation.rpc(worktree),
+            Self::ServerIntroduction {
+                sender_key,
+                nonce,
+                ciphertext,
+            } => (
+                "pairedServerAsks.introduce",
+                Some(
+                    serde_json::json!({"senderKey":sender_key,"nonce":nonce,"ciphertext":ciphertext}),
+                ),
+            ),
             Self::Catalog(q) => (q.method(), None),
             Self::Projects => ("project.list", None),
             Self::ProjectSetups => ("projectHostSetup.list", None),

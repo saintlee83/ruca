@@ -4,6 +4,7 @@ mod catalog;
 mod devices;
 mod files;
 mod git_inspection;
+mod introductions;
 mod relay;
 mod shares;
 mod terminal_stream;
@@ -105,6 +106,11 @@ struct Args {
 enum Action {
     /// Initialize or inspect the stable public host identity used by the relay issuer.
     RelayIdentity,
+    /// Send an authenticated introduction or manage this host's approval inbox.
+    Introductions {
+        #[command(subcommand)]
+        command: introductions::Command,
+    },
     /// List mobile device IDs in the identity file.
     Devices,
     /// Invalidate this mobile device, including requests on open connections.
@@ -129,6 +135,7 @@ struct Host {
     create_protected: Vec<same_file::Handle>,
     terminals: shares::Shares,
     terminal_controls: shares::Shares,
+    persistent_identity: bool,
     devices: Mutex<Devices>,
 }
 
@@ -349,6 +356,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 .map_err(|_| ("relay_unavailable", "Relay credential operation failed"))
         } else {
             tokio::task::spawn_blocking(move || {
+                if method == "pairedServerAsks.introduce" {
+                    if caller.is_some() || !worker.persistent_identity {
+                        return Err(shares::DENIED);
+                    }
+                    return introductions::receive(&worker, params);
+                }
                 if method == "pairing.exchangeTicket" {
                     let id = caller
                         .as_deref()
@@ -632,6 +645,12 @@ async fn main() -> Result<()> {
                     json!({"relayHostId":&orca_relay_client::hash(public)[..16],"publicKeyB64":STANDARD.encode(public)})
                 );
             }
+            Action::Introductions { command } => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&introductions::run(command, devices).await?)?
+                );
+            }
             Action::Devices => println!("{}", serde_json::to_string_pretty(&devices.list()?)?),
             Action::Revoke { device_id } => devices.revoke(&device_id)?,
         }
@@ -687,6 +706,7 @@ async fn main() -> Result<()> {
         terminal_controls,
         share_activity: args.share_activity,
         share_references: args.share_references,
+        persistent_identity: args.identity_file.is_some(),
         devices: Mutex::new(devices),
     });
     if let Some(path) = args.pairing_file {

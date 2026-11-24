@@ -1,0 +1,227 @@
+use super::{Devices, now};
+use crate::{
+    introductions::{Decision, Request},
+    shares::Fault,
+};
+use anyhow::{Context, Result, ensure};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+pub(super) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS server_introductions (
+    message TEXT PRIMARY KEY, peer TEXT NOT NULL, environment TEXT NOT NULL,
+    request TEXT NOT NULL, bot TEXT NOT NULL, root_session TEXT NOT NULL,
+    subject TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','once','always','deny','allowed')),
+    UNIQUE(peer,request));
+CREATE INDEX IF NOT EXISTS server_introductions_pending ON server_introductions(peer,status);
+CREATE TABLE IF NOT EXISTS server_allowances (bot TEXT NOT NULL, peer TEXT NOT NULL, PRIMARY KEY(bot,peer));
+";
+
+fn unavailable<T>(_: T) -> Fault {
+    ("introduction_failed", "Could not record this introduction")
+}
+
+fn receipt(message: &str, request: &str, status: &str) -> Value {
+    json!({"messageId":message,"requestId":request,"status":status})
+}
+
+impl Devices {
+    pub(crate) fn record_introduction(
+        &mut self,
+        peer: &str,
+        environment: &str,
+        req: &Request,
+    ) -> std::result::Result<Value, Fault> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(unavailable)?;
+        let request = req.request_id.to_string();
+        let bot = req.bot.to_string();
+        let root = req.root_session.to_string();
+        let existing = tx
+            .query_row(
+                "SELECT message,status,bot=?3 AND root_session=?4 AND subject=?5 AND body=?6
+             FROM server_introductions WHERE peer=?1 AND request=?2",
+                params![peer, request, bot, root, req.subject, req.body],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, bool>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(unavailable)?;
+        if let Some((message, status, same)) = existing {
+            return if same {
+                Ok(receipt(&message, &request, &status))
+            } else {
+                Err((
+                    "request_conflict",
+                    "Request ID already belongs to different contents",
+                ))
+            };
+        }
+        let allowed: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM server_allowances WHERE bot=? AND peer=?)",
+                params![bot, peer],
+                |r| r.get(0),
+            )
+            .map_err(unavailable)?;
+        let status = if allowed {
+            "allowed"
+        } else {
+            let pending: u32 = tx
+                .query_row(
+                    "SELECT count(*) FROM server_introductions WHERE peer=? AND status='pending'",
+                    [peer],
+                    |r| r.get(0),
+                )
+                .map_err(unavailable)?;
+            if pending >= 128 {
+                return Err(("inbox_full", "Too many requests awaiting a decision"));
+            }
+            "pending"
+        };
+        let message = Uuid::new_v4().to_string();
+        tx.execute("INSERT INTO server_introductions(message,peer,environment,request,bot,root_session,subject,body,created,status) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            params![message,peer,environment,request,bot,root,req.subject,req.body,now().map_err(unavailable)?,status]).map_err(unavailable)?;
+        tx.commit().map_err(unavailable)?;
+        Ok(receipt(&message, &request, status))
+    }
+
+    pub(crate) fn introductions(
+        &self,
+        bot: Option<Uuid>,
+        before: Option<i64>,
+        limit: u16,
+    ) -> Result<Value> {
+        let mut query = self.0.prepare("SELECT rowid,message,peer,environment,request,bot,root_session,subject,body,created,status FROM server_introductions
+            WHERE (?1 IS NULL OR bot=?1) AND (?2 IS NULL OR rowid<?2) ORDER BY rowid DESC LIMIT ?3")?;
+        let rows = query.query_map(params![bot.map(|b| b.to_string()),before,limit], |r| Ok(json!({
+            "cursor":r.get::<_,i64>(0)?, "messageId":r.get::<_,String>(1)?, "serverKey":r.get::<_,String>(2)?,
+            "environment":r.get::<_,String>(3)?, "requestId":r.get::<_,String>(4)?, "bot":r.get::<_,String>(5)?,
+            "rootSession":r.get::<_,String>(6)?, "subject":r.get::<_,String>(7)?, "body":r.get::<_,String>(8)?,
+            "createdAtUnix":r.get::<_,i64>(9)?, "status":r.get::<_,String>(10)?
+        })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(Value::Array(rows))
+    }
+
+    pub(crate) fn decide_introduction(
+        &mut self,
+        message_id: Uuid,
+        decision: Decision,
+    ) -> Result<Value> {
+        let message = message_id.to_string();
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (request, bot, peer, state): (String, String, String, String) = tx
+            .query_row(
+                "SELECT request,bot,peer,status FROM server_introductions WHERE message=?",
+                [&message],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?
+            .context("Unknown introduction message")?;
+        let status = decision.label();
+        if state != status {
+            ensure!(
+                state == "pending",
+                "This introduction already has a final decision"
+            );
+            if matches!(decision, Decision::Always) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO server_allowances(bot,peer) VALUES(?,?)",
+                    params![bot, peer],
+                )?;
+            }
+            tx.execute(
+                "UPDATE server_introductions SET status=? WHERE message=?",
+                params![status, message],
+            )?;
+        }
+        tx.commit()?;
+        Ok(receipt(&message, &request, status))
+    }
+
+    pub(crate) fn allowances(&self, bot: Uuid) -> Result<Value> {
+        let mut q = self
+            .0
+            .prepare("SELECT peer FROM server_allowances WHERE bot=? ORDER BY peer")?;
+        let keys = q
+            .query_map([bot.to_string()], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(json!({"bot":bot,"serverKeys":keys}))
+    }
+
+    pub(crate) fn set_allowance(&self, bot: Uuid, peer: &str, allowed: bool) -> Result<Value> {
+        let sql = if allowed {
+            "INSERT OR IGNORE INTO server_allowances(bot,peer) VALUES(?,?)"
+        } else {
+            "DELETE FROM server_allowances WHERE bot=? AND peer=?"
+        };
+        self.0.execute(sql, params![bot.to_string(), peer])?;
+        Ok(json!({"bot":bot,"serverKey":peer,"allowed":allowed}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_pending_inbox_allows_retries_and_reopens_after_a_decision() -> Result<()> {
+        let mut devices = Devices::open(None)?;
+        let mut request = Request {
+            request_id: Uuid::new_v4(),
+            bot: Uuid::new_v4(),
+            root_session: Uuid::new_v4(),
+            subject: "Review".into(),
+            body: String::new(),
+        };
+        let first = devices
+            .record_introduction("a", "origin", &request)
+            .unwrap();
+        let first_request = request.request_id;
+        for _ in 1..128 {
+            request.request_id = Uuid::new_v4();
+            devices
+                .record_introduction("a", "origin", &request)
+                .unwrap();
+        }
+        request.request_id = Uuid::new_v4();
+        assert_eq!(
+            devices
+                .record_introduction("a", "origin", &request)
+                .unwrap_err()
+                .0,
+            "inbox_full"
+        );
+        devices.record_introduction("b", "other", &request).unwrap();
+        request.request_id = first_request;
+        assert_eq!(
+            devices
+                .record_introduction("a", "renamed", &request)
+                .unwrap(),
+            first
+        );
+        devices.decide_introduction(
+            first["messageId"].as_str().unwrap().parse()?,
+            Decision::Deny,
+        )?;
+        request.request_id = Uuid::new_v4();
+        assert_eq!(
+            devices
+                .record_introduction("a", "origin", &request)
+                .unwrap()["status"],
+            "pending"
+        );
+        Ok(())
+    }
+}

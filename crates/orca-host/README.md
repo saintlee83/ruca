@@ -20,6 +20,34 @@ ruca-host revoke DEVICE_ID --identity-file host.db
 
 Revocation applies to future requests on existing connections as well as new connections. Run `cargo test -p orca-host` for the complete loopback pairing, restart, and revocation flow.
 
+## Paired server introductions
+
+Two ruca hosts can ask for an introduction to a bot registered on the receiving host. Start each host with its own private `--identity-file` and runtime pairing file. Privately exchange the runtime links and use `ruca environment add` on each side to save the other host. A saved SSH alias is honored. When a host restarts, update the saved environment's runtime link; the private identity file keeps its host key stable.
+
+On the sending host, choose an existing local chat and a bot UUID supplied by the receiving owner. Choose a request UUID and keep it for retries. The sender transmits the subject, optional body, chat UUID and target bot UUID. Chat history stays on its originating host.
+
+```sh
+ruca environment add reviewer --pairing-file /private/reviewer.link
+ruca-host --identity-file host.db introductions introduce --environment reviewer \
+  --root-session "$CHAT_UUID" --bot "$REVIEWER_BOT" --request-id "$REQUEST_UUID" \
+  --subject 'Review the design' --body 'Can we arrange a review?'
+```
+
+On the receiving host, save the sender's runtime link and inspect the inbox. Each request has a receiver-issued `messageId`, the verified sender's public key, the local environment name at receipt, and the request fields. The most recent 50 requests appear by default. Use `--bot` to filter and `--before CURSOR` to read older requests.
+
+```sh
+ruca environment add origin --pairing-file /private/origin.link
+ruca-host --identity-file host.db introductions list
+ruca-host --identity-file host.db introductions decide "$MESSAGE_ID" once
+ruca-host --identity-file host.db introductions allowances --bot "$REVIEWER_BOT"
+ruca-host --identity-file host.db introductions allow --bot "$REVIEWER_BOT" --environment origin
+ruca-host --identity-file host.db introductions disallow --bot "$REVIEWER_BOT" --server-key "$ORIGIN_PUBLIC_KEY"
+```
+
+`once` approves one card. `always` also authorizes future introductions to that bot from the same host key. `deny` rejects that card. `disallow` removes future approval, including after the environment is removed. Existing decisions remain in the receiving identity database. Removing the sender's environment also stops delivery. Retrying the original sender command with the same fields returns its current decision. Reusing its ID with changed fields fails. Each sender can have up to 128 pending requests.
+
+Each introduction travels over the existing encrypted runtime connection with an additional authenticated box bound to both stable keys, their direction, and the introduction protocol. Both owners must pin their peer, and the receiver must already own the target bot. The approval covers recording the introduction. Sending a provider prompt, delegating a task and reading remote chat content require separate workflows. The wire envelope is specific to this Rust implementation. Inbox and allowance management run locally on the receiving host.
+
 ## Mobile relay
 
 A host can publish an Orca v2 mobile invite carrying both its direct endpoint and its assigned relay cell. Initialize the persistent identity first and give the returned `relayHostId` to the trusted identity provider when requesting a host-control JWT.

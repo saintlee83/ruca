@@ -30,6 +30,17 @@ impl Offer {
         );
         Self::read(file)
     }
+    /// Reopen a saved runtime link and verify the host identity pinned at registration.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    pub fn read_environment(env: &orca_workspace::Environment) -> Result<Self> {
+        let offer = Self::read_file(&env.pairing_file)?;
+        anyhow::ensure!(
+            offer.pinned_host_key() == env.host_key,
+            "Saved host key does not match the access link"
+        );
+        Ok(offer)
+    }
+
     pub fn pinned_host_key(&self) -> String {
         STANDARD.encode(self.key)
     }

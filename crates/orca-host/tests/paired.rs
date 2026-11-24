@@ -1363,3 +1363,6 @@ mod worktree_metadata;
 #[cfg(unix)]
 #[path = "paired/terminal_reconnect.rs"]
 mod terminal_reconnect;
+
+#[path = "paired/introductions.rs"]
+mod introductions;

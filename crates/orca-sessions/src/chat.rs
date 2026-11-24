@@ -264,7 +264,7 @@ impl Chats {
             .map(|r| r.map_err(db_err))
             .collect()
     }
-    fn info(&self, id: Uuid) -> io::Result<Conversation> {
+    pub fn info(&self, id: Uuid) -> io::Result<Conversation> {
         self.db
             .query_row(
                 "SELECT id,cwd,chats.provider,created,title,format,source_id,provider_id,(SELECT lineage FROM chat_import_lineage WHERE chat=chats.id),

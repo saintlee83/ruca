@@ -415,11 +415,7 @@ async fn run(cli: Cli) -> Result<bool> {
             .environments()?
             .remove(name)
             .ok_or_else(|| anyhow::anyhow!("Unknown environment"))?;
-        let offer = Offer::read_file(&env.pairing_file)?;
-        anyhow::ensure!(
-            offer.pinned_host_key() == env.host_key,
-            "Saved host key does not match the access link"
-        );
+        let offer = Offer::read_environment(&env)?;
         cli.ssh = env.ssh;
         Some(offer)
     } else {

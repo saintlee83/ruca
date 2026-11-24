@@ -124,7 +124,7 @@ impl Chats {
         Ok(id)
     }
 
-    pub(super) fn bot(&self, id: Uuid) -> io::Result<Bot> {
+    pub fn bot(&self, id: Uuid) -> io::Result<Bot> {
         let (cwd, provider, role): (Vec<u8>, String, String) = self
             .db
             .query_row(
