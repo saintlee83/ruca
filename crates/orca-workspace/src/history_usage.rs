@@ -28,7 +28,7 @@ fn link(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use cap_std::fs::MetadataExt;
-        return meta.file_attributes() & 0x400 != 0;
+        meta.file_attributes() & 0x400 != 0
     }
     #[cfg(unix)]
     meta.is_symlink()
