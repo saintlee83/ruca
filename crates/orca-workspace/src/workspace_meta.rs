@@ -5,6 +5,8 @@ use std::{collections::BTreeMap, io, path::PathBuf};
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Metadata {
+    #[serde(skip)]
+    pub instance_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<PathBuf>,
     pub name: Option<String>,

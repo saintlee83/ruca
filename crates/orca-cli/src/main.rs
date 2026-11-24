@@ -422,6 +422,11 @@ enum Worktree {
         #[arg(long, default_value = "active")]
         worktree: PathBuf,
     },
+    /// Show instance-bound Git lineage in the runtime response format.
+    LineageList {
+        #[arg(long)]
+        repo: PathBuf,
+    },
     /// Show explicit parent-child links for a registered project.
     Lineage {
         #[arg(long)]
@@ -1187,6 +1192,22 @@ fn run(cli: Cli) -> io::Result<i32> {
                 [serde_json::to_string_pretty(&data)?],
             )?;
         }
+        Command::Worktree(Worktree::LineageList { repo }) => {
+            let p = store.get(&repo)?;
+            let visible = store
+                .workspaces(&p, false)?
+                .into_iter()
+                .map(|w| w.path)
+                .collect();
+            let result =
+                store.lineage_list(&std::collections::BTreeMap::from([(p.path, visible)]))?;
+            print(
+                cli.json,
+                "worktreeLineage",
+                &result,
+                [serde_json::to_string_pretty(&result)?],
+            )?;
+        }
         Command::Worktree(Worktree::Lineage { repo }) => {
             let rows = store.lineage(&store.get(&repo)?)?;
             print(
@@ -1321,6 +1342,7 @@ fn run(cli: Cli) -> io::Result<i32> {
                 Worktree::Metadata { .. }
                 | Worktree::PrepareBase { .. }
                 | Worktree::Ps { .. }
+                | Worktree::LineageList { .. }
                 | Worktree::Lineage { .. }
                 | Worktree::SetParent { .. }
                 | Worktree::Remove { .. }

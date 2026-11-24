@@ -197,3 +197,101 @@ async fn paired_worktrees_show_owner_metadata_and_only_active_lineage() -> Resul
     assert_eq!(detect().await?["error"]["code"], "permission_denied");
     Ok(())
 }
+
+#[tokio::test]
+async fn paired_lineage_returns_only_edges_with_two_active_approved_instances() -> Result<()> {
+    let temp = tempdir()?;
+    let home = temp.path().join("profile");
+    let repo = temp.path().join("repo");
+    fs::create_dir(&home)?;
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-b", "main"])?;
+    git(&repo, &["commit", "--allow-empty", "-m", "fixture"])?;
+    for name in ["public", "private"] {
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                name,
+                temp.path().join(name).to_str().unwrap(),
+            ],
+        )?;
+    }
+    let store = Store::new(home.clone());
+    let p = store.add(&repo)?;
+    let rows = store.workspaces(&p, false)?;
+    let path = |s: &str| {
+        &rows
+            .iter()
+            .find(|w| w.branch.as_deref() == Some(s))
+            .unwrap()
+            .path
+    };
+    store.set_parent(&p, path("public"), Some(path("main")))?;
+    store.set_parent(&p, path("private"), Some(path("main")))?;
+    let link = home.join("runtime.link");
+    let mobile = home.join("mobile.link");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &link,
+        Some(&mobile),
+        false,
+        &[
+            ("--share-worktree-lineage", path("main")),
+            ("--share-worktree-lineage", path("public")),
+        ],
+    )?;
+    let ask = || {
+        inspect(
+            Offer::read_file(&link).unwrap(),
+            RuntimeRequest::WorktreeLineageList,
+        )
+    };
+    let value = ask().await?;
+    let report = &value["result"];
+    let lineage = report["lineage"].as_object().unwrap();
+    assert_eq!(lineage.len(), 1);
+    assert_eq!(report["workspaceLineage"].as_object().unwrap().len(), 1);
+    assert!(!value.to_string().contains("private"));
+    assert!(report["crossStoreLineage"].as_object().unwrap().is_empty());
+    let (id, row) = lineage.iter().next().unwrap();
+    let mut peer = super::peer::Peer::open(&link).await?;
+    let owner = peer
+        .call("worktree.show", serde_json::json!({"worktree":id}))
+        .await?;
+    assert_eq!(
+        owner["result"]["worktree"]["instanceId"],
+        row["worktreeInstanceId"]
+    );
+    let invalid = peer
+        .call(
+            "worktree.lineageList",
+            serde_json::json!({"repo":p.runtime_id()}),
+        )
+        .await?;
+    assert_eq!(invalid["error"]["code"], "invalid_params");
+    let phone = orca_transport::offer::ParsedOffer::read_for(fs::File::open(&mobile)?, "mobile")?;
+    let mut phone = super::peer::Peer::authenticate(phone, false).await?;
+    assert_eq!(
+        phone
+            .call("worktree.lineageList", serde_json::json!({}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    store.set_archived(&p, path("public"), true)?;
+    assert!(
+        ask().await?["result"]["lineage"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    store.set_archived(&p, path("public"), false)?;
+    assert_eq!(&ask().await?["result"], report);
+    store.remove(&repo)?;
+    store.add(&repo)?;
+    assert_eq!(ask().await?["error"]["code"], "permission_denied");
+    Ok(())
+}

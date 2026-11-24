@@ -89,6 +89,9 @@ impl ActiveWorktrees {
 
     fn row(&self, repo: &str, project: &Project, w: &Workspace, m: &Metadata) -> Value {
         let mut row = worktree_row(repo, project, w);
+        if let Some(id) = &m.instance_id {
+            row["instanceId"] = json!(id);
+        }
         if let Some(name) = &m.name {
             row["displayName"] = json!(name);
         }

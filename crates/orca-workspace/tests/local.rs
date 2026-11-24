@@ -464,3 +464,103 @@ fn retired_names_distinguish_physical_namespaces_that_differ_only_by_case() -> i
     }
     Ok(())
 }
+
+#[test]
+fn lineage_records_bind_checkout_instances_and_keep_legacy_paths_until_reconfirmed()
+-> io::Result<()> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let tmp = tempdir()?;
+    let root = canonical_path(tmp.path())?;
+    let repo = root.join("repo");
+    let child = root.join("child");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "fixture"]);
+    git(
+        &repo,
+        &["worktree", "add", "-b", "child", child.to_str().unwrap()],
+    );
+    let profile = root.join("profile");
+    let store = Store::new(profile.clone());
+    let p = store.add(&repo)?;
+    let selected = BTreeMap::from([(repo.clone(), BTreeSet::from([repo.clone(), child.clone()]))]);
+    store.set_parent(&p, &child, Some(&repo))?;
+    let initial = store.lineage_list(&selected)?;
+    let cid = format!("{}::{}", p.runtime_id(), child.display());
+    let ckey = format!("worktree:{cid}");
+    let row = &initial["lineage"][&cid];
+    let core = &initial["workspaceLineage"][&ckey];
+    assert_eq!(core["childInstanceId"], row["worktreeInstanceId"]);
+    assert_eq!(core["parentInstanceId"], row["parentWorktreeInstanceId"]);
+    assert_eq!(core["createdAt"], row["createdAt"]);
+    assert!(row["createdAt"].as_u64().unwrap() > 0);
+    assert_eq!(
+        row["capture"],
+        serde_json::json!({"source":"explicit-cli-flag","confidence":"explicit"})
+    );
+    store.set_parent(&p, &child, Some(&repo))?;
+    assert_eq!(
+        initial,
+        Store::new(profile.clone()).lineage_list(&selected)?
+    );
+    store.set_archived(&p, &child, true)?;
+    assert!(
+        store.lineage_list(&selected)?["lineage"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    store.set_archived(&p, &child, false)?;
+    assert_eq!(store.lineage_list(&selected)?, initial);
+
+    // Simulate the old catalog: only the child's selected parent path was recorded.
+    let path = profile.join("projects.json");
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    old.as_object_mut().unwrap().remove("worktree_lineage");
+    fs::write(&path, serde_json::to_vec(&old)?)?;
+    assert_eq!(store.lineage(&p)?.get(&child), Some(&repo));
+    assert!(
+        store.lineage_list(&selected)?["lineage"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    store.set_parent(&p, &child, Some(&repo))?;
+    let confirmed = store.lineage_list(&selected)?;
+    let old_parent = confirmed["lineage"][&cid]["parentWorktreeInstanceId"].clone();
+    let old_child = confirmed["lineage"][&cid]["worktreeInstanceId"].clone();
+    assert_ne!(old_child, row["worktreeInstanceId"]);
+    git(&repo, &["worktree", "remove", child.to_str().unwrap()]);
+    git(
+        &repo,
+        &["worktree", "add", child.to_str().unwrap(), "child"],
+    );
+    assert!(
+        store.lineage_list(&selected)?["lineage"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(store.lineage(&p)?.is_empty());
+    store.set_parent(&p, &child, Some(&repo))?;
+    let new = store.lineage_list(&selected)?;
+    assert_ne!(new["lineage"][&cid]["worktreeInstanceId"], old_child);
+    assert_eq!(new["lineage"][&cid]["parentWorktreeInstanceId"], old_parent);
+    store.set_parent(&p, &child, None)?;
+    assert!(
+        store.lineage_list(&selected)?["lineage"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    assert_ne!(
+        Store::new(root.join("other-profile")).lineage_store_id()?,
+        store.lineage_store_id()?
+    );
+    store.remove(&repo)?;
+    store.add(&repo)?;
+    let last = store.lineage_list(&selected)?;
+    assert!(last["lineage"].as_object().unwrap().is_empty());
+    assert_eq!(initial["installationId"], last["installationId"]);
+    Ok(())
+}

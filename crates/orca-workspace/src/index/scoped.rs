@@ -25,7 +25,7 @@ pub(crate) fn normalized(value: &str) -> Option<String> {
     .then(|| value.to_owned())
 }
 
-fn root(path: &Path) -> io::Result<Dir> {
+pub(crate) fn root(path: &Path) -> io::Result<Dir> {
     let volume = path
         .ancestors()
         .last()

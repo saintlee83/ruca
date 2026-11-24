@@ -113,6 +113,10 @@ struct Catalog {
     references: BTreeMap<PathBuf, BTreeMap<PathBuf, Vec<references::Reference>>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     metadata: BTreeMap<PathBuf, BTreeMap<PathBuf, workspace_meta::Metadata>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    worktree_lineage: BTreeMap<PathBuf, lineage::Registry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lineage_store_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selected: Option<(PathBuf, PathBuf)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -151,6 +155,7 @@ impl Catalog {
         self.repo_settings.remove(&project.path);
         self.references.remove(&project.path);
         self.metadata.remove(&project.path);
+        self.worktree_lineage.remove(&project.path);
         if self
             .selected
             .as_ref()
@@ -453,6 +458,12 @@ impl Store {
         let mut catalog = self.catalog()?;
         let (active, hidden) = Self::partition_catalog_workspaces(&catalog, project)?;
         let mut metadata = catalog.metadata.remove(&project.path).unwrap_or_default();
+        let bindings = catalog.worktree_lineage.get(&project.path).map(|registry| {
+            (
+                registry,
+                registry.current_ids(&project.path, active.iter().chain(&hidden).map(|w| &w.path)),
+            )
+        });
         Ok(active
             .into_iter()
             .map(|w| (w, false))
@@ -463,7 +474,10 @@ impl Store {
                     .map(|w| (w, true)),
             )
             .map(|(w, hidden)| {
-                let annotation = metadata.remove(&w.path).unwrap_or_default();
+                let mut annotation = metadata.remove(&w.path).unwrap_or_default();
+                if let Some((registry, ids)) = &bindings {
+                    registry.annotate(ids, &w.path, &mut annotation);
+                }
                 (w, annotation, hidden)
             })
             .collect())

@@ -31,6 +31,7 @@ mod shells;
 mod ssh_targets;
 mod terminal_stream;
 mod terminals;
+mod worktree_lineage;
 mod worktree_ps;
 use devices::{Devices, random_token};
 
@@ -187,6 +188,9 @@ struct Args {
     /// Share generated managed worktree names already reserved in this project.
     #[arg(long, value_name = "PROJECT")]
     share_retired_worktree_names: Vec<PathBuf>,
+    /// Share verified parent-child links only when both active Git checkouts are selected.
+    #[arg(long, value_name = "WORKTREE")]
+    share_worktree_lineage: Vec<PathBuf>,
     /// Permit listing the physically nested Git checkouts under this linked worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_worktree_removal_preview: Vec<PathBuf>,
@@ -528,6 +532,7 @@ struct Host {
     removal_previews: nested_worktrees::Previews,
     detected_worktrees: repo_settings::Grants,
     retired_worktrees: repo_settings::Grants,
+    worktree_lineage: worktree_lineage::Grants,
     memory: Option<Mutex<memory::Memory>>,
     worktree_memory: Option<memory::Worktrees>,
     share_host_targets: bool,
@@ -1621,6 +1626,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .nested_projects
                         .query(&worker.store, &method, &params);
                 }
+                if method == "worktree.lineageList" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.worktree_lineage.list(&worker.store, &params);
+                }
                 if method == "worktree.listRetiredNames" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -2560,6 +2571,8 @@ async fn serve_host(
     .await?;
     let port_scans = ports::Grants::open(&store, &args.share_ports, credentials)?;
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
+    let worktree_lineage =
+        worktree_lineage::Grants::open(&store, &args.share_worktree_lineage, credentials)?;
     let retired_worktrees =
         repo_settings::Grants::open(&store, &args.share_retired_worktree_names, credentials)?;
     let detected_worktrees =
@@ -2850,6 +2863,7 @@ async fn serve_host(
         removal_previews,
         detected_worktrees,
         retired_worktrees,
+        worktree_lineage,
         share_references: args.share_references,
         share_reference_origins: args.share_reference_origins,
         persistent_identity: args.identity_file.is_some(),

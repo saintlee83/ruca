@@ -1,6 +1,9 @@
+mod records;
 use crate::{
     Catalog, Project, ProjectKind, Store, Workspace, git, invalid, project_index, workspaces,
 };
+pub use records::Checkout;
+pub(crate) use records::Registry;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -31,17 +34,14 @@ pub struct NestedCheckout {
 }
 impl Store {
     pub fn lineage(&self, project: &Project) -> io::Result<BTreeMap<PathBuf, PathBuf>> {
-        let c = self.catalog()?;
-        let present: BTreeSet<_> = workspaces(project)?.into_iter().map(|w| w.path).collect();
-        Ok(c.metadata
-            .get(&project.path)
+        let rows = self.listed_workspace_metadata(project, true)?;
+        let present: BTreeSet<_> = rows.iter().map(|(w, _, _)| w.path.clone()).collect();
+        Ok(rows
             .into_iter()
-            .flatten()
-            .filter_map(|(path, v)| {
-                v.parent
-                    .as_ref()
-                    .filter(|p| present.contains(*p) && present.contains(path))
-                    .map(|p| (path.clone(), p.clone()))
+            .filter_map(|(w, m, _)| {
+                m.parent
+                    .filter(|p| present.contains(p))
+                    .map(|p| (w.path, p))
             })
             .collect())
     }
@@ -57,15 +57,27 @@ impl Store {
                 if !rows.iter().any(|w| w.path == parent) {
                     return Err(invalid("Parent must belong to the same project"));
                 }
+                let registry = c.worktree_lineage.get(&p.path);
+                let ids = registry
+                    .map(|r| r.current_ids(&p.path, rows.iter().map(|w| &w.path)))
+                    .unwrap_or_default();
                 let mut seen = BTreeSet::from([child]);
                 let mut cursor = Some(parent);
                 while let Some(path) = cursor {
                     if !seen.insert(path) {
                         return Err(invalid("Worktree parent would create a cycle"));
                     }
-                    cursor = metadata.get(path).and_then(|m| m.parent.as_deref());
+                    let raw = metadata.get(path).and_then(|m| m.parent.as_deref());
+                    cursor = match registry {
+                        Some(r) => r.parent(&ids, path, raw),
+                        None => raw,
+                    };
                 }
             }
+            c.worktree_lineage
+                .entry(p.path.clone())
+                .or_default()
+                .set(&p.path, child, parent)?;
             metadata.entry(child.to_owned()).or_default().parent = parent.map(Path::to_owned);
             Ok(())
         })
@@ -81,14 +93,22 @@ impl Store {
             .find(|w| w.path == path)
             .ok_or_else(|| invalid("Unknown worktree"))?
             .clone();
+        let registry = c.worktree_lineage.get(&p.path);
+        let ids = registry
+            .map(|r| r.current_ids(&p.path, rows.iter().map(|w| &w.path)))
+            .unwrap_or_default();
         let children: Vec<_> = rows
             .iter()
             .filter(|w| {
-                c.metadata
+                let raw = c
+                    .metadata
                     .get(&p.path)
                     .and_then(|m| m.get(&w.path))
-                    .and_then(|m| m.parent.as_deref())
-                    == Some(path)
+                    .and_then(|m| m.parent.as_deref());
+                (match registry {
+                    Some(r) => r.parent(&ids, &w.path, raw),
+                    None => raw,
+                }) == Some(path)
             })
             .map(|w| w.path.clone())
             .collect();
@@ -222,6 +242,9 @@ impl Store {
             )?;
             if let Some(entries) = c.metadata.get_mut(&p.path) {
                 entries.remove(path);
+            }
+            if let Some(registry) = c.worktree_lineage.get_mut(&p.path) {
+                registry.forget(path);
             }
             if let Some(entries) = c.references.get_mut(&p.path) {
                 entries.remove(path);
