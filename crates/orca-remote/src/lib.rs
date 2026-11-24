@@ -120,6 +120,12 @@ pub enum GitOperation {
         all: bool,
         token: Option<String>,
     },
+    Diff {
+        path: String,
+        staged: bool,
+        compare_against_head: bool,
+        old_path: Option<String>,
+    },
     BranchDiff {
         merge_base: String,
         head: String,
@@ -192,6 +198,22 @@ impl GitOperation {
                     p["historyToken"] = v.into();
                 }
                 "git.history"
+            }
+            Self::Diff {
+                path,
+                staged,
+                compare_against_head,
+                old_path,
+            } => {
+                p["filePath"] = path.into();
+                p["staged"] = staged.into();
+                if compare_against_head {
+                    p["compareAgainstHead"] = true.into();
+                }
+                if let Some(old_path) = old_path {
+                    p["oldPath"] = old_path.into();
+                }
+                "git.diff"
             }
             Self::BranchDiff {
                 merge_base,

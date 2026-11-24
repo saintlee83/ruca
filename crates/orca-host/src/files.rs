@@ -2,9 +2,11 @@
 use crate::shares::{DENIED, Fault, INVALID, Shares};
 mod create;
 mod edit;
+mod git_diff;
 pub(crate) use create::is_create;
 pub(crate) use edit::validate_edits;
 use edit::{disk_signature, git_admin, replace, valid_edit_name};
+pub(crate) use git_diff::read_diff_file;
 
 #[cfg(unix)]
 use cap_fs_ext::OpenOptionsSyncExt;
@@ -89,20 +91,7 @@ impl Shares {
             if creating {
                 create::reject_reparse(&child)?;
             }
-            let nested_checkout = match child.symlink_metadata(".git") {
-                Ok(_) => true,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-                Err(_) => return Err(DENIED),
-            };
-            let blocked_dir = if blocked.is_empty() && protected.is_empty() {
-                false
-            } else {
-                let id = dir_id(&child)?;
-                blocked.contains(&id) || protected.contains(&id)
-            };
-            if nested_checkout || private_stage(&child)? || git_admin(&child)? || blocked_dir {
-                return Err(DENIED);
-            }
+            check_child(&child, blocked, protected)?;
             Ok(child)
         };
         let (leaf, parents) = parts.split_last().unwrap_or((&"", &[]));
@@ -186,6 +175,24 @@ impl Shares {
     }
 }
 
+fn check_child(child: &Dir, blocked: &[Handle], protected: &[Handle]) -> Result<(), Fault> {
+    let nested_checkout = match child.symlink_metadata(".git") {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return Err(DENIED),
+    };
+    let blocked_dir = if blocked.is_empty() && protected.is_empty() {
+        false
+    } else {
+        let id = dir_id(child)?;
+        blocked.contains(&id) || protected.contains(&id)
+    };
+    if nested_checkout || private_stage(child)? || git_admin(child)? || blocked_dir {
+        return Err(DENIED);
+    }
+    Ok(())
+}
+
 fn dir_id(dir: &Dir) -> Result<Handle, Fault> {
     Handle::from_file(dir.try_clone().map_err(|_| UNREADABLE)?.into_std_file())
         .map_err(|_| UNREADABLE)
@@ -242,7 +249,7 @@ fn safe_component(name: &str) -> bool {
         && !name.ends_with(['.', ' '])
         && !name.contains(['/', '\\', ':', '\0'])
 }
-fn binary_extension(name: &str) -> bool {
+pub(crate) fn binary_extension(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(stem, ext)| {
         !stem.is_empty()
             && matches!(

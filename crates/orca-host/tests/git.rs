@@ -19,11 +19,22 @@ impl Drop for Host {
     }
 }
 fn start(profile: &Path, root: &Path, link: &Path, mobile: &Path) -> Result<Host> {
+    start_with(profile, root, link, mobile, &["--share-git"])
+}
+fn start_with(
+    profile: &Path,
+    root: &Path,
+    link: &Path,
+    mobile: &Path,
+    grants: &[&str],
+) -> Result<Host> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_orca-host"));
+    for grant in grants {
+        command.arg(grant).arg(root);
+    }
     let mut child = Host(
-        Command::new(env!("CARGO_BIN_EXE_orca-host"))
+        command
             .env("ORCA_RUST_HOME", profile)
-            .arg("--share-git")
-            .arg(root)
             .arg("--pairing-file")
             .arg(link)
             .arg("--mobile-pairing-file")
@@ -323,10 +334,20 @@ async fn shared_git_reads_status_history_blobs_and_authorization_from_an_actual_
         "orca://pair?code={}",
         URL_SAFE_NO_PAD.encode(hint.to_string())
     );
-    assert_eq!(
-        inspect(Offer::read(forged.as_bytes())?, request(&wt, Op::Branches)).await?["error"]["code"],
-        "permission_denied"
-    );
+    for op in [
+        Op::Branches,
+        Op::Diff {
+            path: "doc".into(),
+            staged: true,
+            compare_against_head: false,
+            old_path: None,
+        },
+    ] {
+        assert_eq!(
+            inspect(Offer::read(forged.as_bytes())?, request(&wt, op)).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
     store.set_archived(&project, &wt, true)?;
     assert_eq!(
         read(Op::Branches).await?["error"]["code"],
@@ -538,5 +559,211 @@ async fn ignored_path_scope_and_upstream_policy_match_local_git() -> Result<()> 
         .await?;
         assert_eq!(out["ok"], false);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn path_diff_compares_head_index_and_constrained_worktree_under_separate_grants() -> Result<()>
+{
+    let tmp = tempdir()?;
+    let profile = tmp.path().join("profile");
+    let repo = tmp.path().join("repo");
+    let wt = tmp.path().join("topic");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-q", "-b", "main"])?;
+    git(&repo, &["config", "user.name", "Fixture"])?;
+    git(&repo, &["config", "user.email", "fixture@example.invalid"])?;
+    git(&repo, &["config", "core.autocrlf", "false"])?;
+    fs::write(repo.join("doc"), "HEAD 내용\n")?;
+    fs::write(repo.join("before"), "old name")?;
+    fs::write(repo.join("removed-index"), "HEAD fallback")?;
+    fs::write(repo.join("conflict"), "conflict base")?;
+    fs::write(repo.join("binary"), [1, 0, 2])?;
+    fs::write(
+        repo.join(".gitattributes"),
+        "doc diff=custom filter=custom\n",
+    )?;
+    git(&repo, &["add", "."])?;
+    git(&repo, &["commit", "-qm", "initial"])?;
+    let store = Store::new(profile.clone());
+    let project = store.add(&repo)?;
+    store.create_worktree(&project, "topic", Some(&wt))?;
+    git(&wt, &["mv", "before", "after"])?;
+    fs::write(wt.join("after"), "new staged name")?;
+    fs::write(wt.join("doc"), "index 内容\n")?;
+    git(&wt, &["add", "doc", "after"])?;
+    git(&wt, &["rm", "--cached", "removed-index"])?;
+    fs::write(wt.join("doc"), "working 未提交\n")?;
+    fs::write(wt.join("removed-index"), "still in working tree")?;
+    {
+        let local = git2::Repository::open(&wt)?;
+        let mut index = local.index()?;
+        let path = Path::new("conflict");
+        let mut entry = index.get_path(path, 0).unwrap();
+        index.remove(path, 0)?;
+        for stage in 1..=3 {
+            entry.flags = (entry.flags & !0x3000) | (stage << 12);
+            index.add(&entry)?;
+        }
+        index.write()?;
+    }
+    fs::write(wt.join("conflict"), "conflict markers")?;
+    fs::write(wt.join("-untracked file"), "working only")?;
+    fs::write(wt.join("large"), vec![b'x'; 256 * 1024 + 1])?;
+    fs::write(wt.join("invalid-utf8"), [0xff, 0xfe])?;
+    fs::write(wt.join("document.pdf"), "%PDF-1.7")?;
+    fs::write(wt.join("many-lines"), format!("🌊{}", "\n".repeat(120_000)))?;
+    fs::write(wt.join("escaped"), vec![1; 256 * 1024])?;
+    fs::remove_file(wt.join("binary"))?;
+    let private = wt.join("nested");
+    fs::create_dir(&private)?;
+    fs::write(private.join("doc"), "hidden contents")?;
+    store.add_as(&private, ProjectKind::Folder)?;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&private, wt.join("alias"))?;
+        std::os::unix::fs::symlink(private.join("doc"), wt.join("link"))?;
+        // Git must never run a user-configured textconv or checkout command.
+        let marker = tmp.path().join("external.called");
+        let command = format!("touch '{}'; cat", marker.display());
+        git(&repo, &["config", "diff.custom.textconv", &command])?;
+        git(&repo, &["config", "filter.custom.smudge", &command])?;
+    }
+    let request = |worktree: &Path, path: &str, staged, compare_against_head, old: Option<&str>| {
+        RuntimeRequest::Git {
+            worktree: worktree.to_str().unwrap().into(),
+            operation: Op::Diff {
+                path: path.into(),
+                staged,
+                compare_against_head,
+                old_path: old.map(str::to_owned),
+            },
+        }
+    };
+    let text = |original: &str, modified: &str| json!({"kind":"text","originalContent":original,"modifiedContent":modified,"originalIsBinary":false,"modifiedIsBinary":false});
+    for (i, grants) in [
+        vec!["--share-git"],
+        vec!["--share-files"],
+        vec!["--share-git", "--edit-files"],
+        vec!["--share-git", "--share-files"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let link = profile.join(format!("runtime-{i}"));
+        let mobile = profile.join(format!("mobile-{i}"));
+        let _host = start_with(&profile, &wt, &link, &mobile, grants)?;
+        let read = |path: &str, staged, head, old: Option<&str>| {
+            inspect(
+                Offer::read_file(&link).unwrap(),
+                request(&wt, path, staged, head, old),
+            )
+        };
+        let staged = read("doc", true, false, None).await?;
+        let working = read("doc", false, false, None).await?;
+        if !grants.contains(&"--share-git") {
+            assert_eq!(staged["error"]["code"], "permission_denied");
+            assert_eq!(working["error"]["code"], "permission_denied");
+            continue;
+        }
+        assert_eq!(
+            staged["result"],
+            text("HEAD 내용\n", "index 内容\n"),
+            "{staged}"
+        );
+        assert_eq!(
+            read("after", true, false, Some("before")).await?["result"],
+            text("old name", "new staged name")
+        );
+        if grants.len() == 1 {
+            assert_eq!(working["error"]["code"], "permission_denied");
+            continue;
+        }
+        assert_eq!(
+            working["result"],
+            text("index 内容\n", "working 未提交\n"),
+            "{working}"
+        );
+        assert_eq!(
+            read("doc", false, true, None).await?["result"],
+            text("HEAD 내용\n", "working 未提交\n")
+        );
+        assert_eq!(
+            read("removed-index", false, false, None).await?["result"],
+            text("HEAD fallback", "still in working tree")
+        );
+        assert_eq!(
+            read("removed-index", true, false, None).await?["result"],
+            text("HEAD fallback", "")
+        );
+        assert_eq!(
+            read("-untracked file", false, false, None).await?["result"],
+            text("", "working only")
+        );
+        assert_eq!(
+            read("conflict", false, false, None).await?["result"],
+            text("", "conflict markers")
+        );
+        assert_eq!(
+            read("conflict", false, true, None).await?["result"],
+            text("conflict base", "conflict markers")
+        );
+        let deleted = read("binary", false, false, None).await?;
+        assert_eq!(deleted["result"]["modifiedDeleted"], true, "{deleted}");
+        let huge = read("large", false, false, None).await?;
+        assert_eq!(huge["result"]["tooLarge"], true);
+        assert!(huge["result"].get("modifiedDeleted").is_none());
+        assert_eq!(
+            read("invalid-utf8", false, false, None).await?["result"]["modifiedIsBinary"],
+            true
+        );
+        let media = read("document.pdf", false, false, None).await?;
+        assert_eq!(media["result"]["modifiedIsBinary"], true);
+        assert_eq!(media["result"]["modifiedContent"], "");
+        let line_limit = read("many-lines", false, false, None).await?;
+        let limit = &line_limit["result"]["largeDiffRenderLimit"];
+        assert_eq!(
+            limit["lineCounts"],
+            json!({"original":0, "modified":120001})
+        );
+        assert_eq!(limit["lineCountsAreMinimum"]["modified"], true);
+        assert_eq!(limit["characterCount"], 120002);
+        assert_eq!(line_limit["result"]["modifiedContent"], "");
+        assert_eq!(
+            read("escaped", false, false, None).await?["error"]["code"],
+            "diff_too_large"
+        );
+        for path in [
+            "nested/doc",
+            "../repo/doc",
+            "doc:stream",
+            ".git/config",
+            "prn.txt",
+            ".orca-create-stage-part/payload",
+        ] {
+            let reply = read(path, false, false, None).await?;
+            assert_eq!(reply["ok"], false, "{path}: {reply}");
+            assert!(!reply.to_string().contains("hidden contents"));
+        }
+        #[cfg(unix)]
+        for path in ["alias/doc", "link"] {
+            let reply = read(path, false, false, None).await?;
+            assert_eq!(reply["ok"], false, "{reply}");
+        }
+        let other = inspect(
+            Offer::read_file(&link)?,
+            request(&repo, "doc", true, false, None),
+        )
+        .await?;
+        assert_eq!(other["error"]["code"], "permission_denied");
+        store.set_archived(&project, &wt, true)?;
+        assert_eq!(
+            read("doc", false, false, None).await?["error"]["code"],
+            "permission_denied"
+        );
+        store.set_archived(&project, &wt, false)?;
+    }
+    #[cfg(unix)]
+    assert!(!tmp.path().join("external.called").exists());
     Ok(())
 }

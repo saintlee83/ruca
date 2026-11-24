@@ -106,6 +106,19 @@ enum Action {
         #[arg(long)]
         token: Option<String>,
     },
+    /// Compare index to working file, HEAD to working file, or HEAD to index.
+    GitDiff {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long, allow_hyphen_values = true)]
+        path: String,
+        #[arg(long, conflicts_with = "compare_against_head")]
+        staged: bool,
+        #[arg(long)]
+        compare_against_head: bool,
+        #[arg(long, requires = "staged", allow_hyphen_values = true)]
+        old_path: Option<String>,
+    },
     /// Read a file on both sides of a pinned branch comparison.
     GitBranchDiff {
         #[arg(long)]
@@ -391,6 +404,21 @@ async fn run(cli: Cli) -> Result<bool> {
                 refs,
                 all,
                 token,
+            },
+        },
+        Action::GitDiff {
+            worktree,
+            path,
+            staged,
+            compare_against_head,
+            old_path,
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::Diff {
+                path,
+                staged,
+                compare_against_head,
+                old_path,
             },
         },
         Action::GitBranchDiff {

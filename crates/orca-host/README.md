@@ -125,10 +125,10 @@ Use `id:` or `path:` to distinguish entries with the same name. The worktree com
 
 ## Inspect a Git worktree
 
-Start the host with `--share-git WORKTREE` for each registered active Git worktree that a runtime client may inspect. This grants access to **the repository’s entire local object database**, including history from other branches, plus the selected working tree’s status. A separate worktree requires its own grant to inspect its status. Direct and OpenSSH runtime clients share the same RPCs.
+Start the host with `--share-git WORKTREE` for each registered active Git worktree that a runtime client may inspect. This grants access to **the repository’s entire local object database**, including history from other branches, plus the selected worktree’s index and status. To read working file contents through `git.diff`, also grant `--share-files WORKTREE` or `--edit-files WORKTREE` on the same worktree. A separate worktree requires its own grant to inspect its status. Direct and OpenSSH runtime clients share the same RPCs.
 
 ```sh
-orca-host --pairing-file /private/git.link --share-git /projects/example
+orca-host --pairing-file /private/git.link --share-git /projects/example --share-files /projects/example
 orca-remote git-status --worktree /projects/example --pairing-file /private/git.link
 orca-remote git-upstream-status --worktree /projects/example --push-remote origin --push-branch main --pairing-file /private/git.link
 orca-remote git-check-ignored --worktree /projects/example --path target/cache.bin --path src/main.rs --pairing-file /private/git.link
@@ -137,6 +137,9 @@ orca-remote git-branches --worktree /projects/example --pairing-file /private/gi
 orca-remote git-refs --worktree /projects/example --query origin --pairing-file /private/git.link
 orca-remote git-branch-compare --worktree /projects/example --base-ref origin/main --pairing-file /private/git.link
 orca-remote git-commit-compare --worktree /projects/example --commit "$commit" --pairing-file /private/git.link
+orca-remote git-diff --worktree /projects/example --path src/main.rs --pairing-file /private/git.link
+orca-remote git-diff --worktree /projects/example --path src/main.rs --compare-against-head --pairing-file /private/git.link
+orca-remote git-diff --worktree /projects/example --path src/new.rs --old-path src/old.rs --staged --pairing-file /private/git.link
 orca-remote git-branch-diff --worktree /projects/example --merge-base "$merge_base" --head "$head_oid" \
     --path src/main.rs --pairing-file /private/git.link
 orca-remote git-commit-diff --worktree /projects/example --commit "$commit" --parent "$parent" \
@@ -153,9 +156,12 @@ orca-remote git-blame --worktree /projects/example --path src/main.rs --pairing-
 | `git.localBranches` | Returns the current branch, local names and commit times in epoch milliseconds. The current branch is listed first. The optional map of other worktree paths is omitted. Up to 1,000 refs. |
 | `git.refs` | Searches branch, remote-tracking and tag names case-insensitively. Returns the full ref, short name, category and peeled commit. Symbolic refs and tags pointing at non-commit objects are omitted. The host examines up to 1,000 refs and omits private checkout paths. |
 | `git.branchCompare`, `git.commitCompare` | Returns merge base, ahead/behind counts and changed paths for a branch, or changes against a commit’s first parent (empty tree for the initial commit). Up to 2,000 changed paths. Text line counts are optional for blobs above 256 KiB or a comparison above 8 MiB. Those larger comparisons detect exact-content renames. |
+| `git.diff` | Takes `worktree`, `filePath`, required `staged`, optional `compareAgainstHead` and `oldPath`. For staged changes the result contains the HEAD and index sides, including staged renames. The default live comparison returns the index and working file, falling back to HEAD when the index has no entry. `--compare-against-head` selects HEAD and the working file. A missing side and an unresolved index side have empty content. Binary and oversize sides have flags, and a proven binary deletion sets `modifiedDeleted`. More than 120,000 lines on a side returns upstream render-limit metadata. An encoded reply over 1 MiB returns `diff_too_large`. |
 | `git.branchDiff` | Reads before/after contents using the merge-base and HEAD IDs returned by `git.branchCompare`. Both revisions are pinned even if a branch subsequently moves. Supply `--old-path` for renames. |
 | `git.commitDiff` | Compares the committed blob at `--path` with the same path or `--old-path` in an explicit parent commit. Omit the parent for an empty original side. Returns UTF-8 content or binary/size flags. Binary previews and text conversion are excluded. |
 | `git.blame` | Returns the committed HEAD text, attribution commits and flat line-range triples. `--known-head` supports unchanged replies, including shallow HEAD markers. Large blobs or more than 2,000 attribution hunks return `too-large`. |
+
+Working-file comparisons read regular files through pinned directory handles, including untracked files. The host checks nested project registrations, Git administrative directories and the active file grant on each read. Working files with a binary/media extension retain the file grant’s binary classification. Worktree paths must use literal forward-slash components. Symlinks, submodule recursion, Windows special names, external checkout/text conversion and binary previews are outside the supported diff modes.
 
 Git data is read in-process through libgit2. The host registers no external diff drivers or filters and never fetches on behalf of a reader. Each blob is limited to 256 KiB and each response to 1 MiB of JSON. The grant supports SHA-1 repositories with a local `.git` directory, including normal linked worktrees, and requires a self-contained object database. The host pins the filesystem identities of the worktree and its Git directories and rechecks registration, archive state and repository identity. Mobile pairings keep their existing permissions.
 

@@ -364,6 +364,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         | "git.checkIgnored"
                         | "git.refs"
                         | "git.branchCompare"
+                        | "git.diff"
                         | "git.branchDiff"
                         | "git.commitCompare"
                         | "git.history"
@@ -374,7 +375,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if caller.is_some() {
                         return Err(shares::DENIED);
                     }
-                    return worker.git.query(&worker.store, &method, &params);
+                    return worker.git.query(
+                        &worker.store,
+                        &method,
+                        &params,
+                        [&worker.files, &worker.edits],
+                    );
                 }
                 if files::is_create(&method) {
                     if caller.is_some() {

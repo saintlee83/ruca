@@ -149,7 +149,13 @@ impl Grants {
         }
         Ok(Self(grants))
     }
-    pub fn query(&self, store: &Store, method: &str, p: &Value) -> Answer {
+    pub fn query(
+        &self,
+        store: &Store,
+        method: &str,
+        p: &Value,
+        file_grants: [&Shares; 2],
+    ) -> Answer {
         let selector = p["worktree"].as_str().ok_or(INVALID)?;
         let pin = self
             .0
@@ -167,6 +173,14 @@ impl Grants {
             "git.branchCompare" => compare::branch(&repo, p),
             "git.commitCompare" => compare::commit(&repo, p),
             "git.history" => history(&repo, p, &pin.snapshots),
+            "git.diff" => objects::working_diff(&repo, p, |file| {
+                let share = file_grants
+                    .iter()
+                    .flat_map(|grants| &grants.0)
+                    .find(|g| g.path == pin.share.path && g.matches(selector))
+                    .ok_or(DENIED)?;
+                crate::files::read_diff_file(store, share, file, MAX_BLOB)
+            }),
             "git.branchDiff" => objects::branch_diff(&repo, p),
             "git.commitDiff" => commit_diff(&repo, p),
             "git.blame" => blame(&repo, p),
@@ -175,7 +189,14 @@ impl Grants {
         pin.share.active(store)?;
         pin.repository()?;
         if serde_json::to_vec(&result).map_err(|_| BAD)?.len() > 1024 * 1024 {
-            return Err(LARGE);
+            return Err(if method == "git.diff" {
+                (
+                    "diff_too_large",
+                    "This diff is too large to open over a remote connection",
+                )
+            } else {
+                LARGE
+            });
         }
         Ok(result)
     }
