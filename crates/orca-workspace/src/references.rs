@@ -194,6 +194,14 @@ impl crate::Catalog {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum Edit {
+    Attach,
+    Remove,
+    Select,
+    Deselect,
+}
+
 impl Store {
     pub fn edit_reference(
         &self,
@@ -202,7 +210,22 @@ impl Store {
         input: &str,
         add: bool,
     ) -> io::Result<Vec<Reference>> {
-        let item = Reference::parse(input)?;
+        self.update_reference(
+            project,
+            ws,
+            input,
+            if add { Edit::Attach } else { Edit::Remove },
+        )
+    }
+
+    pub fn update_reference(
+        &self,
+        project: &Project,
+        ws: &Workspace,
+        input: &str,
+        edit: Edit,
+    ) -> io::Result<Vec<Reference>> {
+        let mut item = Reference::parse(input)?;
         self.change_catalog(|c| {
             let p = &c.projects[project_index(&c.projects, &project.path)?];
             if !workspaces(p)?.iter().any(|w| w.path == ws.path) {
@@ -214,15 +237,26 @@ impl Store {
                 .or_default()
                 .entry(ws.path.clone())
                 .or_default();
-            if add {
-                if !rows.iter().any(|r| r.key == item.key) {
+            if matches!(edit, Edit::Select | Edit::Deselect) && p.kind != crate::ProjectKind::Git {
+                return Err(invalid(
+                    "Use folder update linkedTask to change a folder's primary item",
+                ));
+            }
+            match (edit, rows.iter().position(|r| r.key == item.key)) {
+                (Edit::Remove, Some(i)) => {
+                    rows.remove(i);
+                }
+                (Edit::Select | Edit::Deselect, Some(i)) => {
+                    rows[i].selected = matches!(edit, Edit::Select)
+                }
+                (Edit::Attach | Edit::Select, None) => {
                     if rows.len() >= 256 {
                         return Err(invalid("A workspace can store up to 256 references"));
                     }
+                    item.selected = matches!(edit, Edit::Select);
                     rows.push(item);
                 }
-            } else {
-                rows.retain(|r| r.key != item.key);
+                _ => {}
             }
             Ok(c.workspace_references(&p.path, &ws.path).into_owned())
         })

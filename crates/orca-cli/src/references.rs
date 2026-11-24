@@ -1,19 +1,22 @@
 use super::{print, resolve_workspace};
 use clap::Subcommand;
-use orca_workspace::Store;
+use orca_workspace::{Store, references::Edit};
 use std::{io, path::PathBuf};
+#[derive(clap::Args)]
+pub struct Target {
+    url: String,
+    #[arg(long, default_value = "active")]
+    worktree: PathBuf,
+}
+
 #[derive(Subcommand)]
 pub enum Action {
-    Add {
-        url: String,
-        #[arg(long, default_value = "active")]
-        worktree: PathBuf,
-    },
-    Remove {
-        url: String,
-        #[arg(long, default_value = "active")]
-        worktree: PathBuf,
-    },
+    Add(Target),
+    Remove(Target),
+    /// Attach and mark a reference as selected in this Git worktree.
+    Select(Target),
+    /// Keep the attachment and clear its selection in this Git worktree.
+    Deselect(Target),
     List {
         #[arg(long, default_value = "active")]
         worktree: PathBuf,
@@ -62,16 +65,19 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
             let (p, w) = resolve_workspace(store, &worktree)?;
             store.references(&p.path, &w.path)?
         }
-        Action::Add {
-            ref worktree,
-            ref url,
-        }
-        | Action::Remove {
-            ref worktree,
-            ref url,
-        } => {
-            let (p, w) = resolve_workspace(store, worktree)?;
-            store.edit_reference(&p, &w, url, matches!(action, Action::Add { .. }))?
+        Action::Add(ref target)
+        | Action::Remove(ref target)
+        | Action::Select(ref target)
+        | Action::Deselect(ref target) => {
+            let (p, w) = resolve_workspace(store, &target.worktree)?;
+            let edit = match action {
+                Action::Add(_) => Edit::Attach,
+                Action::Remove(_) => Edit::Remove,
+                Action::Select(_) => Edit::Select,
+                Action::Deselect(_) => Edit::Deselect,
+                _ => unreachable!(),
+            };
+            store.update_reference(&p, &w, &target.url, edit)?
         }
     };
     print(json, "references", &rows, rows.iter().map(|r| &r.url))

@@ -15,6 +15,8 @@ ruca worktree create --repo demo --name review --path review --sparse-preset rus
 ruca worktree metadata --worktree review --name "리뷰" --pinned true
 ruca worktree activate --worktree review
 ruca reference add https://github.com/example/demo/pull/7 --worktree selected
+ruca reference select https://github.com/example/demo/pull/7 --worktree selected
+ruca reference deselect https://github.com/example/demo/pull/7 --worktree selected
 ruca reference find https://github.com/example/demo/pull/7
 ruca worktree set-parent --worktree review --parent demo
 ruca worktree lineage --repo demo

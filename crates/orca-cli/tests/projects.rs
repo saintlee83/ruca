@@ -332,6 +332,18 @@ fn references_are_canonical_and_scoped_to_registered_workspaces() {
         data["references"][0]["url"],
         "https://github.com/RUCA/demo/pull/7"
     );
+    let url = "https://github.com/ruca/DEMO/pull/7";
+    let changed = ok(r, &["reference", "select", url, "--worktree", "main"]);
+    assert_eq!(changed["references"][0]["selected"], true);
+    assert_eq!(changed["references"].as_array().unwrap().len(), 2);
+    let found = ok(r, &["reference", "find", url, "--repo", "main"]);
+    assert_eq!(
+        found["references"]["matches"][0]["reference"]["selected"],
+        true
+    );
+    let kept = ok(r, &["reference", "deselect", url, "--worktree", "main"]);
+    assert!(kept["references"][0].get("selected").is_none());
+    assert_eq!(kept["references"].as_array().unwrap().len(), 2);
     assert!(
         !run(
             r,
