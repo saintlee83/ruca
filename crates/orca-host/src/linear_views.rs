@@ -1,4 +1,5 @@
 mod agent;
+mod issues;
 
 use crate::shares::{DENIED, Fault, INVALID};
 use anyhow::{Result, ensure};
@@ -15,6 +16,7 @@ pub(super) struct Grants {
     view_names: BTreeSet<String>,
     team_names: BTreeSet<String>,
     project_names: BTreeSet<String>,
+    issue_names: BTreeSet<String>,
     status_names: BTreeSet<String>,
     select_names: BTreeSet<String>,
     slots: tokio::sync::Semaphore,
@@ -27,17 +29,20 @@ impl Grants {
         select: &[String],
         teams: &[String],
         projects: &[String],
+        issues: &[String],
     ) -> Result<Self> {
         let view_names: BTreeSet<_> = names.iter().cloned().collect();
         let select_names: BTreeSet<_> = select.iter().cloned().collect();
         let status_names: BTreeSet<_> = status.iter().chain(select.iter()).cloned().collect();
         let team_names: BTreeSet<_> = teams.iter().cloned().collect();
         let project_names: BTreeSet<_> = projects.iter().cloned().collect();
+        let issue_names: BTreeSet<_> = issues.iter().cloned().collect();
         let granted: BTreeSet<_> = view_names
             .iter()
             .chain(&status_names)
             .chain(&team_names)
             .chain(&project_names)
+            .chain(&issue_names)
             .collect();
         ensure!(granted.len() <= 8, "Choose up to eight Linear accounts");
         let mut accounts: Vec<Account> = vec![];
@@ -57,6 +62,7 @@ impl Grants {
             view_names,
             team_names,
             project_names,
+            issue_names,
             status_names,
             select_names,
             slots: tokio::sync::Semaphore::new(2),
@@ -437,14 +443,15 @@ impl Grants {
             .try_acquire()
             .map_err(|_| ("busy", "Linear requests are currently busy"))?;
         let multiple = list && workspace == Some("all");
-        let approved = self.team_accounts(store, workspace, multiple)?;
+        let approved = self.visible_accounts(store, &self.team_names, workspace, multiple)?;
         let (rows, _) = Self::team_rows(store, &approved, op, multiple)?;
         bounded(Value::Array(rows))
     }
 
-    fn team_accounts(
+    fn visible_accounts(
         &self,
         store: &Store,
+        names: &BTreeSet<String>,
         workspace: Option<&str>,
         all: bool,
     ) -> Result<Vec<&Account>, Fault> {
@@ -452,12 +459,12 @@ impl Grants {
             Ok(self
                 .accounts
                 .iter()
-                .filter(|a| self.team_names.contains(&a.name) && a.check(store).is_ok())
+                .filter(|a| names.contains(&a.name) && a.check(store).is_ok())
                 .collect())
         } else {
             Ok(vec![self.account(
                 store,
-                &self.team_names,
+                names,
                 workspace.filter(|id| *id != "all"),
             )?])
         }

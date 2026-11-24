@@ -98,3 +98,21 @@ query ProjectIssueList($id: String!, $first: Int!, $after: String) {
     }
   }
 }
+
+fragment IssueDetailRow on Issue {
+  ...IssueRow dueDate project { id name url color }
+}
+query DirectoryIssue($id: String!) {
+  viewer { ...Workspace }
+  issue(id: $id) {
+    ...IssueDetailRow
+    children(first: 25) { nodes { id identifier title url state { name color type } } }
+  }
+}
+query SearchIssueDirectory($term: String!, $first: Int!, $agent: Boolean!) {
+  viewer { ...Workspace }
+  searchIssues(term: $term, first: $first) {
+    nodes { ...IssueDetailRow }
+    totalCount @include(if: $agent)
+  }
+}

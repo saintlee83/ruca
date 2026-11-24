@@ -123,6 +123,9 @@ enum Action {
     /// Read Linear views and their contents from shared organizations.
     #[command(subcommand)]
     LinearViews(orca_remote::linear_views::Views),
+    /// Search or read issues in explicitly shared Linear organizations.
+    #[command(subcommand)]
+    LinearIssues(orca_remote::linear_views::Issues),
     /// Browse a shared Linear project catalog.
     #[command(subcommand)]
     LinearProjects(orca_remote::linear_views::Projects),
@@ -2278,6 +2281,7 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::LinearTestConnection(workspace)
         }
         Action::LinearViews(q) => RuntimeRequest::LinearViews(q),
+        Action::LinearIssues(q) => RuntimeRequest::LinearIssues(q),
         Action::LinearProjects(q) => RuntimeRequest::LinearProjects(q),
         Action::LinearTeams {
             action,

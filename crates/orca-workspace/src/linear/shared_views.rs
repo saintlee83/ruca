@@ -1,10 +1,12 @@
 //! Read saved views for an explicitly named Linear account. Every page includes its viewer identity.
+mod issues;
 mod teams;
 use super::{Linear, invalid, uuid};
 use crate::{
     Store,
     accounts::{self, Service},
 };
+pub use issues::{IssueRead, newest_issues_first};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -100,9 +102,16 @@ impl Account {
             .clone())
     }
     pub fn read(&self, store: &Store, operation: Read<'_>) -> io::Result<Value> {
+        self.with_client(store, |client| self.fetch(client, operation))
+    }
+    fn with_client<T>(
+        &self,
+        store: &Store,
+        read: impl FnOnce(&Linear) -> io::Result<T>,
+    ) -> io::Result<T> {
         self.check(store)?;
         let client = Linear::new(&accounts::required(&self.token_env)?)?;
-        let result = self.fetch(&client, operation)?;
+        let result = read(&client)?;
         self.check(store)?;
         Ok(result)
     }
@@ -597,6 +606,52 @@ mod tests {
         let mut swapped = second;
         swapped["team"]["id"] = ITEM.into();
         assert!(responses(vec![first, swapped], read).0.is_err());
+    }
+    #[test]
+    fn issue_queries_pin_returned_ids_and_project_only_requested_fields() {
+        let issue = json!({"id":ITEM,"identifier":"LAB-1","title":"Test","url":"https://linear.app/test","priority":2,"updatedAt":"2026-04-01T08:00:00Z",
+            "labels":{"nodes":[]},"dueDate":"2026-04-02","description":"long detail","project":{"id":VIEW,"name":"Ship","private":"never"},
+            "children":{"nodes":[{"id":ORG,"identifier":"LAB-2","title":"Child","url":"https://linear.app/child","private":"never"}]}});
+        let get = |id| move |a: &Account, c: &Linear| a.fetch_issues(c, IssueRead::Show(id));
+        let data = json!({"viewer":viewer(),"issue":issue});
+        let (row, _) = responses(vec![data.clone()], get("lab-1"));
+        let row = row.unwrap();
+        assert_eq!(row["subIssues"][0]["title"], "Child");
+        assert_eq!(row["project"]["name"], "Ship");
+        assert!(!row.to_string().contains("never"));
+        assert!(responses(vec![data], get("LAB-2")).0.is_err());
+        let op = IssueRead::Search {
+            term: "Ship",
+            first: 2,
+            agent: true,
+        };
+        let data = json!({"viewer":viewer(),"searchIssues":{"nodes":[issue],"totalCount":30}});
+        let (page, req) = responses(vec![data.clone()], |a, c| a.fetch_issues(c, op));
+        let value = page.unwrap();
+        assert_eq!(
+            req[0].payload["variables"],
+            json!({"term":"Ship","first":2,"agent":true})
+        );
+        assert_eq!(value["total"], 30);
+        let row = &value["items"][0];
+        assert_eq!(row["priorityLabel"], "high");
+        assert_eq!(row["workspace"]["id"], ORG);
+        assert!(row.get("description").is_none() && row.get("subIssues").is_none());
+        let mut wrong = data;
+        wrong["viewer"]["id"] = ORG.into();
+        assert_eq!(
+            responses(vec![wrong], |a, c| a.fetch_issues(c, op))
+                .0
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let mut rows = [
+            json!({"id":1,"updatedAt":"2026-04-01T12:00:00+05:00"}),
+            json!({"id":2,"updatedAt":"2026-04-01T08:00:00Z"}),
+        ];
+        newest_issues_first(&mut rows);
+        assert_eq!(rows[0]["id"], 2);
     }
     #[test]
     fn project_catalog_search_details_and_issue_pages_check_org_and_project() {

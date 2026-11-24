@@ -145,6 +145,9 @@ struct Args {
     /// Share a named organization's projects, project details and project issues.
     #[arg(long, value_name = "ACCOUNT")]
     share_linear_projects: Vec<String>,
+    /// Share this named organization's issue search, issue details and child summaries.
+    #[arg(long, value_name = "ACCOUNT")]
+    share_linear_issues: Vec<String>,
     /// Share cached account display names and organization IDs and allow a live Linear connection check.
     #[arg(long, value_name = "ACCOUNT")]
     share_linear_status: Vec<String>,
@@ -1591,6 +1594,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     return worker
                         .linear_views
                         .projects(&worker.store, &method, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "linear.getIssue" | "linear.searchIssues" | "linear.agentSearchIssues"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.issues(&worker.store, &method, &params);
                 }
                 if matches!(
                     method.as_str(),
@@ -3048,6 +3060,7 @@ async fn serve_host(
         &args.select_linear_workspace,
         &args.share_linear_teams,
         &args.share_linear_projects,
+        &args.share_linear_issues,
     )
     .await?;
     let ssh_additions = pending_ssh.activate(&store)?;

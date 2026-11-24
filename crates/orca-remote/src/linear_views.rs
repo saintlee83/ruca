@@ -3,6 +3,51 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 #[derive(Subcommand)]
+pub enum Issues {
+    /// Show one issue by UUID or identifier, including its child issue summaries.
+    Show {
+        id: String,
+        #[arg(long)]
+        workspace: Option<String>,
+    },
+    /// Search shared issues. Agent mode returns compact summaries, totals and per-organization errors.
+    Search {
+        query: String,
+        #[arg(long)]
+        workspace: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: u16,
+        #[arg(long)]
+        agent: bool,
+    },
+}
+impl Issues {
+    pub(super) fn rpc(self) -> (&'static str, Option<Value>) {
+        let (method, workspace, mut p) = match self {
+            Self::Show { id, workspace } => ("linear.getIssue", workspace, json!({"id":id})),
+            Self::Search {
+                query,
+                limit,
+                agent,
+                workspace,
+            } => (
+                if agent {
+                    "linear.agentSearchIssues"
+                } else {
+                    "linear.searchIssues"
+                },
+                workspace,
+                json!({"query":query,"limit":limit}),
+            ),
+        };
+        if let Some(w) = workspace {
+            p["workspaceId"] = w.into();
+        }
+        (method, Some(p))
+    }
+}
+
+#[derive(Subcommand)]
 pub enum Projects {
     /// List or search projects. Set --workspace all to combine shared organizations.
     List {

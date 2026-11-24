@@ -16,11 +16,7 @@ pub enum TeamRead<'a> {
 
 impl Account {
     pub fn teams(&self, store: &Store, read: TeamRead<'_>) -> io::Result<Vec<Value>> {
-        self.check(store)?;
-        let client = Linear::new(&crate::accounts::required(&self.token_env)?)?;
-        let rows = self.fetch_teams(&client, read)?;
-        self.check(store)?;
-        Ok(rows)
+        self.with_client(store, |client| self.fetch_teams(client, read))
     }
 
     pub(super) fn fetch_teams(

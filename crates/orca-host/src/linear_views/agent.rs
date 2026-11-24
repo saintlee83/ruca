@@ -68,8 +68,9 @@ impl Grants {
             .slots
             .try_acquire()
             .map_err(|_| ("busy", "Linear requests are currently busy"))?;
-        let approved = self.team_accounts(
+        let approved = self.visible_accounts(
             store,
+            &self.team_names,
             workspace,
             workspace == Some("all") || (!list && workspace.is_none()),
         )?;
