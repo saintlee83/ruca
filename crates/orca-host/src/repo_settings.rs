@@ -1,4 +1,5 @@
 mod base;
+mod search;
 use crate::{
     catalog::repo_matches,
     files,
@@ -9,6 +10,7 @@ use anyhow::{Result, ensure};
 use git2::Repository;
 use icu_collator::{Collator, CollatorPreferences};
 use orca_workspace::{Project, ProjectKind, Store};
+pub(super) use search::SelectorForm;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -86,7 +88,7 @@ impl Grants {
         }
         Ok(Self(rows))
     }
-    pub fn query(&self, store: &Store, method: &str, params: &Value) -> Result<Value, Fault> {
+    fn select(&self, store: &Store, params: &Value) -> Result<&Grant, Fault> {
         if self.0.is_empty() {
             return Err(DENIED);
         }
@@ -94,14 +96,6 @@ impl Grants {
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 4096)
             .ok_or(INVALID)?;
-        if method == "repo.issueCommandRead"
-            && params.as_object().is_none_or(|obj| {
-                obj.iter()
-                    .any(|(k, v)| k != "repo" && !(k == "wakeWslDistro" && v == false))
-            })
-        {
-            return Err(INVALID);
-        }
         let projects = store.list().map_err(|_| DENIED)?;
         let mut matched = None;
         for grant in &self.0 {
@@ -124,7 +118,18 @@ impl Grants {
                 ));
             }
         }
-        let grant = matched.ok_or(DENIED)?;
+        matched.ok_or(DENIED)
+    }
+    pub fn query(&self, store: &Store, method: &str, params: &Value) -> Result<Value, Fault> {
+        let grant = self.select(store, params)?;
+        if method == "repo.issueCommandRead"
+            && params.as_object().is_none_or(|obj| {
+                obj.iter()
+                    .any(|(k, v)| k != "repo" && !(k == "wakeWslDistro" && v == false))
+            })
+        {
+            return Err(INVALID);
+        }
         let repo = match grant.active(store)? {
             State::Ready(repo) => repo,
             State::Stopped(distro) => {

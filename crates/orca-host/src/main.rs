@@ -101,6 +101,9 @@ struct Args {
     /// Permit runtime credentials to inspect setup suggestions, default Git base and sparse presets for this registered primary project.
     #[arg(long, value_name = "PROJECT")]
     share_repo_settings: Vec<PathBuf>,
+    /// Allow runtime clients to search this registered project’s local and remote-tracking branch names.
+    #[arg(long, value_name = "PROJECT")]
+    share_repo_refs: Vec<PathBuf>,
     /// Share the private and shared issue command text for this registered primary project.
     #[arg(long, value_name = "PROJECT")]
     share_issue_command: Vec<PathBuf>,
@@ -237,6 +240,7 @@ struct Host {
     folders: folders::Grants,
     ssh_targets: ssh_targets::Targets,
     repo_settings: repo_settings::Grants,
+    repo_refs: repo_settings::Grants,
     issue_commands: repo_settings::Grants,
     receive_chat_attachments: Vec<uuid::Uuid>,
     sparse_edits: repo_settings::Grants,
@@ -342,7 +346,13 @@ async fn authenticate(
     mut ws: Socket,
     host: &Host,
     basis: Option<&relay::Basis>,
-) -> Result<(Socket, Session, String, Option<String>)> {
+) -> Result<(
+    Socket,
+    Session,
+    String,
+    Option<String>,
+    repo_settings::SelectorForm,
+)> {
     let transport = match basis {
         Some(b) => Transport::Relay(
             b.control.endpoint["relayHostId"]
@@ -389,7 +399,8 @@ async fn authenticate(
         json!({"type":"e2ee_authenticated","v":2,"transcriptHashB64":hash}),
     )
     .await?;
-    Ok((ws, channel, token, device))
+    let refs = repo_settings::SelectorForm::from_capabilities(&auth["clientCapabilities"]);
+    Ok((ws, channel, token, device, refs))
 }
 
 async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
@@ -414,7 +425,7 @@ async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
     serve_socket(ws, host, None).await
 }
 async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) -> Result<()> {
-    let (mut ws, mut channel, token, device) = timeout(
+    let (mut ws, mut channel, token, device, ref_selectors) = timeout(
         Duration::from_secs(10),
         authenticate(ws, &host, basis.as_ref()),
     )
@@ -722,6 +733,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::INVALID);
                     }
                     return scheduler_state(&worker.store, resume);
+                }
+                if method == "repo.searchRefs" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .repo_refs
+                        .search_refs(&worker.store, &params, ref_selectors);
                 }
                 if method == "repo.issueCommandRead" {
                     if caller.is_some() {
@@ -1228,6 +1247,7 @@ async fn serve_host(
     let watches = files::watch::Grants::open(&store, &args.watch_files, credentials)?;
     let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
     files::validate_edits(&diagnostics.0, &store, credentials)?;
+    let repo_refs = repo_settings::Grants::open(&store, &args.share_repo_refs, credentials)?;
     let repo_settings =
         repo_settings::Grants::open(&store, &args.share_repo_settings, credentials)?;
     let base_edits = repo_settings::Grants::open(&store, &args.edit_repo_base, credentials)?;
@@ -1267,6 +1287,7 @@ async fn serve_host(
         jira,
         folders,
         repo_settings,
+        repo_refs,
         issue_commands,
         receive_chat_attachments: args.receive_chat_attachments,
         sparse_edits,

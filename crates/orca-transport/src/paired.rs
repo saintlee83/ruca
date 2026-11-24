@@ -301,7 +301,11 @@ impl Session {
     pub fn seal_token_auth(&mut self, token: &str, cli: bool) -> io::Result<String> {
         let mut auth = json!({"type":"e2ee_auth","v":2,"transcriptHashB64":self.transcript_hash_base64(),"deviceToken":token});
         if cli {
-            auth["clientCapabilities"] = json!(["caller.orca-cli.v1"]);
+            auth["clientCapabilities"] = json!([
+                "caller.orca-cli.v1",
+                crate::catalog::SEARCH_QUALIFIED_REFS,
+                crate::catalog::SEARCH_CANONICAL_REFS
+            ]);
         }
         self.seal_text(&Zeroizing::new(auth.to_string()))
     }

@@ -11,7 +11,7 @@ pub(super) fn empty() -> Value {
     json!({"defaultBaseRef":null,"remoteCount":0})
 }
 
-fn subdir(dir: &Dir, name: &str) -> Result<Option<Dir>, Fault> {
+pub(super) fn subdir(dir: &Dir, name: &str) -> Result<Option<Dir>, Fault> {
     match dir.open_dir_nofollow(name) {
         Ok(child) => {
             #[cfg(windows)]
@@ -93,7 +93,7 @@ impl Refs {
     }
 }
 
-fn remote_count(repo: &Repository, admin: &Dir) -> Result<usize, Fault> {
+pub(super) fn remote_names(repo: &Repository, admin: &Dir) -> Result<BTreeSet<Vec<u8>>, Fault> {
     // Count named local sections including fetch-only remotes. Never expose names/URLs, global
     // entries or values reached by an include in another directory.
     let initial = read_single_config(admin, "config", 1024 * 1024)
@@ -106,7 +106,7 @@ fn remote_count(repo: &Repository, admin: &Dir) -> Result<usize, Fault> {
     let mut names = BTreeSet::new();
     let mut vars = match config.entries(Some("^remote\\..*\\..*$")) {
         Ok(vars) => vars,
-        Err(e) if e.code() == ErrorCode::NotFound => return Ok(0),
+        Err(e) if e.code() == ErrorCode::NotFound => return Ok(BTreeSet::new()),
         Err(_) => return Err(IO),
     };
     while let Some(entry) = vars.next() {
@@ -126,11 +126,11 @@ fn remote_count(repo: &Repository, admin: &Dir) -> Result<usize, Fault> {
     {
         return Err(DENIED);
     }
-    Ok(names.len())
+    Ok(names)
 }
 
 pub(super) fn read(repo: &Repository, admin: Dir) -> Result<Value, Fault> {
-    let count = remote_count(repo, &admin)?;
+    let count = remote_names(repo, &admin)?.len();
     let refs = Refs::open(repo, admin)?;
     let mut base = None;
     if let Some(raw) = refs.read("refs/remotes/origin/HEAD")?

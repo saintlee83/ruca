@@ -170,6 +170,12 @@ pub enum RuntimeRequest {
         selector: String,
         name: String,
     },
+    RepoSearchRefs {
+        selector: String,
+        query: String,
+        limit: Option<u64>,
+        remote: bool,
+    },
     RepoBaseRefDefault {
         selector: String,
     },
@@ -642,6 +648,21 @@ impl RuntimeRequest {
                 "repo.setBaseRef",
                 Some(serde_json::json!({"repo":selector,"ref":name})),
             ),
+            Self::RepoSearchRefs {
+                selector,
+                query,
+                limit,
+                remote,
+            } => {
+                let mut p = serde_json::json!({"repo":selector,"query":query});
+                if let Some(limit) = limit {
+                    p["limit"] = limit.into();
+                }
+                if remote {
+                    p["namespace"] = "remote".into();
+                }
+                ("repo.searchRefs", Some(p))
+            }
             Self::RepoBaseRefDefault { selector } => (
                 "repo.baseRefDefault",
                 Some(serde_json::json!({"repo":selector})),

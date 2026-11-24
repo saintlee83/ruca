@@ -338,6 +338,17 @@ enum Action {
         #[arg(value_name = "REF")]
         name: String,
     },
+    /// Search local branches and remote-tracking refs in an approved primary project.
+    RepoSearchRefs {
+        #[arg(long)]
+        repo: String,
+        #[arg(long, default_value = "")]
+        query: String,
+        #[arg(long,value_parser=clap::value_parser!(u64).range(1..=9_007_199_254_740_991))]
+        limit: Option<u64>,
+        #[arg(long,value_parser=["remote"])]
+        namespace: Option<String>,
+    },
     /// Inspect the inferred Git base and number of configured remotes.
     RepoBaseRefDefault {
         #[arg(long)]
@@ -1009,6 +1020,17 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::RepoSetBaseRef { repo, name } => RuntimeRequest::RepoSetBaseRef {
             selector: repo,
             name,
+        },
+        Action::RepoSearchRefs {
+            repo,
+            query,
+            limit,
+            namespace,
+        } => RuntimeRequest::RepoSearchRefs {
+            selector: repo,
+            query,
+            limit,
+            remote: namespace.is_some(),
         },
         Action::RepoBaseRefDefault { repo } => {
             RuntimeRequest::RepoBaseRefDefault { selector: repo }
