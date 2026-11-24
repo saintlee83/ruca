@@ -780,7 +780,7 @@ impl Chats {
                 let ty = e["type"].as_str().unwrap_or("");
                 let (new_id, text) = match (provider, ty) {
                     (Provider::OpenCode, _) => {
-                        let session = e["sessionID"].as_str();
+                        let session = e["sessionID"].as_str().filter(|id| !id.is_empty());
                         if ty != "error" && session.is_none() {
                             return Err(invalid("OpenCode event has no session ID"));
                         }

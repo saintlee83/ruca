@@ -41,6 +41,9 @@ else
       fail)
         printf '{"type":"error","sessionID":"%s","error":{"type":"model.failed","message":"fixture failure"}}\n' "$NATIVE_TEST_ID"
         ;;
+      early)
+        echo '{"type":"error","sessionID":"","error":{"type":"unknown","message":"fixture transport unavailable"}}'
+        ;;
       wrong)
         sed 's/"sessionID":"[^"]*"/"sessionID":"ses_otherfixture"/g' recording
         ;;
@@ -119,6 +122,10 @@ fi
     assert_eq!(send("continue", true)["answer"], "local answer");
     assert_eq!(send("fail", false)["error"], "fixture failure");
     assert_eq!(
+        send("early", false)["error"],
+        "fixture transport unavailable"
+    );
+    assert_eq!(
         send("wrong", false)["error"],
         "provider resumed a different conversation"
     );
@@ -132,6 +139,6 @@ fi
             .unwrap()
             .lines()
             .count(),
-        4
+        5
     );
 }
