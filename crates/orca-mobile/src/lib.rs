@@ -378,19 +378,34 @@ async fn dispatch(action: &str, value: &str, saved: &str) -> Response {
     }
 }
 
-fn request(action: &str, value: &str, saved: &str) -> String {
-    let response = match tokio::runtime::Builder::new_current_thread()
+fn network_runtime() -> std::io::Result<&'static tokio::runtime::Runtime> {
+    static NETWORK: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    if let Some(runtime) = NETWORK.get() {
+        return Ok(runtime);
+    }
+    // Debug WebSocket handshakes can exhaust the native mobile queue's stack.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_stack_size(4 * 1024 * 1024)
         .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime.block_on(dispatch(action, value, saved)),
-        Err(_) => render(
+        .build()?;
+    Ok(NETWORK.get_or_init(|| runtime))
+}
+
+fn request(action: &str, value: &str, saved: &str) -> String {
+    let response = network_runtime().ok().and_then(|runtime| {
+        let (action, value, saved) = (action.to_owned(), value.to_owned(), saved.to_owned());
+        let task = runtime.spawn(async move { dispatch(&action, &value, &saved).await });
+        runtime.block_on(task).ok()
+    });
+    let response = response.unwrap_or_else(|| {
+        render(
             None,
             "home",
             None,
             Some("Could not initialize the network runtime."),
-        ),
-    };
+        )
+    });
     serde_json::to_string(&response).expect("mobile response is serializable")
 }
 
