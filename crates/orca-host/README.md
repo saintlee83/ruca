@@ -167,6 +167,24 @@ If another edit changed the content, the CLI exits with status 1 and returns `re
 
 Windows saves require verification of alternate data streams and filesystem support for atomically replacing an open file. When the stream query is unsupported, the host accepts a volume only if its capabilities explicitly exclude named streams. In the earlier Wine 11 Linux-backed C: drive test, reading, identical saves and stale-signature detection worked. A changed save returned `file_unavailable` and preserved the original contents and signature. Wine rejected stream enumeration and replacement of an open destination in independent Win32 checks. The backend release workflow runs the packaged host on native Windows and requires both a successful edit and rejection of a stale edit. [Packaged smoke test](../../packaging/smoke-backend.py) · [Backend workflow](../../.github/workflows/backend.yml)
 
+## Read worktree PTY and agent summaries
+
+Start the host with one `--share-worktree-ps WORKTREE` per registered Git checkout or folder. A paired runtime client can read the selected worktrees with `worktree.ps` through its normal direct connection or saved SSH environment. The owner command `ruca worktree ps` continues to show local OS processes.
+
+```sh
+ruca-host --pairing-file /private/team.link --share-worktree-ps /projects/one --share-worktree-ps /projects/two
+ruca-remote --pairing-file /private/team.link worktree-ps --limit 10 --snapshot
+ruca-remote --environment build worktree-ps --after-snapshot-id "$snapshot_id" --accept-row-delta
+```
+
+Each row includes its registered path, repository, branch, display metadata and owner notes. Parent and child IDs appear only for other granted, active rows. A single owner-selected issue, PR or MR of each supported kind supplies its scalar link. Multiple selected items of one kind leave that field empty. The host checks the directory identity and current registration on every request. The grant accepts runtime credentials and grants no terminal read or control methods.
+
+`liveTerminalCount` and `hasAttachedPty` count running interactive Ruca PTYs launched in the actual directory. A bound worker whose owner has disappeared counts as unverifiable. Legacy interactive sessions can contribute when their original control binding proves the directory; older sessions recorded by pathname alone are omitted. `lastOutputAt` is the most recent observed journal-write time in milliseconds. Terminal output, command lines, prompts, answers and provider tool arguments stay private.
+
+`agents` reports the newest directory-bound structured provider turn in each conversation. It identifies the chat and provider and distinguishes running, completed and interrupted work. The clocks use turn creation and observed output, so a silent provider may retain its initial timestamp. TUI screen inference, interactive wait decisions, subagent trees, and provider-side idle/permission state are unavailable. Structured provider workers do not count as interactive terminals.
+
+The first page defaults to 200 rows, with the discovered total and a truncation flag. The host also bounds serialized pages to 4 MiB. A snapshot request can return a full page, an unchanged response, or a delta against one of the 16 most recent page IDs. A delta contains the new page order with each entry either a row or the zero-based index of an unchanged row in the named base. An unknown base receives the full page.
+
 ## Inspect terminal sessions
 
 `--share-terminals <worktree>` grants runtime clients read-only access to persisted PTYs started in that worktree, including live output and retained history. Repeat the option to select additional worktrees. The grant is independent of `--share-files` and `--share-activity`. Terminal output can contain any text printed in those sessions.
