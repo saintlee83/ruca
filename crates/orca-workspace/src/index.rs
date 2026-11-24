@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod conflict;
 pub mod hosted;
 pub mod local_files;
 pub mod remote;

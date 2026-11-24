@@ -13,6 +13,14 @@ use std::{
 };
 
 pub(super) fn components(p: &Path) -> io::Result<Vec<&str>> {
+    path_components(p, false)
+}
+
+pub(super) fn conflict_components(p: &Path) -> io::Result<Vec<&str>> {
+    path_components(p, cfg!(unix))
+}
+
+fn path_components(p: &Path, unix_names: bool) -> io::Result<Vec<&str>> {
     if !literal_path(p) {
         return Err(invalid("Specify a literal path inside this worktree"));
     }
@@ -37,7 +45,19 @@ pub(super) fn components(p: &Path) -> io::Result<Vec<&str>> {
                     "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
                 )
             });
-        if s.is_empty()||s.eq_ignore_ascii_case(".git")||s.ends_with([' ','.'])||s.contains([':', '\\'])||s.chars().any(|c|c.is_control()||matches!(c,'\u{200c}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{206a}'..='\u{206f}'|'\u{feff}'))||dos||stem.rsplit_once('~').is_some_and(|(_,n)|!n.is_empty()&&n.bytes().all(|b|b.is_ascii_digit())){
+        let unsupported = s.chars().any(|c| match c {
+            ':' | '\\' | '\n' | '\t' | '\r' => !unix_names,
+            _ => c.is_control() || matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}'),
+        });
+        if s.is_empty()
+            || s.eq_ignore_ascii_case(".git")
+            || s.ends_with([' ', '.'])
+            || unsupported
+            || dos
+            || stem
+                .rsplit_once('~')
+                .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        {
             return Err(invalid("Unsupported or protected Git worktree path"));
         }
         names.push(s);
@@ -113,38 +133,55 @@ impl Protected {
     }
 }
 fn check_discard_path(root: &Dir, p: &Path, protected: &Protected) -> io::Result<()> {
-    let parts = components(p)?;
-    let mut dir = root.try_clone()?;
+    checked_parent(root.try_clone()?, &components(p)?, protected).map(|_| ())
+}
+
+fn checked_parent(mut dir: Dir, parts: &[&str], protected: &Protected) -> io::Result<Option<Dir>> {
     for (i, name) in parts.iter().enumerate() {
+        let last = i + 1 == parts.len();
         let meta = match dir.symlink_metadata(name) {
             Ok(m) => m,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(last.then_some(dir)),
             Err(e) => return Err(e),
         };
         if link(&meta) {
-            if i + 1 == parts.len() {
-                return Ok(());
+            if last {
+                return Ok(Some(dir));
             }
-            return Err(invalid("Refuse to discard through a linked directory"));
+            return Err(invalid(
+                "Refuse to change a path through a linked directory",
+            ));
         }
         if meta.is_dir() {
-            dir = real_dir(&dir, name)?;
-            let identity = id(&dir)?;
-            if protected.roots.contains(&identity)
-                || i + 1 == parts.len() && protected.parents.contains(&identity)
+            let child = real_dir(&dir, name)?;
+            let identity = id(&child)?;
+            if protected.roots.contains(&identity) || last && protected.parents.contains(&identity)
             {
                 return Err(invalid(
-                    "Discard overlaps a registered project or private profile",
+                    "Path overlaps a registered project or private profile",
                 ));
             }
-            if child_root(&dir)? {
-                return Err(invalid("Refuse to discard inside a nested Git repository"));
+            if child_root(&child)? {
+                return Err(invalid("Refuse to change a nested Git repository"));
             }
-        } else if i + 1 != parts.len() {
-            return Err(invalid("A discard path parent is not a directory"));
+            if !last {
+                dir = child;
+            }
+        } else if !last {
+            return Err(invalid("A worktree path parent is not a directory"));
         }
     }
-    Ok(())
+    Ok(Some(dir))
+}
+
+pub(super) fn conflict_parent(
+    store: &Store,
+    worktree: &Path,
+    path: &Path,
+) -> io::Result<Option<Dir>> {
+    let root = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
+    let protected = Protected::load(&root, store)?;
+    checked_parent(root, &conflict_components(path)?, &protected)
 }
 
 pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<()> {

@@ -628,3 +628,179 @@ exec "$REAL_GIT" "$@"
         }
     });
 }
+
+#[test]
+fn resolves_only_the_selected_live_merge_entry_and_preserves_another_writers_index_lock() {
+    let repo = Repo::new();
+    let linked = repo.root.join("linked");
+    let special = if cfg!(unix) {
+        ":(glob)-*?[a]\nfile"
+    } else {
+        "-[a] file.txt"
+    };
+    let all = [
+        special, "second", "keep", "remove", "missing", "dir/file", "race", "stable",
+    ];
+    fs::create_dir(repo.local.join("dir")).unwrap();
+    git(&repo.local, &["config", "user.name", "Fixture"]);
+    git(
+        &repo.local,
+        &["config", "user.email", "fixture@example.invalid"],
+    );
+    for name in all {
+        fs::write(repo.local.join(name), "base\n").unwrap();
+    }
+    git(&repo.local, &["add", "."]);
+    git(&repo.local, &["commit", "-qm", "base files"]);
+    git(
+        &repo.local,
+        &["worktree", "add", "-b", "other", linked.to_str().unwrap()],
+    );
+    for name in &all[..all.len() - 1] {
+        fs::write(linked.join(name), "feature\n").unwrap();
+    }
+    git(&linked, &["commit", "-qam", "feature edits"]);
+    for name in [special, "second", "dir/file"] {
+        fs::write(repo.local.join(name), "main\n").unwrap();
+    }
+    for name in ["keep", "remove", "missing", "race"] {
+        fs::remove_file(repo.local.join(name)).unwrap();
+    }
+    git(&repo.local, &["commit", "-qam", "main edits"]);
+    assert!(
+        !Command::new("git")
+            .arg("-C")
+            .arg(&linked)
+            .args(["merge", "main"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    let resolve = |name, choice| {
+        repo.run(&[
+            "--worktree",
+            linked.to_str().unwrap(),
+            "resolve-conflict",
+            "--resolution",
+            choice,
+            "--",
+            name,
+        ])
+    };
+    let unresolved = |name| {
+        git(
+            &linked,
+            &["--literal-pathspecs", "ls-files", "--unmerged", "--", name],
+        )
+    };
+    let other = unresolved("second");
+    assert!(!other.is_empty());
+    fs::write(linked.join("stable"), "another user staged this\n").unwrap();
+    git(&linked, &["add", "stable"]);
+    let staged_other = git(&linked, &["rev-parse", ":stable"]);
+    fs::write(linked.join(special), "manual merge\n").unwrap();
+    let lock = linked
+        .join(git(&linked, &["rev-parse", "--git-path", "index"]))
+        .with_file_name("index.lock");
+    fs::write(&lock, b"another writer").unwrap();
+    assert!(!resolve(special, "mark_resolved").status.success());
+    assert_eq!(fs::read(&lock).unwrap(), b"another writer");
+    fs::remove_file(lock).unwrap();
+    assert!(!resolve(special, "keep_deletion").status.success());
+    assert!(!resolve("dir", "mark_resolved").status.success());
+    assert!(!resolve("stable", "keep_deletion").status.success());
+    assert!(!resolve("keep", "mark_resolved").status.success());
+    success(resolve(special, "mark_resolved"));
+    assert_eq!(
+        git(&linked, &["show", &format!(":{special}")]),
+        "manual merge"
+    );
+    assert!(unresolved(special).is_empty());
+    fs::write(linked.join(special), "a later edit\n").unwrap();
+    assert!(!resolve(special, "mark_resolved").status.success());
+    assert_eq!(
+        git(&linked, &["show", &format!(":{special}")]),
+        "manual merge"
+    );
+    fs::write(linked.join("keep"), "owner adjusted content\n").unwrap();
+    success(resolve("keep", "keep_file"));
+    assert_eq!(git(&linked, &["show", ":keep"]), "owner adjusted content");
+    fs::remove_file(linked.join("missing")).unwrap();
+    assert!(!resolve("missing", "keep_file").status.success());
+    success(resolve("missing", "keep_deletion"));
+    assert!(unresolved("missing").is_empty());
+
+    #[cfg(unix)]
+    {
+        let outside = repo.root.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("file"), "unrelated").unwrap();
+        fs::rename(linked.join("dir"), linked.join("saved-dir")).unwrap();
+        std::os::unix::fs::symlink(&outside, linked.join("dir")).unwrap();
+        assert!(!resolve("dir/file", "mark_resolved").status.success());
+        fs::remove_file(linked.join("remove")).unwrap();
+        std::os::unix::fs::symlink(outside.join("file"), linked.join("remove")).unwrap();
+        success(resolve("remove", "keep_deletion"));
+        assert_eq!(
+            fs::read_to_string(outside.join("file")).unwrap(),
+            "unrelated"
+        );
+    }
+    #[cfg(not(unix))]
+    success(resolve("remove", "keep_deletion"));
+    assert!(linked.join("remove").symlink_metadata().is_err());
+    assert!(git(&linked, &["ls-files", "--stage", "--", "remove"]).is_empty());
+    let (kept, deleted) = std::thread::scope(|scope| {
+        let keep = scope.spawn(|| resolve("race", "keep_file").status.success());
+        let delete = scope.spawn(|| resolve("race", "keep_deletion").status.success());
+        (keep.join().unwrap(), delete.join().unwrap())
+    });
+    assert_ne!(kept, deleted);
+    assert!(unresolved("race").is_empty());
+    assert_eq!(linked.join("race").exists(), kept);
+    if kept {
+        assert_eq!(git(&linked, &["show", ":race"]), "feature");
+    } else {
+        assert!(git(&linked, &["ls-files", "--stage", "--", "race"]).is_empty());
+    }
+    assert_eq!(unresolved("second"), other);
+    assert_eq!(git(&linked, &["rev-parse", ":stable"]), staged_other);
+    assert!(fs::read_dir(&linked).unwrap().all(|f| {
+        !f.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".ruca-resolution-")
+    }));
+}
+
+#[test]
+fn stages_current_rebase_resolution_without_advancing_the_sequencer() {
+    let repo = Repo::new();
+    git(&repo.local, &["config", "user.name", "Fixture"]);
+    git(
+        &repo.local,
+        &["config", "user.email", "fixture@example.invalid"],
+    );
+    git(&repo.local, &["checkout", "-qb", "feature"]);
+    commit(&repo.local, "one");
+    git(&repo.local, &["checkout", "-q", "main"]);
+    commit(&repo.local, "two");
+    assert!(
+        !Command::new("git")
+            .arg("-C")
+            .arg(&repo.local)
+            .args(["rebase", "feature"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    fs::write(repo.local.join("file"), "combined").unwrap();
+    success(repo.run(&["resolve-conflict", "--resolution", "mark_resolved", "file"]));
+    assert_eq!(git(&repo.local, &["show", ":file"]), "combined");
+    assert_eq!(repo.result(&["conflict-operation"])["git"], "rebase");
+    success(repo.run(&["sequencer", "rebase", "continue"]));
+    assert_eq!(repo.result(&["conflict-operation"])["git"], "unknown");
+}

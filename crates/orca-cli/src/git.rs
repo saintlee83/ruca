@@ -46,6 +46,12 @@ enum Action {
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
+    /// Resolve one currently unmerged file from the worktree or record its deletion.
+    ResolveConflict {
+        #[arg(long, value_enum)]
+        resolution: ConflictChoice,
+        path: PathBuf,
+    },
     /// List ignored files a linked checkout would lose, comparing against its main checkout.
     AtRiskLocalFiles,
     /// Fetch and prune tracking refs from the configured remote.
@@ -201,6 +207,14 @@ enum Step {
     Abort,
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum ConflictChoice {
+    MarkResolved,
+    KeepFile,
+    KeepDeletion,
+}
+
 impl Git {
     pub fn run(self, store: &Store, json_output: bool) -> io::Result<()> {
         let (project, workspace) = super::resolve_workspace(store, &self.worktree)?;
@@ -250,6 +264,21 @@ impl Git {
                     "submoduleStatus",
                     &result,
                     result.entries.iter().map(|r| r.path()),
+                )
+            }
+            Action::ResolveConflict { path, resolution } => {
+                use ws::index::conflict::Resolution;
+                let mode = match resolution {
+                    ConflictChoice::MarkResolved => Resolution::MarkResolved,
+                    ConflictChoice::KeepFile => Resolution::KeepFile,
+                    ConflictChoice::KeepDeletion => Resolution::KeepDeletion,
+                };
+                ws::index::conflict::resolve(store, &workspace.path, &path, mode)?;
+                super::print(
+                    json_output,
+                    "git",
+                    &json!({"resolved": path}),
+                    [path.display()],
                 )
             }
             Action::Discard { paths } => {

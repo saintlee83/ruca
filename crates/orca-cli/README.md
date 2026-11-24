@@ -69,6 +69,16 @@ ruca git detach "$base_oid"
 
 충돌이 나면 Git이 작업 파일과 인덱스에 충돌을 기록합니다. 수정한 파일을 `ruca git stage <경로>`로 스테이징하고 `ruca git sequencer cherry-pick continue`로 마무리합니다. 중단하려면 `ruca git sequencer cherry-pick abort`를 사용합니다. 작업에 따라 `sequencer` 뒤에 `merge`, `rebase`, `cherry-pick`, `revert`를 지정합니다. 일반 Git의 로컬 변경 보호, 워크트리 점유 검사, 훅과 서명 설정이 적용됩니다.
 
+`resolve-conflict`는 지정한 파일의 현재 충돌을 확인하고 인덱스에 해결 결과를 기록합니다. 양쪽에서 수정하거나 추가한 파일은 먼저 작업 파일을 편집한 뒤 `mark_resolved`로 그 내용을 스테이징합니다. 수정과 삭제가 충돌할 때 `keep_file`은 현재 파일을 보존하고, `keep_deletion`은 그 파일을 제거하고 삭제 결정을 기록합니다. 이미 사라진 삭제 후보도 선택할 수 있습니다.
+
+```sh
+ruca git resolve-conflict --resolution mark_resolved -- 'src/merge [1].rs'
+ruca git resolve-conflict --resolution keep_file -- notes.md
+ruca git resolve-conflict --resolution keep_deletion -- old.md
+```
+
+각 호출은 파일 하나를 처리합니다. 다른 작업자가 해결했거나 Git 인덱스에 쓰는 중이면 현재 상태를 다시 확인합니다. 경로는 체크아웃 루트 기준이며 경로의 중간에 있는 링크, 디렉터리 자체와 서브모듈은 거부합니다. 해결할 파일을 모두 확인한 뒤 필요한 시점에 `ruca git sequencer ... continue`를 직접 실행합니다. 비정상 종료 뒤에는 쓰기 프로세스의 종료 여부와 워크트리의 `index.lock`을 확인합니다. 삭제 도중 남은 `.ruca-resolution-*/saved`는 그 파일의 복구 사본입니다. [원본 해결 선택 계약](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/source-control/listing/source-control-entry-actions.ts#L27)
+
 `mutation-in-flight`는 같은 Ruca 프로필에서 선택한 워크트리를 변경 중인 CLI·데스크톱 명령이 있으면 `true`를 출력합니다. 여러 명령이 겹치면 마지막 명령이 끝날 때까지 유지되며 프로세스가 종료되면 OS가 잠금을 해제합니다. 별도로 시작한 Git 명령과 그 명령이 남긴 `index.lock`은 이 상태에 포함되지 않습니다. `conflict-operation`은 해당 워크트리에서 진행 중인 작업을 `merge`, `rebase`, `cherry-pick`, `revert`로 표시합니다. 해당 작업을 식별할 수 없으면 `unknown`입니다.
 
 ## Git 원격 저장소와 작업 파일
