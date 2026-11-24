@@ -314,6 +314,11 @@ enum Action {
         #[arg(long)]
         repo: String,
     },
+    /// Read issue command sources explicitly shared by the project owner.
+    RepoIssueCommand {
+        #[arg(long)]
+        repo: String,
+    },
     /// Inspect the inferred Git base and number of configured remotes.
     RepoBaseRefDefault {
         #[arg(long)]
@@ -922,6 +927,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::RepoSetupScriptImports { repo } => {
             RuntimeRequest::RepoSetupScriptImports { selector: repo }
         }
+        Action::RepoIssueCommand { repo } => RuntimeRequest::RepoIssueCommand { selector: repo },
         Action::RepoBaseRefDefault { repo } => {
             RuntimeRequest::RepoBaseRefDefault { selector: repo }
         }

@@ -161,6 +161,9 @@ pub enum RuntimeRequest {
     RepoSetupScriptImports {
         selector: String,
     },
+    RepoIssueCommand {
+        selector: String,
+    },
     RepoBaseRefDefault {
         selector: String,
     },
@@ -603,6 +606,10 @@ impl RuntimeRequest {
             Self::GitAvailable => ("repo.gitAvailable", None),
             Self::RepoSetupScriptImports { selector } => (
                 "repo.setupScriptImports",
+                Some(serde_json::json!({"repo":selector})),
+            ),
+            Self::RepoIssueCommand { selector } => (
+                "repo.issueCommandRead",
                 Some(serde_json::json!({"repo":selector})),
             ),
             Self::RepoBaseRefDefault { selector } => (

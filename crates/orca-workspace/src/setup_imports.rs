@@ -21,12 +21,26 @@ const FIELD: usize = 64 * 1024;
 const PARTS: usize = 256;
 const SKIPPED: usize = 128;
 
-struct Source {
+pub(crate) struct Source {
     root: Dir,
     protected: Protected,
 }
 impl Source {
-    fn text(&self, path: &str) -> Option<String> {
+    pub(crate) fn open(store: &Store, root: Dir, root_path: &Path) -> io::Result<Self> {
+        // Looking up an unrelated WSL UNC root for identity could start a stopped distribution.
+        let protected = Protected::load_matching(&root, store, |path| {
+            #[cfg(windows)]
+            if let Some(other) = crate::wsl_unc_distro(path) {
+                return crate::wsl_unc_distro(root_path)
+                    .is_some_and(|own| own.eq_ignore_ascii_case(other));
+            }
+            let _ = (path, root_path);
+            true
+        })?;
+        Ok(Self { root, protected })
+    }
+
+    pub(crate) fn text(&self, path: &str) -> Option<String> {
         let parts: Vec<_> = path.split('/').collect();
         let parent =
             checked_parent(self.root.try_clone().ok()?, &parts, &self.protected).ok()??;
@@ -79,17 +93,7 @@ impl Store {
 
     /// Inspect using the directory handle already pinned and authorized by the paired host.
     pub fn setup_imports_at(&self, root: Dir, root_path: &Path) -> io::Result<Vec<Value>> {
-        // Looking up an unrelated WSL UNC root for identity could start a stopped distribution.
-        let protected = Protected::load_matching(&root, self, |path| {
-            #[cfg(windows)]
-            if let Some(other) = crate::wsl_unc_distro(path) {
-                return crate::wsl_unc_distro(root_path)
-                    .is_some_and(|own| own.eq_ignore_ascii_case(other));
-            }
-            let _ = (path, root_path);
-            true
-        })?;
-        let source = Source { root, protected };
+        let source = Source::open(self, root, root_path)?;
         // A malformed package.json is one unavailable suggestion; independent tools still apply.
         let manager = manifest_tools::package_manager(&source.root)
             .ok()

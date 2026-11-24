@@ -94,6 +94,14 @@ impl Grants {
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 4096)
             .ok_or(INVALID)?;
+        if method == "repo.issueCommandRead"
+            && params.as_object().is_none_or(|obj| {
+                obj.iter()
+                    .any(|(k, v)| k != "repo" && !(k == "wakeWslDistro" && v == false))
+            })
+        {
+            return Err(INVALID);
+        }
         let projects = store.list().map_err(|_| DENIED)?;
         let mut matched = None;
         for grant in &self.0 {
@@ -121,6 +129,16 @@ impl Grants {
             State::Ready(repo) => repo,
             State::Stopped(distro) => {
                 return match method {
+                    "repo.issueCommandRead" => {
+                        let mut row = empty_issue_command();
+                        if grant.project.kind == ProjectKind::Git {
+                            row["localFilePath"] =
+                                json!(grant.project.path.join(".orca").join("issue-command"));
+                            row["status"] = "error".into();
+                            row["refusedWslDistro"] = distro.into();
+                        }
+                        Ok(row)
+                    }
                     "repo.setupScriptImports" => Ok(json!([])),
                     "repo.baseRefDefault" if grant.project.kind == ProjectKind::Git => {
                         Ok(json!({"defaultBaseRef":null,"remoteCount":0,"refusedWslDistro":distro}))
@@ -131,6 +149,15 @@ impl Grants {
             }
         };
         let response = match method {
+            "repo.issueCommandRead" => match repo {
+                Some(_) => store
+                    .shared_issue_command(
+                        &grant.project,
+                        grant.share().root.try_clone().map_err(|_| DENIED)?,
+                    )
+                    .map_err(|_| IO)?,
+                None => empty_issue_command(),
+            },
             "repo.setupScriptImports" => match repo {
                 Some(_) => json!(
                     store
@@ -174,4 +201,8 @@ impl Grants {
         }
         Ok(response)
     }
+}
+
+fn empty_issue_command() -> Value {
+    json!({"localContent":null,"sharedContent":null,"effectiveContent":null,"localFilePath":"","source":"none"})
 }

@@ -176,6 +176,39 @@ impl Store {
         }
         command("orca.yaml", config(&primary)?.issue_command)
     }
+    /// Return only issue-command text from the granted checkout and the local profile.
+    pub fn shared_issue_command(
+        &self,
+        project: &Project,
+        root: Dir,
+    ) -> io::Result<serde_json::Value> {
+        let source = crate::setup_imports::Source::open(self, root, &project.path)?;
+        let profile = self.repo_settings(&project.path)?.issue_command;
+        let use_profile = profile.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let local = command(
+            "local",
+            if use_profile {
+                profile
+            } else {
+                source.text(".orca/issue-command")
+            },
+        )?
+        .map(|s| s.content.trim().to_owned());
+        let shared = source
+            .text("orca.yaml")
+            .and_then(|text| serde_yaml_ng::from_str::<Config>(&text).ok())
+            .and_then(|cfg| cfg.issue_command);
+        let shared = command("shared", shared)?.map(|s| s.content.trim().to_owned());
+        let mut result = serde_json::json!({
+            "localContent":local, "sharedContent":shared, "effectiveContent":local.as_ref().or(shared.as_ref()),
+            "localFilePath":project.path.join(".orca").join("issue-command"),
+            "source": if local.is_some() { "local" } else if shared.is_some() { "shared" } else { "none" }
+        });
+        if use_profile {
+            result["localStorage"] = "profile".into();
+        }
+        Ok(result)
+    }
     pub fn set_issue_command(&self, path: &Path, content: Option<String>) -> io::Result<()> {
         let value = command("ruca profile", content)?.map(|c| c.content);
         self.change_catalog(|c| {

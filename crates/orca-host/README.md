@@ -203,6 +203,10 @@ Use `id:` or `path:` to distinguish entries with the same name. The worktree com
 
 Paired worktree lists and detail reads include the owner’s saved display name, comment, workspace status, pinned and unread flags, sort order, and IDs of active parents and children in the same project. The list follows the local sort order. Use `name:DISPLAY_NAME` to select a renamed checkout or `branch:BRANCH` to select it by branch.
 
+## Read a project’s issue command
+
+The owner can grant a runtime credential access to the issue command for one registered project with `--share-issue-command PROJECT`. Use `ruca-remote --environment build repo-issue-command --repo name:example` to see the private, shared and effective text. The host checks the profile override, the legacy `.orca/issue-command` and the shared `orca.yaml` in that order. A profile override includes `localStorage: "profile"`. The command text stays inert. A stopped WSL distribution returns its name and an error status. Sharing other project settings requires its own grant.
+
 ## Read settings for a paired project
 
 Pass `--share-repo-settings PROJECT` for each registered primary project a desktop runtime credential may inspect. The same commands work with direct pairing, a registered SSH environment or a local WSL runtime connection.

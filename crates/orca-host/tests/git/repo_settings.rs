@@ -299,3 +299,73 @@ async fn repo_settings_folder_defaults_and_archived_registration() -> Result<()>
     assert_eq!(query(&link, &id, 2).await?["result"], json!({"presets":[]}));
     Ok(())
 }
+
+#[tokio::test]
+async fn paired_issue_command_reads_only_explicit_project_and_sources() -> Result<()> {
+    let tmp = tempdir()?;
+    let profile = tmp.path().join("profile");
+    let store = Store::new(profile.clone());
+    let repo = tmp.path().join("example");
+    fs::create_dir_all(repo.join(".orca"))?;
+    git(&repo, &["init", "-qb", "main"])?;
+    let project = store.add(&repo)?;
+    let local_path = repo.join(".orca/issue-command");
+    let marker = tmp.path().join("not-run");
+    let content = format!("touch {}", marker.display());
+    fs::write(&local_path, format!("  {content}\n"))?;
+    fs::write(repo.join("orca.yaml"), "issueCommand: shared command\n")?;
+    let link = profile.join("issues.link");
+    let mobile = profile.join("issues.mobile");
+    let _host = start_with(&profile, &repo, &link, &mobile, &["--share-issue-command"])?;
+    let request = || RuntimeRequest::RepoIssueCommand {
+        selector: project.runtime_id(),
+    };
+    let read = || inspect(Offer::read_file(&link).unwrap(), request());
+    assert_eq!(
+        read().await?["result"],
+        json!({
+            "localContent":content,"sharedContent":"shared command","effectiveContent":content,"localFilePath":project.path.join(".orca/issue-command"),"source":"local"
+        })
+    );
+    denied(&link, &project.runtime_id()).await?;
+    let link2 = profile.join("settings-only.link");
+    let _settings = start_with(
+        &profile,
+        &repo,
+        &link2,
+        &profile.join("settings-only.mobile"),
+        &["--share-repo-settings"],
+    )?;
+    assert_eq!(
+        inspect(Offer::read_file(&link2)?, request()).await?["error"]["code"],
+        "permission_denied"
+    );
+    store.set_issue_command(&repo, Some("profile command".into()))?;
+    let result = read().await?["result"].clone();
+    assert_eq!(result["effectiveContent"], "profile command");
+    assert_eq!(result["localStorage"], "profile");
+    store.set_issue_command(&repo, None)?;
+    store.add_as(&repo.join(".orca"), ProjectKind::Folder)?;
+    assert_eq!(read().await?["result"]["source"], "shared");
+    store.remove(&repo.join(".orca"))?;
+    fs::hard_link(&local_path, tmp.path().join("outside"))?;
+    assert_eq!(read().await?["result"]["localContent"], Value::Null);
+    let code = fs::read_to_string(mobile)?;
+    let mut hint: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD.decode(code.trim().strip_prefix("ruca://pair?code=").unwrap())?,
+    )?;
+    hint["scope"] = "runtime".into();
+    let forged = format!(
+        "ruca://pair?code={}",
+        URL_SAFE_NO_PAD.encode(hint.to_string())
+    );
+    assert_eq!(
+        inspect(Offer::read(forged.as_bytes())?, request()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert!(!marker.exists());
+    store.remove(&repo)?;
+    store.add(&repo)?;
+    assert_eq!(read().await?["error"]["code"], "permission_denied");
+    Ok(())
+}
