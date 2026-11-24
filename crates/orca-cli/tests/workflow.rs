@@ -311,6 +311,27 @@ fn index_commands_preserve_literal_paths_working_changes_and_git_hooks() {
         assert_eq!(git(&["rev-list", "--count", "HEAD"]).stdout, b"1\n");
         assert!(!git(&["diff", "--cached", "--name-only"]).stdout.is_empty());
     }
+    fs::remove_file(repo.join(literal)).unwrap();
+    fs::write(repo.join("new-file"), "new").unwrap();
+    fs::write(repo.join("skip.tmp"), "ignored").unwrap();
+    fs::write(repo.join(".git/info/exclude"), "*.tmp\n").unwrap();
+    assert!(
+        !run(&["git", "stage", "--scope", "all", "new-file"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        json(run(&["git", "stage", "--json", "--scope", "tracked"]))["result"]["stagedScope"],
+        "tracked"
+    );
+    assert!(git(&["ls-files"]).stdout.is_empty());
+    assert_eq!(
+        json(run(&["git", "stage", "--json", "--scope", "all"]))["result"]["stagedScope"],
+        "all"
+    );
+    let staged = String::from_utf8(git(&["ls-files"]).stdout).unwrap();
+    assert!(staged.lines().any(|name| name == "new-file"));
+    assert!(!staged.lines().any(|name| name == "skip.tmp"));
 }
 
 #[test]

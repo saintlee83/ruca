@@ -114,6 +114,26 @@ pub fn stage_paths(worktree: &Path, paths: &[PathBuf], stage: bool) -> io::Resul
     Ok(())
 }
 
+/// Stage the worktree's tracked changes and optionally its untracked, unignored paths.
+pub fn stage_worktree(worktree: &Path, include_untracked: bool) -> io::Result<()> {
+    let mut cmd = checkout(worktree)?;
+    let _mutation = activity::begin(worktree)?;
+    git::checked(
+        cmd.args([
+            "add",
+            if include_untracked {
+                "--all"
+            } else {
+                "--update"
+            },
+            "--",
+            ".",
+        ])
+        .output()?,
+    )?;
+    Ok(())
+}
+
 pub fn commit_staged(worktree: &Path, message: &str) -> io::Result<String> {
     if message.trim().is_empty() || message.len() > 65536 || message.contains('\0') {
         return Err(invalid(

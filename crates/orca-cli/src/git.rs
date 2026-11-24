@@ -159,8 +159,11 @@ enum Action {
     },
     /// Stage the named files or directories. Paths are literal and relative to the worktree root.
     Stage {
-        #[arg(required = true)]
+        #[arg(required_unless_present = "scope", conflicts_with = "scope")]
         paths: Vec<PathBuf>,
+        /// Stage all changes, or just tracked changes, across the selected checkout.
+        #[arg(long, value_enum)]
+        scope: Option<StageScope>,
     },
     /// Unstage the named paths while retaining their working files.
     Unstage {
@@ -179,6 +182,11 @@ enum Action {
         #[arg(short = 'F', long, required_unless_present = "message")]
         message_file: Option<PathBuf>,
     },
+}
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum StageScope {
+    All,
+    Tracked,
 }
 #[derive(Clone, clap::ValueEnum)]
 enum Operation {
@@ -398,7 +406,19 @@ impl Git {
                     },
                 )?,
             ),
-            Action::Stage { ref paths } | Action::Unstage { ref paths } => {
+            Action::Stage {
+                scope: Some(scope), ..
+            } => {
+                let all = matches!(scope, StageScope::All);
+                ws::index::stage_worktree(&workspace.path, all)?;
+                let label = if all { "all" } else { "tracked" };
+                super::print(json_output, "stagedScope", &label, [label])
+            }
+            Action::Stage {
+                ref paths,
+                scope: None,
+            }
+            | Action::Unstage { ref paths } => {
                 let stage = matches!(self.action, Action::Stage { .. });
                 ws::stage_paths(&workspace.path, paths, stage)?;
                 super::print(

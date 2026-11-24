@@ -39,6 +39,8 @@ ruca git history --limit 20 --path src/main.rs
 ruca git blame src/main.rs --start 10 --end 15
 ruca git commit-diff "$COMMIT_SHA" --path src/main.rs
 ruca git stage -- 'src/array[1].rs' README.md
+ruca git stage --scope tracked
+ruca git stage --scope all
 ruca git diff --staged
 ruca git unstage -- README.md
 ruca git commit -m 'Handle an empty array'
