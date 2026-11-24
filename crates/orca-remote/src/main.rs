@@ -219,6 +219,11 @@ enum Action {
     },
     /// Show the operating system of this authenticated runtime.
     HostPlatform,
+    /// Browse names and directory types under the remote host's approved starting directory.
+    BrowseServerDir {
+        #[arg(default_value = "~")]
+        path: String,
+    },
     /// Read aggregate OS resources and the headless process's memory history.
     #[command(visible_alias = "diagnostics-memory")]
     HostMemory,
@@ -1476,6 +1481,7 @@ async fn run(cli: Cli) -> Result<bool> {
             id: client_instance_id,
         },
         Action::HostPlatform => RuntimeRequest::HostPlatform,
+        Action::BrowseServerDir { path } => RuntimeRequest::BrowseServerDir { path },
         Action::EnvironmentDoctor { path } => RuntimeRequest::EnvironmentDoctor { path },
         Action::HostAgents { refresh } => RuntimeRequest::DetectAgents { refresh },
         Action::HostPwshAvailable => RuntimeRequest::HostPwshAvailable,

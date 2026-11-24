@@ -904,15 +904,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         introductions::receive(&worker, params)
                     };
                 }
-                if method == "ruca.ssh.readDirectory" {
+                if matches!(
+                    method.as_str(),
+                    "ruca.ssh.readDirectory" | "files.browseServerDir"
+                ) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
                     }
-                    return worker
-                        .browse_root
-                        .as_ref()
-                        .ok_or(shares::DENIED)?
-                        .read(&params);
+                    let browse = worker.browse_root.as_ref().ok_or(shares::DENIED)?;
+                    return if method == "files.browseServerDir" {
+                        browse.read_server(&params)
+                    } else {
+                        browse.read(&params)
+                    };
                 }
                 if method == "ssh.addTarget" {
                     if caller.is_some() || !worker.ssh_additions.enabled() {
@@ -1421,6 +1425,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     if result["deviceScope"] == "runtime" {
                         let caps = result["capabilities"].as_array_mut().unwrap();
+                        if worker.browse_root.is_some() {
+                            caps.push(json!("files.browseServerDir.v1"));
+                        }
                         if worker.peer_desktops.is_some() {
                             caps.extend([
                                 json!("host.declareClient.v1"),

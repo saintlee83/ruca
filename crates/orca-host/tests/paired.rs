@@ -1694,6 +1694,72 @@ mod history_usage;
 mod restore_file;
 
 #[tokio::test]
+async fn browse_server_dir_lists_an_unregistered_granted_root() -> Result<()> {
+    use peer::Peer;
+    use serde_json::json;
+    let home = tempdir()?;
+    let dir = tempdir()?;
+    let root = orca_workspace::canonical_path(dir.path())?;
+    fs::create_dir(root.join("src"))?;
+    fs::create_dir(root.join(".git"))?;
+    fs::write(root.join("note10"), "private bytes")?;
+    fs::write(root.join("note2"), "private bytes")?;
+    let link = home.path().join("browse.link");
+    let phone = home.path().join("phone.link");
+    let host = start(
+        home.path(),
+        "127.0.0.1:0",
+        &link,
+        Some(&phone),
+        false,
+        &[("--share-browse-root", &root)],
+    )?;
+    let mut client = Peer::open(&link).await?;
+    let read = "files.browseServerDir";
+    let expected = json!([
+        {"name":"src","isDirectory":true,"isSymlink":false},
+        {"name":"note2","isDirectory":false,"isSymlink":false},
+        {"name":"note10","isDirectory":false,"isSymlink":false}
+    ]);
+    for path in ["", "~", ".", "src/..", root.to_str().unwrap()] {
+        let result = client.call(read, json!({"path":path})).await?;
+        assert_eq!(result["result"]["entries"], expected);
+        assert_eq!(result["result"]["resolvedPath"], json!(root));
+    }
+    for path in ["../", "~/.git", "note2"] {
+        assert_eq!(client.call(read, json!({"path":path})).await?["ok"], false);
+    }
+    assert_eq!(
+        client.call(read, json!({"path":"src"})).await?["result"]["entries"],
+        json!([])
+    );
+    assert_eq!(
+        client
+            .call("ruca.ssh.readDirectory", json!({"dirPath":"~"}))
+            .await?["result"]["entries"][0],
+        json!({"name":"src","isDirectory":true})
+    );
+    let mut mobile = Peer::authenticate(
+        orca_transport::offer::ParsedOffer::read_for(fs::File::open(phone)?, "mobile")?,
+        false,
+    )
+    .await?;
+    assert_eq!(
+        mobile.call(read, json!({"path":"~"})).await?["error"]["code"],
+        "permission_denied"
+    );
+    drop(host);
+    let closed = home.path().join("off.link");
+    let _host = start(home.path(), "127.0.0.1:0", &closed, None, false, &[])?;
+    let mut ungranted = Peer::open(&closed).await?;
+    assert_eq!(
+        ungranted.call(read, json!({"path":"~"})).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn peer_desktop_presence_is_deduplicated_and_requires_an_authenticated_grant() -> Result<()> {
     use peer::Peer;
     use serde_json::json;

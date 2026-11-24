@@ -20,6 +20,8 @@ pub(crate) struct Grant {
 struct Entry {
     name: String,
     is_directory: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_symlink: Option<bool>,
 }
 
 fn public_name(name: &str) -> bool {
@@ -149,6 +151,46 @@ impl Grant {
             }
             path.strip_prefix(&self.path).map_err(|_| DENIED)?
         };
+        self.list(relative, false)
+    }
+
+    pub(crate) fn read_server(&self, params: &Value) -> Result<Value, Fault> {
+        use std::path::Component;
+        let fields = params.as_object().ok_or(INVALID)?;
+        let raw = fields
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if raw.len() > LIMIT || raw.contains('\0') {
+            return Err(INVALID);
+        }
+        let path = Path::new(raw);
+        let relative = if path.is_absolute() {
+            path.strip_prefix(&self.path).map_err(|_| DENIED)?
+        } else if raw == "~" {
+            Path::new("")
+        } else {
+            Path::new(
+                raw.strip_prefix("~/")
+                    .or_else(|| raw.strip_prefix("~\\"))
+                    .unwrap_or(raw),
+            )
+        };
+        let mut clean = PathBuf::new();
+        for part in relative.components() {
+            match part {
+                Component::CurDir => (),
+                Component::Normal(name) => clean.push(name),
+                Component::ParentDir if clean.pop() => (),
+                _ => return Err(DENIED),
+            }
+        }
+        self.list(&clean, true)
+    }
+
+    fn list(&self, relative: &Path, server: bool) -> Result<Value, Fault> {
+        crate::shares::guard_wsl(&self.path)?;
         let mut resolved = self.path.clone();
         resolved.extend(relative.iter());
         if resolved.to_str().is_none_or(|s| s.len() > LIMIT) {
@@ -185,12 +227,23 @@ impl Grant {
             entries.push(Entry {
                 name,
                 is_directory: meta.is_dir(),
+                is_symlink: server.then_some(false),
             });
         }
         if dir_id(&self.directory(relative)?)? != dir_id(&dir)? {
             return Err(DENIED);
         }
-        entries.sort_by_cached_key(|e| (!e.is_directory, e.name.to_lowercase(), e.name.clone()));
+        if server {
+            let by_name = super::pages::name_order()?;
+            entries.sort_unstable_by(|a, b| {
+                b.is_directory
+                    .cmp(&a.is_directory)
+                    .then_with(|| by_name(&a.name, &b.name))
+            });
+        } else {
+            entries
+                .sort_by_cached_key(|e| (!e.is_directory, e.name.to_lowercase(), e.name.clone()));
+        }
         Ok(json!({
             "entries": entries,
             "resolvedPath": resolved,

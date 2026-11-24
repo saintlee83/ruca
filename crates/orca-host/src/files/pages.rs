@@ -13,6 +13,17 @@ use std::{
 use uuid::Uuid;
 
 mod scan;
+pub(super) fn name_order() -> Result<impl Fn(&str, &str) -> Ordering, Fault> {
+    let mut prefs = CollatorPreferences::from(icu_locale_core::locale!("en"));
+    prefs.numeric_ordering = Some(CollationNumericOrdering::True);
+    let col = Collator::try_new(prefs, Default::default())
+        .map_err(|_| ("internal_error", "File collation unavailable"))?;
+    Ok(move |a, b| {
+        col.compare(a, b)
+            .then_with(|| a.encode_utf16().cmp(b.encode_utf16()))
+    })
+}
+
 const MAX_PAGE: usize = 5_000;
 const MAX_LISTINGS: usize = 8;
 const CACHE_BYTES: usize = 16 * 1024 * 1024;
@@ -189,15 +200,11 @@ impl Connection {
                 state.watch_generations.get(workspace).copied().unwrap_or(0),
             )
         };
-        let mut prefs = CollatorPreferences::from(icu_locale_core::locale!("en"));
-        prefs.numeric_ordering = Some(CollationNumericOrdering::True);
-        let col = Collator::try_new(prefs, Default::default())
-            .map_err(|_| ("internal_error", "File collation unavailable"))?;
+        let by_name = name_order()?;
         let compare = |a: &Entry, b: &Entry| {
             b.is_directory
                 .cmp(&a.is_directory)
-                .then_with(|| col.compare(&a.name, &b.name))
-                .then_with(|| a.name.encode_utf16().cmp(b.name.encode_utf16()))
+                .then_with(|| by_name(&a.name, &b.name))
         };
         // A saved positive classification cannot outlive a link that now points outside its grant.
         let mut cached = cached;

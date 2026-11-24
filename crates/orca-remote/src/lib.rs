@@ -182,6 +182,9 @@ pub enum RuntimeRequest {
     AutomaticWorkStatus,
     AutomaticWorkResume,
     HostPlatform,
+    BrowseServerDir {
+        path: String,
+    },
     DeclareClient {
         id: String,
     },
@@ -911,6 +914,10 @@ impl RuntimeRequest {
                 Some(serde_json::json!({"worktree":worktree})),
             ),
             Self::HostMemory => ("diagnostics.memory", None),
+            Self::BrowseServerDir { path } => (
+                "files.browseServerDir",
+                Some(serde_json::json!({"path":path})),
+            ),
             Self::DeclareClient { id } => (
                 "host.declareClient",
                 Some(serde_json::json!({"clientInstanceId":id})),

@@ -747,6 +747,15 @@ ruca-remote --pairing-file /private/hub.link ssh-state build
 
 The host authenticates OpenSSH and the pinned runtime and reports its OS. Concurrent calls for one target reuse its tunnel. The host checks a connected target every 20 seconds. After a broken connection, a new `ssh-connect` request retries. Editing, renaming or removing the registration revokes the grant, including when the same name is added again. Restart the host to approve its replacement. Each grant accepts runtime credentials and up to eight names per host. Add `--share-host-targets` to expose the saved target list with its last observed connection status. Other CLI operations continue to use their selected transport. The remote runtime must already be running.
 
+A paired client can browse the host directly before registering a project. Start that host with `--share-browse-root /srv/projects`, then use its runtime pairing or saved environment.
+
+```sh
+ruca-remote --environment build browse-server-dir
+ruca-remote --environment build browse-server-dir "team/research"
+```
+
+The `files.browseServerDir` reply contains the resolved host path, path flavor and naturally sorted directory entries. Empty, relative and tilde paths start at the approved root. Absolute paths must be inside it. Only regular files and ordinary directories are listed. The host omits private staging and Git administration directories and permits up to 4,096 entries.
+
 To browse a remote folder before registering it as a project, start the destination host with `--share-browse-root /srv/projects` and start the gateway with `--connect-ssh-target build --allow-browse-ssh-target build`. Connect once, then list directory names and types on the same authenticated SSH connection.
 
 ```sh
