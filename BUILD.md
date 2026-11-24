@@ -76,6 +76,12 @@ python3 packaging/smoke-backend.py target/backend/dist
 
 패키징할 때 각 바이너리의 실행 파일 형식과 CPU 아키텍처를 검사합니다. 교차 빌드에는 `--target`으로 Cargo에서 사용한 대상 트리플을 지정하세요.
 
+이 작업공간에는 소스 커밋별 검증 빌드가 `target/ruca/checkpoints/`에 있습니다. `0c9120f` 빌드는 macOS·Linux의 ARM64와 x64, Windows x64 패키지 다섯 개를 제공합니다. 각 패키지의 실행 파일 10개를 빌드 출력과 대조했고, macOS ARM64에서 서로 다른 테스트 504개, Linux ARM64에서 503개를 통과했습니다. Windows 실행 검사는 Wine에서 수행했습니다. 다운로드 없이 해당 빌드와 증거 파일을 다시 확인하려면 저장소 루트에서 아래 명령을 실행합니다.
+
+```sh
+(cd target/ruca/checkpoints/0c9120f && shasum -a 256 -c SHA256SUMS)
+```
+
 위 예시는 비앱 실행 파일 10개를 담은 압축 파일과 가이드를 `target/backend/dist/`에 저장합니다. 패키지 검사 도구는 여러 플랫폼의 아카이브가 함께 있어도 이 컴퓨터에 맞는 파일을 골라 실행합니다. 압축을 푼 바이너리로 플러그인의 설정 저장·복원과 페어링한 워크트리의 노트북 생성·충돌 거부·파일 저장을 검사합니다. 특정 아키텍처나 버전을 검사하려면 아카이브 경로를 직접 전달하세요. [헤드리스 명령](crates/orca-cli/README.md) · [호스트 권한](crates/orca-host/README.md) · [비앱 릴리스 CI](.github/workflows/backend.yml)
 
 릴레이 디렉터의 PostgreSQL 테스트 두 개는 별도 데이터베이스가 필요합니다. Docker가 실행 중일 때 `./packaging/test-director-postgres.sh`를 실행하면 루프백 임시 포트의 PostgreSQL 17에서 두 항목을 포함한 릴레이 테스트를 수행합니다. 이 스크립트는 테스트 전용 역할과 데이터베이스 컨테이너를 만들고 완료 후 제거합니다. 릴리스 모드에서는 `./packaging/test-director-postgres.sh --release`를 사용합니다. Ubuntu x64 백엔드 CI도 같은 스크립트를 실행합니다.
