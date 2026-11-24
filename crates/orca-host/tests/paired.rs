@@ -1850,6 +1850,7 @@ mod workspace_cleanup;
 async fn desktop_account_declarations_follow_the_control_socket_and_persist_only_as_owner_labels()
 -> Result<()> {
     use peer::Peer;
+    use serde_json::json;
     let tmp = tempdir()?;
     let profile = tmp.path();
     let link = profile.join("accounts");
