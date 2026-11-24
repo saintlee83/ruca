@@ -1,6 +1,6 @@
 # ruca의 남은 기능
 
-**앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 0종은 전용 진입점을 찾지 못했고, 79종은 추가 구현이 필요하며, 11종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 79종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
+**앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 0종은 전용 진입점을 찾지 못했고, 78종은 추가 구현이 필요하며, 12종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 78종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
 원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 124개, 동일 이름의 분기가 없는 것은 1,035개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
@@ -16,18 +16,18 @@
 
 | 범위 | 제공 | 일부 | 미제공 | 미확인 | 작업 수 |
 | --- | --- | --- | --- | --- | --- |
-| 비앱 | 11 | 79 | 0 | 0 | 90 |
+| 비앱 | 12 | 78 | 0 | 0 | 90 |
 | 공용 | 0 | 8 | 7 | 6 | 21 |
 | 앱 | 4 | 8 | 6 | 1 | 19 |
 | 미판정 | 0 | 0 | 0 | 0 | 0 |
-| 합계 | 15 | 95 | 13 | 7 | 130 |
+| 합계 | 16 | 94 | 13 | 7 | 130 |
 
 ### 비앱 작업의 영역별 잔여 수
 
 | 영역 | 조사한 비앱 작업 | 미제공 | 일부 | 미확인 |
 | --- | --- | --- | --- | --- |
 | 프로젝트·워크트리·파일 | 15 | 0 | 14 | 0 |
-| Git과 호스팅 서비스 | 25 | 0 | 20 | 0 |
+| Git과 호스팅 서비스 | 25 | 0 | 19 | 0 |
 | 에이전트·터미널·봇 | 27 | 0 | 26 | 0 |
 | 호스트·개발 도구·배포 | 16 | 0 | 16 | 0 |
 | RPC 바깥의 클라우드 운영 | 7 | 0 | 3 | 0 |
@@ -70,7 +70,7 @@
 | AI 커밋 메시지와 PR 필드 생성 | 비앱 | 일부 | 로컬 Ollama 모델을 찾아 스테이징한 diff의 커밋 메시지 또는 기준 ref와 HEAD 차이의 PR 제목·본문을 생성한다. 호스팅 공급자별 선택, 스트리밍·전용 취소 API가 남아 있다. | [원본 RPC 5](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1606) · `crates/orca-cli/tests/projects.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 변경 폐기와 위험 파일·서브모듈 점검 | 비앱 | 일부 | 로컬에서 경로별·일괄 폐기, 위험 파일 목록과 직접 서브모듈 상태를 확인한다. 원본 상세 위험 분류와 원격 변경은 남아 있다. | [원본 RPC 4](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1599) · `crates/orca-cli/tests/git_remote.rs` · `crates/orca-cli/src/git.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | GitHub 이슈와 PR의 기본 조회·생성·수정·댓글·리뷰·병합 | 비앱 | 일부 | 로컬 API 명령을 제공한다. 모든 원본 필드·원격 호출 경로의 동등성은 확인되지 않았다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1644) · `crates/orca-cli/src/pull.rs` · `crates/orca-cli/src/issue.rs` · [사용 가이드](../crates/orca-cli/README.md) |
-| GitHub PR 체크·커밋 상태 확인 | 비앱 | 일부 | GitHub.com·승인한 Enterprise Server의 체크·커밋 상태·승인 대기 목록과 상세·주석·실패 로그를 소유자 CLI와 직접·SSH 페어링에서 읽는다. 목록과 상세는 프로젝트별 독립 권한이며 목록은 현재 PR head를 앞뒤로 확인한다. Enterprise 계정과 로그 스토리지는 HTTPS 호스트·포트에 고정한다. 호스트 주기별 ETag 재검증, 동시 다운로드 공유, 완료 로그 발췌와 수동 새로고침을 지원한다. 공급자 호출을 생략하는 타이머 응답, 실행 중 주기 변경과 전체 목록 단위 최신 결과 조정은 남아 있다. | [원본 RPC 2](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1658) · `crates/orca-cli/src/pull.rs` · `crates/orca-workspace/src/github/checks/tests.rs` · `crates/orca-workspace/src/github/checks/list.rs` · `crates/orca-host/tests/git/github_check_details.rs` · `crates/orca-workspace/src/github/instance.rs` · `crates/orca-workspace/src/github/checks/refresh.rs` · [사용 가이드](../crates/orca-cli/README.md) |
+| GitHub PR 체크·커밋 상태 확인 | 비앱 | 제공 | GitHub.com·승인한 Enterprise Server의 체크·커밋 상태·승인 대기 목록과 상세·주석·실패 로그를 소유자 CLI와 직접·SSH 페어링에서 읽는다. 목록과 상세는 프로젝트별 독립 권한이며 목록은 현재 PR head를 앞뒤로 확인한다. Enterprise 계정과 로그 스토리지는 HTTPS 호스트·포트에 고정한다. 호스트 주기별 ETag 재검증, 동시 다운로드 공유, 완료 로그 발췌와 수동 새로고침을 지원한다. 소유자가 1~60초 재사용을 지정하면 타이머 조회가 공급자 호출을 생략한다. 주기 변경은 실행 중에 적용되며 늦은 응답보다 최신 전체 결과를 우선한다. 기본·수동 조회는 실시간이다. 제공 범위는 이 두 RPC이며 운영 Enterprise Server는 미검증이다. | [원본 RPC 2](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1658) · `crates/orca-cli/src/pull.rs` · `crates/orca-workspace/src/github/checks/tests.rs` · `crates/orca-workspace/src/github/checks/list.rs` · `crates/orca-host/tests/git/github_check_details.rs` · `crates/orca-workspace/src/github/instance.rs` · `crates/orca-workspace/src/github/checks/refresh.rs` · `crates/orca-workspace/src/github/checks/polling.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | GitHub 리뷰어·자동 병합·체크 재실행·리뷰 상태 관리 | 비앱 | 일부 | 리뷰어 변경, 자동 병합, 검사의 재실행, 초안 상태·파일 읽음·스레드 해결·반응을 제공한다. 소유자·별도 승인된 데스크톱은 현재 PR의 기준 브랜치 대기열 정책과 해당 PR의 순번·상태를 조회한다. 대기열 등록·제거 및 스택 단위 병합이 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1655) · `crates/orca-cli/src/pull.rs` · `crates/orca-workspace/src/github/checks/tests.rs` · `crates/orca-workspace/src/github/checks/merge_queue.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | GitHub Projects 뷰·아이템·필드와 조직 단위 접근 | 비앱 | 일부 | 사용자·조직별 프로젝트·뷰·필드·아이템을 조회하고, 소속과 쓰기 권한을 확인해 여섯 필드 형식의 값을 수정·해제한다. 저장소에 지정한 GitHub Enterprise 계정은 일치하는 호스트의 GraphQL API로 조회·수정한다. 저장소별 이슈 유형을 소유자 CLI에서 조회·지정·해제하고, 승인한 프로젝트의 목록은 직접·SSH에서 읽는다. 실 Enterprise 버전별 검증과 페어링 유형 변경, 원본의 프로젝트 테이블 투영은 남아 있다. | [원본 RPC 16](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1663) · `crates/orca-cli/src/pull.rs` · `crates/orca-workspace/src/github/projects.rs` · `crates/orca-workspace/src/github/projects/edit.rs` · `crates/orca-workspace/src/github/projects/issue_types.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 호스팅된 리뷰와 스택 리뷰 생성 | 비앱 | 일부 | 스택의 브랜치 쌍·커밋·게시 상태를 미리 확인하고 같은 원격의 두 브랜치로 GitHub PR·GitLab MR을 생성한다. 전체 스택의 일괄 생성·폴백과 교차 포크 액션이 남아 있다. | [원본 RPC 4](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1771) · `crates/orca-cli/tests/projects.rs` · `crates/orca-cli/src/pull.rs` · `crates/orca-cli/src/gitlab.rs` · [사용 가이드](../crates/orca-cli/README.md) |

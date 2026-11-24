@@ -169,7 +169,7 @@ ruca pr check-details 42 --worktree /work/example --check-run 123 --json
 
 
 
-페어링 호스트에서 `--github-check-refresh reduced`를 설정하면 원격 클라이언트의 `--reason swr` 조회는 최근 5분간 수집한 체크 페이지를 GitHub의 ETag로 재검증합니다. `minimal`은 10분, `off`는 메모리에서 항목이 교체될 때까지입니다. 호스트는 매번 현재 PR head와 공급자 권한을 확인합니다. `--no-cache`와 `--user-refresh`는 진행 중인 타이머 요청과 독립적으로 새 페이지를 읽습니다. 상세 조회에서는 완료된 작업의 로그 발췌만 재검증해 재사용합니다. 소유자 CLI는 호출할 때마다 공급자에서 읽습니다. [페어링 호스트 사용법](../orca-host/README.md#list-github-pr-checks-for-a-paired-project)
+소유자는 `ruca profile github-check-refresh`로 PR 체크 타이머 설정을 확인합니다. `--cadence reduced`는 실행 중인 호스트에 곧바로 적용되며, `--reuse-seconds 30`을 함께 주면 같은 프로젝트·계정·PR의 `--reason swr` 조회가 최대 30초 동안 최근 목록을 반환합니다. 이 기간에 GitHub에서만 확인할 수 있는 접근 철회나 강제 푸시가 발생하면 다음 실시간 조회까지 알 수 없습니다. 기본값은 0초로, 매번 공급자 권한과 현재 PR head를 확인합니다. `--no-cache`와 `--user-refresh`는 공급자에게 다시 요청합니다. 상세 조회와 소유자 CLI는 계속 실시간으로 권한을 확인합니다. [페어링 호스트 설정](../orca-host/README.md#list-github-pr-checks-for-a-paired-project)
 
 선택한 PR의 병합 대기열 상태는 다음과 같이 조회합니다.
 
