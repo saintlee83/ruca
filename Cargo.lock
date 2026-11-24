@@ -4176,6 +4176,7 @@ dependencies = [
  "dunce",
  "ignore",
  "libc",
+ "percent-encoding",
  "reqwest",
  "rustix 1.1.6",
  "rustls",

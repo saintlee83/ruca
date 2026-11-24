@@ -40,7 +40,7 @@ pub(super) fn parse(input: &str) -> Option<(&'static str, String)> {
         )
     } else {
         let (server, slug) = input.split_once(':')?;
-        let host = match server {
+        let host = match server.to_ascii_lowercase().as_str() {
             "github" => "github.com",
             "gitlab" => "gitlab.com",
             "bitbucket" => "bitbucket.org",
@@ -48,21 +48,40 @@ pub(super) fn parse(input: &str) -> Option<(&'static str, String)> {
         };
         (host.to_lowercase(), slug.to_owned())
     };
-    let host = match hostname.as_str() {
+    let host = match hostname.to_ascii_lowercase().as_str() {
         "github.com" | "ssh.github.com" => "github.com",
         "gitlab.com" | "altssh.gitlab.com" => "gitlab.com",
         "bitbucket.org" | "ssh.bitbucket.org" => "bitbucket.org",
         _ => return None,
     };
-    let slug = slug.trim_end_matches('/');
-    let slug = slug.strip_suffix(".git").unwrap_or(slug);
-    if !repo_parts(slug)
+    let slug = slug.trim_matches('/');
+    let suffix_at = slug.len().saturating_sub(4);
+    let slug = if slug
+        .get(suffix_at..)
+        .is_some_and(|s| s.eq_ignore_ascii_case(".git"))
+    {
+        &slug[..suffix_at]
+    } else {
+        slug
+    };
+    let mut decoded = Vec::new();
+    for segment in slug.split('/') {
+        let segment = percent_encoding::percent_decode_str(segment)
+            .decode_utf8()
+            .ok()?;
+        if segment.contains('/') {
+            return None;
+        }
+        decoded.push(segment);
+    }
+    let slug = decoded.join("/");
+    if !repo_parts(&slug)
         || !slug.contains('/')
-        || host != "gitlab.com" && github_slug(slug).is_none()
+        || host != "gitlab.com" && github_slug(&slug).is_none()
     {
         return None;
     }
-    Some((host, slug.to_owned()))
+    Some((host, slug))
 }
 
 fn encode(component: &str) -> String {

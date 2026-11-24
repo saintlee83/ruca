@@ -213,6 +213,20 @@ fn source_links_use_published_revisions_and_do_not_expose_credentials() {
             "commit",
         ),
         (
+            "git+ssh://git@SSH.GITHUB.COM:443/team/%72epo.GIT",
+            "https://github.com/team/repo",
+            "blob",
+            "#L2-L4",
+            "commit",
+        ),
+        (
+            "GITLAB:team/sub%2Dgroup/tools.GiT",
+            "https://gitlab.com/team/sub-group/tools",
+            "-/blob",
+            "#L2-4",
+            "-/commit",
+        ),
+        (
             "ssh://git@altssh.gitlab.com:443/team/sub/repo.git",
             "https://gitlab.com/team/sub/repo",
             "-/blob",
@@ -261,6 +275,18 @@ fn source_links_use_published_revisions_and_do_not_expose_credentials() {
         ],
     );
     assert!(repo.result(&["remote-commit-url", &oid])["url"].is_null());
+    for unsafe_slug in ["a/%2Fother", "a/%00repo", "a/%5Cother", "a/%2e%2e"] {
+        git(
+            local,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                &format!("git@github.com:{unsafe_slug}"),
+            ],
+        );
+        assert!(repo.result(&["remote-commit-url", &oid])["url"].is_null());
+    }
     for val in ["../file", ".git/config", "/outside"] {
         assert!(!repo.run(&["remote-file-url", val]).status.success());
     }
