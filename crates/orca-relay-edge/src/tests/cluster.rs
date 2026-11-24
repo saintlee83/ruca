@@ -81,11 +81,30 @@ async fn control(addr: SocketAddr, tls: Arc<ClientConfig>, jwt: &str) -> Result<
 const PUBLIC: &str = "https://director.example.test";
 #[tokio::test]
 async fn two_cells_keep_assignment_route_invites_and_resumes_across_restart() -> Result<()> {
+    two_cells(None).await
+}
+
+#[tokio::test]
+#[ignore = "requires RUCA_TEST_DIRECTOR_POSTGRES_FILE and a dedicated initialized PostgreSQL database"]
+async fn shared_postgres_directors_route_real_cell_invites_and_resume_after_restart() -> Result<()>
+{
+    let config =
+        std::env::var_os("RUCA_TEST_DIRECTOR_POSTGRES_FILE").context("Specify a test database")?;
+    two_cells(Some(Path::new(&config))).await
+}
+
+async fn two_cells(postgres: Option<&Path>) -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path();
     let (server_tls, client_tls) = tls(dir)?;
     let issuer = Issuer::new();
+    let public = if postgres.is_some() {
+        format!("https://{}.director.example.test", uuid::Uuid::new_v4())
+    } else {
+        PUBLIC.to_owned()
+    };
+    let public_host = public.strip_prefix("https://").unwrap();
     let start_cell = |socket: TcpListener, region: &str, secret: String| -> Result<Server> {
         let mut cell = Cell::new(
             &dir.join(region),
@@ -121,24 +140,34 @@ async fn two_cells_keep_assignment_route_invites_and_resumes_across_restart() ->
     let us_origin = format!("https://{}", us.addr);
     let asia_origin = format!("https://{}", asia.addr);
     let mut config = json!([
-        {"cellId":"west","cellUrl":us_origin,"region":"us-central1","keyFile":"us.key","probeOrigin":"https://us.probe.director.example.test"},
-        {"cellId":"east","cellUrl":asia_origin,"region":"asia-east2","keyFile":"asia.key","probeOrigin":"https://asia.probe.director.example.test"}
+        {"cellId":"west","cellUrl":us_origin,"region":"us-central1","keyFile":"us.key","probeOrigin":format!("https://us.probe.{public_host}")},
+        {"cellId":"east","cellUrl":asia_origin,"region":"asia-east2","keyFile":"asia.key","probeOrigin":format!("https://asia.probe.{public_host}")}
     ]);
     let file = dir.join("cells.json");
     let ca = dir.join("ca.pem");
     fs::write(&file, config.to_string())?;
-    let director = |socket: TcpListener| -> Result<Server> {
-        let d = Director::load(PUBLIC, &file, Some(&ca))?;
+    let director = |socket: TcpListener, instance: &str| -> Result<Server> {
+        let d = Director::load(&public, &file, Some(&ca))?;
         let mut cell = Cell::new(
-            &dir.join("director"),
-            PUBLIC.into(),
+            &dir.join(instance),
+            public.clone(),
             "us-central1".into(),
             &issuer.jwks,
             Some("issuer".into()),
             "orca".into(),
             &[],
         )?;
-        Arc::get_mut(&mut cell).unwrap().role = Role::Director(d);
+        let inner = Arc::get_mut(&mut cell).unwrap();
+        inner.role = Role::Director(d);
+        inner.routes = postgres
+            .map(|path| crate::postgres::Routes::load(path, &public))
+            .transpose()?;
+        inner
+            .state
+            .lock()
+            .unwrap()
+            .store
+            .select_routes(inner.routes.as_ref().map(|r| r.cluster_id))?;
         cell.state
             .lock()
             .unwrap()
@@ -146,7 +175,7 @@ async fn two_cells_keep_assignment_route_invites_and_resumes_across_restart() ->
             .record_identity(&cell.origin, "director")?;
         Server::listen(socket, cell, None, true)
     };
-    let server = director(TcpListener::bind("127.0.0.1:0").await?)?;
+    let server = director(TcpListener::bind("127.0.0.1:0").await?, "director")?;
     let director_addr = server.addr;
     let endpoint = format!("http://{director_addr}");
     let http = Http::builder()
@@ -265,6 +294,33 @@ async fn two_cells_keep_assignment_route_invites_and_resumes_across_restart() ->
             .await?["cellUrl"],
         asia_origin
     );
+    if postgres.is_some() {
+        let other = director(TcpListener::bind("127.0.0.1:0").await?, "director-two")?;
+        let receiver = format!("http://{}", other.addr);
+        let saved: Value = http
+            .post(format!("{receiver}/v1/assign"))
+            .bearer_auth(&jwt)
+            .json(&json!({"v":1,"relayHostId":id,"preferredRegion":"us-central1"}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(saved["cellUrl"], asia_origin);
+        let resolved: Value = http
+            .post(format!("{receiver}/v1/resolve"))
+            .json(&json!({"v":1,"relayHostId":id,"resumeToken":resume}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(resolved["cellUrl"], asia_origin);
+        let mut guest_redirect = phone(&other.addr.to_string(), id, &guest).await?;
+        assert_eq!(read(&mut guest_redirect).await?["cellUrl"], asia_origin);
+        drop(guest_redirect);
+        other.stop().await?;
+    }
     drop(control_ws);
     drop(moved);
     drop(invalid);
@@ -283,7 +339,7 @@ async fn two_cells_keep_assignment_route_invites_and_resumes_across_restart() ->
     config[1]["draining"] = json!(true);
     fs::write(&file, config.to_string())?;
     let asia = start_cell(TcpListener::bind(asia_addr).await?, "asia-east2", asia_key)?;
-    let restarted = director(TcpListener::bind(director_addr).await?)?;
+    let restarted = director(TcpListener::bind(director_addr).await?, "director")?;
     assert_eq!(
         assign(id, "user", "us-central1")
             .send()
@@ -316,27 +372,33 @@ async fn two_cells_keep_assignment_route_invites_and_resumes_across_restart() ->
     let database = dir.join("asia-east2");
     let destination = dir.join("us-central1");
     let director_db = dir.join("director");
-    let d = Director::load(PUBLIC, &file, Some(&ca))?;
+    let d = Director::load(&public, &file, Some(&ca))?;
     let plan = crate::evacuation::Evacuation {
         director: &director_db,
         source: &database,
         target: &destination,
         target_id: "west",
-        director_origin: PUBLIC,
+        director_origin: &public,
         config: &d,
     };
-    let (public, receipt) = crate::fence::fixture(&database, &asia_origin, &issuer.jwks)?;
-    assert!(plan.apply(&public, &receipt).is_err()); // the target still owns its socket and volume
+    let (fence_public, receipt) = crate::fence::fixture(&database, &asia_origin, &issuer.jwks)?;
+    if postgres.is_some() {
+        us.stop().await?;
+        let err = plan.apply(&fence_public, &receipt).unwrap_err();
+        assert!(err.to_string().contains("PostgreSQL routes"), "{err}");
+        return Ok(());
+    }
+    assert!(plan.apply(&fence_public, &receipt).is_err()); // the target still owns its socket and volume
     let us_addr = us.addr;
     us.stop().await?;
     let mut bad = receipt.clone();
     bad["fenceCommit"] = json!("0".repeat(40));
-    assert!(plan.apply(&public, &bad).is_err());
+    assert!(plan.apply(&fence_public, &bad).is_err());
     // A credential hash collision is detected after writes start. Both databases must roll back.
     let target_db = rusqlite::Connection::open(destination.join("relay.sqlite3"))?;
     target_db.execute("INSERT INTO devices(host,device,hash,version,expires) VALUES('abcdefghijklmnop','collision',?,1,?)",rusqlite::params![hash(resume.as_bytes()),millis()+90000])?;
     drop(target_db);
-    assert!(plan.apply(&public, &receipt).is_err());
+    assert!(plan.apply(&fence_public, &receipt).is_err());
     let target_db = rusqlite::Connection::open(destination.join("relay.sqlite3"))?;
     assert_eq!(
         target_db.query_row("SELECT count(*) FROM hosts WHERE id=?", [id], |r| r
@@ -348,10 +410,13 @@ async fn two_cells_keep_assignment_route_invites_and_resumes_across_restart() ->
     let old = store::Store::open(&director_db)?;
     assert_eq!(old.placement(id)?.unwrap().1, asia_origin);
     drop(old);
-    let moved = plan.apply(&public, &receipt)?;
+    let moved = plan.apply(&fence_public, &receipt)?;
     assert_eq!(moved["hosts"], 1);
     assert_eq!(moved["alreadyCompleted"], false);
-    assert_eq!(plan.apply(&public, &receipt)?["alreadyCompleted"], true);
+    assert_eq!(
+        plan.apply(&fence_public, &receipt)?["alreadyCompleted"],
+        true
+    );
     assert!(
         Cell::new(
             &database,
@@ -368,7 +433,7 @@ async fn two_cells_keep_assignment_route_invites_and_resumes_across_restart() ->
     config[1]["draining"] = json!(false);
     fs::write(&file, config.to_string())?;
     let us = start_cell(TcpListener::bind(us_addr).await?, "us-central1", us_key)?;
-    let server = director(TcpListener::bind(director_addr).await?)?;
+    let server = director(TcpListener::bind(director_addr).await?, "director")?;
     assert_eq!(
         assign("xyzxyzxyzxyzxyza", "another", "asia-east2")
             .send()
@@ -450,7 +515,7 @@ async fn two_cells_keep_assignment_route_invites_and_resumes_across_restart() ->
     .await?;
     write(&mut peer,json!({"type":"host-data-auth","v":1,"generation":ack["generation"],"connTicket":pending["connTicket"]})).await?;
     assert_eq!(read(&mut phone).await?["acceptedAs"], "current");
-    let admin = Director::load(PUBLIC, &file, Some(&ca))?;
+    let admin = Director::load(&public, &file, Some(&ca))?;
     let cohort = |action| crate::drain::Request {
         action,
         relay_host_ids: vec![id.to_string()],

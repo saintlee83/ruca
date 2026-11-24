@@ -96,3 +96,21 @@ ruca-relay-edge drain cancel west HOST_ID_1 HOST_ID_2
 ```
 
 The live cell stops admitting new phone connections for those hosts. Already admitted connections can finish, and the status lists the number of pending or attached connections for each host. A valid credential presented during the drain gets retry code 4503 and keeps its remaining invitation attempts. Unknown members cause the entire update to roll back. The selection survives a cell restart, and repeating the same action is safe. Cancel reopens admission immediately. This controls admission on one cell. Moving host ownership and credentials to another cell still uses the fenced evacuation procedure.
+
+## Multiple directors sharing PostgreSQL routes
+
+Run two or more directors with the same public director origin, cell inventory and PostgreSQL routing database. Each director needs its own private SQLite directory. The first successful placement fixes a host's owner and cell for all directors. On reconnect a director asks that cell to verify the actual invite or resume credential. Cell credentials, connected WebSockets and cell admission state stay at the assigned cell.
+
+Initialize a dedicated PostgreSQL database with the included schema and copy the printed cluster UUID. Apply the schema once with the database owner. The runtime database user only needs `USAGE` on the schema, `SELECT` on both tables and `INSERT` on the placements table.
+
+```sh
+psql -v ON_ERROR_STOP=1 -d ruca -f crates/orca-relay-edge/sql/director.sql
+```
+
+Configure each director with `RUCA_RELAY_DIRECTOR_POSTGRES_FILE` pointing to a private JSON file. Supply the printed UUID, database role, and port of the local PostgreSQL server or an authenticated database proxy. The optional password is read from this file. On Unix a file containing a password must have mode 0600 or stricter. The Rust client only connects to loopback addresses. For a database on another machine, run a TLS-authenticated database proxy locally.
+
+```json
+{"clusterId":"<UUID from the schema>","host":"127.0.0.1","port":5432,"database":"ruca","user":"ruca_director","password":"<database password>"}
+```
+
+Use fresh director directories and a new fleet or restore the same routing database from backup. A director with existing SQLite placements refuses a switch. A directory bound to PostgreSQL requires the same cluster on subsequent starts. During a database outage new route lookups return a retryable error. Established cell connections continue. The SQLite import and fenced evacuation commands apply to SQLite directors. Moving credentials between PostgreSQL-routed cells and automatic regional failover remain open.

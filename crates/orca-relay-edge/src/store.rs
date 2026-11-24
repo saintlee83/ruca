@@ -74,6 +74,7 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS hosts(id TEXT PRIMARY KEY,user TEXT NOT NULL,generation INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS draining_hosts(host TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS shared_routes(singleton INTEGER PRIMARY KEY CHECK(singleton=1), cluster TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS placements(host TEXT PRIMARY KEY,user TEXT NOT NULL,origin TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS cell_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1),origin TEXT NOT NULL,managed INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS source_fence(singleton INTEGER PRIMARY KEY CHECK(singleton=1),request TEXT NOT NULL,receipt TEXT NOT NULL);
@@ -140,6 +141,33 @@ impl Store {
         )?;
         Ok(())
     }
+    pub fn select_routes(&self, cluster: Option<uuid::Uuid>) -> Result<()> {
+        let saved: Option<String> = self
+            .db
+            .query_row(
+                "SELECT cluster FROM shared_routes WHERE singleton=1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(saved) = saved {
+            ensure!(
+                Some(uuid::Uuid::parse_str(&saved)?) == cluster,
+                "This directory requires its original PostgreSQL routing cluster"
+            );
+        } else if let Some(id) = cluster {
+            let used: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM placements) OR EXISTS(SELECT 1 FROM evacuations) OR EXISTS(SELECT 1 FROM assignment_epochs)",[],|r|r.get(0))?;
+            ensure!(
+                !used,
+                "Existing SQLite routes require an explicit migration"
+            );
+            self.db.execute(
+                "INSERT INTO shared_routes(singleton,cluster) VALUES(1,?)",
+                [id.to_string()],
+            )?;
+        }
+        Ok(())
+    }
     pub fn placement(&self, host: &str) -> Result<Option<(String, String)>> {
         Ok(self
             .db
@@ -162,6 +190,7 @@ impl Store {
             !self.retired()?.contains(origin),
             "cannot import routes onto a retired cell"
         );
+        self.select_routes(None)?;
         // Releasing a single-cell installation requires an offline snapshot of all owners.
         let lock = File::open(source.join("relay.lock"))?;
         let _source_lock = StoreLock::acquire(lock)?;

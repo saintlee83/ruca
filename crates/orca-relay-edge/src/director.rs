@@ -289,7 +289,16 @@ impl Cell {
                 self.state.lock().unwrap().store.epoch(&c.host)?,
             ));
         };
-        let (origin, epoch) = {
+        let (origin, epoch) = if let Some(routes) = &self.routes {
+            let origin = if let Some((owner, origin)) = routes.lookup(&c.host).await? {
+                ensure!(owner == c.sub, "host owner mismatch");
+                origin
+            } else {
+                let peer = d.choose(&c.host, preferred, &HashSet::new())?;
+                routes.place(&c.host, &c.sub, &peer.config.cell_url).await?
+            };
+            (origin, 1)
+        } else {
             let s = self.state.lock().unwrap();
             if let Some((user, origin)) = s.store.placement(&c.host)? {
                 ensure!(user == c.sub, "host owner mismatch");
@@ -322,7 +331,9 @@ impl Cell {
     ) -> Result<Option<(String, i64)>> {
         match &self.role {
             Role::Director(d) => {
-                let (route, epoch) = {
+                let (route, epoch) = if let Some(routes) = &self.routes {
+                    (routes.lookup(host).await?, 1)
+                } else {
                     let state = self.state.lock().unwrap();
                     (state.store.placement(host)?, state.store.epoch(host)?)
                 };

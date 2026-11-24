@@ -88,6 +88,15 @@ impl Evacuation<'_> {
             d,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_URI,
         )?;
+        // Older local directories predate the routing marker.
+        let marked: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='shared_routes')", [], |r|r.get(0))?;
+        if marked {
+            let shared: bool =
+                db.query_row("SELECT EXISTS(SELECT 1 FROM shared_routes)", [], |r| {
+                    r.get(0)
+                })?;
+            ensure!(!shared, "SQLite evacuation cannot update PostgreSQL routes");
+        }
         db.execute("ATTACH DATABASE ? AS target", [uri(&t, "rw")?])?;
         db.execute("ATTACH DATABASE ? AS source", [uri(&s, "ro")?])?;
         for (schema, origin, managed) in [

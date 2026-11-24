@@ -5,6 +5,7 @@ mod drain;
 mod evacuation;
 pub mod fence;
 pub mod jwt;
+mod postgres;
 mod store;
 mod wire;
 use anyhow::{Context, Result, ensure};
@@ -77,6 +78,7 @@ pub struct Cell {
     origin: String,
     region: String,
     role: director::Role,
+    routes: Option<postgres::Routes>,
     verifier: Verifier,
     ingress_keys: Vec<ring::hmac::Key>,
     state: Mutex<State>,
@@ -114,6 +116,7 @@ impl Cell {
             origin,
             region,
             role: director::Role::Standalone,
+            routes: None,
             ingress_keys,
             verifier: Verifier::new(jwks, issuer, audience)?,
             state: Mutex::new(State {
@@ -428,6 +431,7 @@ fn tls_from_env() -> Result<Option<TlsAcceptor>> {
 }
 pub async fn run() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
+    let shared_config = env::var_os("RUCA_RELAY_DIRECTOR_POSTGRES_FILE");
     let dir = env::var_os("ORCA_RELAY_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("./data/relay-rust"));
@@ -465,6 +469,10 @@ pub async fn run() -> Result<()> {
         return Ok(());
     }
     if args.first().is_some_and(|a| a == "evacuate") {
+        ensure!(
+            shared_config.is_none(),
+            "PostgreSQL routes require a coordinated database migration"
+        );
         return evacuation::command(&dir, &args[1..]);
     }
     if !args.is_empty() {
@@ -478,6 +486,10 @@ pub async fn run() -> Result<()> {
         else {
             anyhow::bail!("import needs the director inventory")
         };
+        ensure!(
+            shared_config.is_none(),
+            "SQLite import is available only on local directors"
+        );
         d.require_cell(origin)?;
         let count = store::Store::open(&dir)?.import_placements(Path::new(&args[1]), origin)?;
         println!("{}", json!({"placementsChecked":count,"cellUrl":origin}));
@@ -496,6 +508,14 @@ pub async fn run() -> Result<()> {
             || env::var_os("ORCA_RELAY_DIRECTOR_PORT").is_none(),
         "managed deployments use a dedicated listener"
     );
+    let routes = if let Some(path) = shared_config {
+        ensure!(director_only, "Only directors can share PostgreSQL routes");
+        let routes = postgres::Routes::load(Path::new(&path), &origin)?;
+        routes.connection().await?;
+        Some(routes)
+    } else {
+        None
+    };
     let mut cell = Cell::new(
         &dir,
         origin,
@@ -511,7 +531,9 @@ pub async fn run() -> Result<()> {
             .map(str::to_owned)
             .collect::<Vec<_>>(),
     )?;
-    Arc::get_mut(&mut cell).unwrap().role = role;
+    let inner = Arc::get_mut(&mut cell).unwrap();
+    inner.role = role;
+    inner.routes = routes;
     cell.state.lock().unwrap().store.record_identity(
         &cell.origin,
         match cell.role {
@@ -520,6 +542,11 @@ pub async fn run() -> Result<()> {
             director::Role::Director(_) => "director",
         },
     )?;
+    cell.state
+        .lock()
+        .unwrap()
+        .store
+        .select_routes(cell.routes.as_ref().map(|r| r.cluster_id))?;
     let host = env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let port = env::var("PORT")
         .unwrap_or_else(|_| "8080".into())
