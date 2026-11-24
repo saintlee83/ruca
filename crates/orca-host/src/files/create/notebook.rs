@@ -1,7 +1,7 @@
 //! Publish a fully synced notebook with an exclusive hard link on its destination filesystem.
 use super::{DENIED, Fault, UNREADABLE, creation_fault, dir_id, regular};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
-use cap_std::fs::{Dir, DirBuilder, File, OpenOptions};
+use cap_std::fs::{Dir, DirBuilder, OpenOptions};
 use same_file::Handle;
 use std::io;
 
@@ -120,7 +120,7 @@ pub(super) fn publish(
     name: &str,
     prepare: impl FnOnce(&std::fs::File) -> io::Result<()>,
     recheck: impl FnOnce() -> Result<(), Fault>,
-) -> Result<File, Fault> {
+) -> Result<(), Fault> {
     let stage = Stage::new(parent)?;
     prepare(stage.file().as_file()).map_err(|_| UNREADABLE)?;
     stage.file().as_file().sync_all().map_err(|_| UNREADABLE)?;
@@ -134,13 +134,15 @@ pub(super) fn publish(
         .dir()
         .hard_link(CONTENT, parent, name)
         .map_err(creation_fault)?;
-    let published = regular(parent, name, false)?;
-    let id = Handle::from_file(published.try_clone().map_err(|_| UNREADABLE)?.into_std())
-        .map_err(|_| UNREADABLE)?;
-    if &id != stage.file() {
+    let published =
+        Handle::from_file(regular(parent, name, false)?.into_std()).map_err(|_| UNREADABLE)?;
+    if &published != stage.file() {
         return Err(DENIED);
     }
-    Ok(published)
+    // Windows can defer unlinking the staging name until every handle to the published
+    // inode has closed. Release this one before Stage drops its own handle and removes it.
+    drop(published);
+    Ok(())
 }
 
 #[cfg(test)]

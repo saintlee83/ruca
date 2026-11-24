@@ -140,7 +140,8 @@ pub(super) fn create(
                 name,
                 |mut file| file.write_all(NOTEBOOK.as_bytes()),
                 || recheck(parents, &parent),
-            )?
+            )?;
+            regular(&parent, name, false)?
         } else {
             let mut options = OpenOptions::new();
             options

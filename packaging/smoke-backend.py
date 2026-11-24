@@ -104,6 +104,8 @@ def smoke(archive):
             collision = remote(*new_file, check=False)
             if collision.returncode == 0 or book.read_bytes() != contents:
                 raise RuntimeError("Exclusive create replaced an existing notebook")
+            if set(book.parent.iterdir()) != {book}:
+                raise RuntimeError("Notebook creation left staging files in the checkout")
             path = ["--worktree", str(tree), "--path", note.name]
             read = json.loads(remote("read-file", *path).stdout)["result"]
             if read["content"] != "before\n":
