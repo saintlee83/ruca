@@ -143,3 +143,118 @@ async fn session_search_consent_requires_an_independent_write_grant() -> Result<
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn session_search_paginates_once_per_conversation_and_revalidates_scopes_and_cursors()
+-> Result<()> {
+    let data = tempdir()?;
+    let home = data.path().join("profile");
+    let chats = Sessions::at(&home)?.chats()?;
+    let root = data.path().join("workspace");
+    let child = root.join("src");
+    let sibling = data.path().join("workspace-old");
+    fs::create_dir_all(&child)?;
+    fs::create_dir(&sibling)?;
+    let project = Store::new(home.clone()).add_as(&root, ProjectKind::Folder)?;
+    let key = format!("repo:{}", project.runtime_id());
+    let import = |cwd: &Path, title: &str, date: &str| -> Result<_> {
+        let id = Uuid::new_v4();
+        let file = data.path().join(format!("{id}.jsonl"));
+        let rows = [
+            json!({"type":"custom-title","customTitle":title}),
+            json!({"type":"user","sessionId":id,"timestamp":date,"message":{"content":"Review the draft"}}),
+            json!({"type":"assistant","sessionId":id,"timestamp":date,"message":{"content":"ruca query results from the draft"}}),
+        ];
+        let body = rows
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&file, body)?;
+        chats.import(&file, Some(Provider::Claude), None, cwd)?;
+        Ok(id)
+    };
+    let first = import(&child, "first", "2025-01-01T00:00:00.000Z")?;
+    let second = import(&sibling, "second", "2025-01-02T00:00:00.000Z")?;
+    let link = data.path().join("reader.link");
+    let _host = start_command(
+        {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+            cmd.arg("--share-session-search");
+            cmd
+        },
+        &home,
+        "127.0.0.1:0",
+        &link,
+        None,
+        &[],
+    )?;
+    let mut peer = Peer::open(&link).await?;
+    const FIND: &str = "aiVault.searchSessions";
+    let base = json!({"query":"ruca query","limit":1,"filters":{"sort":"newest"}});
+    assert_eq!(
+        peer.call(FIND, base.clone()).await?["result"],
+        json!({"kind":"unavailable","reason":"disabled"})
+    );
+    chats.configure_vault_search(true)?;
+    let page = peer.call(FIND, base.clone()).await?;
+    let result = &page["result"];
+    assert_eq!(result["kind"], "results", "{page}");
+    assert_eq!(result["hits"][0]["sessionId"], json!(second));
+    assert_eq!(result["hits"][0]["evidence"]["role"], "assistant");
+    assert_eq!(result["hits"][0]["title"], "second");
+    assert_eq!(result["hits"][0]["messageCount"], 2);
+    assert_eq!(result["page"]["hasMore"], true);
+    let mut next = base.clone();
+    next["cursor"] = result["page"]["cursor"].clone();
+    next["limit"] = json!(10);
+    let page2 = peer.call(FIND, next.clone()).await?;
+    assert_eq!(page2["result"]["hits"][0]["sessionId"], json!(first));
+    assert_eq!(
+        page2["result"]["page"],
+        json!({"cursor":null,"hasMore":false})
+    );
+    for p in [
+        json!({"query":"draft","within":{"kind":"project","projectKey":key}}),
+        json!({"query":"draft","filters":{"scopePaths":[orca_workspace::canonical_path(&root)?]}}),
+    ] {
+        let x = peer.call(FIND, p).await?;
+        assert_eq!(x["result"]["hits"].as_array().unwrap().len(), 1, "{x}");
+        assert_eq!(x["result"]["hits"][0]["sessionId"], json!(first));
+    }
+    assert_eq!(
+        peer.call(
+            FIND,
+            json!({"query":"draft","within":{"kind":"project","projectKey":"unknown"}})
+        )
+        .await?["result"]["reason"],
+        "scope-unknown"
+    );
+    assert_eq!(
+        peer.call(FIND, json!({"query":"draft","supportedAgents":["other"]}))
+            .await?["result"]["reason"],
+        "unsupported-agent"
+    );
+    assert_eq!(
+        peer.call(
+            FIND,
+            json!({"query":"draft","filters":{"since":"2025-01-01T00:00:00.0000001Z"}})
+        )
+        .await?["result"]["hits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        peer.call(FIND, json!({"query":"draft","cursor":"invalid"}))
+            .await?["result"]["kind"],
+        "malformed-cursor"
+    );
+    import(&child, "next", "2025-01-03T00:00:00.000Z")?;
+    assert_eq!(
+        peer.call(FIND, next).await?["result"]["kind"],
+        "stale-cursor"
+    );
+    Ok(())
+}

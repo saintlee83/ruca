@@ -6,7 +6,7 @@ fn has_control(db: &Connection) -> io::Result<bool> {
     db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='chat_search_control' AND type='table')", [], |r| r.get(0)).map_err(db_err)
 }
 
-fn control(db: &Connection) -> io::Result<(Option<bool>, u64, Option<u64>)> {
+pub(super) fn control(db: &Connection) -> io::Result<(Option<bool>, u64, Option<u64>)> {
     if !has_control(db)? {
         return Ok((None, 0, None));
     }
@@ -86,7 +86,9 @@ impl Chats {
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS chat_search_control(id INTEGER PRIMARY KEY CHECK(id=1),
               enabled INTEGER, generation INTEGER NOT NULL DEFAULT 0, reconciled INTEGER);
-              INSERT OR IGNORE INTO chat_search_control(id) VALUES(1);",
+              INSERT OR IGNORE INTO chat_search_control(id) VALUES(1);
+              CREATE TRIGGER IF NOT EXISTS chat_search_rename AFTER UPDATE OF title ON chat_imports
+                WHEN old.title IS NOT new.title BEGIN UPDATE chat_search_control SET generation=generation+1 WHERE enabled=1; END;",
         )
         .map_err(db_err)?;
         let updated=tx.execute("UPDATE chat_search_control SET enabled=?1,generation=generation+1 WHERE id=1 AND enabled IS NOT ?1",[enabled]).map_err(db_err)?;

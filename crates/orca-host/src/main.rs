@@ -18,6 +18,7 @@ mod peer_mail;
 mod ports;
 mod relay;
 mod repo_settings;
+mod session_search;
 mod shares;
 mod shells;
 mod ssh_targets;
@@ -207,7 +208,7 @@ struct Args {
     /// Receive runtime attachment uploads into this local chat without starting a turn.
     #[arg(long, value_name = "CHAT_ID")]
     receive_chat_attachments: Vec<uuid::Uuid>,
-    /// Share aggregate search status for the stored sessions in this profile.
+    /// Share full-text search across saved conversations and aggregate index status with paired runtimes.
     #[arg(long)]
     share_session_search: bool,
     /// Allow paired runtimes to enable or disable indexing of the profile's stored history.
@@ -1074,39 +1075,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 }
                 if matches!(
                     method.as_str(),
-                    "aiVault.searchStatus" | "aiVault.setSearchEnabled"
+                    "aiVault.searchSessions" | "aiVault.searchStatus" | "aiVault.setSearchEnabled"
                 ) {
-                    let write = method == "aiVault.setSearchEnabled";
-                    if caller.is_some()
-                        || if write {
-                            !worker.manage_session_search
-                        } else {
-                            !(worker.share_session_search || worker.manage_session_search)
-                        }
-                    {
+                    if caller.is_some() {
                         return Err(shares::DENIED);
                     }
-                    let object = params.as_object().ok_or(shares::INVALID)?;
-                    if object.len() != usize::from(write) {
-                        return Err(shares::INVALID);
-                    }
-                    let set = if write {
-                        Some(params["enabled"].as_bool().ok_or(shares::INVALID)?)
-                    } else {
-                        None
-                    };
-                    let unavailable = (
-                        "session_search_unavailable",
-                        "Could not access the session search index",
-                    );
-                    let chats = orca_sessions::Store::at(worker.store.profile_dir())
-                        .and_then(|s| s.chats())
-                        .map_err(|_| unavailable)?;
-                    return match set {
-                        Some(enabled) => chats.configure_vault_search(enabled),
-                        None => chats.vault_search_status(),
-                    }
-                    .map_err(|_| unavailable);
+                    return session_search::query(&worker, &method, params);
                 }
                 if method == "aiVault.resolveSessionTitles" {
                     if caller.is_some() || worker.share_session_titles.is_empty() {
@@ -1608,6 +1582,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             if !worker.diagnostics.is_empty() {
                                 caps.push(json!("preflight.detectAgents.project.v1"));
                             }
+                        }
+                        if worker.share_session_search {
+                            caps.push(json!("aiVault.searchSessions.v1"));
                         }
                         if worker.share_session_search || worker.manage_session_search {
                             caps.push(json!("aiVault.searchStatus.v1"));

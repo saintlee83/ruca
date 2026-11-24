@@ -1,4 +1,5 @@
 //! Owner-only search and handoff of text already stored in this profile.
+pub mod runtime_search;
 mod search_control;
 use super::*;
 use rusqlite::Transaction;

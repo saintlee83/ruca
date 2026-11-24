@@ -219,6 +219,26 @@ enum Action {
     },
     /// Show the operating system of this authenticated runtime.
     HostPlatform,
+    /// Search a consenting host's saved conversations.
+    SearchSessions {
+        query: String,
+        #[arg(long, value_parser=["claude","codex","gemini","opencode"])]
+        agent: Vec<String>,
+        #[arg(long,conflicts_with_all=["workspace","project"])]
+        path: Vec<String>,
+        #[arg(long, conflicts_with = "project")]
+        workspace: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long,value_parser=["relevance","newest"],default_value="relevance")]
+        sort: String,
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long,default_value_t=20,value_parser=clap::value_parser!(u16).range(1..=100))]
+        limit: u16,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
     /// Read the host's consent and index counts or change consent when authorized.
     SessionSearchStatus {
         #[arg(long, conflicts_with = "disable")]
@@ -1561,6 +1581,32 @@ async fn run(cli: Cli) -> Result<bool> {
             id: client_instance_id,
         },
         Action::HostPlatform => RuntimeRequest::HostPlatform,
+        Action::SearchSessions {
+            query,
+            agent,
+            path,
+            workspace,
+            project,
+            sort,
+            since,
+            limit,
+            cursor,
+        } => {
+            let mut p = serde_json::json!({"query":query,"limit":limit,"filters":{"agents":agent,"scopePaths":path,"sort":sort}});
+            if let Some(value) = since {
+                p["filters"]["since"] = value.into();
+            }
+            if let Some(value) = workspace {
+                p["within"] = serde_json::json!({"kind":"workspace","worktreeId":value});
+            }
+            if let Some(value) = project {
+                p["within"] = serde_json::json!({"kind":"project","projectKey":value});
+            }
+            if let Some(value) = cursor {
+                p["cursor"] = value.into();
+            }
+            RuntimeRequest::SearchSessions(p)
+        }
         Action::SessionSearchStatus { enable, disable } => {
             if enable || disable {
                 RuntimeRequest::SetSessionSearchEnabled(enable)
