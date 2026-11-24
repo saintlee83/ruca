@@ -111,6 +111,21 @@ ruca-host --identity-file host.db introductions disallow --bot "$REVIEWER_BOT" -
 
 Each introduction travels over the existing encrypted runtime connection with an additional authenticated box bound to both stable keys, their direction, and the introduction protocol. Both owners must pin their peer, and the receiver must already own the target bot. The approval covers recording the introduction. Sending a provider prompt, delegating a task and reading remote chat content require separate workflows. The wire envelope is specific to this Rust implementation. Inbox and allowance management run locally on the receiving host.
 
+An owner can share waiting cards for a local bot with `--share-server-asks BOT_ID`. Use `--decide-server-asks BOT_ID` to permit the first decision on a waiting card. The `always` decision also grants the verified sending host future access to this bot. Requests for other bots inherit their own grants. The local owner command retains its full history and pagination.
+
+```sh
+ruca-remote --environment build server-asks --bot "$BOT_ID"
+ruca-remote --environment build server-ask-decide "$MESSAGE_ID" once
+```
+
+Use `--share-server-allowances BOT_ID` to share current approvals. Use `--edit-server-allowance BOT_ID ENVIRONMENT` to let a runtime grant or revoke one bot and peer pair. The host pins the saved registration and peer key. Revoking the old key still works after a registration moves. An older approval can have an unknown environment name until the owner reselects it.
+
+```sh
+ruca-remote --environment build server-allowances --bot "$BOT_ID"
+ruca-remote --environment build server-allow --bot "$BOT_ID" --peer origin
+ruca-remote --environment build server-disallow --bot "$BOT_ID" --server-key "$ORIGIN_PUBLIC_KEY"
+```
+
 ## Mobile relay
 
 A host can publish an Orca v2 mobile invite carrying both its direct endpoint and its assigned relay cell. Initialize the persistent identity first and give the returned `relayHostId` to the trusted identity provider when requesting a host-control JWT.
