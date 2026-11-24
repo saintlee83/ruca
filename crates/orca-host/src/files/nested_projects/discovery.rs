@@ -16,7 +16,7 @@ pub(super) struct Entry {
     pub relative: PathBuf,
     dir: Handle,
     marker: Option<Handle>,
-    primary: Option<(PathBuf, Handle, Handle)>,
+    pointer: bool,
 }
 pub(super) struct Scan {
     pub repos: Vec<Entry>,
@@ -116,11 +116,12 @@ fn clean(root: &Path, base: &Path, raw: &str) -> Option<PathBuf> {
     Some(rel)
 }
 fn linked(
+    scan: &Scan,
     scope: &Scope,
     private: &[Handle],
     rel: &Path,
     dir: &Dir,
-) -> Result<(Handle, PathBuf, Handle, Handle), Fault> {
+) -> Result<(Handle, PathBuf), Fault> {
     let (marker, id) = small(dir, ".git", 4096)?;
     let desired = clean(
         &scope.path,
@@ -142,10 +143,21 @@ fn linked(
         .filter(|p| p.ends_with(".git"))
         .ok_or(DENIED)?;
     let primary = admin.parent().ok_or(DENIED)?;
+    // A visible checkout cannot use a gitdir pointer to cross an ignored subtree or another checkout.
+    let candidate = scan
+        .repos
+        .iter()
+        .find(|r| r.relative == primary && !r.pointer && r.marker.is_some())
+        .ok_or(DENIED)?;
     let owner = walk(scope, private, primary)?;
-    let owner_id = files::pin_directory(&owner)?;
+    if dir_id(&owner)? != candidate.dir {
+        return Err(DENIED);
+    }
     let metadata = open_dir(&owner, ".git")?;
     safe(&metadata, private)?;
+    if candidate.marker.as_ref() != Some(&dir_id(&metadata)?) {
+        return Err(DENIED);
+    }
     layout(&metadata, private)?;
     let worktrees = open_dir(&metadata, "worktrees")?;
     safe(&worktrees, private)?;
@@ -158,19 +170,9 @@ fn linked(
     {
         return Err(DENIED);
     }
-    Ok((
-        id,
-        primary.to_owned(),
-        owner_id,
-        files::pin_directory(&metadata)?,
-    ))
+    Ok((id, primary.to_owned()))
 }
-fn discover(
-    scope: &Scope,
-    private: &[Handle],
-    rel: &Path,
-    d: &Dir,
-) -> Result<Option<Entry>, Fault> {
+fn discover(private: &[Handle], rel: &Path, d: &Dir) -> Result<Option<Entry>, Fault> {
     let meta = match d.symlink_metadata(".git") {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -183,7 +185,7 @@ fn discover(
                     relative: rel.to_owned(),
                     dir: files::pin_directory(d)?,
                     marker: None,
-                    primary: None,
+                    pointer: false,
                 }));
             }
             return Ok(None);
@@ -197,15 +199,15 @@ fn discover(
         relative: rel.to_owned(),
         dir: files::pin_directory(d)?,
         marker: None,
-        primary: None,
+        pointer: meta.is_file(),
     };
     if meta.is_dir() {
         let admin = open_dir(d, ".git")?;
         safe(&admin, private)?;
         r.marker = Some(files::pin_directory(&admin)?);
-    } else if let Ok((id, primary, pin, admin)) = linked(scope, private, rel, d) {
-        r.marker = Some(id);
-        r.primary = Some((primary, pin, admin));
+    } else {
+        let file = single_regular(d, ".git", false)?;
+        r.marker = Some(files::read_baseline::pin(d, ".git", &file)?);
     }
     Ok(Some(r))
 }
@@ -259,10 +261,9 @@ impl Scan {
         if dir_id(&dir)? != r.dir {
             return Err(DENIED);
         }
-        if let Some((p, pin, admin)) = &r.primary {
-            let (id, path, current, metadata) = linked(scope, private, &r.relative, &dir)?;
-            if r.marker.as_ref() != Some(&id) || p != &path || pin != &current || admin != &metadata
-            {
+        if r.pointer {
+            let (id, path) = linked(self, scope, private, &r.relative, &dir)?;
+            if r.marker.as_ref() != Some(&id) {
                 return Err(DENIED);
             }
             return Ok(scope.path.join(path));
@@ -281,7 +282,7 @@ impl Scan {
         safe(&root, private)?;
         let mut result = Self {
             repos: vec![],
-            git: discover(scope, private, Path::new(""), &root)?.is_some(),
+            git: discover(private, Path::new(""), &root)?.is_some(),
             timed: false,
             truncated: false,
             millis: 0,
@@ -371,7 +372,7 @@ impl Scan {
                 if safe(&d, private).is_err() {
                     continue;
                 }
-                match discover(scope, private, &child, &d) {
+                match discover(private, &child, &d) {
                     Ok(Some(r)) => {
                         result.repos.push(r);
                     }

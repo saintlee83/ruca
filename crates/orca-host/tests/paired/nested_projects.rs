@@ -161,7 +161,9 @@ async fn nested_project_linked_checkouts_must_prove_their_primary_and_back_point
     let outside = base.join("foreign");
     let linked = root.join("team/link");
     let external = root.join("team/external");
-    for p in [&main, &outside] {
+    let ignored = root.join("not-selected");
+    let ignored_link = root.join("team/ignored-primary");
+    for p in [&main, &outside, &ignored] {
         init(p)?;
         anyhow::ensure!(
             Command::new("git")
@@ -185,7 +187,12 @@ async fn nested_project_linked_checkouts_must_prove_their_primary_and_back_point
         );
     }
     fs::create_dir_all(root.join("team"))?;
-    for (p, link) in [(&main, &linked), (&outside, &external)] {
+    fs::write(root.join(".gitignore"), "not-selected/\n")?;
+    for (p, link) in [
+        (&main, &linked),
+        (&outside, &external),
+        (&ignored, &ignored_link),
+    ] {
         anyhow::ensure!(
             Command::new("git")
                 .arg("-C")
@@ -208,12 +215,13 @@ async fn nested_project_linked_checkouts_must_prove_their_primary_and_back_point
     )?;
     let mut peer = Peer::open(&offer).await?;
     let method = "projectGroup.importNested";
-    let args = json!({"parentPath":root,"groupName":"","projectPaths":[linked,main,external],"mode":"separate"});
+    let args = json!({"parentPath":root,"groupName":"","projectPaths":[linked,main,external,ignored_link],"mode":"separate"});
     let response = peer.call(method, args).await?;
     let r = &response["result"];
     assert_eq!(r["importedCount"], 1, "{response}");
     assert_eq!(r["alreadyKnownCount"], 1);
-    assert_eq!(r["failedCount"], 1);
+    assert_eq!(r["failedCount"], 2);
+    assert_eq!(r["projects"][3]["errorCode"], "not_git_repository");
     assert_eq!(r["projects"][2]["errorCode"], "not_git_repository");
     assert_eq!(r["projects"][0]["projectId"], r["projects"][1]["projectId"]);
     assert!(r.get("group").is_none());
