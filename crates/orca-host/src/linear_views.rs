@@ -239,10 +239,7 @@ impl Grants {
                     "id" => detail && v.is_string(),
                     "projectId" => !list && !detail && v.is_string(),
                     _ => false,
-                }) =>
-            {
-                ()
-            }
+                }) => {}
             _ => return Err(INVALID),
         }
         let workspace = params["workspaceId"].as_str().map(str::trim);
