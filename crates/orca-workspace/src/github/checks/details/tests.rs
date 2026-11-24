@@ -229,6 +229,11 @@ fn log_download_uses_an_independent_credential_free_request_and_rejects_redirect
 }
 #[test]
 fn keeps_early_error_context_and_utf8_byte_limit() {
+    let hidden = "good\x1b]0;title \x1b[31mERROR: hidden\x07 tail";
+    assert_eq!(excerpt::tail(hidden), "good tail");
+    let mut hidden_early = vec!["normal"; 250];
+    hidden_early[15] = hidden;
+    assert!(!excerpt::tail(&hidden_early.join("\n")).contains("… earlier errors …"));
     let mut s = vec!["normal"; 300];
     s[49] = "preceding";
     s[50] = "##[error] old failure";

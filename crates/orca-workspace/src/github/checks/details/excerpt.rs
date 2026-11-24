@@ -12,7 +12,7 @@ static ERROR: LazyLock<Regex> = LazyLock::new(|| {
 });
 static CONTROL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-    r"(?s:(?:\x1b\]|\x{9d})[^\x07\x1b\x{9c}]*(?:\x07|\x1b\\|\x{9c})|(?:\x1b[PX^_]|[\x{90}\x{98}\x{9e}\x{9f}])[^\x1b\x{9c}]*(?:\x1b\\|\x{9c}))|",
+    r"(?s:(?:\x1b\]|\x{9d}).*?(?:\x07|\x1b\\|\x{9c})|(?:\x1b[PX^_]|[\x{90}\x{98}\x{9e}\x{9f}]).*?(?:\x1b\\|\x{9c}))|",
     r"(?:\x1b\[|\x{9b})[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x{9f}]|[\p{Cf}&&[^\x{200c}\x{200d}]]"
 )).unwrap()
 });
@@ -35,8 +35,12 @@ fn error_line(s: &str) -> bool {
         return false;
     }
     let matches = |s: &str| {
-        ERROR.is_match(s)
-            || (!s.is_ascii() || s.contains('\u{1b}')) && ERROR.is_match(clean(s).as_str())
+        if s.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+            ERROR.is_match(s)
+        } else {
+            // An OSC title may itself contain an error marker and embedded CSI formatting.
+            ERROR.is_match(clean(s).as_str())
+        }
     };
     if s.len() <= BYTES {
         return matches(s);
