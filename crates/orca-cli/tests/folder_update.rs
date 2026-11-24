@@ -1,0 +1,79 @@
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+fn cli(profile: &Path, args: &[&str], success: bool) -> Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_ruca"))
+        .env("RUCA_HOME", profile)
+        .arg("--json")
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.success(),
+        success,
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(if success { &out.stdout } else { &out.stderr }).unwrap()
+}
+#[test]
+fn owner_folder_updates_preserve_legacy_order_and_reject_ambiguous_ids() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("folder");
+    let profile = temp.path().join("profile");
+    fs::create_dir(&root).unwrap();
+    cli(
+        &profile,
+        &[
+            "repo",
+            "add",
+            "--kind",
+            "folder",
+            "--path",
+            root.to_str().unwrap(),
+        ],
+        true,
+    );
+    let row = cli(&profile, &["folder", "list"], true)["result"]["folderWorkspaces"][0].clone();
+    let id = row["id"].as_str().unwrap();
+    let update = |args: &str, ok: bool| {
+        cli(
+            &profile,
+            &["folder", "update", "--id", id, "--updates", args],
+            ok,
+        )
+    };
+    let r = update(
+        r#"{"name":"동료","sortOrder":2.5,"manualOrder":3,"isUnread":true}"#,
+        true,
+    );
+    assert_eq!(r["result"]["folderWorkspace"]["name"], "동료");
+    let store = orca_workspace::Store::new(profile.clone());
+    let project = store.get(&root).unwrap();
+    let workspace = store.workspaces(&project, false).unwrap().remove(0);
+    store
+        .workspace_metadata(
+            &project,
+            &workspace,
+            orca_workspace::workspace_meta::Patch {
+                order: Some(9),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let saved = update("{}", true)["result"]["folderWorkspace"].clone();
+    assert_eq!(saved["sortOrder"], 9);
+    assert_eq!(saved["manualOrder"], 3);
+    let catalog = profile.join("projects.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&catalog).unwrap()).unwrap();
+    let duplicate = data["projects"][0].clone();
+    data["projects"].as_array_mut().unwrap().push(duplicate);
+    fs::write(&catalog, serde_json::to_vec(&data).unwrap()).unwrap();
+    let unchanged = fs::read(&catalog).unwrap();
+    assert!(
+        update(&json!({"name":"wrong"}).to_string(), false)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("uniquely")
+    );
+    assert_eq!(fs::read(catalog).unwrap(), unchanged);
+}

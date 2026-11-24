@@ -103,6 +103,25 @@ struct Catalog {
     accounts: BTreeMap<accounts::Service, accounts::Accounts>,
 }
 
+impl Catalog {
+    fn set_archived(&mut self, project: &Path, path: &Path, archived: bool) {
+        if archived {
+            if self.selected.as_ref() == Some(&(project.to_owned(), path.to_owned())) {
+                self.selected = None;
+            }
+            self.archived
+                .entry(project.to_owned())
+                .or_default()
+                .insert(path.to_owned());
+        } else if let Some(paths) = self.archived.get_mut(project) {
+            paths.remove(path);
+            if paths.is_empty() {
+                self.archived.remove(project);
+            }
+        }
+    }
+}
+
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, message.into())
 }
@@ -329,20 +348,16 @@ impl Store {
         }
         self.change_catalog(|catalog| {
             project_index(&catalog.projects, &project.path)?;
-            if archived {
-                if catalog.selected.as_ref() == Some(&(project.path.clone(), path.clone())) {
-                    catalog.selected = None;
-                }
+            catalog.set_archived(&project.path, &path, archived);
+            if project.kind == ProjectKind::Folder {
                 catalog
-                    .archived
+                    .metadata
                     .entry(project.path.clone())
                     .or_default()
-                    .insert(path);
-            } else if let Some(paths) = catalog.archived.get_mut(&project.path) {
-                paths.remove(&path);
-                if paths.is_empty() {
-                    catalog.archived.remove(&project.path);
-                }
+                    .entry(path)
+                    .or_default()
+                    .folder
+                    .touch()?;
             }
             Ok(row)
         })

@@ -59,6 +59,9 @@ struct Args {
     /// Share only catalog metadata and path status for this registered plain folder. May be repeated.
     #[arg(long, value_name = "FOLDER")]
     share_folder: Vec<PathBuf>,
+    /// Allow runtime pairings to update saved metadata of this registered plain folder. May be repeated.
+    #[arg(long, value_name = "FOLDER")]
+    edit_folder: Vec<PathBuf>,
     /// Share terminal state and chat provider names in active registered workspaces.
     #[arg(long)]
     share_activity: bool,
@@ -306,7 +309,7 @@ async fn authenticate(
 
 async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
     // A 128 KiB UTF-8 edit can expand sixfold in JSON and again under base64 encryption.
-    let limit = if host.edits.is_empty() && host.uploads.is_empty() {
+    let limit = if host.edits.is_empty() && host.uploads.is_empty() && !host.folders.can_edit() {
         SMALL_FRAME
     } else {
         EDIT_FRAME
@@ -330,7 +333,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let limit = if device.is_none()
         && (!host.edits.is_empty()
             || !host.terminal_controls.is_empty()
-            || !host.uploads.is_empty())
+            || !host.uploads.is_empty()
+            || host.folders.can_edit())
     {
         EDIT_FRAME
     } else {
@@ -668,7 +672,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 }
                 if matches!(
                     method.as_str(),
-                    "folderWorkspace.list" | "folderWorkspace.getPathStatus"
+                    "folderWorkspace.list"
+                        | "folderWorkspace.getPathStatus"
+                        | "folderWorkspace.update"
                 ) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -761,6 +767,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!("terminal.jsonStream.v1"),
                             json!("terminal.byteCursor.v1"),
                         ]);
+                    }
+                    if worker.folders.can_edit() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("ruca.folderMetadataUpdate.v1"));
                     }
                     if worker.jira.is_some() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
@@ -876,7 +888,7 @@ async fn serve_host(
     let listener = TcpListener::bind(args.listen).await?;
     let addr = listener.local_addr()?;
     let (id, key) = devices.identity()?;
-    let folders = folders::Grants::open(&store, args.share_folder)?;
+    let folders = folders::Grants::open(&store, args.share_folder, args.edit_folder)?;
     let files = shares::Shares::open(&store, &args.share_files)?;
     let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;
     let git = git_inspection::Grants::open(&store, &args.share_git)?;

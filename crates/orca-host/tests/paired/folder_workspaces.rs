@@ -167,3 +167,149 @@ async fn folder_records_and_path_status_are_limited_to_the_explicit_runtime_gran
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn folder_update_is_scoped_atomic_and_preserves_effective_metadata_across_restart()
+-> Result<()> {
+    use super::peer::Peer;
+    use orca_transport::offer::ParsedOffer;
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    let store = Store::new(home.clone());
+    let mut projects = Vec::new();
+    for name in ["editable", "shared", "hidden"] {
+        let path = tmp.path().join(name);
+        fs::create_dir(&path)?;
+        projects.push(store.add_as(&path, ProjectKind::Folder)?);
+    }
+    let [edit, readonly, hidden] = projects.as_slice() else {
+        unreachable!()
+    };
+    let linked = store.create_group("Keep group", None, Some(&edit.path))?;
+    store.move_group_project(&edit.path, Some(&linked.id), None)?;
+    let ws = store.workspaces(edit, false)?.remove(0);
+    store.select_workspace(edit, &ws)?;
+    fs::write(edit.path.join("keep.txt"), "workspace content")?;
+    let rows = store.folders()?.rows;
+    let id = |path: &Path| {
+        rows.iter()
+            .find(|x| x.folder_path == path)
+            .unwrap()
+            .id
+            .clone()
+    };
+    let edit_id = id(&edit.path);
+    let update = |id: &str, changes: Value| json!({"folderWorkspaceId":id,"requireUniqueId":true,"updates":changes});
+    let runtime = home.join("runtime");
+    let phone = home.join("mobile");
+    let grants = [
+        ("--share-folder", readonly.path.as_path()),
+        ("--edit-folder", edit.path.as_path()),
+    ];
+    let host = start(&home, "127.0.0.1:0", &runtime, Some(&phone), false, &grants)?;
+    let mut a = Peer::open(&runtime).await?;
+    let mut b = Peer::open(&runtime).await?;
+    let mobile = MobileProfile::prepare(&fs::read_to_string(&phone)?)?
+        .finish()
+        .await?;
+    let mobile_code = serde_json::to_value(mobile)?["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut mobile = Peer::authenticate(
+        ParsedOffer::read_for(mobile_code.as_bytes(), "mobile")?,
+        false,
+    )
+    .await?;
+    let method = "folderWorkspace.update";
+    for bad in [
+        id(&readonly.path),
+        id(&hidden.path),
+        "/arbitrary/path".into(),
+    ] {
+        assert_eq!(
+            a.call(method, update(&bad, json!({"comment":"denied"})))
+                .await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    assert_eq!(
+        mobile
+            .call(method, update(&edit_id, json!({"name":"denied"})))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    for patch in [
+        json!({"name":"blocked","folderPath":hidden.path}),
+        json!({"comment":"blocked","isUnread":null}),
+        json!({"name":"x\nline"}),
+    ] {
+        assert_eq!(
+            a.call(method, update(&edit_id, patch)).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    let first = update(
+        &edit_id,
+        json!({"name":"Team folder","isPinned":true,"sortOrder":3.75,"manualOrder":-1.5,"lastActivityAt":12345.25}),
+    );
+    let second = update(
+        &edit_id,
+        json!({"comment":"회의 메모 🌱","workspaceStatus":"review","isArchived":true,"isUnread":true}),
+    );
+    let (first, second) = tokio::join!(a.call(method, first), b.call(method, second));
+    assert_eq!(first?["result"]["folderWorkspace"]["name"], "Team folder");
+    assert_eq!(
+        second?["result"]["folderWorkspace"]["comment"],
+        "회의 메모 🌱"
+    );
+    assert!(store.selected_workspace().is_err());
+    let read = a.call("folderWorkspace.list", json!({})).await?;
+    let rows = read["result"]["folderWorkspaces"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let saved = rows.iter().find(|r| r["id"] == edit_id).unwrap();
+    for (k,v) in json!({"name":"Team folder","comment":"회의 메모 🌱","workspaceStatus":"review","isPinned":true,"isArchived":true,"isUnread":true,"sortOrder":3.75,"manualOrder":-1.5,"lastActivityAt":12345.25,"projectGroupId":linked.id}).as_object().unwrap(){
+        assert_eq!(&saved[k],v,"{k}");
+    }
+    assert!(saved["updatedAt"].as_u64() > Some(0));
+    assert_eq!(fs::read(edit.path.join("keep.txt"))?, b"workspace content");
+    let hidden_row = store
+        .folders()?
+        .rows
+        .into_iter()
+        .find(|r| r.folder_path == hidden.path)
+        .unwrap();
+    assert!(hidden_row.comment.is_empty());
+    drop(host);
+    fs::rename(&edit.path, tmp.path().join("renamed-by-owner"))?;
+    let again = home.join("again");
+    let _host = start(&home, "127.0.0.1:0", &again, None, false, &grants)?;
+    let mut a = Peer::open(&again).await?;
+    let unchanged = a.call(method, update(&edit_id, json!({}))).await?;
+    assert_eq!(&unchanged["result"]["folderWorkspace"], saved);
+    let reset = a
+        .call(
+            method,
+            update(
+                &edit_id,
+                json!({"isArchived":false,"comment":"","sortOrder":17}),
+            ),
+        )
+        .await?;
+    assert_eq!(reset["result"]["folderWorkspace"]["sortOrder"], 17);
+    assert_eq!(reset["result"]["folderWorkspace"]["manualOrder"], -1.5);
+    assert_eq!(reset["result"]["folderWorkspace"]["isArchived"], false);
+    assert_eq!(reset["result"]["folderWorkspace"]["comment"], "");
+    assert!(!edit.path.exists());
+    assert_eq!(
+        fs::read(tmp.path().join("renamed-by-owner/keep.txt"))?,
+        b"workspace content"
+    );
+    store.remove(&edit.path)?;
+    assert_eq!(
+        a.call(method, update(&edit_id, json!({"name":"missing"})))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}

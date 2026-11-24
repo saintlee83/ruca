@@ -2,7 +2,7 @@
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod folder_args;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-pub use folder_args::FolderPathArgs;
+pub use folder_args::{FolderPathArgs, FolderUpdateArgs};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod jira_stream;
 mod mobile;
@@ -100,6 +100,8 @@ pub enum RuntimeRequest {
     FolderWorkspaces,
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     FolderPathStatus(orca_workspace::folders::Selector),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    FolderUpdate(orca_workspace::folders::Update),
     Projects,
     ProjectSetups,
     HostPlatform,
@@ -468,6 +470,8 @@ impl RuntimeRequest {
                 ),
             ),
             Self::Catalog(q) => (q.method(), None),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::FolderUpdate(req) => ("folderWorkspace.update", Some(serde_json::json!(req))),
             Self::FolderWorkspaces => ("folderWorkspace.list", None),
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             Self::FolderPathStatus(request) => (

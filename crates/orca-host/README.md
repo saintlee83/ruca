@@ -13,6 +13,18 @@ Choose a specific reachable LAN IP instead of loopback to pair a phone. Copy the
 
 Add `--share-folder /registered/plain/folder` for each local folder whose saved name, notes, group, ordering, flags and current directory status a paired desktop credential may read. Archived or missing folders keep their saved catalog rows. This grant follows the registered pathname. Dereferencing links and reading folder contents require separate operations. The owner can inspect the same rows with `ruca folder list --json`.
 
+To let runtime pairings change a folder's saved metadata, start the host with `--edit-folder /registered/plain/folder` for that folder. This grant also permits its catalog and path-status reads. A folder shared with `--share-folder` by itself remains read-only. Use the saved ID from `ruca-remote folder-workspaces`.
+
+```sh
+ruca-remote --pairing-file runtime.link folder-update --id "$FOLDER_ID" \
+  --updates '{"name":"Research","comment":"검토 예정","isPinned":true,"manualOrder":1.5}'
+ruca folder update --id "$FOLDER_ID" --updates '{"isArchived":true}'
+```
+
+The wire request `folderWorkspace.update` takes `folderWorkspaceId`, optional `requireUniqueId`, and an `updates` object. Valid updates cover `name`, `comment`, `workspaceStatus`, `isArchived`, `isUnread`, `isPinned`, `sortOrder`, `manualOrder` and `lastActivityAt`. An empty comment clears the note. Ordering and activity fields accept finite numbers, including fractions. Each call checks one unique saved folder ID and commits the supplied fields together. Archiving clears the active selection if it names this folder. Updates work while a registered directory is missing. The reply contains the committed `folderWorkspace`; the peer also reads it through `folderWorkspace.list` after restart.
+
+Each runtime pairing inherits the host's explicit edit list. Mobile credentials cannot change folder metadata. This grant changes the catalog only. Requests to relocate a folder or change agent, attachment, linked-task or diff-review state are rejected in full. Supported runtime hosts advertise `ruca.folderMetadataUpdate.v1`.
+
 ```sh
 ruca-remote --pairing-file desktop.link folder-workspaces
 ruca-remote --pairing-file desktop.link folder-path-status --id "$FOLDER_ID"

@@ -97,6 +97,9 @@ enum Action {
     /// Check the saved path for a shared folder.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     FolderPathStatus(orca_remote::FolderPathArgs),
+    /// Update the saved metadata of a folder explicitly shared for editing.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    FolderUpdate(orca_remote::FolderUpdateArgs),
     Projects,
     ProjectSetups,
     /// Show the operating system of this authenticated runtime.
@@ -662,6 +665,8 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::Repositories => Query::Repositories.into(),
         Action::Worktrees => Query::Worktrees.into(),
         Action::Activity => Query::Activity.into(),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::FolderUpdate(args) => RuntimeRequest::FolderUpdate(args.request()),
         Action::FolderWorkspaces => RuntimeRequest::FolderWorkspaces,
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::FolderPathStatus(args) => RuntimeRequest::FolderPathStatus(args.selector()),

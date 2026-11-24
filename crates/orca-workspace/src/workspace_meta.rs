@@ -13,6 +13,8 @@ pub struct Metadata {
     pub pinned: bool,
     pub unread: bool,
     pub order: Option<i64>,
+    #[serde(default, skip_serializing_if = "crate::folders::Fields::is_empty")]
+    pub(crate) folder: crate::folders::Fields,
 }
 #[derive(Default, PartialEq)]
 pub struct Patch {
@@ -22,6 +24,50 @@ pub struct Patch {
     pub pinned: Option<bool>,
     pub unread: Option<bool>,
     pub order: Option<i64>,
+}
+
+impl Patch {
+    pub(crate) fn validate(&self) -> io::Result<()> {
+        for s in [self.name.as_deref(), self.status.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if s.chars().count() > 128 || s.chars().any(char::is_control) {
+                return Err(invalid(
+                    "Workspace names and status IDs must be single lines of up to 128 characters",
+                ));
+            }
+        }
+        if self
+            .comment
+            .as_ref()
+            .is_some_and(|s| s.len() > 65536 || s.contains('\0'))
+        {
+            return Err(invalid("Comments must be text of at most 64 KiB"));
+        }
+        Ok(())
+    }
+    pub(crate) fn apply(self, m: &mut Metadata) {
+        if let Some(s) = self.name {
+            m.name = (!s.trim().is_empty()).then(|| s.trim().to_owned());
+        }
+        if let Some(s) = self.comment {
+            m.comment = s;
+        }
+        if let Some(s) = self.status {
+            m.status = (!s.trim().is_empty()).then(|| s.trim().to_owned());
+        }
+        if let Some(v) = self.pinned {
+            m.pinned = v;
+        }
+        if let Some(v) = self.unread {
+            m.unread = v;
+        }
+        if self.order.is_some() {
+            m.order = self.order;
+            m.folder.sort_order = None;
+        }
+    }
 }
 
 impl Store {
@@ -47,23 +93,7 @@ impl Store {
                 .cloned()
                 .unwrap_or_default());
         }
-        for s in [patch.name.as_deref(), patch.status.as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            if s.chars().count() > 128 || s.chars().any(char::is_control) {
-                return Err(invalid(
-                    "Workspace names and status IDs must be single lines of up to 128 characters",
-                ));
-            }
-        }
-        if patch
-            .comment
-            .as_ref()
-            .is_some_and(|s| s.len() > 65536 || s.contains('\0'))
-        {
-            return Err(invalid("Comments must be text of at most 64 KiB"));
-        }
+        patch.validate()?;
         self.change_catalog(|c| {
             let p = &c.projects[project_index(&c.projects, &project.path)?];
             if !workspaces(p)?.iter().any(|w| w.path == ws.path) {
@@ -75,23 +105,9 @@ impl Store {
                 .or_default()
                 .entry(ws.path.clone())
                 .or_default();
-            if let Some(s) = patch.name {
-                m.name = (!s.trim().is_empty()).then(|| s.trim().to_owned());
-            }
-            if let Some(s) = patch.comment {
-                m.comment = s;
-            }
-            if let Some(s) = patch.status {
-                m.status = (!s.trim().is_empty()).then(|| s.trim().to_owned());
-            }
-            if let Some(v) = patch.pinned {
-                m.pinned = v;
-            }
-            if let Some(v) = patch.unread {
-                m.unread = v;
-            }
-            if patch.order.is_some() {
-                m.order = patch.order;
+            patch.apply(m);
+            if p.kind == crate::ProjectKind::Folder {
+                m.folder.touch()?;
             }
             Ok(m.clone())
         })

@@ -6,29 +6,37 @@ use std::io;
 pub enum Action {
     /// Read registered folder records, including archived and currently missing folders.
     List,
+    /// Update saved metadata of one registered plain folder.
+    Update(orca_remote::FolderUpdateArgs),
     /// Inspect a saved folder ID, group root, or explicitly named local path.
     PathStatus(orca_remote::FolderPathArgs),
 }
 
 pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
-    let folders = store.folders()?;
     match action {
-        Action::List => super::print(
-            json,
-            "folderWorkspaces",
-            &folders.rows,
-            folders.rows.iter().map(|f| {
-                format!(
-                    "{}\t{}\t{}\t{}",
-                    f.id,
-                    f.name,
-                    if f.is_archived { "archived" } else { "active" },
-                    f.folder_path.display()
-                )
-            }),
-        ),
+        Action::Update(args) => {
+            let folder = store.update_folder(args.request(), |_| true)?;
+            super::print(json, "folderWorkspace", &folder, [&folder.id])
+        }
+        Action::List => {
+            let folders = store.folders()?;
+            super::print(
+                json,
+                "folderWorkspaces",
+                &folders.rows,
+                folders.rows.iter().map(|f| {
+                    format!(
+                        "{}\t{}\t{}\t{}",
+                        f.id,
+                        f.name,
+                        if f.is_archived { "archived" } else { "active" },
+                        f.folder_path.display()
+                    )
+                }),
+            )
+        }
         Action::PathStatus(args) => {
-            let s = folders.status(&args.selector())?;
+            let s = store.folders()?.status(&args.selector())?;
             super::print(
                 json,
                 "status",

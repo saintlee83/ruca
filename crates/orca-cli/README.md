@@ -513,3 +513,6 @@ ruca composio disconnect ca_example --user-id user_123
 ```
 
 Ruca는 사용자, 연결 ID, 비공유 조건으로 조회한 뒤 하나의 계정이 일치하면 해당 ID를 삭제합니다. 조회와 삭제는 별도 API 요청입니다. 이 명령은 Composio에서 연결을 제거하며 제공자 측 토큰 폐기는 요청하지 않습니다. [Composio v3 연결 삭제](https://docs.composio.dev/reference/v3/api-reference/connected-accounts/deleteConnectedAccountsByNanoid)
+
+
+`ruca folder list --json` lists registered plain folders, including archived or currently missing entries. Pass an ID to `ruca folder update --id "$FOLDER_ID" --updates '{"comment":"Ready","isUnread":false}'` to edit the saved record. Paired access and supported fields are documented in the [host guide](../orca-host/README.md).
