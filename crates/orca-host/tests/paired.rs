@@ -2064,3 +2064,39 @@ async fn review_creation_is_not_inherited_from_github_reads_or_mobile_pairing() 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn linear_status_and_view_contents_require_explicit_runtime_grants() -> Result<()> {
+    use orca_transport::offer::ParsedOffer;
+    let temp = tempdir()?;
+    let runtime = temp.path().join("runtime");
+    let phone = temp.path().join("phone");
+    let _host = start(
+        temp.path(),
+        "127.0.0.1:0",
+        &runtime,
+        Some(&phone),
+        false,
+        &[],
+    )?;
+    let mut desktop = peer::Peer::open(&runtime).await?;
+    let mut mobile = peer::Peer::authenticate(
+        ParsedOffer::read_for(fs::File::open(&phone)?, "mobile")?,
+        false,
+    )
+    .await?;
+    for client in [&mut desktop, &mut mobile] {
+        for method in [
+            "linear.status",
+            "linear.testConnection",
+            "linear.listCustomViews",
+            "linear.getCustomView",
+            "linear.listCustomViewIssues",
+            "linear.listCustomViewProjects",
+        ] {
+            let reply = client.call(method, serde_json::json!({})).await?;
+            assert_eq!(reply["error"]["code"], "permission_denied", "{method}");
+        }
+    }
+    Ok(())
+}
