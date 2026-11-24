@@ -176,3 +176,134 @@ impl Polls {
         answer
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::{sync::mpsc, thread};
+
+    fn request(intent: Intent) -> Request<'static> {
+        Request {
+            credential: [0; 32],
+            number: 7,
+            head: Some("a"),
+            intent,
+            policy: Policy {
+                reuse_seconds: 10,
+                ..Policy::default()
+            },
+            deadline: Instant::now() + Duration::from_secs(5),
+        }
+    }
+
+    fn rows(label: &str) -> io::Result<(String, Value, Duration)> {
+        Ok(("a".into(), json!([label]), Duration::from_secs(55)))
+    }
+
+    #[test]
+    fn only_matching_bounded_timers_can_skip_a_provider_read() {
+        let polls = Polls::default();
+        let timed = || request(Intent::Timed(Cadence::Reduced));
+        polls
+            .read(request(Intent::Ordinary), || rows("selected"))
+            .unwrap();
+        assert_eq!(
+            polls.read(timed(), || panic!("timer should hit")).unwrap(),
+            json!(["selected"])
+        );
+        for req in [
+            Request {
+                number: 8,
+                ..timed()
+            },
+            Request {
+                credential: [2; 32],
+                ..timed()
+            },
+            Request {
+                policy: Policy {
+                    generation: 1,
+                    ..timed().policy
+                },
+                ..timed()
+            },
+            request(Intent::Fresh),
+            request(Intent::Ordinary),
+            request(Intent::Timed(Cadence::Default)),
+        ] {
+            assert_eq!(
+                polls.read(req, || rows("changed")).unwrap(),
+                json!(["changed"])
+            );
+        }
+        let denied = || Err(io::Error::other("fresh head denied"));
+        assert!(
+            polls
+                .read(
+                    Request {
+                        head: Some("b"),
+                        ..timed()
+                    },
+                    denied
+                )
+                .is_err()
+        );
+        assert!(polls.read(timed(), denied).is_err());
+        for (label, ttl) in [
+            (String::from("no-store"), Duration::ZERO),
+            ("x".repeat(128 * 1024), Duration::from_secs(60)),
+        ] {
+            polls
+                .read(timed(), || Ok(("a".into(), json!([label]), ttl)))
+                .unwrap();
+            assert!(polls.read(timed(), denied).is_err());
+        }
+        let disabled = Request {
+            policy: Policy::default(),
+            ..timed()
+        };
+        polls.read(disabled, || rows("live only")).unwrap();
+        assert!(polls.read(timed(), denied).is_err());
+    }
+
+    #[test]
+    fn delayed_earlier_list_cannot_restore_old_rows_or_a_newer_denial() {
+        for newer in ["new", "denied", "different-head"] {
+            let polls = Polls::default();
+            thread::scope(|scope| {
+                let (started, wait_started) = mpsc::channel();
+                let (release, wait_release) = mpsc::channel();
+                let old = scope.spawn(|| {
+                    polls.read(request(Intent::Ordinary), move || {
+                        started.send(()).unwrap();
+                        wait_release.recv_timeout(Duration::from_secs(5)).unwrap();
+                        rows("old")
+                    })
+                });
+                wait_started.recv_timeout(Duration::from_secs(5)).unwrap();
+                let result = polls.read(request(Intent::Fresh), || match newer {
+                    "new" => rows("new"),
+                    "denied" => Err(io::Error::other("access revoked")),
+                    _ => Ok(("b".into(), json!(["other head"]), Duration::from_secs(60))),
+                });
+                release.send(()).unwrap();
+                let earlier = old.join().unwrap();
+                if newer == "new" {
+                    assert_eq!(earlier.unwrap(), result.unwrap());
+                } else {
+                    assert!(earlier.is_err());
+                }
+                if newer == "denied" {
+                    assert!(
+                        polls
+                            .read(request(Intent::Timed(Cadence::Off)), || Err(
+                                io::Error::other("still denied")
+                            ))
+                            .is_err()
+                    );
+                }
+            });
+        }
+    }
+}
