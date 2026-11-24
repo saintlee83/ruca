@@ -1,6 +1,6 @@
 # ruca의 남은 기능
 
-**앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 0종은 전용 진입점을 찾지 못했고, 77종은 추가 구현이 필요하며, 13종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 77종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
+**앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 0종은 전용 진입점을 찾지 못했고, 76종은 추가 구현이 필요하며, 14종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 76종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
 원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 136개, 동일 이름의 분기가 없는 것은 1,023개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
@@ -16,17 +16,17 @@
 
 | 범위 | 제공 | 일부 | 미제공 | 미확인 | 작업 수 |
 | --- | --- | --- | --- | --- | --- |
-| 비앱 | 13 | 77 | 0 | 0 | 90 |
+| 비앱 | 14 | 76 | 0 | 0 | 90 |
 | 공용 | 0 | 8 | 7 | 6 | 21 |
 | 앱 | 4 | 8 | 6 | 1 | 19 |
 | 미판정 | 0 | 0 | 0 | 0 | 0 |
-| 합계 | 17 | 93 | 13 | 7 | 130 |
+| 합계 | 18 | 92 | 13 | 7 | 130 |
 
 ### 비앱 작업의 영역별 잔여 수
 
 | 영역 | 조사한 비앱 작업 | 미제공 | 일부 | 미확인 |
 | --- | --- | --- | --- | --- |
-| 프로젝트·워크트리·파일 | 15 | 0 | 14 | 0 |
+| 프로젝트·워크트리·파일 | 15 | 0 | 13 | 0 |
 | Git과 호스팅 서비스 | 25 | 0 | 19 | 0 |
 | 에이전트·터미널·봇 | 27 | 0 | 26 | 0 |
 | 호스트·개발 도구·배포 | 16 | 0 | 15 | 0 |
@@ -50,14 +50,14 @@
 | 워크트리 계보·준비·종료 관리 | 비앱 | 일부 | 페어링한 런타임과 휴대폰에서 저장된 이름·고정·읽음 상태 및 활성 부모·자식 관계를 조회한다. 로컬에서는 순환을 거부하고 제거 미리보기와 HEAD 검사를 거쳐 깨끗한 연결 워크트리를 제거하고 브랜치를 보존한다. 선택한 연결 체크아웃 아래에 물리적으로 중첩된 같은 저장소의 워크트리를 깊은 경로부터 브랜치·HEAD와 함께 미리 본다. 독립 권한으로 페어링 조회를 제공한다. 준비된 루트 인수와 종료 훅은 남아 있다. | [원본 RPC 10](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2227) · `crates/orca-cli/tests/projects.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 리뷰·이슈 URL을 작업공간에 연결하고 역조회 | 비앱 | 일부 | 수동으로 연결한 리뷰·이슈 URL을 정규화하고 프로젝트·워크트리별로 검색한다. 별도 권한의 페어링 조회를 제공한다. 폴더의 기본 이슈·리뷰 중 식별 가능한 URL은 선택 상태를 표시하고 수동 참조와 중복 없이 역조회한다. Git 워크트리에서도 URL별 선택을 지정·해제하고 조회한다. 완료되거나 가져온 구조화 대화의 답변에서 이슈·리뷰 URL을 추출해 해당 작업공간에 연결한다. 별도 권한으로 공급자·대화 ID와 함께 역조회한다. 출처를 공유하면 일치하는 로컬 대화의 최근 워커 상태를 확인한다. 가져오기 기록만 있거나 실행 호스트의 증거가 없으면 확인 불가로 표시한다. 실시간 터미널에서의 자동 발견과 외부 호스트 워커 조회가 남아 있다. | [원본 RPC 2](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2030) · `crates/orca-cli/tests/projects.rs` · `crates/orca-workspace/src/references.rs` · [orca-host](../crates/orca-host/README.md) |
 | 작업공간 포트 검색·HTTP 확인·프로세스 종료 | 비앱 | 일부 | Unix에서 작업공간의 사용자 소유 TCP 리스너를 찾아 루프백 HTTP 상태를 확인한다. macOS·Linux는 프로세스 식별자를 고정하고 작업공간·포트를 재검사한 뒤 SIGTERM을 보낸다. Windows에서도 사용자 SID·작업 디렉터리와 실제 서버 측 PID를 대조해 IPv4·IPv6 리스너를 조회하고 루프백 HTTP 상태를 확인한다. 권한을 준 워크트리에서는 페어링·SSH로 같은 계정의 IPv4·IPv6 리스너를 조회하고, 중첩된 프로젝트와 다른 사용자의 리스너를 제외한다. 호스트가 승인한 워크트리·프로세스와 정확한 루프백 URL에서 HTTP·HTTPS 제목과 아이콘을 읽는다. HTTPS는 인증서 지문을 확인하며 다른 프로세스가 포트를 넘겨받으면 요청을 차단한다. 페어링에서의 종료와 Windows 프로세스 종료는 남아 있다. | [원본 RPC 5](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2221) · `crates/orca-cli/tests/projects.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
-| 공유 파일과 폴더 탐색·읽기 | 비앱 | 일부 | 공유한 워크트리에서 UTF-8 본문과 파일·디렉터리의 크기·수정 시각을 조회하고 제공 가능한 파일시스템에서는 변경 시각도 조회한다. 같은 연결은 30초간 일관된 디렉터리 목록을 이어 받고, 감시 이벤트나 권한 변경 후에는 다시 확인한다. 링크 분류를 요청하면 같은 공유 루트 안의 디렉터리 링크를 표시하고 페이지를 재개할 때 대상을 다시 확인한다. 큰 목록은 페이지당 5,000개까지 제공하고 16 MiB를 넘으면 커서 다음 항목만 유지한다. 링크 경로로 파일 본문을 열거나 하위 디렉터리로 이동하는 기능은 남아 있다. | [원본 RPC 3](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1564) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` |
+| 공유 파일과 폴더 탐색·읽기 | 비앱 | 제공 | 공유한 워크트리에서 UTF-8 본문과 파일·디렉터리의 크기·수정 시각을 조회하고 제공 가능한 파일시스템에서는 변경 시각도 조회한다. 같은 연결은 30초간 일관된 디렉터리 목록을 이어 받고, 감시 이벤트나 권한 변경 후에는 다시 확인한다. 링크 분류를 요청하면 같은 공유 루트 안의 디렉터리 링크를 표시하고 페이지를 재개할 때 대상을 다시 확인한다. 큰 목록은 페이지당 5,000개까지 제공하고 16 MiB를 넘으면 커서 다음 항목만 유지한다. 소유자와 클라이언트가 모두 링크 읽기를 선택하면 같은 루트의 링크로 본문·메타데이터·하위 목록을 읽는다. 경계 밖 링크와 교체된 경로는 거부한다. 정규 파일 본문은 최대 512 KiB로 제한한다. | [원본 RPC 3](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1564) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` |
 | 새 파일·디렉터리 생성과 조건부 텍스트 저장 | 비앱 | 일부 | 새 경로에 파일과 디렉터리를 만들고, 최대 128 KiB의 UTF-8 편집 버퍼를 읽을 때의 서명으로 저장한다. 서명 생략 시 같은 연결에서 마지막으로 읽은 내용을 확인한다. 삭제된 파일도 생성·편집 권한과 allowMissing이 있으면 복원하며 다른 클라이언트가 만든 파일을 보존한다. 더 큰 버퍼와 Windows 네이티브 NTFS의 기존 파일 원자적 교체는 검증이 남았다. | [원본 RPC 5](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1553) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` |
 | 공유 파일 복사·이름 변경·삭제와 내용 검색·감시 | 비앱 | 일부 | 허가된 루트에서 문자열·경로를 검색한다. 별도 쓰기 권한으로 같은 루트의 일반 파일을 서명 확인 후 복사·이름 변경하며 기존 목적지를 보존한다. 소유자가 선택한 디렉터리에서 페어링·SSH 구독으로 파일 생성·수정·삭제를 통지하고 같은 연결에서 구독을 해제한다. 숨김 경로와 중첩 워크트리는 제외하며 샘플 사이의 짧은 변경은 놓칠 수 있다. 재귀 복사·이동과 원격 파일 삭제가 남아 있다. | [원본 RPC 7](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1552) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired/file_transfer.rs` · `crates/orca-host/tests/paired/file_watch.rs` |
 | 파일 업로드·청크 저장·바이너리 전송 | 비앱 | 일부 | 별도 권한으로 바이너리를 청크 단위로 읽고 최대 50 MiB의 새 파일을 업로드한다. 같은 연결에서 순서·길이·SHA-256을 확인해 완료하거나 취소하며 기존 파일은 보존한다. 업로드 재개와 기존 파일 교체는 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1551) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` |
 | 터미널 산출물·채팅 이미지·문서 미리보기 전송 | 공용 | 일부 | 승인한 바이너리 루트에서 문서 본문과 허용한 상대 자산을 읽고, 파일 크기·수정·변경 시각을 확인하며 나누어 전송한다. 페어링·SSH로 같은 워크트리 안의 채팅 이미지를 MIME 형식과 함께 읽는다. 확장자가 없으면 PNG·JPEG·GIF·WebP 헤더로 판별한다. 전역 임시 채팅 경로와 터미널 산출물 경로 해석은 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1565) · [orca-host](../crates/orca-host/README.md) · `crates/orca-host/tests/paired.rs` |
 | 프로젝트·워크트리 정렬·표시·활성 상태 설정 | 공용 | 일부 | 로컬 프로젝트 정렬, 워크트리별 순서·이름·메모·고정·읽음·상태 저장과 활성 작업공간 선택을 지원한다. 원본 전체 표시 속성과 원격 동기화가 남아 있다. | [원본 RPC 7](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2014) · `crates/orca-cli/tests/projects.rs` · `crates/orca-desktop/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 워크트리 생성 전 준비와 백그라운드 활동 점검 | 비앱 | 일부 | 새 워크트리의 기준 ref·커밋을 확인하고 지정한 원격 브랜치 하나를 가져온다. Unix에서는 이 체크아웃에서 실행 중인 소유자 프로세스를 조회한다. 별도로 공유한 프로젝트는 등록 시점을 확인한 뒤 현재 Git 체크아웃과 보관 상태·연결 계보를 페어링과 SSH로 조회한다. 활동을 공유한 체크아웃은 직접·SSH로 PTY·구조화 에이전트의 실행·종료 상태와 변경된 행을 조회한다. 캐시 대체 목록·가시성 규칙, TUI 화면 기반 상태 추론, 수면·봇 홈 반납·누락 터미널 정리는 남아 있다. | [원본 RPC 6](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2230) · `crates/orca-cli/tests/workflow.rs` · [orca-sessions](../crates/orca-sessions/README.md) |
-| 서버 경로·문서 목록·텍스트 포맷과 열기·미리보기 | 공용 | 일부 | 허가된 워크트리의 경로 존재 확인, 재귀 파일·Markdown 문서 목록과 텍스트 미리보기를 지원한다. 서버 전체 탐색·서식 변환·UI 열기가 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1550) · [orca-host](../crates/orca-host/README.md) · `crates/orca-desktop/src/main.rs` |
+| 서버 경로·문서 목록·텍스트 포맷과 열기·미리보기 | 공용 | 일부 | 허가된 워크트리의 경로 존재 확인, 재귀 파일·Markdown 문서 목록과 텍스트 미리보기를 지원한다. 등록 전에도 승인한 서버 디렉터리를 기준으로 절대·상대 경로를 탐색한다. 이름·유형을 자연 정렬해 반환하며 링크와 Git 관리 경로는 생략한다. 서버 드라이브 전체 탐색·서식 변환·UI 열기가 남아 있다. | [원본 RPC 9](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1550) · [orca-host](../crates/orca-host/README.md) · `crates/orca-desktop/src/main.rs` |
 
 ### Git과 호스팅 서비스
 
