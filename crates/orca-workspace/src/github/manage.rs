@@ -183,7 +183,7 @@ pub(super) fn graph_operation(
     }
     Ok(reply["data"].clone())
 }
-fn node_id(s: &str) -> bool {
+pub(super) fn node_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 256
         && s.bytes()

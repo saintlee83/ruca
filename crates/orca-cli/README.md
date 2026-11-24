@@ -156,7 +156,11 @@ ruca pr project views 4 --owner my-org
 ruca pr project view 4 2 --owner my-org
 ruca pr project fields 4 --owner my-org
 ruca pr project items 4 --owner my-org --view 2 --limit 25
+ruca pr project set-field 4 ITEM_ID FIELD_ID --owner my-org --value '{"number":3.5}'
+ruca pr project clear-field 4 ITEM_ID FIELD_ID --owner my-org
 ```
+
+선택한 프로젝트에서 조회한 아이템 ID와 필드 ID를 사용합니다. 이 작업에는 해당 프로젝트의 쓰기 권한이 필요합니다. 변경 전에 소유자·프로젝트 번호와 두 ID의 소속을 확인합니다. `set-field`는 `text`, `number`, `date`, `singleSelectOptionId`, `multiSelectOptionIds`, `iterationId` 중 하나가 든 JSON 객체를 받습니다. 날짜 형식은 `YYYY-MM-DD`입니다. 선택 항목 ID는 `project fields`에서 확인합니다. [GitHub Projects 공식 문서](https://docs.github.com/en/graphql/reference/projects)
 
 ## GitHub 이슈
 

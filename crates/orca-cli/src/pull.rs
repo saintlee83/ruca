@@ -17,7 +17,7 @@ pub struct Pull {
 #[derive(Subcommand)]
 enum Action {
     List,
-    /// Read GitHub Projects v2 for the checkout owner or an explicit GitHub user/organization.
+    /// Inspect GitHub Projects v2 and edit item field values for the selected owner.
     Project(ProjectOptions),
     /// List pull requests for a branch. Supply --owner for a fork.
     ForBranch {
@@ -203,10 +203,10 @@ struct ProjectOptions {
     #[arg(long, global = true)]
     cursor: Option<String>,
     #[command(subcommand)]
-    command: ProjectRead,
+    command: ProjectCommand,
 }
 #[derive(Subcommand)]
-enum ProjectRead {
+enum ProjectCommand {
     List {
         #[arg(long)]
         query: Option<String>,
@@ -224,6 +224,21 @@ enum ProjectRead {
     Fields {
         number: u32,
     },
+    /// Set one item field using the typed GitHub Projects JSON value.
+    SetField {
+        number: u32,
+        item: String,
+        field: String,
+        /// Example: '{"text":"Ready"}' or '{"number":5}'.
+        #[arg(long, value_parser = serde_json::from_str::<github::projects::FieldValue>)]
+        value: github::projects::FieldValue,
+    },
+    /// Clear an item field in the selected project.
+    ClearField {
+        number: u32,
+        item: String,
+        field: String,
+    },
     /// Pass a GitHub Projects filter or use the filter saved on a specific view.
     Items {
         number: u32,
@@ -234,20 +249,41 @@ enum ProjectRead {
     },
 }
 impl ProjectOptions {
-    fn read(&self, path: &Path) -> io::Result<serde_json::Value> {
+    fn run(&self, path: &Path) -> io::Result<serde_json::Value> {
         use github::projects::{self, Select};
+        let edit = |number, item, field, value| {
+            projects::FieldEdit {
+                owner: self.owner.as_deref(),
+                number,
+                item,
+                field,
+                value,
+            }
+            .run(path)
+        };
         let selection = match &self.command {
-            ProjectRead::List { query } => Select::Discover {
+            ProjectCommand::SetField {
+                number,
+                item,
+                field,
+                value,
+            } => return edit(*number, item, field, Some(value)),
+            ProjectCommand::ClearField {
+                number,
+                item,
+                field,
+            } => return edit(*number, item, field, None),
+            ProjectCommand::List { query } => Select::Discover {
                 query: query.as_deref(),
             },
-            ProjectRead::Show { number } => Select::Project { number: *number },
-            ProjectRead::Views { number } => Select::Views { number: *number },
-            ProjectRead::View { number, view } => Select::View {
+            ProjectCommand::Show { number } => Select::Project { number: *number },
+            ProjectCommand::Views { number } => Select::Views { number: *number },
+            ProjectCommand::View { number, view } => Select::View {
                 number: *number,
                 view: *view,
             },
-            ProjectRead::Fields { number } => Select::Fields { number: *number },
-            ProjectRead::Items {
+            ProjectCommand::Fields { number } => Select::Fields { number: *number },
+            ProjectCommand::Items {
                 number,
                 filter,
                 view,
@@ -355,7 +391,7 @@ impl Pull {
             |number, change| display("pullRequestUpdate", manage::change(path, number, change)?);
         use github::lookup::{self, Lookup};
         let output = match self.action {
-            Action::Project(project) => return display("project", project.read(path)?),
+            Action::Project(project) => return display("project", project.run(path)?),
             Action::ForBranch {
                 branch,
                 owner,

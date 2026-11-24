@@ -15,7 +15,7 @@ query SelectedView($owner:String!,$number:Int!,$view:Int!){
   repositoryOwner(login:$owner){login ... on ProjectV2Owner{projectV2(number:$number){id number view(number:$view){...ViewInfo configuration{visibleFields(first:100){nodes{...FieldName} pageInfo{...ProjectCursor}}} groupByFields(first:100){nodes{...FieldName} pageInfo{...ProjectCursor}} }}}}
 }
 query ProjectFields($owner:String!,$number:Int!,$first:Int!,$after:String){
-  repositoryOwner(login:$owner){login ... on ProjectV2Owner{projectV2(number:$number){id number fields(first:$first,after:$after){totalCount pageInfo{...ProjectCursor} nodes{...FieldName ... on ProjectV2SingleSelectField{options{id name color}} ... on ProjectV2IterationField{configuration{duration iterations{id title startDate duration}}}}}}}}
+  repositoryOwner(login:$owner){login ... on ProjectV2Owner{projectV2(number:$number){id number fields(first:$first,after:$after){totalCount pageInfo{...ProjectCursor} nodes{...FieldName ... on ProjectV2SingleSelectField{options{id name color}} ... on ProjectV2MultiSelectField{multiSelectOptions{id name color}} ... on ProjectV2IterationField{configuration{duration iterations{id title startDate duration}}}}}}}}
 }
 query ProjectItems($owner:String!,$number:Int!,$first:Int!,$after:String,$query:String){
   repositoryOwner(login:$owner){login ... on ProjectV2Owner{projectV2(number:$number){id number items(first:$first,after:$after,query:$query,orderBy:{field:POSITION,direction:ASC}){

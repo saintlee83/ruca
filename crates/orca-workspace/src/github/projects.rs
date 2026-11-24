@@ -4,6 +4,9 @@ use super::{invalid, manage::graph_operation, repository_url, token};
 use serde_json::{Value, json};
 use std::{io, path::Path};
 const DOCUMENTS: &str = include_str!("projects.graphql");
+mod edit;
+pub use edit::{FieldEdit, FieldValue};
+
 pub enum Select<'a> {
     Discover {
         query: Option<&'a str>,
@@ -59,14 +62,7 @@ fn bounded_query(s: Option<&str>) -> io::Result<Option<&str>> {
         Ok(s)
     }
 }
-fn read_at(
-    base: &str,
-    requested: Option<&str>,
-    selection: Select<'_>,
-    first: u32,
-    after: Option<&str>,
-    token: Option<&str>,
-) -> io::Result<Value> {
+fn owner_login<'a>(base: &'a str, requested: Option<&'a str>) -> io::Result<&'a str> {
     let (_, repo) = base
         .rsplit_once("/repos/")
         .ok_or_else(|| invalid("Invalid GitHub repository endpoint"))?;
@@ -79,6 +75,46 @@ fn read_at(
     {
         return Err(invalid("Expected a GitHub user or organization login"));
     }
+    Ok(owner)
+}
+fn selected_owner<'a>(data: &'a Value, owner: &str) -> io::Result<&'a Value> {
+    let result = &data["repositoryOwner"];
+    if result.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "GitHub Projects owner is unavailable to the selected account",
+        ));
+    }
+    if result["login"]
+        .as_str()
+        .is_none_or(|s| !s.eq_ignore_ascii_case(owner))
+    {
+        return Err(invalid("GitHub returned another project owner"));
+    }
+    Ok(result)
+}
+fn selected_project(result: &Value, n: u32) -> io::Result<&Value> {
+    let project = &result["projectV2"];
+    if project.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "GitHub project is unavailable to the selected account",
+        ));
+    }
+    if project["number"] != n || !project["id"].is_string() {
+        return Err(invalid("GitHub returned another project"));
+    }
+    Ok(project)
+}
+fn read_at(
+    base: &str,
+    requested: Option<&str>,
+    selection: Select<'_>,
+    first: u32,
+    after: Option<&str>,
+    token: Option<&str>,
+) -> io::Result<Value> {
+    let owner = owner_login(base, requested)?;
     if !(1..=100).contains(&first)
         || after.is_some_and(|s| s.is_empty() || s.len() > 8192 || s.chars().any(char::is_control))
     {
@@ -135,30 +171,9 @@ fn read_at(
         vars["number"] = size(n)?.into();
     }
     let data = graph_operation(base, DOCUMENTS, Some(op), vars, token)?;
-    let result = &data["repositoryOwner"];
-    if result.is_null() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "GitHub Projects owner is unavailable to the selected account",
-        ));
-    }
-    if result["login"]
-        .as_str()
-        .is_none_or(|s| !s.eq_ignore_ascii_case(owner))
-    {
-        return Err(invalid("GitHub returned another project owner"));
-    }
+    let result = selected_owner(&data, owner)?;
     let target = if let Some(n) = number {
-        let project = &result["projectV2"];
-        if project.is_null() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "GitHub project is unavailable to the selected account",
-            ));
-        }
-        if project["number"] != n || !project["id"].is_string() {
-            return Err(invalid("GitHub returned another project"));
-        }
+        let project = selected_project(result, n)?;
         if field.is_empty() {
             project
         } else {
