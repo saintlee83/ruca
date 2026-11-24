@@ -111,7 +111,7 @@ impl Cache {
         };
         let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
         if q.pending.iter().sum::<usize>() >= 4 {
-            return Err(io::Error::other("Git statistics queue is full"));
+            return Err(io::Error::other("Git read queue is full"));
         }
         q.pending[index] += 1;
         let blocked = |q: &mut Queue| q.active || q.pending[..index].iter().any(|n| *n > 0);
@@ -124,7 +124,7 @@ impl Cache {
             self.ready.notify_all();
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "Git statistics queue timed out",
+                "Git read queue timed out",
             ));
         }
         q.active = true;
@@ -770,6 +770,34 @@ pub fn owner(
 mod tests {
     use super::*;
 
+    #[test]
+    fn queued_git_reads_take_interactive_then_status_then_background_slots() {
+        let cache = Cache::default();
+        let initial = cache.admit(None).unwrap();
+        std::thread::scope(|scope| {
+            let (send, recv) = std::sync::mpsc::channel();
+            for tier in ["background", "status", "interactive"] {
+                let tx = send.clone();
+                let c = &cache;
+                scope.spawn(move || {
+                    let _slot = c.admit(Some(tier)).unwrap();
+                    tx.send(tier).unwrap();
+                });
+            }
+            let end = Instant::now() + Duration::from_secs(4);
+            while cache.queue.lock().unwrap().pending != [1, 1, 1] {
+                assert!(
+                    Instant::now() < end,
+                    "readers did not reach the shared admission queue"
+                );
+                std::thread::yield_now();
+            }
+            drop(initial);
+            for wanted in ["interactive", "status", "background"] {
+                assert_eq!(recv.recv_timeout(Duration::from_secs(4)).unwrap(), wanted);
+            }
+        });
+    }
     #[test]
     fn a_concurrent_index_write_invalidates_the_entire_measured_reply()
     -> Result<(), Box<dyn std::error::Error>> {

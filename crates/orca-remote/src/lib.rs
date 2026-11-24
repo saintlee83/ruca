@@ -443,6 +443,10 @@ pub enum GitOperation {
     BranchCompare {
         base_ref: String,
     },
+    BranchCompareWithTier {
+        base_ref: String,
+        tier: String,
+    },
     CommitCompare {
         commit: String,
     },
@@ -569,6 +573,11 @@ impl GitOperation {
             }
             Self::BranchCompare { base_ref } => {
                 p["baseRef"] = base_ref.into();
+                "git.branchCompare"
+            }
+            Self::BranchCompareWithTier { base_ref, tier } => {
+                p["baseRef"] = base_ref.into();
+                p["admissionTier"] = tier.into();
                 "git.branchCompare"
             }
             Self::CommitCompare { commit } => {

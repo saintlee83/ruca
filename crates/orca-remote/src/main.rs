@@ -462,6 +462,8 @@ enum Action {
         worktree: String,
         #[arg(long)]
         base_ref: String,
+        #[arg(long, value_parser=["interactive","status","background"])]
+        admission_tier: Option<String>,
     },
     /// List files changed by a commit relative to its first parent.
     GitCommitCompare {
@@ -1363,9 +1365,16 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             operation: GitOperation::Refs { query },
         },
-        Action::GitBranchCompare { worktree, base_ref } => RuntimeRequest::Git {
+        Action::GitBranchCompare {
             worktree,
-            operation: GitOperation::BranchCompare { base_ref },
+            base_ref,
+            admission_tier,
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: match admission_tier {
+                Some(tier) => GitOperation::BranchCompareWithTier { base_ref, tier },
+                None => GitOperation::BranchCompare { base_ref },
+            },
         },
         Action::GitCommitCompare { worktree, commit } => RuntimeRequest::Git {
             worktree,

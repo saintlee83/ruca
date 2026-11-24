@@ -265,7 +265,19 @@ impl Grants {
             "git.checkIgnored" => status::check_ignored(&repo, p, &pin.share.path, &nested),
             "git.localBranches" => branches(&repo),
             "git.refs" => history::refs(&repo, p),
-            "git.branchCompare" => compare::branch(&repo, p),
+            "git.branchCompare" => {
+                let tier = match p["admissionTier"].as_str() {
+                    Some(t @ ("status" | "background")) => t,
+                    _ => "interactive",
+                };
+                let _slot = pin
+                    .stats
+                    .get_or_init(Default::default)
+                    .admit(Some(tier))
+                    .map_err(|_| ("git_busy", "The selected worktree's Git read queue is busy"))?;
+                pin.share.active(store)?;
+                compare::branch(&pin.repository()?, p)
+            }
             "git.commitCompare" => compare::commit(&repo, p),
             "git.history" => history(&repo, p, &pin.snapshots),
             "git.diff" => objects::working_diff(&repo, p, |file| {
