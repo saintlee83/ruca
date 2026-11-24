@@ -165,6 +165,9 @@ pub struct HostedBranch {
     #[arg(long)]
     #[serde(rename = "linkedGitLabMR", skip_serializing_if = "Option::is_none")]
     pub linked_gitlab_mr: Option<u64>,
+    #[arg(long)]
+    #[serde(rename = "linkedBitbucketPR", skip_serializing_if = "Option::is_none")]
+    pub linked_bitbucket_pr: Option<u64>,
 }
 /// Preview the checked-out branch's hosted review. An omitted direct-RPC upstream hint remains unknown.
 #[derive(clap::Args, serde::Serialize)]
@@ -203,6 +206,9 @@ pub struct HostedReviewEligibility {
     #[arg(long)]
     #[serde(rename = "linkedGitLabMR", skip_serializing_if = "Option::is_none")]
     pub linked_gitlab_mr: Option<u64>,
+    #[arg(long)]
+    #[serde(rename = "linkedBitbucketPR", skip_serializing_if = "Option::is_none")]
+    pub linked_bitbucket_pr: Option<u64>,
 }
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {

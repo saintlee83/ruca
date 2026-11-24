@@ -9,6 +9,8 @@ pub mod single;
 use cap_std::fs::Dir;
 use membership::{Registration, registration};
 use provider::Forge;
+mod bitbucket;
+pub use provider::RepoId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{io, path::Path};
@@ -70,7 +72,7 @@ struct Session<'a> {
     path: &'a Path,
     root: Dir,
     api: Forge,
-    project_id: u64,
+    project_id: RepoId,
     registered: &'a dyn Fn() -> io::Result<()>,
 }
 impl Session<'_> {
@@ -163,7 +165,7 @@ pub fn create_with_events(
     }
     let project_id = api.project_id(&first.repository)?;
     if let Forge::Gitlab(a) = &mut api {
-        a.pin_project(project_id);
+        a.pin_project(project_id.number()?);
     }
     let s = Session {
         path,

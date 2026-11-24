@@ -1,5 +1,6 @@
 //! The paired GitHub contract adds exactly one child to an existing parent PR.
 //! The host supplies tips from its pinned checkout and revalidates the grant before each write.
+use super::RepoId;
 use super::{
     Layer, Pair, Review,
     membership::{self, MembershipError, Registration},
@@ -30,12 +31,14 @@ impl Grant {
     ) -> io::Result<Self> {
         let gh = github::ReviewStackApi::pinned(store, project, origin);
         let gl = crate::gitlab::ReviewStackApi::pinned(store, project, origin);
-        let forge = match (gh, gl) {
-            (Ok(gh), Err(_)) => Forge::Github(gh),
-            (Err(_), Ok(gl)) => Forge::Gitlab(gl),
+        let bb = super::bitbucket::Api::pinned(store, project, origin);
+        let forge = match (gh, gl, bb) {
+            (Ok(gh), Err(_), Err(_)) => Forge::Github(gh),
+            (Err(_), Err(_), Ok(bb)) => Forge::Bitbucket(bb),
+            (Err(_), Ok(gl), Err(_)) => Forge::Gitlab(gl),
             _ => {
                 return Err(invalid(
-                    "Choose one GitHub or GitLab account matching the direct origin",
+                    "Choose one forge account matching the direct origin",
                 ));
             }
         };
@@ -46,14 +49,15 @@ impl Grant {
         }
         Ok(Self(forge))
     }
-    pub fn pin_numeric(&mut self, id: u64) {
-        if let Forge::Gitlab(a) = &mut self.0 {
-            a.pin_project(id);
+    pub fn pin_numeric(&mut self, id: RepoId) {
+        if let (Forge::Gitlab(a), RepoId::Numeric(n)) = (&mut self.0, id) {
+            a.pin_project(n);
         }
     }
     pub fn provider(&self) -> &'static str {
         match self.0 {
             Forge::Github(_) => "github",
+            Forge::Bitbucket(_) => "bitbucket",
             Forge::Gitlab(_) => "gitlab",
         }
     }
@@ -63,7 +67,7 @@ impl Grant {
     pub fn authenticated(&self) -> bool {
         self.0.authenticated()
     }
-    pub fn repository_id(&self) -> io::Result<u64> {
+    pub fn repository_id(&self) -> io::Result<RepoId> {
         self.0.project_id(self.slug())
     }
     pub fn same(&self, other: &Self) -> bool {
@@ -72,6 +76,7 @@ impl Grant {
     pub fn slug(&self) -> &str {
         match &self.0 {
             Forge::Github(a) => a.slug(),
+            Forge::Bitbucket(a) => &a.slug,
             Forge::Gitlab(a) => a.slug(),
         }
     }
@@ -148,7 +153,7 @@ fn stack_failure(e: io::Error, created: bool) -> Value {
     }
 }
 impl Grant {
-    fn lookup(&self, p: &Pair, id: u64, parent: bool) -> Result<Option<Review>, Value> {
+    fn lookup(&self, p: &Pair, id: RepoId, parent: bool) -> Result<Option<Review>, Value> {
         let values = self
             .0
             .list(p, parent)
@@ -197,7 +202,7 @@ impl Grant {
     pub fn add_child(
         &self,
         p: &Pair,
-        id: u64,
+        id: RepoId,
         mut child: Layer,
         check: impl Fn() -> io::Result<()>,
         prepare: impl Fn(&mut Layer) -> io::Result<Option<&'static str>>,

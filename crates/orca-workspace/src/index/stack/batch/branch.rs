@@ -1,4 +1,5 @@
 //! Project only the selected target's details for a branch belonging to the approved source.
+use super::RepoId;
 use super::{positive, provider::Forge, scoped::Grant, single::Hints};
 use crate::{github, invalid};
 use serde_json::{Value, json};
@@ -6,15 +7,15 @@ use std::io;
 
 pub struct BranchIdentity<'a> {
     pub source: &'a Grant,
-    pub source_id: u64,
-    pub target_id: u64,
+    pub source_id: RepoId,
+    pub target_id: RepoId,
     pub name: &'a str,
     pub oid: &'a str,
     pub deadline: std::time::Instant,
 }
 
 impl BranchIdentity<'_> {
-    fn check_time(&self) -> io::Result<()> {
+    pub(super) fn check_time(&self) -> io::Result<()> {
         if std::time::Instant::now() >= self.deadline {
             Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -28,16 +29,24 @@ impl BranchIdentity<'_> {
 impl Grant {
     pub fn same_named_account(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
+            (Forge::Bitbucket(a), Forge::Bitbucket(b)) => a.same_named_account(b),
             (Forge::Github(a), Forge::Github(b)) => a.same_named_account(b),
             (Forge::Gitlab(a), Forge::Gitlab(b)) => a.same_named_account(b),
             _ => false,
         }
     }
-    pub fn direct_parent(&self, expected: u64) -> io::Result<Option<u64>> {
+    pub fn direct_parent(&self, expected: RepoId) -> io::Result<Option<RepoId>> {
         self.project_meta(expected).map(|m| m.0)
     }
-    fn project_meta(&self, expected: u64) -> io::Result<(Option<u64>, Option<String>)> {
+    fn project_meta(&self, expected: RepoId) -> io::Result<(Option<RepoId>, Option<String>)> {
         let (meta, key, slug) = match &self.0 {
+            Forge::Bitbucket(a) => {
+                let (id, parent, default) = a.project()?;
+                if id != expected {
+                    return Err(invalid("Selected Bitbucket repository changed"));
+                }
+                return Ok((parent, default));
+            }
             Forge::Github(a) => (a.json(&[], &[], None)?, "parent", "full_name"),
             Forge::Gitlab(a) => (
                 a.get(&[], &[])?,
@@ -55,7 +64,7 @@ impl Grant {
         let parent = if meta[key].is_null() {
             None
         } else {
-            Some(positive(&meta[key]["id"])?)
+            Some(RepoId::Numeric(positive(&meta[key]["id"])?))
         };
         let default = meta["default_branch"]
             .as_str()
@@ -66,6 +75,7 @@ impl Grant {
     fn branch_list(&self, b: &BranchIdentity<'_>, state: &str, page: u8) -> io::Result<Value> {
         let page = page.to_string();
         match &self.0 {
+            Forge::Bitbucket(a) => a.list(b.name, state == "open", 30),
             Forge::Github(a) => {
                 let owner = b
                     .source
@@ -87,7 +97,7 @@ impl Grant {
                 )
             }
             Forge::Gitlab(a) => {
-                let id = b.source_id.to_string();
+                let id = b.source_id.number()?.to_string();
                 let mut q = vec![
                     ("source_branch", b.name),
                     ("state", state),
@@ -146,6 +156,7 @@ impl Grant {
     fn branch_detail(&self, number: u64) -> io::Result<Option<Value>> {
         let n = number.to_string();
         let r = match &self.0 {
+            Forge::Bitbucket(a) => a.detail(number),
             Forge::Github(a) => a.json(&["pulls", &n], &[], None),
             Forge::Gitlab(a) => a.get(
                 &["merge_requests", &n],
@@ -176,6 +187,7 @@ impl Grant {
     }
     fn belongs(&self, row: &Value, b: &BranchIdentity<'_>) -> bool {
         match &self.0 {
+            Forge::Bitbucket(a) => a.belongs(row, b.source_id, b.target_id, b.name),
             Forge::Github(_) => {
                 row["head"]["repo"]["id"] == b.source_id
                     && row["base"]["repo"]["id"] == b.target_id
@@ -192,6 +204,7 @@ impl Grant {
     }
     fn projected(&self, row: &Value, b: &BranchIdentity<'_>, n: u64) -> io::Result<Value> {
         let (web, path, url_key, sha, title, updated) = match &self.0 {
+            Forge::Bitbucket(a) => return a.projected(row, b, n),
             Forge::Github(a) => (
                 a.web(),
                 "pull",
@@ -228,6 +241,7 @@ impl Grant {
         }
         let mut out = json!({"provider":self.provider(),"number":n,"title":title,"url":url,"updatedAt":updated,"headSha":sha});
         match &self.0 {
+            Forge::Bitbucket(_) => unreachable!("Bitbucket details projected above"),
             Forge::Github(a) => {
                 b.check_time()?;
                 let summary = a.rollup(n, sha)?;
@@ -287,7 +301,7 @@ impl Grant {
                 }
                 b.check_time()?;
                 if let Some(Value::Object(fields)) =
-                    a.review_policy(n, b.source_id, b.target_id, sha)?
+                    a.review_policy(n, b.source_id.number()?, b.target_id.number()?, sha)?
                 {
                     out.as_object_mut().unwrap().extend(fields);
                 }
@@ -318,6 +332,9 @@ impl Grant {
             let index = page.to_string();
             let q = [("per_page", "100"), ("page", &index)];
             let (data, key) = match &self.0 {
+                Forge::Bitbucket(_) => {
+                    return Err(invalid("Implicit merged Bitbucket PRs are hidden"));
+                }
                 Forge::Github(a) => (a.json(&["pulls", &number, "commits"], &q, None)?, "sha"),
                 Forge::Gitlab(a) => (a.get(&["merge_requests", &number, "commits"], &q)?, "id"),
             };
@@ -370,6 +387,9 @@ impl Grant {
         b.check_time()?;
         if self.repository_id()? != b.target_id {
             return Err(invalid("Approved target repository changed"));
+        }
+        if let Forge::Bitbucket(a) = &self.0 {
+            return a.branch(b, hints);
         }
         let detail = |n, from_list: bool| -> io::Result<Option<Value>> {
             b.check_time()?;

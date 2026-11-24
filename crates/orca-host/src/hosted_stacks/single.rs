@@ -221,7 +221,11 @@ impl Grants {
             }
         } else {
             Hints {
-                linked: p.gitlab,
+                linked: if t.auth.provider() == "bitbucket" {
+                    p.bitbucket
+                } else {
+                    p.gitlab
+                },
                 fallback: None,
             }
         };

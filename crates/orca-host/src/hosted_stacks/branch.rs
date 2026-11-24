@@ -32,8 +32,8 @@ struct Params {
 struct Key {
     branch: String,
     oid: String,
-    repo_id: u64,
-    target_id: u64,
+    repo_id: RepoId,
+    target_id: RepoId,
     linked: Option<u64>,
     fallback: Option<u64>,
 }
@@ -199,7 +199,11 @@ impl Grants {
             }
         } else {
             Hints {
-                linked: p.gl,
+                linked: if source.auth.provider() == "bitbucket" {
+                    p.bb
+                } else {
+                    p.gl
+                },
                 fallback: None,
             }
         };

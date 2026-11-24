@@ -11,6 +11,7 @@ use std::{
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Service {
+    Bitbucket,
     Github,
     Gitlab,
     Linear,
@@ -21,11 +22,14 @@ impl FromStr for Service {
     type Err = io::Error;
     fn from_str(s: &str) -> io::Result<Self> {
         match s {
+            "bitbucket" => Ok(Self::Bitbucket),
             "github" => Ok(Self::Github),
             "gitlab" => Ok(Self::Gitlab),
             "linear" => Ok(Self::Linear),
             "jira" => Ok(Self::Jira),
-            _ => Err(invalid("Expected github, gitlab, linear or jira")),
+            _ => Err(invalid(
+                "Expected bitbucket, github, gitlab, linear or jira",
+            )),
         }
     }
 }
@@ -79,10 +83,12 @@ impl References {
                     "A Jira account requires --site-env and --email-env",
                 ));
             }
-        } else if self.site_env.is_some() || self.email_env.is_some() || self.cloud_id_env.is_some()
+        } else if self.site_env.is_some()
+            || (self.email_env.is_some() && service != Service::Bitbucket)
+            || self.cloud_id_env.is_some()
         {
             return Err(invalid(
-                "Site, email and cloud ID references are only valid for Jira",
+                "Site and cloud ID references require Jira. Email is available for Jira and Bitbucket API tokens",
             ));
         }
         for key in std::iter::once(&self.token_env)

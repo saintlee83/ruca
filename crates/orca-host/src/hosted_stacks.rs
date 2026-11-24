@@ -12,7 +12,7 @@ use orca_workspace::{
     index::stack::{
         Pair,
         batch::{
-            Layer,
+            Layer, RepoId,
             scoped::{Grant, failure},
         },
     },
@@ -41,7 +41,7 @@ struct Target {
     project: Project,
     generation: String,
     auth: Grant,
-    remote_id: u64,
+    remote_id: RepoId,
     slot: tokio::sync::Semaphore,
     branch_cache: branch::Cache,
 }

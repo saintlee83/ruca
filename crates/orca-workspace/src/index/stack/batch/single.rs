@@ -1,4 +1,5 @@
 //! Single-review creation and eligibility share the owner client's provider transport and identity checks.
+use super::RepoId;
 use super::{
     Layer, Pair, Review, positive,
     provider::Forge,
@@ -39,11 +40,7 @@ fn action(reason: &str) -> Option<&'static str> {
 impl Grant {
     fn context(&self, s: &BranchState) -> Pair {
         Pair {
-            provider: if self.provider() == "github" {
-                "github.com"
-            } else {
-                "gitlab.com"
-            },
+            provider: self.provider(),
             repository: self.slug().to_owned(),
             base: s.base.clone().unwrap_or_default(),
             head: s.name.clone(),
@@ -58,10 +55,11 @@ impl Grant {
         &self,
         v: &Value,
         p: &Pair,
-        id: u64,
+        id: RepoId,
         allow_finished: bool,
     ) -> io::Result<Option<Review>> {
         let (number, field, segment, web, identity, open, finished, sha) = match &self.0 {
+            Forge::Bitbucket(a) => return a.summary(v, p, id, allow_finished),
             Forge::Github(a) => (
                 &v["number"],
                 "html_url",
@@ -107,7 +105,7 @@ impl Grant {
             Ok(None)
         }
     }
-    fn find(&self, p: &Pair, id: u64, hints: &Hints) -> io::Result<Option<Review>> {
+    fn find(&self, p: &Pair, id: RepoId, hints: &Hints) -> io::Result<Option<Review>> {
         if self.repository_id()? != id {
             return Err(invalid("Approved repository identity changed"));
         }
@@ -127,6 +125,7 @@ impl Grant {
         };
         let num = n.to_string();
         let linked = match &self.0 {
+            Forge::Bitbucket(a) => a.detail(n),
             Forge::Github(a) => a.json(&["pulls", &num], &[], None),
             Forge::Gitlab(a) => a.get(&["merge_requests", &num], &[]),
         };
@@ -143,6 +142,7 @@ impl Grant {
             Err(e) => return Err(e),
         };
         let own = match &self.0 {
+            Forge::Bitbucket(a) => a.belongs(&v, id, id, &p.head) && v["id"] == n,
             Forge::Github(_) => {
                 v["number"] == n
                     && v["head"]["ref"] == p.head
@@ -164,7 +164,7 @@ impl Grant {
     }
     pub fn eligibility(
         &self,
-        id: u64,
+        id: RepoId,
         s: &BranchState,
         hints: &Hints,
         upstream_known: bool,
@@ -246,7 +246,7 @@ impl Grant {
     }
     pub fn create_review(
         &self,
-        id: u64,
+        id: RepoId,
         s: &BranchState,
         mut layer: Layer,
         check: impl Fn() -> io::Result<()>,
@@ -312,6 +312,14 @@ impl Grant {
                         .downcast_ref::<crate::gitlab::HttpFailure>()
                         .map(|e| e.0)
                 });
+                let code = code.or_else(|| {
+                    e.get_ref()?
+                        .downcast_ref::<super::bitbucket::HttpFailure>()
+                        .map(|s| s.0)
+                });
+                if code == Some(404) {
+                    return Ok(failure("repository_not_found", "validation"));
+                }
                 if matches!(code, Some(400 | 409 | 422)) {
                     check()?;
                     if let Ok(Some(r)) = self.find(&p, id, &Hints::default()) {
