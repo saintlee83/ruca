@@ -371,6 +371,10 @@ impl Watch {
             }
             let current = read().await.map_err(|_| LOST)??;
             let events = differences(&previous, &current, base)?;
+            if !events.is_empty() {
+                host.directory_pages
+                    .forget_workspace(&host.watches.roots.0[idx].id);
+            }
             if !events.is_empty() && !interval && deferred < 3 && pending.as_ref() != Some(&events)
             {
                 pending = Some(events);

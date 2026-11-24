@@ -362,6 +362,7 @@ struct Host {
     binary_protected: Vec<same_file::Handle>,
     search_grants: files::SearchGrants,
     watches: files::watch::Grants,
+    directory_pages: Arc<files::pages::Cache>,
     git: git_inspection::Grants,
     git_index: git_inspection::Grants,
     git_index_protected: Vec<same_file::Handle>,
@@ -546,6 +547,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     };
     let mut upload = files::upload::Session::default();
     let mut chat_upload = chat_upload::Session::default();
+    let directory = host.directory_pages.connection();
     let mut streams = terminal_stream::Streams::default();
     let mut jira = jira::Stream::default();
     let mut watch: Option<files::watch::Watch> = None;
@@ -804,6 +806,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 .await
                 .map_err(|_| ("relay_unavailable", "Relay credential operation failed"))
         } else {
+            let directory = Arc::clone(&directory);
             tokio::task::spawn_blocking(move || {
                 if matches!(
                     method.as_str(),
@@ -1138,16 +1141,22 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     } else {
                         &worker.files
                     };
-                    return grants.query(
+                    let result = grants.query(
                         &worker.store,
                         &method,
                         &params,
-                        if editable {
+                        if method == "files.readDir" {
+                            files::Access::Directory(&directory, &operation_id)
+                        } else if editable {
                             files::Access::Edit
                         } else {
                             files::Access::Read
                         },
                     );
+                    if method == "files.readDir" && result.is_err() {
+                        directory.forget(&params);
+                    }
+                    return result;
                 }
                 if method == "terminal.create" {
                     if caller.is_some() {
@@ -1318,7 +1327,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         result["capabilities"]
                             .as_array_mut()
                             .unwrap()
-                            .push(json!("files.readOnly.v1"));
+                            .extend([json!("files.readOnly.v1"), json!("files.readDir.paged.v1")]);
                     }
                     if !worker.binary_files.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
@@ -1701,6 +1710,7 @@ async fn serve_host(
         }
     }
     let ssh_additions = pending_ssh.activate(&store)?;
+    let directory_pages = files::pages::Cache::new(!files.is_empty() || !edits.is_empty());
     let host = Arc::new(Host {
         browse_root: args
             .share_browse_root
@@ -1733,6 +1743,7 @@ async fn serve_host(
         artifacts,
         search_grants,
         watches,
+        directory_pages,
         git,
         git_index,
         git_index_protected,

@@ -8,6 +8,7 @@ pub(crate) use inspect::{
 };
 mod edit;
 mod git_diff;
+pub(crate) mod pages;
 mod stat;
 pub(crate) use create::{check_root, is_create};
 pub(crate) use edit::validate_edits;
@@ -18,12 +19,10 @@ pub(crate) use git_diff::read_diff_file;
 use cap_fs_ext::OpenOptionsSyncExt;
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, OpenOptions};
-use icu_collator::{Collator, CollatorPreferences, preferences::CollationNumericOrdering};
 use orca_workspace::Store;
 use same_file::Handle;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{cmp::Ordering, io::Read};
+use std::io::Read;
 
 const UNREADABLE: Fault = (
     "file_unavailable",
@@ -32,12 +31,12 @@ const UNREADABLE: Fault = (
 const MAX_BYTES: usize = 512 * 1024;
 const MAX_EDIT_BYTES: usize = 128 * 1024;
 const BINARY: Fault = ("binary_file", "Expected a UTF-8 text file");
-const MAX_ENTRIES: usize = 10_000;
 
 pub(crate) enum Access<'a> {
     Read,
     Edit,
     Create(&'a [Handle]),
+    Directory(&'a pages::Connection, &'a str),
 }
 
 impl Shares {
@@ -94,7 +93,7 @@ impl Shares {
         let enter = |parent: &Dir, name: &str, blocked: &[Handle]| -> Result<Dir, Fault> {
             let child = parent.open_dir_nofollow(name).map_err(|_| UNREADABLE)?;
             #[cfg(windows)]
-            if creating {
+            if creating || matches!(access, Access::Directory(..)) {
                 create::reject_reparse(&child)?;
             }
             check_child(&child, blocked, protected)?;
@@ -126,11 +125,17 @@ impl Shares {
                 Ok(())
             });
         }
-        if method == "files.readDir" {
+        if let Access::Directory(connection, request_id) = access {
+            create::check_root(share)?;
             if !leaf.is_empty() {
                 dir = enter(&dir, leaf, &blocked)?;
             }
-            return list(&dir, params);
+            let reply = connection.read(&dir, &share.id, params, request_id)?;
+            create::check_root(share)?;
+            if dir_id(&parent(&parts, &nested()?)?)? != dir_id(&dir)? {
+                return Err(DENIED);
+            }
+            return Ok(reply);
         }
         let meta = if leaf.is_empty() {
             dir.dir_metadata()
@@ -269,75 +274,4 @@ pub(crate) fn binary_extension(name: &str) -> bool {
                     | "zip"
             )
     })
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Entry {
-    name: String,
-    is_directory: bool,
-    #[serde(default)]
-    is_symlink: bool,
-}
-
-fn list(dir: &Dir, params: &Value) -> Result<Value, Fault> {
-    let limit = params
-        .get("limit")
-        .map(|v| v.as_u64().filter(|n| (1..=5000).contains(n)).ok_or(INVALID))
-        .transpose()?;
-    let after: Option<Entry> = params
-        .get("after")
-        .map(|v| serde_json::from_value(v.clone()).map_err(|_| INVALID))
-        .transpose()?;
-    if after
-        .as_ref()
-        .is_some_and(|e| e.name.len() > 4096 || !safe_component(&e.name))
-    {
-        return Err(INVALID);
-    }
-    let mut entries = Vec::new();
-    for (i, item) in dir.entries().map_err(|_| UNREADABLE)?.enumerate() {
-        if i >= MAX_ENTRIES {
-            return Err((
-                "result_too_large",
-                "Directory exceeds the shared listing limit",
-            ));
-        }
-        let item = item.map_err(|_| UNREADABLE)?;
-        let Ok(name) = item.file_name().into_string() else {
-            continue;
-        };
-        if !safe_component(&name) {
-            continue;
-        }
-        let typ = item.file_type().map_err(|_| UNREADABLE)?;
-        entries.push(Entry {
-            name,
-            is_directory: typ.is_dir(),
-            is_symlink: typ.is_symlink(),
-        });
-    }
-    let mut prefs = CollatorPreferences::from(icu_locale_core::locale!("en"));
-    prefs.numeric_ordering = Some(CollationNumericOrdering::True);
-    let col = Collator::try_new(prefs, Default::default())
-        .map_err(|_| ("internal_error", "File collation unavailable"))?;
-    let compare = |a: &Entry, b: &Entry| {
-        b.is_directory
-            .cmp(&a.is_directory)
-            .then_with(|| col.compare(&a.name, &b.name))
-            .then_with(|| a.name.encode_utf16().cmp(b.name.encode_utf16()))
-    };
-    entries.sort_unstable_by(compare);
-    if limit.is_none() && after.is_none() {
-        if entries.len() > 5000 {
-            return Err(("result_too_large", "Request a directory page with a limit"));
-        }
-        return Ok(json!(entries));
-    }
-    let total = entries.len();
-    let start = after.map_or(0, |cursor| {
-        entries.partition_point(|e| compare(e, &cursor) != Ordering::Greater)
-    });
-    let end = (start + limit.unwrap_or(5000) as usize).min(total);
-    Ok(json!({"entries":entries[start..end],"total":total,"hasMore":end<total}))
 }
