@@ -145,6 +145,7 @@ pub struct Artifacts {
     database: PathBuf,
     scope: Vec<u8>,
     directory: File,
+    worktree: PathBuf,
 }
 impl Artifacts {
     pub fn at(profile: &Path, worktree: &Path) -> io::Result<Self> {
@@ -157,15 +158,13 @@ impl Artifacts {
         let mut scope = identity(handle)?.into_bytes();
         scope.push(0);
         // CLI and host may use different Windows display prefixes. Both canonicalize before encoding.
-        scope.extend_from_slice(
-            std::fs::canonicalize(worktree)?
-                .as_os_str()
-                .as_encoded_bytes(),
-        );
+        let worktree = std::fs::canonicalize(worktree)?;
+        scope.extend_from_slice(worktree.as_os_str().as_encoded_bytes());
         Ok(Self {
             database: std::fs::canonicalize(profile)?.join("published-artifacts.sqlite3"),
             scope,
             directory: handle.try_clone()?,
+            worktree,
         })
     }
     fn reader(&self) -> io::Result<Option<Connection>> {

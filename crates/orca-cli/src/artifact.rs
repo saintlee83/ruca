@@ -43,6 +43,9 @@ enum Action {
         slug: String,
         #[arg(long)]
         revision: u64,
+        /// Non-secret shareId returned at issuance or by shared-link.
+        #[arg(long)]
+        share_id: String,
     },
     /// Serve guest reads for this worktree on a dedicated loopback HTTP listener.
     Serve {
@@ -144,12 +147,17 @@ impl Options {
                     None => None,
                 }),
             ),
-            Action::Unshare { slug, revision } => (
+            Action::Unshare {
+                slug,
+                revision,
+                share_id,
+            } => (
                 "revoked",
                 json!(
                     db.unshare(
                         &slug,
                         revision,
+                        &share_id,
                         &store
                             .repo_settings_registration(&project)?
                             .unwrap_or_default()

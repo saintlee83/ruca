@@ -2,6 +2,7 @@
 use super::{Artifacts, bad, conflict, slug, source_key, sql};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
     io,
     path::Path,
@@ -46,6 +47,7 @@ impl PublicOrigin {
 #[serde(rename_all = "camelCase")]
 pub struct PublicLink {
     pub share_url: String,
+    pub share_id: String,
     pub expires_at: String,
     pub revision: u64,
 }
@@ -62,13 +64,17 @@ fn now_ms() -> io::Result<i64> {
         .map_err(io::Error::other)
 }
 
-const SELECT_LINK:&str="SELECT l.origin || '/a/' || l.token, strftime('%Y-%m-%dT%H:%M:%fZ', l.expires_ms / 1000.0, 'unixepoch'), a.revision
+const SELECT_LINK:&str="SELECT l.origin || '/a/' || l.token, strftime('%Y-%m-%dT%H:%M:%fZ', l.expires_ms / 1000.0, 'unixepoch'), a.revision, l.token
     FROM artifact_public_links l JOIN artifacts a ON a.slug=l.slug
     WHERE a.scope=?1 AND a.source IS NOT NULL AND l.registration=?2 AND l.expires_ms>?3";
 
+fn share_id(token: &str) -> String {
+    format!("{:x}", Sha256::digest(token.as_bytes()))
+}
 fn link(r: &rusqlite::Row<'_>) -> rusqlite::Result<PublicLink> {
     Ok(PublicLink {
         share_url: r.get(0)?,
+        share_id: share_id(&r.get::<_, String>(3)?),
         expires_at: r.get(1)?,
         revision: r.get(2)?,
     })
@@ -77,8 +83,9 @@ fn link(r: &rusqlite::Row<'_>) -> rusqlite::Result<PublicLink> {
 impl Artifacts {
     /// The long-lived HTTP server keeps the original directory open to detect path substitution.
     pub fn directory_is_current(&self, path: &Path) -> io::Result<bool> {
-        Ok(same_file::Handle::from_path(path)?
-            == same_file::Handle::from_file(self.directory.try_clone()?)?)
+        Ok(std::fs::canonicalize(path)? == self.worktree
+            && same_file::Handle::from_path(path)?
+                == same_file::Handle::from_file(self.directory.try_clone()?)?)
     }
     fn link_reader(&self) -> io::Result<Option<Connection>> {
         let Some(c) = self.reader()? else {
@@ -150,7 +157,20 @@ impl Artifacts {
         .optional()
         .map_err(sql)
     }
-    pub fn unshare(&self, id: &str, revision: u64, registration: &str) -> io::Result<bool> {
+    pub fn unshare(
+        &self,
+        id: &str,
+        revision: u64,
+        expected_share: &str,
+        registration: &str,
+    ) -> io::Result<bool> {
+        if expected_share.len() != 64
+            || !expected_share
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(bad("Supply the share ID returned with the public link"));
+        }
         let id = slug(id)?;
         let mut c = self.writer()?;
         let tx = c
@@ -160,12 +180,24 @@ impl Artifacts {
         if revision != actual {
             return Err(conflict());
         }
-        let count = tx
-            .execute(
-                "DELETE FROM artifact_public_links WHERE slug=?1 AND registration=?2",
+        let token: Option<String> = tx
+            .query_row(
+                "SELECT token FROM artifact_public_links WHERE slug=?1 AND registration=?2",
                 params![id, registration],
+                |r| r.get(0),
             )
+            .optional()
             .map_err(sql)?;
+        let count = match token {
+            Some(token) if share_id(&token) == expected_share => tx
+                .execute(
+                    "DELETE FROM artifact_public_links WHERE slug=?1 AND token=?2",
+                    params![id, token],
+                )
+                .map_err(sql)?,
+            Some(_) => return Err(conflict()),
+            None => 0,
+        };
         tx.commit().map_err(sql)?;
         Ok(count == 1)
     }

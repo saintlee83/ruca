@@ -133,6 +133,7 @@ fn concurrent_public_links_reuse_one_token_and_remain_separate_from_the_paired_a
             .collect::<Vec<_>>()
     });
     assert!(issued.iter().all(|u| u == &issued[0]));
+    let receipt = db.shared_link("key", &epoch).unwrap().unwrap().share_id;
     let token = issued[0].rsplit_once('/').unwrap().1;
     assert_ne!(token, id);
     assert!(db.share(&id, 1, &other, 100, &epoch).is_err());
@@ -165,28 +166,34 @@ fn concurrent_public_links_reuse_one_token_and_remain_separate_from_the_paired_a
         b"alpha"
     );
     db.update(&id, 1, &doc("beta")).unwrap();
-    assert!(db.unshare(&id, 1, &epoch).is_err());
+    assert!(db.unshare(&id, 1, &receipt, &epoch).is_err());
     assert_eq!(db.shared_link("key", &epoch).unwrap().unwrap().revision, 2);
     // Revocation which lands between token lookup and document retrieval must win.
     assert!(
         db.public_document(token, &origin, &epoch, || {
-            db.unshare(&id, 2, &epoch)?;
+            db.unshare(&id, 2, &receipt, &epoch)?;
             Ok(true)
         })
         .unwrap()
         .is_none()
     );
-    let fresh = db.share(&id, 2, &origin, 30, &next).unwrap();
+    assert!(!db.unshare(&id, 2, &receipt, &epoch).unwrap());
+    let fresh = db.share(&id, 2, &origin, 30, &epoch).unwrap();
     assert_ne!(issued[0], fresh.share_url);
+    assert!(db.unshare(&id, 2, &receipt, &epoch).is_err());
+    assert_eq!(
+        db.shared_link("key", &epoch).unwrap().unwrap().share_id,
+        fresh.share_id
+    );
     db.unpublish(&id, 2).unwrap();
-    assert!(db.shared_link("key", &next).unwrap().is_none());
+    assert!(db.shared_link("key", &epoch).unwrap().is_none());
     let id2 = db.publish("key", &doc("new")).unwrap().slug;
     assert_ne!(id, id2);
     assert!(
         db.public_document(
             fresh.share_url.rsplit_once('/').unwrap().1,
             &origin,
-            &next,
+            &epoch,
             || panic!("retired document")
         )
         .unwrap()

@@ -135,6 +135,7 @@ fn owner_links_serve_rendered_current_snapshots_and_revoke_on_localhost() {
     };
     let l = issue("1", "90");
     let link = l["shareUrl"].as_str().unwrap();
+    let receipt = l["shareId"].as_str().unwrap();
     let path = link.strip_prefix(&origin).unwrap();
     assert_eq!(issue("1", "1"), l);
     assert_eq!(
@@ -179,13 +180,15 @@ fn owner_links_serve_rendered_current_snapshots_and_revoke_on_localhost() {
                 "unshare",
                 id,
                 "--revision",
-                "1"
+                "1",
+                "--share-id",
+                receipt
             ])
             .status
             .success()
     );
     assert_eq!(
-        user.artifact(&["unshare", id, "--revision", "2"])["revoked"],
+        user.artifact(&["unshare", id, "--revision", "2", "--share-id", receipt])["revoked"],
         true
     );
     assert_eq!(get(path).0, 404);
@@ -229,6 +232,12 @@ fn owner_links_serve_rendered_current_snapshots_and_revoke_on_localhost() {
     let (_fresh, _, _) = user.serve(&host);
     assert_eq!(get(next).0, 200);
     fs::rename(&root, t.path().join("previous")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(t.path().join("previous"), &root).unwrap();
+        assert_eq!(get(next).0, 404);
+        fs::remove_file(&root).unwrap();
+    }
     fs::create_dir(&root).unwrap();
     assert_eq!(get(next).0, 404);
 }

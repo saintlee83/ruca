@@ -32,10 +32,10 @@ Use a second terminal to issue the link and read it back by source key. The owne
 ```sh
 ruca artifact --worktree "$worktree" share "$slug" --revision 2 --origin http://127.0.0.1:8174 --expires-in 3600 --json
 ruca artifact --worktree "$worktree" shared-link --source-key release-notes --json
-ruca artifact --worktree "$worktree" unshare "$slug" --revision 2
+ruca artifact --worktree "$worktree" unshare "$slug" --revision 2 --share-id "$share_id"
 ```
 
-An active link keeps its URL and original expiry on repeated issuance. Updating the published snapshot changes the revision served at the same URL. Both issuance and revocation check the administrator's expected document revision. Revoking the public link preserves paired access. Unpublishing also retires public access. A new share after expiry or revocation receives a new token. A browser retrieving an expired or retired link receives HTTP 404.
+An active link keeps its URL and original expiry on repeated issuance. Updating the published snapshot changes the revision served at the same URL. Both issuance and revocation check the administrator's expected document revision. The owner also supplies the non-secret `shareId` from the link receipt when revoking. A retry for an older share cannot revoke a replacement link for the same document revision. Revoking the public link preserves paired access. Unpublishing also retires public access. A new share after expiry or revocation receives a new token. A browser retrieving an expired or retired link receives HTTP 404.
 
 The guest listener accepts GET and HEAD. It verifies the exact configured origin's Host header, token, expiry, worktree identity and current registration. Replacing a checkout or removing a project disables old links. Registering it again requires fresh links and a new serving process. Public URLs are available to the local owner. Treat each URL as a bearer credential when configuring a proxy's access logs.
 
