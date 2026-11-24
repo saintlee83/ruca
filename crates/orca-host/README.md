@@ -207,6 +207,10 @@ Paired worktree lists and detail reads include the owner’s saved display name,
 
 The owner can grant a runtime credential access to the issue command for one registered project with `--share-issue-command PROJECT`. Use `ruca-remote --environment build repo-issue-command --repo name:example` to see the private, shared and effective text. The host checks the profile override, the legacy `.orca/issue-command` and the shared `orca.yaml` in that order. A profile override includes `localStorage: "profile"`. The command text stays inert. A stopped WSL distribution returns its name and an error status. Sharing other project settings requires its own grant.
 
+## Receive attachments for a chat
+
+Start the host with `--receive-chat-attachments CHAT_ID` for each local conversation that may receive uploads. Send a file with `ruca-remote --environment build chat-upload --chat "$chat_id" --input photo.png`. The returned attachment ID can be selected by the owner in a later message. The host keeps each upload on one authenticated connection, verifies the digest before commit and discards incomplete bytes after disconnect. The limit is 8 MiB per file in 64 KiB chunks. No message is sent by uploading a file.
+
 ## Inspect or resume automatic dispatch
 
 The owner can pause new schedule and event claims with `ruca-session scheduler pause`. A host started with `--share-automatic-work` reports that profile's pause timestamp to `ruca-remote automatic-work-status`. Grant `--allow-resume-automatic-work` to also permit `ruca-remote automatic-work-resume`. Resume clears the pause in SQLite and returns the timestamp it cleared. Pending work remains available to the owner's scheduler. The response identifies the scope as `schedules-and-events`.

@@ -159,10 +159,21 @@ impl Chats {
         Ok(item)
     }
     pub fn attachment_commit(&self, chat: Uuid, id: Uuid) -> io::Result<Attachment> {
+        self.attachment_commit_verified(chat, id, None)
+    }
+    pub fn attachment_commit_verified(
+        &self,
+        chat: Uuid,
+        id: Uuid,
+        expected: Option<&str>,
+    ) -> io::Result<Attachment> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
         let old = get(&tx, chat, id)?;
         if old.ready {
+            if expected.is_some_and(|s| old.sha256.as_deref() != Some(s)) {
+                return Err(invalid("Attachment SHA-256 does not match"));
+            }
             return Ok(old);
         }
         if old.size != old.received {
@@ -184,7 +195,7 @@ impl Chats {
             }
         }
         let sha = hex::encode(digest.finish());
-        if old.sha256.is_some_and(|v| v != sha) {
+        if old.sha256.is_some_and(|v| v != sha) || expected.is_some_and(|v| v != sha) {
             return Err(invalid("Attachment SHA-256 does not match"));
         }
         tx.execute(
@@ -209,11 +220,35 @@ impl Chats {
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_err)
     }
+    /// Abort an incomplete upload without touching messages, running turns, or committed rows.
+    pub fn abort_attachment(&self, chat: Uuid, id: Uuid) -> io::Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        if tx
+            .execute(
+                "DELETE FROM chat_attachments WHERE chat=? AND id=? AND ready=0",
+                params![chat.to_string(), id.to_string()],
+            )
+            .map_err(db_err)?
+            != 1
+        {
+            return Err(invalid("No incomplete upload with this ID in this chat"));
+        }
+        tx.execute(
+            "DELETE FROM chat_attachment_chunks WHERE id=?",
+            [id.to_string()],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)
+    }
     pub fn remove_attachment(&self, chat: Uuid, id: Uuid, abort: bool) -> io::Result<()> {
+        if abort {
+            return self.abort_attachment(chat, id);
+        }
         self.reconcile(chat)?;
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        let old = get(&tx, chat, id)?;
+        get(&tx, chat, id)?;
         let in_use: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM turns t,json_each(t.image_ids) i
@@ -226,9 +261,6 @@ impl Chats {
             return Err(invalid(
                 "Wait for the active image turn before removing its attachment",
             ));
-        }
-        if old.ready && abort {
-            return Err(invalid("Completed attachments must be explicitly removed"));
         }
         tx.execute(
             "DELETE FROM chat_attachment_chunks WHERE id=?",

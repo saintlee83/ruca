@@ -2,7 +2,10 @@
 use super::{Connection, Offer, Query, terminal_follow::Route};
 use anyhow::{Context as _, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use orca_transport::catalog::{UPLOAD_CHUNK_BYTES, UPLOAD_MAX_BYTES, UPLOAD_NEW};
+use orca_transport::catalog::{
+    CHAT_UPLOAD, CHAT_UPLOAD_CHUNK, CHAT_UPLOAD_MAX, UPLOAD_CHUNK_BYTES, UPLOAD_MAX_BYTES,
+    UPLOAD_NEW,
+};
 use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
 use std::{fs::File, io::Read, path::Path, time::Duration};
@@ -13,11 +16,54 @@ use tokio::{
 
 const WAIT: Duration = Duration::from_secs(30);
 
+enum Destination<'a> {
+    File { worktree: &'a str, path: &'a str },
+    Chat { chat: uuid::Uuid, name: &'a str },
+}
+
 pub async fn create(
     offer: Offer,
     route: Route<'_>,
     worktree: &str,
     path: &str,
+    input: &Path,
+    expected: Option<&str>,
+) -> Result<Value> {
+    upload(
+        offer,
+        route,
+        Destination::File { worktree, path },
+        input,
+        expected,
+    )
+    .await
+}
+
+pub async fn attach(
+    offer: Offer,
+    route: Route<'_>,
+    chat: uuid::Uuid,
+    input: &Path,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let name = input
+        .file_name()
+        .and_then(|v| v.to_str())
+        .context("Choose a file with a UTF-8 name")?;
+    upload(
+        offer,
+        route,
+        Destination::Chat { chat, name },
+        input,
+        expected,
+    )
+    .await
+}
+
+async fn upload(
+    offer: Offer,
+    route: Route<'_>,
+    destination: Destination<'_>,
     input: &Path,
     expected: Option<&str>,
 ) -> Result<Value> {
@@ -36,8 +82,7 @@ pub async fn create(
         Route::Direct => {
             send(
                 timeout(WAIT, Connection::open(offer, true)).await??,
-                worktree,
-                path,
+                destination,
                 file,
                 expected,
             )
@@ -46,8 +91,7 @@ pub async fn create(
         Route::Ssh(alias) => {
             send(
                 timeout(WAIT, super::ssh::connect(alias, offer)).await??,
-                worktree,
-                path,
+                destination,
                 file,
                 expected,
             )
@@ -56,8 +100,7 @@ pub async fn create(
         Route::Wsl(distro) => {
             send(
                 timeout(WAIT, super::wsl::connect(distro, offer)).await??,
-                worktree,
-                path,
+                destination,
                 file,
                 expected,
             )
@@ -80,58 +123,69 @@ fn accepted(reply: Value) -> Result<Value> {
 
 async fn send<S: AsyncRead + AsyncWrite + Unpin>(
     mut conn: Connection<S>,
-    worktree: &str,
-    path: &str,
+    destination: Destination<'_>,
     mut file: File,
     expected: Option<&str>,
 ) -> Result<Value> {
     let before = file.metadata()?;
-    ensure!(
-        before.is_file() && before.len() <= UPLOAD_MAX_BYTES,
-        "Input must be a regular file of at most 50 MiB"
-    );
     let size = before.len();
+    let (capability, limit, begin_method, begin_params, id_key, label) = match &destination {
+        Destination::File { worktree, path } => (
+            UPLOAD_NEW,
+            UPLOAD_MAX_BYTES,
+            "files.saveBegin",
+            json!({"worktree":worktree,"relativePath":path,"totalBytes":size}),
+            "saveId",
+            *path,
+        ),
+        Destination::Chat { chat, name } => (
+            CHAT_UPLOAD,
+            CHAT_UPLOAD_MAX,
+            "agentSessionAttachment.uploadStart",
+            json!({"sessionId":chat,"name":name,"byteLength":size}),
+            "uploadId",
+            *name,
+        ),
+    };
+    ensure!(
+        before.is_file() && size <= limit,
+        "Input must be a regular file of at most {limit} bytes"
+    );
     let status = accepted(timeout(WAIT, conn.request(Query::Status.into())).await??)?;
     ensure!(
         status["capabilities"]
             .as_array()
-            .is_some_and(|caps| caps.iter().any(|c| c == UPLOAD_NEW)),
-        "Host did not advertise create-only binary uploads; request an --upload-files grant"
+            .is_some_and(|caps| caps.iter().any(|c| c == capability)),
+        "Host did not advertise the required upload capability {capability}"
     );
-    let begin = accepted(
-        timeout(
-            WAIT,
-            conn.call(
-                "files.saveBegin",
-                Some(json!({"worktree":worktree,"relativePath":path,"totalBytes":size})),
-            ),
-        )
-        .await??,
-    )?;
-    let id = begin["saveId"]
+    let begin = accepted(timeout(WAIT, conn.call(begin_method, Some(begin_params))).await??)?;
+    let id = begin[id_key]
         .as_str()
         .and_then(|s| uuid::Uuid::parse_str(s).ok())
         .context("Invalid upload ID")?;
-    let data = send_chunks(&mut conn, id, &mut file, &before, expected).await;
+    let data = send_chunks(&mut conn, &destination, id, &mut file, &before, expected).await;
     let digest = match data {
         Ok(s) => s,
         Err(e) => {
-            let _ = timeout(
-                WAIT,
-                conn.call("files.saveAbort", Some(json!({"saveId":id}))),
-            )
-            .await;
+            let abort = match destination {
+                Destination::File { .. } => "files.saveAbort",
+                Destination::Chat { .. } => "agentSessionAttachment.uploadAbort",
+            };
+            let _ = timeout(WAIT, conn.call(abort, Some(json!({ (id_key):id })))).await;
             return Err(e);
         }
     };
     let uncertain = format!(
-        "Commit receipt unavailable for {path:?}. Before retrying, check for {size} bytes with SHA-256 {digest}"
+        "Commit receipt unavailable for {label:?} (ID {id}). Before retrying, check for {size} bytes with SHA-256 {digest}"
     );
     let reply = timeout(
         WAIT,
         conn.call(
-            "files.saveCommit",
-            Some(json!({"saveId":id,"expectedSha256":digest})),
+            match destination {
+                Destination::File { .. } => "files.saveCommit",
+                Destination::Chat { .. } => "agentSessionAttachment.uploadCommit",
+            },
+            Some(json!({(id_key):id,"expectedSha256":digest})),
         ),
     )
     .await
@@ -142,23 +196,30 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
         Some("file_unavailable" | "permission_denied")
     ) {
         anyhow::bail!(
-            "{}: {}. Check {path:?} for {size} bytes and SHA-256 {digest} before retrying",
+            "{}: {}. Check {label:?} (ID {id}) for {size} bytes and SHA-256 {digest} before retrying",
             reply["error"]["code"],
             reply["error"]["message"]
         );
     }
     let result = accepted(reply.clone())?;
-    ensure!(
-        result["ok"] == true
-            && result["bytesWritten"].as_u64() == Some(size)
-            && result["sha256"] == digest,
-        "{uncertain}"
-    );
+    let valid = match &destination {
+        Destination::File { .. } => {
+            result["ok"] == true && result["bytesWritten"].as_u64() == Some(size)
+        }
+        Destination::Chat { chat, name } => {
+            result["byteLength"].as_u64() == Some(size)
+                && result["name"] == *name
+                && result["attachmentId"] == id.to_string()
+                && result["path"] == format!("ruca-attachment:{chat}/{id}")
+        }
+    };
+    ensure!(valid && result["sha256"] == digest, "{uncertain}");
     Ok(reply)
 }
 
 async fn send_chunks<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut Connection<S>,
+    destination: &Destination<'_>,
     id: uuid::Uuid,
     file: &mut File,
     before: &std::fs::Metadata,
@@ -166,18 +227,32 @@ async fn send_chunks<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<String> {
     let mut hash = Context::new(&SHA256);
     let mut offset = 0;
-    let mut buffer = vec![0; UPLOAD_CHUNK_BYTES];
+    let (method, id_key, count_key, chunk_size) = match destination {
+        Destination::File { .. } => (
+            "files.saveChunk",
+            "saveId",
+            "bytesReceived",
+            UPLOAD_CHUNK_BYTES,
+        ),
+        Destination::Chat { .. } => (
+            "agentSessionAttachment.uploadAppend",
+            "uploadId",
+            "receivedBytes",
+            CHAT_UPLOAD_CHUNK,
+        ),
+    };
+    let mut buffer = vec![0; chunk_size];
     while offset < before.len() {
         let count = (before.len() - offset).min(buffer.len() as u64) as usize;
         let chunk = &mut buffer[..count];
         file.read_exact(chunk)?;
         let params =
-            json!({"saveId": id, "offset": offset, "contentBase64": STANDARD.encode(&*chunk)});
-        let reply = accepted(timeout(WAIT, conn.call("files.saveChunk", Some(params))).await??)?;
+            json!({(id_key): id, "offset": offset, "contentBase64": STANDARD.encode(&*chunk)});
+        let reply = accepted(timeout(WAIT, conn.call(method, Some(params))).await??)?;
         hash.update(chunk);
         offset += count as u64;
         ensure!(
-            reply["bytesReceived"].as_u64() == Some(offset),
+            reply[count_key].as_u64() == Some(offset),
             "Unexpected accepted byte count"
         );
     }

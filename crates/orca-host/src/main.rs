@@ -1,6 +1,7 @@
 mod activity;
 mod artifacts;
 mod catalog;
+mod chat_upload;
 mod devices;
 mod files;
 mod folders;
@@ -103,6 +104,9 @@ struct Args {
     /// Share the private and shared issue command text for this registered primary project.
     #[arg(long, value_name = "PROJECT")]
     share_issue_command: Vec<PathBuf>,
+    /// Receive runtime attachment uploads into this local chat without starting a turn.
+    #[arg(long, value_name = "CHAT_ID")]
+    receive_chat_attachments: Vec<uuid::Uuid>,
     /// Permit paired runtime clients to save and remove sparse presets on this Git project.
     #[arg(long, value_name = "PROJECT")]
     edit_sparse_presets: Vec<PathBuf>,
@@ -234,6 +238,7 @@ struct Host {
     ssh_targets: ssh_targets::Targets,
     repo_settings: repo_settings::Grants,
     issue_commands: repo_settings::Grants,
+    receive_chat_attachments: Vec<uuid::Uuid>,
     sparse_edits: repo_settings::Grants,
     base_edits: repo_settings::Grants,
     diagnostics: shares::Shares,
@@ -389,7 +394,11 @@ async fn authenticate(
 
 async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
     // A 128 KiB UTF-8 edit can expand sixfold in JSON and again under base64 encryption.
-    let limit = if host.edits.is_empty() && host.uploads.is_empty() && !host.folders.can_edit() {
+    let limit = if host.edits.is_empty()
+        && host.uploads.is_empty()
+        && host.receive_chat_attachments.is_empty()
+        && !host.folders.can_edit()
+    {
         SMALL_FRAME
     } else {
         EDIT_FRAME
@@ -413,6 +422,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let limit = if device.is_none()
         && (!host.edits.is_empty()
             || !host.terminal_controls.is_empty()
+            || !host.receive_chat_attachments.is_empty()
             || !host.uploads.is_empty()
             || host.folders.can_edit())
     {
@@ -421,6 +431,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         SMALL_FRAME
     };
     let mut upload = files::upload::Session::default();
+    let mut chat_upload = chat_upload::Session::default();
     let mut streams = terminal_stream::Streams::default();
     let mut jira = jira::Stream::default();
     let mut watch: Option<files::watch::Watch> = None;
@@ -433,6 +444,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         upload.expire();
+        chat_upload.expire();
         let frame = tokio::select! {
             frame = timeout(Duration::from_secs(60), receive(&mut ws, limit)) => frame??,
             _ = tick.tick(), if streams.active() => {
@@ -555,6 +567,24 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     Err(fault) => Err(fault),
                 }
+            }
+        } else if matches!(
+            method.as_str(),
+            "agentSessionAttachment.uploadStart"
+                | "agentSessionAttachment.uploadAppend"
+                | "agentSessionAttachment.uploadCommit"
+                | "agentSessionAttachment.uploadAbort"
+        ) {
+            if caller.is_some() || worker.receive_chat_attachments.is_empty() {
+                Err(shares::DENIED)
+            } else {
+                let (state, result) = tokio::task::spawn_blocking(move || {
+                    let result = chat_upload.request(&worker, &method, &params);
+                    (chat_upload, result)
+                })
+                .await?;
+                chat_upload = state;
+                result
             }
         } else if matches!(
             method.as_str(),
@@ -987,6 +1017,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("files.search.v1"));
                     }
+                    if !worker.receive_chat_attachments.is_empty()
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::CHAT_UPLOAD));
+                    }
                     if !worker.uploads.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -1216,11 +1254,21 @@ async fn serve_host(
         credentials,
     )?;
     let terminal_stops = shares::Shares::open(&store, &args.stop_terminals)?;
+    if !args.receive_chat_attachments.is_empty() {
+        let chats = orca_sessions::Store::at(store.profile_dir())?.chats()?;
+        for &id in &args.receive_chat_attachments {
+            anyhow::ensure!(
+                chats.info(id)?.imported.is_none(),
+                "Select a writable local chat"
+            );
+        }
+    }
     let host = Arc::new(Host {
         jira,
         folders,
         repo_settings,
         issue_commands,
+        receive_chat_attachments: args.receive_chat_attachments,
         sparse_edits,
         base_edits,
         key,

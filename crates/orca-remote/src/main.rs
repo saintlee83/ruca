@@ -541,6 +541,16 @@ enum Action {
         #[arg(long)]
         path: String,
     },
+    /// Upload a local file to one approved chat. The receipt includes its attachment ID.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    ChatUpload {
+        #[arg(long)]
+        chat: uuid::Uuid,
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        sha256: Option<String>,
+    },
     /// Send a local regular file as a new file in a worktree with an explicit upload grant.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     UploadFile {
@@ -686,6 +696,28 @@ async fn run(cli: Cli) -> Result<bool> {
 
     use orca_remote::GitOperation;
     let request = match cli.query {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::ChatUpload {
+            chat,
+            input,
+            sha256,
+        } => {
+            anyhow::ensure!(
+                !cli.relay_mobile,
+                "Uploading an attachment requires a runtime pairing"
+            );
+            let reply = orca_remote::upload::attach(
+                runtime_offer()?,
+                route(),
+                chat,
+                &input,
+                sha256.as_deref(),
+            )
+            .await?;
+            serde_json::to_writer_pretty(io::stdout().lock(), &reply)?;
+            println!();
+            return Ok(true);
+        }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::UploadFile {
             worktree,

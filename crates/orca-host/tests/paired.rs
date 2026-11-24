@@ -1402,8 +1402,11 @@ mod introductions;
 #[path = "paired/host_targets.rs"]
 mod host_targets;
 
+#[path = "paired/chat_attachments.rs"]
+mod chat_attachments;
 #[path = "paired/peer.rs"]
 mod peer;
+
 #[path = "paired/upload.rs"]
 mod upload;
 
