@@ -539,6 +539,16 @@ enum Action {
         #[arg(long = "path", allow_hyphen_values = true)]
         paths: Vec<String>,
     },
+    /// Print the public forge URL for a file and line interval in a shared checkout.
+    GitRemoteFileUrl {
+        #[arg(long)]
+        worktree: String,
+        path: String,
+        #[arg(long)]
+        line: u32,
+        #[arg(long)]
+        end_line: Option<u32>,
+    },
     /// Print the public forge URL for a commit in a shared checkout.
     GitRemoteCommitUrl {
         #[arg(long)]
@@ -1504,6 +1514,19 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::GitCheckIgnored { worktree, paths } => RuntimeRequest::Git {
             worktree,
             operation: GitOperation::CheckIgnored { paths },
+        },
+        Action::GitRemoteFileUrl {
+            worktree,
+            path,
+            line,
+            end_line,
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::RemoteFileUrl {
+                path,
+                line,
+                end: end_line,
+            },
         },
         Action::GitRemoteCommitUrl { worktree, sha } => RuntimeRequest::Git {
             worktree,

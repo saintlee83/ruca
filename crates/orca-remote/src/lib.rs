@@ -445,6 +445,11 @@ pub enum RuntimeRequest {
 }
 
 pub enum GitOperation {
+    RemoteFileUrl {
+        path: String,
+        line: u32,
+        end: Option<u32>,
+    },
     RemoteCommitUrl {
         sha: String,
     },
@@ -556,6 +561,14 @@ impl GitOperation {
     fn rpc(self, worktree: String) -> (&'static str, Option<Value>) {
         let mut p = serde_json::json!({"worktree":worktree});
         let method = match self {
+            Self::RemoteFileUrl { path, line, end } => {
+                p["relativePath"] = path.into();
+                p["line"] = line.into();
+                if let Some(end) = end {
+                    p["endLine"] = end.into();
+                }
+                "git.remoteFileUrl"
+            }
             Self::RemoteCommitUrl { sha } => {
                 p["sha"] = sha.into();
                 "git.remoteCommitUrl"

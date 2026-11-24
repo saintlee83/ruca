@@ -1215,6 +1215,70 @@ async fn commit_links_only_publish_the_granted_worktrees_direct_forge_origin() -
         query(&linked, "HEAD").await?["error"]["code"],
         "invalid_params"
     );
+    let file = |relative: &str, line, end| {
+        inspect(
+            Offer::read_file(&link).unwrap(),
+            RuntimeRequest::Git {
+                worktree: linked.to_str().unwrap().into(),
+                operation: Op::RemoteFileUrl {
+                    path: relative.to_owned(),
+                    line,
+                    end,
+                },
+            },
+        )
+    };
+    let fetch = "+refs/heads/*:refs/remotes/origin/*";
+    git(&repo, &["config", "remote.origin.fetch", fetch])?;
+    assert_eq!(
+        file("src/a #한.rs", 2, Some(9)).await?["result"],
+        "https://gitlab.com/engineering/one/-/blob/main/src/a%20%23%ED%95%9C.rs#L2-9"
+    );
+    git(&repo, &["update-ref", "refs/remotes/origin/topic", &sha])?;
+    assert_eq!(
+        file("a.rs", 3, Some(2)).await?["result"],
+        format!("https://gitlab.com/engineering/one/-/blob/{sha}/a.rs#L3")
+    );
+    git(
+        &repo,
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "^refs/heads/topic",
+        ],
+    )?;
+    assert_eq!(
+        file("a.rs", 3, None).await?["result"],
+        "https://gitlab.com/engineering/one/-/blob/main/a.rs#L3"
+    );
+    git(
+        &repo,
+        &[
+            "config",
+            "remote.mirror.url",
+            "git@bitbucket.org:team/repo.git",
+        ],
+    )?;
+    git(
+        &repo,
+        &[
+            "config",
+            "remote.mirror.fetch",
+            "+refs/heads/*:refs/qa/mirror/*",
+        ],
+    )?;
+    git(&repo, &["update-ref", "refs/qa/mirror/topic", &sha])?;
+    assert_eq!(
+        file("src/a b.rs", 4, Some(6)).await?["result"],
+        format!("https://bitbucket.org/team/repo/src/{sha}/src/a%20b.rs#a%20b.rs-4:6")
+    );
+    for invalid in [("../secret", 1), (".git/config", 2), ("doc", 0)] {
+        assert_eq!(
+            file(invalid.0, invalid.1, None).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
     let other = inspect(
         Offer::read_file(&link)?,
         RuntimeRequest::Git {

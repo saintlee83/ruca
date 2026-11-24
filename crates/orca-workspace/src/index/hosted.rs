@@ -122,11 +122,24 @@ pub fn format_commit_url(origin: Option<&str>, sha: &str) -> io::Result<Option<S
     Ok(Some(format!("https://{host}/{slug}/{route}/{sha}")))
 }
 
-struct Remote {
-    name: String,
+pub struct Remote {
+    pub name: String,
     host: &'static str,
     slug: String,
     specs: Vec<String>,
+}
+
+impl Remote {
+    /// Keep unrecognized fetch URLs in refspec ambiguity checks without constructing a link.
+    pub fn new(name: String, url: &str, specs: Vec<String>) -> Self {
+        let (host, slug) = parse(url).unwrap_or(("", String::new()));
+        Self {
+            name,
+            host,
+            slug,
+            specs,
+        }
+    }
 }
 
 fn capture<'a>(pattern: &str, value: &'a str) -> Option<&'a str> {
@@ -139,7 +152,8 @@ fn capture<'a>(pattern: &str, value: &'a str) -> Option<&'a str> {
         (pattern == value).then_some("")
     }
 }
-fn source<'a>(remotes: &'a [Remote], target: &str) -> Option<(&'a Remote, String)> {
+/// Resolve a local ref through exactly one non-excluded fetch mapping.
+pub fn source<'a>(remotes: &'a [Remote], target: &str) -> Option<(&'a Remote, String)> {
     let mut owner = None;
     for r in remotes {
         let mut branches = BTreeSet::new();
@@ -187,19 +201,16 @@ fn file_target(path: &Path) -> io::Result<Option<(Remote, String)>> {
     let mut remotes = Vec::new();
     for name in names.lines().filter(|n| safe_name(n)) {
         let url = lines(path, &["remote", "get-url", name])?;
-        // Keep non-hosted mappings in ambiguity detection too.
-        let (host, slug) = parse(&url).unwrap_or(("", String::new()));
         let specs = lines(
             path,
             &["config", "--get-all", &format!("remote.{name}.fetch")],
         )
         .unwrap_or_default();
-        remotes.push(Remote {
-            name: name.to_owned(),
-            host,
-            slug,
-            specs: specs.lines().map(str::to_owned).collect(),
-        });
+        remotes.push(Remote::new(
+            name.to_owned(),
+            &url,
+            specs.lines().map(str::to_owned).collect(),
+        ));
     }
     let upstream = branch(path).ok().and_then(|b| {
         lines(
@@ -216,17 +227,8 @@ fn file_target(path: &Path) -> io::Result<Option<(Remote, String)>> {
         .as_deref()
         .and_then(|s| s.split_once(" \0"))
         .unwrap_or(("", ""));
-    remotes.sort_by_key(|r| {
-        if r.name == preferred {
-            0
-        } else if r.name == "origin" {
-            1
-        } else {
-            2
-        }
-    });
     let head = lines(path, &["rev-parse", "--verify", "HEAD^{commit}"]).ok();
-    if let Some(ref sha) = head {
+    let containing = if let Some(ref sha) = head {
         check_oid(sha)?;
         let rows = lines(
             path,
@@ -240,19 +242,65 @@ fn file_target(path: &Path) -> io::Result<Option<(Remote, String)>> {
         if rows.lines().count() > 5000 {
             return Err(invalid("Source link lookup exceeds 5,000 refs"));
         }
-        let published = rows
-            .lines()
+        rows.lines()
             .filter_map(|s| s.strip_suffix('\0'))
-            .filter_map(|s| source(&remotes, s).map(|(r, _)| r.name.clone()))
+            .map(str::to_owned)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let exists = |r: &str| lines(path, &["show-ref", "--verify", "--hash", r]).is_ok();
+    let symbolic = |name: &str| {
+        lines(
+            path,
+            &[
+                "symbolic-ref",
+                "--quiet",
+                &format!("refs/remotes/{name}/HEAD"),
+            ],
+        )
+        .ok()
+    };
+    Ok(select_file_target(
+        remotes,
+        (tracking, preferred),
+        head.as_deref(),
+        &containing,
+        exists,
+        symbolic,
+    ))
+}
+
+/// Select a forge and published ref using the caller's local Git references.
+pub fn select_file_target(
+    mut remotes: Vec<Remote>,
+    (tracking, preferred): (&str, &str),
+    head: Option<&str>,
+    containing: &[String],
+    exists: impl Fn(&str) -> bool,
+    symbolic: impl Fn(&str) -> Option<String>,
+) -> Option<(Remote, String)> {
+    remotes.sort_by_key(|r| {
+        if r.name == preferred {
+            0
+        } else if r.name == "origin" {
+            1
+        } else {
+            2
+        }
+    });
+    if let Some(sha) = head {
+        let published = containing
+            .iter()
+            .filter_map(|s| source(&remotes, s).map(|(remote, _)| remote.name.as_str()))
             .collect::<BTreeSet<_>>();
         if let Some(idx) = remotes
             .iter()
-            .position(|r| !r.host.is_empty() && published.contains(&r.name))
+            .position(|r| !r.host.is_empty() && published.contains(r.name.as_str()))
         {
-            return Ok(Some((remotes.remove(idx), sha.clone())));
+            return Some((remotes.remove(idx), sha.to_owned()));
         }
     }
-    let exists = |r: &str| lines(path, &["show-ref", "--verify", "--hash", r]).is_ok();
     let exact = |r: &str| {
         source(&remotes, r)
             .filter(|(remote, _)| !remote.host.is_empty())
@@ -266,16 +314,7 @@ fn file_target(path: &Path) -> io::Result<Option<(Remote, String)>> {
         if selected.is_some() {
             break;
         }
-        let symbolic = lines(
-            path,
-            &[
-                "symbolic-ref",
-                "--quiet",
-                &format!("refs/remotes/{}/HEAD", r.name),
-            ],
-        )
-        .ok();
-        if let Some(t) = symbolic.filter(|t| exists(t)) {
+        if let Some(t) = symbolic(&r.name).filter(|t| exists(t)) {
             selected = source(&remotes, &t)
                 .filter(|(remote, _)| remote.name == r.name && !remote.host.is_empty())
                 .map(|(remote, b)| (remote.name.clone(), b));
@@ -303,7 +342,7 @@ fn file_target(path: &Path) -> io::Result<Option<(Remote, String)>> {
             }
         }
     }
-    Ok(selected.and_then(|(name, b)| remotes.into_iter().find(|r| r.name == name).map(|r| (r, b))))
+    selected.and_then(|(name, b)| remotes.into_iter().find(|r| r.name == name).map(|r| (r, b)))
 }
 
 pub fn file_url(
@@ -313,6 +352,16 @@ pub fn file_url(
     end: Option<u32>,
 ) -> io::Result<Option<String>> {
     checkout(path)?;
+    file_url_with_target(relative, line, end, || file_target(path))
+}
+
+/// Validate the file selector and format the source link with the resolved destination.
+pub fn file_url_with_target(
+    relative: &str,
+    line: u32,
+    end: Option<u32>,
+    target: impl FnOnce() -> io::Result<Option<(Remote, String)>>,
+) -> io::Result<Option<String>> {
     let rel = relative.replace('\\', "/");
     if line == 0
         || end == Some(0)
@@ -327,7 +376,7 @@ pub fn file_url(
             "Specify a worktree-relative file and positive line numbers",
         ));
     }
-    let Some((remote, reference)) = file_target(path)? else {
+    let Some((remote, reference)) = target()? else {
         return Ok(None);
     };
     let route = match remote.host {

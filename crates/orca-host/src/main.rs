@@ -279,7 +279,7 @@ struct Args {
     /// Share worktree status and this entire repository's Git history with runtime clients.
     #[arg(long, value_name = "WORKTREE")]
     share_git: Vec<PathBuf>,
-    /// Expose public forge commit links for this registered Git worktree to paired desktops.
+    /// Expose public forge commit and file links for this registered Git worktree to paired desktops.
     #[arg(long, value_name = "WORKTREE")]
     share_git_links: Vec<PathBuf>,
     /// Allow status inspection of this exact initialized submodule under a --share-git parent.
@@ -1370,11 +1370,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.repo_settings.query(&worker.store, &method, &params);
                 }
-                if method == "git.remoteCommitUrl" {
+                if matches!(method.as_str(), "git.remoteCommitUrl" | "git.remoteFileUrl") {
                     if caller.is_some() {
                         return Err(shares::DENIED);
                     }
-                    return worker.git_links.commit_link(&worker.store, &params);
+                    return worker
+                        .git_links
+                        .source_link(&worker.store, &method, &params);
                 }
                 if method == "git.createBranch" {
                     if caller.is_some() {
@@ -1865,10 +1867,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         ]);
                     }
                     if !worker.git_links.is_empty() && result["deviceScope"] == "runtime" {
-                        result["capabilities"]
-                            .as_array_mut()
-                            .unwrap()
-                            .push(json!("git.remoteCommitUrl.v1"));
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!("git.remoteCommitUrl.v1"),
+                            json!("git.remoteFileUrl.v1"),
+                        ]);
                     }
                     if !worker.git.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]

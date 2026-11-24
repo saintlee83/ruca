@@ -522,7 +522,14 @@ Plain registered folders return `{"refs":[],"truncated":false}`. Git grants requ
 
 ## Inspect a Git worktree
 
-Use `ruca-host --share-git-links WORKTREE` to let a paired desktop resolve public forge commit links. Run `ruca-remote --pairing-file LINK git-remote-commit-url --worktree WORKTREE FULL_SHA`, optionally with `--ssh HOST`. The original `git.remoteCommitUrl` returns an HTTPS link for GitHub, GitLab or Bitbucket from the selected checkout's direct fetch origin. An unknown forge or missing origin returns JSON null. The host validates the hash length for the repository format and builds the URL locally. A checkout only needs this separate grant for links. Git credentials, URL query strings, includes and global remote settings stay private.
+Use `ruca-host --share-git-links WORKTREE` to let a paired desktop resolve GitHub, GitLab and Bitbucket source links. The host builds the HTTPS URL using direct local fetch origins and local Git references. Unrecognized forges and missing targets return JSON null. Git credentials, includes and global remote settings stay private. These methods work over direct pairing and OpenSSH.
+
+```sh
+ruca-remote --pairing-file LINK git-remote-commit-url --worktree WORKTREE FULL_SHA
+ruca-remote --ssh HOST --pairing-file LINK git-remote-file-url --worktree WORKTREE --line 2 --end-line 7 'src/main.rs'
+```
+
+`git.remoteCommitUrl` uses the selected checkout's origin. `git.remoteFileUrl` links to the checked-out commit when a locally known, uniquely mapped fetch ref contains it. Otherwise it uses the tracked or default branch. The lookup supports up to 64 remotes, 5,000 refs and 50,000 history visits per request. It checks the supplied path and formats the URL without reading the file contents or contacting a forge.
 
 Start the host with `--share-git WORKTREE` for each registered active Git worktree that a runtime client may inspect. This grants access to **the repository’s entire local object database**, including history from other branches, plus the selected worktree’s index and status. To read working file contents through `git.diff`, also grant `--share-files WORKTREE` or `--edit-files WORKTREE` on the same worktree. A separate worktree requires its own grant to inspect its status. Direct and OpenSSH runtime clients share the same RPCs.
 
