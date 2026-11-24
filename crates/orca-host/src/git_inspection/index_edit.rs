@@ -103,6 +103,77 @@ impl Grants {
     }
 }
 
+struct IndexLock<'a> {
+    admin: &'a Dir,
+    file: File,
+    installed: bool,
+}
+
+impl<'a> IndexLock<'a> {
+    fn acquire(admin: &'a Dir) -> Result<Self, Fault> {
+        let mut opts = OpenOptions::new();
+        opts.create_new(true).write(true).follow(FollowSymlinks::No);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let file = admin.open_with("index.lock", &opts).map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                BUSY
+            } else {
+                BAD
+            }
+        })?;
+        Ok(Self {
+            admin,
+            file,
+            installed: false,
+        })
+    }
+
+    // A local owner can remove a stale Git lock and another writer can acquire the same name.
+    fn owns_name(&self) -> io::Result<bool> {
+        let current = self.admin.open_with("index.lock", &read_options())?;
+        let meta = current.metadata()?;
+        if !meta.is_file() || meta.nlink() != 1 {
+            return Ok(false);
+        }
+        let original = Handle::from_file(self.file.try_clone()?.into_std())?;
+        Ok(original == Handle::from_file(current.into_std())?)
+    }
+
+    fn publish(&mut self) -> Result<(), Fault> {
+        if !self.owns_name().unwrap_or(false) {
+            return Err(BUSY);
+        }
+        self.admin
+            .rename("index.lock", self.admin, "index")
+            .map_err(|_| BAD)?;
+        self.installed = true;
+        Ok(())
+    }
+}
+
+impl Drop for IndexLock<'_> {
+    fn drop(&mut self) {
+        if !self.installed && self.owns_name().unwrap_or(false) {
+            let _ = self.admin.remove_file("index.lock");
+        }
+    }
+}
+
+fn read_options() -> OpenOptions {
+    let mut read = OpenOptions::new();
+    read.read(true).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_fs_ext::OpenOptionsSyncExt;
+        read.nonblock(true);
+    }
+    read
+}
+
 // Index::write locks only the write itself. Take the standard Git lock before reading the old
 // index so an unrelated add by a local Git process cannot be lost to a stale read-modify-write.
 fn with_locked_index(
@@ -118,38 +189,7 @@ fn with_locked_index(
     {
         return Err(DENIED);
     }
-    let mut opts = OpenOptions::new();
-    opts.create_new(true).write(true).follow(FollowSymlinks::No);
-    #[cfg(unix)]
-    {
-        use cap_std::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let lock = admin.open_with("index.lock", &opts).map_err(|e| {
-        if e.kind() == io::ErrorKind::AlreadyExists {
-            BUSY
-        } else {
-            BAD
-        }
-    })?;
-    struct IndexLock<'a> {
-        admin: &'a Dir,
-        file: File,
-        installed: bool,
-    }
-    impl Drop for IndexLock<'_> {
-        fn drop(&mut self) {
-            if !self.installed {
-                let _ = self.admin.remove_file("index.lock");
-            }
-        }
-    }
-    let mut lock = IndexLock {
-        admin: &admin,
-        file: lock,
-        installed: false,
-    };
-
+    let mut lock = IndexLock::acquire(&admin)?;
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
@@ -158,14 +198,7 @@ fn with_locked_index(
     }
     let tmp = builder.tempdir().map_err(|_| BAD)?;
     let shadow = tmp.path().join("index");
-    let mut read = OpenOptions::new();
-    read.read(true).follow(FollowSymlinks::No);
-    #[cfg(unix)]
-    {
-        use cap_fs_ext::OpenOptionsSyncExt;
-        read.nonblock(true);
-    }
-    match admin.open_with("index", &read) {
+    match admin.open_with("index", &read_options()) {
         Ok(file) => {
             let meta = file.metadata().map_err(|_| BAD)?;
             if !meta.is_file() || meta.nlink() != 1 || meta.len() > MAX_INDEX {
@@ -194,11 +227,7 @@ fn with_locked_index(
     if identity(repo.path())? != pin.admin {
         return Err(DENIED);
     }
-    admin
-        .rename("index.lock", &admin, "index")
-        .map_err(|_| BAD)?;
-    lock.installed = true;
-    Ok(())
+    lock.publish()
 }
 
 fn check_entries(index: &Index, name: &str) -> Result<(), Fault> {
@@ -341,4 +370,27 @@ fn stage_blob(
     *remaining -= n;
     let oid = writer.commit().map_err(|_| BAD)?;
     Ok((oid, mode))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn a_replaced_git_lock_is_neither_published_nor_removed() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
+        dir.write("index", b"before")?;
+        let mut lock = IndexLock::acquire(&dir).unwrap();
+        lock.file.write_all(b"our update")?;
+        dir.rename("index.lock", &dir, "recovered-lock")?;
+        dir.write("index.lock", b"new writer")?;
+        assert_eq!(lock.publish(), Err(BUSY));
+        drop(lock);
+        assert_eq!(dir.read("index")?, b"before");
+        assert_eq!(dir.read("index.lock")?, b"new writer");
+        assert_eq!(dir.read("recovered-lock")?, b"our update");
+        Ok(())
+    }
 }
