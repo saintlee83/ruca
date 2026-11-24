@@ -2051,16 +2051,25 @@ async fn review_creation_is_not_inherited_from_github_reads_or_mobile_pairing() 
     .await?;
     let params = json!({"repo":path,"provider":"github","base":"parent","head":"child","title":"Safe fixture"});
     for peer in [&mut owner, &mut mobile] {
-        assert_eq!(
-            peer.call("hostedReview.createStacked", params.clone())
-                .await?["error"]["code"],
-            "permission_denied"
-        );
+        for method in [
+            "hostedReview.createStacked",
+            "hostedReview.create",
+            "hostedReview.getCreationEligibility",
+        ] {
+            assert_eq!(
+                peer.call(method, params.clone()).await?["error"]["code"],
+                "permission_denied"
+            );
+        }
         let caps = peer.call("status.get", json!({})).await?;
         let caps = caps["result"]["capabilities"]
             .as_array()
             .expect("status capability array");
-        assert!(!caps.iter().any(|v| v == "hostedReview.createStacked.v1"));
+        assert!(
+            !caps
+                .iter()
+                .any(|v| v.as_str().is_some_and(|c| c.starts_with("hostedReview.")))
+        );
     }
     Ok(())
 }

@@ -128,6 +128,44 @@ pub struct AgentScope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_host_id: Option<String>,
 }
+/// Preview the checked-out branch's hosted review. An omitted direct-RPC upstream hint remains unknown.
+#[derive(clap::Args, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostedReviewEligibility {
+    #[arg(long)]
+    pub repo: String,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    #[arg(long)]
+    pub branch: String,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[arg(long,action=clap::ArgAction::Set,default_value_t=true)]
+    pub has_upstream: bool,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_uncommitted_changes: bool,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ahead: Option<u64>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behind: Option<u64>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_head_oid: Option<String>,
+    #[arg(long)]
+    #[serde(rename = "linkedGitHubPR", skip_serializing_if = "Option::is_none")]
+    pub linked_github_pr: Option<u64>,
+    #[arg(long)]
+    #[serde(rename = "fallbackGitHubPR", skip_serializing_if = "Option::is_none")]
+    pub fallback_github_pr: Option<u64>,
+    #[arg(long)]
+    #[serde(rename = "linkedGitLabMR", skip_serializing_if = "Option::is_none")]
+    pub linked_gitlab_mr: Option<u64>,
+}
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
     LinearStatus,
@@ -400,6 +438,18 @@ pub enum RuntimeRequest {
         owner: String,
         repo: String,
         host: Option<String>,
+    },
+    HostedReviewEligibility(HostedReviewEligibility),
+    HostedReviewCreate {
+        repo: String,
+        worktree: Option<String>,
+        provider: String,
+        base: String,
+        head: Option<String>,
+        title: String,
+        body: Option<String>,
+        draft: bool,
+        use_template: bool,
     },
     HostedReviewCreateStacked {
         repo: String,
@@ -931,7 +981,12 @@ impl From<Query> for RuntimeRequest {
 
 impl RuntimeRequest {
     fn query_timeout(&self, default_seconds: u64) -> Duration {
-        if matches!(self, Self::HostedReviewCreateStacked { .. }) {
+        if matches!(
+            self,
+            Self::HostedReviewCreateStacked { .. }
+                | Self::HostedReviewCreate { .. }
+                | Self::HostedReviewEligibility(_)
+        ) {
             return Duration::from_secs(125);
         }
         if matches!(self, Self::LinearViews(_) | Self::LinearTestConnection(_)) {
@@ -1363,6 +1418,33 @@ impl RuntimeRequest {
                     p["host"] = h.into();
                 }
                 ("github.project.listIssueTypesBySlug", Some(p))
+            }
+            Self::HostedReviewEligibility(p) => (
+                "hostedReview.getCreationEligibility",
+                Some(serde_json::to_value(p).expect("serializable eligibility fields")),
+            ),
+            Self::HostedReviewCreate {
+                repo,
+                worktree,
+                provider,
+                base,
+                head,
+                title,
+                body,
+                draft,
+                use_template,
+            } => {
+                let mut p = serde_json::json!({"repo":repo,"provider":provider,"base":base,"title":title,"draft":draft,"useTemplate":use_template});
+                if let Some(v) = head {
+                    p["head"] = v.into();
+                }
+                if let Some(v) = worktree {
+                    p["worktree"] = v.into();
+                }
+                if let Some(v) = body {
+                    p["body"] = v.into();
+                }
+                ("hostedReview.create", Some(p))
             }
             Self::HostedReviewCreateStacked {
                 repo,

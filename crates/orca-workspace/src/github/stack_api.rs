@@ -16,13 +16,10 @@ impl ReviewStackApi {
         project: &crate::Project,
         origin: &str,
     ) -> io::Result<Self> {
-        let selected = Selection::pinned(store, project, origin)?;
-        if selected.target.web != PUBLIC || selected.token.is_none() {
-            return Err(invalid(
-                "Select an authenticated GitHub.com account for the review grant",
-            ));
-        }
-        Ok(Self(selected))
+        Selection::pinned(store, project, origin).map(Self)
+    }
+    pub(crate) fn web(&self) -> &str {
+        &self.0.target.web
     }
     pub(crate) fn slug(&self) -> &str {
         &self.0.target.slug

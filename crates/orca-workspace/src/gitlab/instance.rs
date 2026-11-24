@@ -8,6 +8,12 @@ pub(super) fn credentials(
     host: Option<&str>,
 ) -> io::Result<(Url, Option<HeaderValue>)> {
     let account = crate::accounts::selected(crate::accounts::Service::Gitlab, path)?;
+    credential_values(account.as_ref(), host)
+}
+pub(super) fn credential_values(
+    account: Option<&crate::accounts::References>,
+    host: Option<&str>,
+) -> io::Result<(Url, Option<HeaderValue>)> {
     let instance = instance_origin(
         account
             .as_ref()

@@ -14,6 +14,26 @@ pub(crate) struct ReviewStackApi {
 }
 
 impl ReviewStackApi {
+    pub(crate) fn pinned(
+        store: &crate::Store,
+        project: &crate::Project,
+        raw: &str,
+    ) -> io::Result<Self> {
+        let named = accounts::primary_binding(Service::Gitlab, store, project)?;
+        let (instance, token) =
+            super::instance::credential_values(named.as_ref().map(|(_, r)| r), None)?;
+        let api = GitLab::from_origin(instance, token, raw)?;
+        Ok(Self {
+            api,
+            account: named.map(|(n, r)| (n, r.token_env)),
+        })
+    }
+    pub(crate) fn web(&self) -> &str {
+        self.api.instance.as_str().trim_end_matches('/')
+    }
+    pub(crate) fn slug(&self) -> &str {
+        &self.api.project
+    }
     pub(crate) fn new(path: &Path, slug: &str) -> io::Result<Self> {
         let named = accounts::selected_with_name(Service::Gitlab, path)?;
         let api = GitLab::for_worktree(path)?;

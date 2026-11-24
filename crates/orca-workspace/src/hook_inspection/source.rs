@@ -131,6 +131,14 @@ pub fn branch_target(git: LocalGit, profile: &Path, mut id: Oid) -> io::Result<O
 
 /// Read only a conventional regular PR template committed in a pinned, published head.
 pub fn review_template(git: LocalGit, profile: &Path, head: Oid) -> io::Result<String> {
+    hosted_review_template(git, profile, head, false)
+}
+pub fn hosted_review_template(
+    git: LocalGit,
+    profile: &Path,
+    head: Oid,
+    gitlab: bool,
+) -> io::Result<String> {
     let mut objects = objects::Objects::open(git.objects, git.format, profile)?;
     objects.verify(head, ObjectType::Commit, 4 * 1024 * 1024)?;
     let top = objects
@@ -139,34 +147,46 @@ pub fn review_template(git: LocalGit, profile: &Path, head: Oid) -> io::Result<S
         .map_err(|_| unsafe_storage())?
         .tree_id();
     objects.verify(top, ObjectType::Tree, 8 * 1024 * 1024)?;
-    for parent in [
-        Some(".github"),
-        Some(".azuredevops"),
-        Some(".gitea"),
-        None,
-        Some("docs"),
-    ] {
-        let dir = if let Some(name) = parent {
-            let root = objects.repo.find_tree(top).map_err(|_| unsafe_storage())?;
-            let Some(entry) = root.get_name(name) else {
-                continue;
-            };
-            if entry.filemode_raw() != 0o040000 {
-                return Err(unsafe_storage());
-            }
-            let id = entry.id();
-            drop(entry);
-            drop(root);
-            objects.verify(id, ObjectType::Tree, 8 * 1024 * 1024)?;
-            id
-        } else {
-            top
-        };
-        for name in ["pull_request_template.md", "PULL_REQUEST_TEMPLATE.md"] {
+    let merge_templates = &[
+        ".gitlab/merge_request_templates/Default.md",
+        ".gitlab/merge_request_templates/default.md",
+        ".gitlab/merge_request_template.md",
+        ".gitlab/MERGE_REQUEST_TEMPLATE.md",
+    ];
+    let pull_templates = &[
+        ".github/pull_request_template.md",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        ".azuredevops/pull_request_template.md",
+        ".azuredevops/PULL_REQUEST_TEMPLATE.md",
+        ".gitea/pull_request_template.md",
+        ".gitea/PULL_REQUEST_TEMPLATE.md",
+        "pull_request_template.md",
+        "PULL_REQUEST_TEMPLATE.md",
+        "docs/pull_request_template.md",
+        "docs/PULL_REQUEST_TEMPLATE.md",
+    ];
+    'candidate: for path in merge_templates
+        .iter()
+        .filter(|_| gitlab)
+        .chain(pull_templates)
+    {
+        let mut parts = path.split('/').peekable();
+        let mut dir = top;
+        while let Some(name) = parts.next() {
             let tree = objects.repo.find_tree(dir).map_err(|_| unsafe_storage())?;
             let Some(entry) = tree.get_name(name) else {
-                continue;
+                continue 'candidate;
             };
+            if parts.peek().is_some() {
+                if entry.filemode_raw() != 0o040000 {
+                    return Err(unsafe_storage());
+                }
+                dir = entry.id();
+                drop(entry);
+                drop(tree);
+                objects.verify(dir, ObjectType::Tree, 8 * 1024 * 1024)?;
+                continue;
+            }
             if !matches!(entry.filemode_raw(), 0o100644 | 0o100755) {
                 return Err(unsafe_storage());
             }

@@ -323,6 +323,13 @@ pub(crate) fn github_primary_binding(
     store: &Store,
     project: &Project,
 ) -> io::Result<Option<(String, References)>> {
+    primary_binding(Service::Github, store, project)
+}
+pub(crate) fn primary_binding(
+    service: Service,
+    store: &Store,
+    project: &Project,
+) -> io::Result<Option<(String, References)>> {
     let catalog = store.catalog()?;
     if !catalog
         .projects
@@ -331,7 +338,7 @@ pub(crate) fn github_primary_binding(
     {
         return Err(invalid("Unknown primary Git project"));
     }
-    let Some(accounts) = catalog.accounts.get(&Service::Github) else {
+    let Some(accounts) = catalog.accounts.get(&service) else {
         return Ok(None);
     };
     let Some(name) = accounts
@@ -345,7 +352,7 @@ pub(crate) fn github_primary_binding(
         .names
         .get(name)
         .ok_or_else(|| invalid("Selected account no longer exists"))?;
-    refs.validate(Service::Github)?;
+    refs.validate(service)?;
     Ok(Some((name.clone(), refs.clone())))
 }
 

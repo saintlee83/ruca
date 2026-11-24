@@ -4,6 +4,7 @@ use crate::{github, invalid};
 mod membership;
 mod provider;
 pub mod scoped;
+pub mod single;
 use cap_std::fs::Dir;
 use membership::{Registration, registration};
 use provider::Forge;

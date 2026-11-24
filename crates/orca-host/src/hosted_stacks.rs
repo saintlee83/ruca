@@ -25,8 +25,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod single;
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Access {
+    Stack,
+    Create,
+    Preview,
+}
 pub(super) struct Grants(Vec<Target>);
 struct Target {
+    access: Access,
     pin: Pinned,
     project: Project,
     generation: String,
@@ -52,9 +60,16 @@ fn binding(
     project: &Project,
     pin: &Pinned,
     repo: &Repository,
+    access: Access,
 ) -> Result<Grant, Fault> {
     let url = direct_origin(repo, &pin.common_dir()?)?.ok_or(DENIED)?;
-    Grant::pin(store, project, &url).map_err(|_| DENIED)
+    match access {
+        Access::Stack => Grant::pin(store, project, &url),
+        Access::Create | Access::Preview => {
+            Grant::for_reviews(store, project, &url, access == Access::Create)
+        }
+    }
+    .map_err(|_| DENIED)
 }
 impl Target {
     fn actual(&self, store: &Store) -> Result<Repository, Fault> {
@@ -67,10 +82,13 @@ impl Target {
         self.pin.share.active(store)?;
         files::check_root(&self.pin.share)?;
         let repo = self.pin.repository()?;
-        if !self
-            .auth
-            .same(&binding(store, &self.project, &self.pin, &repo)?)
-        {
+        if !self.auth.same(&binding(
+            store,
+            &self.project,
+            &self.pin,
+            &repo,
+            self.access,
+        )?) {
             return Err(DENIED);
         }
         Ok(repo)
@@ -82,9 +100,17 @@ impl Grants {
         paths: &[PathBuf],
         credentials: &[Option<&Path>],
     ) -> Result<Self> {
+        Self::open_with(store, paths, credentials, Access::Stack).await
+    }
+    pub(super) async fn open_with(
+        store: &Store,
+        paths: &[PathBuf],
+        credentials: &[Option<&Path>],
+        access: Access,
+    ) -> Result<Self> {
         ensure!(
             paths.len() <= 32,
-            "Approve up to 32 individual checkouts for hosted stack creation"
+            "Approve up to 32 individual checkouts per hosted review grant"
         );
         let shares = Shares::open(store, paths)?;
         files::validate_edits(&shares.0, store, credentials)?;
@@ -99,22 +125,24 @@ impl Grants {
                 !targets
                     .iter()
                     .any(|t: &Target| t.pin.share.path == share.path),
-                "This checkout is already enabled for review stacks"
+                "This checkout is already enabled for this review grant"
             );
             let pin = Pinned::open(share)?;
             let repo = pin
                 .repository()
                 .map_err(|_| anyhow::anyhow!("Could not verify registered Git storage"))?;
-            let auth = binding(store, &project, &pin, &repo).map_err(|_| {
+            let auth = binding(store, &project, &pin, &repo, access).map_err(|_| {
                 anyhow::anyhow!(
-                    "Choose a direct GitHub.com origin and select its authenticated GitHub account"
+                    "Choose a direct origin matching the selected provider account and requested review grant"
                 )
             })?;
-            let (auth, id) =
+            let (mut auth, id) =
                 tokio::task::spawn_blocking(move || auth.repository_id().map(|id| (auth, id)))
                     .await??;
+            auth.pin_numeric(id);
             let generation = store.grant_repo_settings(&project)?;
             targets.push(Target {
+                access,
                 pin,
                 auth,
                 project,
@@ -127,6 +155,19 @@ impl Grants {
     }
     pub fn enabled(&self) -> bool {
         !self.0.is_empty()
+    }
+    fn target(&self, repo: &str, worktree: Option<&str>) -> Result<&Target, Fault> {
+        let mut matches = self.0.iter().filter(|t| {
+            repo_matches(&t.project, repo)
+                && worktree.map_or(t.pin.share.path == t.project.path, |w| {
+                    t.pin.share.matches(w)
+                })
+        });
+        let target = matches.next().ok_or(DENIED)?;
+        if matches.next().is_some() {
+            return Err(DENIED);
+        }
+        Ok(target)
     }
     pub(super) fn create(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
         if !self.enabled() {
@@ -150,19 +191,7 @@ impl Grants {
         {
             return Err(INVALID);
         }
-        let mut matches = self.0.iter().filter(|t| {
-            repo_matches(&t.project, &input.repo)
-                && input
-                    .worktree
-                    .as_ref()
-                    .map_or(t.pin.share.path == t.project.path, |w| {
-                        t.pin.share.matches(w)
-                    })
-        });
-        let target = matches.next().ok_or(DENIED)?;
-        if matches.next().is_some() {
-            return Err(DENIED);
-        }
+        let target = self.target(&input.repo, input.worktree.as_deref())?;
         let _slot = target.slot.try_acquire().map_err(|_| {
             (
                 "hosted_review_busy",

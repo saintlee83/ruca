@@ -125,7 +125,11 @@ impl Forge {
             ),
         };
         let number = positive(number)?;
-        let url = format!("https://{}/{}/{segment}/{number}", p.provider, p.repository);
+        let web = match self {
+            Self::Github(a) => a.web(),
+            Self::Gitlab(a) => a.web(),
+        };
+        let url = format!("{web}/{}/{segment}/{number}", p.repository);
         if !valid
             || !v[key]
                 .as_str()

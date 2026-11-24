@@ -9,12 +9,59 @@ use crate::{Project, Store, github, invalid};
 use serde_json::{Value, json};
 use std::io;
 
-pub struct Grant(Forge);
+pub struct Grant(pub(super) Forge);
 impl Grant {
     pub fn pin(store: &Store, project: &Project, origin: &str) -> io::Result<Self> {
-        github::ReviewStackApi::pinned(store, project, origin)
-            .map(Forge::Github)
-            .map(Self)
+        let scope = Self(Forge::Github(github::ReviewStackApi::pinned(
+            store, project, origin,
+        )?));
+        if !scope.native_stacks() || !scope.0.authenticated() {
+            return Err(invalid(
+                "Select an authenticated GitHub.com account for this stack grant",
+            ));
+        }
+        Ok(scope)
+    }
+    pub fn for_reviews(
+        store: &Store,
+        project: &Project,
+        origin: &str,
+        write: bool,
+    ) -> io::Result<Self> {
+        let gh = github::ReviewStackApi::pinned(store, project, origin);
+        let gl = crate::gitlab::ReviewStackApi::pinned(store, project, origin);
+        let forge = match (gh, gl) {
+            (Ok(gh), Err(_)) => Forge::Github(gh),
+            (Err(_), Ok(gl)) => Forge::Gitlab(gl),
+            _ => {
+                return Err(invalid(
+                    "Choose one GitHub or GitLab account matching the direct origin",
+                ));
+            }
+        };
+        if write && !forge.authenticated() {
+            return Err(invalid(
+                "Select an authenticated account before granting hosted review creation",
+            ));
+        }
+        Ok(Self(forge))
+    }
+    pub fn pin_numeric(&mut self, id: u64) {
+        if let Forge::Gitlab(a) = &mut self.0 {
+            a.pin_project(id);
+        }
+    }
+    pub fn provider(&self) -> &'static str {
+        match self.0 {
+            Forge::Github(_) => "github",
+            Forge::Gitlab(_) => "gitlab",
+        }
+    }
+    pub fn native_stacks(&self) -> bool {
+        matches!(&self.0, Forge::Github(a) if a.web()=="https://github.com")
+    }
+    pub fn authenticated(&self) -> bool {
+        self.0.authenticated()
     }
     pub fn repository_id(&self) -> io::Result<u64> {
         self.0.project_id(self.slug())
@@ -23,7 +70,10 @@ impl Grant {
         self.0.same(&other.0)
     }
     pub fn slug(&self) -> &str {
-        self.github().slug()
+        match &self.0 {
+            Forge::Github(a) => a.slug(),
+            Forge::Gitlab(a) => a.slug(),
+        }
     }
     fn github(&self) -> &github::ReviewStackApi {
         match &self.0 {
@@ -58,7 +108,7 @@ pub fn failure(reason: &'static str, code: &'static str) -> Value {
             "Pull request creation could not be confirmed. Inspect the branch or retry."
         }
         "stack_parent_unverified" => "The parent or its stack could not be verified.",
-        "auth_required" => "The selected GitHub account lacks authority for this operation.",
+        "auth_required" => "The selected account lacks authority for this operation.",
         "branch_changed" => "Switch back to the selected branch.",
         "detached_head" => "Check out the requested branch first.",
         "dirty" => "Commit the worktree changes before creating a pull request.",
@@ -67,7 +117,13 @@ pub fn failure(reason: &'static str, code: &'static str) -> Value {
         "base_not_on_remote" => "The selected base must be published to origin.",
         "default_branch" => "Choose a topic branch for the pull request.",
         "unsupported_provider" => "This provider does not support review creation.",
-        "rejected" => "GitHub rejected this pull request.",
+        "existing_review" => "An open or linked review already exists for this branch.",
+        "needs_push" => "Push the branch before creating a review.",
+        "review_lookup_unavailable" => "Could not verify whether this branch already has a review.",
+        "creation_unconfirmed" => {
+            "Review creation could not be confirmed; inspect the branch before retrying."
+        }
+        "rejected" => "The provider rejected this review.",
         _ => "The worktree or published review could not be verified.",
     };
     json!({"ok":false,"reason":reason,"code":code,"error":message})

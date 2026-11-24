@@ -233,6 +233,12 @@ struct Args {
     /// Permit desktop clients to add a published child PR to an existing GitHub.com parent for this exact registered checkout and selected account.
     #[arg(long, value_name = "WORKTREE")]
     create_hosted_review_stacks: Vec<PathBuf>,
+    /// Permit a desktop runtime to create a pull or merge request for this registered checkout.
+    #[arg(long, value_name = "WORKTREE")]
+    create_hosted_reviews: Vec<PathBuf>,
+    /// Share review creation eligibility for this checkout with desktop runtime clients.
+    #[arg(long, value_name = "WORKTREE")]
+    share_hosted_review_eligibility: Vec<PathBuf>,
     /// Allow runtime clients to list issue types for this registered repository and GitHub account.
     #[arg(long, value_name = "PROJECT")]
     share_github_issue_types: Vec<PathBuf>,
@@ -509,6 +515,8 @@ struct Host {
     github_field_options: repo_settings::github::CheckGrants,
     github_merge_queue: repo_settings::github::CheckGrants,
     hosted_stacks: hosted_stacks::Grants,
+    hosted_reviews: hosted_stacks::Grants,
+    hosted_eligibility: hosted_stacks::Grants,
     issue_commands: repo_settings::Grants,
     issue_edits: repo_settings::Grants,
     require_server_introductions: Vec<uuid::Uuid>,
@@ -1284,6 +1292,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.sparse_edits.query(&worker.store, &method, &params);
                 }
+                if matches!(
+                    method.as_str(),
+                    "hostedReview.create" | "hostedReview.getCreationEligibility"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return if method == "hostedReview.create" {
+                        worker.hosted_reviews.create_one(&worker.store, &params)
+                    } else {
+                        worker.hosted_eligibility.preview(&worker.store, &params)
+                    };
+                }
                 if method == "hostedReview.createStacked" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -1978,6 +1999,22 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!(orca_transport::catalog::SOURCE_HOOKS));
                     }
+                    if result["deviceScope"] == "runtime" {
+                        for (grants, cap) in [
+                            (&worker.hosted_reviews, "hostedReview.create.v1"),
+                            (
+                                &worker.hosted_eligibility,
+                                "hostedReview.getCreationEligibility.v1",
+                            ),
+                        ] {
+                            if grants.enabled() {
+                                result["capabilities"]
+                                    .as_array_mut()
+                                    .unwrap()
+                                    .push(json!(cap));
+                            }
+                        }
+                    }
                     if worker.hosted_stacks.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -2589,6 +2626,20 @@ async fn serve_host(
         hook_sources.only_git(),
         "Choose a registered primary Git checkout to share hook sources"
     );
+    let hosted_reviews = hosted_stacks::Grants::open_with(
+        &store,
+        &args.create_hosted_reviews,
+        credentials,
+        hosted_stacks::Access::Create,
+    )
+    .await?;
+    let hosted_eligibility = hosted_stacks::Grants::open_with(
+        &store,
+        &args.share_hosted_review_eligibility,
+        credentials,
+        hosted_stacks::Access::Preview,
+    )
+    .await?;
     let hosted_stacks =
         hosted_stacks::Grants::open(&store, &args.create_hosted_review_stacks, credentials).await?;
     let github_merge_queue = repo_settings::github::CheckGrants::open(
@@ -2786,6 +2837,8 @@ async fn serve_host(
         github_check_details,
         github_merge_queue,
         hosted_stacks,
+        hosted_reviews,
+        hosted_eligibility,
         github_issue_types,
         github_field_options,
         github_checks,

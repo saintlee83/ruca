@@ -800,6 +800,32 @@ enum Action {
         #[arg(long)]
         host: Option<String>,
     },
+    /// Inspect whether the approved checkout can open a pull or merge request.
+    HostedReviewEligibility(orca_remote::HostedReviewEligibility),
+    /// Open one pull or merge request for a published branch in an explicitly approved checkout.
+    HostedReviewCreate {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        worktree: Option<String>,
+        #[arg(long, default_value = "github")]
+        provider: String,
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        head: Option<String>,
+        #[arg(long)]
+        title: String,
+        #[arg(long, conflicts_with = "body_file")]
+        body: Option<String>,
+        /// Local UTF-8 Markdown file or - for stdin.
+        #[arg(long)]
+        body_file: Option<PathBuf>,
+        #[arg(long)]
+        draft: bool,
+        #[arg(long)]
+        use_template: bool,
+    },
     /// Create or reuse one published child PR above its open parent in an explicitly approved checkout.
     HostedReviewCreateStacked {
         #[arg(long)]
@@ -2112,6 +2138,35 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::LinearViews(q) => RuntimeRequest::LinearViews(q),
         Action::GithubIssueTypes { owner, repo, host } => {
             RuntimeRequest::GithubIssueTypes { owner, repo, host }
+        }
+        Action::HostedReviewEligibility(q) => RuntimeRequest::HostedReviewEligibility(q),
+        Action::HostedReviewCreate {
+            repo,
+            worktree,
+            provider,
+            base,
+            head,
+            title,
+            body,
+            body_file,
+            draft,
+            use_template,
+        } => {
+            let body = match body_file {
+                Some(p) => Some(read_text_input(&p, pairing_stdin, 65536)?),
+                None => body,
+            };
+            RuntimeRequest::HostedReviewCreate {
+                repo,
+                worktree,
+                provider,
+                base,
+                head,
+                title,
+                body,
+                draft,
+                use_template,
+            }
         }
         Action::HostedReviewCreateStacked {
             repo,

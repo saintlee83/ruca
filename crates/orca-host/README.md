@@ -1309,3 +1309,21 @@ ruca-remote --environment my-ssh-gateway worktree-lineage-list
 The parameterless `worktree.lineageList` returns two maps for the same edges. Look up a child by its `worktree.show` ID in `lineage`, or by `worktree:<id>` in `workspaceLineage`. Each end has an instance ID that matches the corresponding catalog row. The host includes an edge when both Git worktrees are active and granted. Archiving a checkout hides the edge. Replacing a checkout or its Git administration directory invalidates its recorded instance. Removing and adding the same repository revokes the old grant.
 
 An older profile can contain only parent paths. Those paths remain available in the owner's existing command. Run `set-parent` again to bind both current checkouts and record when you confirmed them. This operation uses the primary repository's ordinary `.git` directory, Git's linked-checkout pointer and backpointer, and filesystem creation times and identities. Checkouts with a separately located primary Git directory or unsupported filesystem creation times retain the path-only relationship. The installation ID identifies this Ruca profile and persists across host restarts. Cross-store lineage remains empty. Folder ancestry, external stores and caller-parent inference use separate Orca contracts. [Orca workspace RPC](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/rpc/methods/workspaces/worktree.ts) · [Orca lineage records](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/worktree/lineage-types.ts)
+
+### 페어링된 단일 PR·MR 생성과 미리보기
+
+같은 등록 체크아웃에 GitHub 또는 GitLab 계정을 선택한 뒤, 필요한 권한을 각각 호스트에 지정합니다. 주 저장소 경로가 아닌 연결 워크트리를 승인했다면 원격 명령에도 해당 워크트리를 지정해야 합니다.
+
+```sh
+ruca-host --listen 127.0.0.1:47651 --pairing-file runtime.link \
+  --share-hosted-review-eligibility /work/topic --create-hosted-reviews /work/topic
+ruca-remote --pairing-file runtime.link hosted-review-eligibility \
+  --repo /work/project --worktree /work/topic --branch feature
+ruca-remote --environment my-ssh hosted-review-create \
+  --repo /work/project --worktree /work/topic --provider gitlab --base main \
+  --title '기능 추가' --draft --use-template
+```
+
+`hostedReview.getCreationEligibility`는 브랜치와 기본 대상, 기존 리뷰 요약, 생성 가능 여부, 중단 사유와 다음 동작을 반환합니다. 원격 브랜치 조회 실패 시 `reviewLookupOutcome: unavailable`을 유지합니다. 새 PR·MR을 만들려면 체크아웃이 깨끗하고 현재 브랜치가 같은 저장소의 `origin`에 게시돼 있어야 합니다. 소유자가 선택한 GitHub Enterprise Server와 GitLab Self-Managed도 동일한 인스턴스 범위로 조회합니다. 통합 API는 두 공급자에 한정됩니다.
+
+`hostedReview.create`는 기존 리뷰가 있으면 `already_exists`와 그 번호·URL을 반환합니다. POST 후 결과를 확인할 수 없으면 `unknown_completion`을 반환하고 자동 재전송하지 않습니다. 이후 다시 요청하면 우선 공급자의 현재 상태를 조회합니다. 본문은 `--body-file` 또는 `--body`로 지정할 수 있고, `--use-template`은 승인된 HEAD 커밋의 정규 파일만 읽습니다. 데스크톱 자격, 선택한 저장소·계정·origin·체크아웃에 권한을 묶으며, 모바일 자격과 여러 PR을 연결하는 스택 생성 권한은 별개입니다.

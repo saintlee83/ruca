@@ -93,13 +93,23 @@ impl GitLab {
         let output = git::git(&canonical_path(path)?)
             .args(["remote", "get-url", "origin"])
             .output()?;
-        let project = std::str::from_utf8(&output.stdout)
+        let raw = std::str::from_utf8(&output.stdout)
             .ok()
             .filter(|_| output.status.success())
-            .and_then(|s| instance::remote_project(&instance, s.trim_end_matches(['\r', '\n'])))
             .ok_or_else(|| {
                 invalid("Git origin does not identify a project on the selected GitLab instance")
             })?;
+        let mut api = Self::from_origin(instance, token, raw.trim_end_matches(['\r', '\n']))?;
+        if let Some(reference) = project_ref {
+            api.select_project(reference)?;
+        }
+        Ok(api)
+    }
+
+    fn from_origin(instance: Url, token: Option<HeaderValue>, raw: &str) -> io::Result<Self> {
+        let project = instance::remote_project(&instance, raw).ok_or_else(|| {
+            invalid("Git origin does not identify a project on the selected GitLab instance")
+        })?;
         let mut base = instance
             .join("api/v4/projects/")
             .map_err(io::Error::other)?;
@@ -107,19 +117,14 @@ impl GitLab {
             .unwrap()
             .pop_if_empty()
             .push(&project);
-        let mut api = Self {
+        Ok(Self {
             client: api::client()?,
             instance,
             base,
             project,
             token,
-        };
-        if let Some(reference) = project_ref {
-            api.select_project(reference)?;
-        }
-        Ok(api)
+        })
     }
-
     /// Resolve a project-local IID independently of the global API record id.
     pub fn iid(&self, resource: Resource, selector: &str) -> io::Result<u64> {
         let invalid_iid = || {
@@ -203,10 +208,12 @@ impl GitLab {
         let response = self.request(method, url, payload)?;
 
         if !response.status().is_success() {
-            let kind = if matches!(response.status().as_u16(), 401 | 403) {
-                io::ErrorKind::PermissionDenied
-            } else {
-                io::ErrorKind::Other
+            let kind = match response.status().as_u16() {
+                401 | 403 => io::ErrorKind::PermissionDenied,
+                400 | 422 => io::ErrorKind::InvalidInput,
+                404 => io::ErrorKind::NotFound,
+                409 => io::ErrorKind::AlreadyExists,
+                _ => io::ErrorKind::Other,
             };
             return Err(io::Error::new(
                 kind,
