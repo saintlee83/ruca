@@ -4,7 +4,7 @@ use reqwest::{
     header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue},
 };
 use serde_json::{Value, json};
-use std::io;
+use std::{io, path::Path};
 
 const DOCUMENTS: &str = include_str!("linear.graphql");
 
@@ -30,13 +30,17 @@ pub struct Linear {
 }
 impl Linear {
     pub fn from_env() -> io::Result<Self> {
-        let token = crate::accounts::token(crate::accounts::Service::Linear, &["LINEAR_API_KEY"])?
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "Set LINEAR_API_KEY for this account",
-                )
-            })?;
+        Self::for_path(Path::new("."))
+    }
+    pub fn for_path(path: &Path) -> io::Result<Self> {
+        let token =
+            crate::accounts::token(crate::accounts::Service::Linear, path, &["LINEAR_API_KEY"])?
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "Set LINEAR_API_KEY for this account",
+                    )
+                })?;
         Self::new(&token)
     }
     fn new(token: &str) -> io::Result<Self> {

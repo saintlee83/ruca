@@ -112,14 +112,15 @@ impl GitLab {
             .unwrap()
             .pop_if_empty()
             .push(project);
-        let token = crate::accounts::token(crate::accounts::Service::Gitlab, &["GITLAB_TOKEN"])?
-            .map(|s| {
-                let mut v = HeaderValue::from_str(&s)
-                    .map_err(|_| invalid("Invalid GITLAB_TOKEN header"))?;
-                v.set_sensitive(true);
-                Ok::<_, io::Error>(v)
-            })
-            .transpose()?;
+        let token =
+            crate::accounts::token(crate::accounts::Service::Gitlab, path, &["GITLAB_TOKEN"])?
+                .map(|s| {
+                    let mut v = HeaderValue::from_str(&s)
+                        .map_err(|_| invalid("Invalid GITLAB_TOKEN header"))?;
+                    v.set_sensitive(true);
+                    Ok::<_, io::Error>(v)
+                })
+                .transpose()?;
         Ok(Self {
             client: api::client()?,
             base,

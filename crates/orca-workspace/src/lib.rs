@@ -196,6 +196,9 @@ impl Store {
             let index = project_index(&catalog.projects, path)?;
             let project = catalog.projects.remove(index);
             catalog.archived.remove(&project.path);
+            for accounts in catalog.accounts.values_mut() {
+                accounts.repositories.remove(&project.path);
+            }
             Ok(project)
         })
     }

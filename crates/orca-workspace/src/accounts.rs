@@ -1,7 +1,12 @@
 //! Named references to environment variables. Credential values stay in the calling process.
-use crate::{Store, invalid};
+use crate::{Project, ProjectKind, Store, git, invalid, project_index, workspaces};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, env, io, str::FromStr};
+use std::{
+    collections::BTreeMap,
+    env, io,
+    path::{Path, PathBuf},
+    str::FromStr,
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -74,6 +79,8 @@ impl References {
 pub struct Accounts {
     pub selected: Option<String>,
     pub names: BTreeMap<String, References>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub repositories: BTreeMap<PathBuf, String>,
 }
 
 impl Store {
@@ -101,6 +108,14 @@ impl Store {
         })
     }
     pub fn select_account(&self, service: Service, name: Option<&str>) -> io::Result<()> {
+        self.select_account_for(service, name, None)
+    }
+    pub fn select_account_for(
+        &self,
+        service: Service,
+        name: Option<&str>,
+        repo: Option<&Path>,
+    ) -> io::Result<()> {
         self.change_catalog(|c| {
             let accounts = c.accounts.entry(service).or_default();
             if let Some(name) = name
@@ -108,7 +123,23 @@ impl Store {
             {
                 return Err(invalid("Unknown account for this service"));
             }
-            accounts.selected = name.map(str::to_owned);
+            if let Some(repo) = repo {
+                let project = &c.projects[project_index(&c.projects, repo)?];
+                if project.kind != ProjectKind::Git {
+                    return Err(invalid(
+                        "Repository account selection requires a registered Git project",
+                    ));
+                }
+                if let Some(name) = name {
+                    accounts
+                        .repositories
+                        .insert(project.path.clone(), name.to_owned());
+                } else {
+                    accounts.repositories.remove(&project.path);
+                }
+            } else {
+                accounts.selected = name.map(str::to_owned);
+            }
             Ok(())
         })
     }
@@ -123,6 +154,11 @@ impl Store {
                     "Select another account or --default before removing the active account",
                 ));
             }
+            if accounts.repositories.values().any(|bound| bound == name) {
+                return Err(invalid(
+                    "Clear the repository's selection before removing its account",
+                ));
+            }
             accounts
                 .names
                 .remove(name)
@@ -135,19 +171,80 @@ impl Store {
     }
 }
 
-pub(crate) fn selected(service: Service) -> io::Result<Option<References>> {
-    let Some(mut accounts) = Store::open_default()?.accounts()?.remove(&service) else {
+impl Accounts {
+    fn repository_selection(
+        &self,
+        path: &Path,
+        projects: &[Project],
+    ) -> io::Result<Option<&String>> {
+        if self.repositories.is_empty() {
+            return Ok(None);
+        }
+        let path = crate::canonical_path(path)?;
+        let Some(root) = git::root(&path)? else {
+            return Ok(None);
+        };
+        if !path.starts_with(&root) {
+            return Err(invalid(
+                "The selected directory is outside its Git checkout",
+            ));
+        }
+        if let Some(project) = projects
+            .iter()
+            .find(|p| p.path == root && p.kind == ProjectKind::Git)
+        {
+            return Ok(self.repositories.get(&project.path));
+        }
+        if !root.join(".git").is_file() {
+            return Ok(None);
+        }
+        // Linked worktrees can live outside the primary checkout. Verify membership with the
+        // registered owner instead of trusting the caller's .git pointer or a directory prefix.
+        let primary = git::primary_root(root.clone()).ok();
+        let mut found = None;
+        for project in projects.iter().filter(|p| {
+            p.kind == ProjectKind::Git && primary.as_ref().is_none_or(|owner| *owner == p.path)
+        }) {
+            let Some(name) = self.repositories.get(&project.path) else {
+                continue;
+            };
+            if project.path.try_exists()? && workspaces(project)?.iter().any(|w| w.path == root) {
+                if found.is_some() {
+                    return Err(invalid(
+                        "Multiple registered repositories own this worktree",
+                    ));
+                }
+                found = Some(name);
+            }
+        }
+        if found.is_none()
+            && primary
+                .as_ref()
+                .is_some_and(|owner| self.repositories.contains_key(owner))
+        {
+            return Err(invalid(
+                "The registered repository does not own this linked worktree",
+            ));
+        }
+        Ok(found)
+    }
+}
+
+pub(crate) fn selected(service: Service, path: &Path) -> io::Result<Option<References>> {
+    let catalog = Store::open_default()?.catalog()?;
+    let Some(accounts) = catalog.accounts.get(&service) else {
         return Ok(None);
     };
-    let Some(name) = accounts.selected else {
-        return Ok(None);
-    };
+    let name = accounts
+        .repository_selection(path, &catalog.projects)?
+        .or(accounts.selected.as_ref());
+    let Some(name) = name else { return Ok(None) };
     let refs = accounts
         .names
-        .remove(&name)
+        .get(name)
         .ok_or_else(|| invalid("Selected account no longer exists"))?;
     refs.validate(service)?;
-    Ok(Some(refs))
+    Ok(Some(refs.clone()))
 }
 
 pub(crate) fn required(key: &str) -> io::Result<String> {
@@ -159,8 +256,12 @@ pub(crate) fn required(key: &str) -> io::Result<String> {
     Ok(value)
 }
 
-pub(crate) fn token(service: Service, default_keys: &[&str]) -> io::Result<Option<String>> {
-    if let Some(refs) = selected(service)? {
+pub(crate) fn token(
+    service: Service,
+    path: &Path,
+    default_keys: &[&str],
+) -> io::Result<Option<String>> {
+    if let Some(refs) = selected(service, path)? {
         return required(&refs.token_env).map(Some);
     }
     Ok(default_keys

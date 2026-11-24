@@ -123,3 +123,231 @@ fn named_accounts_persist_only_references_and_never_mix_jira_tenants() {
     let remaining: Value = serde_json::from_str(&call(&["account", "list"], &[], true)).unwrap();
     assert!(remaining["result"]["accounts"].get("jira").is_none());
 }
+
+#[test]
+fn registered_repository_accounts_follow_linked_checkouts_and_are_revoked_on_removal() {
+    use std::path::Path;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let repo = dir.join("repo");
+    let other = dir.join("other");
+    let linked = dir.join("linked");
+    let catalog = dir.join("profile");
+    let git = |cwd: &Path, args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    for path in [&repo, &other] {
+        fs::create_dir(path).unwrap();
+        git(path, &["init", "-q", "-b", "main"]);
+        git(
+            path,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "base",
+                "--allow-empty",
+            ],
+        );
+    }
+    git(
+        &repo,
+        &["worktree", "add", "-qb", "linked", linked.to_str().unwrap()],
+    );
+    let subdir = linked.join("subdir");
+    fs::create_dir(&subdir).unwrap();
+    let run = |cwd: &Path, args: &[&str], ok: bool| -> Value {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_orca"));
+        cmd.current_dir(cwd)
+            .env("ORCA_RUST_HOME", &catalog)
+            .env("GH_TOKEN", "invalid\nambient")
+            .env("GITLAB_TOKEN", "invalid\nambient")
+            .env("LINEAR_API_KEY", "invalid\nambient")
+            .env("JIRA_SITE", "https://ambient.atlassian.net")
+            .env("JIRA_EMAIL", "a@fixture.invalid")
+            .env("JIRA_API_TOKEN", "ambient-secret")
+            .env_remove("JIRA_CLOUD_ID")
+            .args(args)
+            .arg("--json");
+        for name in ["PROFILE", "PROJECT"] {
+            cmd.env(
+                format!("{name}_SITE"),
+                format!("https://{}.atlassian.net", name.to_ascii_lowercase()),
+            )
+            .env(format!("{name}_EMAIL"), format!("{name}@fixture.invalid"))
+            .env(format!("{name}_TOKEN"), format!("{name}-secret"));
+        }
+        for key in ["NO_GH_FOR_REPO", "NO_GL_FOR_REPO", "NO_LINEAR_FOR_REPO"] {
+            cmd.env_remove(key);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(
+            out.status.success(),
+            ok,
+            "{args:?} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(if ok { &out.stdout } else { &out.stderr }).unwrap()
+    };
+    let path = repo.to_str().unwrap();
+    for p in [&repo, &other] {
+        run(dir, &["repo", "add", "--path", p.to_str().unwrap()], true);
+    }
+    for (name, prefix) in [("profile", "PROFILE"), ("repo-account", "PROJECT")] {
+        run(
+            dir,
+            &[
+                "account",
+                "set",
+                "jira",
+                name,
+                "--site-env",
+                &format!("{prefix}_SITE"),
+                "--email-env",
+                &format!("{prefix}_EMAIL"),
+                "--token-env",
+                &format!("{prefix}_TOKEN"),
+            ],
+            true,
+        );
+    }
+    let bind = ["account", "select", "jira", "repo-account", "--repo", path];
+    run(dir, &bind, true);
+    run(dir, &["account", "select", "jira", "profile"], true);
+    let site = |cwd: &Path, args: &[&str]| {
+        let mut argv = vec!["jira", "connection"];
+        argv.extend_from_slice(args);
+        run(cwd, &argv, true)["result"]["connection"]["site"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(site(&repo, &[]), "https://project.atlassian.net");
+    assert_eq!(site(&subdir, &[]), "https://project.atlassian.net");
+    assert_eq!(site(&other, &[]), "https://profile.atlassian.net");
+    assert_eq!(
+        site(dir, &["--worktree", linked.to_str().unwrap()]),
+        "https://project.atlassian.net"
+    );
+    assert_eq!(
+        site(&repo, &["--worktree", other.to_str().unwrap()]),
+        "https://profile.atlassian.net"
+    );
+    run(&repo, &["jira", "connection", "--site", "profile"], false);
+    run(dir, &["account", "remove", "jira", "repo-account"], false);
+    run(
+        dir,
+        &["account", "select", "jira", "unknown", "--repo", path],
+        false,
+    );
+    let before = fs::read_to_string(catalog.join("projects.json")).unwrap();
+    assert!(!before.contains("-secret") && !before.contains("@fixture.invalid"));
+    let imitation = dir.join("imitation");
+    fs::create_dir(&imitation).unwrap();
+    fs::copy(linked.join(".git"), imitation.join(".git")).unwrap();
+    run(&imitation, &["jira", "connection"], false);
+    let nested = repo.join("nested");
+    fs::create_dir(&nested).unwrap();
+    git(&nested, &["init", "-q", "-b", "main"]);
+    assert_eq!(site(&nested, &[]), "https://profile.atlassian.net");
+    run(
+        dir,
+        &[
+            "worktree",
+            "archive",
+            "--worktree",
+            linked.to_str().unwrap(),
+        ],
+        true,
+    );
+    run(
+        dir,
+        &[
+            "worktree",
+            "restore",
+            "--worktree",
+            linked.to_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(site(&subdir, &[]), "https://project.atlassian.net");
+    for (service, key, origin, command) in [
+        (
+            "github",
+            "NO_GH_FOR_REPO",
+            "https://github.com/example/repo",
+            vec!["pr", "list"],
+        ),
+        (
+            "gitlab",
+            "NO_GL_FOR_REPO",
+            "https://gitlab.com/example/repo",
+            vec!["gitlab", "mr", "list"],
+        ),
+        (
+            "linear",
+            "NO_LINEAR_FOR_REPO",
+            "",
+            vec!["linear", "team", "list"],
+        ),
+    ] {
+        if !origin.is_empty() {
+            git(&repo, &["config", "remote.origin.url", origin]);
+        }
+        run(
+            dir,
+            &[
+                "account",
+                "set",
+                service,
+                "repo-account",
+                "--token-env",
+                key,
+            ],
+            true,
+        );
+        run(
+            dir,
+            &["account", "select", service, "repo-account", "--repo", path],
+            true,
+        );
+        let failure = run(&subdir, &command, false);
+        assert!(failure["error"]["message"].as_str().unwrap().contains(key));
+    }
+    run(
+        dir,
+        &["account", "select", "jira", "--default", "--repo", path],
+        true,
+    );
+    assert_eq!(site(&subdir, &[]), "https://profile.atlassian.net");
+    run(dir, &bind, true);
+    run(dir, &["repo", "remove", "--repo", path], true);
+    run(dir, &["repo", "add", "--path", path], true);
+    assert_eq!(site(&repo, &[]), "https://profile.atlassian.net");
+    let list = run(dir, &["account", "list"], true);
+    for service in ["github", "gitlab", "linear", "jira"] {
+        assert!(
+            list["result"]["accounts"][service]
+                .get("repositories")
+                .is_none()
+        );
+    }
+    run(dir, &["account", "remove", "jira", "repo-account"], true);
+    run(dir, &["account", "select", "jira", "--default"], true);
+    assert_eq!(site(&repo, &[]), "https://ambient.atlassian.net");
+}

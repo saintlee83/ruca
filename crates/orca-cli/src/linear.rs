@@ -110,8 +110,8 @@ pub enum Comment {
     },
 }
 
-pub fn run(action: Action, json: bool) -> io::Result<()> {
-    let client = Linear::from_env()?;
+pub fn run(action: Action, path: &std::path::Path, json: bool) -> io::Result<()> {
+    let client = Linear::for_path(path)?;
     let (name, data) = match action {
         Action::Issue { id, comments } => ("issue", client.issue(&id, comments)?),
         Action::Search { query, page } => (

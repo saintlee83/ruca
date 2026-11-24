@@ -99,7 +99,10 @@ pub struct Create<'a> {
 }
 impl Jira {
     pub fn from_env(selected: Option<&str>) -> io::Result<Self> {
-        if let Some(refs) = crate::accounts::selected(crate::accounts::Service::Jira)? {
+        Self::for_path(std::path::Path::new("."), selected)
+    }
+    pub fn for_path(path: &std::path::Path, selected: Option<&str>) -> io::Result<Self> {
+        if let Some(refs) = crate::accounts::selected(crate::accounts::Service::Jira, path)? {
             use crate::accounts::required;
             // Validation on read ensures every selected Jira account has both of these references.
             let site = required(

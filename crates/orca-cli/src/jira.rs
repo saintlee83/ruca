@@ -6,6 +6,9 @@ use std::io;
 
 #[derive(Args)]
 pub struct Options {
+    /// Select a registered checkout for account selection. Defaults to the current directory.
+    #[arg(long, global = true)]
+    worktree: Option<std::path::PathBuf>,
     /// Select the configured tenant by its URL, hostname, tenant name or cloud ID.
     #[arg(long, global = true)]
     site: Option<String>,
@@ -209,8 +212,9 @@ enum Label {
     Rm(LabelArgs),
 }
 
-pub fn run(options: Options, as_json: bool) -> io::Result<()> {
-    let api = Jira::from_env(options.site.as_deref())?;
+pub fn run(store: &orca_workspace::Store, options: Options, as_json: bool) -> io::Result<()> {
+    let path = super::account_checkout(store, options.worktree.as_deref())?;
+    let api = Jira::for_path(&path, options.site.as_deref())?;
     let (name, data) = match options.action {
         Action::Connection => ("connection", api.connection()),
         Action::Issue { key } => ("issue", api.issue(key.value())?),

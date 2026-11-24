@@ -57,8 +57,13 @@ enum Command {
     /// Read and update issues on the configured Jira Cloud site.
     Jira(jira::Options),
     /// Work with issues and teams in the selected Linear account.
-    #[command(subcommand)]
-    Linear(linear::Action),
+    Linear {
+        /// Select a registered checkout for account selection. Defaults to the current directory.
+        #[arg(long, global = true)]
+        worktree: Option<PathBuf>,
+        #[command(subcommand)]
+        action: linear::Action,
+    },
     /// Manage local v2 theme packs and headless worker plugins.
     #[command(subcommand)]
     Plugin(Plugin),
@@ -369,6 +374,19 @@ fn resolve_workspace(store: &Store, selector: &Path) -> io::Result<(Project, Wor
     Ok((project, workspace))
 }
 
+fn account_checkout(store: &Store, worktree: Option<&Path>) -> io::Result<PathBuf> {
+    let Some(selector) = worktree else {
+        return Ok(PathBuf::from("."));
+    };
+    let (project, workspace) = resolve_workspace(store, selector)?;
+    if project.kind != ProjectKind::Git {
+        return Err(io::Error::other(
+            "Select a registered Git worktree for repository account selection",
+        ));
+    }
+    Ok(workspace.path)
+}
+
 fn run(cli: Cli) -> io::Result<i32> {
     let store = Store::open_default()?;
     let launch = |worktree: &Path, argv: &[OsString]| {
@@ -465,8 +483,12 @@ fn run(cli: Cli) -> io::Result<i32> {
         },
         Command::Git(action) => action.run(&store, cli.json)?,
         Command::Gitlab(action) => action.run(&store, cli.json)?,
-        Command::Jira(options) => jira::run(options, cli.json)?,
-        Command::Linear(action) => linear::run(action, cli.json)?,
+        Command::Jira(options) => jira::run(&store, options, cli.json)?,
+        Command::Linear { worktree, action } => linear::run(
+            action,
+            &account_checkout(&store, worktree.as_deref())?,
+            cli.json,
+        )?,
         Command::Issue(issues) => issues.run(&store, cli.json)?,
         Command::Pr(pull) => {
             let (project, ws) = resolve_workspace(&store, &pull.worktree)?;

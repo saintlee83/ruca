@@ -57,6 +57,20 @@ orca account remove github work
 
 선택한 계정의 변수가 누락되었거나 제어 문자를 포함하면 요청이 중단됩니다. Jira는 선택한 계정의 사이트·이메일·토큰을 함께 사용하며, Cloud ID를 쓰는 계정은 `--cloud-id-env`로 등록합니다. 계정을 등록만 하면 기존 기본값을 유지합니다. `select SERVICE --default`로 해당 서비스의 표준 환경으로 돌아갑니다. 선택된 계정을 삭제하려면 먼저 다른 계정이나 기본 환경을 선택합니다.
 
+등록된 Git 저장소에는 서비스별 계정을 지정할 수 있습니다. `--repo`에는 등록한 기본 체크아웃 경로를 사용합니다. 연결 워크트리와 그 하위 디렉터리는 같은 지정을 사용합니다. 별개의 중첩 Git 저장소는 자체 계정을 선택합니다.
+
+```sh
+orca account select github work --repo /projects/team
+orca account select jira work --repo /projects/team
+orca account list github --json
+orca pr list --worktree /projects/team-review
+orca jira connection --worktree /projects/team-review
+orca linear team list --worktree /projects/team-review
+orca account select github --default --repo /projects/team
+```
+
+GitHub PR·이슈와 GitLab 명령은 선택한 워크트리의 계정을 사용합니다. Linear·Jira는 현재 디렉터리의 저장소를 확인하며, `--worktree`로 다른 등록 체크아웃을 선택할 수 있습니다. 계정 선택 순서는 저장소 지정, 서비스의 프로필 기본 계정, 표준 환경 변수 순입니다. 선택된 계정의 환경 변수가 누락되면 요청이 실패합니다. `account list`의 `repositories`에는 저장소 경로와 지정한 계정 이름이 표시됩니다. `--default --repo PATH`는 저장소 지정을 해제합니다. 사용 중인 계정을 삭제하려면 해당 지정을 먼저 해제해야 합니다. `repo remove`는 그 저장소의 모든 서비스 지정을 함께 삭제합니다.
+
 ## GitHub PR 생성, 리뷰와 병합
 
 ```sh

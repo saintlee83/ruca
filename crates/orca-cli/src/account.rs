@@ -3,7 +3,7 @@ use orca_workspace::{
     Store,
     accounts::{References, Service},
 };
-use std::io;
+use std::{io, path::PathBuf};
 
 #[derive(Subcommand)]
 pub enum Action {
@@ -29,6 +29,9 @@ pub enum Action {
         name: Option<String>,
         #[arg(long)]
         default: bool,
+        /// Bind a registered Git project's primary path. With --default, inherit the profile selection.
+        #[arg(long)]
+        repo: Option<PathBuf>,
     },
     /// Remove an unselected account from this profile.
     Remove { service: Service, name: String },
@@ -59,13 +62,18 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
             service,
             name,
             default: _,
+            repo,
         } => {
-            store.select_account(service, name.as_deref())?;
+            store.select_account_for(service, name.as_deref(), repo.as_deref())?;
             super::print(
                 json,
                 "selected",
                 &name,
-                [name.as_deref().unwrap_or("default environment")],
+                [name.as_deref().unwrap_or(if repo.is_some() {
+                    "inherit profile selection"
+                } else {
+                    "default environment"
+                })],
             )
         }
         Action::Remove { service, name } => {

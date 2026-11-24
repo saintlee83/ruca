@@ -80,7 +80,7 @@ pub fn read(path: &Path, number: u64, expected: Option<&str>) -> io::Result<Repo
         &repository_url(path)?,
         number,
         expected,
-        token()?.as_deref(),
+        token(path)?.as_deref(),
     )
 }
 

@@ -50,7 +50,7 @@ pub enum Action<'a> {
 pub fn run(path: &Path, action: Action<'_>) -> io::Result<Value> {
     action.send(
         &format!("{}/issues", repository_url(path)?),
-        token()?.as_deref(),
+        token(path)?.as_deref(),
     )
 }
 
