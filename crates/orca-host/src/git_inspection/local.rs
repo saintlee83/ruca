@@ -8,7 +8,6 @@ use crate::{
     shares::{Fault, Shares},
 };
 use anyhow::{anyhow, ensure};
-use cap_fs_ext::DirExt;
 use git2::{ObjectType, Oid, Repository, StatusOptions};
 use orca_workspace::{Store, canonical_path, index::local_files::at_risk_entries};
 use same_file::Handle;
@@ -133,15 +132,14 @@ fn child(
         .iter()
         .map(|p| identity(p))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut dir = parent.share.root.try_clone().map_err(|_| DENIED)?;
-    for part in rel {
-        dir = dir.open_dir_nofollow(part).map_err(|_| DENIED)?;
-        let id = Handle::from_file(dir.try_clone().map_err(|_| DENIED)?.into_std_file())
-            .map_err(|_| DENIED)?;
-        if blocked.contains(&id) || protected.contains(&id) {
-            return Err(DENIED);
-        }
-    }
+    let _dir =
+        orca_workspace::index::status::gitlinks::select_dir(&parent.share.root, rel, |dir| {
+            dir.try_clone()
+                .ok()
+                .and_then(|d| Handle::from_file(d.into_std_file()).ok())
+                .is_some_and(|id| !blocked.contains(&id) && !protected.contains(&id))
+        })
+        .map_err(|_| DENIED)?;
     let root = parent.share.path.join(rel);
     if canonical_path(&root).map_err(|_| DENIED)? != root {
         return Err(DENIED);

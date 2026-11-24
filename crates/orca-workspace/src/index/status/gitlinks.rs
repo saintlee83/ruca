@@ -329,12 +329,15 @@ pub fn append(
     Ok(())
 }
 
-fn select_dir(root: &Dir, rel: &Path, allowed: impl Fn(&Dir) -> bool) -> io::Result<Dir> {
+pub fn select_dir(root: &Dir, rel: &Path, allowed: impl Fn(&Dir) -> bool) -> io::Result<Dir> {
     let mut dir = root.try_clone()?;
-    for part in local_files::components(rel)? {
+    let parts = local_files::components(rel)?;
+    for (i, part) in parts.iter().enumerate() {
         dir = local_files::real_dir(&dir, part)?;
-        if !allowed(&dir) {
-            return Err(invalid("Submodule crosses a protected directory"));
+        if !allowed(&dir) || (i + 1 < parts.len() && local_files::child_root(&dir)?) {
+            return Err(invalid(
+                "Submodule crosses a protected directory or intermediate repository",
+            ));
         }
     }
     Ok(dir)
@@ -398,8 +401,21 @@ pub(super) fn owner_child(
         }
     }
     let objects = local_files::real_dir(&ad, "objects")?;
-    if objects.symlink_metadata("info/alternates").is_ok() {
-        return Err(invalid("Alternate submodule object store"));
+    match objects.symlink_metadata("info/alternates") {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        _ => return Err(invalid("Alternate submodule object store")),
+    }
+    let pack = match local_files::real_dir(&objects, "pack") {
+        Ok(d) => Some(d),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    for directory in std::iter::once(&objects).chain(pack.as_ref()) {
+        for (i, entry) in directory.entries()?.enumerate() {
+            if i >= 8192 || local_files::link(&directory.symlink_metadata(entry?.file_name())?) {
+                return Err(invalid("Unsupported submodule object directory"));
+            }
+        }
     }
     let child = Repository::open_ext(
         &work,
