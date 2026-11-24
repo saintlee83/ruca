@@ -12,7 +12,7 @@ mod link_dirs;
 pub(crate) mod pages;
 mod stat;
 pub(crate) use create::{check_root, is_create};
-pub(crate) use edit::validate_edits;
+pub(crate) use edit::{EditPermissions, validate_edits};
 use edit::{disk_signature, git_admin, replace, valid_edit_name};
 pub(crate) use git_diff::read_diff_file;
 
@@ -35,7 +35,7 @@ const BINARY: Fault = ("binary_file", "Expected a UTF-8 text file");
 
 pub(crate) enum Access<'a> {
     Read,
-    Edit,
+    Edit(&'a EditPermissions),
     Create(&'a [Handle]),
     Directory(&'a pages::Connection, &'a str, &'a SearchGrants),
 }
@@ -75,9 +75,10 @@ impl Shares {
         }
         let write = matches!(method, "files.write" | "files.writeIfUnchanged");
         let creating = is_create(method);
-        let editable = matches!(access, Access::Edit);
+        let editable = matches!(access, Access::Edit(_));
         let protected = match access {
             Access::Create(dirs) => dirs,
+            Access::Edit(edit) => &edit.protected,
             Access::Directory(.., grants) if follow => &grants.protected,
             _ => &[],
         };
@@ -100,7 +101,7 @@ impl Shares {
         let enter = |parent: &Dir, name: &str, blocked: &[Handle]| -> Result<Dir, Fault> {
             let child = parent.open_dir_nofollow(name).map_err(|_| UNREADABLE)?;
             #[cfg(windows)]
-            if creating || matches!(access, Access::Directory(..)) {
+            if creating || editable || matches!(access, Access::Directory(..)) {
                 create::reject_reparse(&child)?;
             }
             check_child(&child, blocked, protected)?;
@@ -123,14 +124,32 @@ impl Shares {
                 parent(path, &nested()?)
             });
         }
+        if editable {
+            create::check_root(share)?;
+        }
         let mut dir = parent(parents, &blocked)?;
         if write {
-            return replace(&dir, leaf, params, || {
-                if dir_id(&parent(parents, &nested()?)?)? != dir_id(&dir)? {
-                    return Err(DENIED);
-                }
-                Ok(())
-            });
+            let Access::Edit(permissions) = access else {
+                return Err(DENIED);
+            };
+            return replace(
+                &dir,
+                leaf,
+                params,
+                || {
+                    create::check_root(share)?;
+                    if dir_id(&parent(parents, &nested()?)?)? != dir_id(&dir)? {
+                        return Err(DENIED);
+                    }
+                    Ok(())
+                },
+                || {
+                    if method != "files.writeIfUnchanged" {
+                        return Err(DENIED);
+                    }
+                    permissions.can_restore(store, share)
+                },
+            );
         }
         if let Access::Directory(connection, request_id, grants) = access {
             create::check_root(share)?;
@@ -181,25 +200,14 @@ impl Shares {
         if !meta.is_file() || method != "files.read" {
             return Err(INVALID);
         }
-        if std::path::Path::new(leaf)
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|ext| {
-                [
-                    "avif", "bmp", "gif", "heic", "ico", "jpeg", "jpg", "mov", "mp3", "mp4", "pdf",
-                    "png", "webp", "zip",
-                ]
-                .iter()
-                .any(|e| ext.eq_ignore_ascii_case(e))
-            })
-        {
+        let file = single_regular(&dir, leaf, false)?;
+        if binary_extension(leaf) {
             return Err(BINARY);
         }
-        let file = regular(&dir, leaf, false)?;
         let bytes = bounded_bytes(file, MAX_BYTES)?;
         let truncated = bytes.len() > MAX_BYTES;
         let prefix = &bytes[..bytes.len().min(MAX_BYTES)];
-        if prefix.contains(&0) || binary_extension(leaf) {
+        if prefix.contains(&0) {
             return Err(BINARY);
         }
         let content = match std::str::from_utf8(prefix) {
@@ -290,6 +298,21 @@ fn regular(dir: &Dir, name: &str, writable: bool) -> Result<File, Fault> {
     }
     Ok(file)
 }
+/// A content grant must not read through another name for a protected file.
+fn single_regular(dir: &Dir, name: &str, writable: bool) -> Result<File, Fault> {
+    use cap_fs_ext::MetadataExt;
+    let file = regular(dir, name, writable)?;
+    let meta = file.metadata().map_err(|_| UNREADABLE)?;
+    #[cfg(windows)]
+    if cap_std::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+        return Err(DENIED);
+    }
+    if meta.nlink() != 1 {
+        return Err(DENIED);
+    }
+    Ok(file)
+}
+
 fn bounded_bytes(file: impl Read, max: usize) -> Result<Vec<u8>, Fault> {
     let mut bytes = Vec::new();
     file.take(max as u64 + 1)

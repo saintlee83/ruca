@@ -907,6 +907,9 @@ enum Action {
         /// diskSignature from read-file.
         #[arg(long)]
         expected_signature: String,
+        /// Restore a missing file when this worktree also has a create grant.
+        #[arg(long)]
+        allow_missing: bool,
         /// Local UTF-8 input file (up to 128 KiB). Use - for stdin with --pairing-file.
         #[arg(long)]
         input: PathBuf,
@@ -1797,14 +1800,23 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             path,
             expected_signature,
+            allow_missing,
             input,
         } => {
             let content = read_edit_text(&input, pairing_stdin, 128 * 1024)?;
-            RuntimeRequest::File {
-                operation: FileOperation::WriteIfUnchanged {
+            let operation = if allow_missing {
+                FileOperation::WriteOrRestoreIfUnchanged {
                     content,
                     expected_signature,
-                },
+                }
+            } else {
+                FileOperation::WriteIfUnchanged {
+                    content,
+                    expected_signature,
+                }
+            };
+            RuntimeRequest::File {
+                operation,
                 worktree,
                 relative_path: path,
             }

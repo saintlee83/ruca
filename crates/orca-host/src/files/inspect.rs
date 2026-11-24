@@ -2,11 +2,11 @@
 //! directory opened at grant time; queries recheck the catalog before returning any result.
 use super::{
     DENIED, Fault, INVALID, MAX_BYTES, UNREADABLE, check_child, create, dir_id, git_admin,
-    private_stage, regular, valid_edit_name, validate_edits,
+    private_stage, valid_edit_name, validate_edits,
 };
 use crate::shares::{Share, Shares};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use cap_fs_ext::{DirExt, MetadataExt};
+use cap_fs_ext::DirExt;
 use cap_std::fs::{Dir, File};
 use orca_workspace::Store;
 use same_file::Handle;
@@ -158,18 +158,8 @@ impl Scope<'_> {
     }
 }
 
-/// A content grant must not read through another name for a protected file.
 fn single_file(dir: &Dir, name: &str) -> Result<File, Fault> {
-    let file = regular(dir, name, false)?;
-    let meta = file.metadata().map_err(|_| UNREADABLE)?;
-    #[cfg(windows)]
-    if cap_std::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
-        return Err(DENIED);
-    }
-    if meta.nlink() != 1 {
-        return Err(DENIED);
-    }
-    Ok(file)
+    super::single_regular(dir, name, false)
 }
 
 fn chunk(scope: &Scope<'_>, params: &Value) -> Result<Value, Fault> {

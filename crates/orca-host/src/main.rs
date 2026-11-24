@@ -399,6 +399,7 @@ struct Host {
     git_index: git_inspection::Grants,
     git_index_protected: Vec<same_file::Handle>,
     edits: shares::Shares,
+    edit_permissions: files::EditPermissions,
     creates: shares::Shares,
     uploads: shares::Shares,
     upload_protected: Vec<same_file::Handle>,
@@ -1245,7 +1246,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                                 &worker.search_grants,
                             )
                         } else if editable {
-                            files::Access::Edit
+                            files::Access::Edit(&worker.edit_permissions)
                         } else {
                             files::Access::Read
                         },
@@ -1829,7 +1830,7 @@ async fn serve_host(
     let index_shares = shares::Shares::open(&store, &args.edit_git_index)?;
     let git_index_protected = files::validate_edits(&index_shares.0, &store, credentials)?;
     let git_index = git_inspection::Grants::from_shares(&store, index_shares)?;
-    files::validate_edits(&edits.0, &store, credentials)?;
+    let edit_permissions = files::EditPermissions::open(&store, &edits, &creates, credentials)?;
     let upload_protected = files::validate_edits(&uploads.0, &store, credentials)?;
     let transfer_protected = files::validate_edits(&transfers.0, &store, credentials)?;
     let create_protected = files::validate_edits(&creates.0, &store, credentials)?;
@@ -1940,6 +1941,7 @@ async fn serve_host(
         git_index,
         git_index_protected,
         edits,
+        edit_permissions,
         creates,
         uploads,
         upload_protected,

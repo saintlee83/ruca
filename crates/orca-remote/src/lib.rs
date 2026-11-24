@@ -710,6 +710,10 @@ pub enum FileOperation {
         content: String,
         expected_signature: String,
     },
+    WriteOrRestoreIfUnchanged {
+        content: String,
+        expected_signature: String,
+    },
 }
 
 impl From<Query> for RuntimeRequest {
@@ -1223,6 +1227,8 @@ impl RuntimeRequest {
                 worktree,
                 relative_path,
             } => {
+                let allow_missing =
+                    matches!(&operation, FileOperation::WriteOrRestoreIfUnchanged { .. });
                 let classify = matches!(&operation, FileOperation::ReadDirWithLinkTypes { .. });
                 let mut params =
                     serde_json::json!({"worktree":worktree,"relativePath":relative_path});
@@ -1338,9 +1344,16 @@ impl RuntimeRequest {
                     FileOperation::WriteIfUnchanged {
                         content,
                         expected_signature,
+                    }
+                    | FileOperation::WriteOrRestoreIfUnchanged {
+                        content,
+                        expected_signature,
                     } => {
                         params["content"] = content.into();
                         params["diskPrecondition"] = serde_json::json!({"expectedSignature":expected_signature,"requireLosslessUtf8":true});
+                        if allow_missing {
+                            params["diskPrecondition"]["allowMissing"] = true.into();
+                        }
                         "files.writeIfUnchanged"
                     }
                     FileOperation::ReadDir { limit, after }

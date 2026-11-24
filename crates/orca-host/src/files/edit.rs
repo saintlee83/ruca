@@ -1,15 +1,64 @@
 use super::{
     BINARY, DENIED, Fault, INVALID, MAX_EDIT_BYTES, UNREADABLE, binary_extension, bounded_bytes,
-    regular, safe_component,
+    safe_component,
 };
 use cap_std::fs::Dir;
-use orca_workspace::{Store, canonical_path};
+use orca_workspace::{Project, Store, canonical_path};
 use same_file::Handle;
 use serde_json::{Value, json};
 use std::{
     io::{Seek, Write},
     path::Path,
 };
+
+/// A missing file may only be restored where the owner separately allowed creation and editing.
+pub(crate) struct EditPermissions {
+    pub(super) protected: Vec<Handle>,
+    recreations: std::collections::HashMap<String, (Project, String)>,
+}
+
+impl EditPermissions {
+    pub fn open(
+        store: &Store,
+        edits: &crate::shares::Shares,
+        creates: &crate::shares::Shares,
+        credentials: &[Option<&Path>],
+    ) -> anyhow::Result<Self> {
+        let protected = validate_edits(&edits.0, store, credentials)?;
+        let mut recreations = std::collections::HashMap::new();
+        for edit in &edits.0 {
+            if let Some(create) = creates.0.iter().find(|c| c.id == edit.id) {
+                let same_root = super::dir_id(&edit.root)
+                    .ok()
+                    .zip(super::dir_id(&create.root).ok())
+                    .is_some_and(|(a, b)| a == b);
+                anyhow::ensure!(
+                    same_root,
+                    "Create and edit grants must identify the same directory"
+                );
+                let project = store.get(&edit.project)?;
+                let registration = store.grant_repo_settings(&project)?;
+                recreations.insert(edit.id.clone(), (project, registration));
+            }
+        }
+        Ok(Self {
+            protected,
+            recreations,
+        })
+    }
+
+    pub fn can_restore(&self, store: &Store, share: &crate::shares::Share) -> Result<(), Fault> {
+        let (project, registration) = self.recreations.get(&share.id).ok_or(DENIED)?;
+        if store
+            .repo_settings_grant_active(project, registration)
+            .map_err(|_| DENIED)?
+        {
+            Ok(())
+        } else {
+            Err(DENIED)
+        }
+    }
+}
 
 /// Compare directories by handle so alternate casing and short names do not change containment.
 fn within(path: &Path, root: &Handle) -> anyhow::Result<bool> {
@@ -143,6 +192,7 @@ pub(super) fn replace(
     name: &str,
     params: &Value,
     recheck: impl Fn() -> Result<(), Fault>,
+    authorize_restore: impl Fn() -> Result<(), Fault>,
 ) -> Result<Value, Fault> {
     let content = params["content"].as_str().ok_or(INVALID)?;
     let pre = params["diskPrecondition"].as_object().ok_or(INVALID)?;
@@ -167,12 +217,36 @@ pub(super) fn replace(
         return Err(INVALID);
     }
     match dir.symlink_metadata(name) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(conflict("missing")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if pre.get("allowMissing").and_then(Value::as_bool) != Some(true) {
+                return Ok(conflict("missing"));
+            }
+            authorize_restore()?;
+            recheck()?;
+            // Publish the fully written inode only if the basename is still absent.
+            let published = super::create::publish(
+                dir,
+                name,
+                |mut f| f.write_all(content.as_bytes()),
+                || {
+                    authorize_restore()?;
+                    recheck()
+                },
+            );
+            return match published {
+                Ok(()) => {
+                    recheck()?;
+                    Ok(json!({"ok":true}))
+                }
+                Err(("already_exists", _)) => Ok(conflict("changed")),
+                Err(error) => Err(error),
+            };
+        }
         Err(_) => return Err(UNREADABLE),
         _ => (),
     }
-    let current =
-        Handle::from_file(regular(dir, name, true)?.into_std()).map_err(|_| UNREADABLE)?;
+    let current = Handle::from_file(super::single_regular(dir, name, true)?.into_std())
+        .map_err(|_| UNREADABLE)?;
     let mut file = current.as_file();
     let locked = file.try_lock();
     if let Err(e) = locked {
@@ -183,7 +257,7 @@ pub(super) fn replace(
     }
     let check_name = || -> Result<bool, Fault> {
         recheck()?;
-        let now = regular(dir, name, false)?;
+        let now = super::single_regular(dir, name, false)?;
         Ok(Handle::from_file(now.into_std()).map_err(|_| UNREADABLE)? == current)
     };
     let bytes = bounded_bytes(&mut file, MAX_EDIT_BYTES)?;
@@ -265,6 +339,26 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn guarded_restore_never_overwrites_a_file_created_during_staging() -> anyhow::Result<()> {
+        let tmp = tempdir()?;
+        let dir = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
+        let req = json!({"content":"candidate","diskPrecondition":{"expectedSignature":disk_signature("old"),"allowMissing":true}});
+        let checks = std::cell::Cell::new(0);
+        let current = || {
+            checks.set(checks.get() + 1);
+            if checks.get() == 2 {
+                dir.write("race", "external winner").map_err(|_| DENIED)?;
+            }
+            Ok(())
+        };
+        let reply = replace(&dir, "race", &req, current, || Ok(())).unwrap();
+        assert_eq!(reply, conflict("changed"));
+        assert_eq!(dir.read("race")?, b"external winner");
+        assert_eq!(dir.entries()?.count(), 1);
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn stale_parent_leaves_both_files_intact() -> anyhow::Result<()> {
@@ -276,7 +370,13 @@ mod tests {
         let dir = Dir::open_ambient_dir(&parent, cap_std::ambient_authority())?;
         let save = json!({"content":"new","diskPrecondition":{"expectedSignature":disk_signature("before")}});
         assert_eq!(
-            replace(&dir, "file", &json!({"content":"new"}), || Ok(())),
+            replace(
+                &dir,
+                "file",
+                &json!({"content":"new"}),
+                || Ok(()),
+                || Err(DENIED)
+            ),
             Err(INVALID)
         );
         let reparsed = || {
@@ -291,7 +391,10 @@ mod tests {
             Ok(())
         };
         {
-            assert_eq!(replace(&dir, "file", &save, reparsed), Err(DENIED));
+            assert_eq!(
+                replace(&dir, "file", &save, reparsed, || Err(DENIED)),
+                Err(DENIED)
+            );
             assert_eq!(fs::read_to_string(moved.join("file"))?, "before");
             assert_eq!(fs::read_to_string(parent.join("file"))?, "private");
         }
