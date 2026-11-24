@@ -2,13 +2,19 @@ use std::{fs, io, path::Path};
 
 #[cfg(unix)]
 pub fn directory(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::os::unix::fs::DirBuilderExt;
     let result = fs::DirBuilder::new().mode(0o700).create(path);
     if let Err(e) = result
         && e.kind() != io::ErrorKind::AlreadyExists
     {
         return Err(e);
     }
+    existing_directory(path)
+}
+
+#[cfg(unix)]
+pub fn existing_directory(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
     let meta = path.symlink_metadata()?;
     if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
         return Err(io::Error::new(
@@ -119,7 +125,7 @@ mod tests {
 }
 
 #[cfg(windows)]
-pub use win::directory;
+pub use win::{directory, existing_directory};
 
 #[cfg(windows)]
 mod win {
@@ -282,6 +288,12 @@ mod win {
     }
 
     pub fn directory(path: &Path) -> io::Result<()> {
+        verify_private_directory(path, true)
+    }
+    pub fn existing_directory(path: &Path) -> io::Result<()> {
+        verify_private_directory(path, false)
+    }
+    fn verify_private_directory(path: &Path, create: bool) -> io::Result<()> {
         let sid = current_sid()?;
         let sddl: Vec<u16> = format!("O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)\0")
             .encode_utf16()
@@ -305,7 +317,7 @@ mod win {
                 lpSecurityDescriptor: descriptor,
                 bInheritHandle: 0,
             };
-            if CreateDirectoryW(wide.as_ptr(), &attrs) == 0 {
+            if create && CreateDirectoryW(wide.as_ptr(), &attrs) == 0 {
                 let err = io::Error::last_os_error();
                 if err.kind() != io::ErrorKind::AlreadyExists {
                     return Err(err);

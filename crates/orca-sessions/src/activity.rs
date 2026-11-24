@@ -69,13 +69,14 @@ pub fn workspaces(profile: &Path, dirs: &[(&Path, &File)]) -> io::Result<Vec<Act
     if dirs.is_empty() || !profile.join("sessions").try_exists()? {
         return Ok(rows);
     }
-    let store = Store::at(profile)?;
-    let chat_path = store.root.join("chats.sqlite3");
+    let root = profile.join("sessions");
+    private::existing_directory(&root)?;
+    let chat_path = root.join("chats.sqlite3");
     let chats = chat_path
         .try_exists()?
         .then(|| read_only(&chat_path))
         .transpose()?;
-    for entry in store.root.read_dir()? {
+    for entry in root.read_dir()? {
         let entry = entry?;
         let Some(id) = entry
             .file_name()
@@ -85,7 +86,7 @@ pub fn workspaces(profile: &Path, dirs: &[(&Path, &File)]) -> io::Result<Vec<Act
             continue;
         };
         let directory = entry.path();
-        private::directory(&directory)?;
+        private::existing_directory(&directory)?;
         let session = Session {
             id,
             db: read_only(&directory.join("session.sqlite3"))?,
