@@ -185,7 +185,7 @@ fn child(
 }
 
 impl Grants {
-    pub(super) fn allow_submodules(
+    pub(crate) fn allow_submodules(
         &mut self,
         store: &Store,
         selected: &[PathBuf],

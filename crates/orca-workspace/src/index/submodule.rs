@@ -12,6 +12,10 @@ use std::{
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    added: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    removed: Option<u64>,
     status: &'static str,
     area: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -20,12 +24,20 @@ pub struct Entry {
     conflict_kind: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     conflict_status: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conflict_status_source: Option<&'static str>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub entries: Vec<Entry>,
     conflict_operation: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    head: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upstream_status: Option<serde_json::Value>,
     did_hit_limit: bool,
     status_length: usize,
 }
@@ -40,11 +52,14 @@ fn row(path: &str, code: u8, area: &'static str, old: Option<&str>) -> Entry {
     };
     Entry {
         path: path.into(),
+        added: None,
+        removed: None,
         status,
         area,
         old_path: old.map(str::to_owned),
         conflict_kind: None,
         conflict_status: None,
+        conflict_status_source: None,
     }
 }
 fn listing(path: &Path, args: &[&str]) -> io::Result<(String, bool)> {
@@ -116,7 +131,7 @@ pub fn status(worktree: &Path, relative: &Path, staged: bool) -> io::Result<Stat
     let (from, to) = if staged {
         (committed, cached)
     } else {
-        (cached.or(committed), head)
+        (cached.or(committed), head.clone())
     };
     let mut entries = Vec::new();
     let mut truncated = false;
@@ -130,6 +145,7 @@ pub fn status(worktree: &Path, relative: &Path, staged: bool) -> io::Result<Stat
                 "--no-ext-diff",
                 "--no-textconv",
                 "--find-renames",
+                "--find-copies",
                 "--name-status",
                 "-z",
                 &a,
@@ -148,6 +164,47 @@ pub fn status(worktree: &Path, relative: &Path, staged: bool) -> io::Result<Stat
                 (first, None)
             };
             entries.push(row(path, code, "unstaged", old));
+        }
+        let (stats, cut) = listing(
+            &sub,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--find-renames",
+                "--find-copies",
+                "--numstat",
+                "-z",
+                &a,
+                &b,
+                "--",
+            ],
+        )?;
+        truncated |= cut;
+        let mut fields = stats.split_terminator('\0');
+        let mut by_path = entries
+            .iter_mut()
+            .map(|r| (r.path.clone(), r))
+            .collect::<std::collections::HashMap<_, _>>();
+        while let Some(record) = fields.next() {
+            let mut parts = record.splitn(3, '\t');
+            let (Some(add), Some(remove), Some(mut name)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                break;
+            };
+            if name.is_empty() {
+                let (Some(_old), Some(new)) = (fields.next(), fields.next()) else {
+                    break;
+                };
+                name = new;
+            }
+            if let (Some(entry), Ok(a), Ok(d)) =
+                (by_path.get_mut(name), add.parse(), remove.parse())
+            {
+                entry.added = Some(a);
+                entry.removed = Some(d);
+            }
         }
     }
     if !staged {
@@ -197,6 +254,7 @@ pub fn status(worktree: &Path, relative: &Path, staged: bool) -> io::Result<Stat
                 let mut r = row(path, b'M', "unstaged", None);
                 r.conflict_kind = Some(kind);
                 r.conflict_status = Some("unresolved");
+                r.conflict_status_source = Some("git");
                 entries.push(r);
             } else if x == b'?' {
                 entries.push(row(path, x, "untracked", None));
@@ -226,7 +284,45 @@ pub fn status(worktree: &Path, relative: &Path, staged: bool) -> io::Result<Stat
     let count = entries.len() + usize::from(truncated);
     truncated |= entries.len() > 2000;
     entries.truncate(2000);
+    let (head, branch, upstream_status) = if staged {
+        (None, None, None)
+    } else {
+        let branch = lines(&sub, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok();
+        let upstream = lines(
+            &sub,
+            &[
+                "rev-parse",
+                "--abbrev-ref",
+                "--symbolic-full-name",
+                "@{upstream}",
+            ],
+        )
+        .ok();
+        let status = match (head.as_deref(), upstream) {
+            (Some(head), Some(name)) => {
+                let counts = lines(
+                    &sub,
+                    &[
+                        "rev-list",
+                        "--left-right",
+                        "--count",
+                        &format!("{head}...@{{upstream}}"),
+                        "--",
+                    ],
+                )?;
+                let (a, b) = counts
+                    .split_once('\t')
+                    .ok_or_else(|| invalid("Invalid upstream counts"))?;
+                serde_json::json!({"hasUpstream":true,"upstreamName":name,"ahead":a.parse::<u64>().map_err(|_| invalid("Invalid upstream count"))?,"behind":b.parse::<u64>().map_err(|_| invalid("Invalid upstream count"))?})
+            }
+            _ => serde_json::json!({"hasUpstream":false,"ahead":0,"behind":0}),
+        };
+        (head, branch, Some(status))
+    };
     Ok(Status {
+        head,
+        branch,
+        upstream_status,
         entries,
         conflict_operation: operation,
         did_hit_limit: truncated,
