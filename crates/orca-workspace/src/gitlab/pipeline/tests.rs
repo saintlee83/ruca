@@ -26,6 +26,8 @@ fn step(path: &str, value: Value) -> Step {
 fn fixture(steps: Vec<Step>, expected: Option<&str>) -> io::Result<Value> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
+    // Keep the port bound until the wakeup connection can no longer reach a different fixture.
+    let _binding = listener.try_clone()?;
     let api = GitLab {
         instance: crate::gitlab::instance_origin("gitlab.com").unwrap(),
         client: api::client()?,

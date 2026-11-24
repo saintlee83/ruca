@@ -28,6 +28,8 @@ pub(crate) type Reply = (u16, Vec<(String, String)>, Vec<u8>);
 pub(crate) fn serve_raw<T>(steps: Vec<Reply>, call: impl FnOnce(&str) -> T) -> (T, Vec<Request>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
+    // Keep the port bound until the wakeup connection can no longer reach a different fixture.
+    let _binding = listener.try_clone().unwrap();
     let server = thread::spawn(move || {
         let mut requests = Vec::new();
         for (status, response_headers, reply) in steps {
