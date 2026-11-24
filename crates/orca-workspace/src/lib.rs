@@ -8,6 +8,7 @@ pub mod cleanup_policy;
 pub mod composio;
 pub mod diagnostics;
 mod environments;
+pub mod file_import;
 pub mod file_metadata;
 pub mod folders;
 pub mod jira;

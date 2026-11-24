@@ -1,0 +1,165 @@
+//! Keep unpublished data in an owner-private reserved sibling. Cleanup touches only entries we created.
+use super::{Id, PAYLOAD, PREFIX, child_dir, id, invalid, publish, redirected};
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::fs::{Dir, DirBuilder, File, OpenOptions};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+struct Created {
+    path: PathBuf,
+    id: Id,
+    dir: bool,
+}
+pub(super) struct Stage<'a> {
+    parent: &'a Dir,
+    name: String,
+    dir: Dir,
+    created: Vec<Created>,
+}
+impl<'a> Stage<'a> {
+    pub fn new(parent: &'a Dir) -> io::Result<Self> {
+        let name = format!("{PREFIX}{}", uuid::Uuid::new_v4());
+        #[cfg(unix)]
+        let builder = {
+            use cap_std::fs::DirBuilderExt;
+            let mut b = DirBuilder::new();
+            b.mode(0o700);
+            b
+        };
+        #[cfg(not(unix))]
+        let builder = DirBuilder::new();
+        parent.create_dir_with(&name, &builder)?;
+        let dir = child_dir(parent, name.as_ref())?;
+        #[cfg(unix)]
+        {
+            use cap_std::fs::MetadataExt;
+            let meta = dir.dir_metadata()?;
+            if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+                return Err(invalid("Import staging directory is not private"));
+            }
+        }
+        Ok(Self {
+            parent,
+            name,
+            dir,
+            created: Vec::new(),
+        })
+    }
+    fn inside(&self, path: &Path) -> io::Result<Dir> {
+        let mut d = self.dir.try_clone()?;
+        for part in path {
+            d = child_dir(&d, part)?;
+        }
+        Ok(d)
+    }
+    fn stored(path: &Path) -> PathBuf {
+        if path.as_os_str().is_empty() {
+            PathBuf::from(PAYLOAD)
+        } else {
+            Path::new(PAYLOAD).join(path)
+        }
+    }
+    pub fn folder(&mut self, path: &Path) -> io::Result<()> {
+        let path = Self::stored(path);
+        let parent = self.inside(path.parent().unwrap())?;
+        let name = path.file_name().unwrap();
+        parent.create_dir(name)?;
+        let key = id(&child_dir(&parent, name)?.dir_metadata()?);
+        self.created.push(Created {
+            path,
+            id: key,
+            dir: true,
+        });
+        Ok(())
+    }
+    pub fn file(&mut self, path: &Path) -> io::Result<File> {
+        let path = Self::stored(path);
+        let parent = self.inside(path.parent().unwrap())?;
+        let mut options = OpenOptions::new();
+        options
+            .write(true)
+            .create_new(true)
+            .follow(FollowSymlinks::No);
+        let f = parent.open_with(path.file_name().unwrap(), &options)?;
+        self.created.push(Created {
+            path,
+            id: id(&f.metadata()?),
+            dir: false,
+        });
+        Ok(f)
+    }
+    fn is_ours(&self) -> io::Result<bool> {
+        Ok(id(&self.dir.dir_metadata()?)
+            == id(&child_dir(self.parent, self.name.as_ref())?.dir_metadata()?))
+    }
+    pub fn publish_source(&self) -> io::Result<std::fs::File> {
+        let source = self
+            .created
+            .first()
+            .ok_or_else(|| invalid("Missing import payload"))?;
+        let mut opts = OpenOptions::new();
+        opts.read(true).follow(FollowSymlinks::No);
+        #[cfg(windows)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            use windows_sys::Win32::{
+                Foundation::GENERIC_READ,
+                Storage::FileSystem::{DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ},
+            };
+            opts.access_mode(GENERIC_READ | DELETE)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        let f = self.dir.open_with(PAYLOAD, &opts)?;
+        let m = f.metadata()?;
+        if redirected(&m) || id(&m) != source.id || !self.is_ours()? {
+            return Err(invalid("Import staging directory changed"));
+        }
+        Ok(f.into_std())
+    }
+    pub fn commit(&mut self, source: &std::fs::File, dest: &Dir, name: &str) -> io::Result<()> {
+        publish::move_new(source, &self.dir, PAYLOAD, dest, name)?;
+        self.created.clear();
+        Ok(())
+    }
+}
+impl Drop for Stage<'_> {
+    fn drop(&mut self) {
+        if !self.is_ours().unwrap_or(false) {
+            return;
+        }
+        for entry in self.created.iter().rev() {
+            let Ok(parent) = self.inside(entry.path.parent().unwrap()) else {
+                continue;
+            };
+            let name = entry.path.file_name().unwrap();
+            if entry.dir {
+                if child_dir(&parent, name)
+                    .and_then(|d| d.dir_metadata())
+                    .is_ok_and(|m| id(&m) == entry.id)
+                {
+                    let _ = parent.remove_dir(name);
+                }
+            } else {
+                let mut opts = OpenOptions::new();
+                opts.read(true).follow(FollowSymlinks::No);
+                #[cfg(unix)]
+                {
+                    use cap_fs_ext::OpenOptionsSyncExt;
+                    opts.nonblock(true);
+                }
+                if parent
+                    .open_with(name, &opts)
+                    .and_then(|f| f.metadata())
+                    .is_ok_and(|m| m.is_file() && !redirected(&m) && id(&m) == entry.id)
+                {
+                    let _ = parent.remove_file(name);
+                }
+            }
+        }
+        if self.is_ours().unwrap_or(false) {
+            let _ = self.dir.try_clone().and_then(Dir::remove_open_dir);
+        }
+    }
+}

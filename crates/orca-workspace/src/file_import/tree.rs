@@ -1,0 +1,151 @@
+use super::{
+    Bounds, CopyResult, Id, Problem, changed, child_dir, id, name_ok, redirected, stage::Stage,
+};
+use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
+use cap_std::fs::{Dir, OpenOptions};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+const MAX_ENTRIES: usize = 4096;
+const MAX_BYTES: u64 = 512 * 1024 * 1024;
+#[derive(PartialEq, Eq)]
+pub(super) struct Stamp {
+    pub id: Id,
+    pub directory: bool,
+    modified: SystemTime,
+    bytes: [u8; 32],
+}
+pub(super) type Tree = BTreeMap<PathBuf, Stamp>;
+pub(super) fn scan(
+    parent: &Dir,
+    name: &OsStr,
+    bounds: &Bounds,
+    stage: Option<&mut Stage<'_>>,
+) -> CopyResult<Tree> {
+    let mut walk = Walk {
+        bounds,
+        stage,
+        tree: Tree::new(),
+        bytes: 0,
+    };
+    walk.entry(parent, name, Path::new(""), 0)?;
+    Ok(walk.tree)
+}
+struct Walk<'a, 'b> {
+    bounds: &'a Bounds,
+    stage: Option<&'a mut Stage<'b>>,
+    tree: Tree,
+    bytes: u64,
+}
+impl Walk<'_, '_> {
+    fn entry(&mut self, parent: &Dir, name: &OsStr, path: &Path, depth: usize) -> CopyResult<()> {
+        if depth > 64
+            || path.as_os_str().as_encoded_bytes().len() > 4096
+            || self.tree.len() >= MAX_ENTRIES
+        {
+            return Err(io::Error::other("Import exceeds the item, path or depth limit").into());
+        }
+        let original = parent.symlink_metadata(name)?;
+        if redirected(&original) {
+            return Err(Problem::Skip("symlink"));
+        }
+        if !name_ok(name) {
+            return Err(Problem::Skip("unsupported"));
+        }
+        if original.is_dir() {
+            let dir = child_dir(parent, name)?;
+            self.bounds.dir(&dir)?;
+            let m = dir.dir_metadata()?;
+            let key = id(&m);
+            if self.tree.values().any(|n| n.directory && n.id == key) {
+                return Err(Problem::Skip("unsupported"));
+            }
+            self.tree.insert(
+                path.to_owned(),
+                Stamp {
+                    id: key,
+                    directory: true,
+                    modified: m.modified()?.into_std(),
+                    bytes: [0; 32],
+                },
+            );
+            if let Some(out) = self.stage.as_deref_mut() {
+                out.folder(path)?;
+            }
+            let mut children = Vec::new();
+            for e in dir.entries()? {
+                if children.len() >= MAX_ENTRIES - self.tree.len() {
+                    return Err(io::Error::other("Directory exceeds the import entry limit").into());
+                }
+                children.push(e?.file_name());
+            }
+            children.sort_unstable();
+            for n in children {
+                self.entry(&dir, &n, &path.join(&n), depth + 1)?;
+            }
+            if id(&child_dir(parent, name)?.dir_metadata()?) != key
+                || dir.dir_metadata()?.modified()? != m.modified()?
+            {
+                return Err(changed());
+            }
+        } else if original.is_file() {
+            let mut opts = OpenOptions::new();
+            opts.read(true).follow(FollowSymlinks::No);
+            #[cfg(unix)]
+            {
+                use cap_fs_ext::OpenOptionsSyncExt;
+                opts.nonblock(true);
+            }
+            let mut file = parent.open_with(name, &opts)?;
+            let m = file.metadata()?;
+            if redirected(&m) || !m.is_file() || m.nlink() != 1 {
+                return Err(Problem::Skip("unsupported"));
+            }
+            if m.len() > MAX_BYTES - self.bytes {
+                return Err(io::Error::other("An import source exceeds 512 MiB").into());
+            }
+            self.bytes += m.len();
+            let mut dest = self
+                .stage
+                .as_deref_mut()
+                .map(|s| s.file(path))
+                .transpose()?;
+            let mut hash = Sha256::new();
+            let mut buffer = [0; 32 * 1024];
+            let mut remaining = m.len();
+            while remaining > 0 {
+                let n = remaining.min(buffer.len() as u64) as usize;
+                file.read_exact(&mut buffer[..n])?;
+                hash.update(&buffer[..n]);
+                if let Some(f) = &mut dest {
+                    f.write_all(&buffer[..n])?;
+                }
+                remaining -= n as u64;
+            }
+            if let Some(f) = dest {
+                f.sync_all()?;
+            }
+            let after = file.metadata()?;
+            if after.len() != m.len() || after.modified()? != m.modified()? || after.nlink() != 1 {
+                return Err(changed());
+            }
+            self.tree.insert(
+                path.to_owned(),
+                Stamp {
+                    id: id(&m),
+                    directory: false,
+                    modified: m.modified()?.into_std(),
+                    bytes: hash.finalize().into(),
+                },
+            );
+        } else {
+            return Err(Problem::Skip("unsupported"));
+        }
+        Ok(())
+    }
+}

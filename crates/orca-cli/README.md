@@ -618,3 +618,18 @@ Bitbucket Cloud 계정은 `ruca account set bitbucket work --token-env WORK_BITB
 Gitea를 사용할 때 `WORK_GITEA_SITE`에 직접 접속할 HTTPS 웹 루트를 지정합니다. 사이트의 포트와 설치 하위 경로도 포함할 수 있습니다. `ruca account set gitea work --site-env WORK_GITEA_SITE --token-env WORK_GITEA_PAT`와 `ruca account select gitea work --repo /path/to/project`를 실행한 뒤, 해당 체크아웃에서 `ruca review for-branch`, `ruca review eligibility`, `ruca review create --base main --head feature --title '제목'`을 사용합니다. PAT는 선택한 사이트의 `/api/v1` 요청에만 `Authorization: token` 방식으로 전달합니다. [Gitea 인증과 페이지 처리](https://docs.gitea.com/development/api-usage/)
 
 Azure DevOps는 `AZURE_SITE`에 조직 또는 Server 컬렉션의 HTTPS 루트를 설정합니다(예시 `https://dev.azure.com/acme`, `https://server.example/tfs/DefaultCollection`). `ruca account set azure-devops work --site-env AZURE_SITE --token-env AZURE_PAT` 뒤 `ruca account select azure-devops work --repo /path/to/project`로 저장소에 연결합니다. OAuth 액세스 토큰이면 등록할 때 `--azure-bearer`를 추가합니다. 등록된 체크아웃에서 `ruca review for-branch`, `ruca review eligibility`, `ruca review create --base main --head feature --title '제목' --draft`를 사용할 수 있습니다. API 읽기를 통해 버전 7.1·6.1·5.1 및 preview 표기를 협상합니다. [Azure DevOps PR API](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/create?view=azure-devops-rest-7.1)
+
+### Import local files or folders
+
+Select an active registered checkout and an existing destination directory within it. Repeat `--source` in drop order for each local file or directory. External sources are selected on the machine running this owner command.
+
+```sh
+ruca --json files import --worktree /projects/demo --dest assets \
+  --source /home/me/Downloads/mockups --source /home/me/Downloads/brief.pdf
+```
+
+The result contains a `results` array with one entry per source. Imported entries contain `sourcePath`, `destPath`, `kind` and `renamed`. Skipped or failed entries identify the source and reason, and later items still run. A name collision selects the first free sibling, for example `brief copy.pdf`, then `brief copy 2.pdf`. Directories keep their regular contents, nested structure, Unicode names and empty subdirectories. Each item is published with one exclusive rename after a second content and directory check. A changed source or an existing competing destination never overwrites its original.
+
+The local importer accepts up to 256 explicitly selected paths, with at most 4,096 entries, 64 nested levels and 512 MiB per source. Symlinks, hard-linked files, devices, Git administrative directories, protected import stages and other registered projects are excluded. A rejected subtree produces no visible partial destination. Windows uses an owner-private staging directory in the Ruca profile on the destination volume. Unix creates a private staging sibling on that volume. Copying into a descendant of the source is refused.
+
+This is the owner CLI equivalent of the original desktop `fs:importExternalPaths` operation. The original paired `files.copy` remains the exclusive regular-file copy. The original renderer orchestrates a remote folder drop using directory creation and upload operations; this command handles local imports.

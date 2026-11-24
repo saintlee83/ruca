@@ -50,7 +50,25 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum FilesAction {
+    /// Copy selected local paths into an existing destination directory without overwriting entries.
+    Import {
+        #[arg(long)]
+        worktree: PathBuf,
+        /// Directory relative to the selected worktree.
+        #[arg(long, default_value = ".")]
+        dest: PathBuf,
+        /// Repeat for each file or directory, in the order it should be imported.
+        #[arg(long, required = true)]
+        source: Vec<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
 enum Command {
+    /// Import local files and directories into a registered checkout.
+    #[command(subcommand)]
+    Files(FilesAction),
     /// Inspect saved plain folders and their current paths.
     #[command(subcommand)]
     Folder(folder::Action),
@@ -711,6 +729,26 @@ fn run(cli: Cli) -> io::Result<i32> {
         orca_terminal::run_foreground(&resolve_workspace(&store, worktree)?.1.path, argv)
     };
     match cli.command {
+        Command::Files(FilesAction::Import {
+            worktree,
+            dest,
+            source,
+        }) => {
+            #[cfg(windows)]
+            let private_stage = Some(cap_std::fs::Dir::open_ambient_dir(
+                orca_sessions::owner_directory(&store.profile_dir().join("file-import-staging"))?,
+                cap_std::ambient_authority(),
+            )?);
+            #[cfg(not(windows))]
+            let private_stage = None;
+            let results = store.import_files(&worktree, &dest, &source, private_stage.as_ref())?;
+            print(
+                cli.json,
+                "results",
+                &results,
+                results.iter().map(|r| r.label()),
+            )?;
+        }
         Command::Folder(a) => folder::run(&store, a, cli.json)?,
         Command::Artifact(options) => options.run(&store, cli.json)?,
         Command::Reference(action) => references::run(&store, action, cli.json)?,
