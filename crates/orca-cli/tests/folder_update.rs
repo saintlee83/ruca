@@ -75,5 +75,35 @@ fn owner_folder_updates_preserve_legacy_order_and_reject_ambiguous_ids() {
             .unwrap()
             .contains("uniquely")
     );
+    cli(&profile, &["folder", "delete", "--id", id], false);
     assert_eq!(fs::read(catalog).unwrap(), unchanged);
+}
+
+#[test]
+fn owner_forgets_a_missing_folder_without_destroying_its_contents() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("folder");
+    let profile = temp.path().join("profile");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("keep"), "draft bytes").unwrap();
+    let store = orca_workspace::Store::new(profile.clone());
+    store
+        .add_as(&root, orca_workspace::ProjectKind::Folder)
+        .unwrap();
+    let id = store.folders().unwrap().rows.remove(0).id;
+    let moved = temp.path().join("new-name");
+    fs::rename(&root, &moved).unwrap();
+    let failed = cli(
+        &profile,
+        &["folder", "delete", "--id", &id, "--run-hooks"],
+        false,
+    );
+    assert!(failed.to_string().contains("archive hooks"));
+    for want in [true, false] {
+        assert_eq!(
+            cli(&profile, &["folder", "delete", "--id", &id], true)["result"],
+            json!({"deleted":want})
+        );
+    }
+    assert_eq!(fs::read(moved.join("keep")).unwrap(), b"draft bytes");
 }

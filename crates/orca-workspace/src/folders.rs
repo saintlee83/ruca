@@ -1,9 +1,11 @@
 //! Saved plain-folder metadata and bounded, local path-status reads.
 use crate::{Project, ProjectKind, Store, invalid, workspace_meta::Metadata};
+mod removal;
 mod task;
 mod update;
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
+pub use removal::{Delete, RemovalGrant};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 use std::{

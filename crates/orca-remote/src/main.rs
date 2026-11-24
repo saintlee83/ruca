@@ -109,6 +109,9 @@ enum Action {
     /// Update the saved metadata of a folder explicitly shared for editing.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     FolderUpdate(orca_remote::FolderUpdateArgs),
+    /// Forget a folder registration approved for removal by its host owner.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    FolderDelete(orca_remote::FolderDeleteArgs),
     Projects,
     ProjectSetups,
     /// Show the operating system of this authenticated runtime.
@@ -928,6 +931,8 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::Activity => Query::Activity.into(),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::FolderUpdate(args) => RuntimeRequest::FolderUpdate(args.request()),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::FolderDelete(args) => RuntimeRequest::FolderDelete(args.request()),
         Action::FolderWorkspaces => RuntimeRequest::FolderWorkspaces,
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::FolderPathStatus(args) => RuntimeRequest::FolderPathStatus(args.selector()),

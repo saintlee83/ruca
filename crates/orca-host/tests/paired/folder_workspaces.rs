@@ -338,3 +338,185 @@ async fn folder_update_is_scoped_atomic_and_preserves_effective_metadata_across_
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn folder_removal_is_atomic_scoped_and_preserves_files_and_sessions() -> Result<()> {
+    use super::peer::Peer;
+    use orca_sessions::{Store as Sessions, chat::Provider};
+    use orca_transport::offer::ParsedOffer;
+    let temp = tempdir()?;
+    let home_dir = tempdir()?; // session storage requires an owner-private profile
+    let home = orca_workspace::canonical_path(home_dir.path())?;
+    let store = Store::new(home.clone());
+    let register = |name| -> Result<_> {
+        let path = temp.path().join(name);
+        fs::create_dir(&path)?;
+        Ok(store.add_as(&path, ProjectKind::Folder)?)
+    };
+    let selected = register("selected")?;
+    let hidden = register("editable")?;
+    let removed_by_owner = register("removed-by-owner")?;
+    let missing = register("archived-and-missing")?;
+    let id = |p: &Path| -> Result<String> {
+        Ok(store
+            .folders()?
+            .rows
+            .into_iter()
+            .find(|f| f.folder_path == p)
+            .unwrap()
+            .id)
+    };
+    let selected_id = id(&selected.path)?;
+    let missing_id = id(&missing.path)?;
+    let removed_id = id(&removed_by_owner.path)?;
+    let hidden_id = id(&hidden.path)?;
+    let chats = Sessions::at(&home)?.chats()?;
+    let chat = chats.create(&selected.path, Provider::Claude)?;
+    let queued = chats.queue_add(chat, "Unsent draft from this workspace".into())?;
+    fs::write(selected.path.join("notes.txt"), "unpublished file")?;
+    let ws = store.workspaces(&selected, false)?.remove(0);
+    let group = store.create_group("Surviving group", None, None)?;
+    store.move_group_project(&selected.path, Some(&group.id), None)?;
+    store.select_workspace(&selected, &ws)?;
+    store.edit_reference(
+        &selected,
+        &ws,
+        "https://github.com/example/test/issues/17",
+        true,
+    )?;
+    store.set_archived(&missing, &missing.path, true)?;
+    let moved = temp.path().join("moved-by-owner");
+    fs::rename(&missing.path, &moved)?;
+    let runtime = home.join("runtime.link");
+    let mobile = home.join("mobile.link");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &runtime,
+        Some(&mobile),
+        false,
+        &[
+            ("--edit-folder", &hidden.path),
+            ("--allow-remove-folder", &removed_by_owner.path),
+            ("--allow-remove-folder", &selected.path),
+            ("--allow-remove-folder", &missing.path),
+        ],
+    )?;
+    let method = "folderWorkspace.delete";
+    let delete = |id: &str| json!({"folderWorkspaceId":id,"requireUniqueId":true});
+    let mut a = Peer::open(&runtime).await?;
+    let mut b = Peer::open(&runtime).await?;
+    let mut phone = Peer::authenticate(
+        ParsedOffer::read_for(fs::File::open(&mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    assert_eq!(
+        phone.call(method, delete(&selected_id)).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        a.call(method, delete(&hidden_id)).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        a.call(method, delete("foreign")).await?["error"]["code"],
+        "permission_denied"
+    );
+    let listed = a.call("folderWorkspace.list", json!({})).await?;
+    let visible = listed["result"]["folderWorkspaces"].as_array().unwrap();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0]["id"], hidden_id);
+    for (param, val, error) in [
+        ("runHooks", json!(true), "unsupported_hooks"),
+        ("allowFailedArchiveHook", json!(true), "unsupported_hooks"),
+        ("runHooks", Value::Null, "invalid_params"),
+        ("requireUniqueId", json!("yes"), "invalid_params"),
+        ("discardUnsavedDrafts", json!(true), "invalid_params"),
+    ] {
+        let mut req = delete(&selected_id);
+        req[param] = val;
+        assert_eq!(a.call(method, req).await?["error"]["code"], error);
+    }
+    assert!(store.get(&selected.path).is_ok());
+    let (first, second) = tokio::join!(
+        a.call(method, delete(&selected_id)),
+        b.call(method, delete(&selected_id))
+    );
+    let responses = [first?["result"].clone(), second?["result"].clone()];
+    assert!(
+        responses.contains(&json!({"deleted":true}))
+            && responses.contains(&json!({"deleted":false}))
+    );
+    assert_eq!(
+        a.call(method, delete(&selected_id)).await?["result"],
+        json!({"deleted":false})
+    );
+    assert!(store.selected_workspace().is_err());
+    assert!(
+        store
+            .groups()?
+            .iter()
+            .find(|g| g.id == group.id)
+            .unwrap()
+            .projects
+            .is_empty()
+    );
+    assert_eq!(
+        fs::read(selected.path.join("notes.txt"))?,
+        b"unpublished file"
+    );
+    assert_eq!(chats.info(chat)?.id, chat);
+    assert!(store.get(&hidden.path).is_ok());
+    assert_eq!(
+        a.call(method, delete(&missing_id)).await?["result"],
+        json!({"deleted":true})
+    );
+    assert!(moved.is_dir() && !missing.path.exists());
+    store.remove(&removed_by_owner.path)?;
+    store.add_as(&removed_by_owner.path, ProjectKind::Folder)?;
+    assert_eq!(
+        a.call(method, delete(&removed_id)).await?["error"]["code"],
+        "permission_denied"
+    );
+    let retained = chats.queue_list(chat)?;
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].id, queued.id);
+    assert_eq!(retained[0].prompt, "Unsent draft from this workspace");
+    let again = store.add_as(&selected.path, ProjectKind::Folder)?;
+    assert_eq!(id(&again.path)?, selected_id);
+    assert!(store.references(&again.path, &again.path)?.is_empty());
+    assert_eq!(
+        a.call(method, delete(&selected_id)).await?["error"]["code"],
+        "permission_denied"
+    );
+
+    // A second host obtains an independent, fresh authorization. The old pin stays retired.
+    let fresh = home.join("fresh.link");
+    let _fresh_host = start(
+        &home,
+        "127.0.0.1:0",
+        &fresh,
+        None,
+        false,
+        &[("--allow-remove-folder", &again.path)],
+    )?;
+    assert_eq!(
+        b.call(method, delete(&selected_id)).await?["error"]["code"],
+        "permission_denied"
+    );
+    let request = orca_workspace::folders::Delete {
+        folder_workspace_id: selected_id,
+        require_unique_id: true,
+        run_hooks: false,
+        allow_failed_archive_hook: false,
+    };
+    let result = inspect(
+        Offer::read_file(&fresh)?,
+        orca_remote::RuntimeRequest::FolderDelete(request),
+    )
+    .await?;
+    assert_eq!(result["result"], json!({"deleted":true}));
+    assert_eq!(chats.info(chat)?.id, chat);
+    Ok(())
+}

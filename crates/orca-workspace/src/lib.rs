@@ -108,10 +108,35 @@ struct Catalog {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     ssh_grant_ids: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    folder_removal_ids: BTreeMap<PathBuf, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     accounts: BTreeMap<accounts::Service, accounts::Accounts>,
 }
 
 impl Catalog {
+    fn remove_project(&mut self, index: usize) -> Project {
+        let project = self.projects.remove(index);
+        self.folder_removal_ids.remove(&project.path);
+        self.archived.remove(&project.path);
+        self.repo_settings.remove(&project.path);
+        self.references.remove(&project.path);
+        self.metadata.remove(&project.path);
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|(p, _)| p == &project.path)
+        {
+            self.selected = None;
+        }
+        for group in self.groups.values_mut() {
+            group.projects.retain(|p| p != &project.path);
+        }
+        for accounts in self.accounts.values_mut() {
+            accounts.repositories.remove(&project.path);
+        }
+        project
+    }
+
     fn set_archived(&mut self, project: &Path, path: &Path, archived: bool) {
         if archived {
             if self.selected.as_ref() == Some(&(project.to_owned(), path.to_owned())) {
@@ -320,25 +345,7 @@ impl Store {
     pub fn remove(&self, path: &Path) -> io::Result<Project> {
         self.change_catalog(|catalog| {
             let index = project_index(&catalog.projects, path)?;
-            let project = catalog.projects.remove(index);
-            catalog.archived.remove(&project.path);
-            catalog.repo_settings.remove(&project.path);
-            catalog.references.remove(&project.path);
-            catalog.metadata.remove(&project.path);
-            if catalog
-                .selected
-                .as_ref()
-                .is_some_and(|(p, _)| p == &project.path)
-            {
-                catalog.selected = None;
-            }
-            for group in catalog.groups.values_mut() {
-                group.projects.retain(|p| p != &project.path);
-            }
-            for accounts in catalog.accounts.values_mut() {
-                accounts.repositories.remove(&project.path);
-            }
-            Ok(project)
+            Ok(catalog.remove_project(index))
         })
     }
 

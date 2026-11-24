@@ -542,6 +542,6 @@ ruca composio disconnect ca_example --user-id user_123
 Ruca는 사용자, 연결 ID, 비공유 조건으로 조회한 뒤 하나의 계정이 일치하면 해당 ID를 삭제합니다. 조회와 삭제는 별도 API 요청입니다. 이 명령은 Composio에서 연결을 제거하며 제공자 측 토큰 폐기는 요청하지 않습니다. [Composio v3 연결 삭제](https://docs.composio.dev/reference/v3/api-reference/connected-accounts/deleteConnectedAccountsByNanoid)
 
 
-`ruca folder list --json` lists registered plain folders, including archived or currently missing entries. Pass an ID to `ruca folder update --id "$FOLDER_ID" --updates '{"comment":"Ready","isUnread":false}'` to edit the saved record. Paired access and supported fields are documented in the [host guide](../orca-host/README.md).
+`ruca folder list --json` lists registered plain folders, including archived or currently missing entries. Pass an ID to `ruca folder update --id "$FOLDER_ID" --updates '{"comment":"Ready","isUnread":false}'` to edit the saved record. Use `ruca folder delete --id "$FOLDER_ID" --json` to forget the registration, including when the folder is archived or missing. The command preserves files and sessions and reports whether it removed a record. Paired access and supported fields are documented in the [host guide](../orca-host/README.md).
 
 소유자와 페어링 CLI의 `git stage --scope all|tracked`는 병합 중 미해결인 경로의 인덱스 단계를 보존합니다. `all`은 프로젝트에 설정된 미추적 공유 심볼릭 링크를 제외합니다. 주 저장소의 `orca.yaml`에 있는 `worktree.sharedDirectories`와 `ruca repo settings --repo PROJECT shared-links --path NAME`으로 저장한 경로를 함께 사용합니다. `--path`를 반복해 목록을 교체하고 `--clear`로 비울 수 있습니다. 같은 이름의 일반 파일은 정상적으로 스테이징합니다.

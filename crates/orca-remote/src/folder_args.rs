@@ -55,3 +55,26 @@ impl FolderUpdateArgs {
         }
     }
 }
+
+#[derive(clap::Args)]
+pub struct FolderDeleteArgs {
+    /// Exact saved folder workspace ID.
+    #[arg(long, allow_hyphen_values = true)]
+    id: String,
+    /// Request an archive hook. This host rejects hook-enabled folder removal.
+    #[arg(long)]
+    run_hooks: bool,
+    /// Request an archive hook override.
+    #[arg(long, requires = "run_hooks")]
+    allow_failed_archive_hook: bool,
+}
+impl FolderDeleteArgs {
+    pub fn request(self) -> orca_workspace::folders::Delete {
+        orca_workspace::folders::Delete {
+            folder_workspace_id: self.id,
+            require_unique_id: true,
+            run_hooks: self.run_hooks,
+            allow_failed_archive_hook: self.allow_failed_archive_hook,
+        }
+    }
+}

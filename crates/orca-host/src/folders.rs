@@ -2,22 +2,36 @@ use crate::shares::{DENIED, Fault, INVALID};
 use anyhow::{Result, ensure};
 use orca_workspace::{
     Store,
-    folders::{Selector, Update},
+    folders::{Delete, RemovalGrant, Selector, Update},
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 pub(super) struct Grants {
     readable: BTreeSet<PathBuf>,
     writable: BTreeSet<PathBuf>,
+    removals: BTreeMap<String, RemovalGrant>,
 }
 
 impl Grants {
-    pub fn open(store: &Store, reads: Vec<PathBuf>, writes: Vec<PathBuf>) -> Result<Self> {
+    pub fn open(
+        store: &Store,
+        reads: Vec<PathBuf>,
+        writes: Vec<PathBuf>,
+        removes: Vec<PathBuf>,
+    ) -> Result<Self> {
         let mut grants = Self {
             readable: BTreeSet::new(),
             writable: BTreeSet::new(),
+            removals: BTreeMap::new(),
         };
+        for path in removes {
+            let pin = store.pin_folder_removal(&path)?;
+            grants.removals.insert(pin.folder_workspace_id.clone(), pin);
+        }
         if reads.is_empty() && writes.is_empty() {
             return Ok(grants);
         }
@@ -46,11 +60,35 @@ impl Grants {
         Ok(grants)
     }
 
+    pub fn can_remove(&self) -> bool {
+        !self.removals.is_empty()
+    }
+
     pub fn can_edit(&self) -> bool {
         !self.writable.is_empty()
     }
 
     pub fn query(&self, store: &Store, method: &str, params: Value) -> Result<Value, Fault> {
+        if method == "folderWorkspace.delete" {
+            if !self.can_remove() {
+                return Err(DENIED);
+            }
+            let request: Delete = serde_json::from_value(params).map_err(|_| INVALID)?;
+            let pin = self
+                .removals
+                .get(&request.folder_workspace_id)
+                .ok_or(DENIED)?;
+            let deleted = pin.delete(store, &request).map_err(|e| match e.kind() {
+                std::io::ErrorKind::PermissionDenied => DENIED,
+                std::io::ErrorKind::InvalidInput => INVALID,
+                std::io::ErrorKind::Unsupported => (
+                    "unsupported_hooks",
+                    "Folder removal does not run or override archive hooks",
+                ),
+                _ => ("internal_error", "Could not commit folder removal"),
+            })?;
+            return Ok(json!({"deleted":deleted}));
+        }
         if method == "folderWorkspace.update" {
             if !self.can_edit() {
                 return Err(DENIED);

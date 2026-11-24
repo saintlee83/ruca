@@ -25,6 +25,17 @@ The wire request `folderWorkspace.update` takes `folderWorkspaceId`, optional `r
 
 Each runtime pairing inherits the host's explicit edit list. Mobile credentials cannot change folder metadata. This grant changes the catalog only. Requests to relocate a folder or change agent, attachment, linked-task or diff-review state are rejected in full. Supported runtime hosts advertise `ruca.folderMetadataUpdate.v1`.
 
+To authorize unregistering one saved plain folder, start the host with `--allow-remove-folder /registered/plain/folder`. Repeat the option to select more records. The owner can obtain the exact ID with `ruca folder list --json`. To let a peer discover that ID, also pass `--share-folder` for the same folder.
+
+```sh
+ruca-remote --pairing-file runtime.link folder-delete --id "$FOLDER_ID"
+ruca folder delete --id "$FOLDER_ID" --json
+```
+
+The `folderWorkspace.delete` request accepts `folderWorkspaceId` and optional boolean `requireUniqueId`, `runHooks` and `allowFailedArchiveHook`. Every removal requires one unique record. A successful removal returns `{"deleted":true}`. A repeat for the same approved, absent record returns `{"deleted":false}`. If the owner registers the path again, start a host with a fresh approval for the new registration. The runtime advertises `ruca.folderRemoval.v1`. Mobile credentials and read or metadata-edit grants cannot authorize removal. Requests to run or override an archive hook return `unsupported_hooks` before any catalog change.
+
+The catalog clears the removed record's group membership, active selection, metadata, references and repository-specific settings. Archived and missing folders can be forgotten. Local files, running terminal sessions, chat records and pending drafts stay in their existing storage.
+
 ```sh
 ruca-remote --pairing-file desktop.link folder-workspaces
 ruca-remote --pairing-file desktop.link folder-path-status --id "$FOLDER_ID"

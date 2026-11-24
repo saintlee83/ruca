@@ -68,6 +68,9 @@ struct Args {
     /// Allow runtime pairings to update saved metadata of this registered plain folder. May be repeated.
     #[arg(long, value_name = "FOLDER")]
     edit_folder: Vec<PathBuf>,
+    /// Permit runtime pairings to forget this exact plain-folder registration. May be repeated.
+    #[arg(long, value_name = "PATH")]
+    allow_remove_folder: Vec<PathBuf>,
     /// Share terminal state and chat provider names in active registered workspaces.
     #[arg(long)]
     share_activity: bool,
@@ -1050,6 +1053,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     "folderWorkspace.list"
                         | "folderWorkspace.getPathStatus"
                         | "folderWorkspace.update"
+                        | "folderWorkspace.delete"
                 ) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -1201,6 +1205,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .as_array_mut()
                             .unwrap()
                             .push(json!("files.watch.v1"));
+                    }
+                    if worker.folders.can_remove() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("ruca.folderRemoval.v1"));
                     }
                     if worker.folders.can_edit() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
@@ -1355,7 +1365,12 @@ async fn serve_host(
         args.allow_remove_ssh_target,
         args.allow_browse_ssh_target,
     )?;
-    let folders = folders::Grants::open(&store, args.share_folder, args.edit_folder)?;
+    let folders = folders::Grants::open(
+        &store,
+        args.share_folder,
+        args.edit_folder,
+        args.allow_remove_folder,
+    )?;
     let files = shares::Shares::open(&store, &args.share_files)?;
     let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;
     let git = git_inspection::Grants::open(&store, &args.share_git)?;

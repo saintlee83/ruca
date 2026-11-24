@@ -8,6 +8,8 @@ pub enum Action {
     List,
     /// Update saved metadata of one registered plain folder.
     Update(orca_remote::FolderUpdateArgs),
+    /// Forget one folder registration and preserve its files and sessions.
+    Delete(orca_remote::FolderDeleteArgs),
     /// Inspect a saved folder ID, group root, or explicitly named local path.
     PathStatus(orca_remote::FolderPathArgs),
 }
@@ -17,6 +19,10 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
         Action::Update(args) => {
             let folder = store.update_folder(args.request(), |_| true)?;
             super::print(json, "folderWorkspace", &folder, [&folder.id])
+        }
+        Action::Delete(args) => {
+            let deleted = store.delete_folder(&args.request())?;
+            super::print(json, "deleted", &deleted, [deleted])
         }
         Action::List => {
             let folders = store.folders()?;
