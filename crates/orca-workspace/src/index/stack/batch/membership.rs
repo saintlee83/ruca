@@ -58,8 +58,18 @@ pub(super) fn registration(
     child: Option<u64>,
 ) -> io::Result<Registration> {
     let parent_stack = Stack::find(a, parent)?;
+    let child_stack = child.map(|n| Stack::find(a, n)).transpose()?.flatten();
+    classify(parent, child, parent_stack, child_stack)
+}
+
+fn classify(
+    parent: u64,
+    child: Option<u64>,
+    parent_stack: Option<Stack>,
+    child_stack: Option<Stack>,
+) -> io::Result<Registration> {
     if let Some(child) = child
-        && let Some(c) = Stack::find(a, child)?
+        && let Some(c) = child_stack
     {
         if let Some(p) = parent_stack
             && p.number == c.number
@@ -78,5 +88,51 @@ pub(super) fn registration(
         _ => Err(invalid(
             "The parent review must be at the top of its open GitHub stack",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn registration_preserves_exact_adjacency_when_rerunning_a_finished_chain() {
+        let stack = |n, ids: &[u64]| {
+            Some(Stack {
+                number: n,
+                open: true,
+                pulls: ids.to_vec(),
+            })
+        };
+        assert_eq!(
+            classify(2, Some(3), stack(9, &[1, 2, 3, 4]), stack(9, &[1, 2, 3, 4])).unwrap(),
+            Registration::Existing(9)
+        );
+        assert_eq!(
+            classify(2, None, stack(9, &[1, 2]), None).unwrap(),
+            Registration::Append(9)
+        );
+        assert_eq!(classify(2, Some(3), None, None).unwrap(), Registration::New);
+        assert!(classify(2, Some(3), stack(9, &[1, 2, 4]), None).is_err());
+        assert!(classify(2, Some(3), stack(9, &[2, 3]), stack(10, &[2, 3])).is_err());
+        assert!(classify(2, Some(3), stack(9, &[2, 3]), stack(9, &[3, 2])).is_err());
+        assert!(classify(2, Some(3), None, stack(9, &[3])).is_err());
+    }
+    #[test]
+    fn malformed_stack_records_cannot_be_treated_as_absent() {
+        let valid = json!({"number":12,"open":true,"pull_requests":[{"number":1},{"number":2}]});
+        assert_eq!(Stack::parse(&valid).unwrap().pulls, vec![1, 2]);
+        for (key, val) in [
+            ("number", json!(0)),
+            ("open", json!("open")),
+            ("pull_requests", json!([])),
+            ("pull_requests", json!([{"number":1},{"number":1}])),
+            ("pull_requests", json!([{"number":1},{}])),
+        ] {
+            let mut bad = valid.clone();
+            bad[key] = val;
+            assert!(Stack::parse(&bad).is_err());
+        }
     }
 }
