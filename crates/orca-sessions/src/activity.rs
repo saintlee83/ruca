@@ -1,0 +1,162 @@
+//! Read PTY and structured turn liveness without exposing transcript content or control.
+use super::*;
+use std::fs::File;
+
+#[derive(Default)]
+pub struct Activity {
+    pub live_terminals: usize,
+    pub unverifiable_terminals: usize,
+    pub last_output_at: Option<u64>,
+    pub agents: Vec<Agent>,
+}
+pub struct Agent {
+    pub chat: Uuid,
+    pub provider: String,
+    pub working: bool,
+    pub interrupted: bool,
+    pub created: u64,
+    pub updated: u64,
+}
+
+impl Session {
+    pub(super) fn bind_activity(&self, interactive: bool) -> io::Result<()> {
+        self.db.execute_batch("CREATE TABLE workspace_activity(root BLOB PRIMARY KEY NOT NULL, interactive INTEGER NOT NULL, last_output_at INTEGER)").map_err(db_err)?;
+        // Unsupported filesystem IDs cannot attest the directory; local work can still proceed.
+        if let Ok(root) =
+            control::open_directory(Path::new(".")).and_then(|dir| control::file_id(&dir))
+        {
+            self.db
+                .execute(
+                    "INSERT INTO workspace_activity(root,interactive) VALUES(?,?)",
+                    params![root.as_slice(), interactive],
+                )
+                .map_err(db_err)?;
+        }
+        Ok(())
+    }
+    fn activity_binding(&self, dir: &File) -> io::Result<Option<(bool, Option<u64>)>> {
+        let present: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_activity')", [], |r|r.get(0)).map_err(db_err)?;
+        if !present {
+            return Ok((self.launch_directory_matches(dir)? == Some(true)).then_some((true, None)));
+        }
+        self.db
+            .query_row(
+                "SELECT interactive,last_output_at FROM workspace_activity WHERE root=?",
+                [control::file_id(dir)?.as_slice()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)
+    }
+}
+
+fn read_only(path: &Path) -> io::Result<Connection> {
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(db_err)?;
+    db.busy_timeout(Duration::from_millis(300))
+        .map_err(db_err)?;
+    Ok(db)
+}
+
+/// For each authorized launch directory, report only workers bound to the original directory ID.
+pub fn workspaces(profile: &Path, dirs: &[(&Path, &File)]) -> io::Result<Vec<Activity>> {
+    let mut rows: Vec<_> = dirs.iter().map(|_| Activity::default()).collect();
+    if dirs.is_empty() || !profile.join("sessions").try_exists()? {
+        return Ok(rows);
+    }
+    let store = Store::at(profile)?;
+    let chat_path = store.root.join("chats.sqlite3");
+    let chats = chat_path
+        .try_exists()?
+        .then(|| read_only(&chat_path))
+        .transpose()?;
+    for entry in store.root.read_dir()? {
+        let entry = entry?;
+        let Some(id) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            continue;
+        };
+        let directory = entry.path();
+        private::directory(&directory)?;
+        let session = Session {
+            id,
+            db: read_only(&directory.join("session.sqlite3"))?,
+            directory,
+        };
+        let cwd: Vec<u8> = session
+            .db
+            .query_row("SELECT cwd FROM session", [], |r| r.get(0))
+            .map_err(db_err)?;
+        let cwd_path = PathBuf::from(serde_json::from_slice::<OsString>(&cwd)?);
+        let Some(index) = dirs.iter().position(|(p, _)| *p == cwd_path) else {
+            continue;
+        };
+        let Some((interactive, last_output)) = session.activity_binding(dirs[index].1)? else {
+            continue;
+        };
+        let state = session.info()?.state;
+        let row = &mut rows[index];
+        if interactive {
+            row.last_output_at = row.last_output_at.max(last_output);
+            match state {
+                State::Running => row.live_terminals += 1,
+                State::Lost | State::Starting => row.unverifiable_terminals += 1,
+                _ => (),
+            }
+        } else if let Some(db) = &chats {
+            // Older turns and imported history have no claim on the current provider's status.
+            let turn: Option<(String,String,String,u64)> = db.query_row("SELECT c.id,c.provider,t.state,t.created FROM turns t JOIN chats c ON c.id=t.chat WHERE c.cwd=? AND t.session=? AND t.number=(SELECT MAX(number) FROM turns WHERE chat=c.id)", params![cwd,id.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(db_err)?;
+            if let Some((chat, provider, turn, created)) = turn {
+                let working = turn == "running" && state == State::Running;
+                let interrupted = matches!(turn.as_str(), "interrupted" | "failed")
+                    || matches!(state, State::Lost | State::Stopped | State::Failed);
+                if working || turn == "completed" || interrupted {
+                    row.agents.push(Agent {
+                        chat: chat.parse().map_err(io::Error::other)?,
+                        provider,
+                        working,
+                        interrupted,
+                        created,
+                        updated: last_output.unwrap_or(created).max(created),
+                    });
+                    row.last_output_at = row.last_output_at.max(last_output);
+                }
+            }
+        }
+    }
+    for row in &mut rows {
+        row.agents.sort_by_key(|a| a.chat);
+    }
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_only_worktree_binding_never_authorizes_terminal_input() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let session = Session {
+            id: Uuid::new_v4(),
+            directory: tmp.path().into(),
+            db: Connection::open_in_memory().map_err(db_err)?,
+        };
+        let current = control::open_directory(Path::new("."))?;
+        let other = control::open_directory(tmp.path())?;
+        assert_eq!(session.activity_binding(&current)?, None);
+        session.bind_activity(false)?;
+        assert_eq!(session.activity_binding(&current)?, Some((false, None)));
+        assert_eq!(session.activity_binding(&other)?, None);
+        assert_eq!(session.launch_directory_matches(&current)?, None);
+        Ok(())
+    }
+}

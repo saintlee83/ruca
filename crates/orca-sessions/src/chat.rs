@@ -646,7 +646,8 @@ impl Chats {
         if handoff {
             delegation::provider_environment(&mut cmd);
         }
-        cmd.current_dir(&info.cwd)
+        // The detached worker has already entered the approved launch directory.
+        cmd.current_dir(".")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -667,7 +668,7 @@ impl Chats {
         )?;
         match provider {
             Provider::OpenCode => {
-                opencode::command(&exe, &mut cmd, &info.cwd, previous.as_deref())?;
+                opencode::command(&exe, &mut cmd, Path::new("."), previous.as_deref())?;
                 if let Some(files) = &files {
                     files.add_args(&mut cmd, "--file");
                 }

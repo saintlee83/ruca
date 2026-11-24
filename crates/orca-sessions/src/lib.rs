@@ -1,4 +1,5 @@
 //! Detached local PTY sessions with private, bounded transcripts.
+pub mod activity;
 pub mod capacity;
 pub mod chat;
 pub mod control;

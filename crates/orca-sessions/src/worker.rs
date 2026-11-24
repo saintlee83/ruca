@@ -38,6 +38,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     let notify = dirty.clone();
     let position = Arc::new(AtomicU64::new(0));
     let logged = position.clone();
+    session.bind_activity(boot.interactive_workspace)?;
     if boot.interactive_workspace {
         session.bind_control_workspace()?;
     }
@@ -52,11 +53,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         approval.check_catalog(Path::new(&boot.profile))?;
     }
     let mut pty = PtySession::open_recording(
-        if boot.interactive_workspace {
-            Path::new(".")
-        } else {
-            Path::new(&boot.cwd)
-        },
+        Path::new("."),
         &boot.argv,
         move |bytes| {
             let tx = journal
@@ -73,6 +70,8 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 [JOURNAL_LIMIT],
             )
             .map_err(db_err)?;
+            tx.execute("UPDATE workspace_activity SET last_output_at = ?", [now()])
+                .map_err(db_err)?;
             tx.commit().map_err(db_err)?;
             logged.fetch_add(bytes.len() as u64, Ordering::Release);
             Ok(())
