@@ -40,11 +40,12 @@ pub enum Intent {
     Fresh,
     Timed(Cadence),
     CompletedLog,
+    LogAuthorization,
 }
 impl Intent {
     fn accepts(self, age: Duration) -> bool {
         match self {
-            Self::CompletedLog | Self::Timed(Cadence::Off) => true,
+            Self::CompletedLog | Self::LogAuthorization | Self::Timed(Cadence::Off) => true,
             Self::Timed(Cadence::Reduced) => age < Duration::from_secs(300),
             Self::Timed(Cadence::Minimal) => age < Duration::from_secs(600),
             _ => false,
@@ -56,7 +57,7 @@ pub(super) enum Response {
     Body(Vec<u8>, Option<HeaderValue>),
 }
 type Bytes = Arc<[u8]>;
-type Shared = Result<Bytes, (io::ErrorKind, String)>;
+type Shared = Result<(Bytes, Option<HeaderValue>), (io::ErrorKind, String)>;
 struct Flight {
     deadline: Instant,
     result: Mutex<Option<Shared>>,
@@ -105,8 +106,8 @@ impl Cache {
             key.clone(),
             matches!(intent, Intent::Timed(_) | Intent::CompletedLog),
         );
-        let fresh = matches!(intent, Intent::Fresh);
-        let (wait_for, flight, old, sequence) = {
+        let fresh = matches!(intent, Intent::Fresh | Intent::LogAuthorization);
+        let (wait_for, flight, mut old, sequence) = {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let old = state
                 .entries
@@ -146,18 +147,21 @@ impl Cache {
                     |v| v.is_none(),
                 )
                 .unwrap_or_else(|p| p.into_inner());
-            return answer
+            // A concurrent token can lose access to checks, Actions or blob storage while another
+            // request holds a response. Revalidate that exact representation for this caller.
+            let (bytes, tag) = answer
                 .as_ref()
                 .ok_or_else(|| {
                     io::Error::new(io::ErrorKind::TimedOut, "Timed out waiting for GitHub read")
                 })?
                 .clone()
-                .map_err(|(kind, message)| io::Error::new(kind, message));
+                .map_err(|(kind, message)| io::Error::new(kind, message))?;
+            old = tag.map(|t| (t, bytes));
         }
         let result = fetch(old.as_ref().map(|(tag, _)| tag)).and_then(|reply| match reply {
             Response::Unchanged => old
                 .as_ref()
-                .map(|(_, b)| (b.clone(), None, true))
+                .map(|(tag, b)| (b.clone(), Some(tag.clone()), true))
                 .ok_or_else(|| {
                     crate::invalid("Unexpected GitHub 304 without an authenticated validator")
                 }),
@@ -191,7 +195,7 @@ impl Cache {
                 state.bytes += body.len();
             }
         }
-        let result = result.map(|(body, _, _)| body);
+        let result = result.map(|(body, tag, _)| (body, tag));
         if let Some(f) = flight {
             if state
                 .flights
@@ -208,6 +212,6 @@ impl Cache {
             );
             f.ready.notify_all();
         }
-        result
+        result.map(|(body, _)| body)
     }
 }

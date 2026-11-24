@@ -144,7 +144,7 @@ impl<'a> Api<'a> {
             |old| {
                 let response = self.conditional(path, old)?;
                 if response.status() == StatusCode::NOT_MODIFIED {
-                    return Ok(Validated::Unchanged);
+                    return not_modified(&response, old);
                 }
                 let tag = validator(&response);
                 Ok(Validated::Body(
@@ -201,7 +201,7 @@ impl<'a> Api<'a> {
         let fetch = |tag: Option<&HeaderValue>| {
             let response = self.conditional(&path, tag)?;
             if response.status() != StatusCode::FOUND {
-                return log_body(response);
+                return log_body(response, tag);
             }
             let location = response
                 .headers()
@@ -211,10 +211,14 @@ impl<'a> Api<'a> {
                 .ok_or_else(|| invalid("Unsupported GitHub log download location"))?;
             // Always obtain a newly authorized location. Its query is a credential and stays out of the cache.
             if let Some((cache, key)) = cache {
-                let resource = format!(
-                    "{key}:{}{}",
+                let object = format!(
+                    "{}{}",
                     location.origin().ascii_serialization(),
                     location.path()
+                );
+                let resource = format!(
+                    "{key}:{:x}",
+                    <sha2::Sha256 as sha2::Digest>::digest(object.as_bytes())
                 );
                 let body = cache.read(
                     refresh::fingerprint(self.token),
@@ -222,23 +226,29 @@ impl<'a> Api<'a> {
                     Intent::CompletedLog,
                     self.deadline,
                     |old| {
-                        log_body(fetch_signed_log_conditional(
-                            &self.client,
-                            location,
-                            self.remaining()?,
+                        log_body(
+                            fetch_signed_log_conditional(
+                                &self.client,
+                                location,
+                                self.remaining()?,
+                                old,
+                            )?,
                             old,
-                        )?)
+                        )
                     },
                 )?;
                 return Ok(Validated::Body(body.to_vec(), None));
             }
-            log_body(fetch_signed_log(&self.client, location, self.remaining()?)?)
+            log_body(
+                fetch_signed_log(&self.client, location, self.remaining()?)?,
+                None,
+            )
         };
         let bytes = if let Some((cache, key)) = cache {
             cache.read(
                 refresh::fingerprint(self.token),
                 key.to_owned(),
-                Intent::CompletedLog,
+                Intent::LogAuthorization,
                 self.deadline,
                 fetch,
             )?
@@ -279,9 +289,28 @@ fn validator(response: &Response) -> Option<HeaderValue> {
         })
         .cloned()
 }
-fn log_body(response: Response) -> io::Result<Validated> {
+fn not_modified(response: &Response, requested: Option<&HeaderValue>) -> io::Result<Validated> {
+    let expected =
+        requested.ok_or_else(|| invalid("Unexpected HTTP 304 without a request validator"))?;
+    if let Some(received) = response.headers().get(ETAG)
+        && received
+            .as_bytes()
+            .strip_prefix(b"W/")
+            .unwrap_or(received.as_bytes())
+            != expected
+                .as_bytes()
+                .strip_prefix(b"W/")
+                .unwrap_or(expected.as_bytes())
+    {
+        return Err(invalid(
+            "GitHub returned a different ETag during validation",
+        ));
+    }
+    Ok(Validated::Unchanged)
+}
+fn log_body(response: Response, tag: Option<&HeaderValue>) -> io::Result<Validated> {
     if response.status() == StatusCode::NOT_MODIFIED {
-        return Ok(Validated::Unchanged);
+        return not_modified(&response, tag);
     }
     if !response.status().is_success() || response.content_length().is_some_and(|n| n > LOG_LIMIT) {
         return Err(invalid("GitHub job log is unavailable or too large"));
