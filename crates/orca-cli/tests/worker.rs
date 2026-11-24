@@ -543,6 +543,20 @@ fn original_single_file_database_runs_offline_and_upgrades_without_losing_storag
         json!({"id":"counter","snapshotId":null,"moduleCount":1})
     );
     assert_eq!(result(read())["value"][0], "legacy state");
+    let legacy = lifecycle(&profile, &["inspect", "counter"]);
+    assert_eq!(legacy["enabled"], true);
+    lifecycle(&profile, &["disable", "counter"]);
+    assert!(!read().status.success());
+    lifecycle(
+        &profile,
+        &[
+            "enable",
+            "counter",
+            "--approve",
+            legacy["approvalFingerprint"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(result(read())["value"][0], "legacy state");
     fs::write(pkg.join("main.mjs"),"import {load} from './load.js'; export default orca=>orca.commands.register('read',()=>load(orca))").unwrap();
     fs::write(
         pkg.join("load.js"),
@@ -600,4 +614,392 @@ fn snapshot_limits_total_bytes_and_walk_depth_and_skips_unshipped_sources() {
     let deep = install();
     assert!(!deep.status.success());
     assert!(String::from_utf8_lossy(&deep.stderr).contains("24 directory levels"));
+}
+
+fn lifecycle(profile: &Path, args: &[&str]) -> Value {
+    let out = call(profile, &[&["plugin"], args].concat());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"]["plugin"].clone()
+}
+
+#[test]
+fn lifecycle_blocks_commands_events_and_stale_approvals_without_erasing_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let profile = tmp.path().join("profile");
+    let pkg = tmp.path().join("pkg");
+    fs::create_dir(&pkg).unwrap();
+    write_plugin(
+        &pkg,
+        json!([{"kind":"storage:own"},{"kind":"workspace:read"},{"kind":"settings:own"}]),
+    );
+    let path = pkg.join("orca-plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["contributes"]["settings"] =
+        json!([{"key":"mode","type":"string","title":"Mode","default":"normal"}]);
+    fs::write(&path, manifest.to_string()).unwrap();
+    let install = || {
+        result(worker(
+            &profile,
+            &["install", "--path", pkg.to_str().unwrap()],
+        ))
+    };
+    let folder = lifecycle(&profile, &["inspect", pkg.to_str().unwrap()]);
+    assert_eq!(folder["source"], "directory");
+    let first = install();
+    assert_eq!(folder["approvalFingerprint"], first["snapshotId"]);
+    result(worker(
+        &profile,
+        &[
+            "emit",
+            "counter",
+            "workspace.created",
+            "--payload",
+            r#"{"path":"before"}"#,
+        ],
+    ));
+    result(worker(
+        &profile,
+        &["setting", "counter", "mode", "--value", r#""custom""#],
+    ));
+    assert_eq!(
+        lifecycle(&profile, &["disable", "counter"])["enabled"],
+        false
+    );
+    assert_eq!(
+        lifecycle(&profile, &["inspect", "counter"])["enabled"],
+        false
+    );
+    assert!(
+        !worker(&profile, &["run", "counter", "read"])
+            .status
+            .success()
+    );
+    assert!(
+        !worker(
+            &profile,
+            &[
+                "emit",
+                "counter",
+                "workspace.created",
+                "--payload",
+                r#"{"path":"after"}"#
+            ]
+        )
+        .status
+        .success()
+    );
+
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    assert!(
+        call(&profile, &["repo", "add", "--path", repo.to_str().unwrap()])
+            .status
+            .success()
+    );
+    assert!(
+        call(
+            &profile,
+            &[
+                "worktree",
+                "create",
+                "--repo",
+                repo.to_str().unwrap(),
+                "--name",
+                "fixture",
+                "--path",
+                tmp.path().join("linked").to_str().unwrap()
+            ]
+        )
+        .status
+        .success()
+    );
+
+    fs::write(pkg.join("helper.mjs"), "export const n = 42;").unwrap();
+    let after = install();
+    assert_ne!(first["snapshotId"], after["snapshotId"]);
+    assert_eq!(
+        lifecycle(&profile, &["inspect", "counter"])["enabled"],
+        false
+    );
+    assert!(
+        !call(&profile, &["plugin", "enable", "counter"])
+            .status
+            .success()
+    );
+    assert!(
+        !call(
+            &profile,
+            &[
+                "plugin",
+                "enable",
+                "counter",
+                "--approve",
+                first["snapshotId"].as_str().unwrap()
+            ]
+        )
+        .status
+        .success()
+    );
+    let enabled = lifecycle(
+        &profile,
+        &[
+            "enable",
+            "counter",
+            "--approve",
+            after["snapshotId"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(enabled["enabled"], true);
+    assert_eq!(
+        result(worker(&profile, &["run", "counter", "read"]))["value"][0],
+        "before"
+    );
+    assert_eq!(
+        result(worker(&profile, &["setting", "counter", "mode"])),
+        "custom"
+    );
+    lifecycle(&profile, &["disable", "counter"]);
+    result(worker(&profile, &["remove", "counter"]));
+    install();
+    assert_eq!(
+        lifecycle(&profile, &["inspect", "counter"])["enabled"],
+        true
+    );
+    assert_eq!(
+        result(worker(&profile, &["run", "counter", "read"]))["value"][0],
+        Value::Null
+    );
+}
+
+#[test]
+fn lifecycle_preserves_legacy_theme_state_and_disambiguates_an_existing_worker_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let profile = tmp.path().join("profile");
+    let pkg = tmp.path().join("worker");
+    let data = tmp.path().join("theme");
+    fs::create_dir(&pkg).unwrap();
+    fs::create_dir(&data).unwrap();
+    write_plugin(&pkg, json!([]));
+    let manifest = json!({"manifestVersion":2,"execution":"data","id":"counter","name":"Palette","version":"1.0","contributes":{"themes":[{"id":"dawn","title":"Dawn","path":"theme.json"}]}});
+    fs::write(data.join("orca-plugin.json"), manifest.to_string()).unwrap();
+    fs::write(
+        data.join("theme.json"),
+        json!({"schemaVersion":1,"base":"light","tokens":{"--foreground":"#123456"}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        lifecycle(&profile, &["inspect", data.to_str().unwrap()])["approvalRequired"],
+        false
+    );
+    let install = || {
+        call(
+            &profile,
+            &["plugin", "install", "--path", data.to_str().unwrap()],
+        )
+    };
+    assert!(install().status.success());
+    result(worker(
+        &profile,
+        &["install", "--path", pkg.to_str().unwrap()],
+    ));
+    assert!(
+        !call(&profile, &["plugin", "disable", "counter"])
+            .status
+            .success()
+    );
+    let store = orca_workspace::Store::new(profile.clone());
+    assert!(store.select_theme(Some("counter/dawn")).is_ok());
+    assert_eq!(
+        lifecycle(&profile, &["disable", "counter", "--kind", "theme"])["enabled"],
+        false
+    );
+    assert_eq!(
+        lifecycle(&profile, &["inspect", "counter", "--kind", "worker"])["enabled"],
+        true
+    );
+    assert!(install().status.success());
+    assert!(store.appearance().unwrap().packs.is_empty());
+    assert!(store.select_theme(Some("counter/dawn")).is_err());
+    assert!(store.appearance().unwrap().selected.is_none());
+    assert_eq!(
+        lifecycle(&profile, &["enable", "counter", "--kind", "theme"])["enabled"],
+        true
+    );
+    assert!(
+        store
+            .select_theme(Some("counter/dawn"))
+            .unwrap()
+            .selected_theme()
+            .is_some()
+    );
+}
+
+#[test]
+fn retained_worker_outcomes_are_bounded_redacted_and_seekable_across_clear() {
+    let tmp = tempfile::tempdir().unwrap();
+    let profile = tmp.path().join("profile");
+    let pkg = tmp.path().join("pkg");
+    fs::create_dir(&pkg).unwrap();
+    write_plugin(&pkg, json!([{"kind":"storage:own"}]));
+    fs::write(pkg.join("main.mjs"), r#"export default function activate(orca) {
+        orca.commands.register("read", args => { orca.log(args); return args; });
+        orca.commands.register("fail", async args => { await orca.storage.set('bad', args); throw Error(args); });
+    }"#).unwrap();
+    result(worker(
+        &profile,
+        &["install", "--path", pkg.to_str().unwrap()],
+    ));
+    let logs = |flags: &[&str]| {
+        let out = call(&profile, &[&["plugin", "logs", "counter"], flags].concat());
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"]["logs"].clone()
+    };
+    let empty = logs(&[]);
+    assert_eq!(empty["lines"], json!([]));
+    let secret = r#""test-credential-not-in-diagnostics""#;
+    result(worker(
+        &profile,
+        &["run", "counter", "read", "--args", secret],
+    ));
+    assert!(
+        !worker(&profile, &["run", "counter", "fail", "--args", secret])
+            .status
+            .success()
+    );
+    assert!(
+        !worker(&profile, &["run", "counter", "private-undeclared-command"])
+            .status
+            .success()
+    );
+    let after = logs(&["--after", empty["cursor"].as_str().unwrap()]);
+    let lines = after["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0]["line"], "command read completed");
+    assert_eq!(lines[1]["level"], "error");
+    assert_eq!(lines[2]["line"], "command failed");
+    for row in lines {
+        assert!(row["ts"].as_i64().unwrap() > 0);
+    }
+    assert!(!after.to_string().contains("test-credential"));
+    assert!(!after.to_string().contains("private-undeclared"));
+    assert_eq!(
+        logs(&["--after", after["cursor"].as_str().unwrap()])["lines"],
+        json!([])
+    );
+    let db = rusqlite::Connection::open(profile.join("plugin-workers.sqlite3")).unwrap();
+    assert_eq!(
+        db.query_row("SELECT state FROM workers", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "{}"
+    );
+    // Seed a nearly full ring; the next actual invocation evicts its oldest rows.
+    db.execute_batch("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<200)
+        INSERT INTO worker_logs(worker_id,ts,level,line) SELECT 'counter',123,'info','seed' FROM n;").unwrap();
+    result(worker(&profile, &["run", "counter", "read"]));
+    assert_eq!(logs(&[])["lines"].as_array().unwrap().len(), 200);
+    let cleared = logs(&["--clear"]);
+    assert_eq!(cleared["lines"], json!([]));
+    lifecycle(&profile, &["disable", "counter"]);
+    assert!(
+        !worker(&profile, &["run", "counter", "read"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        logs(&["--after", cleared["cursor"].as_str().unwrap()])["lines"][0]["level"],
+        "warn"
+    );
+    result(worker(&profile, &["remove", "counter"]));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM worker_logs", [], |r| r
+            .get::<_, usize>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn refreshing_an_active_worker_pins_source_id_and_grants_and_preserves_disabled_status() {
+    let tmp = tempfile::tempdir().unwrap();
+    let profile = tmp.path().join("profile");
+    let pkg = tmp.path().join("pkg");
+    fs::create_dir(&pkg).unwrap();
+    write_plugin(&pkg, json!([{"kind":"storage:own"}]));
+    let installed = result(worker(
+        &profile,
+        &["install", "--path", pkg.to_str().unwrap()],
+    ));
+    assert_eq!(
+        lifecycle(&profile, &["refresh", "counter"])["snapshotId"],
+        installed["snapshotId"]
+    );
+    fs::write(pkg.join("helper.mjs"), "export const n=1;").unwrap();
+    let next = lifecycle(&profile, &["inspect", pkg.to_str().unwrap()]);
+    assert!(
+        !call(&profile, &["plugin", "refresh", "counter"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        lifecycle(&profile, &["status", "counter"])["approvalFingerprint"],
+        installed["snapshotId"]
+    );
+    assert_eq!(
+        lifecycle(
+            &profile,
+            &[
+                "refresh",
+                "counter",
+                "--approve",
+                next["approvalFingerprint"].as_str().unwrap()
+            ]
+        )["snapshotId"],
+        next["approvalFingerprint"]
+    );
+    lifecycle(&profile, &["disable", "counter"]);
+    fs::write(pkg.join("helper.mjs"), "export const n=2;").unwrap();
+    let refreshed = lifecycle(&profile, &["refresh", "counter"]);
+    let current = lifecycle(&profile, &["status", "counter"]);
+    assert_eq!(current["enabled"], false);
+    assert_eq!(current["approvalFingerprint"], refreshed["snapshotId"]);
+    let manifest = pkg.join("orca-plugin.json");
+    let mut raw: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    raw["id"] = json!("other");
+    fs::write(manifest, raw.to_string()).unwrap();
+    assert!(
+        !call(&profile, &["plugin", "refresh", "counter"])
+            .status
+            .success()
+    );
+    assert_eq!(result(worker(&profile, &["list"])), json!(["counter"]));
 }

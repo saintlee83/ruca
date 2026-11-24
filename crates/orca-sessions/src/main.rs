@@ -1,6 +1,12 @@
 mod bot_cli;
+mod config_cli;
+mod gate_cli;
 mod github_webhook;
+mod group_cli;
+mod item_cli;
 mod linear_webhook;
+mod memory_cli;
+mod run_cli;
 mod slack_webhook;
 mod webhook;
 use clap::{Parser, Subcommand};
@@ -24,6 +30,20 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Report running, starting and lost workers, or change the durable admission limit.
+    Capacity {
+        #[arg(long,conflicts_with="clear",value_parser=clap::value_parser!(u16).range(1..=4096))]
+        limit: Option<u16>,
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Manage workspace runs of explicitly started local bot tasks.
+    Run {
+        #[arg(long, default_value = ".")]
+        cwd: PathBuf,
+        #[command(subcommand)]
+        command: run_cli::RunCommand,
+    },
     /// Admit signed GitHub deliveries for one local event trigger.
     GithubWebhook(github_webhook::Args),
     /// Admit signed Slack Events API callbacks for one local event trigger.
@@ -111,6 +131,33 @@ enum ChatAction {
         #[arg(long)]
         wait: bool,
     },
+    /// Search stored user and assistant text in the owner's profile.
+    Search {
+        query: String,
+        #[arg(long, value_enum, visible_alias = "agent")]
+        provider: Option<orca_sessions::chat::Provider>,
+        #[arg(long, visible_alias = "path")]
+        cwd: Option<PathBuf>,
+        #[arg(long)]
+        before: Option<u64>,
+        #[arg(long, default_value_t = 25)]
+        limit: u16,
+    },
+    /// Inspect the derived text index or remove it until the next search.
+    SearchIndex {
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Prepare a private, standalone handoff snapshot. Prints its path and an owner prompt.
+    Handoff {
+        id: Uuid,
+        /// Include this many recent completed or imported turns. Defaults to 12.
+        #[arg(long, conflicts_with = "full")]
+        limit: Option<u16>,
+        /// Include every retained turn and its full stored text, up to 64 MiB.
+        #[arg(long)]
+        full: bool,
+    },
     /// Print recent turns in chronological order. Use --before to page back.
     History {
         id: Uuid,
@@ -152,6 +199,40 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
             "{}",
             serde_json::to_string_pretty(&chats.history(id, before, limit)?)?
         ),
+        ChatAction::Search {
+            query,
+            provider,
+            cwd,
+            before,
+            limit,
+        } => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.search(
+                &query,
+                provider,
+                cwd.as_deref(),
+                before,
+                limit
+            )?)?
+        ),
+        ChatAction::SearchIndex { clear } => {
+            if clear {
+                chats.clear_search_index()?;
+            }
+            println!("{}", serde_json::to_string_pretty(&chats.search_status()?)?);
+        }
+        ChatAction::Handoff { id, limit, full } => {
+            use orca_sessions::chat::vault::HandoffScope;
+            let scope = if full {
+                HandoffScope::Full
+            } else {
+                HandoffScope::Recent(limit.unwrap_or(12))
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&chats.handoff_snapshot(id, scope)?)?
+            );
+        }
         ChatAction::Cancel { id } => {
             chats.cancel(id)?;
         }
@@ -219,6 +300,7 @@ fn run(cli: Cli) -> io::Result<()> {
         Action::GithubWebhook(args) => github_webhook::run(store, args)?,
         Action::SlackWebhook(args) => slack_webhook::run(store, args)?,
         Action::LinearWebhook(args) => linear_webhook::run(store, args)?,
+        Action::Run { cwd, command } => run_cli::run(&store.chats()?, &cwd, command)?,
         Action::Scheduler { once } => {
             let chats = store.chats()?;
             let exe = env::current_exe()?;
@@ -250,6 +332,13 @@ fn run(cli: Cli) -> io::Result<()> {
             "{}",
             store.start(&cwd, &command, &env::current_exe()?)?.id()
         ),
+        Action::Capacity { limit, clear } => {
+            let setting = if clear { Some(None) } else { limit.map(Some) };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&store.capacity(setting)?)?
+            );
+        }
         Action::List => println!("{}", serde_json::to_string_pretty(&store.list()?)?),
         Action::Status { id } => println!(
             "{}",
@@ -285,15 +374,7 @@ fn run(cli: Cli) -> io::Result<()> {
             let session = store.open(id)?;
             session.stop()?;
             let deadline = std::time::Instant::now() + Duration::from_secs(15);
-            while matches!(session.info()?.state, State::Starting | State::Running) {
-                if std::time::Instant::now() >= deadline {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "session owner has not stopped yet",
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(40));
-            }
+            session.wait_stopped(deadline)?;
         }
         Action::Attach { id } => attach(store.open(id)?)?,
     }

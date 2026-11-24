@@ -1,0 +1,468 @@
+use serde_json::Value;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+use tempfile::TempDir;
+
+struct Repo {
+    _tmp: TempDir,
+    root: PathBuf,
+    local: PathBuf,
+    origin: PathBuf,
+}
+fn success(out: Output) -> String {
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+fn git(path: &Path, args: &[&str]) -> String {
+    success(
+        Command::new("git")
+            .arg("-C")
+            .arg(path)
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_COMMON_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .output()
+            .unwrap(),
+    )
+}
+fn commit(p: &Path, text: &str) -> String {
+    fs::write(p.join("file"), text).unwrap();
+    git(p, &["add", "file"]);
+    git(
+        p,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            text,
+        ],
+    );
+    git(p, &["rev-parse", "HEAD"])
+}
+impl Repo {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_owned();
+        let local = root.join("local");
+        let origin = root.join("fork.git");
+        fs::create_dir(&local).unwrap();
+        git(
+            &root,
+            &["init", "--bare", "-b", "main", origin.to_str().unwrap()],
+        );
+        git(&local, &["init", "-b", "main"]);
+        commit(&local, "base");
+        git(
+            &local,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(&local, &["push", "-u", "origin", "main"]);
+        let repo = Self {
+            _tmp: tmp,
+            root,
+            local,
+            origin,
+        };
+        success(
+            repo.cli()
+                .args(["repo", "add", "--path"])
+                .arg(&repo.local)
+                .output()
+                .unwrap(),
+        );
+        repo
+    }
+    fn cli(&self) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ruca"));
+        c.current_dir(&self.local)
+            .env("RUCA_HOME", self.root.join("profile"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .env("GIT_ALLOW_PROTOCOL", "file:ssh");
+        #[cfg(unix)]
+        if self.root.join("fixture-ssh").is_file() {
+            c.env("GIT_SSH", self.root.join("fixture-ssh"))
+                .env("GIT_SSH_VARIANT", "simple")
+                .env("UPSTREAM_FIXTURE", self.root.join("upstream.git"));
+        }
+        c
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        self.cli()
+            .args(["--json", "git"])
+            .args(args)
+            .output()
+            .unwrap()
+    }
+    fn result(&self, args: &[&str]) -> Value {
+        serde_json::from_str::<Value>(&success(self.run(args))).unwrap()["result"].clone()
+    }
+}
+
+#[test]
+fn registered_remote_fetch_pull_publish_lease_and_literal_arguments() {
+    let repo = Repo::new();
+    let local = &repo.local;
+    let other = repo.root.join("second");
+    git(
+        &repo.root,
+        &[
+            "clone",
+            repo.origin.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    let second = commit(&other, "second");
+    git(&other, &["push"]);
+    assert_eq!(repo.result(&["fetch"])["git"]["remote"], "origin");
+    assert_ne!(git(local, &["rev-parse", "HEAD"]), second);
+    repo.result(&["pull", "--ff-only"]);
+    assert_eq!(git(local, &["rev-parse", "HEAD"]), second);
+    git(local, &["checkout", "-qb", "topic"]);
+    let new = commit(local, "a topic");
+    repo.result(&["push", "--remote", "origin", "--branch", "feature/one"]);
+    assert_eq!(git(&repo.origin, &["rev-parse", "feature/one"]), new);
+    assert_eq!(
+        git(local, &["config", "--get", "branch.topic.merge"]),
+        "refs/heads/feature/one"
+    );
+    // A changed remote fails the exact lease even if the caller requests a force push.
+    git(&other, &["push", "origin", "HEAD:refs/heads/feature/other"]);
+    git(&other, &["fetch", "origin", "feature/one"]);
+    git(&other, &["checkout", "--detach", "FETCH_HEAD"]);
+    let newer = commit(&other, "foreign update");
+    git(&other, &["push", "origin", "HEAD:refs/heads/feature/one"]);
+    assert!(
+        !repo
+            .run(&[
+                "push",
+                "--remote",
+                "origin",
+                "--branch",
+                "feature/one",
+                "--force-with-lease"
+            ])
+            .status
+            .success()
+    );
+    assert_eq!(git(&repo.origin, &["rev-parse", "feature/one"]), newer);
+    repo.result(&["fetch", "--remote", "origin"]);
+    repo.result(&[
+        "push",
+        "--remote",
+        "origin",
+        "--branch",
+        "feature/one",
+        "--force-with-lease",
+    ]);
+    assert_eq!(git(&repo.origin, &["rev-parse", "feature/one"]), new);
+    for args in [
+        &["fetch", "--remote=--help"][..],
+        &["pull", "--remote", "missing"],
+        &["push", "--remote", "origin", "--branch=main:other"],
+    ] {
+        assert!(!repo.run(args).status.success());
+    }
+    git(local, &["remote", "add", "helper", "ext::invalid"]);
+    assert!(!repo.run(&["fetch", "--remote", "helper"]).status.success());
+    assert!(
+        !repo
+            .cli()
+            .current_dir(&other)
+            .args(["git", "fetch"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn source_links_use_published_revisions_and_do_not_expose_credentials() {
+    let repo = Repo::new();
+    let local = &repo.local;
+    let oid = git(local, &["rev-parse", "HEAD"]);
+    for (url, base, file, anchor, commit_path) in [
+        (
+            "https://user:unused@github.com/demo/repo.git",
+            "https://github.com/demo/repo",
+            "blob",
+            "#L2-L4",
+            "commit",
+        ),
+        (
+            "ssh://git@altssh.gitlab.com:443/team/sub/repo.git",
+            "https://gitlab.com/team/sub/repo",
+            "-/blob",
+            "#L2-4",
+            "-/commit",
+        ),
+        (
+            "git@bitbucket.org:team/repo.git",
+            "https://bitbucket.org/team/repo",
+            "src",
+            "#a%20%23.txt-2:4",
+            "commits",
+        ),
+    ] {
+        git(local, &["remote", "set-url", "origin", url]);
+        assert_eq!(
+            repo.result(&["remote-commit-url", &oid])["url"],
+            format!("{base}/{commit_path}/{oid}")
+        );
+        assert_eq!(
+            repo.result(&[
+                "remote-file-url",
+                "docs/a #.txt",
+                "--line",
+                "2",
+                "--end-line",
+                "4"
+            ])["url"],
+            format!("{base}/{file}/{oid}/docs/a%20%23.txt{anchor}")
+        );
+    }
+    commit(local, "not pushed");
+    assert!(
+        repo.result(&["remote-file-url", "file"])["url"]
+            .as_str()
+            .unwrap()
+            .contains("/main/")
+    );
+    git(
+        local,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://gitlab.com.other.invalid/team/repo",
+        ],
+    );
+    assert!(repo.result(&["remote-commit-url", &oid])["url"].is_null());
+    for val in ["../file", ".git/config", "/outside"] {
+        assert!(!repo.run(&["remote-file-url", val]).status.success());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fork_sync_verifies_github_identity_and_advances_only_the_remote_default_branch() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new();
+    let run =
+        || repo.result(&["fork-sync", "--expected-upstream", "Upstream/Repo"])["forkSync"].clone();
+    let base = git(&repo.local, &["rev-parse", "HEAD"]);
+    assert_eq!(run()["reason"], "missing-upstream");
+    let upstream = repo.root.join("upstream.git");
+    git(
+        &repo.root,
+        &[
+            "clone",
+            "--bare",
+            repo.origin.to_str().unwrap(),
+            upstream.to_str().unwrap(),
+        ],
+    );
+    let writer = repo.root.join("writer");
+    git(
+        &repo.root,
+        &[
+            "clone",
+            upstream.to_str().unwrap(),
+            writer.to_str().unwrap(),
+        ],
+    );
+    let ssh = repo.root.join("fixture-ssh");
+    fs::write(
+        &ssh,
+        "#!/bin/sh\nexec git-upload-pack \"$UPSTREAM_FIXTURE\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    git(
+        &repo.local,
+        &["remote", "add", "upstream", "git@github.com:wrong/repo.git"],
+    );
+    assert_eq!(run()["reason"], "upstream-mismatch");
+    git(
+        &repo.local,
+        &[
+            "remote",
+            "set-url",
+            "upstream",
+            "git@github.com:upstream/repo.git",
+        ],
+    );
+    assert_eq!(run()["status"], "up-to-date");
+    let advanced = commit(&writer, "from upstream");
+    git(&writer, &["push"]);
+    let sync = run();
+    assert_eq!(sync["status"], "synced", "{sync}");
+    assert_eq!(sync["behind"], 1);
+    assert_eq!(git(&repo.origin, &["rev-parse", "main"]), advanced);
+    assert_eq!(git(&repo.local, &["rev-parse", "HEAD"]), base);
+    let other = repo.root.join("forked");
+    git(
+        &repo.root,
+        &[
+            "clone",
+            repo.origin.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    let diverged = commit(&other, "fork work");
+    git(&other, &["push"]);
+    assert_eq!(run()["reason"], "diverged");
+    assert_eq!(git(&repo.origin, &["rev-parse", "main"]), diverged);
+}
+
+#[test]
+fn discard_restores_only_selected_index_contents_and_at_risk_compares_the_main_checkout() {
+    let repo = Repo::new();
+    let managed = repo.root.join("profile/worktrees/side");
+    fs::create_dir_all(managed.parent().unwrap()).unwrap();
+    git(
+        &repo.local,
+        &["worktree", "add", "-b", "side", managed.to_str().unwrap()],
+    );
+    let cli = |args: &[&str]| {
+        repo.cli()
+            .current_dir(&managed)
+            .args(["--json", "git"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    fs::write(managed.join("file"), "staged").unwrap();
+    git(&managed, &["add", "file"]);
+    fs::write(managed.join("file"), "working").unwrap();
+    fs::write(managed.join("literal[X].tmp"), "temporary").unwrap();
+    fs::write(managed.join("literalX.tmp"), "keep").unwrap();
+    success(cli(&["discard", "file", "literal[X].tmp"]));
+    assert_eq!(fs::read_to_string(managed.join("file")).unwrap(), "staged");
+    assert!(managed.join("literalX.tmp").exists());
+    assert!(!managed.join("literal[X].tmp").exists());
+    let nested = managed.join("existing/private");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("keep"), "safe").unwrap();
+    success(
+        repo.cli()
+            .args(["repo", "add", "--kind", "folder", "--path"])
+            .arg(&nested)
+            .output()
+            .unwrap(),
+    );
+    fs::write(managed.join("file"), "keep on failed validation").unwrap();
+    for target in ["existing", "existing/private/keep", ".git", "../other"] {
+        assert!(!cli(&["discard", "file", target]).status.success());
+    }
+    assert!(nested.join("keep").exists());
+    assert_eq!(
+        fs::read_to_string(managed.join("file")).unwrap(),
+        "keep on failed validation"
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&nested, managed.join("linked")).unwrap();
+        assert!(!cli(&["discard", "linked/keep"]).status.success());
+        success(cli(&["discard", "linked"]));
+        assert!(nested.join("keep").exists());
+    }
+    for p in [&repo.local, &managed] {
+        fs::write(
+            p.join(".gitignore"),
+            ".env*\nnotes/\nnode_modules/\n*.log\n",
+        )
+        .unwrap();
+        fs::write(p.join(".env.identical"), "saved").unwrap();
+        fs::create_dir(p.join("notes")).unwrap();
+        fs::write(p.join("notes/kept"), "same").unwrap();
+    }
+    fs::write(managed.join(".env.private"), "unique").unwrap();
+    fs::write(managed.join("notes/draft"), "unique").unwrap();
+    fs::create_dir(managed.join("node_modules")).unwrap();
+    fs::write(managed.join("node_modules/cache"), "disposable").unwrap();
+    fs::write(managed.join("session.log"), "disposable").unwrap();
+    let result: Value = serde_json::from_str(&success(cli(&["at-risk-local-files"]))).unwrap();
+    let risk = &result["result"]["atRiskLocalFiles"];
+    assert_eq!(risk["complete"], true, "{risk}");
+    assert_eq!(risk["count"], 2);
+    assert_eq!(risk["paths"], serde_json::json!([".env.private", "notes/"]));
+}
+
+#[test]
+fn submodule_status_expands_the_commit_range_and_unstaged_inner_changes() {
+    let repo = Repo::new();
+    let source = repo.root.join("inner");
+    fs::create_dir(&source).unwrap();
+    git(&source, &["init", "-b", "main"]);
+    commit(&source, "first module");
+    git(
+        &repo.local,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            source.to_str().unwrap(),
+            "modules/example",
+        ],
+    );
+    git(
+        &repo.local,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "add module",
+        ],
+    );
+    let sub = repo.local.join("modules/example");
+    commit(&sub, "new pointer");
+    fs::write(sub.join("draft"), "draft").unwrap();
+    let working = repo.result(&["submodule-status", "modules/example"]);
+    let entries = working["submoduleStatus"]["entries"].as_array().unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["path"] == "file" && e["area"] == "unstaged" && e["status"] == "modified")
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["path"] == "draft" && e["area"] == "untracked")
+    );
+    git(&repo.local, &["add", "modules/example"]);
+    let staged = repo.result(&["submodule-status", "modules/example", "--staged"]);
+    let entries = staged["submoduleStatus"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["path"], "file");
+    for path in ["modules", "../inner", ".git", "file"] {
+        assert!(!repo.run(&["submodule-status", path]).status.success());
+    }
+}

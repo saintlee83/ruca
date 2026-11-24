@@ -10,16 +10,30 @@ name = "ruca"
 path = "src/main.rs"
 
 [dependencies]
+cap-std = "4"
+cap-fs-ext = "4"
+orca-artifacts = { path = "../orca-artifacts" }
+which = "8"
+dirs = "6"
 rquickjs = { version = "0.14", features = ["loader"] }
 sha2 = "0.10"
 rusqlite.workspace = true
 orca-remote = { path = "../orca-remote" }
-tokio = { version = "1", features = ["rt", "net", "time"] }
+tokio = { version = "1", features = ["rt", "net", "time", "process", "io-util", "macros"] }
 clap = { version = "4", features = ["derive"] }
 orca-workspace.workspace = true
 orca-terminal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

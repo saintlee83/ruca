@@ -1,0 +1,237 @@
+//! Scoped file inspection for authenticated runtime clients. All project IO descends from the
+//! directory opened at grant time; queries recheck the catalog before returning any result.
+use super::{
+    DENIED, Fault, INVALID, MAX_BYTES, UNREADABLE, check_child, create, dir_id, git_admin,
+    private_stage, regular, valid_edit_name, validate_edits,
+};
+use crate::shares::{Share, Shares};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use cap_fs_ext::{DirExt, MetadataExt};
+use cap_std::fs::{Dir, File};
+use orca_workspace::Store;
+use same_file::Handle;
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    io::{ErrorKind, Read, Seek, SeekFrom},
+    path::Path,
+};
+mod search;
+mod walk;
+
+pub(crate) fn is_search(method: &str) -> bool {
+    matches!(
+        method,
+        "files.search"
+            | "files.searchPaths"
+            | "files.list"
+            | "files.listAll"
+            | "files.pathsExist"
+            | "files.listMarkdownDocuments"
+    )
+}
+
+pub(crate) struct SearchGrants {
+    pub allowed: HashSet<String>,
+    pub protected: Vec<Handle>,
+}
+
+impl SearchGrants {
+    pub fn open(
+        reads: &Shares,
+        edits: &Shares,
+        store: &Store,
+        credentials: [Option<&Path>; 4],
+    ) -> Self {
+        let mut grants = Self {
+            allowed: HashSet::new(),
+            protected: Vec::new(),
+        };
+        for share in reads.0.iter().chain(&edits.0) {
+            match validate_edits(std::slice::from_ref(share), store, credentials) {
+                Ok(dirs) => {
+                    grants.allowed.insert(share.id.clone());
+                    for dir in dirs {
+                        if !grants.protected.contains(&dir) {
+                            grants.protected.push(dir);
+                        }
+                    }
+                }
+                Err(_) => eprintln!(
+                    "Recursive file inspection disabled for {} (protected path or credentials).",
+                    share.path.display()
+                ),
+            }
+        }
+        grants
+    }
+}
+
+struct Scope<'a> {
+    share: &'a Share,
+    nested: Vec<Handle>,
+    protected: &'a [Handle],
+}
+
+fn nested(share: &Share, store: &Store) -> Result<Vec<Handle>, Fault> {
+    let (_, paths) = share.active(store)?;
+    paths
+        .iter()
+        .map(Handle::from_path)
+        .collect::<std::io::Result<_>>()
+        .map_err(|_| DENIED)
+}
+
+fn parts(path: &str) -> Result<Vec<&str>, Fault> {
+    let parts: Vec<_> = path.split(['/', '\\']).collect();
+    if path.len() > 4096 || parts.len() > 64 || parts.iter().any(|s| !valid_edit_name(s)) {
+        return Err(INVALID);
+    }
+    Ok(parts)
+}
+
+impl Scope<'_> {
+    fn child(&self, dir: &Dir, name: &str) -> Result<Option<Dir>, Fault> {
+        let child = match dir.open_dir_nofollow(name) {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(UNREADABLE),
+        };
+        #[cfg(windows)]
+        create::reject_reparse(&child)?;
+        check_child(&child, &self.nested, self.protected)?;
+        Ok(Some(child))
+    }
+    fn directory(&self, parts: &[&str]) -> Result<Option<Dir>, Fault> {
+        let mut dir = self.share.root.try_clone().map_err(|_| UNREADABLE)?;
+        if private_stage(&dir)? || git_admin(&dir)? {
+            return Err(DENIED);
+        }
+        for name in parts {
+            let Some(child) = self.child(&dir, name)? else {
+                return Ok(None);
+            };
+            dir = child;
+        }
+        Ok(Some(dir))
+    }
+    fn validate_dir(&self, path: &[&str], dir: &Dir) -> Result<(), Fault> {
+        if dir_id(&self.directory(path)?.ok_or(DENIED)?)? == dir_id(dir)? {
+            Ok(())
+        } else {
+            Err(DENIED)
+        }
+    }
+}
+
+/// A content grant must not read through another name for a protected file.
+fn single_file(dir: &Dir, name: &str) -> Result<File, Fault> {
+    let file = regular(dir, name, false)?;
+    let meta = file.metadata().map_err(|_| UNREADABLE)?;
+    #[cfg(windows)]
+    if cap_std::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+        return Err(DENIED);
+    }
+    if meta.nlink() != 1 {
+        return Err(DENIED);
+    }
+    Ok(file)
+}
+
+fn chunk(scope: &Scope<'_>, params: &Value) -> Result<Value, Fault> {
+    let offset = params["offset"].as_u64().ok_or(INVALID)?;
+    let length = params["length"]
+        .as_u64()
+        .filter(|n| (1..=MAX_BYTES as u64).contains(n))
+        .ok_or(INVALID)?;
+    if offset > (1u64 << 53) - length {
+        return Err(INVALID);
+    }
+    let names = parts(params["relativePath"].as_str().ok_or(INVALID)?)?;
+    let (leaf, parents) = names.split_last().ok_or(INVALID)?;
+    let parent = scope.directory(parents)?.ok_or(UNREADABLE)?;
+    let mut file = single_file(&parent, leaf)?;
+    let size = file.metadata().map_err(|_| UNREADABLE)?.len();
+    let mut bytes = Vec::new();
+    if offset < size {
+        file.seek(SeekFrom::Start(offset)).map_err(|_| UNREADABLE)?;
+        (&mut file)
+            .take(length.min(size - offset))
+            .read_to_end(&mut bytes)
+            .map_err(|_| UNREADABLE)?;
+    }
+    scope.validate_dir(parents, &parent)?;
+    let identity = Handle::from_file(file.into_std()).map_err(|_| UNREADABLE)?;
+    let current =
+        Handle::from_file(single_file(&parent, leaf)?.into_std()).map_err(|_| UNREADABLE)?;
+    if identity != current {
+        return Err(DENIED);
+    }
+    Ok(
+        json!({"contentBase64": STANDARD.encode(&bytes), "bytesRead":bytes.len(), "eof":offset + bytes.len() as u64 >= size}),
+    )
+}
+
+fn exists(scope: &Scope<'_>, path: &str) -> Result<bool, Fault> {
+    let names = parts(path)?;
+    let (leaf, parents) = names.split_last().ok_or(INVALID)?;
+    let Some(dir) = scope.directory(parents)? else {
+        return Ok(false);
+    };
+    let exists = match dir.symlink_metadata(leaf) {
+        Ok(meta) if meta.is_dir() => scope.child(&dir, leaf)?.is_some(),
+        Ok(meta) if meta.is_file() => {
+            single_file(&dir, leaf)?;
+            true
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
+        _ => return Err(UNREADABLE),
+    };
+    scope.validate_dir(parents, &dir)?;
+    Ok(exists)
+}
+
+pub(crate) fn inspect(
+    store: &Store,
+    share: &Share,
+    protected: &[Handle],
+    method: &str,
+    params: &Value,
+) -> Result<Value, Fault> {
+    if params.get("followSymlinks").is_some_and(|v| v != false) {
+        return Err(INVALID);
+    }
+    create::check_root(share)?;
+    let scope = Scope {
+        share,
+        nested: nested(share, store)?,
+        protected,
+    };
+    let result = match method {
+        "files.readChunk" => chunk(&scope, params)?,
+        "files.pathsExist" => {
+            let paths = params["relativePaths"]
+                .as_array()
+                .filter(|a| a.len() <= 128)
+                .ok_or(INVALID)?;
+            let mut results = Vec::new();
+            for p in paths {
+                let p = p.as_str().ok_or(INVALID)?;
+                parts(p)?;
+                results.push(match exists(&scope, p) {
+                    Ok(exists) => json!({"exists":exists}),
+                    Err(_) => json!({"error":"file_unavailable"}),
+                });
+            }
+            json!(results)
+        }
+        _ if is_search(method) => search::search(&scope, method, params)?,
+        _ => return Err(INVALID),
+    };
+    create::check_root(share)?;
+    let now = nested(share, store)?;
+    if now.iter().any(|dir| !scope.nested.contains(dir)) {
+        return Err(DENIED);
+    }
+    Ok(result)
+}

@@ -605,3 +605,58 @@ fn detached_conpty_returns_output_and_exit_code_to_later_client() {
             .contains("retained-after-reconnect")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn saved_capacity_serializes_concurrent_start_and_releases_after_exit() {
+    use orca_sessions::{State, Store};
+    use std::{
+        ffi::OsString,
+        path::Path,
+        sync::{Arc, Barrier},
+        thread,
+        time::{Duration, Instant},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("limited");
+    let store = Store::at(&profile).unwrap();
+    assert_eq!(store.capacity(Some(Some(1))).unwrap().available, Some(1));
+    let barrier = Arc::new(Barrier::new(2));
+    let results = thread::scope(|scope| {
+        let jobs: Vec<_> = (0..2)
+            .map(|_| {
+                let gate = barrier.clone();
+                let root = temp.path();
+                let profile = &profile;
+                scope.spawn(move || {
+                    let store = Store::at(profile).unwrap();
+                    gate.wait();
+                    store
+                        .start(
+                            root,
+                            &[OsString::from("/bin/sleep"), OsString::from("30")],
+                            Path::new(env!("CARGO_BIN_EXE_ruca-session")),
+                        )
+                        .map(|s| s.info().unwrap().id)
+                })
+            })
+            .collect();
+        jobs.into_iter()
+            .map(|j| j.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let id = results.iter().find_map(|r| r.as_ref().ok()).unwrap();
+    let reader = store.open(*id).unwrap();
+    reader.stop().unwrap();
+    let until = Instant::now() + Duration::from_secs(12);
+    while matches!(
+        reader.info().unwrap().state,
+        State::Running | State::Starting
+    ) {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(results.iter().filter(|r| r.is_err()).count(), 1);
+    assert_eq!(store.capacity(None).unwrap().available, Some(1));
+    assert_eq!(store.capacity(Some(None)).unwrap().max_terminals, None);
+}

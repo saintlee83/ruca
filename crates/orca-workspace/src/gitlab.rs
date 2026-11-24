@@ -1,6 +1,10 @@
 //! GitLab.com REST API v4 for the selected worktree's origin project.
+mod attachment;
+mod manage;
 mod pipeline;
+mod work_items;
 use crate::{api, canonical_path, git, invalid};
+pub use manage::Edit;
 use reqwest::{
     Method, Url,
     blocking::{Client, Response},
@@ -298,6 +302,40 @@ impl GitLab {
         }
         Ok(value)
     }
+    pub fn create_merge_request(
+        &self,
+        head: &str,
+        base: &str,
+        title: &str,
+        description: &str,
+        draft: bool,
+    ) -> io::Result<Value> {
+        let title = title.trim();
+        let title = if draft {
+            format!("Draft: {title}")
+        } else {
+            title.to_owned()
+        };
+        if title.trim_start_matches("Draft: ").trim().is_empty()
+            || title.chars().count() > 255
+            || title.chars().any(char::is_control)
+        {
+            return Err(invalid(
+                "Expected a merge request title of up to 255 characters",
+            ));
+        }
+        body(description, true)?;
+        let value=self.object(Method::POST,&["merge_requests"],Some(json!({"source_branch":head,"target_branch":base,"title":title,"description":description})))?;
+        if value["iid"].as_u64().is_none()
+            || value["source_branch"] != head
+            || value["target_branch"] != base
+        {
+            return Err(invalid(
+                "GitLab returned a different merge request. Check open merge requests before retrying.",
+            ));
+        }
+        Ok(value)
+    }
     pub fn create_issue(&self, title: &str, description: &str) -> io::Result<Value> {
         let title = title.trim();
         if title.is_empty() || title.chars().count() > 255 || title.chars().any(char::is_control) {
@@ -466,6 +504,28 @@ mod tests {
             let result = call(&api);
             (result, incoming.join().unwrap())
         })
+    }
+    #[test]
+    fn create_review_posts_to_the_selected_project_and_checks_the_returned_branches() {
+        let value = json!({"iid":4,"source_branch":"topic","target_branch":"main"});
+        let (result, request) = exchange("201 Created", "", value, |g| {
+            g.create_merge_request("topic", "main", "Review this", "description", true)
+        });
+        assert_eq!(result.unwrap()["iid"], 4);
+        assert_eq!(request.method, "POST");
+        assert!(
+            request
+                .url.path()
+                .ends_with("/projects/team%2Fsub%2Fproject/merge_requests")
+        );
+        assert_eq!(request.body["title"], "Draft: Review this");
+        let (mismatch, _) = exchange(
+            "201 Created",
+            "",
+            json!({"iid":4,"source_branch":"else","target_branch":"main"}),
+            |g| g.create_merge_request("topic", "main", "title", "", false),
+        );
+        assert!(mismatch.is_err());
     }
     #[test]
     fn origin_and_iids_bind_to_the_selected_gitlab_project() {

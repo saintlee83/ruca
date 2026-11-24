@@ -11,7 +11,7 @@ pub struct Role {
 }
 
 impl Role {
-    fn validate(&mut self) -> io::Result<()> {
+    pub(super) fn validate(&mut self) -> io::Result<()> {
         fn line(value: &mut String, max: usize) -> io::Result<()> {
             *value = value.trim().to_owned();
             if value.is_empty()
@@ -37,7 +37,7 @@ impl Role {
         }
         Ok(())
     }
-    pub(super) fn context(&self, prompt: &str) -> String {
+    pub(super) fn context(&self, prompt: &str, memory: &[String]) -> String {
         let mut s = format!("Your name is {}.\n\n{}\n", self.name, self.purpose);
         for (label, value) in [
             ("Watches", &self.watches),
@@ -46,6 +46,13 @@ impl Role {
         ] {
             if let Some(v) = value {
                 s.push_str(&format!("\n{label}: {v}"));
+            }
+        }
+        if !memory.is_empty() {
+            s.push_str("\n\nFacts saved by this bot’s owner:");
+            for fact in memory {
+                s.push_str("\n- ");
+                s.push_str(fact);
             }
         }
         format!("{s}\n\nOwner's current task:\n{prompt}")
@@ -77,6 +84,21 @@ pub struct Task {
     pub created_ms: u64,
     pub state: String,
     pub error: Option<String>,
+}
+
+pub(super) fn validate_prompt<'a>(name: &'a str, prompt: &str) -> io::Result<&'a str> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.encode_utf16().count() > 200
+        || name.chars().any(char::is_control)
+        || prompt.trim().is_empty()
+        || prompt.encode_utf16().count() > 20_000
+    {
+        return Err(invalid(
+            "specify a single-line name up to 200 characters and a prompt up to 20000 characters",
+        ));
+    }
+    Ok(name)
 }
 
 impl Chats {
@@ -132,17 +154,7 @@ impl Chats {
 
     pub fn save_prompt(&self, bot: Uuid, name: &str, prompt: &str) -> io::Result<()> {
         self.bot(bot)?;
-        let name = name.trim();
-        if name.is_empty()
-            || name.encode_utf16().count() > 200
-            || name.chars().any(char::is_control)
-            || prompt.trim().is_empty()
-            || prompt.encode_utf16().count() > 20_000
-        {
-            return Err(invalid(
-                "specify a single-line name up to 200 characters and a prompt up to 20000 characters",
-            ));
-        }
+        let name = validate_prompt(name, prompt)?;
         self.db.execute("INSERT INTO bot_prompts(bot,name,prompt) VALUES(?,?,?) ON CONFLICT(bot,name) DO UPDATE SET prompt=excluded.prompt",params![bot.to_string(),name,prompt]).map_err(db_err)?;
         Ok(())
     }
@@ -215,6 +227,23 @@ impl Chats {
             )
             .map_err(db_err)?;
         Ok(chat)
+    }
+
+    pub(super) fn reserve_task(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        bot: &Bot,
+        title: &str,
+        prompt: &str,
+    ) -> io::Result<(Uuid, Uuid, u64)> {
+        let chat = self.insert_task(bot, title)?;
+        let sid = Uuid::new_v4();
+        tx.execute(
+            "INSERT INTO turns(chat,session,prompt,state,created) VALUES(?,?,?,'queued',?)",
+            params![chat.to_string(), sid.to_string(), prompt, now()],
+        )
+        .map_err(db_err)?;
+        Ok((chat, sid, tx.last_insert_rowid() as u64))
     }
 
     pub(super) fn submit_task(
@@ -302,9 +331,14 @@ impl Chats {
     }
 
     pub(super) fn bot_context(&self, chat: &str, prompt: String) -> io::Result<String> {
-        let role:Option<String>=self.db.query_row("SELECT bots.role FROM bot_work JOIN bots ON bots.id=bot_work.bot WHERE bot_work.chat=?",[chat],|r|r.get(0)).optional().map_err(db_err)?;
-        match role {
-            Some(v) => Ok(serde_json::from_str::<Role>(&v)?.context(&prompt)),
+        let bot: Option<(String,String)> = self.db.query_row(
+            "SELECT id,role FROM bots WHERE id=(SELECT bot FROM bot_work WHERE chat=?1 UNION ALL SELECT bot FROM bot_threads WHERE chat=?1 UNION ALL SELECT bot FROM bot_group_chats WHERE chat=?1)",
+            [chat],|r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(db_err)?;
+        match bot {
+            Some((id, role)) => {
+                Ok(serde_json::from_str::<Role>(&role)?
+                    .context(&prompt, &self.memory_context(&id)?))
+            }
             None => Ok(prompt),
         }
     }

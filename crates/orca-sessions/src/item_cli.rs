@@ -1,0 +1,298 @@
+use clap::{Args, Subcommand};
+use orca_sessions::{
+    Uuid,
+    chat::{
+        Chats,
+        items::{Change, LinkKind, Status},
+    },
+};
+use std::io;
+
+#[derive(Subcommand)]
+pub enum ThreadCommand {
+    /// Open a named thread, creating it on the first call.
+    Open {
+        #[arg(default_value = "home")]
+        name: String,
+    },
+    /// Page through this bot's named threads in name order.
+    List {
+        #[arg(long)]
+        after: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: u16,
+    },
+}
+pub fn thread(chats: &Chats, bot: Uuid, cmd: ThreadCommand) -> io::Result<()> {
+    match cmd {
+        ThreadCommand::Open { name } => println!("{}", chats.open_bot_thread(bot, &name)?),
+        ThreadCommand::List { after, limit } => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.bot_threads(bot, after.as_deref(), limit)?)?
+        ),
+    }
+    Ok(())
+}
+
+#[derive(Args)]
+pub struct Retry {
+    /// Keep the same UUID and arguments to retry a write.
+    #[arg(long)]
+    request_id: Option<Uuid>,
+    /// Apply only if the owner is still viewing this revision.
+    #[arg(long)]
+    expected_revision: Option<u64>,
+}
+
+#[derive(Subcommand)]
+pub enum ItemCommand {
+    /// Hide an open item from the default board until a future Unix time, or clear a snooze.
+    Snooze {
+        number: u64,
+        #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
+        until_ms: Option<u64>,
+        #[arg(long)]
+        clear: bool,
+        #[arg(long)]
+        expected_revision: u64,
+        #[arg(long)]
+        request_id: Option<Uuid>,
+    },
+    /// Bookmark a bot-owned task, schedule, workspace file, or HTTP(S) URL.
+    Link {
+        number: u64,
+        #[arg(value_enum)]
+        kind: LinkKind,
+        reference: String,
+        #[command(flatten)]
+        retry: Retry,
+    },
+    /// Create an item in the bot's home or a selected bot-owned chat.
+    Add {
+        #[arg(long)]
+        chat: Option<Uuid>,
+        #[arg(long)]
+        title: String,
+        #[arg(long, default_value = "")]
+        description: String,
+        #[arg(long, default_value = "")]
+        done_means: String,
+        #[arg(long, value_enum, default_value = "planned")]
+        status: Status,
+        #[arg(long)]
+        request_id: Option<Uuid>,
+    },
+    /// Page through a bot's open items, newest number first.
+    List {
+        #[arg(long)]
+        chat: Option<Uuid>,
+        #[arg(long, value_enum)]
+        status: Option<Status>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        before: Option<u64>,
+        #[arg(long, default_value_t = 50)]
+        limit: u16,
+    },
+    /// Read one item and its change history, oldest revision first.
+    Show {
+        number: u64,
+        #[arg(long, default_value_t = 0)]
+        after: u64,
+        #[arg(long, default_value_t = 50)]
+        limit: u16,
+    },
+    /// Change fields or move between states. Waiting needs a note and cancellation needs a reason.
+    Set {
+        number: u64,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        done_means: Option<String>,
+        #[arg(long, value_enum)]
+        status: Option<Status>,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        reason: Option<String>,
+        #[command(flatten)]
+        retry: Retry,
+    },
+    /// Post a comment on an open or closed item. By default reads stdin.
+    Comment {
+        number: u64,
+        #[arg(long)]
+        text: Option<String>,
+        #[command(flatten)]
+        retry: Retry,
+    },
+    /// Close a completed item.
+    Done {
+        number: u64,
+        #[arg(long)]
+        note: Option<String>,
+        #[command(flatten)]
+        retry: Retry,
+    },
+    /// Close a canceled item and record a reason.
+    Cancel {
+        number: u64,
+        #[arg(long)]
+        reason: String,
+        #[command(flatten)]
+        retry: Retry,
+    },
+}
+
+pub fn item(chats: &Chats, bot: Uuid, cmd: ItemCommand) -> io::Result<()> {
+    let (retry, change) = match cmd {
+        ItemCommand::Link {
+            number,
+            kind,
+            reference,
+            retry,
+        } => (
+            retry,
+            Change::Link {
+                number,
+                kind,
+                reference,
+            },
+        ),
+        ItemCommand::Snooze {
+            number,
+            until_ms,
+            clear: _,
+            expected_revision,
+            request_id,
+        } => (
+            Retry {
+                expected_revision: Some(expected_revision),
+                request_id,
+            },
+            Change::Snooze {
+                number,
+                until: until_ms,
+            },
+        ),
+        ItemCommand::List {
+            chat,
+            status,
+            all,
+            before,
+            limit,
+        } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&chats.items(bot, chat, status, all, before, limit)?)?
+            );
+            return Ok(());
+        }
+        ItemCommand::Show {
+            number,
+            after,
+            limit,
+        } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&chats.item_detail(bot, number, after, limit)?)?
+            );
+            return Ok(());
+        }
+        ItemCommand::Add {
+            chat,
+            title,
+            description,
+            done_means,
+            status,
+            request_id,
+        } => (
+            Retry {
+                request_id,
+                expected_revision: None,
+            },
+            Change::Add {
+                chat,
+                title,
+                description,
+                done_means,
+                status,
+            },
+        ),
+        ItemCommand::Set {
+            number,
+            title,
+            description,
+            done_means,
+            status,
+            note,
+            reason,
+            retry,
+        } => (
+            retry,
+            Change::Set {
+                number,
+                title,
+                description,
+                done_means,
+                status,
+                note,
+                reason,
+            },
+        ),
+        ItemCommand::Comment {
+            number,
+            text,
+            retry,
+        } => (
+            retry,
+            Change::Comment {
+                number,
+                text: super::read_prompt(text)?,
+            },
+        ),
+        ItemCommand::Done {
+            number,
+            note,
+            retry,
+        } => (
+            retry,
+            Change::Set {
+                number,
+                title: None,
+                description: None,
+                done_means: None,
+                status: Some(Status::Done),
+                note,
+                reason: None,
+            },
+        ),
+        ItemCommand::Cancel {
+            number,
+            reason,
+            retry,
+        } => (
+            retry,
+            Change::Set {
+                number,
+                title: None,
+                description: None,
+                done_means: None,
+                status: Some(Status::Canceled),
+                note: None,
+                reason: Some(reason),
+            },
+        ),
+    };
+    let receipt = chats.change_item(
+        bot,
+        retry.request_id.unwrap_or_else(Uuid::new_v4),
+        retry.expected_revision,
+        change,
+    )?;
+    println!("{}", serde_json::to_string_pretty(&receipt)?);
+    Ok(())
+}

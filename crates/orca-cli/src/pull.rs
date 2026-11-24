@@ -17,6 +17,87 @@ pub struct Pull {
 #[derive(Subcommand)]
 enum Action {
     List,
+    /// Read GitHub Projects v2 for the checkout owner or an explicit GitHub user/organization.
+    Project(ProjectOptions),
+    /// List pull requests for a branch. Supply --owner for a fork.
+    ForBranch {
+        branch: String,
+        #[arg(long)]
+        owner: Option<String>,
+        #[arg(long, default_value_t = 1)]
+        page: u32,
+        #[arg(long, default_value_t = 30)]
+        limit: u16,
+    },
+    /// Read old and new text for a changed PR file. Renames use the provider's previous path.
+    File {
+        number: u64,
+        path: String,
+        #[arg(long)]
+        commit: Option<String>,
+    },
+    /// Rerun completed checks for this exact head. GitHub Actions jobs share one workflow request.
+    RerunChecks {
+        number: u64,
+        #[arg(long)]
+        commit: String,
+        #[arg(long)]
+        failed_only: bool,
+    },
+    /// List current requested user and team reviewers.
+    Reviewers {
+        number: u64,
+    },
+    RequestReviewers {
+        number: u64,
+        #[command(flatten)]
+        names: People,
+    },
+    RemoveReviewers {
+        number: u64,
+        #[command(flatten)]
+        names: People,
+    },
+    Draft {
+        number: u64,
+    },
+    Ready {
+        number: u64,
+    },
+    /// Mark a changed file as viewed. Pass --unview to clear the mark.
+    Viewed {
+        number: u64,
+        path: String,
+        #[arg(long)]
+        unview: bool,
+    },
+    /// Resolve a review thread by GraphQL node ID. Pass --reopen to reopen it.
+    Thread {
+        number: u64,
+        node: String,
+        #[arg(long)]
+        reopen: bool,
+    },
+    /// Add or remove the current viewer's reaction to a PR review or comment.
+    Reaction {
+        number: u64,
+        node: String,
+        #[arg(value_enum)]
+        content: Reaction,
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Enable auto-merge for this head using the selected merge method.
+    AutoMerge {
+        number: u64,
+        #[arg(long)]
+        commit: String,
+        #[arg(long, value_enum, default_value = "merge")]
+        method: Strategy,
+    },
+    DisableAutoMerge {
+        number: u64,
+    },
     Show {
         number: u64,
     },
@@ -112,6 +193,113 @@ enum Action {
     },
 }
 
+#[derive(Args)]
+struct ProjectOptions {
+    /// Default to the owner of the selected checkout.
+    #[arg(long, global = true)]
+    owner: Option<String>,
+    #[arg(long,global=true,default_value_t=30,value_parser=clap::value_parser!(u32).range(1..=100))]
+    limit: u32,
+    #[arg(long, global = true)]
+    cursor: Option<String>,
+    #[command(subcommand)]
+    command: ProjectRead,
+}
+#[derive(Subcommand)]
+enum ProjectRead {
+    List {
+        #[arg(long)]
+        query: Option<String>,
+    },
+    Show {
+        number: u32,
+    },
+    Views {
+        number: u32,
+    },
+    View {
+        number: u32,
+        view: u32,
+    },
+    Fields {
+        number: u32,
+    },
+    /// Pass a GitHub Projects filter or use the filter saved on a specific view.
+    Items {
+        number: u32,
+        #[arg(long, conflicts_with = "view")]
+        filter: Option<String>,
+        #[arg(long)]
+        view: Option<u32>,
+    },
+}
+impl ProjectOptions {
+    fn read(&self, path: &Path) -> io::Result<serde_json::Value> {
+        use github::projects::{self, Select};
+        let selection = match &self.command {
+            ProjectRead::List { query } => Select::Discover {
+                query: query.as_deref(),
+            },
+            ProjectRead::Show { number } => Select::Project { number: *number },
+            ProjectRead::Views { number } => Select::Views { number: *number },
+            ProjectRead::View { number, view } => Select::View {
+                number: *number,
+                view: *view,
+            },
+            ProjectRead::Fields { number } => Select::Fields { number: *number },
+            ProjectRead::Items {
+                number,
+                filter,
+                view,
+            } => Select::Items {
+                number: *number,
+                query: filter.as_deref(),
+                view: *view,
+            },
+        };
+        projects::read(
+            path,
+            self.owner.as_deref(),
+            selection,
+            self.limit,
+            self.cursor.as_deref(),
+        )
+    }
+}
+#[derive(Args)]
+#[group(required = true, multiple = true)]
+struct People {
+    #[arg(long = "user")]
+    users: Vec<String>,
+    #[arg(long = "team")]
+    teams: Vec<String>,
+}
+#[derive(Clone, Copy, ValueEnum)]
+enum Reaction {
+    ThumbsUp,
+    ThumbsDown,
+    Laugh,
+    Hooray,
+    Confused,
+    Heart,
+    Rocket,
+    Eyes,
+}
+impl Reaction {
+    fn api(self) -> &'static str {
+        match self {
+            Self::ThumbsUp => "THUMBS_UP",
+            Self::ThumbsDown => "THUMBS_DOWN",
+            Self::Laugh => "LAUGH",
+            Self::Hooray => "HOORAY",
+            Self::Confused => "CONFUSED",
+            Self::Heart => "HEART",
+            Self::Rocket => "ROCKET",
+            Self::Eyes => "EYES",
+        }
+    }
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum Event {
     Approve,
@@ -125,6 +313,16 @@ enum Strategy {
     Squash,
     Rebase,
 }
+impl From<Strategy> for github::MergeStrategy {
+    fn from(method: Strategy) -> Self {
+        match method {
+            Strategy::Merge => Self::Merge,
+            Strategy::Squash => Self::Squash,
+            Strategy::Rebase => Self::Rebase,
+        }
+    }
+}
+
 fn show_pull(path: &Path, json: bool, action: PullAction<'_>) -> io::Result<()> {
     let merged = matches!(action, PullAction::Merge { .. });
     let data = github::pull_action(path, action)?;
@@ -149,7 +347,136 @@ fn show_pull(path: &Path, json: bool, action: PullAction<'_>) -> io::Result<()> 
 
 impl Pull {
     pub fn run(self, path: &Path, json: bool) -> io::Result<()> {
+        use github::manage::{self, Change, Reviewers};
+        let display = |label: &str, value: serde_json::Value| {
+            super::print(json, label, &value, [serde_json::to_string_pretty(&value)?])
+        };
+        let update =
+            |number, change| display("pullRequestUpdate", manage::change(path, number, change)?);
+        use github::lookup::{self, Lookup};
         let output = match self.action {
+            Action::Project(project) => return display("project", project.read(path)?),
+            Action::ForBranch {
+                branch,
+                owner,
+                page,
+                limit,
+            } => {
+                return display(
+                    "pullRequests",
+                    lookup::run(
+                        path,
+                        Lookup::Branch {
+                            branch: &branch,
+                            owner: owner.as_deref(),
+                            page,
+                            limit,
+                        },
+                    )?,
+                );
+            }
+            Action::File {
+                number,
+                path: file,
+                commit,
+            } => {
+                return display(
+                    "file",
+                    lookup::run(
+                        path,
+                        Lookup::File {
+                            number,
+                            path: &file,
+                            commit: commit.as_deref(),
+                        },
+                    )?,
+                );
+            }
+            Action::RerunChecks {
+                number,
+                commit,
+                failed_only,
+            } => {
+                return display(
+                    "rerunChecks",
+                    github::checks::rerun(path, number, &commit, failed_only)?,
+                );
+            }
+            Action::Reviewers { number } => {
+                return display(
+                    "reviewers",
+                    manage::reviewers(path, number, Reviewers::List, &[], &[])?,
+                );
+            }
+            Action::RequestReviewers { number, names } => {
+                return display(
+                    "reviewers",
+                    manage::reviewers(path, number, Reviewers::Add, &names.users, &names.teams)?,
+                );
+            }
+            Action::RemoveReviewers { number, names } => {
+                return display(
+                    "reviewers",
+                    manage::reviewers(path, number, Reviewers::Remove, &names.users, &names.teams)?,
+                );
+            }
+            Action::Draft { number } => return update(number, Change::Draft(true)),
+            Action::Ready { number } => return update(number, Change::Draft(false)),
+            Action::Viewed {
+                number,
+                path: file,
+                unview,
+            } => {
+                return update(
+                    number,
+                    Change::Viewed {
+                        file: &file,
+                        viewed: !unview,
+                    },
+                );
+            }
+            Action::Thread {
+                number,
+                node,
+                reopen,
+            } => {
+                return update(
+                    number,
+                    Change::Thread {
+                        node: &node,
+                        resolved: !reopen,
+                    },
+                );
+            }
+            Action::Reaction {
+                number,
+                node,
+                content,
+                remove,
+            } => {
+                return update(
+                    number,
+                    Change::Reaction {
+                        node: &node,
+                        content: content.api(),
+                        add: !remove,
+                    },
+                );
+            }
+            Action::AutoMerge {
+                number,
+                commit,
+                method,
+            } => {
+                return update(
+                    number,
+                    Change::AutoMerge {
+                        commit: &commit,
+                        method: method.into(),
+                    },
+                );
+            }
+            Action::DisableAutoMerge { number } => return update(number, Change::DisableAutoMerge),
             Action::Checks { number, commit } => {
                 let report = github::checks::read(path, number, commit.as_deref())?;
                 let heading = format!(
@@ -237,11 +564,7 @@ impl Pull {
                     PullAction::Merge {
                         number,
                         commit: &commit,
-                        strategy: match method {
-                            Strategy::Merge => github::MergeStrategy::Merge,
-                            Strategy::Squash => github::MergeStrategy::Squash,
-                            Strategy::Rebase => github::MergeStrategy::Rebase,
-                        },
+                        strategy: method.into(),
                     },
                 );
             }

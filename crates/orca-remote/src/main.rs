@@ -1,3 +1,4 @@
+mod artifact_cli;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use orca_remote::{FileOperation, Offer, Query, RuntimeRequest, TerminalControl, inspect};
@@ -15,6 +16,10 @@ struct Cli {
     /// File containing the runtime pairing link or bare code. Use - to read stdin.
     #[arg(long, global = true, default_value = "-")]
     pairing_file: PathBuf,
+    /// Use the saved pairing, pinned host key and SSH route for this environment.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[arg(long,global=true,conflicts_with_all=["pairing_file","relay_mobile","ssh","wsl"])]
+    environment: Option<String>,
     /// Inspect a mobile-scoped relay invite through its assigned cell.
     #[arg(long, global = true)]
     relay_mobile: bool,
@@ -29,6 +34,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Inspect published snapshots in an explicitly shared worktree.
+    Artifact(artifact_cli::Options),
     /// List the current Windows account's registered WSL distributions.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     WslList,
@@ -45,6 +52,21 @@ enum Action {
     Projects,
     ProjectSetups,
     GitAvailable,
+    References {
+        #[arg(long)]
+        worktree: String,
+    },
+    FindReferences {
+        query: String,
+        #[arg(long, conflicts_with = "worktree")]
+        repo: Option<String>,
+        #[arg(long)]
+        worktree: Option<String>,
+        #[arg(long)]
+        include_archived: bool,
+        #[arg(long,default_value_t=50,value_parser=clap::value_parser!(u16).range(1..=1000))]
+        limit: u16,
+    },
     GitStatus {
         #[arg(long)]
         worktree: String,
@@ -226,6 +248,80 @@ enum Action {
         #[arg(long, requires = "after_name")]
         after_directory: bool,
     },
+    /// Read a page of a byte stream in a worktree with a binary sharing grant.
+    ReadChunk {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=524288))]
+        length: u32,
+    },
+    /// Search UTF-8 project files, returning one-based UTF-16 match positions.
+    SearchFiles {
+        #[arg(long)]
+        worktree: String,
+        query: String,
+        #[arg(long)]
+        case_sensitive: bool,
+        #[arg(long)]
+        whole_word: bool,
+        #[arg(long)]
+        regex: bool,
+        #[arg(long)]
+        include: Option<String>,
+        #[arg(long)]
+        exclude: Option<String>,
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=2000))]
+        max_results: Option<u16>,
+    },
+    /// Find matching file paths in a shared worktree.
+    SearchPaths {
+        #[arg(long)]
+        worktree: String,
+        #[arg(default_value = "")]
+        query: String,
+        #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u8).range(1..=32))]
+        limit: u8,
+        #[arg(long)]
+        quick_open: bool,
+        #[arg(long, requires = "quick_open")]
+        include_ignored: bool,
+        #[arg(long, requires = "quick_open")]
+        exclude: Vec<String>,
+    },
+    /// List file paths and their preview type.
+    ListFiles {
+        #[arg(long)]
+        worktree: String,
+    },
+    /// List relative file paths, optionally testing a set of candidates against ignore rules.
+    ListAllFiles {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=5000))]
+        max_results: Option<u16>,
+        #[arg(long)]
+        include_ignored: bool,
+        #[arg(long)]
+        exclude: Vec<String>,
+        #[arg(long)]
+        candidate: Vec<String>,
+    },
+    /// List Markdown documents in the shared worktree.
+    ListMarkdownDocuments {
+        #[arg(long)]
+        worktree: String,
+    },
+    /// Check the existence of up to 128 relative file or directory paths.
+    PathsExist {
+        #[arg(long)]
+        worktree: String,
+        #[arg(required = true, num_args = 1..=128)]
+        paths: Vec<String>,
+    },
     /// Read a bounded UTF-8 file preview in a shared worktree.
     ReadFile {
         #[arg(long)]
@@ -287,9 +383,14 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<bool> {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let mut cli = cli;
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if let Action::WslList = cli.query {
         anyhow::ensure!(
-            cli.ssh.is_none() && cli.wsl.is_none() && !cli.relay_mobile,
+            cli.ssh.is_none()
+                && cli.wsl.is_none()
+                && !cli.relay_mobile
+                && cli.environment.is_none(),
             "wsl-list reads local Windows registrations"
         );
         serde_json::to_writer_pretty(io::stdout().lock(), &orca_remote::wsl::distributions()?)?;
@@ -305,7 +406,25 @@ async fn run(cli: Cli) -> Result<bool> {
     }
     #[cfg(not(any(windows, target_os = "ios", target_os = "android")))]
     anyhow::ensure!(cli.wsl.is_none(), "Local WSL access requires Windows");
-    let pairing_stdin = cli.pairing_file == std::path::Path::new("-");
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let saved = if let Some(name) = &cli.environment {
+        let env = orca_workspace::Store::open_default()?
+            .environments()?
+            .remove(name)
+            .ok_or_else(|| anyhow::anyhow!("Unknown environment"))?;
+        let offer = Offer::read_file(&env.pairing_file)?;
+        anyhow::ensure!(
+            offer.pinned_host_key() == env.host_key,
+            "Saved host key does not match the access link"
+        );
+        cli.ssh = env.ssh;
+        Some(offer)
+    } else {
+        None
+    };
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    let saved: Option<Offer> = None;
+    let pairing_stdin = saved.is_none() && cli.pairing_file == std::path::Path::new("-");
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if cli.wsl.is_some() && pairing_stdin {
         use std::io::IsTerminal;
@@ -314,13 +433,23 @@ async fn run(cli: Cli) -> Result<bool> {
             "Use --pairing-file or redirect the runtime access link through stdin for WSL"
         );
     }
-    let reader: Box<dyn Read> = if pairing_stdin {
-        Box::new(io::stdin().lock())
-    } else {
-        Box::new(File::open(cli.pairing_file)?)
+    let input = || -> Result<Box<dyn Read>> {
+        Ok(if pairing_stdin {
+            Box::new(io::stdin().lock())
+        } else {
+            Box::new(File::open(&cli.pairing_file)?)
+        })
     };
+    let runtime_offer = || -> Result<Offer> {
+        match saved {
+            Some(o) => Ok(o),
+            None => Offer::read(input()?),
+        }
+    };
+
     use orca_remote::GitOperation;
     let request = match cli.query {
+        Action::Artifact(options) => options.request(),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::WslList => unreachable!(),
         #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
@@ -341,7 +470,7 @@ async fn run(cli: Cli) -> Result<bool> {
                 Route::Direct
             };
             let mut output = io::stdout().lock();
-            follow(Offer::read(reader)?, route, terminal, |event| {
+            follow(runtime_offer()?, route, terminal, |event| {
                 writeln!(output, "{event}")?;
                 output.flush()?;
                 Ok(())
@@ -459,6 +588,20 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             operation: GitOperation::Blame { path, known_head },
         },
+        Action::References { worktree } => RuntimeRequest::References { worktree },
+        Action::FindReferences {
+            query,
+            repo,
+            worktree,
+            include_archived,
+            limit,
+        } => RuntimeRequest::FindReferences {
+            query,
+            repo,
+            worktree,
+            archived: include_archived,
+            limit,
+        },
         Action::GitAvailable => RuntimeRequest::GitAvailable,
         Action::Repository { selector } => RuntimeRequest::Repository { selector },
         Action::Worktree { selector } => RuntimeRequest::Worktree { selector },
@@ -536,6 +679,87 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             relative_path: path,
         },
+        Action::ReadChunk {
+            worktree,
+            path,
+            offset,
+            length,
+        } => RuntimeRequest::File {
+            operation: FileOperation::ReadChunk { offset, length },
+            worktree,
+            relative_path: path,
+        },
+        Action::SearchFiles {
+            worktree,
+            query,
+            case_sensitive,
+            whole_word,
+            regex,
+            include,
+            exclude,
+            max_results,
+        } => RuntimeRequest::File {
+            worktree,
+            relative_path: String::new(),
+            operation: FileOperation::Search(orca_remote::FileSearch {
+                query,
+                case_sensitive,
+                whole_word,
+                use_regex: regex,
+                include_pattern: include,
+                exclude_pattern: exclude,
+                max_results,
+            }),
+        },
+        Action::SearchPaths {
+            worktree,
+            query,
+            limit,
+            quick_open,
+            include_ignored,
+            exclude,
+        } => RuntimeRequest::File {
+            worktree,
+            relative_path: String::new(),
+            operation: FileOperation::SearchPaths {
+                query,
+                limit,
+                quick_open,
+                include_ignored,
+                exclude,
+            },
+        },
+        Action::ListFiles { worktree } => RuntimeRequest::File {
+            worktree,
+            relative_path: String::new(),
+            operation: FileOperation::List,
+        },
+        Action::ListAllFiles {
+            worktree,
+            max_results,
+            include_ignored,
+            exclude,
+            candidate,
+        } => RuntimeRequest::File {
+            worktree,
+            relative_path: String::new(),
+            operation: FileOperation::ListAll {
+                max_results,
+                include_ignored,
+                exclude,
+                candidates: (!candidate.is_empty()).then_some(candidate),
+            },
+        },
+        Action::ListMarkdownDocuments { worktree } => RuntimeRequest::File {
+            worktree,
+            relative_path: String::new(),
+            operation: FileOperation::ListMarkdownDocuments,
+        },
+        Action::PathsExist { worktree, paths } => RuntimeRequest::File {
+            worktree,
+            relative_path: String::new(),
+            operation: FileOperation::PathsExist(paths),
+        },
         Action::ReadFile { worktree, path } => RuntimeRequest::File {
             operation: FileOperation::Read,
             worktree,
@@ -600,11 +824,11 @@ async fn run(cli: Cli) -> Result<bool> {
             anyhow::bail!("This inspection requires a runtime access link")
         };
         let mut link = String::new();
-        reader.take(132_097).read_to_string(&mut link)?;
+        input()?.take(132_097).read_to_string(&mut link)?;
         anyhow::ensure!(link.len() <= 132_096, "Access link is too long");
         orca_remote::relay::inspect(&link, query).await?
     } else {
-        let offer = Offer::read(reader)?;
+        let offer = runtime_offer()?;
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             match (cli.ssh, cli.wsl) {

@@ -1,0 +1,492 @@
+//! Human-directed, host-local group rooms. A member's native chat belongs to one room and one membership.
+use super::*;
+use rusqlite::Transaction;
+use std::collections::BTreeSet;
+
+pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch("
+        CREATE TABLE IF NOT EXISTS bot_groups(id TEXT PRIMARY KEY,name TEXT NOT NULL,revision INTEGER NOT NULL,created INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS bot_group_members(g TEXT NOT NULL,bot TEXT NOT NULL,generation TEXT NOT NULL,PRIMARY KEY(g,bot));
+        CREATE TABLE IF NOT EXISTS bot_group_rooms(id TEXT PRIMARY KEY,g TEXT NOT NULL,title TEXT NOT NULL,created INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS bot_group_rooms_g ON bot_group_rooms(g,created);
+        CREATE TABLE IF NOT EXISTS bot_group_chats(room TEXT NOT NULL,g TEXT NOT NULL,bot TEXT NOT NULL,generation TEXT NOT NULL,
+            chat TEXT NOT NULL UNIQUE,PRIMARY KEY(room,bot,generation));
+        CREATE TABLE IF NOT EXISTS bot_group_posts(seq INTEGER PRIMARY KEY AUTOINCREMENT,request TEXT NOT NULL UNIQUE,
+            g TEXT NOT NULL,room TEXT NOT NULL,revision INTEGER NOT NULL,audience TEXT NOT NULL,body TEXT NOT NULL,reply_to INTEGER,at INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS bot_group_posts_page ON bot_group_posts(room,seq);
+        CREATE TABLE IF NOT EXISTS bot_group_deliveries(post INTEGER NOT NULL,bot TEXT NOT NULL,chat TEXT NOT NULL,
+            turn INTEGER NOT NULL UNIQUE,PRIMARY KEY(post,bot));")
+}
+
+#[derive(Serialize)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    pub revision: u64,
+    pub members: Vec<String>,
+}
+#[derive(Serialize)]
+pub struct Room {
+    pub id: String,
+    pub title: String,
+}
+#[derive(Serialize)]
+pub struct Reply {
+    pub bot: String,
+    pub chat: String,
+    pub turn: u64,
+    pub state: String,
+    pub answer: String,
+    pub truncated: bool,
+}
+#[derive(Serialize)]
+pub struct Post {
+    pub sequence: u64,
+    pub request_id: String,
+    pub thread: String,
+    pub author: &'static str,
+    pub text: String,
+    pub reply_to: Option<u64>,
+    pub at_ms: u64,
+    pub replies: Vec<Reply>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Audience {
+    OwnerNote,
+    All,
+    Bots(BTreeSet<Uuid>),
+}
+pub struct Message {
+    pub group: Uuid,
+    pub room: Option<Uuid>,
+    pub revision: u64,
+    pub request: Uuid,
+    pub text: String,
+    pub audience: Audience,
+    pub reply_to: Option<u64>,
+}
+fn name(s: &str) -> io::Result<()> {
+    if s.is_empty()
+        || s != s.trim()
+        || s.chars().any(char::is_control)
+        || s.encode_utf16().count() > 80
+    {
+        return Err(invalid(
+            "Use a single trimmed room or group name up to 80 UTF-16 units",
+        ));
+    }
+    Ok(())
+}
+fn page(limit: u16) -> io::Result<()> {
+    if !(1..=50).contains(&limit) {
+        return Err(invalid("Use a group page size of 1 to 50"));
+    }
+    Ok(())
+}
+fn ids(db: &Connection, sql: &str, value: &str) -> io::Result<Vec<String>> {
+    let mut q = db.prepare(sql).map_err(db_err)?;
+    q.query_map([value], |r| r.get(0))
+        .map_err(db_err)?
+        .collect::<Result<_, _>>()
+        .map_err(db_err)
+}
+impl Chats {
+    pub fn group(&self, id: Uuid) -> io::Result<Group> {
+        let id = id.to_string();
+        let (name,revision,list):(String,u64,String)=self.db.query_row(
+            "SELECT name,revision,(SELECT json_group_array(bot) FROM (SELECT bot FROM bot_group_members WHERE g=?1 ORDER BY bot)) FROM bot_groups WHERE id=?1",
+            [&id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(db_err)?.ok_or_else(||invalid("Unknown bot group"))?;
+        let members = serde_json::from_str(&list)?;
+        Ok(Group {
+            id,
+            name,
+            revision,
+            members,
+        })
+    }
+    pub fn groups(&self, after: Option<Uuid>, limit: u16) -> io::Result<Vec<Group>> {
+        page(limit)?;
+        let tx = self.db.unchecked_transaction().map_err(db_err)?;
+        let mut q = tx
+            .prepare("SELECT id FROM bot_groups WHERE id>? ORDER BY id LIMIT ?")
+            .map_err(db_err)?;
+        let ids = q
+            .query_map(
+                params![after.map(|u| u.to_string()).unwrap_or_default(), limit],
+                |r| r.get::<_, String>(0),
+            )
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        ids.into_iter()
+            .map(|s| self.group(s.parse().map_err(io::Error::other)?))
+            .collect()
+    }
+    fn roster(&self, members: &[Uuid]) -> io::Result<BTreeSet<String>> {
+        let ids: BTreeSet<_> = members.iter().map(Uuid::to_string).collect();
+        if !(1..=32).contains(&ids.len()) || ids.len() != members.len() {
+            return Err(invalid("Choose 1–32 distinct local bot IDs"));
+        }
+        for id in members {
+            self.bot(*id)?;
+        }
+        Ok(ids)
+    }
+    pub fn create_group(&self, title: &str, members: &[Uuid]) -> io::Result<Group> {
+        name(title)?;
+        let tx =
+            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        let members = self.roster(members)?;
+        let id = Uuid::new_v4();
+        let g = id.to_string();
+        tx.execute(
+            "INSERT INTO bot_groups VALUES(?,?,1,?)",
+            params![g, title, now()],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "INSERT INTO bot_group_rooms VALUES(?,?,?,?)",
+            params![g, g, title, now()],
+        )
+        .map_err(db_err)?;
+        for m in members {
+            tx.execute(
+                "INSERT INTO bot_group_members VALUES(?,?,?)",
+                params![g, m, Uuid::new_v4().to_string()],
+            )
+            .map_err(db_err)?;
+        }
+        let result = self.group(id)?;
+        tx.commit().map_err(db_err)?;
+        Ok(result)
+    }
+    pub fn update_group(
+        &self,
+        id: Uuid,
+        revision: u64,
+        title: Option<&str>,
+        members: &[Uuid],
+    ) -> io::Result<Group> {
+        if title.is_none() && members.is_empty() {
+            return Err(invalid("Specify a name or a full new roster"));
+        }
+        if let Some(title) = title {
+            name(title)?
+        }
+        for chat in ids(
+            &self.db,
+            "SELECT c.chat FROM bot_group_chats c JOIN turns t ON t.chat=c.chat WHERE c.g=? AND t.state IN ('queued','running')",
+            &id.to_string(),
+        )? {
+            self.reconcile(chat.parse().map_err(io::Error::other)?)?;
+        }
+        let tx =
+            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        let group = self.group(id)?;
+        if revision != group.revision {
+            return Err(invalid("Group revision changed"));
+        }
+        let g = &group.id;
+        if !members.is_empty() {
+            let new = self.roster(members)?;
+            let old = group.members.into_iter().collect::<BTreeSet<_>>();
+            for removed in old.difference(&new) {
+                // Stop a not-yet-admitted turn atomically. An already-running owner-started turn
+                // must be stopped explicitly so roster updates cannot silently erase its work.
+                let active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM bot_group_chats c JOIN turns t ON t.chat=c.chat
+                    JOIN bot_group_members m ON m.g=c.g AND m.bot=c.bot AND m.generation=c.generation
+                    WHERE c.g=? AND c.bot=? AND t.state='running')",params![g,removed],|r|r.get(0)).map_err(db_err)?;
+                if active {
+                    return Err(invalid(
+                        "Stop the member's active group turn before removing it",
+                    ));
+                }
+                tx.execute("UPDATE turns SET state='canceled',error='Removed from group before start' WHERE state='queued' AND chat IN
+                    (SELECT chat FROM bot_group_chats WHERE g=? AND bot=?)",params![g,removed]).map_err(db_err)?;
+                tx.execute(
+                    "DELETE FROM bot_group_members WHERE g=? AND bot=?",
+                    params![g, removed],
+                )
+                .map_err(db_err)?;
+            }
+            for added in new.difference(&old) {
+                tx.execute(
+                    "INSERT INTO bot_group_members VALUES(?,?,?)",
+                    params![g, added, Uuid::new_v4().to_string()],
+                )
+                .map_err(db_err)?;
+            }
+        }
+        tx.execute(
+            "UPDATE bot_groups SET name=coalesce(?,name),revision=revision+1 WHERE id=?",
+            params![title, g],
+        )
+        .map_err(db_err)?;
+        if let Some(title) = title {
+            tx.execute(
+                "UPDATE bot_group_rooms SET title=? WHERE id=?",
+                params![title, g],
+            )
+            .map_err(db_err)?;
+        }
+        let result = self.group(id)?;
+        tx.commit().map_err(db_err)?;
+        Ok(result)
+    }
+    pub fn group_rooms(&self, id: Uuid, after: Option<Uuid>, limit: u16) -> io::Result<Vec<Room>> {
+        page(limit)?;
+        self.group(id)?;
+        let mut q = self
+            .db
+            .prepare("SELECT id,title FROM bot_group_rooms WHERE g=? AND id>? ORDER BY id LIMIT ?")
+            .map_err(db_err)?;
+        q.query_map(
+            params![
+                id.to_string(),
+                after.map(|u| u.to_string()).unwrap_or_default(),
+                limit
+            ],
+            |r| {
+                Ok(Room {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                })
+            },
+        )
+        .map_err(db_err)?
+        .collect::<Result<_, _>>()
+        .map_err(db_err)
+    }
+    pub fn new_group_room(&self, g: Uuid, title: &str) -> io::Result<Uuid> {
+        name(title)?;
+        self.group(g)?;
+        let id = Uuid::new_v4();
+        self.db
+            .execute(
+                "INSERT INTO bot_group_rooms VALUES(?,?,?,?)",
+                params![id.to_string(), g.to_string(), title, now()],
+            )
+            .map_err(db_err)?;
+        Ok(id)
+    }
+    fn require_group_room(&self, g: &str, room: &str) -> io::Result<()> {
+        let ok: bool = self
+            .db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM bot_group_rooms WHERE g=? AND id=?)",
+                [g, room],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if !ok {
+            return Err(invalid("Thread does not belong to the selected group"));
+        }
+        Ok(())
+    }
+    fn group_chat(&self, g: &str, room: &str, bot: &bots::Bot) -> io::Result<Uuid> {
+        let id = bot.id.to_string();
+        let generation: String = self
+            .db
+            .query_row(
+                "SELECT generation FROM bot_group_members WHERE g=? AND bot=?",
+                params![g, id],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        let old: Option<String> = self
+            .db
+            .query_row(
+                "SELECT chat FROM bot_group_chats WHERE room=? AND bot=? AND generation=?",
+                params![room, id, generation],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        if let Some(chat) = old {
+            return chat.parse().map_err(io::Error::other);
+        }
+        let chat = self.insert_chat(&bot.cwd, bot.provider)?;
+        self.db
+            .execute(
+                "INSERT INTO bot_group_chats VALUES(?,?,?,?,?)",
+                params![room, g, id, generation, chat.to_string()],
+            )
+            .map_err(db_err)?;
+        Ok(chat)
+    }
+    fn group_replies(&self, post: u64) -> io::Result<Vec<Reply>> {
+        let mut q=self.db.prepare("SELECT d.bot,d.chat,t.number,t.state,substr(t.answer,1,4096),length(t.answer)>4096
+            FROM bot_group_deliveries d JOIN turns t ON t.number=d.turn AND t.chat=d.chat WHERE d.post=? ORDER BY d.bot").map_err(db_err)?;
+        q.query_map([post], |r| {
+            Ok(Reply {
+                bot: r.get(0)?,
+                chat: r.get(1)?,
+                turn: r.get(2)?,
+                state: r.get(3)?,
+                answer: r.get(4)?,
+                truncated: r.get(5)?,
+            })
+        })
+        .map_err(db_err)?
+        .collect::<Result<_, _>>()
+        .map_err(db_err)
+    }
+    fn group_post(&self, g: &str, room: &str, seq: u64) -> io::Result<Post> {
+        let res=self.db.query_row("SELECT request,body,reply_to,at FROM bot_group_posts WHERE g=? AND room=? AND seq=?",params![g,room,seq],
+            |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(db_err)?.ok_or_else(||invalid("Unknown post in selected room"))?;
+        Ok(Post {
+            sequence: seq,
+            request_id: res.0,
+            thread: room.to_string(),
+            author: "owner",
+            text: res.1,
+            reply_to: res.2,
+            at_ms: res.3,
+            replies: self.group_replies(seq)?,
+        })
+    }
+    pub fn group_history(
+        &self,
+        id: Uuid,
+        thread: Option<Uuid>,
+        before: Option<u64>,
+        limit: u16,
+    ) -> io::Result<Vec<Post>> {
+        page(limit)?;
+        let g = id.to_string();
+        let room = thread.unwrap_or(id).to_string();
+        self.require_group_room(&g, &room)?;
+        self.refresh_group_room(&room)?;
+        let tx = self.db.unchecked_transaction().map_err(db_err)?;
+        let mut q=tx.prepare("SELECT seq FROM bot_group_posts WHERE room=?1 AND (?2 IS NULL OR seq<?2) ORDER BY seq DESC LIMIT ?3").map_err(db_err)?;
+        let seqs = q
+            .query_map(params![room, before, limit], |r| r.get::<_, u64>(0))
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        seqs.into_iter()
+            .rev()
+            .map(|seq| self.group_post(&g, &room, seq))
+            .collect()
+    }
+    fn refresh_group_room(&self, room: &str) -> io::Result<()> {
+        for chat in ids(
+            &self.db,
+            "SELECT c.chat FROM bot_group_chats c JOIN turns t ON t.chat=c.chat WHERE c.room=? AND t.state IN ('queued','running')",
+            room,
+        )? {
+            self.reconcile(chat.parse().map_err(io::Error::other)?)?;
+        }
+        Ok(())
+    }
+    pub fn post_group(&self, msg: Message, worker: &Path) -> io::Result<Post> {
+        if msg.text.trim().is_empty() || msg.text.len() > 64 * 1024 {
+            return Err(invalid("Use 1–65536 bytes of owner-written text"));
+        }
+        let g = msg.group.to_string();
+        let room = msg.room.unwrap_or(msg.group).to_string();
+        let audience = serde_json::to_string(&msg.audience)?;
+        self.require_group_room(&g, &room)?;
+        self.refresh_group_room(&room)?;
+        let tx =
+            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        let previous:Option<(u64,bool)>=tx.query_row("SELECT seq,g=?2 AND room=?3 AND revision=?4 AND audience=?5 AND body=?6 AND reply_to IS ?7
+            FROM bot_group_posts WHERE request=?1",params![msg.request.to_string(),g,room,msg.revision,audience,msg.text,msg.reply_to],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(db_err)?;
+        if let Some((seq, same)) = previous {
+            if !same {
+                return Err(invalid(
+                    "Request ID already belongs to a different group operation",
+                ));
+            }
+            return self.group_post(&g, &room, seq);
+        }
+        let group = self.group(msg.group)?;
+        if msg.revision != group.revision {
+            return Err(invalid("Group revision changed"));
+        }
+        let targets = match msg.audience {
+            Audience::OwnerNote => Vec::new(),
+            Audience::All => group.members.clone(),
+            Audience::Bots(ids) => {
+                if ids.is_empty() || ids.len() > 32 {
+                    return Err(invalid("Select 1–32 member bots"));
+                }
+                ids.into_iter().map(|id| id.to_string()).collect()
+            }
+        };
+        if targets.iter().any(|id| !group.members.contains(id)) {
+            return Err(invalid("Target is not a current member of this group"));
+        }
+        let mut prompt = msg.text.clone();
+        if let Some(seq) = msg.reply_to {
+            let previous = self.group_post(&g, &room, seq)?;
+            if !targets.is_empty() {
+                let excerpt = previous.text.chars().take(2048).collect::<String>();
+                let replies:Vec<_>=previous.replies.into_iter().filter(|r|r.state=="completed")
+                    .map(|r|serde_json::json!({"bot":r.bot,"text":r.answer.chars().take(512).collect::<String>()})).collect();
+                let quote =
+                    serde_json::json!({"owner_message":excerpt,"completed_member_replies":replies});
+                prompt = format!(
+                    "Quoted discussion selected by the owner, for context:\n{quote}\n\nOwner's new message:\n{}",
+                    msg.text
+                );
+                if prompt.len() > PROMPT_LIMIT {
+                    return Err(invalid("Selected quoted discussion exceeds the turn limit"));
+                }
+            }
+        }
+        tx.execute("INSERT INTO bot_group_posts(request,g,room,revision,audience,body,reply_to,at) VALUES(?,?,?,?,?,?,?,?)",
+            params![msg.request.to_string(),g,room,msg.revision,audience,msg.text,msg.reply_to,now()]).map_err(db_err)?;
+        let seq = tx.last_insert_rowid() as u64;
+        let mut launches = Vec::new();
+        for target in targets {
+            let bot = self.bot(target.parse().map_err(io::Error::other)?)?;
+            bot.provider.executable()?;
+            let chat = self.group_chat(&g, &room, &bot)?;
+            let sid = Uuid::new_v4();
+            let added=tx.execute("INSERT INTO turns(chat,session,prompt,state,created) SELECT ?1,?2,?3,'queued',?4 WHERE NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running'))",
+                params![chat.to_string(),sid.to_string(),prompt,now()]).map_err(db_err)?;
+            if added != 1 {
+                return Err(invalid("A selected room member already has a running turn"));
+            }
+            let turn = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO bot_group_deliveries VALUES(?,?,?,?)",
+                params![seq, target, chat.to_string(), turn],
+            )
+            .map_err(db_err)?;
+            launches.push((sid, bot));
+        }
+        tx.commit().map_err(db_err)?;
+        // Each reserved turn has its own durable admission. A retry only reads the original receipt.
+        for (sid, bot) in launches {
+            if let Err(e) = self.start_provider_turn(sid, &bot.cwd, bot.provider, worker) {
+                self.db.execute("UPDATE turns SET state='failed',error=? WHERE session=? AND state='queued'",params![e.to_string(),sid.to_string()]).map_err(db_err)?;
+            }
+        }
+        self.group_post(&g, &room, seq)
+    }
+
+    pub fn stop_group_post(
+        &self,
+        id: Uuid,
+        room: Option<Uuid>,
+        seq: u64,
+        bot: Option<Uuid>,
+    ) -> io::Result<usize> {
+        let group = id.to_string();
+        let room = room.unwrap_or(id).to_string();
+        self.group_post(&group, &room, seq)?;
+        let replies = self.group_replies(seq)?;
+        if bot.is_some_and(|id| !replies.iter().any(|r| r.bot == id.to_string())) {
+            return Err(invalid("This bot was not a recipient of that post"));
+        }
+        let turns: Vec<_> = replies
+            .into_iter()
+            .filter(|r| bot.is_none_or(|id| id.to_string() == r.bot))
+            .map(|r| r.turn)
+            .collect();
+        self.stop_owned_turns(&turns, "Stopped by group owner")
+    }
+}

@@ -1,0 +1,288 @@
+use crate::{Project, Store, Workspace, invalid, project_index, workspaces};
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use std::{io, path::Path};
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reference {
+    pub provider: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub number: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identifier: Option<String>,
+    pub url: String,
+    pub key: String,
+}
+fn issue_key(s: &str) -> Option<String> {
+    let (prefix, num) = s.split_once('-')?;
+    (prefix.bytes().next()?.is_ascii_alphabetic()
+        && prefix
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        && !num.is_empty()
+        && num.bytes().all(|c| c.is_ascii_digit())
+        && num.parse::<u64>().ok()? > 0)
+        .then(|| s.to_ascii_uppercase())
+}
+
+impl Reference {
+    pub fn parse(input: &str) -> io::Result<Self> {
+        let err =
+            || invalid("Expected a supported issue, pull or merge request URL without credentials");
+        if input.len() > 4096 || input.chars().any(char::is_control) {
+            return Err(err());
+        }
+        let mut u = Url::parse(input.trim()).map_err(|_| err())?;
+        if !matches!(u.scheme(), "http" | "https")
+            || !u.username().is_empty()
+            || u.password().is_some()
+        {
+            return Err(err());
+        }
+        u.set_query(None);
+        u.set_fragment(None);
+        let mut host = u.host_str().ok_or_else(err)?.to_owned();
+        if let Some(bare) = host.strip_prefix("www.").filter(|h| {
+            matches!(
+                *h,
+                "github.com"
+                    | "gitlab.com"
+                    | "codeberg.org"
+                    | "bitbucket.org"
+                    | "linear.app"
+                    | "dev.azure.com"
+            )
+        }) {
+            let bare = bare.to_owned();
+            u.set_host(Some(&bare)).map_err(|_| err())?;
+            host = bare;
+        }
+        let parts: Vec<_> = u.path().trim_matches('/').split('/').collect();
+        let mut ident = None;
+        let (provider, kind, path, number) = if host == "linear.app" {
+            if parts.len() < 3 || parts[1] != "issue" {
+                return Err(err());
+            }
+            let key = issue_key(parts[2]).ok_or_else(err)?;
+            let path = format!("/{}/issue/{key}", parts[0].to_ascii_lowercase());
+            ident = Some(key);
+            ("linear", "issue", path, 0)
+        } else if let Some(i) = parts.iter().position(|&p| p == "browse").filter(|&i| {
+            i + 2 == parts.len()
+                && !parts[..i].contains(&"repos")
+                && !matches!(
+                    host.as_str(),
+                    "github.com"
+                        | "gitlab.com"
+                        | "codeberg.org"
+                        | "bitbucket.org"
+                        | "dev.azure.com"
+                )
+        }) {
+            let key = issue_key(parts[i + 1]).ok_or_else(err)?;
+            let path = format!("/{}/{key}", parts[..=i].join("/"));
+            ident = Some(key);
+            ("jira", "issue", path, 0)
+        } else {
+            let (i, provider, kind) = if let Some(i) =
+                parts.iter().position(|&x| x == "-").filter(|&i| {
+                    i >= 2
+                        && i + 2 < parts.len()
+                        && !matches!(
+                            host.as_str(),
+                            "github.com" | "codeberg.org" | "bitbucket.org" | "dev.azure.com"
+                        )
+                }) {
+                (
+                    i + 1,
+                    "gitlab",
+                    match parts[i + 1] {
+                        "issues" => "issue",
+                        "merge_requests" => "mr",
+                        _ => return Err(err()),
+                    },
+                )
+            } else if let Some(i) = parts
+                .iter()
+                .position(|&x| x == "pullrequest")
+                .filter(|&i| i >= 2 && parts[i - 2] == "_git" && host == "dev.azure.com")
+            {
+                (i, "azure-devops", "pr")
+            } else if parts.len() >= 4 {
+                match (host.as_str(), parts[2]) {
+                    ("github.com", "pull") => (2, "github", "pr"),
+                    ("github.com", "issues") => (2, "github", "issue"),
+                    ("codeberg.org", "pulls") => (2, "gitea", "pr"),
+                    ("codeberg.org", "issues") => (2, "gitea", "issue"),
+                    ("bitbucket.org", "pull-requests") => (2, "bitbucket", "pr"),
+                    ("bitbucket.org", "issues") => (2, "bitbucket", "issue"),
+                    _ => return Err(err()),
+                }
+            } else {
+                return Err(err());
+            };
+            let num = parts
+                .get(i + 1)
+                .and_then(|n| n.parse::<u64>().ok())
+                .filter(|&n| (1..=9_007_199_254_740_991).contains(&n))
+                .ok_or_else(err)?;
+            (
+                provider,
+                kind,
+                format!("/{}/{num}", parts[..=i].join("/")),
+                num,
+            )
+        };
+        u.set_path(&path);
+        let identity_path = if matches!(provider, "github" | "gitlab" | "gitea") {
+            path.to_ascii_lowercase()
+        } else {
+            path
+        };
+        let origin = match u.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host,
+        };
+        let key = serde_json::to_string(&(provider, kind, origin, identity_path))?;
+        Ok(Self {
+            provider: provider.into(),
+            kind: kind.into(),
+            number,
+            identifier: ident,
+            url: u.to_string(),
+            key,
+        })
+    }
+}
+
+#[derive(Serialize)]
+pub struct Hit {
+    pub repo: Project,
+    pub workspace: Workspace,
+    pub archived: bool,
+    pub reference: Reference,
+}
+
+impl Store {
+    pub fn edit_reference(
+        &self,
+        project: &Project,
+        ws: &Workspace,
+        input: &str,
+        add: bool,
+    ) -> io::Result<Vec<Reference>> {
+        let item = Reference::parse(input)?;
+        self.change_catalog(|c| {
+            let p = &c.projects[project_index(&c.projects, &project.path)?];
+            if !workspaces(p)?.iter().any(|w| w.path == ws.path) {
+                return Err(invalid("Unknown workspace for this project"));
+            }
+            let rows = c
+                .references
+                .entry(p.path.clone())
+                .or_default()
+                .entry(ws.path.clone())
+                .or_default();
+            if add {
+                if !rows.iter().any(|r| r.key == item.key) {
+                    if rows.len() >= 256 {
+                        return Err(invalid("A workspace can store up to 256 references"));
+                    }
+                    rows.push(item);
+                }
+            } else {
+                rows.retain(|r| r.key != item.key);
+            }
+            Ok(rows.clone())
+        })
+    }
+    pub fn references(&self, repo: &Path, ws: &Path) -> io::Result<Vec<Reference>> {
+        let c = self.catalog()?;
+        let p = &c.projects[project_index(&c.projects, repo)?];
+        Ok(c.references
+            .get(&p.path)
+            .and_then(|entries| entries.get(ws))
+            .cloned()
+            .unwrap_or_default())
+    }
+    pub fn find_references(
+        &self,
+        query: &str,
+        repo: Option<&Path>,
+        ws: Option<&Path>,
+        archived: bool,
+        limit: usize,
+    ) -> io::Result<(Vec<Hit>, bool)> {
+        if !(1..=1000).contains(&limit) {
+            return Err(invalid("Reference limit must be 1 to 1000"));
+        }
+        let key = issue_key(query.trim());
+        let identity = if key.is_none() {
+            Some(Reference::parse(query)?.key)
+        } else {
+            None
+        };
+        let c = self.catalog()?;
+        let mut hits = Vec::new();
+        let mut count = 0;
+        let mut bytes = 0;
+        for p in &c.projects {
+            if repo.is_some_and(|r| r != p.path) {
+                continue;
+            }
+            let Some(entries) = c.references.get(&p.path) else {
+                continue;
+            };
+            if !p.path.try_exists()? {
+                continue;
+            }
+            for row in workspaces(p)? {
+                if ws.is_some_and(|w| w != row.path) {
+                    continue;
+                }
+                let hidden = c
+                    .archived
+                    .get(&p.path)
+                    .is_some_and(|paths| paths.contains(&row.path));
+                if hidden && !archived && ws.is_none() {
+                    continue;
+                }
+                let Some(items) = entries.get(&row.path) else {
+                    continue;
+                };
+                let found: Vec<_> = items
+                    .iter()
+                    .filter(|r| {
+                        identity.as_ref() == Some(&r.key) || key.is_some() && r.identifier == key
+                    })
+                    .collect();
+                if found.is_empty() {
+                    continue;
+                }
+                if count >= limit {
+                    return Ok((hits, true));
+                }
+                count += 1;
+                for reference in found {
+                    let hit = Hit {
+                        repo: p.clone(),
+                        workspace: row.clone(),
+                        archived: hidden,
+                        reference: reference.clone(),
+                    };
+                    bytes += serde_json::to_vec(&hit)?.len();
+                    if bytes > 1024 * 1024 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::FileTooLarge,
+                            "Reference results exceed 1 MiB. Narrow the scope or reduce the workspace limit.",
+                        ));
+                    }
+                    hits.push(hit);
+                }
+            }
+        }
+        Ok((hits, false))
+    }
+}

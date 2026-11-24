@@ -843,3 +843,133 @@ fn empty_fork_prefix_preserves_parent_and_depth_is_bounded() {
     failed(&f, &OPENCODE, "lineage");
     assert_eq!(f.history(&chat).len(), 1);
 }
+
+#[test]
+fn owner_vault_indexes_stored_text_and_writes_an_isolated_static_handoff() {
+    let f = Fixture::new();
+    let value = |args: &[&str]| serde_json::from_str::<Value>(&f.run(args)).unwrap();
+    let hits = |args: &[&str]| value(args)["hits"].as_array().unwrap().clone();
+    let mut rows = vec![
+        json!({"sessionId":ID,"timestamp":START,"type":"user","message":{"content":"first common phrase"}}),
+        json!({"sessionId":ID,"timestamp":START,"type":"assistant","message":{"content":"한글 단어"}}),
+    ];
+    let args = ["import", "one.jsonl", "--provider", "claude"];
+    jsonl(&f.path("one.jsonl"), &rows);
+    let one = f.run(&args);
+    assert_eq!(value(&["search-index"])["initialized"], false);
+    assert_eq!(hits(&["search", "한글 단어"])[0]["chat"], one);
+    rows[1]["message"]["content"] = json!("한글 단어 extended");
+    rows.extend([
+        json!({"sessionId":ID,"timestamp":START,"type":"user","message":{"content":"another common phrase"}}),
+        json!({"sessionId":ID,"timestamp":START,"type":"assistant","message":{"content":format!("{} suffix","界".repeat(2200))}})
+    ]);
+    jsonl(&f.path("one.jsonl"), &rows);
+    assert_eq!(f.run(&args), one);
+    assert_eq!(value(&["search-index"])["dirty_turns"], 2);
+    let second_id = "74cc8f16-c92d-4f96-924c-032bf0d75dc5";
+    fs::create_dir(f.path("other")).unwrap();
+    jsonl(
+        &f.path("two.jsonl"),
+        &[
+            json!({"sessionId":second_id,"timestamp":START,"type":"user","message":{"content":"other common phrase opaque"}}),
+            json!({"sessionId":second_id,"timestamp":START,"type":"assistant","message":{"content":"foreign chat text"}}),
+        ],
+    );
+    let two = f.run(&[
+        "import",
+        "two.jsonl",
+        "--provider",
+        "claude",
+        "--cwd",
+        "other",
+    ]);
+    assert_eq!(value(&["search-index"])["dirty_turns"], 3);
+    let all = value(&["search", "common phrase", "--limit", "1"]);
+    assert_eq!(all["hits"][0]["chat"], two);
+    let cursor = all["next_before"].to_string();
+    let page = hits(&["search", "common phrase", "--before", &cursor]);
+    assert_eq!(page.len(), 2);
+    assert!(page.iter().all(|r| r["chat"] == one));
+    assert!(hits(&["search", "common OR opaque"]).is_empty());
+    assert!(!f.output(&["search", "***"]).status.success());
+    assert_eq!(hits(&["search", "extended"]).len(), 1);
+    assert!(hits(&["search", "common", "--provider", "gemini"]).is_empty());
+    assert_eq!(
+        hits(&["search", "common", "--cwd", "other"])[0]["chat"],
+        two
+    );
+    assert_eq!(hits(&["search", "common", "--path", "."]).len(), 2);
+    assert_eq!(value(&["search-index"])["dirty_turns"], 0);
+    let another = Fixture::new();
+    assert!(
+        serde_json::from_str::<Value>(&another.run(&["search", "common"])).unwrap()["hits"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!another.output(&["handoff", &one]).status.success());
+    let receipt = value(&["handoff", &one, "--limit", "1"]);
+    let path = Path::new(receipt["snapshot"].as_str().unwrap());
+    assert!(
+        receipt["prompt"]
+            .as_str()
+            .unwrap()
+            .contains(path.to_str().unwrap())
+    );
+    let saved = fs::read_to_string(path).unwrap();
+    let snapshot: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(snapshot["chat"], one);
+    assert_eq!(snapshot["omitted_older_turns"], 1);
+    assert_eq!(snapshot["turns"][0]["state"], "imported");
+    assert_eq!(
+        snapshot["turns"][0]["messages"][0]["text"],
+        "another common phrase"
+    );
+    assert_eq!(snapshot["turns"][0]["messages"][1]["truncated"], true);
+    assert_eq!(
+        snapshot["turns"][0]["messages"][1]["text"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        2048
+    );
+    assert!(!saved.contains(ID) && !saved.contains("foreign chat"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+    }
+    let db = Connection::open(f.path("profile/sessions/chats.sqlite3")).unwrap();
+    db.execute("INSERT INTO turns(chat,session,prompt,state,answer,error,created) VALUES(?,?,?,'failed',?,'private process diagnostic',1)",
+        params![one,uuid::Uuid::new_v4().to_string(),"Unfinished work","partial provider answer"]).unwrap();
+    let recent = value(&["handoff", &one]);
+    assert_eq!(recent["omitted_unfinished_turns"], 1);
+    let full = value(&["handoff", &one, "--full"]);
+    let whole = fs::read_to_string(full["snapshot"].as_str().unwrap()).unwrap();
+    let snapshot: Value = serde_json::from_str(&whole).unwrap();
+    assert_eq!(snapshot["scope"], "full");
+    assert_eq!(snapshot["turns"].as_array().unwrap().len(), 3);
+    assert_eq!(snapshot["turns"][2]["state"], "failed");
+    assert_eq!(
+        snapshot["turns"][2]["messages"][1]["text"],
+        "partial provider answer"
+    );
+    assert_eq!(snapshot["turns"][1]["messages"][1]["truncated"], false);
+    assert!(
+        snapshot["turns"][1]["messages"][1]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with(" suffix")
+    );
+    assert!(!whole.contains("private process diagnostic") && !whole.contains("foreign chat"));
+    assert!(
+        !f.output(&["handoff", &one, "--full", "--limit", "1"])
+            .status
+            .success()
+    );
+    assert_eq!(value(&["search-index", "--clear"])["initialized"], false);
+    assert_eq!(f.history(&one).len(), 3);
+    assert_eq!(hits(&["search", "common"]).len(), 3);
+    assert_eq!(fs::read_to_string(path).unwrap(), saved);
+}

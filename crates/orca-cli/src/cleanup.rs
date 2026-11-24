@@ -1,0 +1,118 @@
+use crate::print;
+use clap::Subcommand;
+use orca_workspace::{ProjectKind, Store, canonical_path};
+use serde::Serialize;
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Subcommand)]
+pub enum Action {
+    /// Examine locally archived Git worktrees for reclaimable checkouts.
+    Scan {
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// Measure retained local Codex sessions and archived sessions.
+    HistoryUsage {
+        #[arg(long)]
+        codex_home: Option<PathBuf>,
+    },
+}
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Size {
+    files: u64,
+    bytes: u64,
+    truncated: bool,
+}
+fn size(root: &Path) -> io::Result<Size> {
+    let mut s = Size::default();
+    let mut pending = vec![root.to_owned()];
+    let mut seen = 0;
+    while let Some(dir) = pending.pop() {
+        let kind = match fs::symlink_metadata(&dir) {
+            Ok(v) => v.file_type(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && dir == root => return Ok(s),
+            Err(e) => return Err(e),
+        };
+        if !kind.is_dir() {
+            continue;
+        }
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            seen += 1;
+            if seen > 100_000 {
+                s.truncated = true;
+                return Ok(s);
+            }
+            let ty = entry.file_type()?;
+            if ty.is_dir() {
+                pending.push(entry.path());
+            }
+            if ty.is_file() {
+                s.files += 1;
+                s.bytes += entry.metadata()?.len();
+            }
+        }
+    }
+    Ok(s)
+}
+pub fn run(action: Action, store: &Store, json_output: bool) -> io::Result<()> {
+    match action {
+        Action::HistoryUsage { codex_home } => {
+            let root = codex_home
+                .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
+                .or_else(|| dirs::home_dir().map(|p| p.join(".codex")))
+                .ok_or_else(|| io::Error::other("Choose a Codex home directory"))?;
+            let root = canonical_path(&root)?;
+            if !root.is_dir() {
+                return Err(io::Error::other("Choose a Codex home directory"));
+            }
+            let data = serde_json::json!({"root":root,"sessions":size(&root.join("sessions"))?,"archivedSessions":size(&root.join("archived_sessions"))?});
+            print(
+                json_output,
+                "usage",
+                &data,
+                [serde_json::to_string_pretty(&data)?],
+            )
+        }
+        Action::Scan { repo } => {
+            let projects = match repo {
+                Some(p) => vec![store.get(&p)?],
+                None => store.list()?,
+            };
+            let mut records = vec![];
+            for p in projects.into_iter().filter(|p| p.kind == ProjectKind::Git) {
+                let worktrees = match store.workspaces(&p, true) {
+                    Ok(rows) => rows,
+                    Err(e) => {
+                        records.push(serde_json::json!({"project":p.path,"error":e.to_string()}));
+                        continue;
+                    }
+                };
+                for w in worktrees {
+                    let row = match store
+                        .preview_removal(&p, &w.path)
+                        .and_then(|v| Ok((v, size(&w.path)?)))
+                    {
+                        Ok((v, s)) => {
+                            serde_json::json!({"project":p.path,"workspace":w.path,"plan":v,"size":s})
+                        }
+                        Err(e) => {
+                            serde_json::json!({"project":p.path,"workspace":w.path,"error":e.to_string()})
+                        }
+                    };
+                    records.push(row);
+                }
+            }
+            print(
+                json_output,
+                "candidates",
+                &records,
+                [serde_json::to_string_pretty(&records)?],
+            )
+        }
+    }
+}

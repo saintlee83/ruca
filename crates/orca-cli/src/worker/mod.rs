@@ -1,4 +1,8 @@
 mod engine;
+mod lifecycle;
+mod logs;
+pub use lifecycle::{Kind, manage, status};
+pub use logs::owner_logs;
 mod package;
 mod settings;
 
@@ -175,9 +179,13 @@ fn database(profile: &Path) -> io::Result<Connection> {
             worker_id TEXT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE,
             format INTEGER NOT NULL CHECK(format=1), snapshot_id TEXT NOT NULL, dependencies TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS disabled_workers (
+            worker_id TEXT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE
+        );
         CREATE TABLE IF NOT EXISTS worker_settings (
             worker_id TEXT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE, overrides TEXT NOT NULL
         );").map_err(io::Error::other)?;
+    logs::initialize(&db)?;
     Ok(db)
 }
 
@@ -192,7 +200,11 @@ fn saved_manifest(db: &Connection, plugin: &str) -> io::Result<Value> {
     Ok(serde_json::from_str(&raw)?)
 }
 
-fn install(db: &mut Connection, path: &Path) -> io::Result<Value> {
+fn install(
+    db: &mut Connection,
+    path: &Path,
+    refresh: Option<(&str, Option<&str>)>,
+) -> io::Result<Value> {
     let (path, folder) = PluginFolder::open_worker(path)?;
     let origin = path
         .to_str()
@@ -210,6 +222,33 @@ fn install(db: &mut Connection, path: &Path) -> io::Result<Value> {
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(io::Error::other)?;
+    if let Some((expected, approval)) = refresh {
+        if expected != id {
+            return Err(invalid(
+                "The source directory now identifies a different worker",
+            ));
+        }
+        let current: Option<(String, String)> = tx
+            .query_row(
+                "SELECT manifest,source FROM workers WHERE id=?1 AND origin=?2",
+                params![id, origin],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(io::Error::other)?;
+        let (previous, source) =
+            current.ok_or_else(|| invalid("Worker was removed or its source changed"))?;
+        let old_manifest = Manifest::parse(&serde_json::from_str(&previous)?)?;
+        let (_, _, old_digest) = bundle(&tx, &id, &previous, &old_manifest, source)?;
+        if old_digest != snapshot
+            && !lifecycle::disabled(&tx, &id)?
+            && approval != Some(snapshot.as_str())
+        {
+            return Err(invalid(
+                "Refreshing changed active worker code needs --approve with the source directory's approvalFingerprint",
+            ));
+        }
+    }
     let changed = tx
         .execute(
             "INSERT INTO workers(id,origin,manifest,source) VALUES(?1,?2,?3,?4)
@@ -231,6 +270,29 @@ fn install(db: &mut Connection, path: &Path) -> io::Result<Value> {
     tx.commit().map_err(io::Error::other)?;
     Ok(
         json!({"id":id,"name":manifest.name,"version":manifest.version,"snapshotId":snapshot,"moduleCount":count}),
+    )
+}
+
+pub fn refresh(
+    store: &Store,
+    plugin: &str,
+    approval: Option<&str>,
+    json_output: bool,
+) -> io::Result<()> {
+    let mut db = database(store.profile_dir())?;
+    let origin: String = db
+        .query_row("SELECT origin FROM workers WHERE id=?1", [plugin], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(io::Error::other)?
+        .ok_or_else(|| invalid("Unknown installed worker"))?;
+    let result = install(&mut db, Path::new(&origin), Some((plugin, approval)))?;
+    super::print(
+        json_output,
+        "plugin",
+        &result,
+        [serde_json::to_string_pretty(&result)?],
     )
 }
 
@@ -268,8 +330,68 @@ fn catalog(store: &Store) -> io::Result<(Value, Value)> {
     ))
 }
 
+fn bundle(
+    db: &Connection,
+    plugin: &str,
+    raw: &str,
+    m: &Manifest,
+    source: String,
+) -> io::Result<(String, package::Sources, String)> {
+    let package: Option<(i64, String, String)> = db
+        .query_row(
+            "SELECT format,snapshot_id,dependencies FROM worker_packages WHERE worker_id=?1",
+            [plugin],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(io::Error::other)?;
+    if let Some((version, snapshot, dependencies)) = package {
+        if version != 1 {
+            return Err(invalid("Unsupported worker package format"));
+        }
+        let mut sources: package::Sources = serde_json::from_str(&dependencies)?;
+        let path = m.main.strip_prefix("./").unwrap_or(&m.main);
+        sources.insert(path.to_owned(), source);
+        let main = package::entry(&m.main, &sources)?;
+        if package::snapshot_id(raw, &sources) != snapshot {
+            return Err(invalid("Worker package snapshot checksum mismatch"));
+        }
+        Ok((main.to_owned(), sources, snapshot))
+    } else {
+        // Original databases stored only the entry, compiled under this virtual name.
+        let sources = package::Sources::from([("worker.mjs".into(), source)]);
+        let fingerprint = package::snapshot_id(raw, &sources);
+        Ok(("worker.mjs".into(), sources, fingerprint))
+    }
+}
+
 fn invoke(
     db: &mut Connection,
+    store: &Store,
+    plugin: &str,
+    kind: &str,
+    name: &str,
+    args: &str,
+) -> io::Result<Value> {
+    let mut tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(io::Error::other)?;
+    let reply = {
+        let save = tx.savepoint().map_err(io::Error::other)?;
+        let reply = activate(&save, store, plugin, kind, name, args);
+        if reply.is_ok() {
+            save.commit().map_err(io::Error::other)?;
+        }
+        // Otherwise Drop rolls back every settings or storage write from this activation.
+        reply
+    };
+    logs::record(&tx, plugin, kind, name, &reply)?;
+    tx.commit().map_err(io::Error::other)?;
+    reply
+}
+
+fn activate(
+    tx: &Connection,
     store: &Store,
     plugin: &str,
     kind: &str,
@@ -280,9 +402,12 @@ fn invoke(
         return Err(invalid("Worker input exceeds 256 KiB"));
     }
     let args: Value = serde_json::from_str(args)?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(io::Error::other)?;
+    if lifecycle::disabled(tx, plugin)? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Worker is disabled",
+        ));
+    }
     let (raw, source, stored): (String, String, String) = tx
         .query_row(
             "SELECT manifest,source,state FROM workers WHERE id=?1",
@@ -293,33 +418,7 @@ fn invoke(
         .map_err(io::Error::other)?
         .ok_or_else(|| invalid("Unknown worker"))?;
     let m = Manifest::parse(&serde_json::from_str(&raw)?)?;
-    let package: Option<(i64, String, String)> = tx
-        .query_row(
-            "SELECT format,snapshot_id,dependencies FROM worker_packages WHERE worker_id=?1",
-            [plugin],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()
-        .map_err(io::Error::other)?;
-    let (main, sources) = if let Some((version, snapshot, dependencies)) = package {
-        if version != 1 {
-            return Err(invalid("Unsupported worker package format"));
-        }
-        let mut sources: package::Sources = serde_json::from_str(&dependencies)?;
-        let path = m.main.strip_prefix("./").unwrap_or(&m.main);
-        sources.insert(path.to_owned(), source);
-        let main = package::entry(&m.main, &sources)?;
-        if package::snapshot_id(&raw, &sources) != snapshot {
-            return Err(invalid("Worker package snapshot checksum mismatch"));
-        }
-        (main, sources)
-    } else {
-        // Original databases stored only the entry, compiled under this virtual name.
-        (
-            "worker.mjs",
-            package::Sources::from([("worker.mjs".into(), source)]),
-        )
-    };
+    let (main, sources, _) = bundle(tx, plugin, &raw, &m, source)?;
     let commands: Vec<_> = m
         .contributes
         .commands
@@ -350,7 +449,7 @@ fn invoke(
     let writable = caps.contains(&"storage:own");
     let settings_access = caps.contains(&"settings:own");
     let overrides = if settings_access {
-        settings::read(&tx, plugin)?
+        settings::read(tx, plugin)?
     } else {
         Default::default()
     };
@@ -360,7 +459,7 @@ fn invoke(
         json!({})
     };
     let reply = engine::run(
-        main,
+        &main,
         &sources,
         &json!({"commands":commands,"events":events,"capabilities":caps,"projects":projects,"workspaces":workspaces,
             "state":state,"defaults":settings::defaults(&m.contributes.settings),"overrides":overrides,
@@ -392,9 +491,8 @@ fn invoke(
                 setting.validate(v)?;
             }
         }
-        settings::save(&tx, plugin, &reply["overrides"])?;
+        settings::save(tx, plugin, &reply["overrides"])?;
     }
-    tx.commit().map_err(io::Error::other)?;
     Ok(json!({"value":result,"logs":reply["logs"]}))
 }
 
@@ -412,7 +510,7 @@ pub fn workspace_created(
     }
     let mut db = database(store.profile_dir())?;
     let ids = {
-        let mut q=db.prepare("SELECT id FROM workers WHERE EXISTS (SELECT 1 FROM json_each(manifest,'$.capabilities') WHERE value->>'kind'='workspace:read') AND EXISTS (SELECT 1 FROM json_each(manifest,'$.contributes.events') WHERE value->>'on'='workspace.created') ORDER BY id").map_err(io::Error::other)?;
+        let mut q=db.prepare("SELECT id FROM workers WHERE NOT EXISTS (SELECT 1 FROM disabled_workers d WHERE d.worker_id=workers.id) AND EXISTS (SELECT 1 FROM json_each(manifest,'$.capabilities') WHERE value->>'kind'='workspace:read') AND EXISTS (SELECT 1 FROM json_each(manifest,'$.contributes.events') WHERE value->>'on'='workspace.created') ORDER BY id").map_err(io::Error::other)?;
         q.query_map([], |r| r.get::<_, String>(0))
             .map_err(io::Error::other)?
             .collect::<rusqlite::Result<Vec<_>>>()
@@ -438,7 +536,7 @@ pub fn workspace_created(
 pub fn run(store: &Store, action: Action, json_output: bool) -> io::Result<()> {
     let mut db = database(store.profile_dir())?;
     let result = match action {
-        Action::Install { path } => install(&mut db, &path)?,
+        Action::Install { path } => install(&mut db, &path, None)?,
         Action::List => {
             let mut q = db
                 .prepare("SELECT id FROM workers ORDER BY id")

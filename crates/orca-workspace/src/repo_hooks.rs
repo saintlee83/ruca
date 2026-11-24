@@ -1,0 +1,141 @@
+use crate::{Project, ProjectKind, Store, canonical_path, invalid, project_index, workspaces};
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::fs::{Dir, OpenOptions};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{self, Read},
+    path::Path,
+};
+
+const FIELD_BYTES: usize = 64 * 1024;
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Config {
+    scripts: Scripts,
+    issue_command: Option<String>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Scripts {
+    setup: Option<String>,
+    archive: Option<String>,
+}
+#[derive(Serialize)]
+pub struct CommandText {
+    pub source: &'static str,
+    pub content: String,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hooks {
+    pub setup: Option<CommandText>,
+    pub archive: Option<CommandText>,
+    pub issue_command: Option<CommandText>,
+}
+
+fn read(dir: &Dir, name: &str, limit: usize) -> io::Result<Option<String>> {
+    let metadata = match dir.symlink_metadata(name) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !metadata.is_file() || metadata.len() > limit as u64 {
+        return Err(invalid(format!("Expected a bounded regular file: {name}")));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    let mut text = String::new();
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = dir.open_with(name, &options)?;
+    if !file.metadata()?.is_file() {
+        return Err(invalid("Configuration must be a regular file"));
+    }
+    file.take(limit as u64 + 1).read_to_string(&mut text)?;
+    if text.len() > limit {
+        return Err(invalid("Configuration exceeds its size limit"));
+    }
+    Ok(Some(text))
+}
+fn config(dir: &Dir) -> io::Result<Config> {
+    let Some(text) = read(dir, "orca.yaml", 1024 * 1024)? else {
+        return Ok(Config::default());
+    };
+    if text.trim().is_empty() {
+        return Ok(Config::default());
+    }
+    serde_yaml_ng::from_str(&text).map_err(|e| invalid(format!("Invalid orca.yaml: {e}")))
+}
+fn command(source: &'static str, value: Option<String>) -> io::Result<Option<CommandText>> {
+    let Some(text) = value else { return Ok(None) };
+    if text.len() > FIELD_BYTES || text.contains('\0') {
+        return Err(invalid("A command must be text of at most 64 KiB"));
+    }
+    Ok((!text.trim().is_empty()).then(|| CommandText {
+        source,
+        content: text.trim().to_owned(),
+    }))
+}
+impl Store {
+    pub fn repo_hooks(&self, project: &Project, target: Option<&Path>) -> io::Result<Hooks> {
+        self.repo_settings(&project.path)?;
+        let primary = Dir::open_ambient_dir(&project.path, cap_std::ambient_authority())?;
+        let source = config(&primary)?;
+        let setup = match target {
+            None => source.scripts.setup,
+            Some(target) => {
+                let target = canonical_path(target)?;
+                if !workspaces(project)?.iter().any(|w| w.path == target) {
+                    return Err(invalid("Choose a worktree belonging to this project"));
+                }
+                config(&Dir::open_ambient_dir(
+                    target,
+                    cap_std::ambient_authority(),
+                )?)?
+                .scripts
+                .setup
+            }
+        };
+        let issue_command = self.repo_issue_command(project)?;
+        Ok(Hooks {
+            setup: command("orca.yaml", setup)?,
+            archive: command("orca.yaml", source.scripts.archive)?,
+            issue_command,
+        })
+    }
+    pub fn repo_issue_command(&self, project: &Project) -> io::Result<Option<CommandText>> {
+        if let Some(text) = command(
+            "ruca profile",
+            self.repo_settings(&project.path)?.issue_command,
+        )? {
+            return Ok(Some(text));
+        }
+        let primary = Dir::open_ambient_dir(&project.path, cap_std::ambient_authority())?;
+        let local = match primary.open_dir_nofollow(".orca") {
+            Ok(dir) => read(&dir, "issue-command", FIELD_BYTES)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        if let Some(text) = command(".orca/issue-command", local)? {
+            return Ok(Some(text));
+        }
+        command("orca.yaml", config(&primary)?.issue_command)
+    }
+    pub fn set_issue_command(&self, path: &Path, content: Option<String>) -> io::Result<()> {
+        let value = command("ruca profile", content)?.map(|c| c.content);
+        self.change_catalog(|c| {
+            let p = &c.projects[project_index(&c.projects, path)?];
+            if p.kind != ProjectKind::Git {
+                return Err(invalid("Choose a Git project"));
+            }
+            c.repo_settings
+                .entry(p.path.clone())
+                .or_default()
+                .issue_command = value;
+            Ok(())
+        })
+    }
+}

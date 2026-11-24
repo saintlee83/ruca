@@ -17,8 +17,9 @@ use eframe::egui::{self, Color32, RichText};
 use explorer::Explorer;
 use navigation::Navigation;
 use orca_terminal::agents::{Agent, installed};
+use orca_workspace::workspace_meta::Metadata;
 use orca_workspace::{Project, ProjectKind, Store, Workspace};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -161,6 +162,7 @@ struct Desktop {
     projects: Vec<Project>,
     project: Option<Project>,
     workspaces: Vec<Workspace>,
+    metadata: BTreeMap<PathBuf, Metadata>,
     archived: Vec<Workspace>,
     workspace: Option<PathBuf>,
     explorer: Option<Explorer>,
@@ -189,6 +191,7 @@ impl Desktop {
             projects: vec![],
             project: None,
             workspaces: vec![],
+            metadata: Default::default(),
             archived: vec![],
             workspace: None,
             explorer: None,
@@ -208,7 +211,12 @@ impl Desktop {
             creation: None,
             error: None,
         };
-        app.refresh(None);
+        if let Ok((p, w)) = app.store.selected_workspace() {
+            app.workspace = Some(w.path);
+            app.refresh(Some(&p.path));
+        } else {
+            app.refresh(None);
+        }
         app
     }
 
@@ -233,6 +241,8 @@ impl Desktop {
     fn select_project(&mut self, project: Option<Project>, preferred: Option<PathBuf>) {
         self.project = project;
         self.workspaces.clear();
+        self.archived.clear();
+        self.metadata.clear();
         self.explorer = None;
         self.workspace = None;
         self.error = None;
@@ -246,6 +256,10 @@ impl Desktop {
                 self.error = Some(e.to_string());
                 return;
             }
+        }
+        match self.store.project_metadata(project) {
+            Ok(entries) => self.metadata = entries,
+            Err(error) => self.error = Some(error.to_string()),
         }
         let target = self
             .workspaces
@@ -427,19 +441,40 @@ impl Desktop {
         let mut path = None;
         let mut archive_change = None;
         for w in &self.workspaces {
-            let name = w.branch.as_deref().unwrap_or_else(|| {
-                w.path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("Workspace")
-            });
+            let meta = self.metadata.get(&w.path);
+            let name = meta
+                .and_then(|m| m.name.as_deref())
+                .or(w.branch.as_deref())
+                .unwrap_or_else(|| {
+                    w.path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("Workspace")
+                });
+            let mut title = RichText::new(name);
+            if meta.is_some_and(|m| m.unread || m.pinned) {
+                title = title.strong();
+            }
             let row = ui
-                .selectable_label(self.workspace.as_ref() == Some(&w.path), name)
-                .on_hover_text(w.path.display().to_string());
+                .selectable_label(self.workspace.as_ref() == Some(&w.path), title)
+                .on_hover_ui(|ui| {
+                    ui.label(w.path.display().to_string());
+                    if let Some(m) = meta {
+                        if m.pinned {
+                            ui.label("Pinned");
+                        }
+                        if let Some(status) = &m.status {
+                            ui.label(status);
+                        }
+                        if !m.comment.is_empty() {
+                            ui.label(&m.comment);
+                        }
+                    }
+                });
             if row.clicked() {
                 path = Some(w.path.clone());
             }
-            if !w.is_main {
+            if !w.is_main || project.kind == ProjectKind::Folder {
                 row.context_menu(|ui| {
                     if ui.button("Archive worktree").clicked() {
                         archive_change = Some((w.path.clone(), true));

@@ -226,3 +226,35 @@ All three take `worktree` and `relativePath` and return `{"ok":true}` in the RPC
 A notebook becomes visible at its requested name only after the host has written and synced the full template in a private staging path under that same parent directory. An exclusive hard link publishes the completed inode. This works on separate project volumes that support regular-file hard links. A filesystem that lacks hard links (such as FAT32 or exFAT), or a policy denying their creation, returns an error without publishing a new notebook. Ordinary empty files and directories use direct exclusive creation. Unix notebooks receive the normal new-file permissions under the host process umask.
 
 The remote file API reserves the `.orca-create-stage-` prefix and excludes staging paths from directory listings and access. Staging directories use mode 0700 on Unix. On Windows they inherit the workspace ACL and the host keeps the staged file open to deny other writers. The host removes its staging file and empty holding directory after ordinary success or failure. A host crash can leave a reserved staging directory. Recursive parent directories created before a failure can also remain. After an ambiguous response, inspect the workspace before retrying.
+
+### File inventories, search and range reads
+
+A runtime pairing can search a registered, active worktree shared with `--share-files WORKTREE` or `--edit-files WORKTREE`. Recursive inspection is disabled for a grant that contains the host profile or configured identity, pairing or relay credential directory. These operations skip nested projects and Git metadata. Mobile credentials cannot invoke them.
+
+| Runtime method | Example after `ruca-remote --pairing-file LINK` |
+| --- | --- |
+| `files.list` | `list-files --worktree ROOT` |
+| `files.listAll` | `list-all-files --worktree ROOT --max-results 100 --candidate src/lib.rs` |
+| `files.listMarkdownDocuments` | `list-markdown-documents --worktree ROOT` |
+| `files.pathsExist` | `paths-exist --worktree ROOT src/lib.rs README.md` |
+| `files.searchPaths` | `search-paths --worktree ROOT README --limit 8` |
+| `files.search` | `search-files --worktree ROOT needle --whole-word --include '*.rs' --max-results 50` |
+| `files.readChunk` | `read-chunk --worktree ROOT --path assets/photo.png --offset 1024 --length 4096` |
+
+Range reads require a separate `ruca-host --share-binary-files WORKTREE` grant. This grant enables only `files.readChunk`. Each response contains `contentBase64`, `bytesRead` and `eof`. Page size is 1 byte through 512 KiB. A read at or past the end returns an empty page. Both the offset and final byte position must be JavaScript-safe integers. Range reads and recursive content search reject symlinks, Windows reparse points, files with multiple hard links and special files.
+
+Search honors local `.gitignore`, `.ignore` and `.rgignore` files opened through the worktree capability. The host skips symbolic links and prevents traversing nested repositories and other registered roots. Path inventory skips generated cache directories such as `node_modules`. Use `search-paths --quick-open --include-ignored` or `list-all-files --include-ignored` to include otherwise ignored paths. The Rust path ranker supports case-insensitive, multi-term subsequence matching and favors basename matches. It reports quick-open search version 0 because its Unicode normalization, separator handling and ordering differ from the desktop v3 ranker. The host does not read external Git exclude files.
+
+Content search accepts Unicode regular expressions via `--regex`, plus `--case-sensitive`, `--whole-word`, comma-separated include/exclude globs, and up to 2,000 matches. Match lines and UTF-16 columns are one-based. Each search inspects at most 8,192 entries, 512 directories and 64 directory levels with a three-second walk budget. Content search limits each UTF-8 file to 512 KiB, total content to 8 MiB and retained JSON to 384 KiB. Search and typed listings report `truncated` when these budgets stop a walk. Bare array listings return a capacity error if an incomplete walk cannot satisfy the requested limit. Path-existence batches accept up to 128 paths, preserve argument order, and return a per-item error for inaccessible entries.
+
+## Saved runtime environments and workspace references
+
+Save the runtime pairing file with `ruca environment add lab --pairing-file /private/lab.link --ssh lab-host`. Use `ruca-remote status --environment lab` or `ruca-remote worktrees --environment lab`. The saved host public key is checked every time. Inspect the configuration with `ruca environment show lab` and update it with `ruca environment edit lab --ssh new-alias` or `--direct`. Replacing a pairing file requires the same host key.
+
+Use `--share-references` at host startup to allow runtime clients to read manually attached review and issue links across the registered catalog. `ruca-remote references --environment lab --worktree path:/projects/demo` lists one workspace. `ruca-remote find-references QA-19 --environment lab` searches the saved references. By default the search visits active workspaces and returns at most 50 matching workspaces. Mobile credentials have no reference grant.
+
+## Published documents
+
+Pass `--share-artifacts WORKTREE` for each active registered worktree whose published HTML and Markdown snapshots a paired runtime can read. The grant exposes `artifacts.list`, `artifacts.show` and `artifacts.readChunk`. A revoked document, stale revision, retired credential or inactive worktree prevents subsequent reads. The local administrator publishes, updates and revokes documents with `ruca artifact`. [Commands and access model](../orca-artifacts/README.md)
+
+To select a port directly, use `--ssh ssh://user@hostname:2222` or save the same destination in `ruca environment add` or `edit`. Bracket IPv6 literals, for example `ssh://user@[::1]:2222`. OpenSSH loads the configured identity and requires a trusted host key for that host and port.

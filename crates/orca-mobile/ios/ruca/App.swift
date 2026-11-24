@@ -120,7 +120,7 @@ final class MobileScreen: UIViewController, WKScriptMessageHandler, WKNavigation
     private func dispatch(_ action: String, value: String) {
         Self.worker.async { [weak self] in
             do {
-                var saved = (action == "forget" || action == "confirm-forget") ? "" : try Vault.read()
+                var saved = (action == "reset-all" || action == "confirm-reset") ? "" : try Vault.read()
                 var next = action
                 var input = value
                 while true {
@@ -135,7 +135,7 @@ final class MobileScreen: UIViewController, WKScriptMessageHandler, WKNavigation
                     input = ""
                 }
             } catch {
-                self?.display("<h1>Protected storage unavailable</h1><p>Unlock the phone and retry.</p><button data-action='home'>Retry</button><button data-action='confirm-forget'>Forget host…</button>")
+                self?.display("<h1>Protected storage unavailable</h1><p>Unlock the phone and retry.</p><button data-action='home'>Retry</button><button data-action='confirm-reset'>Clear saved hosts…</button>")
             }
         }
     }

@@ -1,6 +1,8 @@
-//! Complete read-only observations of checks for the current GitHub pull request head.
+//! Observe checks for a selected pull request head and request reruns for its completed checks.
+mod rerun;
 use super::{PullAction, check_commit, invalid, read_json, repository_url, request, token};
 use reqwest::Method;
+pub use rerun::rerun;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{collections::HashSet, io, path::Path};
@@ -39,6 +41,12 @@ pub struct Check {
     pub status: &'static str,
     pub conclusion: Option<&'static str>,
     pub url: Option<String>,
+    #[serde(skip)]
+    runner: Runner,
+}
+enum Runner {
+    Actions(Option<u64>),
+    Other,
 }
 #[derive(Deserialize)]
 struct SuiteId {
@@ -54,6 +62,7 @@ struct Run {
     details_url: Option<String>,
     html_url: Option<String>,
     check_suite: Option<SuiteId>,
+    app: Option<App>,
 }
 #[derive(Deserialize)]
 struct Status {
@@ -207,7 +216,14 @@ fn observe(
             represented.insert(s.id);
         }
         let (status, conclusion) = run_outcome(&r)?;
+        let runner = if r.app.as_ref().and_then(|app| app.slug.as_deref()) == Some("github-actions")
+        {
+            Runner::Actions(r.check_suite.as_ref().map(|s| s.id).filter(|id| *id > 0))
+        } else {
+            Runner::Other
+        };
         checks.push(Check {
+            runner,
             kind: "check_run",
             id: r.id,
             name: r.name,
@@ -225,6 +241,7 @@ fn observe(
             _ => return Err(invalid("Unknown GitHub commit status")),
         };
         checks.push(Check {
+            runner: Runner::Other,
             kind: "commit_status",
             id: s.id,
             name: s.context,
@@ -252,6 +269,7 @@ fn observe(
                     .and_then(|a| a.name.or(a.slug))
                     .unwrap_or_else(|| "Check suite".to_owned());
                 checks.push(Check {
+                    runner: Runner::Other,
                     kind: "check_suite",
                     id: s.id,
                     name: format!("{app} #{}", s.id),

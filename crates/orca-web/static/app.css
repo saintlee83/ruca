@@ -181,3 +181,21 @@ li {
 code {
   font-size: 13px;
 }
+
+textarea { box-sizing: border-box; width: 100%; min-height: 16rem; font: 14px/1.5 monospace; background: var(--panel); color: inherit; border: 1px solid var(--border); padding: 12px; }
+#files, #offline-draft { margin-block: 1.5rem; }
+#dir-entries { margin-block: .75rem; }
+#dir-entries li { padding: .2rem; }
+#dir-entries button { text-align: left; border: 0; width: 100%; }
+#terminals { margin-block: 1.5rem; }
+#terminal-details { margin-top: 1rem; }
+#terminals select, #terminal-input {
+  font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--border);
+  padding: 8px 10px; border-radius: 7px; max-width: 100%; min-height: 40px;
+}
+#terminal-input { width: 100%; margin-block: .35rem; }
+#terminal-output {
+  overflow: auto; max-height: 26rem; min-height: 7rem; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: 14px/1.45 monospace; background: var(--panel); border: 1px solid var(--border); padding: 12px;
+}
+#terminal-notice { color: var(--muted); }

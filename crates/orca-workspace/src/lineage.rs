@@ -1,0 +1,198 @@
+use crate::{
+    Catalog, Project, ProjectKind, Store, Workspace, git, invalid, project_index, workspaces,
+};
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::{Path, PathBuf},
+};
+use std::{io::Read, process::Stdio};
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Removal {
+    pub workspace: Workspace,
+    pub nested: Vec<PathBuf>,
+    pub children: Vec<PathBuf>,
+    pub dirty_or_ignored: bool,
+    pub removable: bool,
+    pub locked: bool,
+    pub pinned: bool,
+}
+impl Store {
+    pub fn lineage(&self, project: &Project) -> io::Result<BTreeMap<PathBuf, PathBuf>> {
+        let c = self.catalog()?;
+        let present: BTreeSet<_> = workspaces(project)?.into_iter().map(|w| w.path).collect();
+        Ok(c.metadata
+            .get(&project.path)
+            .into_iter()
+            .flatten()
+            .filter_map(|(path, v)| {
+                v.parent
+                    .as_ref()
+                    .filter(|p| present.contains(*p) && present.contains(path))
+                    .map(|p| (path.clone(), p.clone()))
+            })
+            .collect())
+    }
+    pub fn set_parent(&self, p: &Project, child: &Path, parent: Option<&Path>) -> io::Result<()> {
+        self.change_catalog(|c| {
+            project_index(&c.projects, &p.path)?;
+            let rows = workspaces(p)?;
+            if !rows.iter().any(|w| !w.is_main && w.path == child) {
+                return Err(invalid("Select a linked child worktree"));
+            }
+            let metadata = c.metadata.entry(p.path.clone()).or_default();
+            if let Some(parent) = parent {
+                if !rows.iter().any(|w| w.path == parent) {
+                    return Err(invalid("Parent must belong to the same project"));
+                }
+                let mut seen = BTreeSet::from([child]);
+                let mut cursor = Some(parent);
+                while let Some(path) = cursor {
+                    if !seen.insert(path) {
+                        return Err(invalid("Worktree parent would create a cycle"));
+                    }
+                    cursor = metadata.get(path).and_then(|m| m.parent.as_deref());
+                }
+            }
+            metadata.entry(child.to_owned()).or_default().parent = parent.map(Path::to_owned);
+            Ok(())
+        })
+    }
+    fn removal(&self, c: &Catalog, p: &Project, path: &Path) -> io::Result<Removal> {
+        let p = &c.projects[project_index(&c.projects, &p.path)?];
+        if p.kind != ProjectKind::Git {
+            return Err(invalid("Select a Git project"));
+        }
+        let rows = workspaces(p)?;
+        let ws = rows
+            .iter()
+            .find(|w| w.path == path)
+            .ok_or_else(|| invalid("Unknown worktree"))?
+            .clone();
+        let children: Vec<_> = rows
+            .iter()
+            .filter(|w| {
+                c.metadata
+                    .get(&p.path)
+                    .and_then(|m| m.get(&w.path))
+                    .and_then(|m| m.parent.as_deref())
+                    == Some(path)
+            })
+            .map(|w| w.path.clone())
+            .collect();
+        let mut nested = BTreeSet::new();
+        for project in &c.projects {
+            if project.path != p.path && project.path.starts_with(path) {
+                nested.insert(project.path.clone());
+            }
+            if project.path.try_exists()? {
+                for row in workspaces(project)? {
+                    if row.path != path && row.path.starts_with(path) {
+                        nested.insert(row.path);
+                    }
+                }
+            }
+        }
+        let profile = crate::canonical_path(self.profile_dir())?;
+        let dirty_or_ignored = has_local_files(path)?;
+        let git_lock = git::checked(
+            git::git(path)
+                .args(["rev-parse", "--git-path", "locked"])
+                .output()?,
+        )?;
+        let locked = path.join(git::git_line(&git_lock)?).try_exists()?;
+        let pinned = c
+            .metadata
+            .get(&p.path)
+            .and_then(|rows| rows.get(path))
+            .is_some_and(|m| m.pinned);
+        let removable = !ws.is_main
+            && !locked
+            && !pinned
+            && ws.branch.is_some()
+            && !dirty_or_ignored
+            && nested.is_empty()
+            && children.is_empty()
+            && !profile.starts_with(path);
+        Ok(Removal {
+            workspace: ws,
+            locked,
+            pinned,
+            nested: nested.into_iter().collect(),
+            children,
+            dirty_or_ignored,
+            removable,
+        })
+    }
+    pub fn preview_removal(&self, p: &Project, path: &Path) -> io::Result<Removal> {
+        self.removal(&self.catalog()?, p, path)
+    }
+    pub fn remove_linked_worktree(
+        &self,
+        p: &Project,
+        path: &Path,
+        head: &str,
+    ) -> io::Result<Removal> {
+        self.change_catalog(|c| {
+            let plan = self.removal(c, p, path)?;
+            if !plan.removable || plan.workspace.head.as_deref() != Some(head) {
+                return Err(invalid(
+                    "Removal refused. Review the current plan and full HEAD with preview-removal.",
+                ));
+            }
+            git::checked(
+                git::git(&p.path)
+                    .args(["worktree", "remove", "--"])
+                    .arg(path)
+                    .output()?,
+            )?;
+            if let Some(entries) = c.metadata.get_mut(&p.path) {
+                entries.remove(path);
+            }
+            if let Some(entries) = c.references.get_mut(&p.path) {
+                entries.remove(path);
+            }
+            if let Some(entries) = c.archived.get_mut(&p.path) {
+                entries.remove(path);
+            }
+            if c.selected
+                .as_ref()
+                .is_some_and(|(repo, w)| repo == &p.path && w == path)
+            {
+                c.selected = None;
+            }
+            Ok(plan)
+        })
+    }
+}
+
+fn has_local_files(path: &Path) -> io::Result<bool> {
+    let mut child = git::git(path)
+        .args([
+            "status",
+            "--porcelain=v1",
+            "--ignored",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+            "-z",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let n = child
+        .stdout
+        .take()
+        .expect("piped Git output")
+        .read(&mut [0]);
+    if !matches!(n, Ok(0)) {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    match n? {
+        0 if !status.success() => Err(io::Error::other("Could not check worktree status")),
+        n => Ok(n != 0),
+    }
+}

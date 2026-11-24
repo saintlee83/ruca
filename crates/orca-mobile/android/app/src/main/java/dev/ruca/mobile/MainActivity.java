@@ -89,7 +89,7 @@ public final class MainActivity extends Activity {
         WORK.execute(() -> {
             if (closed) return;
             try {
-                String saved = (action.equals("forget") || action.equals("confirm-forget")) ? "" : readProfile();
+                String saved = (action.equals("reset-all") || action.equals("confirm-reset")) ? "" : readProfile();
                 String next = action;
                 String input = value;
                 while (true) {
@@ -107,7 +107,7 @@ public final class MainActivity extends Activity {
                     input = "";
                 }
             } catch (Exception ex) {
-                display("<h1>Protected storage unavailable</h1><p>Unlock the phone and retry.</p><button data-action='home'>Retry</button><button data-action='confirm-forget'>Forget host…</button>");
+                display("<h1>Protected storage unavailable</h1><p>Unlock the phone and retry.</p><button data-action='home'>Retry</button><button data-action='confirm-reset'>Clear saved hosts…</button>");
             }
         });
     }

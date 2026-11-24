@@ -13,6 +13,9 @@ pub struct Theme {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ThemePack {
+    // Legacy catalog snapshots predate per-pack lifecycle and all represented active packs.
+    #[serde(default = "enabled_by_default", skip_serializing_if = "is_enabled")]
+    pub enabled: bool,
     pub name: String,
     pub version: String,
     pub themes: BTreeMap<String, Theme>,
@@ -24,13 +27,24 @@ pub struct Appearance {
     pub selected: Option<String>,
 }
 
+fn enabled_by_default() -> bool {
+    true
+}
+fn is_enabled(value: &bool) -> bool {
+    *value
+}
+
 impl Appearance {
+    fn available(mut self) -> Self {
+        self.packs.retain(|_, pack| pack.enabled);
+        self
+    }
     pub(crate) fn is_empty(&self) -> bool {
         self.packs.is_empty() && self.selected.is_none()
     }
     pub fn selected_theme(&self) -> Option<&Theme> {
         let (pack, id) = self.selected.as_deref()?.split_once('/')?;
-        self.packs.get(pack)?.themes.get(id)
+        self.packs.get(pack).filter(|p| p.enabled)?.themes.get(id)
     }
 }
 
@@ -56,11 +70,29 @@ fn color(val: &Value) -> Option<[u8; 3]> {
 
 impl Store {
     pub fn appearance(&self) -> io::Result<Appearance> {
-        Ok(self.catalog()?.appearance)
+        Ok(self.catalog()?.appearance.available())
     }
 
-    pub fn install_theme_pack(&self, dir: &Path) -> io::Result<String> {
-        let root = PluginFolder::open(dir)?;
+    pub fn installed_theme_packs(&self) -> io::Result<BTreeMap<String, ThemePack>> {
+        Ok(self.catalog()?.appearance.packs)
+    }
+
+    pub fn set_theme_pack_enabled(&self, key: &str, enabled: bool) -> io::Result<ThemePack> {
+        self.change_catalog(|c| {
+            c.appearance
+                .packs
+                .get_mut(key)
+                .ok_or_else(|| invalid("Unknown theme pack"))?
+                .enabled = enabled;
+            if c.appearance.selected_theme().is_none() {
+                c.appearance.selected = None;
+            }
+            Ok(c.appearance.packs[key].clone())
+        })
+    }
+
+    /// Validate an unpacked theme and read its contributed palettes without installing it.
+    pub fn inspect_theme_pack(root: &PluginFolder) -> io::Result<(String, ThemePack)> {
         let manifest = root.json("orca-plugin.json")?;
         if manifest["manifestVersion"] != 2
             || manifest["execution"] != "data"
@@ -77,6 +109,7 @@ impl Store {
             .filter(|a| (1..=64).contains(&a.len()))
             .ok_or_else(|| invalid("A pack must contribute 1 to 64 themes"))?;
         let mut pack = ThemePack {
+            enabled: true,
             name: label(&manifest["name"])?,
             version: label(&manifest["version"])?,
             themes: BTreeMap::new(),
@@ -123,7 +156,13 @@ impl Store {
                 return Err(invalid("Duplicate theme ID"));
             }
         }
+        Ok((key, pack))
+    }
+
+    pub fn install_theme_pack(&self, dir: &Path) -> io::Result<String> {
+        let (key, mut pack) = Self::inspect_theme_pack(&PluginFolder::open(dir)?)?;
         self.change_catalog(|c| {
+            pack.enabled = c.appearance.packs.get(&key).is_none_or(|p| p.enabled);
             c.appearance.packs.insert(key.clone(), pack);
             if c.appearance.selected_theme().is_none() {
                 c.appearance.selected = None;
@@ -151,7 +190,7 @@ impl Store {
             if theme.is_some() && c.appearance.selected_theme().is_none() {
                 return Err(invalid("Unknown theme"));
             }
-            Ok(c.appearance.clone())
+            Ok(c.appearance.clone().available())
         })
     }
 }

@@ -10,6 +10,11 @@ name = "ruca-host"
 path = "src/main.rs"
 
 [dependencies]
+orca-artifacts = { path = "../orca-artifacts" }
+ignore = "0.4"
+globset = "0.4"
+regex-automata = "0.4"
+regex-syntax = "0.8"
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
 cap-std = "4"
 cap-fs-ext = "4"

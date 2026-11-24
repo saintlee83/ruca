@@ -1,0 +1,155 @@
+use super::*;
+use crate::github::service_test::{Request, serve};
+const A: &str = "00000000-0000-4000-8000-000000000001";
+const B: &str = "00000000-0000-4000-8000-000000000002";
+const TEAM: &str = "00000000-0000-4000-8000-000000000003";
+const WRITE: &str = "00000000-0000-4000-8000-000000000004";
+fn local<T>(steps: Vec<Value>, f: impl FnOnce(&Linear) -> T) -> (T, Vec<Request>) {
+    serve(
+        steps.into_iter().map(|v| (200, v.to_string())).collect(),
+        |origin| {
+            let mut client = Linear::new("qa-fake").unwrap();
+            client.endpoint = format!("{origin}/graphql");
+            f(&client)
+        },
+    )
+}
+fn selected(id: &str, key: &str) -> Value {
+    json!({"data":{"issue":{"id":id,"identifier":key}}})
+}
+#[test]
+fn issue_write_ids_reconcile_requested_fields_and_never_overwrite_a_collision() {
+    let fields = IssueFields {
+        title: Some("Fix".into()),
+        description: Some("details".into()),
+        priority: Some(1),
+        ..Default::default()
+    };
+    let row =
+        json!({"id":WRITE,"team":{"id":TEAM},"title":"Fix","description":"details","priority":1});
+    let (result, req) = local(
+        vec![
+            json!({"errors":[{"message":"duplicate ID"}]}),
+            json!({"data":{"issue":row}}),
+        ],
+        |l| l.create_issue(TEAM, &fields, Some(WRITE)),
+    );
+    assert_eq!(result.unwrap()["id"], WRITE);
+    assert_eq!(
+        req[0].payload["variables"]["input"],
+        json!({"id":WRITE,"teamId":TEAM,"title":"Fix","description":"details","priority":1})
+    );
+    assert_eq!(req[1].payload["operationName"], "SelectedIssue");
+    let (result, req) = local(
+        vec![
+            json!({"errors":[{"message":"duplicate ID"}]}),
+            selected(WRITE, "F-1"),
+        ],
+        |l| l.create_issue(TEAM, &fields, Some(WRITE)),
+    );
+    assert!(result.unwrap_err().to_string().contains(WRITE));
+    assert_eq!(req.len(), 2);
+    let update = IssueFields {
+        assignee: Some(None),
+        project: Some(Some(B.into())),
+        ..Default::default()
+    };
+    let (result, req) = local(
+        vec![
+            selected(A, "ENG-5"),
+            json!({"data":{"issueUpdate":{"success":true,"issue":{"id":A,"project":{"id":B},"assignee":null}}}}),
+        ],
+        |l| l.update_issue("ENG-5", &update),
+    );
+    assert!(result.is_ok());
+    assert_eq!(
+        req[1].payload["variables"],
+        json!({"id":A,"input":{"projectId":B,"assigneeId":null}})
+    );
+}
+#[test]
+fn relations_are_directional_and_deletions_are_scoped() {
+    let relation = json!({"id":WRITE,"type":"blocks","issue":{"id":B},"relatedIssue":{"id":A}});
+    let (result, req) = local(
+        vec![
+            selected(A, "ENG-1"),
+            selected(B, "ENG-2"),
+            json!({"data":{"issueRelationCreate":{"success":true,"issueRelation":relation}}}),
+        ],
+        |l| l.add_relation("ENG-1", "ENG-2", Relation::BlockedBy, Some(WRITE)),
+    );
+    assert!(result.is_ok());
+    assert_eq!(
+        req[2].payload["variables"]["input"],
+        json!({"id":WRITE,"type":"blocks","issueId":B,"relatedIssueId":A})
+    );
+    let (result, req) = local(
+        vec![
+            selected(A, "ENG-1"),
+            json!({"data":{"issueRelation":{"id":WRITE,"issue":{"id":B},"relatedIssue":{"id":TEAM}}}}),
+        ],
+        |l| l.remove_relation("ENG-1", WRITE),
+    );
+    assert!(result.is_err());
+    assert_eq!(req.len(), 2);
+    let (result, req) = local(
+        vec![
+            selected(A, "ENG-1"),
+            json!({"data":{"comment":{"id":WRITE,"issue":{"id":A}}}}),
+            json!({"data":{"commentDelete":{"success":true,"entityId":WRITE}}}),
+        ],
+        |l| l.remove_comment("ENG-1", WRITE),
+    );
+    assert!(result.is_ok());
+    assert_eq!(req[2].payload["operationName"], "DeleteComment");
+}
+#[test]
+fn project_view_and_links_confirm_targets_and_cursors() {
+    let project = json!({"id":WRITE,"name":"Sprint","teams":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":TEAM}]}});
+    let (result, req) = local(
+        vec![json!({"data":{"projectCreate":{"success":true,"project":project}}})],
+        |l| l.create_project("Sprint", &[TEAM.into()], None, Some(WRITE)),
+    );
+    assert_eq!(result.unwrap()["name"], "Sprint");
+    assert_eq!(
+        req[0].payload["variables"]["input"]["teamIds"],
+        json!([TEAM])
+    );
+    let (result, req) = local(
+        vec![
+            json!({"data":{"customView":{"id":WRITE,"modelName":"Issue","issues":{"nodes":[],"pageInfo":{"endCursor":"end"}}}}}),
+        ],
+        |l| l.view_items(WRITE, ViewModel::Issue, 8, Some("start")),
+    );
+    assert_eq!(result.unwrap()["pageInfo"]["endCursor"], "end");
+    assert_eq!(req[0].payload["variables"]["after"], "start");
+    let link = "https://docs.example.test/note";
+    let (result, req) = local(
+        vec![
+            selected(A, "ENG-1"),
+            json!({"data":{"attachmentCreate":{"success":true,"attachment":{"id":WRITE,"issue":{"id":A},"title":"note","url":link}}}}),
+        ],
+        |l| l.attach_link("ENG-1", "note", link, Some(WRITE)),
+    );
+    assert!(result.is_ok());
+    assert_eq!(req[1].payload["variables"]["input"]["issueId"], A);
+    assert!(
+        req.iter()
+            .all(|x| x.target == "/graphql" && x.headers.contains("authorization: qa-fake"))
+    );
+}
+
+#[test]
+fn connection_returns_only_the_selected_viewer_and_workspace() {
+    let (r, req) = local(
+        vec![
+            json!({"data":{"viewer":{"id":A,"displayName":"Local","email":"hidden@example.test","organization":{"id":B,"name":"Team","urlKey":"team"}}}}),
+        ],
+        |l| l.test_connection(),
+    );
+    assert_eq!(
+        r.unwrap(),
+        json!({"authenticated":true,"id":A,"displayName":"Local","organization":{"id":B,"name":"Team","urlKey":"team"}})
+    );
+    assert_eq!(req[0].payload["operationName"], "Connection");
+}

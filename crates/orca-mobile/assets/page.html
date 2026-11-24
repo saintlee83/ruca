@@ -13,9 +13,9 @@ const send=(action,value='')=>{if(busy)return;busy=true;view.setAttribute('aria-
 view.querySelectorAll('button,input').forEach(e=>e.disabled=true);
 const bridge=window.rucaNative;
 if(bridge){bridge.send(action,value)}else{window.webkit.messageHandlers.ruca.postMessage({action,value})}};
-window.rucaOffer=(link)=>{const field=document.getElementById('link');if(!field){if(!view.querySelector('.incoming')){const p=document.createElement('p');p.className='incoming';p.textContent='A new pairing link is waiting. Forget the current host to switch.';view.append(p)}return false}field.value=link;field.focus();return true};
+window.rucaOffer=(link)=>{const field=document.getElementById('link');if(!field){if(!view.querySelector('.incoming')){const p=document.createElement('p');p.className='incoming';p.textContent='A new pairing link is waiting. ';const b=document.createElement('button');b.dataset.action='add-host';b.textContent='Add host';p.append(b);view.append(p)}return false}field.value=link;field.focus();return true};
 window.rucaView=(html)=>{busy=false;view.removeAttribute('aria-busy');view.innerHTML=html};
-view.addEventListener('submit',e=>{e.preventDefault();const field=document.getElementById('link');const link=field.value;field.value='';send('pair',link)});
-view.addEventListener('click',e=>{const b=e.target.closest('button[data-action]');if(b)send(b.dataset.action)});
+view.addEventListener('submit',e=>{e.preventDefault();const form=e.target;if(form.dataset.action==='rename-host'){send('rename-host',document.getElementById('host-name').value);return}const field=document.getElementById('link');const link=field.value;field.value='';send('pair',link)});
+view.addEventListener('click',e=>{const b=e.target.closest('button[data-action]');if(b)send(b.dataset.action,b.dataset.value||'')});
 send('home')})();
 </script></body></html>

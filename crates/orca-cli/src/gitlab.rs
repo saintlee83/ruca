@@ -2,7 +2,7 @@ use crate::{body::Body, resolve_workspace};
 use clap::{Args, Subcommand, ValueEnum};
 use orca_workspace::{
     ProjectKind, Store,
-    gitlab::{GitLab, Page, Position, Resource},
+    gitlab::{Edit, GitLab, Page, Position, Resource},
 };
 use std::{io, path::PathBuf};
 
@@ -15,10 +15,91 @@ pub struct Gitlab {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Combined GitLab issue and merge request queries for this project.
+    #[command(subcommand)]
+    WorkItem(WorkItem),
+    /// Test the selected token and report the GitLab.com username.
+    #[command(alias = "diagnose-auth")]
+    TestConnection,
     #[command(subcommand)]
     Issue(Issue),
+    /// List labels available in the selected project.
+    Labels(Paging),
+    /// List project members, including inherited group members.
+    Members(Paging),
+    /// List this account's pending To-Do items across projects.
+    Todos {
+        #[arg(long)]
+        done: bool,
+        #[command(flatten)]
+        page: Paging,
+    },
+    RateLimit,
+    #[command(subcommand)]
+    Job(Job),
     #[command(subcommand, visible_alias = "merge-request")]
     Mr(Mr),
+}
+#[derive(Subcommand)]
+enum WorkItem {
+    /// Pass a #issue IID or !MR IID, quoted in shells.
+    Show {
+        reference: String,
+    },
+    List(List),
+    /// Reports unknown totals when GitLab withholds pagination counts.
+    Count {
+        #[arg(long, value_enum, default_value = "opened")]
+        state: State,
+        #[arg(long)]
+        search: Option<String>,
+    },
+}
+#[derive(Subcommand)]
+enum Job {
+    /// Read the selected project job's UTF-8 log (up to 8 MiB).
+    Trace { id: u64 },
+    /// Start a replacement for one job and verify its identity and revision.
+    Retry {
+        id: u64,
+        #[arg(long)]
+        pipeline: Option<u64>,
+    },
+}
+#[derive(Args)]
+struct Fields {
+    iid: String,
+    #[arg(long)]
+    title: Option<String>,
+    #[command(flatten)]
+    text: Body,
+    #[arg(long, conflicts_with = "reopen")]
+    close: bool,
+    #[arg(long)]
+    reopen: bool,
+    #[arg(long)]
+    add_label: Vec<String>,
+    #[arg(long)]
+    remove_label: Vec<String>,
+    /// Replace all assignees with these numeric user IDs (repeat for multiple).
+    #[arg(long, conflicts_with = "clear_assignees")]
+    assignee: Vec<u64>,
+    #[arg(long)]
+    clear_assignees: bool,
+}
+impl Fields {
+    fn update(self, api: &GitLab, r: Resource) -> io::Result<serde_json::Value> {
+        let input = Edit {
+            title: self.title,
+            description: self.text.read_optional()?,
+            close: (self.close || self.reopen).then_some(self.close),
+            add_labels: self.add_label,
+            remove_labels: self.remove_label,
+            assignees: (self.clear_assignees || !self.assignee.is_empty()).then_some(self.assignee),
+            reviewers: None,
+        };
+        api.edit(r, &self.iid, &input)
+    }
 }
 #[derive(Args, Clone, Copy)]
 struct Paging {
@@ -51,19 +132,30 @@ struct List {
     #[command(flatten)]
     page: Paging,
 }
+impl State {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Opened => "opened",
+            Self::Closed => "closed",
+            Self::Merged => "merged",
+            Self::All => "all",
+        }
+    }
+}
 impl List {
     fn fetch(self, api: &GitLab, r: Resource) -> io::Result<serde_json::Value> {
-        let s = match self.state {
-            State::Opened => "opened",
-            State::Closed => "closed",
-            State::Merged => "merged",
-            State::All => "all",
-        };
+        let s = self.state.as_str();
         api.list(r, s, self.search.as_deref(), self.page.into())
     }
 }
 #[derive(Subcommand)]
 enum Issue {
+    /// Upload an ordinary file up to 8 MiB and publish its link as a note on this issue.
+    Attach {
+        iid: String,
+        file: PathBuf,
+    },
+    Edit(Fields),
     List(List),
     Show {
         iid: String,
@@ -87,6 +179,15 @@ enum Issue {
 }
 #[derive(Subcommand)]
 enum Mr {
+    Edit(Fields),
+    /// Replace the entire reviewer list, or remove all reviewers with --clear.
+    Reviewers {
+        iid: String,
+        #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
+        reviewer: Vec<u64>,
+        #[arg(long)]
+        clear: bool,
+    },
     /// Read the current MR pipeline, jobs and downstream trigger states.
     #[command(visible_alias = "checks")]
     Pipeline {
@@ -168,6 +269,45 @@ impl Gitlab {
         let issue = Resource::Issue;
         let mr = Resource::MergeRequest;
         let (name, data) = match self.action {
+            Action::Labels(p) => ("labels", api.labels(p.into())?),
+            Action::Members(p) => ("members", api.members(p.into())?),
+            Action::Todos { done, page } => ("todos", api.todos(done, page.into())?),
+            Action::WorkItem(WorkItem::Show { reference }) => {
+                ("workItem", api.work_item(&reference)?)
+            }
+            Action::WorkItem(WorkItem::List(q)) => (
+                "workItems",
+                api.work_items(q.state.as_str(), q.search.as_deref(), q.page.into(), false)?,
+            ),
+            Action::WorkItem(WorkItem::Count { state, search }) => (
+                "counts",
+                api.work_items(
+                    state.as_str(),
+                    search.as_deref(),
+                    Page { page: 1, limit: 1 },
+                    true,
+                )?,
+            ),
+            Action::TestConnection => ("connection", api.test_connection()?),
+            Action::RateLimit => ("rateLimit", api.rate_limit()?),
+            Action::Job(Job::Trace { id }) => ("jobTrace", api.job_trace(id)?),
+            Action::Job(Job::Retry { id, pipeline }) => ("job", api.retry_job(id, pipeline)?),
+            Action::Issue(Issue::Edit(e)) => ("issue", e.update(&api, issue)?),
+            Action::Mr(Mr::Edit(e)) => ("mergeRequest", e.update(&api, mr)?),
+            Action::Mr(Mr::Reviewers { iid, reviewer, .. }) => (
+                "mergeRequest",
+                api.edit(
+                    mr,
+                    &iid,
+                    &Edit {
+                        reviewers: Some(reviewer),
+                        ..Default::default()
+                    },
+                )?,
+            ),
+            Action::Issue(Issue::Attach { iid, file }) => {
+                ("attachment", api.attach_to_issue(&iid, &file)?)
+            }
             Action::Issue(Issue::List(q)) => ("issues", q.fetch(&api, issue)?),
             Action::Issue(Issue::Show { iid }) => ("issue", api.show(issue, &iid)?),
             Action::Issue(Issue::Create { title, text }) => {

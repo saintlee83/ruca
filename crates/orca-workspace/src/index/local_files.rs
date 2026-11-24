@@ -1,0 +1,441 @@
+//! Local discard operates on literal, individually selected Git paths. Risk scans never modify files.
+use super::{checkout, literal_path};
+use crate::{Store, git, invalid};
+#[cfg(unix)]
+use cap_fs_ext::OpenOptionsSyncExt;
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::fs::{Dir, OpenOptions};
+use serde::Serialize;
+use std::{
+    io::{self, Read},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+pub(super) fn components(p: &Path) -> io::Result<Vec<&str>> {
+    if !literal_path(p) {
+        return Err(invalid("Specify a literal path inside this worktree"));
+    }
+    let mut names = Vec::new();
+    for c in p.iter() {
+        let s = c.to_str().ok_or_else(|| invalid("Expected a UTF-8 path"))?;
+        let stem = s
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .trim_end()
+            .to_ascii_uppercase();
+        let dos = matches!(
+            stem.as_str(),
+            "CON" | "NUL" | "AUX" | "PRN" | "CONIN$" | "CONOUT$" | "CLOCK$"
+        ) || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|s| {
+                matches!(
+                    s,
+                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            });
+        if s.is_empty()||s.eq_ignore_ascii_case(".git")||s.ends_with([' ','.'])||s.contains([':', '\\'])||s.chars().any(|c|c.is_control()||matches!(c,'\u{200c}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{206a}'..='\u{206f}'|'\u{feff}'))||dos||stem.rsplit_once('~').is_some_and(|(_,n)|!n.is_empty()&&n.bytes().all(|b|b.is_ascii_digit())){
+            return Err(invalid("Unsupported or protected Git worktree path"));
+        }
+        names.push(s);
+    }
+    Ok(names)
+}
+pub(super) fn link(meta: &cap_std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use cap_std::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    meta.is_symlink()
+}
+fn real_dir(parent: &Dir, name: &str) -> io::Result<Dir> {
+    let child = parent.open_dir_nofollow(name)?;
+    if link(&child.dir_metadata()?) {
+        return Err(invalid("Refuse redirected directory"));
+    }
+    Ok(child)
+}
+fn child_root(dir: &Dir) -> io::Result<bool> {
+    let has = |name| match dir.symlink_metadata(name) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    };
+    Ok(has(".git")? || (has("HEAD")? && (has("objects")? || has("commondir")?)))
+}
+
+type FileId = (u64, u64);
+fn id(dir: &Dir) -> io::Result<FileId> {
+    use cap_fs_ext::MetadataExt;
+    let m = dir.dir_metadata()?;
+    Ok((m.dev(), m.ino()))
+}
+#[derive(Default)]
+struct Protected {
+    roots: std::collections::HashSet<FileId>,
+    parents: std::collections::HashSet<FileId>,
+}
+impl Protected {
+    fn load(root: &Dir, store: &Store) -> io::Result<Self> {
+        let root = id(root)?;
+        let mut protected = Self::default();
+        for path in store
+            .list()?
+            .into_iter()
+            .map(|p| p.path)
+            .chain(std::iter::once(store.profile_dir().to_owned()))
+        {
+            let mut ancestry = Vec::new();
+            for p in path.ancestors() {
+                let dir = match Dir::open_ambient_dir(p, cap_std::ambient_authority()) {
+                    Ok(dir) => dir,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                    Err(e) => return Err(e),
+                };
+                let identity = id(&dir)?;
+                if identity == root {
+                    if let Some((entry, parents)) = ancestry.split_first() {
+                        protected.roots.insert(*entry);
+                        protected.parents.extend(parents);
+                    }
+                    break;
+                }
+                ancestry.push(identity);
+            }
+        }
+        Ok(protected)
+    }
+}
+fn check_discard_path(root: &Dir, p: &Path, protected: &Protected) -> io::Result<()> {
+    let parts = components(p)?;
+    let mut dir = root.try_clone()?;
+    for (i, name) in parts.iter().enumerate() {
+        let meta = match dir.symlink_metadata(name) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        if link(&meta) {
+            if i + 1 == parts.len() {
+                return Ok(());
+            }
+            return Err(invalid("Refuse to discard through a linked directory"));
+        }
+        if meta.is_dir() {
+            dir = real_dir(&dir, name)?;
+            let identity = id(&dir)?;
+            if protected.roots.contains(&identity)
+                || i + 1 == parts.len() && protected.parents.contains(&identity)
+            {
+                return Err(invalid(
+                    "Discard overlaps a registered project or private profile",
+                ));
+            }
+            if child_root(&dir)? {
+                return Err(invalid("Refuse to discard inside a nested Git repository"));
+            }
+        } else if i + 1 != parts.len() {
+            return Err(invalid("A discard path parent is not a directory"));
+        }
+    }
+    Ok(())
+}
+
+pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    checkout(worktree)?;
+    if paths.is_empty() || paths.len() > 1000 {
+        return Err(invalid("Select 1 to 1000 paths to discard"));
+    }
+    let root = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
+    let protected = Protected::load(&root, store)?;
+    let mut tracked = Vec::new();
+    let mut untracked = Vec::new();
+    for p in paths {
+        check_discard_path(&root, p, &protected)?;
+        let mut cmd = git::git(worktree);
+        cmd.args(["--literal-pathspecs", "ls-files", "-z", "--"])
+            .arg(p);
+        let entries = crate::changes::bounded_output(cmd)?;
+        if entries.truncated || entries.text.contains('\u{fffd}') {
+            return Err(invalid("Select fewer UTF-8 tracked paths to discard"));
+        }
+        if entries.text.is_empty() {
+            untracked.push(p);
+        } else {
+            for file in entries.text.split_terminator('\0') {
+                check_discard_path(&root, Path::new(file), &protected)?;
+            }
+            tracked.push(p);
+        }
+    }
+    if !tracked.is_empty() {
+        git::checked(
+            git::git(worktree)
+                .args([
+                    "--literal-pathspecs",
+                    "restore",
+                    "--worktree",
+                    "--no-recurse-submodules",
+                    "--",
+                ])
+                .args(tracked)
+                .output()?,
+        )?;
+    }
+    if !untracked.is_empty() {
+        for p in &untracked {
+            check_discard_path(&root, p, &protected)?;
+        }
+        // A single -f keeps nested repositories protected, including ones introduced mid-operation.
+        git::checked(
+            git::git(worktree)
+                .args(["--literal-pathspecs", "clean", "-fdx", "--quiet", "--"])
+                .args(untracked)
+                .output()?,
+        )?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AtRisk {
+    pub count: usize,
+    pub sample_paths: Vec<String>,
+    pub paths: Vec<String>,
+    pub complete: bool,
+}
+fn disposable(name: &str, dir: bool) -> bool {
+    if dir {
+        matches!(
+            name,
+            "node_modules"
+                | "bower_components"
+                | ".pnpm-store"
+                | ".yarn"
+                | "dist"
+                | "build"
+                | "out"
+                | ".next"
+                | ".nuxt"
+                | ".svelte-kit"
+                | ".angular"
+                | ".expo"
+                | ".output"
+                | ".vite"
+                | ".turbo"
+                | ".parcel-cache"
+                | ".cache"
+                | "target"
+                | ".gradle"
+                | ".dart_tool"
+                | "Pods"
+                | "vendor"
+                | "_build"
+                | ".terraform"
+                | "DerivedData"
+                | ".build"
+                | ".venv"
+                | "venv"
+                | "__pycache__"
+                | ".pytest_cache"
+                | ".mypy_cache"
+                | ".ruff_cache"
+                | ".tox"
+                | "coverage"
+                | ".nyc_output"
+        )
+    } else {
+        matches!(
+            name,
+            ".DS_Store" | "Thumbs.db" | "desktop.ini" | ".eslintcache"
+        ) || [".pyc", ".pyo", ".tsbuildinfo", ".log"]
+            .iter()
+            .any(|s| name.ends_with(s))
+    }
+}
+struct Budget {
+    entries: usize,
+    bytes: u64,
+    end: Instant,
+}
+impl Budget {
+    fn charge(&mut self) -> io::Result<()> {
+        if self.entries == 0 || Instant::now() >= self.end {
+            return Err(io::Error::other("Scan limit reached"));
+        }
+        self.entries -= 1;
+        Ok(())
+    }
+}
+fn small_file(dir: &Dir, name: &str, size: u64) -> io::Result<Vec<u8>> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    opts.nonblock(true);
+    let f = dir.open_with(name, &opts)?;
+    let m = f.metadata()?;
+    if !m.is_file() || link(&m) || m.len() != size {
+        return Err(io::Error::other("File changed during scan"));
+    }
+    let mut contents = Vec::new();
+    f.take(size + 1).read_to_end(&mut contents)?;
+    if contents.len() as u64 != size {
+        return Err(io::Error::other("File changed during scan"));
+    }
+    Ok(contents)
+}
+fn at_risk(dir: &Dir, main: Option<&Dir>, name: &str, budget: &mut Budget) -> io::Result<bool> {
+    budget.charge()?;
+    let m = dir.symlink_metadata(name)?;
+    if link(&m) || disposable(name, m.is_dir()) {
+        return Ok(false);
+    }
+    if m.is_dir() {
+        let child = real_dir(dir, name)?;
+        if child_root(&child)? {
+            return Err(invalid("Nested repository"));
+        }
+        let other = match main.map(|d| real_dir(d, name)).transpose() {
+            Ok(other) => other,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                None
+            }
+            Err(e) => return Err(e),
+        };
+        for entry in child.entries()? {
+            let entry = entry?;
+            let n = entry.file_name();
+            if at_risk(
+                &child,
+                other.as_ref(),
+                n.to_str().ok_or_else(|| invalid("Non-UTF-8 name"))?,
+                budget,
+            )? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    if !m.is_file() {
+        return Ok(false);
+    }
+    let Some(other) = main else {
+        return Ok(true);
+    };
+    let other_meta = match other.symlink_metadata(name) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    if link(&other_meta) {
+        return Err(invalid("Main checkout copy is a link"));
+    }
+    if !other_meta.is_file() || other_meta.len() != m.len() {
+        return Ok(true);
+    }
+    let size = m.len();
+    if size > 4 * 1024 * 1024 || 2 * size > budget.bytes {
+        return Err(invalid("Content comparison limit reached"));
+    }
+    budget.bytes -= 2 * size;
+    Ok(small_file(dir, name, size)? != small_file(other, name, size)?)
+}
+
+pub fn at_risk_files(worktree: &Path, main: Option<&Path>) -> io::Result<AtRisk> {
+    let mut cmd = checkout(worktree)?;
+    cmd.args([
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+        "--no-empty-directory",
+    ]);
+    let rows = crate::changes::bounded_output(cmd)?;
+    let root = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
+    let main = main
+        .map(|p| Dir::open_ambient_dir(p, cap_std::ambient_authority()))
+        .transpose()?;
+    let mut complete = !rows.truncated;
+    let mut found = Vec::new();
+    let mut budget = Budget {
+        entries: 1000,
+        bytes: 32 * 1024 * 1024,
+        end: Instant::now() + Duration::from_secs(8),
+    };
+    // Only complete NUL-terminated records are paths, even if stdout hit its byte cap.
+    let listing = rows.text.rsplit_once('\0').map_or("", |(s, _)| s);
+    for (idx, path) in listing.split('\0').filter(|p| !p.is_empty()).enumerate() {
+        if idx >= 5000 || budget.entries == 0 || Instant::now() >= budget.end {
+            complete = false;
+            break;
+        }
+        let is_dir = path.ends_with('/');
+        let cleaned = path.trim_end_matches('/');
+        let parts = cleaned.split('/').collect::<Vec<_>>();
+        let (name, parents) = parts.split_last().unwrap();
+        if parents.iter().any(|p| disposable(p, true)) || disposable(name, is_dir) {
+            continue;
+        }
+        if cleaned.contains('\u{fffd}') || components(Path::new(cleaned)).is_err() {
+            complete = false;
+            continue;
+        }
+        let mut check = || -> io::Result<bool> {
+            let mut dir = root.try_clone()?;
+            let mut counterpart = main.as_ref().map(Dir::try_clone).transpose()?;
+            for p in parents {
+                dir = real_dir(&dir, p)?;
+                if child_root(&dir)? {
+                    return Err(invalid("Nested repository"));
+                }
+                counterpart = match counterpart.map(|d| real_dir(&d, p)).transpose() {
+                    Ok(other) => other,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) =>
+                    {
+                        None
+                    }
+                    Err(e) => return Err(e),
+                };
+            }
+            at_risk(&dir, counterpart.as_ref(), name, &mut budget)
+        };
+        match check() {
+            Ok(true) => found.push(path.to_owned()),
+            Ok(false) => (),
+            Err(_) => complete = false,
+        }
+    }
+    found.sort_by_cached_key(|p| {
+        (
+            !p.split('/').any(|s| s.starts_with(".env")),
+            p.matches('/').count(),
+            p.clone(),
+        )
+    });
+    let count = found.len();
+    found.truncate(200);
+    Ok(AtRisk {
+        count,
+        sample_paths: found.iter().take(3).cloned().collect(),
+        paths: found,
+        complete,
+    })
+}

@@ -1,0 +1,42 @@
+fragment ProjectInfo on ProjectV2 {id number title url closed public shortDescription viewerCanUpdate updatedAt}
+fragment ProjectCursor on PageInfo {hasNextPage endCursor}
+fragment FieldName on ProjectV2FieldConfiguration { ... on ProjectV2FieldCommon {id name dataType} }
+fragment ViewInfo on ProjectV2View {id number name filter layout updatedAt}
+query DiscoverProjects($owner:String!,$first:Int!,$after:String,$query:String){
+  repositoryOwner(login:$owner){login ... on ProjectV2Owner{projectsV2(first:$first,after:$after,query:$query){totalCount pageInfo{...ProjectCursor} nodes{...ProjectInfo}}}}
+}
+query SelectedProject($owner:String!,$number:Int!){
+  repositoryOwner(login:$owner){login ... on ProjectV2Owner{projectV2(number:$number){...ProjectInfo readme}}}
+}
+query ProjectViews($owner:String!,$number:Int!,$first:Int!,$after:String){
+  repositoryOwner(login:$owner){login ... on ProjectV2Owner{projectV2(number:$number){id number views(first:$first,after:$after){totalCount pageInfo{...ProjectCursor} nodes{...ViewInfo}}}}}
+}
+query SelectedView($owner:String!,$number:Int!,$view:Int!){
+  repositoryOwner(login:$owner){login ... on ProjectV2Owner{projectV2(number:$number){id number view(number:$view){...ViewInfo configuration{visibleFields(first:100){nodes{...FieldName} pageInfo{...ProjectCursor}}} groupByFields(first:100){nodes{...FieldName} pageInfo{...ProjectCursor}} }}}}
+}
+query ProjectFields($owner:String!,$number:Int!,$first:Int!,$after:String){
+  repositoryOwner(login:$owner){login ... on ProjectV2Owner{projectV2(number:$number){id number fields(first:$first,after:$after){totalCount pageInfo{...ProjectCursor} nodes{...FieldName ... on ProjectV2SingleSelectField{options{id name color}} ... on ProjectV2IterationField{configuration{duration iterations{id title startDate duration}}}}}}}}
+}
+query ProjectItems($owner:String!,$number:Int!,$first:Int!,$after:String,$query:String){
+  repositoryOwner(login:$owner){login ... on ProjectV2Owner{projectV2(number:$number){id number items(first:$first,after:$after,query:$query,orderBy:{field:POSITION,direction:ASC}){
+    totalCount pageInfo{...ProjectCursor}
+    nodes{id type updatedAt isArchived content{
+      __typename
+      ... on Issue{id number title url state repository{nameWithOwner}}
+      ... on PullRequest{id number title url pullRequestState:state repository{nameWithOwner}}
+      ... on DraftIssue{id title}
+    }
+    fieldValues(first:50){totalCount pageInfo{...ProjectCursor} nodes{
+      __typename
+      ... on ProjectV2ItemFieldValueCommon{field{...FieldName}}
+      ... on ProjectV2ItemFieldTextValue{text}
+      ... on ProjectV2ItemFieldDateValue{date}
+      ... on ProjectV2ItemFieldNumberValue{number}
+      ... on ProjectV2ItemFieldIterationValue{iterationId title startDate duration}
+      ... on ProjectV2ItemFieldSingleSelectValue{optionId name}
+      ... on ProjectV2ItemFieldMultiSelectValue{value}
+      ... on ProjectV2ItemFieldRepositoryValue{field{...FieldName} repository{nameWithOwner}}
+      ... on ProjectV2ItemFieldMilestoneValue{field{...FieldName} milestone{number title}}
+    }}}
+  }}}}
+}

@@ -216,7 +216,7 @@ pub fn create_worktree(
     branch: &str,
     destination: &Path,
 ) -> io::Result<Workspace> {
-    add_worktree(project, branch, destination, false)
+    add_worktree(project, branch, destination, false, "HEAD")
 }
 
 pub(super) fn add_worktree(
@@ -224,6 +224,7 @@ pub(super) fn add_worktree(
     branch: &str,
     destination: &Path,
     choose_available: bool,
+    base_ref: &str,
 ) -> io::Result<Workspace> {
     verify_checkout(project)?;
     check_branch(&project.path, branch)?;
@@ -252,12 +253,8 @@ pub(super) fn add_worktree(
     if in_git_dir.status.success() && git_line(&in_git_dir.stdout)? == "true" {
         return Err(invalid("A worktree cannot be placed inside Git metadata"));
     }
-    let head = checked(
-        git(&project.path)
-            .args(["rev-parse", "--verify", "HEAD^{commit}"])
-            .output()?,
-    )?;
-    let head = git_line(&head)?;
+    let resolved = super::repo_settings::resolve_base(project, base_ref)?;
+    let head = resolved.as_str();
     let base = dest.file_name().unwrap().to_owned();
     let mut dest = dest;
     let mut suffix = 1u64;

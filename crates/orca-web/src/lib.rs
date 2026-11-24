@@ -1,5 +1,6 @@
-//! Read-only browser client for the paired runtime. The browser only transports
+//! Browser client for the paired runtime. The browser only transports
 //! encrypted frames. Each connection owns its keys, counters and pending RPC.
+mod terminals;
 use orca_transport::{
     catalog::{Query, Report, check_reply, display_reply, rpc_request},
     offer::ParsedOffer,
@@ -17,7 +18,15 @@ enum Stage {
     ReadyFrame(ClientHandshake),
     AuthFrame(Session),
     Idle(Session),
-    Reply(Session, Query, String),
+    Reply(Session, Pending, String),
+}
+
+enum Pending {
+    Catalog(Query),
+    Terminal(terminals::Operation),
+    Directory,
+    Read,
+    Save(String),
 }
 
 struct Client {
@@ -25,6 +34,7 @@ struct Client {
     stage: Option<Stage>,
     next_id: u32,
     confirmed_runtime: bool,
+    terminals: terminals::Terminals,
 }
 
 impl Client {
@@ -52,19 +62,28 @@ impl Client {
                 stage: Some(Stage::ReadyFrame(client)),
                 next_id: 0,
                 confirmed_runtime: false,
+                terminals: terminals::Terminals::default(),
             },
             command,
         ))
     }
 
-    fn request(&mut self, mut session: Session, query: Query) -> Result<Value> {
+    fn request(
+        &mut self,
+        mut session: Session,
+        query: Pending,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<Value> {
         self.next_id = self
             .next_id
             .checked_add(1)
             .ok_or("Reconnect to start a new request sequence.")?;
-        let id = self.next_id.to_string();
-        let request =
-            Zeroizing::new(rpc_request(&id, query.method(), &self.token, None).to_string());
+        let id = match &query {
+            Pending::Terminal(terminals::Operation::Send { request_id, .. }) => request_id.clone(),
+            _ => self.next_id.to_string(),
+        };
+        let request = Zeroizing::new(rpc_request(&id, method, &self.token, params).to_string());
         let frame = session.seal_text(&request).map_err(|_| BAD_FRAME)?;
         self.stage = Some(Stage::Reply(session, query, id));
         Ok(json!({"send":frame}))
@@ -84,7 +103,70 @@ impl Client {
         let Some(Stage::Idle(session)) = self.stage.take() else {
             return Err("Wait for the current request.");
         };
-        self.request(session, query)
+        self.terminals = terminals::Terminals::default();
+        self.request(session, Pending::Catalog(query), query.method(), None)
+    }
+
+    fn file(&mut self, input: &str) -> Result<Value> {
+        let p: Value = serde_json::from_str(input).map_err(|_| "Invalid file request.")?;
+        let path = p["path"]
+            .as_str()
+            .filter(|s| s.len() <= 4096)
+            .ok_or("Invalid file path.")?;
+        let worktree = p["worktree"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 8192)
+            .ok_or("Choose a worktree.")?;
+        let mut params = json!({"worktree":worktree,"relativePath":path});
+        let (pending, method) = match p["action"].as_str() {
+            Some("list") => {
+                params["limit"] = json!(256);
+                if let Some(after) = p.get("after") {
+                    params["after"] = after.clone();
+                }
+                (Pending::Directory, "files.readDir")
+            }
+            Some("read") => (Pending::Read, "files.read"),
+            Some("save") => {
+                let content = p["content"]
+                    .as_str()
+                    .filter(|s| s.len() <= 128 * 1024 && !s.as_bytes().contains(&0))
+                    .ok_or("Text exceeds the editable file limit.")?;
+                let sig = p["signature"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 64)
+                    .ok_or("Reopen the file before saving.")?;
+                params["content"] = json!(content);
+                params["diskPrecondition"] =
+                    json!({"expectedSignature":sig,"requireLosslessUtf8":true});
+                (
+                    Pending::Save(orca_transport::catalog::disk_signature(content)),
+                    "files.writeIfUnchanged",
+                )
+            }
+            _ => return Err("Unknown file action."),
+        };
+        if !self.confirmed_runtime {
+            return Err("Connect to a runtime host first.");
+        }
+        let Some(Stage::Idle(session)) = self.stage.take() else {
+            return Err("Wait for the current request.");
+        };
+        self.request(session, pending, method, Some(params))
+    }
+
+    fn terminal(&mut self, input: &str) -> Result<Value> {
+        if !self.confirmed_runtime {
+            return Err("Connect to a runtime host first.");
+        }
+        let (op, method, params) = match self.terminals.command(input) {
+            Ok(v) => v,
+            Err(message) => return Ok(json!({"terminal":{"message":message}})),
+        };
+        let Some(Stage::Idle(session)) = self.stage.take() else {
+            return Err("Wait for the current request.");
+        };
+        self.request(session, Pending::Terminal(op), method, Some(params))
     }
 
     fn receive(&mut self, frame: &str) -> Result<Value> {
@@ -111,7 +193,12 @@ impl Client {
                 session
                     .accept_token_auth(frame)
                     .map_err(|_| "The pinned host declined this runtime credential.")?;
-                self.request(session, Query::Status)
+                self.request(
+                    session,
+                    Pending::Catalog(Query::Status),
+                    Query::Status.method(),
+                    None,
+                )
             }
             Stage::Reply(mut session, query, id) => {
                 let reply = open(&mut session, frame)?;
@@ -126,7 +213,39 @@ impl Client {
                 {
                     return Err("The host must confirm a runtime-scoped access link.");
                 }
-                let result = match display_reply(query, &reply) {
+                let catalog = match query {
+                    Pending::Catalog(q) => q,
+                    Pending::Terminal(op) => {
+                        let result = self.terminals.reply(op, &reply)?;
+                        self.stage = Some(Stage::Idle(session));
+                        return Ok(json!({"terminal":result}));
+                    }
+                    file => {
+                        let data = &reply["result"];
+                        let report = if reply["ok"] != true {
+                            json!({"message":reply["error"]["message"].as_str().unwrap_or("File access declined.")})
+                        } else {
+                            match file {
+                                Pending::Directory => {
+                                    json!({"entries":data["entries"],"hasMore":data["hasMore"]})
+                                }
+                                Pending::Read => {
+                                    json!({"content":data["content"],"truncated":data["truncated"],"signature":data["diskSignature"]})
+                                }
+                                Pending::Save(signature) if data["ok"] == true => {
+                                    json!({"saved":true,"signature":signature})
+                                }
+                                Pending::Save(_) => {
+                                    json!({"message":"The file changed or was removed. Your draft is still open. Reload before saving."})
+                                }
+                                Pending::Catalog(_) | Pending::Terminal(_) => unreachable!(),
+                            }
+                        };
+                        self.stage = Some(Stage::Idle(session));
+                        return Ok(json!({"file":report}));
+                    }
+                };
+                let result = match display_reply(catalog, &reply) {
                     Ok(Report::Status(fields)) => json!({"title":"Runtime status","fields":fields}),
                     Ok(Report::Rows {
                         title,
@@ -169,6 +288,8 @@ fn dispatch(client: &mut Option<Client>, op: u32, bytes: &[u8]) -> Result<Value>
     match op {
         2 => client.receive(value),
         3 => client.query(value),
+        4 => client.file(value),
+        5 => client.terminal(value),
         _ => Err("Unknown browser action."),
     }
 }

@@ -1,0 +1,792 @@
+#![cfg(unix)]
+use serde_json::Value;
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+struct Fixture {
+    dir: TempDir,
+}
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for sub in ["bin", "a", "b", "c", "home"] {
+            fs::create_dir(root.join(sub)).unwrap()
+        }
+        fs::write(root.join("bin/claude"),r#"#!/bin/sh
+set -eu
+cat > latest-input
+echo run >> count
+printf '%s\n' "$*" > arguments
+if grep -q WAIT_FIXTURE latest-input; then touch waiting; exec sleep 15; fi
+case "$PWD" in */a) suffix=a;; */b) suffix=b;; *) suffix=c;; esac
+printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf93430-f394-4fc1-8769-bb49ee59e99%s","result":"public fixture reply %s"}\n' "$suffix" "$suffix"
+"#).unwrap();
+        fs::set_permissions(root.join("bin/claude"), fs::Permissions::from_mode(0o700)).unwrap();
+        Self { dir }
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+    fn cmd(&self, args: &[&str]) -> Command {
+        let path = std::env::join_paths([
+            self.path("bin").as_path(),
+            Path::new("/usr/bin"),
+            Path::new("/bin"),
+        ])
+        .unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ruca-session"));
+        c.current_dir(self.dir.path())
+            .env_clear()
+            .env("HOME", self.path("home"))
+            .env("PATH", path)
+            .env("RUCA_HOME", self.path("home/profile"))
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdin(Stdio::null());
+        c
+    }
+    fn ok(&self, args: &[&str]) -> String {
+        check(self.cmd(args).output().unwrap())
+    }
+    fn json(&self, args: &[&str]) -> Value {
+        serde_json::from_str(&self.ok(args)).unwrap()
+    }
+    fn fail(&self, args: &[&str]) {
+        assert!(
+            !self.cmd(args).output().unwrap().status.success(),
+            "{args:?}"
+        )
+    }
+    fn bot(&self, name: &str) -> String {
+        self.ok(&[
+            "bot",
+            "register",
+            "--name",
+            name,
+            "--purpose",
+            "Synthetic group fixture.",
+            "--cwd",
+            name,
+            "--provider",
+            "claude",
+        ])
+    }
+}
+fn check(o: Output) -> String {
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8(o.stdout).unwrap().trim().to_owned()
+}
+fn key() -> String {
+    Uuid::new_v4().to_string()
+}
+
+#[test]
+fn owner_directed_group_threads_scope_history_and_retry_native_turns() {
+    let f = Fixture::new();
+    let a = f.bot("a");
+    let b = f.bot("b");
+    let c = f.bot("c");
+    let registered = f.json(&[
+        "bot", "group", "create", "--name", "Review", "--bot", &a, "--bot", &b,
+    ]);
+    let g = registered["id"].as_str().unwrap();
+    assert_eq!(registered["revision"], 1);
+    let another = f.json(&["bot", "group", "create", "--name", "Other", "--bot", &c]);
+    let foreign = another["id"].as_str().unwrap();
+    let thread = f.ok(&["bot", "group", "new-thread", g, "--title", "Independent"]);
+    f.fail(&["bot", "group", "read", g, "--thread", foreign]);
+    let req = key();
+    let args = [
+        "bot",
+        "group",
+        "send",
+        g,
+        "--revision",
+        "1",
+        "--to",
+        &a,
+        "--request-id",
+        &req,
+        "--text",
+        "First public question",
+        "--wait",
+    ];
+    let p = f.cmd(&args).spawn().unwrap();
+    let answered = f.json(&args);
+    let retry: Value = serde_json::from_str(&check(p.wait_with_output().unwrap())).unwrap();
+    assert_eq!(answered, retry);
+    let a_chat = answered["replies"][0]["chat"].as_str().unwrap();
+    assert_eq!(answered["replies"][0]["answer"], "public fixture reply a");
+    assert_eq!(fs::read_to_string(f.path("a/count")).unwrap(), "run\n");
+    assert!(!f.path("b/count").exists());
+    f.fail(&["chat", "send", a_chat, "--prompt", "bypass"]);
+    f.fail(&[
+        "bot",
+        "group",
+        "send",
+        g,
+        "--revision",
+        "1",
+        "--to",
+        &c,
+        "--request-id",
+        &key(),
+        "--text",
+        "foreign",
+        "--wait",
+    ]);
+    f.fail(&[
+        "bot",
+        "group",
+        "send",
+        g,
+        "--revision",
+        "1",
+        "--all",
+        "--request-id",
+        &req,
+        "--text",
+        "different",
+    ]);
+    let seq = answered["sequence"].to_string();
+    let post = f.json(&[
+        "bot",
+        "group",
+        "send",
+        g,
+        "--revision",
+        "1",
+        "--to",
+        &b,
+        "--reply-to",
+        &seq,
+        "--request-id",
+        &key(),
+        "--text",
+        "Owner asks for review",
+        "--wait",
+    ]);
+    assert_eq!(post["replies"][0]["answer"], "public fixture reply b");
+    let input = fs::read_to_string(f.path("b/latest-input")).unwrap();
+    assert!(input.contains("public fixture reply a") && input.contains("Owner asks for review"));
+    let follow = f.json(&[
+        "bot",
+        "group",
+        "send",
+        g,
+        "--revision",
+        "1",
+        "--to",
+        &a,
+        "--request-id",
+        &key(),
+        "--text",
+        "Continue local room",
+        "--wait",
+    ]);
+    assert_eq!(follow["replies"][0]["chat"], a_chat);
+    assert!(
+        fs::read_to_string(f.path("a/arguments"))
+            .unwrap()
+            .contains("--resume")
+    );
+    f.fail(&[
+        "bot",
+        "group",
+        "send",
+        g,
+        "--thread",
+        &thread,
+        "--revision",
+        "1",
+        "--all",
+        "--request-id",
+        &key(),
+        "--text",
+        "foreign quote",
+        "--reply-to",
+        &seq,
+    ]);
+    let separate = f.json(&[
+        "bot",
+        "group",
+        "send",
+        g,
+        "--thread",
+        &thread,
+        "--revision",
+        "1",
+        "--all",
+        "--request-id",
+        &key(),
+        "--text",
+        "A new thread",
+        "--wait",
+    ]);
+    assert_eq!(separate["replies"].as_array().unwrap().len(), 2);
+    assert!(
+        !fs::read_to_string(f.path("a/arguments"))
+            .unwrap()
+            .contains("--resume")
+    );
+    assert!(
+        !fs::read_to_string(f.path("b/latest-input"))
+            .unwrap()
+            .contains("public fixture reply a")
+    );
+    let retained = f.json(&["bot", "group", "read", g]);
+    assert_eq!(retained.as_array().unwrap().len(), 3);
+    assert_eq!(
+        f.json(&["bot", "group", "read", g, "--thread", &thread])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    f.json(&["bot", "group", "update", g, "--revision", "1", "--bot", &b]);
+    f.fail(&[
+        "bot",
+        "group",
+        "send",
+        g,
+        "--revision",
+        "1",
+        "--all",
+        "--request-id",
+        &key(),
+        "--text",
+        "stale",
+    ]);
+    f.fail(&[
+        "bot",
+        "group",
+        "send",
+        g,
+        "--revision",
+        "2",
+        "--to",
+        &a,
+        "--request-id",
+        &key(),
+        "--text",
+        "removed",
+    ]);
+    f.json(&[
+        "bot",
+        "group",
+        "update",
+        g,
+        "--revision",
+        "2",
+        "--bot",
+        &a,
+        "--bot",
+        &b,
+    ]);
+    let fresh = f.json(&[
+        "bot",
+        "group",
+        "send",
+        g,
+        "--revision",
+        "3",
+        "--to",
+        &a,
+        "--request-id",
+        &key(),
+        "--text",
+        "Rejoined",
+        "--wait",
+    ]);
+    assert_ne!(fresh["replies"][0]["chat"], a_chat);
+    assert!(
+        !fs::read_to_string(f.path("a/arguments"))
+            .unwrap()
+            .contains("--resume")
+    );
+    let note = f.json(&[
+        "bot",
+        "group",
+        "send",
+        g,
+        "--revision",
+        "3",
+        "--note",
+        "--request-id",
+        &key(),
+        "--text",
+        "owner note",
+    ]);
+    assert!(note["replies"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn group_stop_targets_only_the_turn_for_the_named_post() {
+    let f = Fixture::new();
+    let a = f.bot("a");
+    let b = f.bot("b");
+    let g = f.json(&[
+        "bot", "group", "create", "--name", "Stop", "--bot", &a, "--bot", &b,
+    ]);
+    let g = g["id"].as_str().unwrap();
+    let post = f.json(&[
+        "bot",
+        "group",
+        "send",
+        g,
+        "--revision",
+        "1",
+        "--to",
+        &b,
+        "--request-id",
+        &key(),
+        "--text",
+        "WAIT_FIXTURE",
+    ]);
+    let seq = post["sequence"].to_string();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while !f.path("b/waiting").exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20))
+    }
+    f.fail(&["bot", "group", "update", g, "--revision", "1", "--bot", &a]);
+    f.fail(&["bot", "group", "stop", g, "--post", &seq, "--bot", &a]);
+    assert_eq!(
+        f.ok(&["bot", "group", "stop", g, "--post", &seq, "--bot", &b]),
+        "1"
+    );
+    let history = f.json(&["bot", "group", "read", g]);
+    let state = history[0]["replies"][0]["state"].as_str().unwrap();
+    assert!(!matches!(state, "queued" | "running" | "completed"));
+    f.json(&["bot", "group", "update", g, "--revision", "1", "--bot", &a]);
+}
+
+#[test]
+fn item_links_are_scoped_resolve_real_states_and_snoozes_expire_without_a_worker() {
+    let f = Fixture::new();
+    let a = f.bot("a");
+    let b = f.bot("b");
+    let item = f.json(&["bot", "item", "--bot", &a, "add", "--title", "Track work"]);
+    let n = item["number"].to_string();
+    let task = f.json(&["bot", "run", &a, "--prompt", "Track this run", "--wait"]);
+    let foreign = f.json(&["bot", "run", &b, "--prompt", "Other", "--wait"]);
+    f.ok(&[
+        "bot",
+        "save-prompt",
+        &a,
+        "--name",
+        "test",
+        "--prompt",
+        "Fixture",
+    ]);
+    let schedule = f.ok(&[
+        "bot",
+        "schedule",
+        &a,
+        "--saved",
+        "test",
+        "--every-seconds",
+        "60",
+        "--disabled",
+    ]);
+    fs::write(f.path("a/todo.md"), "fixture").unwrap();
+    for (kind, reference) in [
+        ("task", task["chat"].as_str().unwrap()),
+        ("schedule", &schedule),
+        ("file", "todo.md"),
+        ("url", "https://example.invalid/review"),
+    ] {
+        f.json(&["bot", "item", "--bot", &a, "link", &n, kind, reference]);
+    }
+    f.fail(&[
+        "bot",
+        "item",
+        "--bot",
+        &a,
+        "link",
+        &n,
+        "task",
+        foreign["chat"].as_str().unwrap(),
+    ]);
+    f.fail(&["bot", "item", "--bot", &a, "link", &n, "file", "../b/count"]);
+    f.fail(&[
+        "bot",
+        "item",
+        "--bot",
+        &a,
+        "link",
+        &n,
+        "url",
+        "https://user:fake@example.invalid",
+    ]);
+    let detail = f.json(&["bot", "item", "--bot", &a, "show", &n]);
+    let links = detail["links"].as_array().unwrap();
+    assert!(
+        links
+            .iter()
+            .any(|l| l["kind"] == "task" && l["state"] == "completed")
+    );
+    assert!(
+        links
+            .iter()
+            .any(|l| l["kind"] == "schedule" && l["state"] == "disabled")
+    );
+    let revision = detail["item"]["revision"].to_string();
+    let future = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        + 1200)
+        .to_string();
+    f.fail(&[
+        "bot",
+        "item",
+        "--bot",
+        &a,
+        "snooze",
+        &n,
+        "--until-ms",
+        &future,
+        "--expected-revision",
+        "1",
+    ]);
+    f.json(&[
+        "bot",
+        "item",
+        "--bot",
+        &a,
+        "snooze",
+        &n,
+        "--until-ms",
+        &future,
+        "--expected-revision",
+        &revision,
+    ]);
+    assert!(
+        f.json(&["bot", "item", "--bot", &a, "list"])["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        f.json(&["bot", "item", "--bot", &a, "list", "--all"])["items"][0]["status"],
+        "planned"
+    );
+    std::thread::sleep(Duration::from_millis(1250));
+    assert_eq!(
+        f.json(&["bot", "item", "--bot", &a, "list"])["items"][0]["number"],
+        item["number"]
+    );
+}
+
+#[test]
+fn owner_gate_runs_one_reviewed_choice_only_after_approval() {
+    let f = Fixture::new();
+    let a = f.bot("a");
+    let b = f.bot("b");
+    f.ok(&[
+        "bot",
+        "save-prompt",
+        &a,
+        "--name",
+        "draft",
+        "--prompt",
+        "Saved draft task.",
+    ]);
+    f.ok(&[
+        "bot",
+        "save-prompt",
+        &a,
+        "--name",
+        "check",
+        "--prompt",
+        "Saved verification task.",
+    ]);
+    let parent = f.json(&["bot", "run", &a, "--prompt", "Parent task", "--wait"]);
+    let parent = parent["chat"].as_str().unwrap();
+    let gate = key();
+    let create = [
+        "bot",
+        "gate",
+        "--bot",
+        &a,
+        "create",
+        "--request-id",
+        &gate,
+        "--question",
+        "OWNER_QUESTION_DATA",
+        "--parent",
+        parent,
+        "--saved",
+        "check",
+        "--saved",
+        "draft",
+    ];
+    let opened = f.json(&create);
+    assert_eq!(opened["status"], "pending");
+    assert_eq!(opened["saved_prompts"]["draft"], "Saved draft task.");
+    assert_eq!(opened, f.json(&create));
+    assert_eq!(fs::read_to_string(f.path("a/count")).unwrap(), "run\n");
+    assert_eq!(
+        f.json(&["bot", "gate", "--bot", &a, "list", "--status", "pending"])[0]["id"],
+        gate
+    );
+    f.fail(&[
+        "bot", "gate", "--bot", &b, "resolve", &gate, "--saved", "draft",
+    ]);
+    f.fail(&[
+        "bot",
+        "gate",
+        "--bot",
+        &a,
+        "resolve",
+        &gate,
+        "--saved",
+        "arbitrary",
+    ]);
+    let args = [
+        "bot", "gate", "--bot", &a, "resolve", &gate, "--saved", "draft", "--wait",
+    ];
+    let child = f.cmd(&args).spawn().unwrap();
+    let approved = f.json(&args);
+    let again: Value = serde_json::from_str(&check(child.wait_with_output().unwrap())).unwrap();
+    assert_eq!(approved, again);
+    assert_eq!(approved["status"], "resolved");
+    assert_eq!(approved["state"], "completed");
+    assert_eq!(approved["answer"], "public fixture reply a");
+    assert_eq!(approved["parent"], parent);
+    assert_eq!(fs::read_to_string(f.path("a/count")).unwrap(), "run\nrun\n");
+    let prompt = fs::read_to_string(f.path("a/latest-input")).unwrap();
+    assert!(
+        prompt.contains("Saved draft task.")
+            && !prompt.contains("OWNER_QUESTION_DATA")
+            && !prompt.contains("Parent task")
+    );
+    let work = f.json(&["bot", "work", &a]);
+    assert!(
+        work.as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["chat"] == approved["chat"])
+    );
+    f.fail(&["bot", "gate", "--bot", &a, "resolve", &gate, "--reject"]);
+    let another = key();
+    f.json(&[
+        "bot",
+        "gate",
+        "--bot",
+        &a,
+        "create",
+        "--request-id",
+        &another,
+        "--question",
+        "Deploy or not?",
+        "--saved",
+        "draft",
+    ]);
+    f.ok(&[
+        "bot",
+        "save-prompt",
+        &a,
+        "--name",
+        "draft",
+        "--prompt",
+        "Changed after review.",
+    ]);
+    f.fail(&[
+        "bot", "gate", "--bot", &a, "resolve", &another, "--saved", "draft",
+    ]);
+    let held = f.json(&["bot", "gate", "--bot", &a, "show", &another]);
+    assert_eq!(held["status"], "pending");
+    assert_eq!(held["saved_prompts"]["draft"], "Saved draft task.");
+    let rejected = f.json(&["bot", "gate", "--bot", &a, "resolve", &another, "--reject"]);
+    assert_eq!(rejected["status"], "rejected");
+    assert_eq!(
+        f.json(&["bot", "gate", "--bot", &a, "resolve", &another, "--reject"]),
+        rejected
+    );
+    let expire = key();
+    let future = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        + 500)
+        .to_string();
+    f.json(&[
+        "bot",
+        "gate",
+        "--bot",
+        &a,
+        "create",
+        "--request-id",
+        &expire,
+        "--question",
+        "Time limited",
+        "--saved",
+        "draft",
+        "--expires-at-ms",
+        &future,
+    ]);
+    std::thread::sleep(Duration::from_millis(550));
+    assert_eq!(
+        f.json(&["bot", "gate", "--bot", &a, "list", "--status", "timeout"])[0]["id"],
+        expire
+    );
+    f.fail(&[
+        "bot", "gate", "--bot", &a, "resolve", &expire, "--saved", "draft",
+    ]);
+    assert_eq!(fs::read_to_string(f.path("a/count")).unwrap(), "run\nrun\n");
+}
+
+#[test]
+fn workspace_runs_isolate_current_workers_predecessors_and_stop() {
+    let f = Fixture::new();
+    let a = f.bot("a");
+    let b = f.bot("b");
+    for name in ["first", "next", "wait"] {
+        f.ok(&[
+            "bot",
+            "save-prompt",
+            &a,
+            "--name",
+            name,
+            "--prompt",
+            if name == "wait" { "WAIT_FIXTURE" } else { name },
+        ]);
+    }
+    let run = key();
+    let other = key();
+    let out = f.json(&[
+        "run",
+        "--cwd",
+        "a",
+        "create",
+        "--objective",
+        "Local review",
+        "--id",
+        &run,
+    ]);
+    assert_eq!(out["selected"], true);
+    assert!(f.json(&["run", "--cwd", "b", "current"]).is_null());
+    f.json(&[
+        "run",
+        "--cwd",
+        "a",
+        "create",
+        "--objective",
+        "Independent",
+        "--id",
+        &other,
+    ]);
+    assert_eq!(f.json(&["run", "--cwd", "a", "current"])["id"], other);
+    f.json(&["run", "--cwd", "a", "use", &run]);
+    assert_eq!(f.json(&["run", "--cwd", "a", "current"])["id"], run);
+    f.fail(&["run", "--cwd", "b", "show", &run]);
+    f.fail(&[
+        "run", "--cwd", "a", "task-add", &run, "--bot", &b, "--saved", "first",
+    ]);
+    let t1 = key();
+    let t2 = key();
+    let t3 = key();
+    let task1 = [
+        "run", "--cwd", "a", "task-add", &run, "--id", &t1, "--bot", &a, "--saved", "first",
+    ];
+    assert_eq!(f.json(&task1)["state"], "ready");
+    assert_eq!(f.json(&task1)["id"], t1);
+    let task2 = f.json(&[
+        "run",
+        "--cwd",
+        "a",
+        "task-add",
+        &run,
+        "--id",
+        &t2,
+        "--bot",
+        &a,
+        "--saved",
+        "next",
+        "--requires",
+        &t1,
+        "--parent",
+        &t1,
+    ]);
+    assert_eq!(task2["state"], "pending");
+    f.fail(&[
+        "run",
+        "--cwd",
+        "a",
+        "task-add",
+        &other,
+        "--bot",
+        &a,
+        "--saved",
+        "next",
+        "--requires",
+        &t1,
+    ]);
+    f.fail(&["run", "--cwd", "a", "start", &run, &t2]);
+    f.fail(&["run", "--cwd", "a", "start", &other, &t1]);
+    let start = ["run", "--cwd", "a", "start", &run, &t1, "--wait"];
+    let child = f.cmd(&start).spawn().unwrap();
+    let w = f.json(&start);
+    let retry: Value = serde_json::from_str(&check(child.wait_with_output().unwrap())).unwrap();
+    assert_eq!(w, retry);
+    assert_eq!(w["task"]["state"], "completed");
+    assert_eq!(w["answer"], "public fixture reply a");
+    assert_eq!(fs::read_to_string(f.path("a/count")).unwrap(), "run\n");
+    f.fail(&[
+        "chat",
+        "send",
+        w["task"]["chat"].as_str().unwrap(),
+        "--prompt",
+        "bypass",
+    ]);
+    assert_eq!(
+        f.json(&["run", "--cwd", "a", "tasks", "current"])[0]["state"],
+        "ready"
+    );
+    f.ok(&[
+        "bot",
+        "save-prompt",
+        &a,
+        "--name",
+        "next",
+        "--prompt",
+        "replacement",
+    ]);
+    f.fail(&["run", "--cwd", "a", "start", &run, &t2]);
+    f.json(&[
+        "run", "--cwd", "a", "task-add", &run, "--id", &t3, "--bot", &a, "--saved", "wait",
+    ]);
+    f.json(&["run", "--cwd", "a", "start", &run, &t3]);
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while !f.path("a/waiting").exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20))
+    }
+    let stopped = f.json(&["run", "--cwd", "a", "stop", &run]);
+    assert_eq!(stopped["state"], "stopped");
+    assert_eq!(stopped, f.json(&["run", "--cwd", "a", "stop", &run]));
+    assert!(f.json(&["run", "--cwd", "a", "current"]).is_null());
+    f.fail(&["run", "--cwd", "a", "use", &run]);
+    let history = f.json(&["run", "--cwd", "a", "workers", &run]);
+    assert_eq!(history.as_array().unwrap().len(), 2);
+    assert_eq!(history[0]["id"], t3);
+    assert_eq!(history[0]["state"], "failed");
+    f.fail(&[
+        "run", "--cwd", "a", "task-add", &run, "--bot", &a, "--saved", "first",
+    ]);
+    assert_eq!(
+        f.json(&["run", "--cwd", "a", "show", &other])["state"],
+        "active"
+    );
+}

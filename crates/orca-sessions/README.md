@@ -182,3 +182,139 @@ Linear 설정에서 이슈 변경 또는 이슈 댓글 생성을 구독하세요
 Linear의 사용자 멘션은 워크스페이스 프로필 URL로 표현할 수 있습니다. 이 수신기는 소유자의 현재 URL을 정확히 대조합니다. 코드, 인용, 링크 표기 등 해석이 필요한 Markdown이나 여러 프로필을 담은 댓글은 건너뜁니다. [Linear의 Markdown 멘션](https://linear.app/developers/graphql#adding-mentions-in-markdown)
 
 두 수신기 모두 트리거 등록 전 발생한 이벤트를 건너뜁니다. Slack은 서명된 `event_id`, Linear는 이슈 변경 식별값·발생 시각 또는 댓글 ID로 중복을 판별합니다. 재전송 헤더나 배달 시각이 바뀌어도 같은 이벤트로 처리합니다. SQLite에는 이벤트 식별값을 기록하고 메시지나 댓글 본문은 봇에 전달하지 않습니다.
+
+### 소유자 대화 검색과 인계
+
+`chat search`는 현재 프로필에 보관된 사용자·어시스턴트 텍스트를 턴 단위로 검색합니다. 일반 대화, 봇 작업, `chat import`로 가져온 기록을 포함합니다. 첫 검색 때 SQLite 전문 색인을 만들고 이후 검색 때 변경된 턴을 반영합니다. 입력한 문구는 연속된 단어로 찾습니다. 가장 최근에 저장된 턴부터 발췌문을 반환합니다.
+
+```sh
+ruca-session chat search 'release notes' --provider claude --cwd . --limit 10
+ruca-session chat search 'release notes' --before TURN_NUMBER
+ruca-session chat search-index
+ruca-session chat search-index --clear
+ruca-session chat handoff CHAT_UUID --limit 12
+ruca-session chat handoff CHAT_UUID --full
+```
+
+`--before`에는 직전 결과의 `next_before`를 넣습니다. `--cwd`는 정확히 일치하는 작업공간을 선택합니다. `--clear`는 검색용 색인을 삭제하며 원본 턴은 계속 조회할 수 있습니다. 다른 프로필이나 공급자의 홈 디렉터리에 있는 기록을 검색하려면 해당 프로필로 전환하거나 원하는 대화를 먼저 가져오세요.
+
+`chat handoff`는 선택한 대화에서 완료된 턴과 가져온 턴을 시간순으로 담은 JSON 파일을 현재 프로필의 `sessions/handoffs`에 생성합니다. 기본 12개, 최대 32개의 최근 턴을 담으며 각 발화는 앞의 2,048자까지 보관합니다. `truncated`와 생략된 턴 수로 범위를 확인할 수 있습니다. `--full`은 미완료·실패한 턴의 상태와 저장된 텍스트도 포함해 한 대화 전체를 내보냅니다. 50,000턴 또는 텍스트 64 MiB를 초과하면 중단합니다. 출력의 `snapshot`은 파일 경로, `prompt`는 그 파일을 읽을 수 있는 후속 에이전트에 소유자가 직접 전달할 문장입니다. 공급자 호출이나 전송은 소유자가 별도로 수행합니다. 스냅샷에는 선택한 대화의 원문 발췌가 들어가므로 파일 경로와 내용을 확인하고 전달하세요.
+
+### 봇 대화와 작업 항목
+
+이름을 지정해 봇의 대화를 열면 같은 봇과 이름으로 다시 열 때 같은 대화 ID를 반환합니다. 이름을 생략하면 `home` 대화를 엽니다. `chat send`·`history`·`cancel`을 쓰는 일반 대화이며 해당 봇의 공급자·작업공간·역할을 사용합니다.
+
+```sh
+ruca-session bot thread --bot BOT_UUID open review
+ruca-session bot thread --bot BOT_UUID list
+ruca-session bot item --bot BOT_UUID add --title '릴리스 문서 확인' --chat CHAT_UUID --done-means '변경 목록 확인'
+ruca-session bot item --bot BOT_UUID list --status working
+ruca-session bot item --bot BOT_UUID set 1 --status waiting --note 'CI 완료 대기' --expected-revision 1
+ruca-session bot item --bot BOT_UUID comment 1 --text 'CI 통과'
+ruca-session bot item --bot BOT_UUID done 1
+ruca-session bot item --bot BOT_UUID show 1
+```
+
+항목은 봇 하나와 그 봇 소유의 대화 한 곳에 속합니다. `add`에서 `--chat`을 생략하면 홈 대화에 등록합니다. 기존 수동·예약·이벤트 작업의 대화 ID도 선택할 수 있습니다. `planned`, `working`(`in-progress`), `waiting`, `needs-you`, `done`, `canceled`를 지원합니다. 대기 전환에는 `--note`, 취소에는 `--reason`이 필요합니다. 종료된 항목도 댓글을 받으며 `set --status planned` 또는 `working`으로 다시 열 수 있습니다.
+
+`list`의 기본 목록은 열린 항목을 번호 역순으로 반환합니다. `--all`로 종료 항목을 포함하고 `--before`로 다음 페이지를 읽습니다. `show`는 현재 상태와 변경 기록을 반환하며 `--after`로 다음 기록을 읽습니다. 재시도할 쓰기에는 같은 UUID를 `--request-id`로 전달하세요. 같은 인자로 다시 시도하면 처음의 영수증을 반환합니다. `--expected-revision`으로 동시 편집 충돌을 확인할 수 있습니다. 댓글과 항목 상태는 봇에게 자동 전달되지 않습니다.
+
+### 봇의 로컬 기억
+
+```sh
+ruca-session bot memory --bot BOT_UUID edit --text '릴리스 노트는 한국어로 작성한다.'
+ruca-session bot memory --bot BOT_UUID list
+ruca-session bot memory --bot BOT_UUID edit --fact '릴리스 노트는 한국어로 작성한다.' --text '릴리스 노트는 영어로 작성한다.'
+ruca-session bot memory --bot BOT_UUID forget --fact '릴리스 노트는 영어로 작성한다.'
+ruca-session bot memory --bot BOT_UUID history
+ruca-session bot memory --bot BOT_UUID undo CHANGE_SEQUENCE
+```
+
+소유자가 입력한 한 줄의 사실을 해당 봇의 새 공급자 대화에 넣습니다. 최근 변경한 순서로 최대 200개, 합계 16 KiB까지 넣습니다. 기록은 봇과 프로필별로 구분되며 로컬 데이터베이스에 저장합니다. 기존 공급자 대화를 재개할 때는 이전 문맥을 사용합니다. 기억은 한 줄당 최대 UTF-16 1,000단위이며 일반적인 토큰·비밀번호 대입·자격 증명 URL 형식은 거부합니다.
+
+편집과 삭제는 기존 내용이 일치해야 하며 `--expected-revision`으로 조회한 시점의 버전도 확인할 수 있습니다. `history`는 최근 90일, 최대 1,000건을 유지합니다. `undo`는 같은 사실의 더 최근 변경이나 중복된 현재 사실을 덮어쓰지 않습니다. `list`는 마지막 행의 `version`, `history`는 `seq`를 `--before`로 넘겨 이전 페이지를 조회합니다. 이 명령은 호스트 소유자가 관리하는 로컬 기억을 다룹니다. 외부 공유·발행과 자동 기억 수집은 지원 범위 밖입니다.
+
+### 그룹 대화와 토론 스레드
+
+소유자가 한 그룹에 같은 프로필의 봇 1~32개를 등록합니다. 기본 방과 추가 스레드는 각각 구성원 전용 대화를 사용합니다. 같은 방에서 같은 봇에게 다시 보내면 기존 공급자 대화가 이어집니다. 탈퇴한 봇을 다시 등록하면 새 구성원 대화로 시작합니다.
+
+```sh
+ruca-session bot group create --name '릴리스 검토' --bot BOT_A --bot BOT_B
+ruca-session bot group show GROUP_UUID
+ruca-session bot group new-thread GROUP_UUID --title '문서 검토'
+ruca-session bot group send GROUP_UUID --thread THREAD_UUID --revision 1 --request-id REQUEST_UUID --to BOT_A --text '릴리스 노트 초안을 검토해 줘.' --wait
+ruca-session bot group send GROUP_UUID --thread THREAD_UUID --revision 1 --request-id NEW_REQUEST_UUID --to BOT_B --reply-to POST_NUMBER --text '앞의 답변에 빠진 부분을 확인해 줘.' --wait
+ruca-session bot group read GROUP_UUID --thread THREAD_UUID
+ruca-session bot group stop GROUP_UUID --thread THREAD_UUID --post POST_NUMBER --bot BOT_A
+```
+
+`--to`를 반복해 수신자를 선택하고, `--all`로 현재 구성원 전원을 선택합니다. `--note`는 소유자 글만 기록합니다. `--reply-to`는 같은 방의 지정한 글에서 소유자 본문 2,048자와 이미 완료된 각 구성원의 답변 512자까지 발췌해 새 메시지와 함께 전달합니다. 후속 실행은 소유자의 명시적인 전송으로 시작합니다. `read`는 방의 글과 실제 턴 상태 및 답변 앞 4,096자를 반환합니다. 전체 답변은 해당 대화의 `chat history`로 조회할 수 있습니다. `--limit`과 `--before`로 이전 페이지를 읽습니다.
+
+`bot group update GROUP_UUID --revision N --bot BOT_A --bot BOT_C`로 구성원 전체를 교체합니다. `show`에서 읽은 최신 버전을 사용하세요. 삭제할 구성원이 실행 중이면 해당 글에서 먼저 중지합니다. 재시도는 같은 요청 UUID와 인자를 사용하며 이미 접수된 글은 다시 실행되지 않습니다. 호스트 중단으로 실행할 수 없게 된 예약은 해당 턴에 중단 상태로 표시됩니다. 이 그룹은 같은 호스트의 소유자가 CLI에서 운영하며, 다른 컴퓨터의 구성원, 봇 답변에 따른 자동 멘션 전달, 이미지 첨부는 제공하지 않습니다.
+
+### 작업 항목의 링크와 스누즈
+
+```sh
+ruca-session bot item --bot BOT_UUID link 1 task TASK_CHAT_UUID
+ruca-session bot item --bot BOT_UUID link 1 schedule SCHEDULE_UUID
+ruca-session bot item --bot BOT_UUID link 1 file docs/release.md
+ruca-session bot item --bot BOT_UUID link 1 url https://example.org/release
+ruca-session bot item --bot BOT_UUID show 1
+ruca-session bot item --bot BOT_UUID snooze 1 --until-ms FUTURE_UNIX_MILLISECONDS --expected-revision REVISION
+ruca-session bot item --bot BOT_UUID snooze 1 --clear --expected-revision REVISION
+```
+
+항목당 최대 50개의 링크를 저장합니다. `show`에는 같은 봇의 작업·예약 상태가 함께 표시됩니다. 파일은 봇 작업공간 안의 기존 일반 파일을 가리키며 URL은 주소만 기록합니다. 스누즈한 항목은 상태를 유지하며 기한까지 기본 목록에서 숨겨집니다. 기한 전에도 `show`와 `list --all`로 확인할 수 있습니다. 스누즈는 봇 실행을 예약하지 않습니다.
+
+### 소유자 결정 후 저장 작업 시작
+
+```sh
+ruca-session bot gate --bot BOT_UUID create --request-id REQUEST_UUID --question '어느 작업을 실행할까요?' --saved draft --saved verify --parent TASK_CHAT_UUID
+ruca-session bot gate --bot BOT_UUID list --status pending
+ruca-session bot gate --bot BOT_UUID show REQUEST_UUID
+ruca-session bot gate --bot BOT_UUID resolve REQUEST_UUID --saved verify --wait
+ruca-session bot gate --bot BOT_UUID resolve ANOTHER_REQUEST_UUID --reject
+```
+
+봇의 저장 작업 1~8개를 제시합니다. `show`에서 각 선택지의 전체 프롬프트를 확인합니다. `--parent`는 이 봇이 소유한 선행 작업의 대화 ID이며 생략할 수 있습니다. 승인 전에는 작업을 실행하지 않습니다. 승인한 작업 하나만 새 대화에서 시작되며 여러 번 확인해도 같은 작업 영수증을 받습니다. 생성 뒤 프롬프트가 바뀐 선택지는 승인할 수 없습니다. 질문 본문과 선행 작업의 대화 원문은 공급자 프롬프트에 포함하지 않습니다. `--expires-at-ms`로 승인 마감 시각을 지정합니다. 결과는 `show`와 `bot work`에서 확인합니다. 실행 중인 공급자의 도구 권한 요청은 해당 공급자의 승인 절차를 따릅니다.
+
+### 작업공간별 런과 워커
+
+런은 같은 로컬 작업공간에 등록된 봇의 저장 작업을 한 목적 아래 모읍니다. 생성하면 해당 경로의 현재 런으로 선택됩니다. 다른 경로의 선택은 별도로 보존됩니다.
+
+```sh
+ruca-session run --cwd . create --objective '릴리스 검증'
+ruca-session run --cwd . current
+ruca-session run --cwd . list
+ruca-session run --cwd . use RUN_UUID
+ruca-session run --cwd . task-add RUN_UUID --bot BOT_UUID --saved draft
+ruca-session run --cwd . task-add RUN_UUID --bot BOT_UUID --saved verify --requires FIRST_TASK_UUID
+ruca-session run --cwd . tasks RUN_UUID
+ruca-session run --cwd . start RUN_UUID FIRST_TASK_UUID --wait
+ruca-session run --cwd . workers RUN_UUID
+ruca-session run --cwd . worker RUN_UUID FIRST_TASK_UUID
+ruca-session run --cwd . worker-stop RUN_UUID TASK_UUID
+ruca-session run --cwd . stop RUN_UUID
+```
+
+`--requires`는 같은 런에 이미 있는 선행 작업을 최대 32개 지정합니다. 선행 작업이 모두 완료된 후 해당 작업이 `ready`로 표시됩니다. `--parent`는 같은 런의 상위 작업을 기록합니다. 실행할 때에는 소유자가 런·작업 ID를 함께 지정합니다. 런 ID 위치에 `current`를 쓰면 명령을 시작한 시점의 작업공간 선택을 사용합니다. 같은 작업을 다시 시작하면 원래의 로컬 세션과 결과를 조회합니다. 등록한 저장 프롬프트가 바뀌었으면 새 작업으로 검토해야 합니다. 런·작업 생성 시 `--id UUID`를 지정하면 재시도해도 중복 생성되지 않습니다.
+
+`worker`는 저장된 실제 턴의 프롬프트·답변·상태와 세션 ID를 반환합니다. `stop`은 새 작업 접수를 닫고 그 런에 속한 실행 중인 워커의 종료를 기다립니다. 도중에 호스트를 종료했다면 같은 `stop`을 다시 실행할 수 있습니다. 종료된 런의 기록은 목록과 워커 조회에 보존됩니다. `list`, `tasks`, `workers`에는 `--limit`과 `--before`로 마지막 행의 `sequence`를 전달해 이전 페이지를 조회할 수 있습니다. 호스트 간 워커 전송과 작업의 자동 연쇄 실행은 이 명령의 범위 밖입니다.
+
+### 봇 설정 내보내기와 검토 후 가져오기
+
+```sh
+ruca-session bot config export BOT_UUID --prompt draft --output reviewer.json
+ruca-session bot config preview reviewer.json --cwd . --name '문서 검토 봇'
+ruca-session bot config apply reviewer.json --cwd . --name '문서 검토 봇' --plan PLAN_SHA256
+```
+
+기본 내보내기에는 공급자의 이름과 봇 역할이 들어갑니다. `--prompt 이름`을 반복해 선택한 저장 프롬프트를 포함하거나 `--include-prompts`로 모두 포함합니다. `--output`은 새 파일을 만들고 기존 파일이 있으면 거부합니다. 프로필 원본 경로, 로그인 정보, 대화 기록, 기억, 위임 권한, 예약과 이벤트 트리거는 내보내지 않습니다.
+
+`preview`는 새 봇에 적용할 역할·프롬프트 전체, 대상 작업공간, 같은 이름의 기존 봇 유무, `plan` 값을 반환합니다. `--omit-prompts`는 역할과 공급자만 가져옵니다. `apply`에는 검토한 plan 값과 같은 옵션을 전달합니다. 계획은 파일의 정확한 바이트, 대상 경로, 적용할 설정에 묶여 있습니다. 다른 작업공간이나 다른 이름으로 가져오려면 다시 검토하세요. 같은 계획을 재시도하면 이미 생성한 봇 ID를 반환합니다. 같은 이름의 기존 봇은 보존되며 새 이름으로 다시 검토할 수 있습니다.
+
+입력은 버전 1의 `ruca.bot.profile` JSON 한 파일이며 최대 1 MiB, 저장 프롬프트 64개를 지원합니다. 알 수 없는 필드와 일반적인 자격 증명 형식을 거부합니다. 가져오기는 새 로컬 봇 등록과 저장 프롬프트 복사만 수행합니다. 가져온 프롬프트를 실행하려면 소유자가 별도로 작업을 시작해야 합니다.
+
+### Local PTY capacity
+
+`ruca-session capacity` reports starting and running PTYs, lost worker IDs and the number of available slots when a limit is configured. `ruca-session capacity --limit 4` sets a persistent limit for new PTYs in this profile. Starts from the CLI, desktop and local bot tasks share admission. Lowering the limit preserves running workers. `--clear` restores unrestricted local admission.

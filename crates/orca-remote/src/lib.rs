@@ -51,12 +51,29 @@ async fn text<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
+mod artifacts;
+pub use artifacts::ArtifactQuery;
+
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
+    Artifact {
+        worktree: String,
+        operation: ArtifactQuery,
+    },
     Catalog(Query),
     Projects,
     ProjectSetups,
     GitAvailable,
+    References {
+        worktree: String,
+    },
+    FindReferences {
+        query: String,
+        repo: Option<String>,
+        worktree: Option<String>,
+        archived: bool,
+        limit: u16,
+    },
     Git {
         worktree: String,
         operation: GitOperation,
@@ -268,7 +285,39 @@ pub enum TerminalControl {
     },
 }
 
+#[derive(Default)]
+pub struct FileSearch {
+    pub query: String,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub use_regex: bool,
+    pub include_pattern: Option<String>,
+    pub exclude_pattern: Option<String>,
+    pub max_results: Option<u16>,
+}
+
 pub enum FileOperation {
+    ReadChunk {
+        offset: u64,
+        length: u32,
+    },
+    Search(FileSearch),
+    SearchPaths {
+        query: String,
+        limit: u8,
+        quick_open: bool,
+        include_ignored: bool,
+        exclude: Vec<String>,
+    },
+    List,
+    ListAll {
+        max_results: Option<u16>,
+        include_ignored: bool,
+        exclude: Vec<String>,
+        candidates: Option<Vec<String>>,
+    },
+    ListMarkdownDocuments,
+    PathsExist(Vec<String>),
     CreateFile,
     CreateDir,
     CreateDirNoClobber,
@@ -293,6 +342,10 @@ impl From<Query> for RuntimeRequest {
 impl RuntimeRequest {
     fn rpc(self) -> (&'static str, Option<Value>) {
         match self {
+            Self::Artifact {
+                worktree,
+                operation,
+            } => operation.rpc(worktree),
             Self::Catalog(q) => (q.method(), None),
             Self::Projects => ("project.list", None),
             Self::ProjectSetups => ("projectHostSetup.list", None),
@@ -300,6 +353,27 @@ impl RuntimeRequest {
                 worktree,
                 operation,
             } => operation.rpc(worktree),
+            Self::References { worktree } => (
+                "reference.list",
+                Some(serde_json::json!({"worktree":worktree})),
+            ),
+            Self::FindReferences {
+                query,
+                repo,
+                worktree,
+                archived,
+                limit,
+            } => {
+                let mut p =
+                    serde_json::json!({"query":query,"includeArchived":archived,"limit":limit});
+                if let Some(v) = repo {
+                    p["repo"] = v.into();
+                }
+                if let Some(v) = worktree {
+                    p["worktree"] = v.into();
+                }
+                ("reference.find", Some(p))
+            }
             Self::GitAvailable => ("repo.gitAvailable", None),
             Self::Repository { selector } => {
                 ("repo.show", Some(serde_json::json!({"repo":selector})))
@@ -386,6 +460,65 @@ impl RuntimeRequest {
                     FileOperation::CreateFile => "files.createFile",
                     FileOperation::CreateDir => "files.createDir",
                     FileOperation::CreateDirNoClobber => "files.createDirNoClobber",
+                    FileOperation::ReadChunk { offset, length } => {
+                        params["offset"] = offset.into();
+                        params["length"] = length.into();
+                        "files.readChunk"
+                    }
+                    FileOperation::Search(options) => {
+                        params["query"] = options.query.into();
+                        params["caseSensitive"] = options.case_sensitive.into();
+                        params["wholeWord"] = options.whole_word.into();
+                        params["useRegex"] = options.use_regex.into();
+                        if let Some(v) = options.include_pattern {
+                            params["includePattern"] = v.into();
+                        }
+                        if let Some(v) = options.exclude_pattern {
+                            params["excludePattern"] = v.into();
+                        }
+                        if let Some(v) = options.max_results {
+                            params["maxResults"] = v.into();
+                        }
+                        "files.search"
+                    }
+                    FileOperation::SearchPaths {
+                        query,
+                        limit,
+                        quick_open,
+                        include_ignored,
+                        exclude,
+                    } => {
+                        params["query"] = query.into();
+                        params["limit"] = limit.into();
+                        if quick_open {
+                            params["mode"] = "quick-open".into();
+                        }
+                        params["includeIgnored"] = include_ignored.into();
+                        params["excludePaths"] = exclude.into();
+                        "files.searchPaths"
+                    }
+                    FileOperation::List => "files.list",
+                    FileOperation::ListAll {
+                        max_results,
+                        include_ignored,
+                        exclude,
+                        candidates,
+                    } => {
+                        if let Some(v) = max_results {
+                            params["maxResults"] = v.into();
+                        }
+                        params["includeIgnored"] = include_ignored.into();
+                        params["excludePaths"] = exclude.into();
+                        if let Some(paths) = candidates {
+                            params["candidatePaths"] = paths.into();
+                        }
+                        "files.listAll"
+                    }
+                    FileOperation::ListMarkdownDocuments => "files.listMarkdownDocuments",
+                    FileOperation::PathsExist(paths) => {
+                        params["relativePaths"] = paths.into();
+                        "files.pathsExist"
+                    }
                     FileOperation::Read => "files.read",
                     FileOperation::Stat => "files.stat",
                     FileOperation::WriteIfUnchanged {

@@ -2,6 +2,30 @@
 
 `cargo headless-release`로 만든 `ruca`, `ruca-host`, `ruca-remote`, `ruca-session`을 사용합니다. 로컬 테스트용 프로필은 `RUCA_HOME`에 별도의 절대 경로를 지정합니다. Git 명령의 기본 작업공간은 현재 디렉터리를 포함하는 등록된 워크트리입니다. [프로필과 빌드](../../BUILD.md)
 
+## 프로젝트와 워크트리
+
+`ruca repo create`는 새 디렉터리에 Git 저장소와 첫 커밋을 만듭니다. Git 작성자 이름과 이메일이 필요합니다. `--kind folder`는 일반 폴더를 만들며, `ruca repo clone`은 HTTPS·SSH URL 또는 로컬 체크아웃을 받아 새 프로젝트로 등록합니다. 기존 대상을 덮어쓰지 않습니다.
+
+```sh
+ruca repo check-target --path demo
+ruca repo clone --url "$SOURCE" --path demo
+ruca repo settings --repo demo set-base main
+ruca repo settings --repo demo save-preset rust crates
+ruca worktree create --repo demo --name review --path review --sparse-preset rust
+ruca worktree metadata --worktree review --name "리뷰" --pinned true
+ruca worktree activate --worktree review
+ruca reference add https://github.com/example/demo/pull/7 --worktree selected
+ruca reference find https://github.com/example/demo/pull/7
+ruca worktree set-parent --worktree review --parent demo
+ruca worktree lineage --repo demo
+ruca worktree preview-removal --worktree review
+ruca doctor --worktree selected
+```
+
+`ruca worktree remove --worktree <경로> --expect-head <전체 SHA>`는 미리 확인한 연결 체크아웃을 제거하고 Git 브랜치는 보존합니다. 기본 체크아웃, 분리된 HEAD, 미커밋·미추적·무시 파일 또는 하위 작업공간이 있으면 중단합니다. 폴더에 있는 파일을 유지하면서 목록에서만 숨기려면 `worktree archive`를 사용합니다.
+
+`ruca project group scan <루트>`로 하위 저장소를 찾고 `ruca project group import --root <루트> --group <이름> <상대경로>...`로 선택한 항목을 가져옵니다. `group move`와 `group update-many`는 같은 로컬 카탈로그를 변경합니다. `ruca repo reorder`에는 전체 프로젝트 경로를 원하는 순서로 지정합니다.
+
 ## Git 인덱스와 커밋
 
 ```sh
@@ -20,6 +44,8 @@ ruca git commit -m 'Handle an empty array'
 
 경로는 워크트리 루트 기준이며 대괄호와 별표도 파일 이름으로 취급합니다. 다른 등록 경로를 선택할 때는 `--worktree <경로>`를 지정합니다. 커밋은 현재 인덱스와 저장소의 Git 훅·서명 설정을 사용합니다. 여러 줄 메시지는 `-F <파일>` 또는 `-F -`로 전달합니다.
 
+`ruca git fetch`, `pull --ff-only`, `push`는 등록된 저장소의 원격을 사용합니다. `fork-sync --expected-upstream OWNER/REPO`는 원본을 확인하고 포크의 기본 브랜치를 fast-forward합니다. `remote-commit-url`과 `remote-file-url`은 GitHub·GitLab·Bitbucket 공유 링크를 만듭니다. `ruca agent version <에이전트>`는 설치된 런처의 버전을 조회합니다.
+
 ## 로컬 브랜치와 충돌 해결
 
 `--worktree`로 등록된 체크아웃을 지정합니다. 생략하면 현재 프로젝트를 사용합니다. 브랜치를 만들거나 fast-forward, cherry-pick, revert를 실행할 때에는 전체 커밋 ID를 전달합니다. `--json`은 결과 커밋 ID를 돌려줍니다.
@@ -36,6 +62,12 @@ ruca git detach "$base_oid"
 ```
 
 충돌이 나면 Git이 작업 파일과 인덱스에 충돌을 기록합니다. 수정한 파일을 `ruca git stage <경로>`로 스테이징하고 `ruca git sequencer cherry-pick continue`로 마무리합니다. 중단하려면 `ruca git sequencer cherry-pick abort`를 사용합니다. 작업에 따라 `sequencer` 뒤에 `merge`, `rebase`, `cherry-pick`, `revert`를 지정합니다. 일반 Git의 로컬 변경 보호, 워크트리 점유 검사, 훅과 서명 설정이 적용됩니다.
+
+## Git 원격 저장소와 작업 파일
+
+등록된 체크아웃에서 \`ruca git fetch --remote origin\`, \`ruca git pull --ff-only\`, \`ruca git push --remote origin --branch feature\`를 실행합니다. 강제 갱신은 \`--force-with-lease\`로 지정하며 마지막으로 가져온 원격 참조를 확인합니다. \`ruca git fork-sync --expected-upstream OWNER/REPO\`는 설정한 GitHub upstream을 확인하고 origin의 기본 브랜치를 fast-forward할 수 있을 때만 갱신합니다.
+
+\`ruca git remote-commit-url <커밋>\`과 \`ruca git remote-file-url src/lib.rs --line 12 --end-line 18\`은 로컬 참조에서 GitHub·GitLab·Bitbucket 공개 원본 링크를 만듭니다. \`ruca git submodule-status <경로> [--staged]\`은 초기화된 서브모듈의 변경을 읽습니다. \`ruca git at-risk-local-files\`는 연결된 워크트리의 무시된 로컬 파일을 기본 체크아웃과 비교하며 \`complete\`가 검사 완료 여부를 나타냅니다. \`ruca git discard -- <경로>…\`는 추적 파일을 인덱스 내용으로 복원하고 지정한 미추적 파일과 디렉터리를 제거합니다. 이 제거에는 Git이 무시하는 파일도 포함됩니다.
 
 ## API 계정 선택
 
@@ -71,6 +103,10 @@ ruca account select github --default --repo /projects/team
 
 GitHub PR·이슈와 GitLab 명령은 선택한 워크트리의 계정을 사용합니다. Linear·Jira는 현재 디렉터리의 저장소를 확인하며, `--worktree`로 다른 등록 체크아웃을 선택할 수 있습니다. 계정 선택 순서는 저장소 지정, 서비스의 프로필 기본 계정, 표준 환경 변수 순입니다. 선택된 계정의 환경 변수가 누락되면 요청이 실패합니다. `account list`의 `repositories`에는 저장소 경로와 지정한 계정 이름이 표시됩니다. `--default --repo PATH`는 저장소 지정을 해제합니다. 사용 중인 계정을 삭제하려면 해당 지정을 먼저 해제해야 합니다. `repo remove`는 그 저장소의 모든 서비스 지정을 함께 삭제합니다.
 
+## 문서 게시와 공유 철회
+
+`ruca artifact --worktree PATH publish --source-key KEY --file docs/file.md`는 등록된 작업 트리의 HTML 또는 Markdown 스냅샷을 로컬 프로필에 저장합니다. 호스트를 `--share-artifacts PATH`로 시작하면 페어링된 런타임에서 게시한 문서를 읽을 수 있습니다. `update`와 `unpublish`에는 문서 UUID와 확인한 리비전이 필요합니다. [명령 예시와 접근 범위](../orca-artifacts/README.md)
+
 ## GitHub PR 생성, 리뷰와 병합
 
 ```sh
@@ -93,6 +129,35 @@ ruca pr reply 42 123456 --body '다음 커밋에서 반영하겠습니다.'
 
 `ruca pr checks PR번호`는 조회를 시작할 때 PR의 head SHA를 확인하고, 같은 커밋의 체크 실행·기존 커밋 상태·실행이 없는 승인 대기 체크 스위트를 읽습니다. 같은 이름의 체크 실행과 커밋 상태는 `kind`와 숫자 ID로 구분합니다. JSON에는 커밋 SHA, 개별 결과, 통과·실패·대기·중립 건수가 들어갑니다. 조회 도중 PR의 head가 바뀌거나 페이지 건수가 맞지 않으면 새 조회가 필요합니다. 선택한 계정에는 해당 저장소의 PR, 체크 및 커밋 상태 읽기 권한이 필요합니다. 각 API 목록은 100개씩 최대 1,000개까지 읽습니다. [GitHub 체크 실행](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) · [커밋 상태](https://docs.github.com/en/rest/commits/statuses#get-the-combined-status-for-a-specific-reference) · [체크 스위트](https://docs.github.com/en/rest/checks/suites#list-check-suites-for-a-git-reference)
 
+PR 리뷰어는 GitHub 사용자 이름과 팀 슬러그로 추가하거나 해제합니다. 스레드와 반응에는 GitHub GraphQL 노드 ID를 전달합니다. CLI가 해당 노드의 PR을 확인한 뒤 변경합니다. 실패한 체크를 다시 실행할 때는 PR의 현재 head SHA와 같은 체크 스위트를 가진 워크플로를 선택합니다. 여러 잡이 같은 워크플로에 속하면 요청은 한 번입니다. 일부 재실행만 접수되면 오류에 그 목록이 표시됩니다. [GitHub 리뷰 요청 API](https://docs.github.com/en/rest/pulls/review-requests) · [GitHub Actions 재실행 API](https://docs.github.com/en/rest/actions/workflow-runs)
+
+```sh
+ruca pr reviewers 42
+ruca pr request-reviewers 42 --user octocat --team backend
+ruca pr remove-reviewers 42 --user octocat
+ruca pr ready 42
+ruca pr draft 42
+ruca pr viewed 42 src/lib.rs
+ruca pr thread 42 "$THREAD_NODE_ID" --reopen
+ruca pr reaction 42 "$COMMENT_NODE_ID" heart
+ruca pr auto-merge 42 --commit "$PR_HEAD_SHA" --method squash
+ruca pr disable-auto-merge 42
+ruca pr rerun-checks 42 --commit "$PR_HEAD_SHA" --failed-only
+ruca pr for-branch feature/build --owner my-fork
+ruca pr file 42 src/lib.rs --commit "$PR_HEAD_SHA"
+```
+
+`pr project`는 선택한 작업 트리의 계정으로 GitHub Projects v2를 조회합니다. 기본 소유자는 저장소 소유자이며 조직이나 사용자 로그인은 `--owner`로 지정합니다. `items --view`는 저장된 뷰의 필터를 읽어 서버 검색에 적용합니다. 최상위 목록은 `--cursor`로 이어 읽습니다. 아이템별 필드 값은 처음 50개이며 응답에 다음 페이지 여부를 표시합니다. [GitHub Projects GraphQL 가이드](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects)
+
+```sh
+ruca pr project list --owner my-org
+ruca pr project show 4 --owner my-org
+ruca pr project views 4 --owner my-org
+ruca pr project view 4 2 --owner my-org
+ruca pr project fields 4 --owner my-org
+ruca pr project items 4 --owner my-org --view 2 --limit 25
+```
+
 ## GitHub 이슈
 
 ```sh
@@ -107,6 +172,15 @@ ruca issue reopen 12
 ```
 
 PR 명령과 같은 등록 워크트리와 GitHub 인증을 사용합니다. 목록은 GitHub가 준 한 페이지에서 이슈만 반환합니다. PR이 섞인 페이지에서는 항목 수가 `--limit`보다 작을 수 있습니다. JSON의 `nextPage`로 다음 페이지를 확인합니다. 수정이나 댓글 작성 전에 대상 번호가 실제 이슈인지 확인합니다. [GitHub 이슈 API](https://docs.github.com/en/rest/issues/issues) · [이슈 댓글 API](https://docs.github.com/en/rest/issues/comments)
+
+`ruca issue labels`, `assignees`, `test-connection`, `rate-limit`은 선택한 계정과 저장소의 라벨, 담당자 후보, 로그인과 API 할당량을 확인합니다. `work-item`은 이슈와 PR을 종류별로 페이지 조회하고 갱신 시각순으로 합칩니다. 검색어는 제목의 단어이며 각 종류의 GitHub 검색 결과는 처음 1,000개까지 페이지 조회할 수 있습니다. 한 소스가 실패하면 `complete`, `errors`, `counts`에 그 상태가 남습니다. [GitHub 검색 API](https://docs.github.com/en/rest/search/search)
+
+```sh
+ruca issue work-item source --upstream
+ruca issue work-item count --state open --query 'build'
+ruca issue work-item list --repository my-org/project --page 1 --limit 20
+ruca issue work-item show 42 --kind pr
+```
 
 ## Linear
 
@@ -127,6 +201,38 @@ ruca linear comment edit "$COMMENT_UUID" --body-file revised.md
 ```
 
 목록·검색은 이전 응답의 `endCursor`를 `--cursor`로 전달해 이어 읽습니다. 상태 이름은 해당 이슈의 팀에서 하나로 결정돼야 합니다. 댓글에 답할 때는 `--reply-to <댓글 UUID>`를 지정합니다. 댓글 작성에 고정한 `--write-id`를 재사용하면 응답이 유실되었을 때 이슈·부모·본문을 대조해 기존 댓글을 확인할 수 있습니다. [Linear GraphQL API](https://linear.app/developers/graphql)
+
+이슈 생성에는 팀 UUID, 프로젝트 생성에는 한 개 이상의 팀 UUID가 필요합니다. 생성 명령은 쓰기 UUID를 전송하고, 응답을 확인할 수 없을 때 같은 UUID의 레코드를 한 번 조회합니다. 같은 요청을 나중에 확인하려면 `--write-id`로 UUID를 지정해 두세요. 관계·댓글 삭제는 해당 이슈에 속한 레코드인지 먼저 확인합니다. 사용자 정의 뷰는 이슈와 프로젝트 유형을 구분합니다. [Linear GraphQL API](https://linear.app/developers/graphql)
+
+```sh
+ruca linear test-connection
+ruca linear create --team "$TEAM_UUID" --title '빌드 수정' --priority 2 --write-id "$WRITE_UUID"
+ruca linear update ENG-7 --title '릴리스 빌드 수정' --unassign
+ruca linear project create --name '릴리스' --team "$TEAM_UUID"
+ruca linear project show "$PROJECT_UUID"
+ruca linear project issues "$PROJECT_UUID"
+ruca linear view list issue
+ruca linear view items "$VIEW_UUID" issue --limit 30
+ruca linear relation add ENG-7 blocked-by ENG-8
+ruca linear relation remove ENG-7 "$RELATION_UUID"
+ruca linear attach-link ENG-7 https://example.org/plan --title '계획'
+ruca linear comment delete ENG-7 "$COMMENT_UUID"
+```
+
+## 워크스페이스 스킬
+
+\`ruca skills inspect <폴더>\`는 \`SKILL.md\`와 함께 배포할 파일을 읽고 \`sha256\`을 반환합니다. 아래에서 \`$new\`는 검사한 원본의 해시이고 \`$old\`는 설치 목록에 기록된 해시입니다.
+
+\`\`\`sh
+ruca skills --worktree "$repo" install ./release-notes --hash "$new"
+ruca skills --worktree "$repo" list
+ruca skills --worktree "$repo" update ./release-notes --hash "$new" --expected "$old"
+ruca skills --worktree "$repo" remove release-notes --expected "$new"
+\`\`\`
+
+등록된 활성 워크스페이스의 \`.agents/skills/<이름>/\`이 설치 대상이며 Codex가 프로젝트 스킬을 찾는 경로입니다. 이 프로필로 설치한 항목만 갱신·제거할 수 있습니다. 두 작업 모두 대상의 파일을 다시 읽어 로컬 수정 사항이나 직접 설치한 폴더를 보존합니다. 교체 중 중단되어 이전 버전이 대기 중이면 다음 갱신·제거에서 복구를 시도합니다. 프로세스가 준비 단계에서 강제 종료되면 \`.agents/.ruca-managed-skills/\`에 비공개 임시 폴더가 남을 수 있습니다.
+
+\`SKILL.md\`의 UTF-8 frontmatter에는 소문자 영문·숫자·하이픈으로 된 \`name\`과 \`description\`이 필요합니다. 번들은 파일당 1 MiB, 전체 4 MiB, 최대 256개 항목과 12단계의 경로를 지원합니다. 경로는 이식 가능한 ASCII 이름으로 제한하며 숨김 파일, 링크, 특수 파일과 비어 있는 하위 디렉터리는 거부합니다. 복사한 파일에는 원본의 실행 권한을 부여하지 않습니다. 설치 관리 명령은 스킬의 코드를 실행하지 않습니다.
 
 ## 실행형 플러그인
 
@@ -155,9 +261,51 @@ ruca plugin worker setting hello-worker-panel suggestionOrder --reset
 
 설정은 플러그인별로 일반 저장소와 별도로 보관합니다. 같은 플러그인을 재설치하면 설정이 유지되고, 실패한 워커 호출은 설정과 저장소의 변경을 함께 되돌립니다. 워커가 직접 저장한 미선언 키는 워커 내부에서 읽을 수 있습니다. `settings.onDidChange`와 `storage.onDidChange`는 같은 실행 중 발생한 변경을 전달합니다.
 
+개별 플러그인은 설치 폴더나 설치된 키로 검사할 수 있습니다. 워커를 비활성화하면 명령 호출, 수동 이벤트와 자동 워크트리 이벤트가 모두 중단되며 저장소와 설정은 보존됩니다. 다시 활성화할 때는 설치된 매니페스트와 모듈의 해시를 확인합니다. 아래 명령의 마지막 인수에는 검사 결과의 \`approvalFingerprint\` 전체를 넣습니다. 비활성 상태에서 재설치하면 새 스냅샷도 비활성으로 유지됩니다.
+
+\`\`\`sh
+ruca plugin inspect ./hello-worker
+ruca plugin disable hello-worker
+ruca plugin inspect hello-worker
+ruca plugin enable hello-worker --approve 'sha256:…'
+\`\`\`
+
+데이터 전용 테마 팩은 \`ruca plugin enable <키>\`로 활성화합니다. 선택한 테마를 비활성화하면 기본 테마로 돌아갑니다. 워커와 테마 팩의 키가 같으면 \`--kind worker\` 또는 \`--kind theme\`으로 대상을 지정합니다. 기존 프로필의 워커와 테마 팩은 활성 상태로 읽습니다.
+
+설치 상태는 \`ruca plugin status <키>\`로 조회합니다. \`ruca plugin refresh <워커 키>\`는 등록된 원본 폴더에서 같은 키의 패키지를 다시 읽습니다. 활성 워커에서 소스나 권한이 변경된 경우 원본 디렉터리를 검사한 후 \`--approve <approvalFingerprint>\`를 지정합니다. 비활성 워커의 스냅샷을 갱신해도 별도로 활성화할 때까지 호출할 수 없습니다.
+
+\`ruca plugin logs <워커 키>\`는 선언된 명령·이벤트 이름, 실행 시각, 성공·실패·비활성 결과를 최신 200건까지 순서대로 반환합니다. 다음 조회에 \`--after <cursor>\`를 전달하면 이후 기록을 받을 수 있으며 \`--clear\`는 해당 워커의 기록을 지웁니다. 인수, 반환값, 오류 본문, SDK 로그 메시지, 저장소 및 설정값은 이 기록에 포함하지 않습니다.
+
 매니페스트에 선언한 이벤트는 `ruca plugin worker emit <플러그인> <이벤트> --payload '<JSON>'`으로 전달할 수 있습니다. `ruca worktree create`는 워크트리가 생성된 뒤 권한을 가진 구독자에게 `workspace.created`를 전달합니다. 실행 시간은 호출당 2초, QuickJS 힙은 48 MiB, 저장소는 플러그인당 5 MiB입니다. 헤드리스 SDK가 제공하는 메서드는 `sdk.host.has`로 확인할 수 있습니다. Node.js 모듈, 네트워크, 파일시스템과 UI 패널을 요구하는 플러그인은 추가 이식이 필요합니다.
 
 원격 파일·터미널은 호스트의 공유 옵션을, 대화·예약·이벤트 트리거는 세션 CLI를 사용합니다. [원격 호스트](../orca-host/README.md) · [세션과 봇](../orca-sessions/README.md)
+
+## Google Workspace
+
+`ruca google`은 현재 프로세스의 `GOOGLE_WORKSPACE_ACCESS_TOKEN`에서 Google OAuth 액세스 토큰을 읽습니다. 다른 계정은 `--token-env WORK_GOOGLE_TOKEN`처럼 변수 이름으로 선택합니다. 기존 OAuth 클라이언트로 사용할 API의 권한 범위를 승인하고 만료 시 새 토큰을 공급합니다. 각 명령의 결과는 Google 응답 필드를 보존합니다. 목록에는 `--limit 1..100`을 지정하고 다음 페이지는 응답의 `nextPageToken`을 `--cursor`에 전달합니다. [Google OAuth 권한 범위](https://developers.google.com/identity/protocols/oauth2/scopes)
+
+| 서비스 | 명령 | 범위 |
+| --- | --- | --- |
+| Gmail | `list`, `get`, `labels`, `modify`, `draft` | 검색, 메시지 헤더 또는 `--full` MIME 조회, 라벨 추가·제거, RFC 5322 파일로 미발송 초안 생성. 검색어를 사용하려면 `gmail.metadata`보다 넓은 읽기 권한이 필요합니다. [메시지 목록](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list) · [초안](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/create) |
+| Calendar | `calendars`, `events`, `get`, `create`, `rename` | 기본 또는 지정 캘린더를 조회합니다. 종일 일정은 참석자 없이 만들며 종료일은 포함하지 않습니다. 제목 변경에는 조회한 이벤트의 따옴표 포함 `etag`가 필요합니다. [일정 목록](https://developers.google.com/workspace/calendar/api/v3/reference/events/list) · [조건부 수정](https://developers.google.com/workspace/calendar/api/guides/version-resources) |
+| Drive | `list`, `get`, `mkdir` | 휴지통을 제외하고 이름과 부모 폴더로 검색하고 메타데이터를 조회합니다. 폴더 생성은 먼저 고유 ID를 발급받습니다. [파일 목록](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list) · [ID 예약](https://developers.google.com/workspace/drive/api/guides/create-file) |
+| Docs | `get`, `create`, `append`, `replace` | 문서 조회·생성 및 `revisionId`에 조건을 건 일반 텍스트 추가·치환. 파일의 텍스트는 최대 64 KiB입니다. [문서 조회](https://developers.google.com/workspace/docs/api/reference/rest/v1/documents/get) · [배치 수정](https://developers.google.com/workspace/docs/api/reference/rest/v1/documents/batchUpdate) |
+| Sheets | `get`, `create`, `read`, `write`, `append` | 스프레드시트 메타데이터와 A1 범위 조회, 생성, 덮어쓰기, 행 추가. 입력은 JSON 행 배열이며 RAW 모드로 기록합니다. 한 요청에 최대 20,000개 셀과 1 MiB를 지원하며 큰 정수 식별자는 문자열로 입력합니다. [셀 조회](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/get) · [셀 수정](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/update) |
+| People | `contacts`, `find` | 로그인한 사용자의 연락처에서 이름, 이메일과 전화번호를 조회합니다. 접두어 검색은 Google의 빈 검색 준비 요청을 먼저 수행합니다. [연락처 목록](https://developers.google.com/people/api/rest/v1/people.connections/list) · [검색](https://developers.google.com/people/api/rest/v1/people/searchContacts) |
+
+```sh
+ruca google gmail list --query 'label:inbox' --limit 10
+ruca google gmail draft --message-file draft.eml
+ruca google calendar events --calendar primary --from 2026-12-01T00:00:00Z
+ruca google calendar create --title 'Planning' --start 2026-12-01 --end 2026-12-02
+ruca google drive mkdir 'Meeting notes' --parent root
+ruca google docs append DOC_ID --revision REVISION_ID --body-file notes.txt
+ruca google sheets read SHEET_ID "'Team notes'!A1:B5"
+ruca google sheets append SHEET_ID "'Team notes'!A1:B5" --values-file rows.json
+ruca google people find 'Kim'
+```
+
+수정 요청은 한 번만 보냅니다. 캘린더 일정과 Drive 폴더 생성 응답이 불명확하면 같은 ID를 조회해 생성 결과를 확인합니다. 결과를 확인할 수 없는 요청은 오류 메시지에 표시하므로 다시 실행하기 전에 대상 리소스를 조회하세요. API 응답은 8 MiB, HTTP 요청 시간은 30초로 제한합니다.
 
 ## Jira Cloud
 
@@ -189,6 +337,18 @@ ruca jira label add ENG-123 --label backend --label urgent
 
 필드 변경과 상태 전환은 Jira에서 변경된 값을 다시 읽어 확인합니다. 이슈와 댓글 작성은 발급된 ID를 반환합니다. 전송 중 연결이 끊기거나 응답에서 변경을 확인할 수 없으면 명령이 실패합니다. 같은 쓰기를 다시 실행하기 전에 Jira에서 결과를 확인하세요. [Jira Cloud 이슈 API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/)
 
+사이트의 즐겨찾기 JQL, 이슈의 간단한 요약, 사용자 검색, 보드 열 순서를 조회할 수 있습니다. 보드 순서는 프로젝트에 보드가 하나로 확인된 경우에 반환합니다. 첨부 이미지 조회는 선택한 이슈 메타데이터에서 ID를 찾은 뒤 같은 테넌트의 콘텐츠 API에서 최대 8 MiB를 받습니다. `image` 명령에는 새 로컬 파일 경로를 지정합니다. CLI는 미디어 유형과 파일 서명·바이트 수를 확인한 뒤 파일을 저장합니다. [Jira 첨부 API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-attachments/)
+
+```sh
+ruca jira test-connection
+ruca jira favourite-filters
+ruca jira summary ENG-123
+ruca jira users kim
+ruca jira project status-order ENG
+ruca jira attachment list ENG-123
+ruca jira attachment image ENG-123 10021 --output ./screenshot.png
+```
+
 ## GitLab 이슈와 병합 요청
 
 `ruca gitlab`은 선택한 등록 Git 작업 트리의 `origin`에서 GitLab.com 그룹/하위 그룹과 프로젝트를 읽습니다. 기본 작업 트리는 현재 디렉터리이며 `--worktree PATH`로 선택할 수 있습니다. 공개 API는 익명으로 조회할 수 있습니다. 비공개 프로젝트 조회와 쓰기에는 해당 작업 권한이 있는 `GITLAB_TOKEN` 환경 변수를 사용합니다.
@@ -217,3 +377,38 @@ ruca gitlab mr merge '!37' --sha "$head" --squash
 이슈와 병합 요청은 해당 프로젝트의 `iid`로 선택합니다. 같은 프로젝트의 HTTPS 이슈·work_items·merge_requests 링크도 사용할 수 있습니다. 목록과 토론 페이지는 `items`, `nextPage`, 그리고 GitLab이 제공한 `totalCount`와 `totalPages`를 반환합니다. 기본 20건, 최대 100건입니다. 페이지 헤더가 없을 때 가득 찬 페이지의 다음 번호를 제시합니다. 토론에는 GitLab 원본의 문자열 `id`와 개별 `notes`가 들어 있습니다. 답글과 해결에는 토론 ID를 사용하고 `--unresolve`로 토론을 다시 엽니다. [GitLab 토론 API](https://docs.gitlab.com/api/discussions/)
 
 줄 리뷰에는 `mr show`의 `diff_refs.base_sha`, `start_sha`, `head_sha` 세 값과 새 파일의 줄 번호를 전달합니다. 이름이 바뀐 파일에는 `--old-path`를 사용할 수 있습니다. 병합은 소스 커밋 SHA를 필수로 보내며, 소스 브랜치가 움직여 GitLab이 충돌을 반환하면 종료합니다. `--squash`는 squash를 요청하고 기본 병합 방식은 GitLab 프로젝트 설정을 따릅니다. 자체 호스팅, 별도 리베이스, 자동 병합 예약은 이 명령의 지원 범위 밖입니다. 요청 본문은 항목당 64 KiB, 응답은 8 MiB이며, 변경 요청을 자동 재시도하거나 다른 URL로 리디렉션하지 않습니다. [GitLab 병합 요청 API](https://docs.gitlab.com/api/merge_requests/)
+
+이슈와 MR의 라벨은 지정한 이름만 추가·삭제합니다. 담당자와 리뷰어 ID 목록은 전체를 교체하며 명시적으로 비울 수 있습니다. 작업 로그는 UTF-8 기준 8 MiB까지 읽습니다. 재시도 시 이전 작업과 새 작업의 파이프라인 ID·커밋·작업 이름을 대조합니다. 할 일은 선택한 계정 전체에서 조회합니다. [GitLab 이슈 API](https://docs.gitlab.com/api/issues/) · [GitLab Jobs API](https://docs.gitlab.com/api/jobs/)
+
+```sh
+ruca gitlab test-connection
+ruca gitlab labels
+ruca gitlab members
+ruca gitlab todos --limit 20
+ruca gitlab rate-limit
+ruca gitlab issue edit '#42' --add-label backend --assignee 7
+ruca gitlab mr reviewers '!37' --reviewer 8
+ruca gitlab mr edit '!37' --reopen
+ruca gitlab job trace 1234
+ruca gitlab job retry 1234 --pipeline 23
+ruca gitlab work-item list --state opened --limit 20
+ruca gitlab work-item count --search 'release'
+ruca gitlab work-item show '!37'
+ruca gitlab issue attach '#42' ./build.log
+```
+
+`work-item`은 이슈와 MR마다 페이지·건수를 유지합니다. GitLab에서 전체 건수를 보내지 않고 페이지로 확인할 수도 없으면 `countsComplete`는 `false`입니다. 첨부는 8 MiB 이하의 파일을 프로젝트에 올린 뒤 해당 이슈에 링크 댓글을 게시합니다. 업로드 후 댓글을 확인할 수 없으면 오류에 업로드 ID와 다시 사용할 마크다운이 표시됩니다. [GitLab Markdown uploads API](https://docs.gitlab.com/api/project_markdown_uploads/)
+
+## 로컬 진단·정리와 Git 메시지 초안
+
+`ruca cleanup scan`은 보관한 Git 워크트리의 크기·변경·의존 작업공간을 보여 줍니다. `ruca cleanup history-usage`는 Codex 홈의 일반 세션과 보관 세션을 별도로 집계합니다. 크기는 파일 길이의 합이며 각 디렉터리 트리당 100,000개 항목을 넘으면 `truncated`로 표시합니다.
+
+`ruca ports list --worktree <경로>`는 Unix에서 lsof를 사용해 작업공간 안에서 실행 중인 사용자 소유 TCP 리스너를 찾습니다. `ruca ports check --worktree <경로> --pid <PID> --port <포트>`는 조회 시점에 해당 작업공간에 속한 루프백 서버에 HTTP HEAD 요청을 보냅니다.
+
+`ruca repo settings --repo <경로> hooks`는 설정의 setup·archive 스크립트와 이슈 명령을 읽습니다. `issue-command --file <파일>`로 개인 프로필의 이슈 명령을 지정하고, `--clear`로 기존 `.orca/issue-command` 또는 `orca.yaml` 값으로 되돌립니다.
+
+로컬 Ollama를 사용하는 경우, `ruca git models`로 설치 모델을 조회하고 `ruca git draft --model <이름>`으로 스테이징한 변경의 커밋 초안을 만듭니다. `--review-base main`을 추가하면 기준 브랜치와 HEAD 차이에서 PR 제목과 본문을 생성합니다. 응답은 검토할 텍스트로 출력되며 현재 서버는 127.0.0.1, 기본 포트는 11434입니다. [Ollama 생성 API](https://docs.ollama.com/api/generate) · [모델 목록](https://docs.ollama.com/api/tags)
+
+## 브랜치 스택과 호스팅 리뷰
+
+`ruca review plan --base main part-one part-two`는 `main → part-one → part-two` 순서로 각 쌍의 커밋 ID, 앞선·뒤처진 커밋 수, 로컬 브랜치가 마지막으로 가져온 origin ref와 일치하는지를 보여 줍니다. `ruca review create --base main --head part-one --title "..." --body-file review.md`는 두 브랜치를 게시한 후 GitHub PR 또는 GitLab MR을 만듭니다. 여러 단계의 스택은 한 쌍씩 만들 수 있습니다. [GitLab MR 생성 API](https://docs.gitlab.com/api/merge_requests/#create-merge-request)

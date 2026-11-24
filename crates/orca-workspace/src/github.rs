@@ -1,5 +1,11 @@
 pub mod checks;
 pub mod issues;
+pub mod lookup;
+pub mod manage;
+pub mod projects;
+#[cfg(test)]
+pub(crate) mod service_test;
+pub mod work_items;
 
 use crate::api::read_json;
 use crate::{canonical_path, git, invalid};
@@ -46,15 +52,19 @@ fn slug(remote: &str) -> Option<&str> {
 }
 
 fn repository_url(path: &Path) -> io::Result<String> {
+    remote_repository(path, "origin")
+}
+
+fn remote_repository(path: &Path, remote: &str) -> io::Result<String> {
     let path = canonical_path(path)?;
     let origin = git::git(&path)
-        .args(["remote", "get-url", "origin"])
+        .args(["remote", "get-url", remote])
         .output()?;
     let repo = std::str::from_utf8(&origin.stdout)
         .ok()
         .and_then(|s| slug(s.trim_end_matches(['\r', '\n'])))
         .filter(|_| origin.status.success())
-        .ok_or_else(|| invalid("This project needs a GitHub.com origin remote"))?;
+        .ok_or_else(|| invalid(format!("This project needs a GitHub.com {remote} remote")))?;
     Ok(format!("https://api.github.com/repos/{repo}"))
 }
 

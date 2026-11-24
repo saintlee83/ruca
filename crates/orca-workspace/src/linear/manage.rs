@@ -1,0 +1,381 @@
+//! Workspace-selected Linear issue, project, view, relationship, comment and link operations.
+//! Creation supplies a UUID. If a reply is inconclusive, one read can verify the exact record.
+use super::{Linear, Value, invalid, io, issue_id, json, uuid};
+
+fn valid_id(id: &str) -> io::Result<&str> {
+    if uuid(id) {
+        Ok(id)
+    } else {
+        Err(invalid("Expected a Linear UUID"))
+    }
+}
+fn write_id(id: Option<&str>) -> io::Result<String> {
+    id.map(valid_id).transpose().map(|id| {
+        id.map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+    })
+}
+fn title(s: &str) -> io::Result<()> {
+    if s.trim().is_empty() || s.len() > 1024 || s.chars().any(char::is_control) {
+        Err(invalid("Expected a single-line title of 1 to 1024 bytes"))
+    } else {
+        Ok(())
+    }
+}
+fn description(s: &str) -> io::Result<()> {
+    if s.len() > 65_536 || s.contains('\0') {
+        Err(invalid("Description exceeds 64 KiB or contains NUL"))
+    } else {
+        Ok(())
+    }
+}
+fn unknown(id: &str, e: impl std::fmt::Display) -> io::Error {
+    io::Error::other(format!(
+        "Linear write for {id} is unverified ({e}). Inspect that ID before retrying."
+    ))
+}
+#[derive(Default)]
+pub struct IssueFields {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub priority: Option<u8>,
+    /// None retains the current assignee. Some(None) clears it.
+    pub assignee: Option<Option<String>>,
+    pub project: Option<Option<String>>,
+}
+impl IssueFields {
+    fn input(&self) -> io::Result<Value> {
+        let mut v = json!({});
+        if let Some(s) = &self.title {
+            title(s)?;
+            v["title"] = s.as_str().into();
+        }
+        if let Some(s) = &self.description {
+            description(s)?;
+            v["description"] = s.as_str().into();
+        }
+        if let Some(n) = self.priority {
+            if n > 4 {
+                return Err(invalid("Linear priority must be 0 to 4"));
+            }
+            v["priority"] = n.into();
+        }
+        for (key, selected) in [("assigneeId", &self.assignee), ("projectId", &self.project)] {
+            if let Some(id) = selected {
+                v[key] = id.as_deref().map(valid_id).transpose()?.into();
+            }
+        }
+        if v.as_object().unwrap().is_empty() {
+            return Err(invalid("Supply at least one issue field"));
+        }
+        Ok(v)
+    }
+    fn matches(&self, v: &Value) -> bool {
+        self.title.as_ref().is_none_or(|s| v["title"] == s.as_str())
+            && self.description.as_ref().is_none_or(|s| {
+                v["description"] == s.as_str()
+                    || s.is_empty() && v.get("description") == Some(&Value::Null)
+            })
+            && self.priority.is_none_or(|n| v["priority"] == n)
+            && [("project", &self.project), ("assignee", &self.assignee)]
+                .into_iter()
+                .all(|(field, expected)| match expected {
+                    None => true,
+                    Some(None) => v.get(field) == Some(&Value::Null),
+                    Some(Some(id)) => v[field]["id"] == id.as_str(),
+                })
+    }
+}
+
+pub enum Relation {
+    Blocks,
+    BlockedBy,
+    RelatedTo,
+    DuplicateOf,
+}
+#[derive(Clone, Copy)]
+pub enum ViewModel {
+    Issue,
+    Project,
+}
+impl ViewModel {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Issue => "Issue",
+            Self::Project => "Project",
+        }
+    }
+}
+
+impl Linear {
+    pub fn test_connection(&self) -> io::Result<Value> {
+        let v = self.query("Connection", json!({}), "viewer")?;
+        if v["id"].as_str().is_none_or(|s| !uuid(s))
+            || v["organization"]["id"].as_str().is_none_or(|s| !uuid(s))
+        {
+            return Err(invalid("Linear did not identify the viewer and workspace"));
+        }
+        Ok(
+            json!({"authenticated":true,"id":v["id"],"displayName":v["displayName"],"organization":{"id":v["organization"]["id"],"name":v["organization"]["name"],"urlKey":v["organization"]["urlKey"]}}),
+        )
+    }
+    fn selected_issue(&self, selector: &str) -> io::Result<Value> {
+        let selector = issue_id(selector)?;
+        let value = self.query("SelectedIssue", json!({"id":selector}), "issue")?;
+        if value["id"].as_str().is_none_or(|id| !uuid(id))
+            || ![value["id"].as_str(), value["identifier"].as_str()]
+                .into_iter()
+                .flatten()
+                .any(|s| s.eq_ignore_ascii_case(selector))
+        {
+            return Err(invalid("Linear returned a different issue"));
+        }
+        Ok(value)
+    }
+    // Reads after an unknown create target only the same chosen UUID. The create is never resent.
+    fn create_verified(
+        &self,
+        write: (&str, &str, &str),
+        read: (&str, &str),
+        input: Value,
+        verify: impl Fn(&Value) -> bool,
+    ) -> io::Result<Value> {
+        let id = valid_id(input["id"].as_str().unwrap_or(""))?;
+        let matches = |record: &Value| record["id"] == id && verify(record);
+        let result = self
+            .query(write.0, json!({"input":input}), write.1)
+            .and_then(|reply| {
+                if reply["success"] == true && matches(&reply[write.2]) {
+                    Ok(reply[write.2].clone())
+                } else {
+                    Err(invalid("unexpected create response"))
+                }
+            });
+        match result {
+            Ok(row) => Ok(row),
+            Err(e) => {
+                if let Ok(row) = self.query(read.0, json!({"id":id}), read.1)
+                    && matches(&row)
+                {
+                    return Ok(row);
+                }
+                Err(unknown(id, e))
+            }
+        }
+    }
+    pub fn create_issue(
+        &self,
+        team: &str,
+        fields: &IssueFields,
+        chosen: Option<&str>,
+    ) -> io::Result<Value> {
+        if fields.title.is_none() {
+            return Err(invalid("Supply an issue title"));
+        }
+        let mut input = fields.input()?;
+        input["teamId"] = valid_id(team)?.into();
+        input["id"] = write_id(chosen)?.into();
+        self.create_verified(
+            ("CreateIssue", "issueCreate", "issue"),
+            ("SelectedIssue", "issue"),
+            input,
+            |v| v["team"]["id"] == team && fields.matches(v),
+        )
+    }
+    pub fn update_issue(&self, selector: &str, fields: &IssueFields) -> io::Result<Value> {
+        let input = fields.input()?;
+        let target = self.selected_issue(selector)?;
+        let id = target["id"].as_str().unwrap();
+        let r = self
+            .query("UpdateIssue", json!({"id":id,"input":input}), "issueUpdate")
+            .map_err(|e| unknown(id, e))?;
+        if r["success"] != true || r["issue"]["id"] != id || !fields.matches(&r["issue"]) {
+            return Err(unknown(id, "returned issue differs from requested fields"));
+        }
+        Ok(r["issue"].clone())
+    }
+    pub fn project(&self, id: &str) -> io::Result<Value> {
+        let v = self.query("ProjectById", json!({"id":valid_id(id)?}), "project")?;
+        if v["id"] != id {
+            return Err(invalid("Linear returned another project"));
+        }
+        Ok(v)
+    }
+    pub fn create_project(
+        &self,
+        name: &str,
+        teams: &[String],
+        body: Option<&str>,
+        chosen: Option<&str>,
+    ) -> io::Result<Value> {
+        title(name)?;
+        let mut expected = std::collections::BTreeSet::new();
+        for id in teams {
+            if !expected.insert(valid_id(id)?) {
+                return Err(invalid("Duplicate project team ID"));
+            }
+        }
+        if expected.is_empty() || expected.len() > 100 {
+            return Err(invalid("Select one to 100 project teams"));
+        }
+        let mut input = json!({"id":write_id(chosen)?,"name":name,"teamIds":teams});
+        if let Some(body) = body {
+            description(body)?;
+            input["description"] = body.into();
+        }
+        self.create_verified(
+            ("CreateProject", "projectCreate", "project"),
+            ("ProjectById", "project"),
+            input,
+            |row| {
+                row["name"] == name
+                    && body.is_none_or(|s| row["description"] == s)
+                    && row["teams"]["pageInfo"]["hasNextPage"] == false
+                    && row["teams"]["nodes"].as_array().is_some_and(|nodes| {
+                        nodes
+                            .iter()
+                            .filter_map(|r| r["id"].as_str())
+                            .collect::<std::collections::BTreeSet<_>>()
+                            == expected
+                    })
+            },
+        )
+    }
+    pub fn project_issues(&self, id: &str, limit: u32, cursor: Option<&str>) -> io::Result<Value> {
+        let row = self.query(
+            "ProjectIssues",
+            json!({"id":valid_id(id)?,"first":limit.clamp(1,100),"after":cursor}),
+            "project",
+        )?;
+        if row["id"] != id || !row["issues"]["nodes"].is_array() {
+            return Err(invalid("Invalid project issue page"));
+        }
+        Ok(row["issues"].clone())
+    }
+    pub fn views(&self, model: ViewModel, limit: u32, cursor: Option<&str>) -> io::Result<Value> {
+        self.query("ProjectViews",json!({"filter":{"modelName":{"eq":model.name()}},"first":limit.clamp(1,100),"after":cursor}),"customViews")
+    }
+    pub fn view(&self, id: &str) -> io::Result<Value> {
+        let r = self.query("ViewById", json!({"id":valid_id(id)?}), "customView")?;
+        if r["id"] != id {
+            return Err(invalid("Linear returned another custom view"));
+        }
+        Ok(r)
+    }
+    pub fn view_items(
+        &self,
+        id: &str,
+        model: ViewModel,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> io::Result<Value> {
+        let (operation, field) = match model {
+            ViewModel::Issue => ("ViewIssues", "issues"),
+            ViewModel::Project => ("ViewProjects", "projects"),
+        };
+        let r = self.query(
+            operation,
+            json!({"id":valid_id(id)?,"first":limit.clamp(1,100),"after":cursor}),
+            "customView",
+        )?;
+        if r["id"] != id || r["modelName"] != model.name() || !r[field]["nodes"].is_array() {
+            return Err(invalid(
+                "Selected custom view or item kind differs from the response",
+            ));
+        }
+        Ok(r[field].clone())
+    }
+    pub fn add_relation(
+        &self,
+        source: &str,
+        other: &str,
+        kind: Relation,
+        chosen: Option<&str>,
+    ) -> io::Result<Value> {
+        let id = write_id(chosen)?;
+        let a = self.selected_issue(source)?;
+        let b = self.selected_issue(other)?;
+        let (source, target, kind) = match kind {
+            Relation::BlockedBy => (&b["id"], &a["id"], "blocks"),
+            Relation::Blocks => (&a["id"], &b["id"], "blocks"),
+            Relation::RelatedTo => (&a["id"], &b["id"], "related"),
+            Relation::DuplicateOf => (&a["id"], &b["id"], "duplicate"),
+        };
+        if source == target {
+            return Err(invalid("Cannot relate an issue to itself"));
+        }
+        let input = json!({"id":id,"issueId":source,"relatedIssueId":target,"type":kind});
+        self.create_verified(
+            ("CreateRelation", "issueRelationCreate", "issueRelation"),
+            ("RelationById", "issueRelation"),
+            input,
+            |r| {
+                r["type"] == kind
+                    && ((&r["issue"]["id"] == source && &r["relatedIssue"]["id"] == target)
+                        || (kind == "related"
+                            && &r["issue"]["id"] == target
+                            && &r["relatedIssue"]["id"] == source))
+            },
+        )
+    }
+    pub fn attach_link(
+        &self,
+        issue: &str,
+        name: &str,
+        link: &str,
+        chosen: Option<&str>,
+    ) -> io::Result<Value> {
+        title(name)?;
+        let url = reqwest::Url::parse(link).map_err(|_| invalid("Expected an HTTP(S) link"))?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || link.len() > 8192
+            || link.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(invalid("Expected an HTTP(S) link without credentials"));
+        }
+        let id = write_id(chosen)?;
+        let issue = self.selected_issue(issue)?;
+        let input = json!({"id":id,"issueId":issue["id"],"title":name,"url":link});
+        self.create_verified(
+            ("CreateLink", "attachmentCreate", "attachment"),
+            ("LinkById", "attachment"),
+            input,
+            |r| r["issue"]["id"] == issue["id"] && r["title"] == name && r["url"] == link,
+        )
+    }
+    pub fn remove_relation(&self, issue: &str, id: &str) -> io::Result<Value> {
+        let id = valid_id(id)?;
+        let issue = self.selected_issue(issue)?;
+        let r = self.query("RelationById", json!({"id":id}), "issueRelation")?;
+        if r["id"] != id
+            || r["issue"]["id"] != issue["id"] && r["relatedIssue"]["id"] != issue["id"]
+        {
+            return Err(invalid("Relation does not belong to the selected issue"));
+        }
+        self.delete_verified("DeleteRelation", "issueRelationDelete", id)
+    }
+    pub fn remove_comment(&self, issue: &str, id: &str) -> io::Result<Value> {
+        let id = valid_id(id)?;
+        let target = self.selected_issue(issue)?;
+        let comment = self.comment(id)?;
+        if comment["id"] != id || comment["issue"]["id"] != target["id"] {
+            return Err(invalid("Comment does not belong to the selected issue"));
+        }
+        self.delete_verified("DeleteComment", "commentDelete", id)
+    }
+    fn delete_verified(&self, operation: &str, field: &str, id: &str) -> io::Result<Value> {
+        let r = self
+            .query(operation, json!({"id":id}), field)
+            .map_err(|e| unknown(id, e))?;
+        if r["success"] != true || r["entityId"] != id {
+            return Err(unknown(id, "missing deletion confirmation"));
+        }
+        Ok(r)
+    }
+}
+
+#[cfg(test)]
+mod tests;

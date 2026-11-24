@@ -1,6 +1,6 @@
 use super::{
-    BINARY, DENIED, Fault, INVALID, MAX_EDIT_BYTES, Shares, UNREADABLE, binary_extension,
-    bounded_bytes, regular, safe_component,
+    BINARY, DENIED, Fault, INVALID, MAX_EDIT_BYTES, UNREADABLE, binary_extension, bounded_bytes,
+    regular, safe_component,
 };
 use cap_std::fs::Dir;
 use orca_workspace::{Store, canonical_path};
@@ -22,7 +22,7 @@ fn within(path: &Path, root: &Handle) -> anyhow::Result<bool> {
 }
 
 pub(crate) fn validate_edits(
-    edits: &Shares,
+    edits: &[crate::shares::Share],
     store: &Store,
     credentials: [Option<&Path>; 4],
 ) -> anyhow::Result<Vec<Handle>> {
@@ -46,7 +46,7 @@ pub(crate) fn validate_edits(
             secret_dirs.push(canonical_path(parent)?);
         }
     }
-    for share in &edits.0 {
+    for share in edits {
         let id = Handle::from_path(&share.path)?;
         anyhow::ensure!(
             !within(&profile, &id)?,
@@ -133,16 +133,7 @@ pub(super) fn valid_edit_name(name: &str) -> bool {
            '\u{200c}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{206a}'..='\u{206f}'|'\u{feff}')
         })
 }
-// getDiskBaselineSignature in upstream uses two wrapping FNV lanes over JavaScript UTF-16 units.
-pub(super) fn disk_signature(text: &str) -> String {
-    let (mut a, mut b, mut len) = (2166136261u32, 84696351u32, 0usize);
-    for unit in text.encode_utf16() {
-        a = (a ^ u32::from(unit)).wrapping_mul(16777619);
-        b = (b ^ u32::from(unit)).wrapping_mul(1099511627);
-        len += 1;
-    }
-    format!("{a:x}-{b:x}-{len:x}")
-}
+pub(super) use orca_transport::catalog::disk_signature;
 fn conflict(kind: &str) -> Value {
     json!({"ok":false,"diskConflict":kind})
 }
@@ -252,7 +243,7 @@ mod tests {
         }
         let check = |path: &Path, token: Option<&Path>| -> anyhow::Result<()> {
             validate_edits(
-                &Shares::open(&store, &[path.to_owned()])?,
+                &crate::shares::Shares::open(&store, &[path.to_owned()])?.0,
                 &store,
                 [token, None, None, None],
             )

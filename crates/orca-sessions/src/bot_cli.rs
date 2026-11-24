@@ -8,6 +8,44 @@ use std::{env, io, path::PathBuf};
 
 #[derive(Subcommand)]
 pub enum BotAction {
+    /// Export or review a portable Ruca bot profile, then import it under a new bot ID.
+    Config {
+        #[command(subcommand)]
+        command: super::config_cli::ConfigCommand,
+    },
+    /// Ask the owner which saved task, if any, may start.
+    Gate {
+        #[arg(long)]
+        bot: Uuid,
+        #[command(subcommand)]
+        command: super::gate_cli::GateCommand,
+    },
+    /// Run human-directed discussions between local bots in isolated group threads.
+    Group {
+        #[command(subcommand)]
+        command: super::group_cli::GroupCommand,
+    },
+    /// Manage facts supplied at the start of this bot’s local conversations.
+    Memory {
+        #[arg(long)]
+        bot: Uuid,
+        #[command(subcommand)]
+        command: super::memory_cli::MemoryCommand,
+    },
+    /// Open a bot's home or named conversation, or list its conversations.
+    Thread {
+        #[arg(long)]
+        bot: Uuid,
+        #[command(subcommand)]
+        command: super::item_cli::ThreadCommand,
+    },
+    /// Manage the owner's local work-item board for one bot.
+    Item {
+        #[arg(long)]
+        bot: Uuid,
+        #[command(subcommand)]
+        command: super::item_cli::ItemCommand,
+    },
     /// Register a local bot in its workspace.
     Register {
         #[arg(long)]
@@ -213,6 +251,12 @@ fn calendar_expression(raw: String, time: Option<String>, day: Option<u8>) -> io
 pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
     let chats = store.chats()?;
     match action {
+        BotAction::Config { command } => super::config_cli::run(&chats, command)?,
+        BotAction::Gate { bot, command } => super::gate_cli::run(&chats, bot, command)?,
+        BotAction::Group { command } => super::group_cli::run(&chats, command)?,
+        BotAction::Memory { bot, command } => super::memory_cli::run(&chats, bot, command)?,
+        BotAction::Thread { bot, command } => super::item_cli::thread(&chats, bot, command)?,
+        BotAction::Item { bot, command } => super::item_cli::item(&chats, bot, command)?,
         BotAction::AllowHandoff { from, to } => chats.allow_handoff(from, to)?,
         BotAction::RevokeHandoff { from, to } => chats.revoke_handoff(from, to)?,
         BotAction::HandoffTargets { id } => println!(

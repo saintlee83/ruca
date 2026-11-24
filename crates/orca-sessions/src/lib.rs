@@ -1,4 +1,5 @@
 //! Detached local PTY sessions with private, bounded transcripts.
+pub mod capacity;
 pub mod chat;
 pub mod control;
 mod private;
@@ -156,6 +157,18 @@ impl Store {
             return Err(invalid("workspace must be a directory"));
         }
         let worker_exe = worker_exe.canonicalize()?;
+        // Serialize reservation and publication so independent CLI processes see a starting worker.
+        let mut policy = self.capacity_db()?;
+        let reservation = policy
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        if let Some(limit) = Self::read_limit(&reservation)?
+            && self.capacity_counts(Some(limit))?.available == Some(0)
+        {
+            return Err(io::Error::other(
+                "Configured terminal capacity has been reached",
+            ));
+        }
         let init = self.root.join(format!(".new-{id}"));
         private::directory(&init)?;
         let interactive_workspace = title.is_none();
@@ -186,6 +199,7 @@ impl Store {
             let _ = fs::remove_dir_all(init);
             return Err(e);
         }
+        drop(reservation);
         let session = self.open(id)?;
         let boot = Bootstrap {
             profile: self.root.parent().unwrap().as_os_str().into(),
@@ -485,6 +499,18 @@ impl Session {
     }
     pub fn resize(&self, rows: u16, cols: u16) -> io::Result<()> {
         self.db.execute("INSERT OR REPLACE INTO size SELECT 1,?1,?2 WHERE (SELECT state='running' FROM session)",params![rows.clamp(1,200),cols.clamp(1,400)]).map_err(db_err)?;
+        Ok(())
+    }
+    pub fn wait_stopped(&self, deadline: Instant) -> io::Result<()> {
+        while matches!(self.info()?.state, State::Starting | State::Running) {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "session owner has not stopped yet",
+                ));
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
         Ok(())
     }
     pub fn stop(&self) -> io::Result<()> {

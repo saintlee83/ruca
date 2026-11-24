@@ -1,4 +1,6 @@
+mod manage;
 use crate::{api, invalid};
+pub use manage::{IssueFields, Relation, ViewModel};
 use reqwest::{
     blocking::Client,
     header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue},

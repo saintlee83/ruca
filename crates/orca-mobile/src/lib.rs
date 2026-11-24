@@ -1,7 +1,7 @@
 //! Native containers provide the WebView and protected credential storage. All
 //! RPC, pairing state transitions and rendered views are shared Rust code.
 use orca_remote::{MobileProfile, Query, Report, display_reply};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString, c_char};
 use std::fmt::Write as _;
 
@@ -122,6 +122,7 @@ fn render(
             }
         }
         html.push_str("<footer>");
+        html += &button("hosts", "Manage hosts");
         html += &button("confirm-forget", "Forget host…");
         html.push_str("</footer>");
     } else {
@@ -135,63 +136,216 @@ fn render(
     }
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedHost {
+    name: String,
+    profile: MobileProfile,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hosts {
+    version: u8,
+    selected: usize,
+    hosts: Vec<SavedHost>,
+}
+
+impl Hosts {
+    fn read(saved: &str) -> Option<Self> {
+        if saved.is_empty() {
+            return Some(Self {
+                version: 1,
+                selected: 0,
+                hosts: Vec::new(),
+            });
+        }
+        if let Ok(catalog) = serde_json::from_str::<Self>(saved) {
+            return (catalog.version == 1
+                && catalog.hosts.len() <= 32
+                && catalog.selected < catalog.hosts.len()
+                && {
+                    let mut pins = std::collections::HashSet::new();
+                    catalog.hosts.iter().all(|h| {
+                        !h.name.trim().is_empty()
+                            && h.name.len() <= 1024
+                            && !h.name.chars().any(char::is_control)
+                            && h.profile.host_info().is_ok_and(|(pin, _)| pins.insert(pin))
+                    })
+                })
+            .then_some(catalog);
+        }
+        let profile: MobileProfile = serde_json::from_str(saved).ok()?;
+        let (_, name) = profile.host_info().ok()?;
+        Some(Self {
+            version: 1,
+            selected: 0,
+            hosts: vec![SavedHost { name, profile }],
+        })
+    }
+    fn current(&self) -> Option<&MobileProfile> {
+        self.hosts.get(self.selected).map(|h| &h.profile)
+    }
+    fn list(&self, error: Option<&str>) -> Response {
+        let mut r = render(None, "home", None, None);
+        r.view = "<h1>Saved hosts</h1>".into();
+        if let Some(msg) = error {
+            let _ = write!(r.view, "<p role='alert'>{}</p>", escape(msg));
+        }
+        r.view.push_str("<ul>");
+        for (i, h) in self.hosts.iter().enumerate() {
+            let active = if i == self.selected {
+                " aria-current='true'"
+            } else {
+                ""
+            };
+            let _ = write!(
+                r.view,
+                "<li><button data-action='select-host' data-value='{i}'{active}>{}</button></li>",
+                escape(&h.name)
+            );
+        }
+        r.view.push_str("</ul>");
+        r.view += &button("add-host", "Pair another host");
+        if let Some(host) = self.hosts.get(self.selected) {
+            let _ = write!(
+                r.view,
+                "<form data-action='rename-host'><label for='host-name'>Selected host name</label><input id='host-name' maxlength='80' value='{}' required><button type='submit'>Rename</button></form>",
+                escape(&host.name)
+            );
+            r.view += &button("home", "Open selected host");
+        }
+        r
+    }
+    fn save(&self, mut response: Response) -> Response {
+        response.save =
+            Some(serde_json::to_string(self).expect("serializable protected host catalog"));
+        response
+    }
+}
+
+fn reset_prompt() -> Response {
+    let mut r = render(None, "home", None, None);
+    r.view="<h1>Clear all saved hosts?</h1><p>The protected host catalog could not be read. Clearing it removes every saved pairing from this phone.</p>".into();
+    r.view += &button("home", "Retry");
+    r.view += &button("reset-all", "Clear saved hosts");
+    r
+}
+
 async fn dispatch(action: &str, value: &str, saved: &str) -> Response {
-    let profile = (!saved.is_empty())
-        .then(|| serde_json::from_str::<MobileProfile>(saved))
-        .transpose();
-    if action == "forget" {
+    if action == "reset-all" {
         return Response {
             erase: true,
             ..render(None, "home", None, None)
         };
     }
-    let profile = match profile {
-        Ok(profile) => profile,
-        Err(_) => {
-            return render(
-                None,
-                "confirm-forget",
-                None,
-                Some("This phone’s saved connection could not be read."),
-            );
-        }
-    };
-    if action == "confirm-forget" {
-        return render(profile.as_ref(), action, None, None);
+    if action == "confirm-reset" {
+        return reset_prompt();
     }
+    let Some(mut catalog) = Hosts::read(saved) else {
+        return reset_prompt();
+    };
+    match action {
+        "hosts" => return catalog.list(None),
+        "add-host" => {
+            let mut r = render(None, "home", None, None);
+            r.view += &button("hosts", "Back to hosts");
+            return r;
+        }
+        "select-host" => {
+            let Some(i) = value
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| n < catalog.hosts.len())
+            else {
+                return catalog.list(Some("Unknown host."));
+            };
+            catalog.selected = i;
+            return catalog.save(render(catalog.current(), "home", None, None));
+        }
+        "rename-host" => {
+            let name = value.trim();
+            if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+                return catalog.list(Some("Use a host name of 1 to 80 characters."));
+            }
+            if let Some(current) = catalog.hosts.get_mut(catalog.selected) {
+                current.name = name.into();
+                return catalog.save(catalog.list(None));
+            }
+            return catalog.list(Some("Select a host first."));
+        }
+        "confirm-forget" => return render(catalog.current(), action, None, None),
+        "forget" => {
+            if !catalog.hosts.is_empty() {
+                catalog.hosts.remove(catalog.selected);
+            }
+            if catalog.hosts.is_empty() {
+                return Response {
+                    erase: true,
+                    ..render(None, "home", None, None)
+                };
+            }
+            catalog.selected = catalog.selected.min(catalog.hosts.len() - 1);
+            return catalog.save(catalog.list(None));
+        }
+        "pair" => {
+            let Ok(profile) = MobileProfile::prepare(value) else {
+                let mut result = render(
+                    None,
+                    "home",
+                    None,
+                    Some("Use a mobile pairing link from the host."),
+                );
+                if !catalog.hosts.is_empty() {
+                    result.view += &button("hosts", "Back to hosts");
+                }
+                return result;
+            };
+            let Ok((id, name)) = profile.host_info() else {
+                return catalog.list(Some("Invalid host identity."));
+            };
+            if catalog
+                .hosts
+                .iter()
+                .any(|h| h.profile.host_info().is_ok_and(|(key, _)| key == id))
+            {
+                return catalog.list(Some("This host is already saved. Select it to continue, or forget it before pairing again."));
+            }
+            if catalog.hosts.len() >= 32 {
+                return catalog.list(Some(
+                    "Forget a host before adding another (32 hosts maximum).",
+                ));
+            }
+            catalog.selected = catalog.hosts.len();
+            catalog.hosts.push(SavedHost { name, profile });
+            let r = Response {
+                next: Some("finish"),
+                ..render(catalog.current(), "home", None, None)
+            };
+            return catalog.save(r);
+        }
+        _ => (),
+    }
+    let Some(profile) = catalog.current() else {
+        return render(None, "home", None, None);
+    };
     if action == "storage-error" {
         return render(
-            profile.as_ref(),
+            Some(profile),
             "home",
             None,
             Some("Protected storage is unavailable. Unlock the phone and retry."),
         );
     }
-    if action == "pair" && profile.is_none() {
-        return match MobileProfile::prepare(value) {
-            Ok(pending) => Response {
-                save: Some(serde_json::to_string(&pending).expect("profile contains strings")),
-                next: Some("finish"),
-                ..render(Some(&pending), "home", None, None)
-            },
-            Err(_) => render(
-                None,
-                "home",
-                None,
-                Some("Use a mobile pairing link from the host."),
-            ),
-        };
-    }
-    let Some(profile) = profile.as_ref() else {
-        return render(None, "home", None, None);
-    };
     if action == "finish" && profile.pending() {
         return match profile.finish().await {
-            Ok(ready) => Response {
-                save: Some(serde_json::to_string(&ready).expect("profile contains strings")),
-                next: Some("status"),
-                ..render(Some(&ready), "home", None, None)
-            },
+            Ok(ready) => {
+                catalog.hosts[catalog.selected].profile = ready;
+                catalog.save(Response {
+                    next: Some("status"),
+                    ..render(catalog.current(), "home", None, None)
+                })
+            }
             Err(_) => render(
                 Some(profile),
                 "home",
@@ -304,6 +458,41 @@ mod tests {
         assert!(!view.contains("<script>"));
     }
     #[test]
+    fn existing_single_profile_can_add_switch_rename_and_forget_independent_hosts() {
+        let first = "eyJ2IjoyLCJzY29wZSI6Im1vYmlsZSIsImVuZHBvaW50Ijoid3M6Ly8xMjcuMC4wLjE6NDEzMDEiLCJwdWJsaWNLZXlCNjQiOiJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFPSIsImRldmljZVRva2VuIjoic2VjcmV0LWZpeHR1cmUtMSJ9";
+        let second = "eyJ2IjoyLCJzY29wZSI6Im1vYmlsZSIsImVuZHBvaW50Ijoid3M6Ly8xMjcuMC4wLjE6NDEzMDIiLCJwdWJsaWNLZXlCNjQiOiJBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJPSIsImRldmljZVRva2VuIjoic2VjcmV0LWZpeHR1cmUtMiJ9";
+        let legacy = serde_json::json!({"code":first}).to_string();
+        let invoke = |act: &str, value: &str, state: &str| {
+            serde_json::from_str::<serde_json::Value>(&request(act, value, state)).unwrap()
+        };
+        let add = invoke("pair", second, &legacy);
+        assert_eq!(add["next"], "finish");
+        let saved = add["save"].as_str().unwrap();
+        let entries = Hosts::read(saved).unwrap();
+        assert_eq!(entries.selected, 1);
+        assert_eq!(entries.hosts.len(), 2);
+        let duplicate = invoke("pair", second, saved);
+        assert!(duplicate["save"].is_null());
+        let rename = invoke("rename-host", "Phone <test>", saved);
+        assert!(
+            rename["view"]
+                .as_str()
+                .unwrap()
+                .contains("Phone &lt;test&gt;")
+        );
+        assert!(!rename["view"].as_str().unwrap().contains(second));
+        let select = invoke("select-host", "0", rename["save"].as_str().unwrap());
+        let remove = invoke("forget", "", select["save"].as_str().unwrap());
+        assert_eq!(remove["erase"], false);
+        let remaining = Hosts::read(remove["save"].as_str().unwrap()).unwrap();
+        assert_eq!(remaining.hosts.len(), 1);
+        assert_eq!(remaining.hosts[0].name, "Phone <test>");
+        assert_eq!(
+            invoke("forget", "", remove["save"].as_str().unwrap())["erase"],
+            true
+        );
+    }
+    #[test]
     fn damaged_state_does_not_silently_overwrite_profile() {
         let reply = request("pair", "invalid", "malformed");
         let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
@@ -311,7 +500,7 @@ mod tests {
             reply["view"]
                 .as_str()
                 .unwrap()
-                .contains("Forget this host?")
+                .contains("Clear all saved hosts?")
         );
         assert!(reply["save"].is_null());
         assert_eq!(reply["erase"], false);

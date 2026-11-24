@@ -7,16 +7,25 @@ pub mod jira;
 pub mod linear;
 pub use environments::Environment;
 mod git;
+pub mod git_draft;
 pub mod github;
 pub mod gitlab;
+pub mod google;
 mod import;
-mod index;
+pub mod index;
 pub use index::{
     BranchAction, GitInspect, SequenceOperation, change_branch, commit_staged, inspect_git,
     stage_paths,
 };
+pub mod groups;
+pub mod lineage;
 pub mod plugin;
+mod provision;
+pub mod references;
+pub mod repo_hooks;
+pub mod repo_settings;
 mod themes;
+pub mod workspace_meta;
 pub use themes::{Appearance, Theme, ThemePack};
 
 use std::{
@@ -66,6 +75,16 @@ pub struct Store {
 struct Catalog {
     version: u32,
     projects: Vec<Project>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    groups: BTreeMap<String, groups::Group>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    repo_settings: BTreeMap<PathBuf, repo_settings::Settings>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    references: BTreeMap<PathBuf, BTreeMap<PathBuf, Vec<references::Reference>>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    metadata: BTreeMap<PathBuf, BTreeMap<PathBuf, workspace_meta::Metadata>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selected: Option<(PathBuf, PathBuf)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     archived: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     #[serde(default, skip_serializing_if = "Appearance::is_empty")]
@@ -138,6 +157,11 @@ impl Store {
                 return Ok(Catalog {
                     version: 1,
                     projects: vec![],
+                    groups: BTreeMap::new(),
+                    repo_settings: BTreeMap::new(),
+                    references: BTreeMap::new(),
+                    metadata: BTreeMap::new(),
+                    selected: None,
                     archived: BTreeMap::new(),
                     appearance: Appearance::default(),
                     environments: BTreeMap::new(),
@@ -177,26 +201,63 @@ impl Store {
         branch: &str,
         destination: Option<&Path>,
     ) -> io::Result<Workspace> {
-        if let Some(path) = destination {
-            return create_worktree(project, branch, path);
+        self.create_worktree_with(project, branch, destination, None, None)
+    }
+
+    pub fn create_worktree_with(
+        &self,
+        project: &Project,
+        branch: &str,
+        destination: Option<&Path>,
+        base: Option<&str>,
+        preset: Option<&str>,
+    ) -> io::Result<Workspace> {
+        let settings = self.repo_settings(&project.path)?;
+        let dirs = preset
+            .map(|name| {
+                settings
+                    .sparse_presets
+                    .get(name)
+                    .ok_or_else(|| invalid("Unknown sparse preset"))
+            })
+            .transpose()?;
+        let base = base.or(settings.base_ref.as_deref()).unwrap_or("HEAD");
+        let workspace = if let Some(path) = destination {
+            git::add_worktree(project, branch, path, false, base)?
+        } else {
+            if project.kind != ProjectKind::Git {
+                return Err(invalid("Worktree creation requires a Git project"));
+            }
+            let directory =
+                self.directory
+                    .join("worktrees")
+                    .join(project.path.file_name().ok_or_else(|| {
+                        invalid("A filesystem-root checkout needs an explicit destination")
+                    })?);
+            let leaf = branch.replace('/', "-");
+            if Path::new(&leaf).file_name() != Some(std::ffi::OsStr::new(&leaf)) {
+                return Err(invalid(
+                    "Expected a branch name suitable for a worktree directory",
+                ));
+            }
+            fs::create_dir_all(&directory)?;
+            git::add_worktree(project, branch, &directory.join(leaf), true, base)?
+        };
+        if let Some(dirs) = dirs {
+            git::checked(
+                git::git(&workspace.path)
+                    .args(["sparse-checkout", "set", "--cone", "--"])
+                    .args(dirs)
+                    .output()?,
+            )
+            .map_err(|e| {
+                io::Error::other(format!(
+                    "Worktree created at {} but sparse checkout failed: {e}",
+                    workspace.path.display()
+                ))
+            })?;
         }
-        if project.kind != ProjectKind::Git {
-            return Err(invalid("Worktree creation requires a Git project"));
-        }
-        let directory =
-            self.directory
-                .join("worktrees")
-                .join(project.path.file_name().ok_or_else(|| {
-                    invalid("A filesystem-root checkout needs an explicit destination")
-                })?);
-        let leaf = branch.replace('/', "-");
-        if Path::new(&leaf).file_name() != Some(std::ffi::OsStr::new(&leaf)) {
-            return Err(invalid(
-                "Expected a branch name suitable for a worktree directory",
-            ));
-        }
-        fs::create_dir_all(&directory)?;
-        git::add_worktree(project, branch, &directory.join(leaf), true)
+        Ok(workspace)
     }
 
     pub fn get(&self, path: &Path) -> io::Result<Project> {
@@ -209,6 +270,19 @@ impl Store {
             let index = project_index(&catalog.projects, path)?;
             let project = catalog.projects.remove(index);
             catalog.archived.remove(&project.path);
+            catalog.repo_settings.remove(&project.path);
+            catalog.references.remove(&project.path);
+            catalog.metadata.remove(&project.path);
+            if catalog
+                .selected
+                .as_ref()
+                .is_some_and(|(p, _)| p == &project.path)
+            {
+                catalog.selected = None;
+            }
+            for group in catalog.groups.values_mut() {
+                group.projects.retain(|p| p != &project.path);
+            }
             for accounts in catalog.accounts.values_mut() {
                 accounts.repositories.remove(&project.path);
             }
@@ -232,12 +306,15 @@ impl Store {
             .into_iter()
             .find(|w| w.path == path)
             .ok_or_else(|| invalid("Workspace does not belong to this project"))?;
-        if row.is_main {
+        if row.is_main && project.kind == ProjectKind::Git {
             return Err(invalid("The primary workspace must remain available"));
         }
         self.change_catalog(|catalog| {
             project_index(&catalog.projects, &project.path)?;
             if archived {
+                if catalog.selected.as_ref() == Some(&(project.path.clone(), path.clone())) {
+                    catalog.selected = None;
+                }
                 catalog
                     .archived
                     .entry(project.path.clone())
@@ -264,7 +341,16 @@ impl Store {
     ) -> io::Result<(Vec<Workspace>, Vec<Workspace>)> {
         let catalog = self.catalog()?;
         let hidden = catalog.archived.get(&project.path);
-        Ok(workspaces(project)?
+        let mut rows = workspaces(project)?;
+        if let Some(entries) = catalog.metadata.get(&project.path) {
+            rows.sort_by_key(|w| {
+                entries
+                    .get(&w.path)
+                    .and_then(|v| v.order)
+                    .unwrap_or(i64::MAX)
+            });
+        }
+        Ok(rows
             .into_iter()
             .partition(|w| !hidden.is_some_and(|paths| paths.contains(&w.path))))
     }

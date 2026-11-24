@@ -1,4 +1,5 @@
 mod activity;
+mod artifacts;
 mod catalog;
 mod devices;
 mod files;
@@ -51,9 +52,18 @@ struct Args {
     /// Share terminal state and chat provider names in active registered workspaces.
     #[arg(long)]
     share_activity: bool,
+    /// Allow runtime clients to query issue and review links attached to registered worktrees.
+    #[arg(long)]
+    share_references: bool,
+    /// Share locally published artifact snapshots in this active, registered worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    share_artifacts: Vec<PathBuf>,
     /// Share files in this active worktree with runtime clients. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_files: Vec<PathBuf>,
+    /// Permit bounded byte-range reads in this registered worktree. May be repeated.
+    #[arg(long, value_name = "WORKTREE")]
+    share_binary_files: Vec<PathBuf>,
     /// Share worktree status and this entire repository's Git history with runtime clients.
     #[arg(long, value_name = "WORKTREE")]
     share_git: Vec<PathBuf>,
@@ -107,7 +117,12 @@ struct Host {
     id: String,
     store: Store,
     share_activity: bool,
+    share_references: bool,
     files: shares::Shares,
+    artifacts: shares::Shares,
+    binary_files: shares::Shares,
+    binary_protected: Vec<same_file::Handle>,
+    search_grants: files::SearchGrants,
     git: git_inspection::Grants,
     edits: shares::Shares,
     creates: shares::Shares,
@@ -383,6 +398,38 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         [&worker.files, &worker.edits],
                     );
                 }
+                if method.starts_with("artifacts.") {
+                    if caller.is_some() || worker.artifacts.is_empty() {
+                        return Err(shares::DENIED);
+                    }
+                    return artifacts::dispatch(&worker.store, &worker.artifacts, &method, &params);
+                }
+                if method == "files.readChunk" || files::is_search(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    let selector = params["worktree"].as_str().ok_or(shares::INVALID)?;
+                    let (grants, protected) = if method == "files.readChunk" {
+                        (&worker.binary_files, &worker.binary_protected)
+                    } else {
+                        let grants = [&worker.files, &worker.edits]
+                            .into_iter()
+                            .find(|grants| grants.0.iter().any(|s| s.matches(selector)))
+                            .ok_or(shares::DENIED)?;
+                        (grants, &worker.search_grants.protected)
+                    };
+                    let share = grants
+                        .0
+                        .iter()
+                        .find(|s| s.matches(selector))
+                        .ok_or(shares::DENIED)?;
+                    if method != "files.readChunk"
+                        && !worker.search_grants.allowed.contains(&share.id)
+                    {
+                        return Err(shares::DENIED);
+                    }
+                    return files::inspect(&worker.store, share, protected, &method, &params);
+                }
                 if files::is_create(&method) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -463,6 +510,11 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     return activity::list(&worker.store)
                         .map_err(|_| ("internal_error", "Could not read local activity"));
                 }
+                if matches!(method.as_str(), "reference.list" | "reference.find")
+                    && (caller.is_some() || !worker.share_references)
+                {
+                    return Err(shares::DENIED);
+                }
                 let mut result = catalog::query(&worker.store, &worker.id, &method, params)?;
                 if method == "status.get" && !probe {
                     result["deviceScope"] = json!(if caller.is_some() {
@@ -487,6 +539,20 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .as_array_mut()
                             .unwrap()
                             .push(json!("files.readOnly.v1"));
+                    }
+                    if !worker.binary_files.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("files.readChunk.v1"));
+                    }
+                    if !worker.search_grants.allowed.is_empty()
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("files.search.v1"));
                     }
                     if !worker.creates.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
@@ -586,23 +652,21 @@ async fn main() -> Result<()> {
     let (id, key) = devices.identity()?;
     let store = Store::open_default()?;
     let files = shares::Shares::open(&store, &args.share_files)?;
+    let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;
     let git = git_inspection::Grants::open(&store, &args.share_git)?;
     let edits = shares::Shares::open(&store, &args.edit_files)?;
     let creates = shares::Shares::open(&store, &args.create_files)?;
-    let validate = |grants: &shares::Shares| {
-        files::validate_edits(
-            grants,
-            &store,
-            [
-                args.identity_file.as_deref(),
-                args.pairing_file.as_deref(),
-                args.mobile_pairing_file.as_deref(),
-                args.relay_token_file.as_deref(),
-            ],
-        )
-    };
-    validate(&edits)?;
-    let create_protected = validate(&creates)?;
+    let binary_files = shares::Shares::open(&store, &args.share_binary_files)?;
+    let credentials = [
+        args.identity_file.as_deref(),
+        args.pairing_file.as_deref(),
+        args.mobile_pairing_file.as_deref(),
+        args.relay_token_file.as_deref(),
+    ];
+    files::validate_edits(&edits.0, &store, credentials)?;
+    let create_protected = files::validate_edits(&creates.0, &store, credentials)?;
+    let binary_protected = files::validate_edits(&binary_files.0, &store, credentials)?;
+    let search_grants = files::SearchGrants::open(&files, &edits, &store, credentials);
     let terminals = shares::Shares::open(&store, &args.share_terminals)?;
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
     let host = Arc::new(Host {
@@ -611,6 +675,10 @@ async fn main() -> Result<()> {
         id,
         store,
         files,
+        binary_files,
+        binary_protected,
+        artifacts,
+        search_grants,
         git,
         edits,
         creates,
@@ -618,6 +686,7 @@ async fn main() -> Result<()> {
         terminals,
         terminal_controls,
         share_activity: args.share_activity,
+        share_references: args.share_references,
         devices: Mutex::new(devices),
     });
     if let Some(path) = args.pairing_file {

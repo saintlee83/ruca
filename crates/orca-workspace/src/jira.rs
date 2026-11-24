@@ -234,7 +234,16 @@ impl Jira {
         success: u16,
     ) -> io::Result<Value> {
         self.verify_tenant()?;
-        let mut url = Url::parse(&format!("{}/{path}", self.endpoint)).map_err(io::Error::other)?;
+        let address = if let Some(path) = path.strip_prefix("agile/") {
+            let base = self
+                .endpoint
+                .strip_suffix("/rest/api/3")
+                .ok_or_else(|| invalid("Invalid Jira REST base"))?;
+            format!("{base}/rest/agile/1.0/{path}")
+        } else {
+            format!("{}/{path}", self.endpoint)
+        };
+        let mut url = Url::parse(&address).map_err(io::Error::other)?;
         if !params.is_empty() {
             url.query_pairs_mut().extend_pairs(params);
         }
@@ -629,6 +638,9 @@ impl Jira {
         Ok(json!({"ok":true,"key":k,"field":field,"value":result["fields"][field]}))
     }
 }
+
+mod attachments;
+mod lookup;
 
 #[cfg(test)]
 mod tests;

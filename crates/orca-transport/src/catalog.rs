@@ -146,6 +146,17 @@ pub fn display_reply(query: Query, reply: &Value) -> Result<Report, &'static str
     })
 }
 
+// getDiskBaselineSignature in upstream uses two wrapping FNV lanes over JavaScript UTF-16 units.
+pub fn disk_signature(text: &str) -> String {
+    let (mut a, mut b, mut len) = (2166136261u32, 84696351u32, 0usize);
+    for unit in text.encode_utf16() {
+        a = (a ^ u32::from(unit)).wrapping_mul(16777619);
+        b = (b ^ u32::from(unit)).wrapping_mul(1099511627);
+        len += 1;
+    }
+    format!("{a:x}-{b:x}-{len:x}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

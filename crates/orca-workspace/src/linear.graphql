@@ -82,3 +82,37 @@ query CommentById($id: String!) { comment(id: $id) { id body url parent { id } i
 mutation Edit($id: String!, $input: CommentUpdateInput!) {
   commentUpdate(id: $id, input: $input) { success comment { id body url } }
 }
+
+fragment WrittenIssue on Issue {
+  ...IssueSummary
+  description
+  project { id }
+}
+fragment ProjectInfo on Project {
+  id name description url updatedAt status {id name}
+  teams(first:100) { nodes {id key name} pageInfo { ...Cursor } }
+}
+fragment ViewInfo on CustomView {
+  id name description modelName color icon shared slugId createdAt updatedAt
+  team {id key name} owner {id displayName} creator {id displayName}
+}
+fragment RelationInfo on IssueRelation { id type issue {id identifier} relatedIssue {id identifier} }
+fragment LinkInfo on Attachment { id title url issue { id } }
+query SelectedIssue($id:String!) { issue(id:$id){...WrittenIssue} }
+mutation CreateIssue($input:IssueCreateInput!){issueCreate(input:$input){success issue{...WrittenIssue}}}
+mutation UpdateIssue($id:String!,$input:IssueUpdateInput!){issueUpdate(id:$id,input:$input){success issue{...WrittenIssue}}}
+mutation CreateProject($input:ProjectCreateInput!){projectCreate(input:$input){success project{...ProjectInfo}}}
+query ProjectById($id:String!){project(id:$id){...ProjectInfo}}
+query ProjectIssues($id:String!, $first:Int!, $after:String){project(id:$id){id issues(first:$first,after:$after){nodes{...IssueSummary} pageInfo{...Cursor}}}}
+query ProjectViews($filter:CustomViewFilter!, $first:Int!, $after:String){customViews(first:$first,after:$after,filter:$filter){nodes{...ViewInfo} pageInfo{...Cursor}}}
+query ViewById($id:String!){customView(id:$id){...ViewInfo}}
+query ViewIssues($id:String!, $first:Int!, $after:String){customView(id:$id){id modelName issues(first:$first,after:$after){nodes{...IssueSummary} pageInfo{...Cursor}}}}
+query ViewProjects($id:String!, $first:Int!, $after:String){customView(id:$id){id modelName projects(first:$first,after:$after){nodes{id name url updatedAt status{id name}} pageInfo{...Cursor}}}}
+mutation CreateRelation($input:IssueRelationCreateInput!){issueRelationCreate(input:$input){success issueRelation{...RelationInfo}}}
+query RelationById($id:String!){issueRelation(id:$id){...RelationInfo}}
+mutation DeleteRelation($id:String!){issueRelationDelete(id:$id){success entityId}}
+mutation DeleteComment($id:String!){commentDelete(id:$id){success entityId}}
+mutation CreateLink($input:AttachmentCreateInput!){attachmentCreate(input:$input){success attachment{...LinkInfo}}}
+query LinkById($id:String!){attachment(id:$id){...LinkInfo}}
+
+query Connection { viewer { id displayName organization { id name urlKey } } }

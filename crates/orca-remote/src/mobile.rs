@@ -25,6 +25,14 @@ struct RelayCredential {
     version: Option<u64>,
 }
 impl MobileProfile {
+    /// Public host identity and address label; neither contains an access credential.
+    pub fn host_info(&self) -> Result<(String, String)> {
+        let offer = Offer::read_for(self.code.as_bytes(), "mobile")?;
+        Ok((
+            offer.pinned_host_key(),
+            offer.endpoint[url::Position::BeforeHost..url::Position::AfterPort].to_owned(),
+        ))
+    }
     pub fn uses_relay(&self) -> bool {
         self.relay.is_some()
     }

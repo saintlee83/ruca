@@ -1,0 +1,917 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+fn run(root: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ruca"))
+        .current_dir(root)
+        .env("RUCA_HOME", root.join("profile"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", root.join("empty-config"))
+        .env("GIT_AUTHOR_NAME", "ruca test")
+        .env("GIT_AUTHOR_EMAIL", "ruca@example.invalid")
+        .env("GIT_COMMITTER_NAME", "ruca test")
+        .env("GIT_COMMITTER_EMAIL", "ruca@example.invalid")
+        .arg("--json")
+        .args(args)
+        .output()
+        .unwrap()
+}
+fn ok(root: &Path, args: &[&str]) -> Value {
+    let out = run(root, args);
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
+}
+#[test]
+fn create_clone_and_group_operations_use_the_shared_catalog() {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    fs::create_dir(r.join("sources")).unwrap();
+    ok(r, &["repo", "check-target", "--path", "sources/first"]);
+    ok(r, &["repo", "create", "--path", "sources/first"]);
+    ok(
+        r,
+        &[
+            "repo",
+            "clone",
+            "--url",
+            "sources/first",
+            "--path",
+            "sources/second",
+        ],
+    );
+    ok(r, &["repo", "create", "--kind", "folder", "--path", "docs"]);
+    assert!(
+        !run(r, &["repo", "create", "--path", "sources/second"])
+            .status
+            .success()
+    );
+    assert!(
+        !run(
+            r,
+            &["repo", "clone", "--url", "ext::false", "--path", "bad"]
+        )
+        .status
+        .success()
+    );
+    assert!(!r.join("bad").exists());
+    ok(
+        r,
+        &[
+            "repo",
+            "rename",
+            "--repo",
+            "sources/second",
+            "--name",
+            "second display",
+        ],
+    );
+    let list = ok(r, &["repo", "list"]);
+    assert!(list.to_string().contains("second display"));
+    fs::write(r.join("sources/.gitignore"), "second/\n").unwrap();
+    let rows = ok(r, &["project", "group", "scan", "sources"]);
+    assert_eq!(rows["scan"]["repositories"].as_array().unwrap().len(), 1);
+    assert!(
+        !run(
+            r,
+            &[
+                "project", "group", "import", "--root", "sources", "--group", "apps", "second"
+            ]
+        )
+        .status
+        .success()
+    );
+    ok(
+        r,
+        &[
+            "project", "group", "import", "--root", "sources", "--group", "apps", "first",
+        ],
+    );
+    let groups = ok(r, &["project", "group", "list"]);
+    let id = groups["groups"][0]["id"].as_str().unwrap();
+    ok(
+        r,
+        &[
+            "project", "group", "import", "--root", "sources", "--group", "apps", "first",
+        ],
+    );
+    ok(
+        r,
+        &[
+            "project",
+            "group",
+            "move",
+            "--repo",
+            "sources/second",
+            "--group",
+            id,
+            "--position",
+            "0",
+        ],
+    );
+    let updates = json!([{"groupId":id,"name":"new label"},{"groupId":"missing","name":"bad"}]);
+    fs::write(r.join("batch.json"), updates.to_string()).unwrap();
+    assert!(
+        !run(r, &["project", "group", "update-many", "batch.json"])
+            .status
+            .success()
+    );
+    let groups = ok(r, &["project", "group", "list"]);
+    assert_eq!(groups["groups"][0]["name"], "apps");
+    assert_eq!(groups["groups"][0]["projects"].as_array().unwrap().len(), 2);
+    ok(r, &["project", "group", "create", "child", "--parent", id]);
+    ok(r, &["repo", "remove", "--repo", "sources/second"]);
+    assert_eq!(
+        ok(r, &["project", "group", "list"])["groups"][0]["projects"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    ok(r, &["project", "group", "delete", id]);
+    assert_eq!(ok(r, &["project", "group", "list"])["groups"], json!([]));
+    assert!(r.join("sources/second/.git").exists());
+}
+#[test]
+fn sparse_worktrees_use_a_pinned_base_and_keep_other_projects_unchanged() {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    ok(r, &["repo", "create", "--path", "main"]);
+    ok(r, &["repo", "create", "--path", "other"]);
+    let repo = r.join("main");
+    let git = |args: &[&str]| {
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args([
+                "-c",
+                "user.name=ruca test",
+                "-c",
+                "user.email=ruca@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap().trim().to_owned()
+    };
+    for dir in ["src", "old"] {
+        fs::create_dir(repo.join(dir)).unwrap();
+        fs::write(repo.join(dir).join("file"), dir).unwrap();
+    }
+    git(&["add", "."]);
+    git(&["commit", "-m", "two directories"]);
+    git(&["tag", "baseline"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    fs::write(repo.join("src/file"), "later").unwrap();
+    git(&["commit", "-am", "later"]);
+    ok(
+        r,
+        &["repo", "settings", "--repo", "main", "set-base", "baseline"],
+    );
+    ok(
+        r,
+        &[
+            "repo",
+            "settings",
+            "--repo",
+            "main",
+            "save-preset",
+            "code",
+            "src",
+        ],
+    );
+    assert!(
+        !run(
+            r,
+            &[
+                "repo",
+                "settings",
+                "--repo",
+                "main",
+                "save-preset",
+                "code",
+                "../outside"
+            ]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(
+        ok(
+            r,
+            &["repo", "settings", "--repo", "main", "refs", "baseline"]
+        )["refs"],
+        json!(["refs/tags/baseline"])
+    );
+    let w = ok(
+        r,
+        &[
+            "worktree",
+            "create",
+            "--repo",
+            "main",
+            "--name",
+            "topic",
+            "--path",
+            "new",
+            "--sparse-preset",
+            "code",
+        ],
+    );
+    assert_eq!(w["worktree"]["head"], base);
+    assert_eq!(fs::read_to_string(r.join("new/src/file")).unwrap(), "src");
+    assert!(!r.join("new/old").exists());
+    assert!(repo.join("old/file").is_file());
+    assert!(
+        !run(
+            r,
+            &[
+                "worktree",
+                "create",
+                "--repo",
+                "main",
+                "--name",
+                "bad",
+                "--path",
+                "bad",
+                "--sparse-preset",
+                "missing"
+            ]
+        )
+        .status
+        .success()
+    );
+    assert!(!r.join("bad").exists());
+    ok(r, &["repo", "reorder", "other", "main"]);
+    assert!(
+        !run(r, &["repo", "reorder", "main", "main"])
+            .status
+            .success()
+    );
+    assert!(
+        ok(r, &["repo", "list"])["repos"][0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/other")
+            || ok(r, &["repo", "list"])["repos"][0]["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("\\other")
+    );
+}
+#[test]
+fn references_are_canonical_and_scoped_to_registered_workspaces() {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    ok(r, &["repo", "create", "--path", "main"]);
+    ok(
+        r,
+        &[
+            "worktree", "create", "--repo", "main", "--name", "fix", "--path", "fix",
+        ],
+    );
+    let attach = |tree: &str, url: &str| ok(r, &["references", "add", url, "--worktree", tree]);
+    attach(
+        "main",
+        "https://github.com/RUCA/demo/pull/0007/files#comment",
+    );
+    attach("main", "https://github.com/ruca/Demo/pull/7");
+    attach("fix", "https://linear.app/ruca/issue/qa-19/fix");
+    attach("main", "https://ruca.atlassian.net/browse/QA-19");
+    let data = ok(r, &["references", "list", "--worktree", "main"]);
+    assert_eq!(data["references"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        data["references"][0]["url"],
+        "https://github.com/RUCA/demo/pull/7"
+    );
+    assert!(
+        !run(
+            r,
+            &[
+                "reference",
+                "add",
+                "https://user:pass@github.com/a/b/issues/12",
+                "--worktree",
+                "main"
+            ]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(
+        ok(r, &["reference", "find", "qa-19", "--limit", "1"])["references"]["truncated"],
+        true
+    );
+    ok(r, &["worktree", "archive", "--worktree", "fix"]);
+    assert_eq!(
+        ok(r, &["reference", "find", "QA-19"])["references"]["matches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        ok(r, &["reference", "find", "QA-19", "--include-archived"])["references"]["matches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        ok(r, &["reference", "find", "QA-19", "--worktree", "fix"])["references"]["matches"][0]["archived"],
+        true
+    );
+    assert_eq!(
+        ok(
+            r,
+            &[
+                "reference",
+                "find",
+                "https://github.com/ruca/DEMO/pull/7?source=x"
+            ]
+        )["references"]["matches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    ok(r, &["repo", "remove", "--repo", "main"]);
+    ok(r, &["repo", "add", "--path", "main"]);
+    assert_eq!(
+        ok(r, &["reference", "find", "QA-19", "--include-archived"])["references"]["matches"],
+        json!([])
+    );
+}
+
+#[test]
+fn workspace_selection_and_metadata_follow_registration_and_archive_state() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(
+        root,
+        &["repo", "create", "--kind", "folder", "--path", "docs"],
+    );
+    assert!(
+        !run(
+            root,
+            &["repo", "create", "--kind", "folder", "--path", "docs/.git"]
+        )
+        .status
+        .success()
+    );
+    let meta = ok(
+        root,
+        &[
+            "worktree",
+            "metadata",
+            "--worktree",
+            "docs",
+            "--name",
+            "Manual",
+            "--comment",
+            "draft",
+            "--pinned",
+            "true",
+            "--order",
+            "3",
+        ],
+    );
+    assert_eq!(meta["metadata"]["name"], "Manual");
+    assert_eq!(meta["metadata"]["order"], 3);
+    ok(root, &["worktree", "activate", "--worktree", "docs"]);
+    assert_eq!(
+        ok(root, &["worktree", "metadata", "--worktree", "selected"])["metadata"]["comment"],
+        "draft"
+    );
+    ok(root, &["worktree", "archive", "--worktree", "docs"]);
+    assert!(
+        ok(root, &["worktree", "list"])["worktrees"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !run(root, &["worktree", "show", "--worktree", "selected"])
+            .status
+            .success()
+    );
+    ok(root, &["worktree", "restore", "--worktree", "docs"]);
+    assert_eq!(
+        ok(root, &["worktree", "metadata", "--worktree", "docs"])["metadata"]["pinned"],
+        true
+    );
+    ok(root, &["repo", "remove", "--repo", "docs"]);
+    ok(root, &["repo", "add", "--kind", "folder", "--path", "docs"]);
+    assert_eq!(
+        ok(root, &["worktree", "metadata", "--worktree", "docs"])["metadata"]["comment"],
+        ""
+    );
+}
+
+#[test]
+fn doctor_reads_the_selected_registered_workspace() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(
+        root,
+        &["repo", "create", "--kind", "folder", "--path", "app"],
+    );
+    fs::write(root.join("app/Cargo.toml"), "").unwrap();
+    let d = ok(root, &["doctor", "--worktree", "app"]);
+    assert_eq!(d["doctor"]["workspace"]["manifests"], json!(["Cargo.toml"]));
+    assert_eq!(d["doctor"]["registeredProjects"], 1);
+    assert!(d["doctor"]["tools"]["git"].is_string());
+    assert!(
+        !run(root, &["agent", "version", "nonexistent-ruca-test-agent"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn removing_a_worktree_checks_the_tip_local_files_and_children_and_retains_the_branch() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(root, &["repo", "create", "--path", "main"]);
+    let create = |name: &str| {
+        ok(
+            root,
+            &[
+                "worktree", "create", "--repo", "main", "--name", name, "--path", name,
+            ],
+        )
+    };
+    let a = create("alpha");
+    create("beta");
+    let head = a["worktree"]["head"].as_str().unwrap();
+    let removable = || {
+        ok(
+            root,
+            &["worktree", "preview-removal", "--worktree", "alpha"],
+        )["removal"]["removable"]
+            .clone()
+    };
+    ok(
+        root,
+        &[
+            "worktree",
+            "set-parent",
+            "--worktree",
+            "beta",
+            "--parent",
+            "alpha",
+        ],
+    );
+    assert!(
+        !run(
+            root,
+            &[
+                "worktree",
+                "set-parent",
+                "--worktree",
+                "alpha",
+                "--parent",
+                "beta"
+            ]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(removable(), false);
+    ok(
+        root,
+        &["worktree", "set-parent", "--worktree", "beta", "--clear"],
+    );
+    assert_eq!(removable(), true);
+    fs::write(root.join("main/.git/info/exclude"), "local.log\n").unwrap();
+    fs::write(root.join("alpha/local.log"), "keep").unwrap();
+    assert_eq!(removable(), false);
+    assert!(
+        !run(
+            root,
+            &[
+                "worktree",
+                "remove",
+                "--worktree",
+                "alpha",
+                "--expect-head",
+                head
+            ]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("alpha/local.log")).unwrap(),
+        "keep"
+    );
+    fs::remove_file(root.join("alpha/local.log")).unwrap();
+    assert!(
+        !run(
+            root,
+            &[
+                "worktree",
+                "remove",
+                "--worktree",
+                "alpha",
+                "--expect-head",
+                "abcdef"
+            ]
+        )
+        .status
+        .success()
+    );
+    ok(
+        root,
+        &[
+            "worktree",
+            "remove",
+            "--worktree",
+            "alpha",
+            "--expect-head",
+            head,
+        ],
+    );
+    assert!(!root.join("alpha").exists());
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(root.join("main"))
+            .args(["show-ref", "--verify", "--quiet", "refs/heads/alpha"])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
+fn cleanup_reports_only_archived_checkouts_and_retained_history() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(root, &["repo", "create", "--path", "main"]);
+    ok(
+        root,
+        &[
+            "worktree", "create", "--repo", "main", "--name", "past", "--path", "past",
+        ],
+    );
+    assert!(
+        ok(root, &["cleanup", "scan"])["candidates"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    ok(root, &["worktree", "archive", "--worktree", "past"]);
+    let candidates = ok(root, &["cleanup", "scan", "--repo", "main"]);
+    assert_eq!(candidates["candidates"][0]["plan"]["removable"], true);
+    assert_eq!(candidates["candidates"][0]["size"]["truncated"], false);
+    fs::create_dir_all(root.join("codex/sessions/date")).unwrap();
+    fs::write(root.join("codex/sessions/date/test.jsonl"), "1234567").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("main"), root.join("codex/sessions/alias")).unwrap();
+    let usage = ok(root, &["cleanup", "history-usage", "--codex-home", "codex"]);
+    assert_eq!(usage["usage"]["sessions"]["bytes"], 7);
+    assert_eq!(usage["usage"]["sessions"]["files"], 1);
+    assert_eq!(usage["usage"]["archivedSessions"]["files"], 0);
+}
+
+#[test]
+fn operator_and_legacy_issue_command_overrides_have_distinct_sources() {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    ok(r, &["repo", "create", "--path", "main"]);
+    let repo = r.join("main");
+    fs::write(
+        repo.join("orca.yaml"),
+        "issueCommand: shared\nscripts:\n  setup: echo setup\n  archive: |\n    echo archive\n",
+    )
+    .unwrap();
+    let query =
+        || ok(r, &["repo", "settings", "--repo", "main", "issue-command"])["issueCommand"].clone();
+    assert_eq!(query()["content"], "shared");
+    fs::create_dir(repo.join(".orca")).unwrap();
+    fs::write(repo.join(".orca/issue-command"), "legacy").unwrap();
+    assert_eq!(query()["source"], ".orca/issue-command");
+    fs::write(r.join("command"), "fixed {{artifact_url}}").unwrap();
+    ok(
+        r,
+        &[
+            "repo",
+            "settings",
+            "--repo",
+            "main",
+            "issue-command",
+            "--file",
+            "command",
+        ],
+    );
+    assert_eq!(query()["content"], "fixed {{artifact_url}}");
+    ok(
+        r,
+        &[
+            "repo",
+            "settings",
+            "--repo",
+            "main",
+            "issue-command",
+            "--clear",
+        ],
+    );
+    assert_eq!(query()["content"], "legacy");
+    let hooks = ok(r, &["repo", "settings", "--repo", "main", "hooks"]);
+    assert_eq!(hooks["hooks"]["setup"]["content"], "echo setup");
+    assert_eq!(hooks["hooks"]["archive"]["content"], "echo archive");
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_listeners_only_probe_a_listed_local_server() {
+    use std::{
+        io::Write,
+        net::TcpListener,
+        thread,
+        time::{Duration, Instant},
+    };
+    if std::env::var_os("RUCA_PORT_TEST_FIXTURE").is_some() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        fs::write("port", listener.local_addr().unwrap().port().to_string()).unwrap();
+        let (mut incoming, _) = listener.accept().unwrap();
+        let mut request = [0; 256];
+        std::io::Read::read(&mut incoming, &mut request).unwrap();
+        incoming
+            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        return;
+    }
+    if Command::new("lsof").arg("-v").output().is_err() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    ok(r, &["repo", "create", "--kind", "folder", "--path", "app"]);
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "workspace_listeners_only_probe_a_listed_local_server",
+        ])
+        .current_dir(r.join("app"))
+        .env("RUCA_PORT_TEST_FIXTURE", "1")
+        .spawn()
+        .unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let file = r.join("app/port");
+        let port = loop {
+            if let Ok(s) = fs::read_to_string(&file)
+                && s.parse::<u16>().is_ok()
+            {
+                break s;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(25));
+        };
+        let data = ok(r, &["ports", "list", "--worktree", "app"]);
+        assert!(
+            data["listeners"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["pid"] == child.id() && v["port"] == port.parse::<u16>().unwrap()),
+            "{data}"
+        );
+        assert_eq!(
+            ok(
+                r,
+                &[
+                    "ports",
+                    "check",
+                    "--worktree",
+                    "app",
+                    "--pid",
+                    &child.id().to_string(),
+                    "--port",
+                    &port
+                ]
+            )["http"]["status"],
+            204
+        );
+    });
+    let _ = child.kill();
+    let _ = child.wait();
+    if let Err(p) = result {
+        std::panic::resume_unwind(p);
+    }
+}
+
+#[test]
+fn git_drafts_send_only_the_selected_diff_to_the_loopback_model() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        thread,
+    };
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(root, &["repo", "create", "--path", "main"]);
+    let repo = root.join("main");
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args([
+                "-c",
+                "user.name=ruca",
+                "-c",
+                "user.email=ruca@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let base = git(&["rev-parse", "HEAD"]);
+    fs::write(repo.join("file"), "picked-context\n").unwrap();
+    fs::write(repo.join("local"), "untracked-secret\n").unwrap();
+    git(&["add", "file"]);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let mock = thread::spawn(move || {
+        for (i, stream) in listener.incoming().take(3).enumerate() {
+            let mut stream = stream.unwrap();
+            let mut r = BufReader::new(&stream);
+            let mut first = String::new();
+            r.read_line(&mut first).unwrap();
+            let mut len = 0;
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((key, v)) = line.split_once(':')
+                    && key.eq_ignore_ascii_case("content-length")
+                {
+                    len = v.trim().parse::<usize>().unwrap();
+                }
+            }
+            let response=if i==0{
+                assert!(first.contains("GET /api/tags "));json!({"models":[{"name":"demo:1"}]})
+            }else{
+                assert!(first.contains("POST /api/generate "));
+                let mut body=vec![0;len];r.read_exact(&mut body).unwrap();
+                let data:Value=serde_json::from_slice(&body).unwrap();
+                assert_eq!(data["model"],"demo:1");
+                assert!(data["prompt"].as_str().unwrap().contains("picked-context"));
+                assert!(!data["prompt"].as_str().unwrap().contains("untracked-secret"));
+                json!({"done":true,"response":json!({"title":"Document the change","body":"Describe behavior."}).to_string()})
+            }.to_string();
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",response.len(),response).unwrap();
+        }
+    });
+    assert_eq!(
+        ok(
+            root,
+            &["git", "--worktree", "main", "models", "--port", &port]
+        )["models"],
+        json!(["demo:1"])
+    );
+    let draft = || {
+        vec![
+            "git",
+            "--worktree",
+            "main",
+            "draft",
+            "--model",
+            "demo:1",
+            "--port",
+            &port,
+        ]
+    };
+    assert_eq!(ok(root, &draft())["draft"]["title"], "Document the change");
+    assert_eq!(git(&["rev-parse", "HEAD"]), base);
+    git(&["commit", "-m", "add fixture"]);
+    let mut request = draft();
+    request.extend(["--review-base", &base]);
+    assert_eq!(ok(root, &request)["draft"]["body"], "Describe behavior.");
+    mock.join().unwrap();
+}
+
+#[test]
+fn hosted_review_plans_compare_each_pair_and_refuse_unpublished_branches_before_network() {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    ok(r, &["repo", "create", "--path", "main"]);
+    let repo = r.join("main");
+    let git = |a: &[&str]| {
+        let result = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args([
+                "-c",
+                "user.name=ruca",
+                "-c",
+                "user.email=ruca@example.invalid",
+            ])
+            .args(a)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+    };
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        "git@gitlab.com:engineering/ruca.git",
+    ]);
+    git(&["branch", "-M", "base"]);
+    git(&["checkout", "-b", "part-one"]);
+    git(&["commit", "--allow-empty", "-m", "one"]);
+    git(&["checkout", "-b", "part-two"]);
+    git(&["commit", "--allow-empty", "-m", "two"]);
+    let plan = ok(
+        r,
+        &[
+            "review",
+            "plan",
+            "--worktree",
+            "main",
+            "--base",
+            "base",
+            "part-one",
+            "part-two",
+        ],
+    );
+    let rows = plan["stack"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["repository"], "engineering/ruca");
+    assert_eq!(rows[1]["commitsAhead"], 1);
+    assert_eq!(rows[1]["base"], "part-one");
+    assert_eq!(rows[0]["branchesPublished"], false);
+    assert!(
+        !run(
+            r,
+            &[
+                "review",
+                "create",
+                "--worktree",
+                "main",
+                "--base",
+                "base",
+                "--head",
+                "part-one",
+                "--title",
+                "test"
+            ]
+        )
+        .status
+        .success()
+    );
+    for branch in ["base", "part-one", "part-two"] {
+        git(&[
+            "update-ref",
+            &format!("refs/remotes/origin/{branch}"),
+            &format!("refs/heads/{branch}"),
+        ]);
+    }
+    assert_eq!(
+        ok(
+            r,
+            &[
+                "review",
+                "plan",
+                "--worktree",
+                "main",
+                "--base",
+                "base",
+                "part-one"
+            ]
+        )["stack"][0]["branchesPublished"],
+        true
+    );
+    assert!(
+        !run(
+            r,
+            &[
+                "review",
+                "plan",
+                "--worktree",
+                "main",
+                "--base",
+                "base",
+                "part-two",
+                "base"
+            ]
+        )
+        .status
+        .success()
+    );
+}

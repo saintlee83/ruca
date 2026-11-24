@@ -1,10 +1,17 @@
 //! User-initiated local provider turns. A resumed turn uses the provider's own native thread ID.
 pub mod bots;
+pub mod config;
 pub mod delegation;
 pub mod events;
+pub mod gates;
+pub mod groups;
 pub mod import;
+pub mod items;
+pub mod memory;
 mod opencode;
+pub mod runs;
 pub mod schedule;
+pub mod vault;
 use super::*;
 use orca_terminal::agents::installed;
 use std::io::{BufRead, BufReader, Write};
@@ -143,6 +150,12 @@ impl Store {
           CREATE INDEX IF NOT EXISTS chat_turns ON turns(chat,number);
           CREATE UNIQUE INDEX IF NOT EXISTS single_turn ON turns(chat) WHERE state IN ('queued','running');").map_err(db_err)?;
         schedule::initialize(&db).map_err(db_err)?;
+        config::initialize(&db).map_err(db_err)?;
+        groups::initialize(&db).map_err(db_err)?;
+        gates::initialize(&db).map_err(db_err)?;
+        runs::initialize(&db).map_err(db_err)?;
+        items::initialize(&db).map_err(db_err)?;
+        memory::initialize(&db).map_err(db_err)?;
         Ok(Chats {
             db,
             store: self.clone(),
@@ -209,6 +222,7 @@ impl Chats {
             .prepare(
                 "SELECT id,cwd,provider,created,coalesce(chat_imports.title,
                 (SELECT title FROM bot_work WHERE chat=chats.id),
+                (SELECT name FROM bot_threads WHERE chat=chats.id),
                 (SELECT substr(prompt,1,60) FROM turns WHERE chat=chats.id ORDER BY number LIMIT 1)),
                 format,source_id,provider_id,(SELECT lineage FROM chat_import_lineage WHERE chat=chats.id) FROM chats LEFT JOIN chat_imports ON chat_imports.chat=chats.id ORDER BY created DESC,id",
             )
@@ -281,6 +295,44 @@ impl Chats {
         turns.reverse();
         Ok(turns)
     }
+    fn stop_owned_turns(&self, turns: &[u64], reason: &str) -> io::Result<usize> {
+        let mut stopped = 0;
+        let mut sessions = Vec::new();
+        for turn in turns {
+            // If the worker has not claimed the turn, cancel admission before it can start.
+            let changed = self
+                .db
+                .execute(
+                    "UPDATE turns SET state='canceled',error=? WHERE number=? AND state='queued'",
+                    params![reason, turn],
+                )
+                .map_err(db_err)?;
+            if changed != 0 {
+                stopped += 1;
+                continue;
+            }
+            let sid: Option<String> = self
+                .db
+                .query_row(
+                    "SELECT session FROM turns WHERE number=? AND state='running'",
+                    [turn],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(db_err)?;
+            if let Some(sid) = sid {
+                let session = self.store.open(sid.parse().map_err(io::Error::other)?)?;
+                session.stop()?;
+                sessions.push(session);
+                stopped += 1;
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        for session in sessions {
+            session.wait_stopped(deadline)?
+        }
+        Ok(stopped)
+    }
     pub fn cancel(&self, id: Uuid) -> io::Result<()> {
         let turn = self
             .history(id, None, 1)?
@@ -300,6 +352,13 @@ impl Chats {
         }
     }
     pub fn send(&self, id: Uuid, prompt: &str, worker_exe: &Path) -> io::Result<u64> {
+        let managed: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM bot_group_chats WHERE chat=?1 UNION ALL SELECT 1 FROM run_workers WHERE chat=?1)",
+            [id.to_string()],|r|r.get(0)).map_err(db_err)?;
+        if managed {
+            return Err(invalid(
+                "Use the owning group or run to start a worker turn",
+            ));
+        }
         self.send_turn(id, prompt, worker_exe, Admission::Manual)
     }
     fn send_turn(

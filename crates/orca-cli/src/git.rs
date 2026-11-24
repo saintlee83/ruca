@@ -10,8 +10,80 @@ pub struct Git {
     #[command(subcommand)]
     action: Action,
 }
+#[derive(Args)]
+struct RemoteTarget {
+    /// Named remote configured in this checkout.
+    #[arg(long)]
+    remote: Option<String>,
+    /// Remote branch. Defaults to the effective tracking or current branch.
+    #[arg(long, requires = "remote")]
+    branch: Option<String>,
+}
 #[derive(Subcommand)]
 enum Action {
+    /// List models available in a local Ollama server.
+    Models {
+        #[arg(long, default_value_t = 11434)]
+        port: u16,
+    },
+    /// Draft a commit from staged changes, or a pull request from a local base ref.
+    Draft {
+        #[arg(long)]
+        model: String,
+        #[arg(long, default_value_t = 11434)]
+        port: u16,
+        #[arg(long)]
+        review_base: Option<String>,
+    },
+    /// Inspect tracked gitlink changes and working files inside an initialized submodule.
+    SubmoduleStatus {
+        path: PathBuf,
+        #[arg(long)]
+        staged: bool,
+    },
+    /// Restore tracked paths from the index, or remove selected untracked paths including ignored files.
+    Discard {
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
+    },
+    /// List ignored files a linked checkout would lose, comparing against its main checkout.
+    AtRiskLocalFiles,
+    /// Fetch and prune tracking refs from the configured remote.
+    Fetch {
+        #[arg(long)]
+        remote: Option<String>,
+    },
+    /// Integrate the remote branch, honoring the repository's pull policy.
+    Pull {
+        #[command(flatten)]
+        target: RemoteTarget,
+        #[arg(long)]
+        ff_only: bool,
+    },
+    /// Publish HEAD and set its upstream. A force lease requires a fetched destination.
+    Push {
+        #[command(flatten)]
+        target: RemoteTarget,
+        #[arg(long)]
+        force_with_lease: bool,
+    },
+    /// Fast-forward origin's default branch from the verified GitHub upstream.
+    ForkSync {
+        #[arg(long, value_name = "OWNER/REPOSITORY")]
+        expected_upstream: String,
+    },
+    /// Build a public GitHub, GitLab or Bitbucket source link using local tracking refs.
+    RemoteFileUrl {
+        path: String,
+        #[arg(long, default_value_t = 1)]
+        line: u32,
+        #[arg(long)]
+        end_line: Option<u32>,
+    },
+    /// Build a hosted commit URL for origin.
+    RemoteCommitUrl {
+        commit: String,
+    },
     Status,
     Diff {
         #[arg(long)]
@@ -135,6 +207,109 @@ impl Git {
         };
         use ws::BranchAction;
         match self.action {
+            Action::Models { port } => {
+                let models = ws::git_draft::models(port)?;
+                super::print(json_output, "models", &models, &models)
+            }
+            Action::Draft {
+                model,
+                port,
+                review_base,
+            } => {
+                let draft = ws::git_draft::generate(
+                    &project,
+                    &workspace.path,
+                    &model,
+                    port,
+                    review_base.as_deref(),
+                )?;
+                super::print(
+                    json_output,
+                    "draft",
+                    &draft,
+                    [draft.title.as_str(), draft.body.as_str()],
+                )
+            }
+
+            Action::SubmoduleStatus { path, staged } => {
+                let result = ws::index::submodule::status(&workspace.path, &path, staged)?;
+                super::print(
+                    json_output,
+                    "submoduleStatus",
+                    &result,
+                    result.entries.iter().map(|r| r.path()),
+                )
+            }
+            Action::Discard { paths } => {
+                ws::index::local_files::discard(store, &workspace.path, &paths)?;
+                super::print(
+                    json_output,
+                    "discarded",
+                    &paths,
+                    paths.iter().map(|p| p.display()),
+                )
+            }
+            Action::AtRiskLocalFiles => {
+                let result = ws::index::local_files::at_risk_files(
+                    &workspace.path,
+                    (!workspace.is_main).then_some(project.path.as_path()),
+                )?;
+                if !result.complete && !json_output {
+                    eprintln!("ruca: some ignored files could not be verified");
+                }
+                super::print(json_output, "atRiskLocalFiles", &result, &result.paths)
+            }
+            Action::Fetch { remote } => print_target(
+                json_output,
+                ws::index::remote::transfer(
+                    &workspace.path,
+                    ws::index::remote::Operation::Fetch,
+                    remote.as_deref(),
+                    None,
+                )?,
+            ),
+            Action::Pull { target, ff_only } => print_target(
+                json_output,
+                ws::index::remote::transfer(
+                    &workspace.path,
+                    ws::index::remote::Operation::Pull { ff_only },
+                    target.remote.as_deref(),
+                    target.branch.as_deref(),
+                )?,
+            ),
+            Action::Push {
+                target,
+                force_with_lease,
+            } => print_target(
+                json_output,
+                ws::index::remote::transfer(
+                    &workspace.path,
+                    ws::index::remote::Operation::Push { force_with_lease },
+                    target.remote.as_deref(),
+                    target.branch.as_deref(),
+                )?,
+            ),
+            Action::ForkSync { expected_upstream } => {
+                let result = ws::index::remote::sync_fork(&workspace.path, &expected_upstream)?;
+                super::print(
+                    json_output,
+                    "forkSync",
+                    &result,
+                    [result.reason.unwrap_or(result.status)],
+                )
+            }
+            Action::RemoteFileUrl {
+                path,
+                line,
+                end_line,
+            } => {
+                let url = ws::index::hosted::file_url(&workspace.path, &path, line, end_line)?;
+                super::print(json_output, "url", &url, url.iter())
+            }
+            Action::RemoteCommitUrl { commit } => {
+                let url = ws::index::hosted::commit_url(&workspace.path, &commit)?;
+                super::print(json_output, "url", &url, url.iter())
+            }
             Action::BranchCreate {
                 ref name,
                 ref start,
@@ -225,4 +400,12 @@ impl Git {
             }
         }
     }
+}
+
+fn print_target(json_output: bool, target: ws::index::remote::Target) -> io::Result<()> {
+    let label = target.branch.as_ref().map_or_else(
+        || target.remote.clone(),
+        |b| format!("{}/{b}", target.remote),
+    );
+    super::print(json_output, "git", &target, [label])
 }

@@ -51,7 +51,44 @@
           ><button data-query="worktrees">Worktrees</button
           ><button data-query="activity">Activity</button>
         </nav>
+        <section id="files" hidden aria-label="Shared files">
+          <h2>Files</h2>
+          <p><code id="file-location"></code></p>
+          <div class="actions"><button id="parent-dir">Parent directory</button><button id="reload-file">Reload</button></div>
+          <ul id="dir-entries"></ul>
+          <button id="more-files" hidden>More files</button>
+          <label id="editor-label" for="editor" hidden>File contents</label>
+          <textarea id="editor" spellcheck="false" hidden></textarea>
+          <button id="save-file" hidden>Save</button>
+        </section>
+        <section id="terminals" hidden aria-label="Shared terminals">
+          <h2>Terminals</h2>
+          <p><code id="terminal-worktree"></code></p>
+          <label for="terminal-select">Terminal</label>
+          <div class="actions"><select id="terminal-select"></select><button id="terminal-list">Refresh list</button></div>
+          <div id="terminal-details" hidden>
+            <div class="actions">
+              <label for="terminal-view">Output</label>
+              <select id="terminal-view"><option value="tail">Recent lines</option><option value="screen">Current screen</option></select>
+              <button id="terminal-refresh">Refresh output</button>
+            </div>
+            <pre id="terminal-output" tabindex="0" aria-label="Terminal output"></pre>
+            <form id="terminal-form" hidden>
+              <label for="terminal-input">Terminal input</label>
+              <input id="terminal-input" type="text" autocomplete="off" spellcheck="false" maxlength="4096" />
+              <div class="actions">
+                <label><input id="terminal-enter" type="checkbox" checked /> Append Enter</label>
+                <button id="terminal-send" type="submit">Send</button>
+              </div>
+            </form>
+          </div>
+          <p id="terminal-notice" role="status"></p>
+        </section>
         <section id="result" aria-live="polite"></section>
+      </section>
+      <section id="offline-draft" hidden>
+        <h2>Disconnected draft</h2><label for="recovery">Copy your unsaved text before closing this page</label>
+        <textarea id="recovery" readonly></textarea><button id="discard-recovery">Discard draft</button>
       </section>
       <p id="notice" role="status" aria-live="polite">Loading client…</p>
       <noscript

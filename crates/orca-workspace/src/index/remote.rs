@@ -1,0 +1,441 @@
+//! Owner-invoked network operations. Only configured remote names reach Git as destinations.
+use super::{check_oid, checkout};
+use crate::{git, invalid};
+use serde::Serialize;
+use std::{io, path::Path, process::Stdio};
+
+pub(super) fn lines(path: &Path, args: &[&str]) -> io::Result<String> {
+    let out = git::git(path)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(args)
+        .output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(
+            "Git could not resolve the requested repository information",
+        ));
+    }
+    String::from_utf8(out.stdout)
+        .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
+        .map_err(|_| invalid("Expected UTF-8 Git metadata"))
+}
+
+fn config(path: &Path, key: &str) -> io::Result<Option<String>> {
+    let out = git::git(path).args(["config", "--get", key]).output()?;
+    match out.status.code() {
+        Some(1) => Ok(None),
+        Some(0) => Ok(Some(
+            git::git_line(&out.stdout)?
+                .trim_end_matches('\r')
+                .to_owned(),
+        )),
+        _ => Err(invalid("Could not read Git configuration")),
+    }
+}
+
+pub(super) fn safe_name(name: &str) -> bool {
+    name.len() <= 100
+        && name.split('/').all(|part| {
+            part.as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        })
+}
+
+fn safe_transport(url: &str) -> bool {
+    if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) {
+        return false;
+    }
+    if let Some((scheme, _)) = url.split_once("://") {
+        return matches!(scheme, "ssh" | "git" | "https" | "http" | "file");
+    }
+    // Git's <helper>::<address> syntax starts an arbitrary remote helper.
+    url.split_once("::")
+        .is_none_or(|(prefix, _)| prefix.contains(['/', '\\', ':']))
+}
+
+fn validate_remote(path: &Path, name: &str, push: bool) -> io::Result<()> {
+    if !safe_name(name) || config(path, &format!("remote.{name}.vcs"))?.is_some() {
+        return Err(invalid("Choose a configured Git transport remote by name"));
+    }
+    let mut args = vec!["remote", "get-url", "--all"];
+    if push {
+        args.push("--push");
+    }
+    args.extend(["--", name]);
+    let urls = lines(path, &args).map_err(|_| invalid("Git remote is not configured"))?;
+    let urls: Vec<_> = urls.lines().collect();
+    if urls.is_empty() || urls.iter().any(|url| !safe_transport(url)) || push && urls.len() != 1 {
+        return Err(invalid(
+            "Choose one configured Git destination using Git, SSH, HTTP(S), or a filesystem path",
+        ));
+    }
+    Ok(())
+}
+
+// Some older worktrees store a configured URL in branch.<name>.remote.
+fn configured_name(path: &Path, value: String) -> io::Result<String> {
+    if safe_name(&value) || value == "." {
+        return Ok(value);
+    }
+    let names = lines(path, &["remote"])?;
+    for name in names.lines().filter(|n| safe_name(n)) {
+        for mode in [
+            &["remote", "get-url", "--all", "--"][..],
+            &["remote", "get-url", "--push", "--all", "--"][..],
+        ] {
+            let mut args = mode.to_vec();
+            args.push(name);
+            if lines(path, &args)?.lines().any(|url| url == value) {
+                return Ok(name.into());
+            }
+        }
+    }
+    Err(invalid(
+        "Configured target does not match a named Git remote",
+    ))
+}
+
+pub(super) fn branch(path: &Path) -> io::Result<String> {
+    let value = lines(path, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    git::check_branch(path, &value)?;
+    Ok(value)
+}
+
+fn run(path: &Path, args: &[&str]) -> io::Result<()> {
+    // Git errors may contain credentials embedded in fetch/push URLs.
+    let ok = git::git(path)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_MERGE_AUTOEDIT", "no")
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if !ok.success() {
+        return Err(io::Error::other(format!(
+            "Git {} failed ({ok}). Check the configured destination, credentials, branch history and local status.",
+            args[0]
+        )));
+    }
+    Ok(())
+}
+#[derive(Clone, Copy)]
+pub enum Operation {
+    Fetch,
+    Pull { ff_only: bool },
+    Push { force_with_lease: bool },
+}
+
+#[derive(Serialize)]
+pub struct Target {
+    pub remote: String,
+    pub branch: Option<String>,
+}
+
+fn tracking(path: &Path, name: &str) -> io::Result<(Option<String>, Option<String>)> {
+    let remote = config(path, &format!("branch.{name}.remote"))?
+        .map(|r| configured_name(path, r))
+        .transpose()?;
+    let merge = config(path, &format!("branch.{name}.merge"))?
+        .and_then(|s| s.strip_prefix("refs/heads/").map(str::to_owned));
+    Ok((remote, merge))
+}
+
+pub fn transfer(
+    path: &Path,
+    op: Operation,
+    selected: Option<&str>,
+    selected_branch: Option<&str>,
+) -> io::Result<Target> {
+    checkout(path)?;
+    let current = branch(path);
+    if matches!(op, Operation::Fetch) {
+        let tracked = match current {
+            _ if selected.is_some() => None,
+            Ok(name) => tracking(path, &name)?.0,
+            Err(_) => None,
+        };
+        let remote = selected
+            .or(tracked.as_deref().filter(|r| *r != "."))
+            .unwrap_or("origin");
+        validate_remote(path, remote, false)?;
+        if let Some(name) = selected_branch {
+            git::check_branch(path, name)?;
+        }
+        run(
+            path,
+            &["fetch", "--prune", "--no-recurse-submodules", "--", remote],
+        )?;
+        return Ok(Target {
+            remote: remote.into(),
+            branch: None,
+        });
+    }
+    let current =
+        current.map_err(|_| invalid("Select a local branch before pulling or pushing"))?;
+    let (tracked, merge) = if selected.is_some() {
+        (None, None)
+    } else {
+        tracking(path, &current)?
+    };
+    let push = matches!(op, Operation::Push { .. });
+    let configured = if selected.is_some() {
+        None
+    } else if push {
+        config(path, &format!("branch.{current}.pushRemote"))?
+            .or(config(path, "remote.pushDefault")?)
+            .map(|r| configured_name(path, r))
+            .transpose()?
+            .or(tracked.clone())
+    } else {
+        tracked.clone()
+    };
+    let mut remote = selected.or(configured.as_deref()).unwrap_or("origin");
+    let mut dest = selected_branch.unwrap_or(&current);
+    if selected.is_none() && selected_branch.is_none() {
+        if let Some(ref m) = merge {
+            let base = config(path, &format!("branch.{current}.base"))?;
+            let is_base = base.as_ref().is_some_and(|b| {
+                b == &format!("{remote}/{m}") || b == &format!("refs/remotes/{remote}/{m}")
+            });
+            if push {
+                if is_base
+                    || m != &current && (remote == "origin" || Some(remote) != tracked.as_deref())
+                {
+                    remote = "origin";
+                } else {
+                    dest = m;
+                }
+            } else if !is_base {
+                let same_name = format!("refs/remotes/origin/{current}");
+                if remote == "origin"
+                    && m != &current
+                    && lines(path, &["rev-parse", "--verify", &same_name]).is_ok()
+                {
+                    dest = &current;
+                } else {
+                    dest = m;
+                }
+            }
+        }
+        if remote == "." && push {
+            remote = "origin";
+        }
+    }
+    git::check_branch(path, dest)?;
+    let local_tracking =
+        remote == "." && !push && selected.is_none() && tracked.as_deref() == Some(".");
+    if !local_tracking {
+        validate_remote(path, remote, push)?;
+    }
+    match op {
+        Operation::Pull { ff_only } => {
+            let mut args = vec!["pull", "--no-recurse-submodules"];
+            if ff_only {
+                args.push("--ff-only");
+            } else if config(path, &format!("branch.{current}.rebase"))?.is_none()
+                && config(path, "pull.rebase")?.is_none()
+                && config(path, "pull.ff")?.is_none()
+            {
+                args.push("--no-rebase");
+            }
+            args.extend(["--", remote, dest]);
+            run(path, &args)?;
+        }
+        Operation::Push { force_with_lease } => {
+            let destination = format!("refs/heads/{dest}");
+            let refspec = format!("HEAD:{destination}");
+            let mut args = vec![
+                "push",
+                "--set-upstream",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+            ];
+            let lease;
+            if force_with_lease {
+                let oid = lines(
+                    path,
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        &format!("refs/remotes/{remote}/{dest}^{{commit}}"),
+                    ],
+                )
+                .map_err(|_| invalid("Fetch the destination branch before using a force lease"))?;
+                check_oid(&oid)?;
+                lease = format!("--force-with-lease={destination}:{oid}");
+                args.push(&lease);
+            }
+            args.extend(["--", remote, &refspec]);
+            run(path, &args)?;
+        }
+        Operation::Fetch => unreachable!(),
+    }
+    Ok(Target {
+        remote: remote.into(),
+        branch: Some(dest.into()),
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkSync {
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+    pub origin_remote: &'static str,
+    pub upstream_remote: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_name: Option<String>,
+    pub ahead: u64,
+    pub behind: u64,
+}
+impl ForkSync {
+    fn blocked(mut self, reason: &'static str) -> Self {
+        self.reason = Some(reason);
+        self
+    }
+}
+
+pub fn sync_fork(path: &Path, expected: &str) -> io::Result<ForkSync> {
+    checkout(path)?;
+    let Some(expected) = super::hosted::github_slug(expected) else {
+        return Err(invalid("Use the expected upstream GitHub owner/repository"));
+    };
+    let mut result = ForkSync {
+        status: "blocked",
+        reason: None,
+        origin_remote: "origin",
+        upstream_remote: "upstream",
+        branch_name: None,
+        ahead: 0,
+        behind: 0,
+    };
+    let remotes = lines(path, &["remote"])?;
+    for (remote, reason) in [
+        ("origin", "missing-origin"),
+        ("upstream", "missing-upstream"),
+    ] {
+        if !remotes.lines().any(|r| r == remote) {
+            return Ok(result.blocked(reason));
+        }
+        validate_remote(path, remote, false)?;
+    }
+    validate_remote(path, "origin", true)?;
+    let actual = lines(path, &["remote", "get-url", "upstream"])?;
+    if !super::hosted::parse(&actual)
+        .is_some_and(|(host, slug)| host == "github.com" && slug.eq_ignore_ascii_case(expected))
+    {
+        return Ok(result.blocked("upstream-mismatch"));
+    }
+    let advertised = lines(path, &["ls-remote", "--symref", "--", "upstream", "HEAD"]);
+    let branch = advertised
+        .as_deref()
+        .ok()
+        .and_then(|s| {
+            s.lines().find_map(|line| {
+                line.strip_prefix("ref: refs/heads/")?
+                    .strip_suffix("\tHEAD")
+            })
+        })
+        .map(str::to_owned)
+        .or_else(|| {
+            ["main", "master"]
+                .into_iter()
+                .find(|b| {
+                    lines(
+                        path,
+                        &[
+                            "rev-parse",
+                            "--verify",
+                            &format!("refs/remotes/upstream/{b}^{{commit}}"),
+                        ],
+                    )
+                    .is_ok()
+                })
+                .map(str::to_owned)
+        });
+    let Some(branch) = branch else {
+        return Ok(result.blocked("missing-upstream-default-branch"));
+    };
+    git::check_branch(path, &branch)?;
+    result.branch_name = Some(branch.clone());
+    let remote_ref = |remote: &str| format!("refs/remotes/{remote}/{branch}");
+    let fetch = |remote: &str| {
+        run(
+            path,
+            &[
+                "fetch",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--",
+                remote,
+                &format!("+refs/heads/{branch}:{}", remote_ref(remote)),
+            ],
+        )
+    };
+    for (name, reason) in [
+        ("upstream", "missing-upstream-default-branch"),
+        ("origin", "missing-origin-branch"),
+    ] {
+        if fetch(name).is_err() {
+            return Ok(result.blocked(reason));
+        }
+    }
+    let tip = |r: &str| {
+        lines(
+            path,
+            &[
+                "rev-parse",
+                "--verify",
+                &format!("{}^{{commit}}", remote_ref(r)),
+            ],
+        )
+    };
+    let old = tip("origin")?;
+    let new = tip("upstream")?;
+    check_oid(&old)?;
+    check_oid(&new)?;
+    let counts = lines(
+        path,
+        &[
+            "rev-list",
+            "--left-right",
+            "--count",
+            &format!("{old}...{new}"),
+        ],
+    )?;
+    let mut counts = counts.split_whitespace().map(str::parse::<u64>);
+    let mut count = || {
+        counts
+            .next()
+            .and_then(Result::ok)
+            .ok_or_else(|| invalid("Invalid Git divergence counts"))
+    };
+    result.ahead = count()?;
+    result.behind = count()?;
+    if result.ahead > 0 {
+        return Ok(result.blocked("diverged"));
+    }
+    if old == new {
+        result.status = "up-to-date";
+        return Ok(result);
+    }
+    let dest = format!("refs/heads/{branch}");
+    run(
+        path,
+        &[
+            "push",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            &format!("--force-with-lease={dest}:{old}"),
+            "--",
+            "origin",
+            &format!("{new}:{dest}"),
+        ],
+    )?;
+    result.status = "synced";
+    Ok(result)
+}

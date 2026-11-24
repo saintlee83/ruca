@@ -58,8 +58,27 @@ enum Preset {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// List and save supported raster image attachments from a selected Jira issue.
+    #[command(subcommand)]
+    Attachment(Attachment),
     /// Show the site configured for this process.
     Connection,
+    /// Verify the current account against the selected Atlassian tenant.
+    TestConnection,
+    /// Fetch the issue summary fields and timestamps for a single tenant.
+    Summary {
+        #[command(flatten)]
+        key: IssueKey,
+    },
+    /// Read saved favourite JQL filters for this account and site.
+    #[command(alias = "favorite-filters")]
+    FavouriteFilters,
+    /// Search the site's directory by account name or email.
+    Users {
+        query: String,
+        #[command(flatten)]
+        page: Page,
+    },
     Issue {
         #[command(flatten)]
         key: IssueKey,
@@ -110,7 +129,23 @@ enum Action {
     Label(Label),
 }
 #[derive(Subcommand)]
+enum Attachment {
+    List {
+        #[command(flatten)]
+        key: IssueKey,
+    },
+    /// Save the selected image to a new file. Existing paths are preserved.
+    Image {
+        issue: String,
+        id: String,
+        #[arg(long)]
+        output: std::path::PathBuf,
+    },
+}
+#[derive(Subcommand)]
 enum Project {
+    /// Read board status column order when this project has exactly one visible board.
+    StatusOrder { project: String },
     List {
         #[command(flatten)]
         page: Page,
@@ -216,6 +251,20 @@ pub fn run(store: &orca_workspace::Store, options: Options, as_json: bool) -> io
     let path = super::account_checkout(store, options.worktree.as_deref())?;
     let api = Jira::for_path(&path, options.site.as_deref())?;
     let (name, data) = match options.action {
+        Action::Attachment(Attachment::List { key }) => {
+            ("attachments", api.attachment_images(key.value())?)
+        }
+        Action::Attachment(Attachment::Image { issue, id, output }) => (
+            "attachment",
+            api.save_attachment_image(&issue, &id, &output)?,
+        ),
+        Action::Summary { key } => ("summary", api.summary(key.value())?),
+        Action::FavouriteFilters => ("favouriteFilters", api.favourites()?),
+        Action::Users { query, page } => ("users", api.users(&query, page.start, page.limit)?),
+        Action::Project(Project::StatusOrder { project }) => {
+            ("statusOrder", api.status_order(&project)?)
+        }
+        Action::TestConnection => ("connection", api.test_connection()?),
         Action::Connection => ("connection", api.connection()),
         Action::Issue { key } => ("issue", api.issue(key.value())?),
         Action::Search {

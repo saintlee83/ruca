@@ -28,6 +28,21 @@ enum Filter {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Typed GitHub issue and PR listings, counts and repository-specific reads.
+    WorkItem(Items),
+    /// List labels from the selected checkout's GitHub repository.
+    Labels {
+        #[command(flatten)]
+        page: Page,
+    },
+    Assignees {
+        #[command(flatten)]
+        page: Page,
+    },
+    /// Read the GitHub API quota for the selected account.
+    RateLimit,
+    /// Test the selected account with GitHub and show its verified login.
+    TestConnection,
     List {
         #[arg(long, value_enum, default_value = "open")]
         state: Filter,
@@ -67,6 +82,92 @@ enum Command {
         text: Body,
     },
 }
+#[derive(Args)]
+struct Items {
+    /// Select the registered checkout's upstream remote.
+    #[arg(long, global = true, conflicts_with = "repository")]
+    upstream: bool,
+    /// Select an exact GitHub.com OWNER/REPO using this checkout's account.
+    #[arg(long, global = true)]
+    repository: Option<String>,
+    #[command(subcommand)]
+    action: WorkItem,
+}
+#[derive(Args)]
+struct Terms {
+    #[arg(long, value_enum, default_value = "open")]
+    state: Filter,
+    /// Plain keywords in the title. Search qualifiers are supplied by the client.
+    #[arg(long)]
+    query: Option<String>,
+}
+#[derive(Clone, Copy, ValueEnum)]
+enum WorkKind {
+    Issue,
+    Pr,
+}
+#[derive(Subcommand)]
+enum WorkItem {
+    Source,
+    Count {
+        #[command(flatten)]
+        terms: Terms,
+    },
+    /// Each item kind has its own page and count. Results are sorted by most recent update.
+    List {
+        #[command(flatten)]
+        terms: Terms,
+        #[command(flatten)]
+        page: Page,
+    },
+    Show {
+        number: u64,
+        #[arg(long, value_enum)]
+        kind: Option<WorkKind>,
+    },
+}
+impl Filter {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Closed => "closed",
+            Self::All => "all",
+        }
+    }
+}
+impl Items {
+    fn read(&self, path: &std::path::Path) -> io::Result<serde_json::Value> {
+        use orca_workspace::github::work_items::{self, Items, Source};
+        let source = if self.upstream {
+            Source::Upstream
+        } else if let Some(s) = &self.repository {
+            Source::Repository(s)
+        } else {
+            Source::Origin
+        };
+        let action = match &self.action {
+            WorkItem::Source => Items::Source,
+            WorkItem::Count { terms } => Items::Count {
+                state: terms.state.text(),
+                query: terms.query.as_deref(),
+            },
+            WorkItem::List { terms, page } => Items::List {
+                state: terms.state.text(),
+                query: terms.query.as_deref(),
+                page: page.page,
+                limit: page.limit,
+            },
+            WorkItem::Show { number, kind } => Items::Show {
+                number: *number,
+                kind: kind.map(|k| match k {
+                    WorkKind::Issue => "issue",
+                    WorkKind::Pr => "pr",
+                }),
+            },
+        };
+        work_items::read(path, source, action)
+    }
+}
 impl Issues {
     pub fn run(self, store: &Store, json: bool) -> io::Result<()> {
         let (project, ws) = super::resolve_workspace(store, &self.worktree)?;
@@ -74,7 +175,26 @@ impl Issues {
             return Err(io::Error::other("Select a registered Git worktree"));
         }
         let send = |action| issues::run(&ws.path, action);
+        use orca_workspace::github::lookup::{self, Lookup};
+        let catalog = |action| lookup::run(&ws.path, action);
         let (key, data) = match self.command {
+            Command::WorkItem(items) => ("workItems", items.read(&ws.path)?),
+            Command::Labels { page } => (
+                "labels",
+                catalog(Lookup::Labels {
+                    page: page.page,
+                    limit: page.limit,
+                })?,
+            ),
+            Command::Assignees { page } => (
+                "assignees",
+                catalog(Lookup::Assignees {
+                    page: page.page,
+                    limit: page.limit,
+                })?,
+            ),
+            Command::TestConnection => ("connection", catalog(Lookup::Auth)?),
+            Command::RateLimit => ("rateLimit", catalog(Lookup::Rate)?),
             Command::List { state, page } => (
                 "issues",
                 send(Action::List {

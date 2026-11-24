@@ -335,3 +335,70 @@ fn paginated_projects_bound_all_issue_search_and_queries_use_encoded_parameters(
     assert!(api.issue("QA-1?x=1").is_err());
     job.join().unwrap();
 }
+
+#[test]
+fn favourites_summary_users_and_verified_board_column_order() {
+    let (api, server) = fake(
+        None,
+        vec![
+            get(
+                "/rest/api/3/filter/favourite?expand=jql",
+                json!([{"id":1,"name":" Team ","jql":" project = ENG "},{"id":"1","name":"same","jql":"same"},{"id":"","jql":"invalid"}]),
+            ),
+            get(
+                "/rest/api/3/issue/ENG-1?fields=summary%2Cproject%2Cissuetype%2Cstatus%2Ccreated%2Cupdated",
+                json!({"key":"ENG-1","fields":{"summary":"one"}}),
+            ),
+            get(
+                "/rest/api/3/user/search?query=first+%26+last&startAt=0&maxResults=10",
+                json!([]),
+            ),
+            get(
+                "/rest/agile/1.0/board?projectKeyOrId=ENG&maxResults=2",
+                json!({"values":[{"id":7}],"total":1}),
+            ),
+            get(
+                "/rest/agile/1.0/board/7/configuration",
+                json!({"id":7,"columnConfig":{"columns":[{"name":"Todo","statuses":[{"id":"1"},{"id":"2"}]},{"name":"Done","statuses":[{"id":"2"},{"id":"3"}]}]}}),
+            ),
+            get(
+                "/rest/agile/1.0/board?projectKeyOrId=ENG&maxResults=2",
+                json!({"values":[{"id":7}],"isLast":false,"total":2}),
+            ),
+        ],
+    );
+    let result = api.favourites().unwrap();
+    assert_eq!(result["truncated"], true);
+    assert_eq!(
+        result["filters"],
+        json!([{"id":"1","name":"Team","jql":"project = ENG","siteId":api.site}])
+    );
+    assert_eq!(api.summary("eng-1").unwrap()["key"], "ENG-1");
+    assert_eq!(api.users("first & last", 0, 10).unwrap(), json!([]));
+    assert_eq!(
+        api.status_order("eng").unwrap()["statusIdsByColumn"],
+        json!([["1", "2"], ["3"]])
+    );
+    assert_eq!(
+        api.status_order("ENG").unwrap(),
+        json!({"statusIdsByColumn":[]})
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn connection_exposes_only_selected_tenant_and_identity() {
+    let (api, server) = fake(
+        None,
+        vec![get(
+            "/rest/api/3/myself",
+            json!({"accountId":"id","active":true,"displayName":"QA","emailAddress":"hidden@example.test"}),
+        )],
+    );
+    let result = api.test_connection().unwrap();
+    assert_eq!(
+        result,
+        json!({"authenticated":true,"site":api.site,"displayName":"QA","accountId":"id"})
+    );
+    server.join().unwrap();
+}

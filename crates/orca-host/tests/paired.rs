@@ -1350,3 +1350,9 @@ async fn exclusive_creation_requires_its_own_active_grant_and_preserves_existing
     assert!(!root.join("after-removal").exists());
     Ok(())
 }
+
+#[path = "paired/file_inspection.rs"]
+mod file_inspection;
+
+#[path = "paired/published_artifacts.rs"]
+mod published_artifacts;

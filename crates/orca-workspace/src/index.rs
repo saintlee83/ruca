@@ -1,3 +1,8 @@
+pub mod hosted;
+pub mod local_files;
+pub mod remote;
+pub mod stack;
+pub mod submodule;
 use super::{canonical_path, git, invalid};
 use std::{
     io::{self, Write},

@@ -1,11 +1,21 @@
 mod account;
+mod artifact;
 mod body;
+mod cleanup;
+mod doctor;
 mod git;
 mod gitlab;
+mod google;
+mod groups;
 mod issue;
 mod jira;
 mod linear;
+mod ports;
 mod pull;
+mod references;
+mod repo_settings;
+mod review;
+mod skills;
 mod worker;
 use clap::{Parser, Subcommand, ValueEnum};
 use orca_terminal::agents;
@@ -37,6 +47,23 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Plan branch stacks and open reviews for published branches on GitHub or GitLab.
+    Review(review::Options),
+    /// Publish and revoke worktree documents for explicitly paired readers.
+    Artifact(artifact::Options),
+    /// Inspect development servers belonging to the selected registered workspace.
+    Ports(ports::Options),
+    /// Review archived workspace and session disk usage.
+    #[command(subcommand)]
+    Cleanup(cleanup::Action),
+    /// Inspect tools, host capabilities, and an optional registered checkout.
+    Doctor {
+        #[arg(long)]
+        worktree: Option<PathBuf>,
+    },
+    /// Attach issue or review URLs to local workspaces and find them across projects.
+    #[command(subcommand, visible_alias = "references")]
+    Reference(references::Action),
     /// Select named GitHub, GitLab, Linear or Jira credential environments.
     #[command(subcommand)]
     Account(account::Action),
@@ -56,6 +83,8 @@ enum Command {
     Gitlab(gitlab::Gitlab),
     /// Read and update issues on the configured Jira Cloud site.
     Jira(jira::Options),
+    /// Use Google Workspace APIs with an explicit OAuth access token.
+    Google(google::Options),
     /// Work with issues and teams in the selected Linear account.
     Linear {
         /// Select a registered checkout for account selection. Defaults to the current directory.
@@ -64,6 +93,8 @@ enum Command {
         #[command(subcommand)]
         action: linear::Action,
     },
+    /// Inspect and manage skill bundles for an active registered workspace.
+    Skills(skills::Skills),
     /// Manage local v2 theme packs and headless worker plugins.
     #[command(subcommand)]
     Plugin(Plugin),
@@ -117,6 +148,20 @@ enum ProfileAction {
 #[derive(Subcommand)]
 enum EnvironmentAction {
     List,
+    Show {
+        name: String,
+    },
+    Edit {
+        name: String,
+        #[arg(long)]
+        rename: Option<String>,
+        #[arg(long)]
+        pairing_file: Option<PathBuf>,
+        #[arg(long, conflicts_with = "direct")]
+        ssh: Option<String>,
+        #[arg(long)]
+        direct: bool,
+    },
     Add {
         name: String,
         #[arg(long)]
@@ -147,6 +192,46 @@ enum Plugin {
     /// Install or invoke a local JavaScript worker in the embedded runtime.
     #[command(subcommand)]
     Worker(worker::Action),
+    /// Show the enabled state and contributions of an installed pack.
+    Status {
+        plugin: String,
+        #[arg(long, value_enum)]
+        kind: Option<worker::Kind>,
+    },
+    /// List retained worker outcomes or clear its history; a cursor selects only later entries.
+    Logs {
+        plugin: String,
+        #[arg(long, conflicts_with = "clear")]
+        after: Option<String>,
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Re-snapshot an installed worker from its saved source directory.
+    Refresh {
+        plugin: String,
+        #[arg(long)]
+        approve: Option<String>,
+    },
+    /// Inspect a local package directory or an installed pack, including worker approval details.
+    Inspect {
+        target: String,
+        #[arg(long, value_enum)]
+        kind: Option<worker::Kind>,
+    },
+    /// Allow an installed pack to contribute. Re-enabling a worker needs its inspected snapshot hash.
+    Enable {
+        plugin: String,
+        #[arg(long, value_enum)]
+        kind: Option<worker::Kind>,
+        #[arg(long)]
+        approve: Option<String>,
+    },
+    /// Stop all commands, events or theme contributions from this installed pack.
+    Disable {
+        plugin: String,
+        #[arg(long, value_enum)]
+        kind: Option<worker::Kind>,
+    },
     List,
     Install {
         #[arg(long)]
@@ -170,10 +255,15 @@ enum ThemeAction {
 #[derive(Subcommand)]
 enum ProjectAction {
     List,
+    /// Organize registered checkouts or import repositories from a local folder.
+    #[command(subcommand)]
+    Group(groups::Action),
 }
 
 #[derive(Subcommand)]
 enum AgentCommand {
+    /// Run the selected installed native launcher with --version.
+    Version { agent: String },
     /// List supported agents with a native executable on PATH.
     Installed,
     /// Start an installed agent on the caller's terminal.
@@ -189,10 +279,43 @@ enum AgentCommand {
 
 #[derive(Subcommand)]
 enum Repo {
+    /// Manage per-repository base refs and named sparse checkout directory selections.
+    Settings(repo_settings::Options),
+    /// Set the catalog order. Supply every registered project once.
+    Reorder {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
     /// Import local project paths and names from an upstream repo list JSON export.
     Import {
         #[arg(long)]
         file: PathBuf,
+    },
+    /// Create and register a new Git repository (with an initial commit) or an ordinary folder.
+    Create {
+        #[arg(long)]
+        path: PathBuf,
+        #[arg(long, value_enum, default_value = "git")]
+        kind: Kind,
+    },
+    /// Clone a local, HTTPS or SSH repository into a new directory and register it.
+    Clone {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        path: PathBuf,
+    },
+    /// Check a proposed destination without creating a directory.
+    CheckTarget {
+        #[arg(long)]
+        path: PathBuf,
+    },
+    /// Rename a registered project in the shared catalog.
+    Rename {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long)]
+        name: String,
     },
     /// Register a Git checkout or ordinary folder.
     Add {
@@ -222,6 +345,54 @@ enum Kind {
 
 #[derive(Subcommand)]
 enum Worktree {
+    /// Show explicit parent-child links for a registered project.
+    Lineage {
+        #[arg(long)]
+        repo: PathBuf,
+    },
+    /// Set or clear the parent of a linked worktree in the same project.
+    SetParent {
+        #[arg(long)]
+        worktree: PathBuf,
+        #[arg(long, conflicts_with = "clear", required_unless_present = "clear")]
+        parent: Option<PathBuf>,
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Inspect the current checkout, uncommitted files and dependent worktrees before removal.
+    PreviewRemoval {
+        #[arg(long)]
+        worktree: PathBuf,
+    },
+    /// Remove a clean linked checkout with the exact reviewed HEAD, retaining its Git branch.
+    Remove {
+        #[arg(long)]
+        worktree: PathBuf,
+        #[arg(long)]
+        expect_head: String,
+    },
+    /// Show or edit the local workspace label, notes, status, ordering and sidebar flags.
+    Metadata {
+        #[arg(long, default_value = "active")]
+        worktree: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        comment: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        pinned: Option<bool>,
+        #[arg(long)]
+        unread: Option<bool>,
+        #[arg(long, allow_hyphen_values = true)]
+        order: Option<i64>,
+    },
+    /// Remember a workspace as the explicit "selected" target.
+    Activate {
+        #[arg(long)]
+        worktree: PathBuf,
+    },
     /// List workspaces. Optionally restrict to one registered project path.
     List {
         #[arg(long)]
@@ -252,6 +423,12 @@ enum Worktree {
         /// Registered project path. Defaults to the current workspace's project.
         #[arg(long)]
         repo: Option<PathBuf>,
+        /// Start from this local ref instead of the repository default.
+        #[arg(long)]
+        base: Option<String>,
+        /// Apply a named sparse directory selection to the new worktree.
+        #[arg(long)]
+        sparse_preset: Option<String>,
         /// New Git branch name.
         #[arg(long)]
         name: String,
@@ -259,6 +436,15 @@ enum Worktree {
         #[arg(long)]
         path: Option<PathBuf>,
     },
+}
+
+impl From<Kind> for ProjectKind {
+    fn from(kind: Kind) -> Self {
+        match kind {
+            Kind::Git => Self::Git,
+            Kind::Folder => Self::Folder,
+        }
+    }
 }
 
 fn print<T: Serialize>(
@@ -312,6 +498,9 @@ fn catalog(
 }
 
 fn resolve_workspace(store: &Store, selector: &Path) -> io::Result<(Project, Workspace)> {
+    if selector == Path::new("selected") {
+        return store.selected_workspace();
+    }
     let current = selector == Path::new("active") || selector == Path::new("current");
     let path = if current {
         canonical_path(&env::current_dir()?)?
@@ -399,6 +588,12 @@ fn run(cli: Cli) -> io::Result<i32> {
         orca_terminal::run_foreground(&resolve_workspace(&store, worktree)?.1.path, argv)
     };
     match cli.command {
+        Command::Artifact(options) => options.run(&store, cli.json)?,
+        Command::Reference(action) => references::run(&store, action, cli.json)?,
+        Command::Ports(opts) => opts.run(&store, cli.json)?,
+        Command::Cleanup(action) => cleanup::run(action, &store, cli.json)?,
+        Command::Doctor { worktree } => doctor::report(&store, worktree.as_deref(), cli.json)?,
+        Command::Agent(AgentCommand::Version { agent }) => doctor::agent_version(&agent, cli.json)?,
         Command::Account(action) => account::run(&store, action, cli.json)?,
         Command::Profile(ProfileAction::Import { file }) => {
             let data = store.import_profile(io::BufReader::new(std::fs::File::open(file)?))?;
@@ -414,6 +609,58 @@ fn run(cli: Cli) -> io::Result<i32> {
             print(cli.json, "import", &data, [summary])?;
         }
         Command::Environment(action) => match action {
+            EnvironmentAction::Show { name } => {
+                let env = store
+                    .environments()?
+                    .remove(&name)
+                    .ok_or_else(|| io::Error::other("Unknown environment"))?;
+                print(
+                    cli.json,
+                    "environment",
+                    &env,
+                    [format!(
+                        "{} via {} ({})",
+                        name,
+                        env.ssh.as_deref().unwrap_or("direct"),
+                        env.pairing_file.display()
+                    )],
+                )?;
+            }
+            EnvironmentAction::Edit {
+                name,
+                rename,
+                pairing_file,
+                ssh,
+                direct,
+            } => {
+                let mut entry = store
+                    .environments()?
+                    .remove(&name)
+                    .ok_or_else(|| io::Error::other("Unknown environment"))?;
+                let original = entry.clone();
+                if let Some(path) = pairing_file {
+                    let offer = orca_remote::Offer::read_file(&path).map_err(io::Error::other)?;
+                    if entry.host_key != offer.pinned_host_key() {
+                        return Err(io::Error::other(
+                            "The pairing file identifies a different host",
+                        ));
+                    }
+                    entry.pairing_file = path;
+                }
+                if let Some(alias) = ssh {
+                    if !orca_remote::ssh::valid_alias(&alias) {
+                        return Err(io::Error::other(
+                            "Expected an OpenSSH alias, user@host, or ssh://user@host:port",
+                        ));
+                    }
+                    entry.ssh = Some(alias);
+                } else if direct {
+                    entry.ssh = None;
+                }
+                let to = rename.as_deref().unwrap_or(&name);
+                store.edit_environment(&name, &original, to, entry)?;
+                print(cli.json, "updated", &to, [to])?;
+            }
             EnvironmentAction::List => {
                 let envs = store.environments()?;
                 print(cli.json, "environments", &envs, envs.keys())?;
@@ -427,7 +674,9 @@ fn run(cli: Cli) -> io::Result<i32> {
                     .as_deref()
                     .is_some_and(|s| !orca_remote::ssh::valid_alias(s))
                 {
-                    return Err(io::Error::other("Invalid SSH host alias"));
+                    return Err(io::Error::other(
+                        "Expected an OpenSSH alias, user@host, or ssh://user@host:port",
+                    ));
                 }
                 let host_key = orca_remote::Offer::read_file(&pairing_file)
                     .map_err(io::Error::other)?
@@ -481,8 +730,10 @@ fn run(cli: Cli) -> io::Result<i32> {
                 return Ok(if reply["ok"] == true { 0 } else { 1 });
             }
         },
+        Command::Review(r) => r.run(&store, cli.json)?,
         Command::Git(action) => action.run(&store, cli.json)?,
         Command::Gitlab(action) => action.run(&store, cli.json)?,
+        Command::Google(options) => options.run(cli.json)?,
         Command::Jira(options) => jira::run(&store, options, cli.json)?,
         Command::Linear { worktree, action } => linear::run(
             action,
@@ -497,7 +748,39 @@ fn run(cli: Cli) -> io::Result<i32> {
             }
             pull.run(&ws.path, cli.json)?;
         }
+        Command::Skills(command) => command.run(&store, cli.json)?,
         Command::Plugin(Plugin::Worker(action)) => worker::run(&store, action, cli.json)?,
+        Command::Plugin(Plugin::Status { plugin, kind }) => {
+            worker::status(&store, &plugin, kind, cli.json)?
+        }
+        Command::Plugin(Plugin::Refresh { plugin, approve }) => {
+            worker::refresh(&store, &plugin, approve.as_deref(), cli.json)?
+        }
+        Command::Plugin(Plugin::Logs {
+            plugin,
+            after,
+            clear,
+        }) => worker::owner_logs(&store, &plugin, after.as_deref(), clear, cli.json)?,
+        Command::Plugin(Plugin::Inspect { target, kind }) => {
+            worker::manage(&store, &target, kind, None, None, cli.json)?;
+        }
+        Command::Plugin(Plugin::Enable {
+            plugin,
+            kind,
+            approve,
+        }) => {
+            worker::manage(
+                &store,
+                &plugin,
+                kind,
+                Some(true),
+                approve.as_deref(),
+                cli.json,
+            )?;
+        }
+        Command::Plugin(Plugin::Disable { plugin, kind }) => {
+            worker::manage(&store, &plugin, kind, Some(false), None, cli.json)?;
+        }
         Command::Plugin(Plugin::Install { path }) => {
             let key = store.install_theme_pack(&path)?;
             print(cli.json, "plugin", &key, [&key])?;
@@ -507,13 +790,8 @@ fn run(cli: Cli) -> io::Result<i32> {
             print(cli.json, "removed", &plugin, [&plugin])?;
         }
         Command::Plugin(Plugin::List) => {
-            let appearance = store.appearance()?;
-            print(
-                cli.json,
-                "plugins",
-                &appearance.packs,
-                appearance.packs.keys(),
-            )?;
+            let packs = store.installed_theme_packs()?;
+            print(cli.json, "plugins", &packs, packs.keys())?;
         }
         Command::Theme(action) => {
             let appearance = match action {
@@ -595,6 +873,9 @@ fn run(cli: Cli) -> io::Result<i32> {
             return launch(&worktree, &available.argv(prompt.as_deref())?);
         }
         Command::Exec { worktree, argv } => return launch(&worktree, &argv),
+        Command::Project {
+            action: ProjectAction::Group(action),
+        } => groups::run(&store, action, cli.json)?,
         Command::Repo(Repo::List)
         | Command::Project {
             action: ProjectAction::List,
@@ -621,20 +902,105 @@ fn run(cli: Cli) -> io::Result<i32> {
             );
             print(cli.json, "import", &report, [summary])?;
         }
+        Command::Repo(Repo::Settings(settings)) => settings.run(&store, cli.json)?,
+        Command::Repo(Repo::Reorder { paths }) => {
+            let rows = store.reorder_projects(&paths)?;
+            print(
+                cli.json,
+                "repos",
+                &rows,
+                rows.iter().map(|p| p.path.display()),
+            )?;
+        }
+        Command::Repo(Repo::CheckTarget { path }) => {
+            let path = store.new_project_target(&path)?;
+            print(cli.json, "available", &path, [path.display()])?;
+        }
         Command::Repo(action) => {
             let project = match action {
-                Repo::Add { path, kind } => store.add_as(
-                    &path,
-                    match kind {
-                        Kind::Git => ProjectKind::Git,
-                        Kind::Folder => ProjectKind::Folder,
-                    },
-                )?,
+                Repo::Add { path, kind } => store.add_as(&path, kind.into())?,
+                Repo::Create { path, kind } => store.provision(&path, kind.into(), None)?,
+                Repo::Clone { url, path } => {
+                    store.provision(&path, ProjectKind::Git, Some(&url))?
+                }
+                Repo::Rename { repo, name } => store.rename_project(&repo, &name)?,
+                Repo::CheckTarget { .. } | Repo::Settings(_) | Repo::Reorder { .. } => {
+                    unreachable!()
+                }
                 Repo::Show { repo } => repo_at(&store, &repo)?,
                 Repo::Remove { repo } => store.remove(&repo)?,
                 Repo::List | Repo::Import { .. } => unreachable!(),
             };
             print(cli.json, "repo", &project, [project.path.display()])?;
+        }
+        Command::Worktree(Worktree::Metadata {
+            worktree,
+            name,
+            comment,
+            status,
+            pinned,
+            unread,
+            order,
+        }) => {
+            let (p, w) = resolve_workspace(&store, &worktree)?;
+            let patch = orca_workspace::workspace_meta::Patch {
+                name,
+                comment,
+                status,
+                pinned,
+                unread,
+                order,
+            };
+            let data = store.workspace_metadata(&p, &w, patch)?;
+            print(
+                cli.json,
+                "metadata",
+                &data,
+                [serde_json::to_string_pretty(&data)?],
+            )?;
+        }
+        Command::Worktree(Worktree::Lineage { repo }) => {
+            let rows = store.lineage(&store.get(&repo)?)?;
+            print(
+                cli.json,
+                "lineage",
+                &rows,
+                rows.iter()
+                    .map(|(c, p)| format!("{} <- {}", c.display(), p.display())),
+            )?;
+        }
+        Command::Worktree(Worktree::SetParent {
+            worktree, parent, ..
+        }) => {
+            let (p, w) = resolve_workspace(&store, &worktree)?;
+            let par = parent
+                .map(|path| resolve_workspace(&store, &path).map(|(_, w)| w.path))
+                .transpose()?;
+            store.set_parent(&p, &w.path, par.as_deref())?;
+            print(cli.json, "worktree", &w, [w.path.display()])?;
+        }
+        Command::Worktree(Worktree::PreviewRemoval { worktree }) => {
+            let (p, w) = resolve_workspace(&store, &worktree)?;
+            let plan = store.preview_removal(&p, &w.path)?;
+            print(
+                cli.json,
+                "removal",
+                &plan,
+                [serde_json::to_string_pretty(&plan)?],
+            )?;
+        }
+        Command::Worktree(Worktree::Remove {
+            worktree,
+            expect_head,
+        }) => {
+            let (p, w) = resolve_workspace(&store, &worktree)?;
+            let plan = store.remove_linked_worktree(&p, &w.path, &expect_head)?;
+            print(cli.json, "removed", &plan.workspace, [w.path.display()])?;
+        }
+        Command::Worktree(Worktree::Activate { worktree }) => {
+            let (p, w) = resolve_workspace(&store, &worktree)?;
+            store.select_workspace(&p, &w)?;
+            print(cli.json, "worktree", &w, [w.path.display()])?;
         }
         Command::Worktree(Worktree::List { repo, archived }) => {
             let rows = match repo {
@@ -663,18 +1029,38 @@ fn run(cli: Cli) -> io::Result<i32> {
             let workspace = match action {
                 Worktree::Current => resolve_workspace(&store, Path::new("active"))?.1,
                 Worktree::Show { worktree } => resolve_workspace(&store, &worktree)?.1,
-                Worktree::Create { repo, name, path } => {
+                Worktree::Create {
+                    repo,
+                    name,
+                    path,
+                    base,
+                    sparse_preset,
+                } => {
                     let project = match repo {
                         Some(path) => repo_at(&store, &path)?,
                         None => resolve_workspace(&store, Path::new("active"))?.0,
                     };
-                    let worktree = store.create_worktree(&project, &name, path.as_deref())?;
+                    let worktree = store.create_worktree_with(
+                        &project,
+                        &name,
+                        path.as_deref(),
+                        base.as_deref(),
+                        sparse_preset.as_deref(),
+                    )?;
                     if let Err(e) = worker::workspace_created(&store, &project, &worktree) {
                         eprintln!("ruca: worktree created, plugin event delivery failed: {e}");
                     }
                     worktree
                 }
-                Worktree::List { .. } | Worktree::Archive { .. } | Worktree::Restore { .. } => {
+                Worktree::Metadata { .. }
+                | Worktree::Lineage { .. }
+                | Worktree::SetParent { .. }
+                | Worktree::Remove { .. }
+                | Worktree::PreviewRemoval { .. }
+                | Worktree::Activate { .. }
+                | Worktree::List { .. }
+                | Worktree::Archive { .. }
+                | Worktree::Restore { .. } => {
                     unreachable!()
                 }
             };

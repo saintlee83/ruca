@@ -79,6 +79,44 @@ fn worktree_matches(
     }
 }
 
+fn reference_workspace(
+    store: &Store,
+    selector: &str,
+    cwd: Option<&str>,
+) -> Result<(Project, Workspace, bool), Fault> {
+    let mut matches = Vec::new();
+    for p in store.list().map_err(|_| IO)? {
+        if !p.path.try_exists().map_err(|_| IO)? {
+            continue;
+        }
+        let (active, archived) = store.partition_workspaces(&p).map_err(|_| IO)?;
+        for (w, hidden) in active
+            .into_iter()
+            .map(|w| (w, false))
+            .chain(archived.into_iter().map(|w| (w, true)))
+        {
+            let current = matches!(selector, "active" | "current");
+            if (current && cwd.is_some_and(|c| Path::new(c).starts_with(&w.path)))
+                || (!current && worktree_matches(&p, &repo_id(&p), &w, selector, true))
+            {
+                matches.push((p.clone(), w, hidden));
+            }
+        }
+    }
+    if matches!(selector, "active" | "current") {
+        matches.sort_by_key(|(_, w, _)| std::cmp::Reverse(w.path.components().count()));
+        if let Some((_, first, _)) = matches.first() {
+            let depth = first.path.components().count();
+            matches.retain(|(_, w, _)| w.path.components().count() == depth);
+        }
+    }
+    match matches.len() {
+        0 => Err(("selector_not_found", "No matching workspace")),
+        1 => Ok(matches.pop().unwrap()),
+        _ => Err(("selector_ambiguous", "Multiple matching workspaces")),
+    }
+}
+
 pub(super) fn query(
     store: &Store,
     runtime: &str,
@@ -148,6 +186,115 @@ pub(super) fn query(
                 "setups"
             };
             Ok(json!({(key):rows}))
+        }
+        "reference.list" => {
+            let selector = p.get("worktree").and_then(Value::as_str).ok_or(INVALID)?;
+            let (project, w, archived) =
+                reference_workspace(store, selector, p.get("cwd").and_then(Value::as_str))?;
+            let repo = repo_id(&project);
+            let mut row = worktree_row(&repo, &project, &w);
+            row["repo"] = json!(repo);
+            row["name"] = json!(worktree_name(&project, &w));
+            row["kind"] = json!(if project.kind == ProjectKind::Git {
+                "worktree"
+            } else {
+                "folder"
+            });
+            row["isArchived"] = json!(archived);
+            let items = store.references(&project.path, &w.path).map_err(|_| IO)?;
+            let rows: Vec<_> = items
+                .into_iter()
+                .map(|i| {
+                    let mut v = json!(i);
+                    v["selected"] = json!(false);
+                    v
+                })
+                .collect();
+            Ok(json!({"worktree":row,"references":rows}))
+        }
+        "reference.find" => {
+            let query = p.get("query").and_then(Value::as_str).ok_or(INVALID)?;
+            let string = |key| p.get(key).map(|v| v.as_str().ok_or(INVALID)).transpose();
+            let (worktree, repo) = (string("worktree")?, string("repo")?);
+            if repo.is_some() && worktree.is_some() {
+                return Err(INVALID);
+            }
+            let project = if let Some(selector) = repo {
+                let rows = store.list().map_err(|_| IO)?;
+                let mut m = rows.into_iter().filter(|p| repo_matches(p, selector));
+                let project = m
+                    .next()
+                    .ok_or(("selector_not_found", "No matching project"))?;
+                if m.next().is_some() {
+                    return Err(("selector_ambiguous", "Multiple matching projects"));
+                }
+                Some(project.path)
+            } else {
+                None
+            };
+            let ws = worktree
+                .map(|s| {
+                    reference_workspace(store, s, p.get("cwd").and_then(Value::as_str))
+                        .map(|(_, w, _)| w.path)
+                })
+                .transpose()?;
+            let archived = p
+                .get("includeArchived")
+                .map(|v| v.as_bool().ok_or(INVALID))
+                .transpose()?
+                .unwrap_or(false);
+            let limit = p
+                .get("limit")
+                .map(|v| {
+                    v.as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .ok_or(INVALID)
+                })
+                .transpose()?
+                .unwrap_or(50);
+            let (hits, truncated) = store
+                .find_references(query, project.as_deref(), ws.as_deref(), archived, limit)
+                .map_err(|e| match e.kind() {
+                    std::io::ErrorKind::InvalidInput => INVALID,
+                    std::io::ErrorKind::FileTooLarge => (
+                        "result_too_large",
+                        "Reduce the workspace limit or narrow the search",
+                    ),
+                    _ => IO,
+                })?;
+            let mut matches = Vec::with_capacity(hits.len());
+            let mut bytes = 0;
+            for hit in hits {
+                let repo = repo_id(&hit.repo);
+                let entry = json!({
+                    "reference": hit.reference,
+                    "workspace": {
+                        "id": format!("{repo}::{}",hit.workspace.path.display()),
+                        "name":worktree_name(&hit.repo,&hit.workspace),"repo":repo,
+                        "kind":if hit.repo.kind==ProjectKind::Git{"worktree"}else{"folder"},
+                        "archived":hit.archived,"hostId":"local"
+                    },
+                    "agents":[]
+                });
+                bytes += serde_json::to_vec(&entry).map_err(|_| IO)?.len();
+                if bytes > 1024 * 1024 {
+                    return Err((
+                        "result_too_large",
+                        "Reduce the workspace limit or narrow the search",
+                    ));
+                }
+                matches.push(entry);
+            }
+            let mut scope = json!({"source":"stored-metadata","includeArchived":archived});
+            if let Some(s) = worktree {
+                scope["worktree"] = json!(s);
+            }
+            if let Some(s) = repo {
+                scope["repo"] = json!(s);
+            }
+            Ok(
+                json!({"kind":"reference_matches","query":query,"scope":scope,"truncated":truncated,"matches":matches}),
+            )
         }
         "repo.show" => {
             let selector = p
