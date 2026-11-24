@@ -931,6 +931,18 @@ The `ssh.updateTarget` request preserves the registration ID, label, runtime cre
 
 An identical move can be retried after a lost reply or restart with the same approval. An intervening local edit, removal and re-registration, or changed credential requires fresh owner authorization. Up to eight explicit moves are supported. Address changes use the dedicated `ssh.updateTarget.approvedAddress.v1` capability. Label edits have their own grant. The request permits the same fixed editable address fields as registration, with `allowRemoteCliControl` omitted or false. It cannot replace credentials, issue commands, change labels or select an unapproved destination. [Pinned Orca SSH update contract](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/rpc/methods/ssh/ssh.ts)
 
+## Show other connected desktops
+
+Start the host with `--share-peer-desktops`. A desktop declares its installation ID on a long-lived runtime connection. Multiple connections from the same installation appear once. The host keeps its name visible for 60 seconds after its last connection closes.
+
+```sh
+ruca-host --pairing-file /private/build.link --peer-desktop-label office-01 "Office"
+ruca-remote --environment build declare-client office-01
+ruca-remote --environment build peer-desktops --client-instance-id laptop-02
+```
+
+The declaration command prints an acknowledgement and stays connected until Ctrl-C. The query returns names and omits the supplied installation ID. Owners may set labels with `--peer-desktop-label ID LABEL`, which also enables presence. Other installations appear as `another ruca`.
+
 ## Share GitHub issue types
 
 Start the paired host with `--share-github-issue-types /projects/example` for each registered primary Git checkout. The approved direct origin must match the GitHub instance selected for its account. Runtime credentials can use the repository slug to list up to 50 visible types through a direct or saved SSH environment.

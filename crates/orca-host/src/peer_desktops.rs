@@ -82,6 +82,9 @@ impl Session<'_> {
         struct Input {
             client_instance_id: Option<String>,
         }
+        if params.get("clientInstanceId").is_some_and(Value::is_null) {
+            return Err(INVALID);
+        }
         let raw = serde_json::from_value::<Input>(params)
             .map_err(|_| INVALID)?
             .client_instance_id;
@@ -120,8 +123,20 @@ impl Session<'_> {
             return Ok(json!({}));
         }
         let omit = raw.as_ref().or(self.installation.as_ref());
-        let peers=clients.iter().filter(|(id,c)|Some(*id)!=omit && !(self.installation.as_ref()==Some(*id) && c.sockets==1))
-            .map(|(id,_)| json!({"name":self.registry.labels.get(id).map_or("another ruca",String::as_str)})).collect::<Vec<_>>();
+        let peers = clients
+            .iter()
+            .filter(|(id, state)| {
+                Some(*id) != omit && (self.installation.as_ref() != Some(*id) || state.sockets > 1)
+            })
+            .map(|(id, _)| {
+                let name = self
+                    .registry
+                    .labels
+                    .get(id)
+                    .map_or("another ruca", String::as_str);
+                json!({"name": name})
+            })
+            .collect::<Vec<_>>();
         Ok(json!({"peers":peers}))
     }
 }
@@ -173,6 +188,10 @@ mod tests {
         drop(returning);
         Registry::sweep(&mut reg.clients.lock().unwrap(), Instant::now() + GRACE);
         assert_eq!(list(&mut b), json!([]));
+        assert!(
+            b.query("host.peerDesktops", json!({"clientInstanceId":null}))
+                .is_err()
+        );
         assert!(
             b.query("host.declareClient", json!({"clientInstanceId":"bad"}))
                 .is_err()
