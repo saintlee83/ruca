@@ -164,11 +164,11 @@ pub(super) fn detailed(
             .is_some_and(|id| !blocked.contains(&id) && !search.protected.contains(&id))
     };
     let can_see = |name: &str| visible(&pin.share.path, name, nested, &blocked, &search.protected);
-    let read = |name: &str| {
+    let read = |name: &str, remaining: usize| {
         if let Some(share) = share
             && can_see(name)
         {
-            lines::working(&share.root, name, &allowed)
+            lines::working(&share.root, name, remaining, &allowed)
         } else {
             lines::Input::Unavailable
         }

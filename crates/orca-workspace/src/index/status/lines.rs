@@ -33,8 +33,13 @@ impl Input {
 }
 /// Inspect one literal file anchored to a directory handle, skipping linked prefixes, nested
 /// repositories, special files and aliases into a protected directory. Never follows the leaf.
-pub fn working(root: &Dir, path: &str, allowed: &dyn Fn(&Dir) -> bool) -> Input {
-    fn read(root: &Dir, path: &Path, allowed: &dyn Fn(&Dir) -> bool) -> io::Result<Input> {
+pub fn working(root: &Dir, path: &str, remaining: usize, allowed: &dyn Fn(&Dir) -> bool) -> Input {
+    fn read(
+        root: &Dir,
+        path: &Path,
+        remaining: usize,
+        allowed: &dyn Fn(&Dir) -> bool,
+    ) -> io::Result<Input> {
         let parts = local_files::components(path)?;
         let (leaf, parents) = parts
             .split_last()
@@ -56,11 +61,14 @@ pub fn working(root: &Dir, path: &str, allowed: &dyn Fn(&Dir) -> bool) -> Input 
         if m.len() > FILE_LIMIT as u64 {
             return Ok(Input::Large);
         }
+        if m.len() > remaining as u64 {
+            return Ok(Input::Unavailable);
+        }
         Ok(Input::Bytes(
             local_files::small_file(&dir, leaf, m.len())?.into(),
         ))
     }
-    match read(root, Path::new(path), allowed) {
+    match read(root, Path::new(path), remaining, allowed) {
         Ok(v) => v,
         Err(e) if e.kind() == io::ErrorKind::NotFound => Input::Missing,
         Err(_) => Input::Unavailable,
@@ -125,7 +133,7 @@ impl Cache {
 }
 struct Inputs<'a> {
     repo: &'a Repository,
-    read: &'a dyn Fn(&str) -> Input,
+    read: &'a dyn Fn(&str, usize) -> Input,
     cache: Option<&'a Cache>,
     files: BTreeMap<String, Input>,
     objects: BTreeMap<Oid, Input>,
@@ -149,7 +157,7 @@ impl Inputs<'_> {
         if self.remaining == 0 || Instant::now() >= self.deadline {
             return Input::Unavailable;
         }
-        let v = self.accept((self.read)(name));
+        let v = self.accept((self.read)(name, self.remaining));
         self.files.insert(name.into(), v.clone());
         v
     }
@@ -351,7 +359,7 @@ pub fn report(
     repo: &Repository,
     opt: Options<'_>,
     visible: &dyn Fn(&str) -> bool,
-    read: &dyn Fn(&str) -> Input,
+    read: &dyn Fn(&str, usize) -> Input,
     cache: Option<&Cache>,
 ) -> io::Result<Value> {
     if opt.base.is_some_and(|b| !valid_base(b)) {
@@ -695,7 +703,7 @@ pub fn owner(store: &Store, worktree: &Path, measure: bool, opt: Options<'_>) ->
         &repo,
         opt,
         &visible,
-        &|name| working(&root, name, &allowed),
+        &|name, remaining| working(&root, name, remaining, &allowed),
         None,
     )
 }
@@ -715,11 +723,15 @@ mod tests {
         writer.write()?;
         std::fs::write(tmp.path().join("doc"), b"working\n")?;
         let dir = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
-        let read = |name: &str| {
+        assert!(matches!(
+            working(&dir, "doc", 2, &|_| true),
+            Input::Unavailable
+        ));
+        let read = |name: &str, remaining: usize| {
             let mut writer = repo.index().unwrap();
             writer.add_path(Path::new("doc")).unwrap();
             writer.write().unwrap();
-            working(&dir, name, &|_| true)
+            working(&dir, name, remaining, &|_| true)
         };
         let result = report(
             &repo,
