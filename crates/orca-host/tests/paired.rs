@@ -1689,3 +1689,73 @@ mod history_usage;
 
 #[path = "paired/restore_file.rs"]
 mod restore_file;
+
+#[tokio::test]
+async fn peer_desktop_presence_is_deduplicated_and_requires_an_authenticated_grant() -> Result<()> {
+    use peer::Peer;
+    use serde_json::json;
+    let tmp = tempdir()?;
+    let link = tmp.path().join("desktop.link");
+    let mobile = tmp.path().join("mobile.link");
+    let mut host = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    host.args(["--peer-desktop-label", "machine_A", "Office"]);
+    let _host = start_command(host, tmp.path(), "127.0.0.1:0", &link, Some(&mobile), &[])?;
+    let mut a = Peer::open(&link).await?;
+    let mut a2 = Peer::open(&link).await?;
+    let mut b = Peer::open(&link).await?;
+    for peer in [&mut a, &mut a2] {
+        assert_eq!(
+            peer.call(
+                "host.declareClient",
+                json!({"clientInstanceId":"machine_A"})
+            )
+            .await?["result"],
+            json!({})
+        );
+    }
+    assert_eq!(
+        b.call("host.peerDesktops", json!({})).await?["result"],
+        json!({"peers":[{"name":"Office"}]})
+    );
+    assert_eq!(
+        a.call("host.peerDesktops", json!({})).await?["result"],
+        json!({"peers":[]})
+    );
+    drop(a);
+    drop(a2);
+    assert_eq!(
+        b.call("host.peerDesktops", json!({"clientInstanceId":"machine_A"}))
+            .await?["result"]["peers"],
+        json!([])
+    );
+    assert_eq!(
+        b.call("host.peerDesktops", json!({})).await?["result"]["peers"],
+        json!([{"name":"Office"}])
+    );
+    let off = tmp.path().join("off.link");
+    let _closed = start(tmp.path(), "127.0.0.1:0", &off, None, false, &[])?;
+    let mut closed = Peer::open(&off).await?;
+    assert_eq!(
+        closed
+            .call(
+                "host.declareClient",
+                json!({"clientInstanceId":"machine_B"})
+            )
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        closed.call("host.peerDesktops", json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    let mut phone = Peer::authenticate(
+        orca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    assert_eq!(
+        phone.call("host.peerDesktops", json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}
