@@ -65,6 +65,9 @@ async fn paired_github_details_require_the_same_registration_origin_and_account(
         query(&link, &foreign.runtime_id(), None).await?["error"]["code"],
         "permission_denied"
     );
+    let fallback=super::search_refs::wire_method(&link,json!([]),"github.prCheckDetails",json!({"repo":select,"prRepo":{"owner":"owner","repo":"project","host":null},"checkName":"","url":""})).await?;
+    assert_eq!(fallback["result"]["name"], "Check");
+    assert_eq!(fallback["result"]["detailsUrl"], Value::Null);
     let forged = super::search_refs::wire_method(
         &mobile,
         json!(["caller.orca-cli.v1"]),

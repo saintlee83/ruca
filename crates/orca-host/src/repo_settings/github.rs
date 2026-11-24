@@ -75,13 +75,19 @@ impl CheckGrants {
             return Err(DENIED);
         }
         if let Some(target) = params.get("prRepo").filter(|v| !v.is_null()) {
-            let owner = target["owner"].as_str().ok_or(INVALID)?;
-            let repo = target["repo"].as_str().ok_or(INVALID)?;
+            let owner = target["owner"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or(INVALID)?;
+            let repo = target["repo"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or(INVALID)?;
             if !format!("{owner}/{repo}").eq_ignore_ascii_case(pinned.slug())
-                || target.get("host").is_some_and(|v| {
-                    !v.as_str()
-                        .is_some_and(|h| h.eq_ignore_ascii_case("github.com"))
-                })
+                || target["host"]
+                    .as_str()
+                    .filter(|h| !h.is_empty())
+                    .is_some_and(|h| !h.eq_ignore_ascii_case("github.com"))
             {
                 return Err(DENIED);
             }
@@ -101,6 +107,7 @@ impl CheckGrants {
         let optional = |k: &str, max: usize| {
             params[k]
                 .as_str()
+                .filter(|s| !s.is_empty())
                 .map(|s| if s.len() <= max { Ok(s) } else { Err(INVALID) })
                 .transpose()
         };
