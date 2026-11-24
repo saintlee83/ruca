@@ -122,6 +122,15 @@ enum Action {
 
 #[derive(Subcommand)]
 enum ChatAction {
+    /// Extract issue and review URLs from one completed agent answer.
+    References {
+        id: Uuid,
+        #[arg(long)]
+        turn: u64,
+        /// Attach the recognized links and their agent origin to this chat's registered worktree.
+        #[arg(long)]
+        attach: bool,
+    },
     /// Show or edit this conversation's persistent model and goal while it is idle.
     Options {
         id: Uuid,
@@ -254,6 +263,10 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
             chats.create_with_account(&cwd, provider, account.as_deref())?
         ),
         ChatAction::List => println!("{}", serde_json::to_string_pretty(&chats.list()?)?),
+        ChatAction::References { id, turn, attach } => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.turn_references(id, turn, attach)?)?
+        ),
         ChatAction::History { id, before, limit } => println!(
             "{}",
             serde_json::to_string_pretty(&chats.history(id, before, limit)?)?

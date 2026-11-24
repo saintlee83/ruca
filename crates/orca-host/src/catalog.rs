@@ -178,6 +178,7 @@ pub(super) fn query(
     runtime: &str,
     method: &str,
     params: Value,
+    include_origins: bool,
 ) -> Result<Value, Fault> {
     let p = params.as_object().ok_or(INVALID)?;
     match method {
@@ -332,7 +333,10 @@ pub(super) fn query(
             let items = store.references(&project.path, &w.path).map_err(|_| IO)?;
             let rows: Vec<_> = items
                 .into_iter()
-                .map(|i| {
+                .map(|mut i| {
+                    if !include_origins {
+                        i.origins.clear();
+                    }
                     let mut v = json!(i);
                     v["selected"] = json!(i.selected);
                     v
@@ -392,7 +396,13 @@ pub(super) fn query(
                 })?;
             let mut matches = Vec::with_capacity(hits.len());
             let mut bytes = 0;
-            for hit in hits {
+            for mut hit in hits {
+                if !include_origins {
+                    hit.reference.origins.clear();
+                }
+                let agents: Vec<_> = hit.reference.origins.iter().map(|o| json!({
+                    "linked":true, "agent":o.agent, "sessionId":o.session_id, "liveness":"unverifiable"
+                })).collect();
                 let repo = repo_id(&hit.repo);
                 let entry = json!({
                     "reference": hit.reference,
@@ -402,7 +412,7 @@ pub(super) fn query(
                         "kind":if hit.repo.kind==ProjectKind::Git{"worktree"}else{"folder"},
                         "archived":hit.archived,"hostId":"local"
                     },
-                    "agents":[]
+                    "agents":agents
                 });
                 bytes += serde_json::to_vec(&entry).map_err(|_| IO)?.len();
                 if bytes > 1024 * 1024 {

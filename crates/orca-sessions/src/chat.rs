@@ -16,6 +16,7 @@ pub mod memory;
 mod opencode;
 pub mod options;
 pub mod queued;
+mod references;
 pub mod runs;
 pub mod schedule;
 pub mod vault;

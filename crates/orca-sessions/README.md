@@ -54,6 +54,8 @@ OpenCode 2.x는 `--provider opencode`로 선택합니다. Rust 채팅과 봇은 
 `chat import`는 지정한 파일에서 대화 하나를 읽고 로컬 대화 ID를 출력합니다. `--cwd`는 가져온 대화를 표시할 작업공간이며 기본값은 현재 디렉터리입니다.
 
 ```sh
+ruca-session chat references "$CHAT" --turn 12
+ruca-session chat references "$CHAT" --turn 12 --attach
 ruca-session chat import rollout.jsonl --provider codex --cwd .
 ruca-session chat import claude-session.jsonl --provider claude
 ruca-session chat import gemini-session.jsonl --provider gemini
@@ -426,3 +428,5 @@ Choose a vision-capable provider model. For file-based adapters, Ruca creates UU
 Save text with `ruca-session chat queue add CHAT --prompt "…"`. The reply includes an ID and revision. Use `queue list CHAT`, `queue edit CHAT ID --revision N --prompt "…"` and `queue remove CHAT ID --revision N` while it is pending. `queue send CHAT ID --revision N` starts the reviewed revision when the chat is idle. If the chat is busy the message stays pending. Retrying a successful send returns the same turn number.
 
 Set a model and goal with `ruca-session chat options CHAT --model MODEL --goal "Preserve compatibility"`. Codex and Claude receive the model at launch and on resume. The provider receives the goal with each prompt. Run `chat options CHAT` to inspect the saved values or use `--clear-model` and `--clear-goal` to reset them while the conversation is idle.
+
+An explicit `chat references` request extracts canonical issue and review URLs from one completed or imported assistant answer (up to 1 MiB). Add `--attach` to save the URLs and originating conversation in its exact, registered active workspace. Repeating a request deduplicates by canonical URL and chat identity.

@@ -2,6 +2,16 @@ use crate::{Project, Store, Workspace, invalid, project_index, workspaces};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, io, path::Path};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Origin {
+    pub kind: String,
+    pub tab_id: String,
+    pub agent: String,
+    pub session_id: Uuid,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +30,8 @@ pub struct Reference {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub selected: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub origins: Vec<Origin>,
 }
 fn issue_key(s: &str) -> Option<String> {
     let (prefix, num) = s.split_once('-')?;
@@ -160,6 +172,7 @@ impl Reference {
             url: u.to_string(),
             key,
             selected: false,
+            origins: Vec::new(),
         })
     }
 }
@@ -203,6 +216,65 @@ pub enum Edit {
 }
 
 impl Store {
+    /// Record only recognized links from a completed local conversation in its exact registered checkout.
+    pub fn observe_chat_references(
+        &self,
+        cwd: &Path,
+        session: Uuid,
+        agent: &str,
+        observed: &[Reference],
+    ) -> io::Result<()> {
+        let path = crate::canonical_path(cwd)?;
+        if !matches!(agent, "codex" | "claude" | "opencode" | "gemini") || observed.len() > 256 {
+            return Err(invalid("Unsupported agent or too many references"));
+        }
+        let origin = Origin {
+            kind: "observed".into(),
+            tab_id: format!("structured-agent-session-{session}"),
+            agent: agent.into(),
+            session_id: session,
+        };
+        self.change_catalog(|c| {
+            let mut owners = c
+                .projects
+                .iter()
+                .filter(|p| workspaces(p).is_ok_and(|rows| rows.iter().any(|w| w.path == path)));
+            let owner = owners
+                .next()
+                .ok_or_else(|| invalid("The chat directory must be a registered workspace root"))?;
+            if owners.next().is_some()
+                || c.archived
+                    .get(&owner.path)
+                    .is_some_and(|set| set.contains(&path))
+            {
+                return Err(invalid("Choose a uniquely registered active workspace"));
+            }
+            let items = c
+                .references
+                .entry(owner.path.clone())
+                .or_default()
+                .entry(path.clone())
+                .or_default();
+            for input in observed {
+                let item = Reference::parse(&input.url)?;
+                let row = match items.iter().position(|r| r.key == item.key) {
+                    Some(index) => &mut items[index],
+                    None if items.len() < 256 => {
+                        items.push(item);
+                        items.last_mut().unwrap()
+                    }
+                    None => return Err(invalid("A workspace can store up to 256 references")),
+                };
+                if !row.origins.contains(&origin) {
+                    if row.origins.len() >= 128 {
+                        return Err(invalid("A reference can store up to 128 origins"));
+                    }
+                    row.origins.push(origin.clone());
+                }
+            }
+            Ok(())
+        })
+    }
     pub fn edit_reference(
         &self,
         project: &Project,

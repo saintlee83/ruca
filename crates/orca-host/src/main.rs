@@ -80,6 +80,9 @@ struct Args {
     /// Allow runtime clients to query issue and review links attached to registered worktrees.
     #[arg(long)]
     share_references: bool,
+    /// Include observed chat IDs and provider names with shared workspace references.
+    #[arg(long, requires = "share_references")]
+    share_reference_origins: bool,
     /// Allow runtime clients to connect this saved, pinned SSH environment. May be repeated.
     #[arg(long, value_name = "NAME")]
     connect_ssh_target: Vec<String>,
@@ -279,6 +282,7 @@ struct Host {
     share_automatic_work: bool,
     allow_resume_automatic_work: bool,
     share_references: bool,
+    share_reference_origins: bool,
     files: shares::Shares,
     artifacts: shares::Shares,
     binary_files: shares::Shares,
@@ -1059,7 +1063,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 {
                     return Err(shares::DENIED);
                 }
-                let mut result = catalog::query(&worker.store, &worker.id, &method, params)?;
+                let mut result = catalog::query(
+                    &worker.store,
+                    &worker.id,
+                    &method,
+                    params,
+                    worker.share_reference_origins,
+                )?;
                 if matches!(
                     method.as_str(),
                     "ssh.listTargets" | "ssh.listTargetSummaries" | "ssh.listEditableTargets"
@@ -1445,6 +1455,7 @@ async fn serve_host(
         share_host_diagnostics: args.share_host_diagnostics,
         diagnostics,
         share_references: args.share_references,
+        share_reference_origins: args.share_reference_origins,
         persistent_identity: args.identity_file.is_some(),
         devices: Mutex::new(devices),
     });
