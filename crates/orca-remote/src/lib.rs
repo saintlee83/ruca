@@ -343,6 +343,11 @@ pub enum RuntimeRequest {
 }
 
 pub enum GitOperation {
+    AtRiskLocalFiles,
+    SubmoduleStatus {
+        path: String,
+        area: Option<String>,
+    },
     StageScope {
         scope: String,
     },
@@ -440,6 +445,14 @@ impl GitOperation {
                 git_index_method(&mut p, paths, "git.unstage", "git.bulkUnstage")
             }
             Self::MutationInFlight => "git.mutationInFlight",
+            Self::AtRiskLocalFiles => "git.atRiskLocalFiles",
+            Self::SubmoduleStatus { path, area } => {
+                p["submodulePath"] = path.into();
+                if let Some(area) = area {
+                    p["area"] = area.into();
+                }
+                "git.submoduleStatus"
+            }
             Self::ConflictOperation => "git.conflictOperation",
             Self::Status { ignored } => {
                 p["includeIgnored"] = ignored.into();

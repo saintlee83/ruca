@@ -331,6 +331,19 @@ enum Action {
         worktree: String,
     },
     /// Inspect the shared worktree's current conflict operation.
+    GitAtRiskLocalFiles {
+        #[arg(long)]
+        worktree: String,
+    },
+    /// Read working changes or the staged gitlink range in an approved initialized submodule.
+    GitSubmoduleStatus {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long, value_parser = ["staged","unstaged","untracked"])]
+        area: Option<String>,
+    },
     GitConflictOperation {
         #[arg(long)]
         worktree: String,
@@ -1163,6 +1176,18 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::GitMutationInFlight { worktree } => RuntimeRequest::Git {
             worktree,
             operation: GitOperation::MutationInFlight,
+        },
+        Action::GitAtRiskLocalFiles { worktree } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::AtRiskLocalFiles,
+        },
+        Action::GitSubmoduleStatus {
+            worktree,
+            path,
+            area,
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::SubmoduleStatus { path, area },
         },
         Action::GitConflictOperation { worktree } => RuntimeRequest::Git {
             worktree,

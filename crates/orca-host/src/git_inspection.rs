@@ -2,6 +2,7 @@
 mod compare;
 mod history;
 mod index_edit;
+mod local;
 mod objects;
 mod status;
 mod upstream;
@@ -38,6 +39,7 @@ pub(super) struct Pinned {
     common: Handle,
     objects: Handle,
     snapshots: std::sync::Mutex<VecDeque<Snapshot>>,
+    submodules: Vec<local::Submodule>,
 }
 pub(super) struct Grants(Vec<Pinned>);
 
@@ -107,6 +109,7 @@ impl Pinned {
             common: Handle::from_path(&common)?,
             objects: Handle::from_path(common.join("objects"))?,
             snapshots: Default::default(),
+            submodules: Vec::new(),
             share,
         };
         pin.repository().map_err(|_| {
@@ -179,6 +182,7 @@ impl Grants {
         method: &str,
         p: &Value,
         file_grants: [&Shares; 2],
+        search: &crate::files::SearchGrants,
     ) -> Answer {
         let selector = p["worktree"].as_str().ok_or(INVALID)?;
         let pin = self
@@ -189,6 +193,8 @@ impl Grants {
         let (_, nested) = pin.share.active(store)?;
         let repo = pin.repository()?;
         let result = match method {
+            "git.atRiskLocalFiles" => local::risk(store, pin, &repo, p, file_grants, search),
+            "git.submoduleStatus" => local::submodule(store, pin, &repo, p),
             "git.mutationInFlight" => {
                 let active = orca_workspace::index::activity::mutation_in_flight(
                     store.profile_dir(),

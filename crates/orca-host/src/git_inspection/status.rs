@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn visible(root: &Path, name: &str, nested: &[PathBuf], blocked: &[Handle]) -> bool {
+pub(super) fn visible(root: &Path, name: &str, nested: &[PathBuf], blocked: &[Handle]) -> bool {
     let Ok(relative) = path(name.trim_end_matches('/')) else {
         return false;
     };

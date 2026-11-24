@@ -1,0 +1,311 @@
+//! Worktree-local inspection. Submodule objects and main-checkout file comparisons have distinct grants.
+use super::{
+    Answer, BAD, DENIED, Grants, INVALID, MAX_ROWS, Pinned, compare, directory, head_id, identity,
+    local_odb, open, path, reject_link, status,
+};
+use crate::{
+    files::SearchGrants,
+    shares::{Fault, Shares},
+};
+use anyhow::{anyhow, ensure};
+use cap_fs_ext::DirExt;
+use git2::{ObjectType, Oid, Repository, StatusOptions};
+use orca_workspace::{Store, canonical_path, index::local_files::at_risk_entries};
+use same_file::Handle;
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub(super) fn risk(
+    store: &Store,
+    pin: &Pinned,
+    repo: &Repository,
+    p: &Value,
+    files: [&Shares; 2],
+    search: &SearchGrants,
+) -> Answer {
+    if p.as_object().is_none_or(|o| o.len() != 1) {
+        return Err(INVALID);
+    }
+    let approved = |path: &Path| {
+        files
+            .iter()
+            .flat_map(|g| &g.0)
+            .find(|s| s.path == path && search.allowed.contains(&s.id))
+            .ok_or(DENIED)
+    };
+    let work = approved(&pin.share.path)?;
+    let main = approved(&pin.share.project)?;
+    let blocked = || {
+        let mut roots = work.active(store)?.1;
+        if main.path != work.path {
+            roots.extend(main.active(store)?.1);
+        }
+        roots.sort();
+        roots.dedup();
+        roots
+            .iter()
+            .map(|p| identity(p))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let restricted = blocked()?;
+    let allowed = |dir: &cap_std::fs::Dir| {
+        let id = Handle::from_file(dir.try_clone()?.into_std_file())?;
+        Ok(!restricted.contains(&id) && !search.protected.contains(&id))
+    };
+    let mut options = StatusOptions::new();
+    options
+        .include_ignored(true)
+        .recurse_ignored_dirs(false)
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .exclude_submodules(true)
+        .update_index(false);
+    let statuses = repo.statuses(Some(&mut options)).map_err(|_| BAD)?;
+    let mut paths = Vec::new();
+    let mut complete = true;
+    for entry in statuses.iter().filter(|row| row.status().is_ignored()) {
+        if paths.len() >= 5000 {
+            complete = false;
+            break;
+        }
+        match entry.path() {
+            Ok(path) => paths.push(path.to_owned()),
+            Err(_) => complete = false,
+        }
+    }
+    let result = at_risk_entries(
+        &work.root,
+        (work.path != main.path).then_some(&main.root),
+        paths.iter().map(String::as_str),
+        complete,
+        &allowed,
+    )
+    .map_err(|_| BAD)?;
+    if blocked()? != restricted {
+        return Err(DENIED);
+    }
+    Ok(json!(result))
+}
+
+pub(super) struct Submodule {
+    relative: PathBuf,
+    work: Handle,
+    admin: Handle,
+    objects: Handle,
+}
+
+fn gitlinks(repo: &Repository, path: &Path) -> Result<(Option<Oid>, Option<Oid>), Fault> {
+    let index = repo
+        .index()
+        .map_err(|_| BAD)?
+        .get_path(path, 0)
+        .filter(|e| e.mode == 0o160000)
+        .map(|e| e.id);
+    let head = head_id(repo)?
+        .map(|oid| repo.find_commit(oid).and_then(|c| c.tree()))
+        .transpose()
+        .map_err(|_| BAD)?;
+    let committed = match head.as_ref().map(|t| t.get_path(path)) {
+        Some(Ok(e)) if e.kind() == Some(ObjectType::Commit) => Some(e.id()),
+        Some(Err(e)) if e.code() != git2::ErrorCode::NotFound => return Err(BAD),
+        _ => None,
+    };
+    if index.is_none() && committed.is_none() {
+        return Err(DENIED);
+    }
+    Ok((committed, index))
+}
+
+fn child(
+    parent: &Pinned,
+    rel: &Path,
+    nested: &[PathBuf],
+) -> Result<(Repository, Handle, Handle, Handle), Fault> {
+    let parent_repo = parent.repository()?;
+    gitlinks(&parent_repo, rel)?;
+    let blocked = nested
+        .iter()
+        .map(|p| identity(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut dir = parent.share.root.try_clone().map_err(|_| DENIED)?;
+    for part in rel {
+        dir = dir.open_dir_nofollow(part).map_err(|_| DENIED)?;
+        let id = Handle::from_file(dir.try_clone().map_err(|_| DENIED)?.into_std_file())
+            .map_err(|_| DENIED)?;
+        if blocked.contains(&id) {
+            return Err(DENIED);
+        }
+    }
+    let root = parent.share.path.join(rel);
+    if canonical_path(&root).map_err(|_| DENIED)? != root {
+        return Err(DENIED);
+    }
+    let marker = root.join(".git");
+    let meta = fs::symlink_metadata(&marker).map_err(|_| DENIED)?;
+    if !(meta.is_dir() || meta.is_file()) {
+        return Err(DENIED);
+    }
+    reject_link(&marker)?;
+    let repo = open(&root)?;
+    let work = directory(&root)?;
+    if directory(repo.workdir().ok_or(DENIED)?)? != work {
+        return Err(DENIED);
+    }
+    let admin_path = canonical_path(repo.path()).map_err(|_| DENIED)?;
+    if admin_path != repo.path()
+        || canonical_path(repo.commondir()).map_err(|_| DENIED)? != admin_path
+        || !(admin_path == marker
+            || [parent_repo.path(), parent_repo.commondir()]
+                .iter()
+                .any(|a| admin_path.starts_with(a.join("modules"))))
+    {
+        return Err(DENIED);
+    }
+    let admin = directory(&admin_path)?;
+    for name in [
+        "HEAD",
+        "index",
+        "config",
+        "config.worktree",
+        "commondir",
+        "gitdir",
+        "packed-refs",
+        "refs",
+    ] {
+        reject_link(&admin_path.join(name))?;
+    }
+    let objects = admin_path.join("objects");
+    let odb = directory(&objects)?;
+    local_odb(&objects)?;
+    Ok((repo, work, admin, odb))
+}
+
+impl Grants {
+    pub(super) fn allow_submodules(
+        &mut self,
+        store: &Store,
+        selected: &[PathBuf],
+        credentials: &[Option<&Path>],
+    ) -> anyhow::Result<()> {
+        for requested in selected {
+            let root = canonical_path(requested)?;
+            let parent = self
+                .0
+                .iter_mut()
+                .filter(|g| root != g.share.path && root.starts_with(&g.share.path))
+                .max_by_key(|g| g.share.path.components().count())
+                .ok_or_else(|| anyhow!("A submodule needs its registered --share-git parent"))?;
+            crate::files::validate_edits(std::slice::from_ref(&parent.share), store, credentials)?;
+            let relative = root.strip_prefix(&parent.share.path)?.to_path_buf();
+            let name = relative
+                .to_str()
+                .ok_or_else(|| anyhow!("Expected a UTF-8 submodule path"))?
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            ensure!(
+                !name.starts_with('-') && path(&name).is_ok(),
+                "Choose a literal submodule path"
+            );
+            let nested = parent
+                .share
+                .active(store)
+                .map_err(|_| anyhow!("Inactive submodule parent"))?
+                .1;
+            let (_, work, admin, objects) = child(parent, &relative, &nested).map_err(|_| {
+                anyhow!("Choose an initialized local gitlink with its own object database")
+            })?;
+            parent.submodules.push(Submodule {
+                relative,
+                work,
+                admin,
+                objects,
+            });
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn submodule(store: &Store, parent: &Pinned, repo: &Repository, p: &Value) -> Answer {
+    if p.as_object().is_none_or(|o| {
+        o.keys()
+            .any(|k| !matches!(k.as_str(), "worktree" | "submodulePath" | "area"))
+    }) {
+        return Err(INVALID);
+    }
+    let name = p["submodulePath"]
+        .as_str()
+        .filter(|s| !s.starts_with('-'))
+        .ok_or(INVALID)?;
+    let rel = path(name)?;
+    let staged = match p.get("area") {
+        None => false,
+        Some(v) if v == "staged" => true,
+        Some(v) if v == "unstaged" || v == "untracked" => false,
+        _ => return Err(INVALID),
+    };
+    let grant = parent
+        .submodules
+        .iter()
+        .find(|g| g.relative == rel)
+        .ok_or(DENIED)?;
+    let open_child = || {
+        let nested = parent.share.active(store)?.1;
+        let (r, w, a, o) = child(parent, rel, &nested)?;
+        if w != grant.work || a != grant.admin || o != grant.objects {
+            return Err(DENIED);
+        }
+        Ok((r, nested))
+    };
+    let (module, nested) = open_child()?;
+    let root = module.workdir().ok_or(DENIED)?;
+    let (committed, index) = gitlinks(repo, rel)?;
+    let (from, to) = if staged {
+        (committed, index)
+    } else {
+        (index.or(committed), head_id(&module)?)
+    };
+    let mut result = if staged {
+        json!({"entries":[],"conflictOperation":"unknown","didHitLimit":false,"statusLength":0})
+    } else {
+        status::status(&module, &json!({}), root, &nested)?
+    };
+    if let (Some(a), Some(b)) = (from, to)
+        && a != b
+    {
+        let blocked = nested
+            .iter()
+            .map(|p| identity(p))
+            .collect::<Result<Vec<_>, _>>()?;
+        let visible = |v: &Value| {
+            v.as_str()
+                .is_some_and(|s| status::visible(root, s, &nested, &blocked))
+        };
+        let mut range = compare::entries(&module, Some(a), b)?;
+        range.retain(|r| {
+            visible(&r["path"]) && (!r["oldPath"].is_string() || visible(&r["oldPath"]))
+        });
+        for entry in &mut range {
+            entry["area"] = "unstaged".into();
+        }
+        let original = result["entries"].as_array_mut().ok_or(BAD)?;
+        let covered = range
+            .iter()
+            .map(|r| r["path"].clone())
+            .collect::<HashSet<_>>();
+        original.retain(|r| !covered.contains(&r["path"]));
+        range.append(original);
+        let hit = result["didHitLimit"] == true || range.len() > MAX_ROWS;
+        result["statusLength"] = json!(range.len() + usize::from(result["didHitLimit"] == true));
+        range.truncate(MAX_ROWS);
+        result["entries"] = range.into();
+        result["didHitLimit"] = hit.into();
+    }
+    let (_, after) = open_child()?;
+    if nested != after || gitlinks(repo, rel)? != (committed, index) {
+        return Err(DENIED);
+    }
+    Ok(result)
+}

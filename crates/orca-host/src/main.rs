@@ -217,6 +217,9 @@ struct Args {
     /// Share worktree status and this entire repository's Git history with runtime clients.
     #[arg(long, value_name = "WORKTREE")]
     share_git: Vec<PathBuf>,
+    /// Allow status inspection of this exact initialized submodule under a --share-git parent.
+    #[arg(long)]
+    share_git_submodule: Vec<PathBuf>,
     /// Allow a runtime credential to stage or unstage named files in this registered Git worktree.
     #[arg(long, value_name = "WORKTREE")]
     edit_git_index: Vec<PathBuf>,
@@ -1031,6 +1034,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     "git.status"
                         | "git.mutationInFlight"
                         | "git.conflictOperation"
+                        | "git.atRiskLocalFiles"
+                        | "git.submoduleStatus"
                         | "git.upstreamStatus"
                         | "git.checkIgnored"
                         | "git.refs"
@@ -1051,6 +1056,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         &method,
                         &params,
                         [&worker.files, &worker.edits],
+                        &worker.search_grants,
                     );
                 }
                 if method == "worktree.detectedList" {
@@ -1680,7 +1686,7 @@ async fn serve_host(
     )?;
     let files = shares::Shares::open(&store, &args.share_files)?;
     let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;
-    let git = git_inspection::Grants::open(&store, &args.share_git)?;
+    let mut git = git_inspection::Grants::open(&store, &args.share_git)?;
     let edits = shares::Shares::open(&store, &args.edit_files)?;
     let uploads = shares::Shares::open(&store, &args.upload_files)?;
     let transfers = shares::Shares::open(&store, &args.transfer_files)?;
@@ -1690,6 +1696,7 @@ async fn serve_host(
     credentials.extend(pending_ssh.credentials().map(Some));
     credentials.extend(ssh_moves.credentials().map(Some));
     let credentials = credentials.as_slice();
+    git.allow_submodules(&store, &args.share_git_submodule, credentials)?;
     let watches = files::watch::Grants::open(&store, &args.watch_files, credentials)?;
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let page_probes = ports::page::Pages::open(

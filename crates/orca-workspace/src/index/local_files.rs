@@ -331,7 +331,7 @@ fn small_file(dir: &Dir, name: &str, size: u64) -> io::Result<Vec<u8>> {
     opts.nonblock(true);
     let f = dir.open_with(name, &opts)?;
     let m = f.metadata()?;
-    if !m.is_file() || link(&m) || m.len() != size {
+    if !m.is_file() || link(&m) || cap_fs_ext::MetadataExt::nlink(&m) != 1 || m.len() != size {
         return Err(io::Error::other("File changed during scan"));
     }
     let mut contents = Vec::new();
@@ -341,7 +341,13 @@ fn small_file(dir: &Dir, name: &str, size: u64) -> io::Result<Vec<u8>> {
     }
     Ok(contents)
 }
-fn at_risk(dir: &Dir, main: Option<&Dir>, name: &str, budget: &mut Budget) -> io::Result<bool> {
+fn at_risk(
+    dir: &Dir,
+    main: Option<&Dir>,
+    name: &str,
+    budget: &mut Budget,
+    allowed: &dyn Fn(&Dir) -> io::Result<bool>,
+) -> io::Result<bool> {
     budget.charge()?;
     let m = dir.symlink_metadata(name)?;
     if link(&m) || disposable(name, m.is_dir()) {
@@ -349,6 +355,9 @@ fn at_risk(dir: &Dir, main: Option<&Dir>, name: &str, budget: &mut Budget) -> io
     }
     if m.is_dir() {
         let child = real_dir(dir, name)?;
+        if !allowed(&child)? {
+            return Ok(false);
+        }
         if child_root(&child)? {
             return Err(invalid("Nested repository"));
         }
@@ -364,6 +373,11 @@ fn at_risk(dir: &Dir, main: Option<&Dir>, name: &str, budget: &mut Budget) -> io
             }
             Err(e) => return Err(e),
         };
+        if let Some(other) = &other
+            && (child_root(other)? || !allowed(other)?)
+        {
+            return Err(invalid("Main checkout directory is outside the scan"));
+        }
         for entry in child.entries()? {
             let entry = entry?;
             let n = entry.file_name();
@@ -372,6 +386,7 @@ fn at_risk(dir: &Dir, main: Option<&Dir>, name: &str, budget: &mut Budget) -> io
                 other.as_ref(),
                 n.to_str().ok_or_else(|| invalid("Non-UTF-8 name"))?,
                 budget,
+                allowed,
             )? {
                 return Ok(true);
             }
@@ -419,16 +434,31 @@ pub fn at_risk_files(worktree: &Path, main: Option<&Path>) -> io::Result<AtRisk>
     let main = main
         .map(|p| Dir::open_ambient_dir(p, cap_std::ambient_authority()))
         .transpose()?;
-    let mut complete = !rows.truncated;
+    let listing = rows.text.rsplit_once('\0').map_or("", |(s, _)| s);
+    at_risk_entries(
+        &root,
+        main.as_ref(),
+        listing.split('\0'),
+        !rows.truncated,
+        &|_| Ok(true),
+    )
+}
+
+/// Classify already enumerated ignored paths using pinned directories. Callers can exclude nested grants.
+pub fn at_risk_entries<'a>(
+    root: &Dir,
+    main: Option<&Dir>,
+    paths: impl IntoIterator<Item = &'a str>,
+    mut complete: bool,
+    allowed: &dyn Fn(&Dir) -> io::Result<bool>,
+) -> io::Result<AtRisk> {
     let mut found = Vec::new();
     let mut budget = Budget {
         entries: 1000,
         bytes: 32 * 1024 * 1024,
         end: Instant::now() + Duration::from_secs(8),
     };
-    // Only complete NUL-terminated records are paths, even if stdout hit its byte cap.
-    let listing = rows.text.rsplit_once('\0').map_or("", |(s, _)| s);
-    for (idx, path) in listing.split('\0').filter(|p| !p.is_empty()).enumerate() {
+    for (idx, path) in paths.into_iter().filter(|p| !p.is_empty()).enumerate() {
         if idx >= 5000 || budget.entries == 0 || Instant::now() >= budget.end {
             complete = false;
             break;
@@ -446,11 +476,11 @@ pub fn at_risk_files(worktree: &Path, main: Option<&Path>) -> io::Result<AtRisk>
         }
         let mut check = || -> io::Result<bool> {
             let mut dir = root.try_clone()?;
-            let mut counterpart = main.as_ref().map(Dir::try_clone).transpose()?;
+            let mut counterpart = main.map(Dir::try_clone).transpose()?;
             for p in parents {
                 dir = real_dir(&dir, p)?;
-                if child_root(&dir)? {
-                    return Err(invalid("Nested repository"));
+                if child_root(&dir)? || !allowed(&dir)? {
+                    return Ok(false);
                 }
                 counterpart = match counterpart.map(|d| real_dir(&d, p)).transpose() {
                     Ok(other) => other,
@@ -464,8 +494,13 @@ pub fn at_risk_files(worktree: &Path, main: Option<&Path>) -> io::Result<AtRisk>
                     }
                     Err(e) => return Err(e),
                 };
+                if let Some(other) = &counterpart
+                    && (child_root(other)? || !allowed(other)?)
+                {
+                    return Err(invalid("Main checkout directory is outside the scan"));
+                }
             }
-            at_risk(&dir, counterpart.as_ref(), name, &mut budget)
+            at_risk(&dir, counterpart.as_ref(), name, &mut budget, allowed)
         };
         match check() {
             Ok(true) => found.push(path.to_owned()),
@@ -475,7 +510,10 @@ pub fn at_risk_files(worktree: &Path, main: Option<&Path>) -> io::Result<AtRisk>
     }
     found.sort_by_cached_key(|p| {
         (
-            !p.split('/').any(|s| s.starts_with(".env")),
+            !p.trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .is_some_and(|s| s.starts_with(".env")),
             p.matches('/').count(),
             p.clone(),
         )

@@ -2,7 +2,7 @@ use super::{Answer, BAD, Fault, INVALID, LARGE, MAX_BLOB, MAX_ROWS, current, hea
 use git2::{Delta, DiffFindOptions, DiffOptions, ErrorCode, FileMode, ObjectType, Oid, Repository};
 use serde_json::{Value, json};
 
-fn entries(repo: &Repository, from: Option<Oid>, to: Oid) -> Result<Vec<Value>, Fault> {
+pub(super) fn entries(repo: &Repository, from: Option<Oid>, to: Oid) -> Result<Vec<Value>, Fault> {
     let tree = |id| repo.find_commit(id).and_then(|c| c.tree()).map_err(|_| BAD);
     let parent = from.map(tree).transpose()?;
     let tip = tree(to)?;
