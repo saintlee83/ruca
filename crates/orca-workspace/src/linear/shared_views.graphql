@@ -1,0 +1,39 @@
+fragment Workspace on User { id organization { id name urlKey } }
+fragment Member on User { id displayName avatarUrl }
+fragment View on CustomView {
+  id name description modelName color icon shared slugId createdAt updatedAt
+  team { id name key } owner { ...Member } creator { ...Member }
+}
+query SharedViews($filter: CustomViewFilter!, $first: Int!) {
+  viewer { ...Workspace }
+  customViews(filter: $filter, first: $first, orderBy: updatedAt) {
+    nodes { ...View } pageInfo { hasNextPage }
+  }
+}
+query SharedView($id: String!) { viewer { ...Workspace } customView(id: $id) { ...View } }
+query SharedIssues($id: String!, $first: Int!, $after: String) {
+  viewer { ...Workspace } customView(id: $id) {
+    id modelName issues(first: $first, after: $after, orderBy: updatedAt) {
+      nodes {
+        id identifier title branchName description url priority estimate updatedAt labelIds
+        state { name type color } team { id name key } assignee { ...Member }
+        labels(first: 50) { nodes { id name } }
+      }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}
+query SharedProjects($id: String!, $first: Int!) {
+  viewer { ...Workspace } customView(id: $id) {
+    id modelName projects(first: $first, orderBy: updatedAt) {
+      nodes {
+        id slugId name url color icon description content health priority priorityLabel progress scope
+        issueCountHistory completedIssueCountHistory startDate targetDate createdAt updatedAt
+        completedAt canceledAt startedAt status { id name type color } lead { ...Member }
+        members(first: 10) { nodes { ...Member } } teams(first: 10) { nodes { id name key } }
+        labels(first: 20) { nodes { id name color } }
+      }
+      pageInfo { hasNextPage }
+    }
+  }
+}

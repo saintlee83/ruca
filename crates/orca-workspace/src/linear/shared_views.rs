@@ -1,0 +1,480 @@
+//! Read saved views for an explicitly named Linear account. Every page includes its viewer identity.
+use super::{Linear, invalid, uuid};
+use crate::{
+    Store,
+    accounts::{self, Service},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    io,
+    time::{Duration, Instant},
+};
+
+const DOCUMENT: &str = include_str!("shared_views.graphql");
+
+pub struct Account {
+    pub name: String,
+    token_env: String,
+    viewer: String,
+    pub workspace: String,
+    pub label: String,
+}
+
+impl Account {
+    pub fn capture(store: &Store, name: &str) -> io::Result<Self> {
+        let token_env = token_env(store, name)?;
+        let client = Linear::new(&accounts::required(&token_env)?)?;
+        let identity = client.test_connection()?;
+        Ok(Self {
+            name: name.into(),
+            token_env,
+            viewer: identity["id"].as_str().unwrap().into(),
+            workspace: identity["organization"]["id"].as_str().unwrap().into(),
+            label: identity["organization"]["name"]
+                .as_str()
+                .unwrap_or("")
+                .into(),
+        })
+    }
+
+    pub fn check(&self, store: &Store) -> io::Result<()> {
+        if token_env(store, &self.name).as_deref().ok() != Some(self.token_env.as_str()) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    }
+    pub fn read(&self, store: &Store, operation: Read<'_>) -> io::Result<Value> {
+        self.check(store)?;
+        let client = Linear::new(&accounts::required(&self.token_env)?)?;
+        let result = self.fetch(&client, operation)?;
+        self.check(store)?;
+        Ok(result)
+    }
+    fn fetch(&self, client: &Linear, operation: Read<'_>) -> io::Result<Value> {
+        let started = Instant::now();
+        let mut bytes = 0;
+        let mut items = vec![];
+        let mut seen = BTreeSet::new();
+        let mut cursors = BTreeSet::new();
+        let mut after = Value::Null;
+        let (model, limit) = match operation {
+            Read::List { model, limit } => (model, limit.min(50)),
+            Read::View { model, .. } => (model, 1),
+            Read::Issues { limit, .. } => ("issue", limit.min(216)),
+            Read::Projects { limit, .. } => ("project", limit.min(50)),
+        };
+        let model_name = match model {
+            "issue" => "Issue",
+            "project" => "Project",
+            _ => return Err(invalid("Choose issue or project")),
+        };
+        if limit == 0 {
+            return Err(invalid("Choose a positive view limit"));
+        }
+        let id = match operation {
+            Read::List { .. } => None,
+            Read::View { id, .. } | Read::Issues { id, .. } | Read::Projects { id, .. } => Some(id),
+        };
+        if id.is_some_and(|s| !uuid(s)) {
+            return Err(invalid("Expected a Linear view UUID"));
+        }
+        loop {
+            if started.elapsed() > Duration::from_secs(100) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let first = (limit - items.len()).min(50);
+            let (op, vars) = match operation {
+                Read::List { .. } => (
+                    "SharedViews",
+                    json!({"filter":{"modelName":{"eq":model_name}},"first":first}),
+                ),
+                Read::View { .. } => ("SharedView", json!({"id":id})),
+                Read::Projects { .. } => ("SharedProjects", json!({"id":id,"first":first})),
+                Read::Issues { .. } => {
+                    ("SharedIssues", json!({"id":id,"first":first,"after":after}))
+                }
+            };
+            let data = client.request(DOCUMENT, op, vars)?;
+            let viewer = &data["viewer"];
+            let org = &viewer["organization"];
+            if viewer["id"] != self.viewer || org["id"] != self.workspace {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            let view = &data["customView"];
+            if let Some(id) = id {
+                if view.is_null() && matches!(operation, Read::View { .. }) {
+                    return Ok(Value::Null);
+                }
+                if view["id"] != id {
+                    return Err(invalid("Linear returned a different view"));
+                }
+                if view["modelName"] != model_name {
+                    return if matches!(operation, Read::View { .. }) {
+                        Ok(Value::Null)
+                    } else {
+                        Err(invalid("Wrong view model"))
+                    };
+                }
+            }
+            if matches!(operation, Read::View { .. }) {
+                return map_view(view, org, model);
+            }
+            let page = match operation {
+                Read::List { .. } => &data["customViews"],
+                Read::Issues { .. } => &view["issues"],
+                Read::Projects { .. } => &view["projects"],
+                Read::View { .. } => unreachable!(),
+            };
+            let nodes = page["nodes"]
+                .as_array()
+                .filter(|nodes| nodes.len() <= first)
+                .ok_or_else(|| invalid("Invalid Linear view page"))?;
+            let more = page["pageInfo"]["hasNextPage"]
+                .as_bool()
+                .ok_or_else(|| invalid("Missing Linear page information"))?;
+            for node in nodes {
+                let key = node["id"]
+                    .as_str()
+                    .filter(|s| uuid(s))
+                    .ok_or_else(|| invalid("Missing Linear item ID"))?;
+                if !seen.insert(key.to_owned()) {
+                    return Err(invalid("Linear repeated a view item"));
+                }
+                let mapped = match operation {
+                    Read::List { .. } if node["modelName"] == model_name => {
+                        map_view(node, org, model)?
+                    }
+                    Read::Issues { .. } => map_issue(node, org)?,
+                    Read::Projects { .. } => map_project(node, org)?,
+                    _ => return Err(invalid("Invalid Linear view model")),
+                };
+                bytes += mapped.to_string().len();
+                if bytes > 3 * 1024 * 1024 {
+                    return Err(io::ErrorKind::FileTooLarge.into());
+                }
+                items.push(mapped);
+            }
+            if !more || !matches!(operation, Read::Issues { .. }) || items.len() == limit {
+                return Ok(json!({"items":items,"hasMore":more}));
+            }
+            let cursor = page["pageInfo"]["endCursor"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 2048)
+                .ok_or_else(|| invalid("Invalid Linear view cursor"))?;
+            if nodes.is_empty() || !cursors.insert(cursor.to_owned()) {
+                return Err(invalid("Linear view pagination did not advance"));
+            }
+            after = json!(cursor);
+        }
+    }
+}
+fn token_env(store: &Store, name: &str) -> io::Result<String> {
+    store
+        .accounts()?
+        .get(&Service::Linear)
+        .and_then(|a| a.names.get(name))
+        .map(|r| r.token_env.clone())
+        .ok_or_else(|| invalid("Unknown named Linear account"))
+}
+
+#[derive(Clone, Copy)]
+pub enum Read<'a> {
+    List { model: &'a str, limit: usize },
+    View { id: &'a str, model: &'a str },
+    Issues { id: &'a str, limit: usize },
+    Projects { id: &'a str, limit: usize },
+}
+fn fields(source: &Value, keys: &[&str]) -> Value {
+    let mut row = json!({});
+    for &k in keys {
+        if let Some(value) = source
+            .get(k)
+            .filter(|v| v.is_string() || v.is_boolean() || v.is_number())
+        {
+            row[k] = value.clone();
+        }
+    }
+    row
+}
+fn base(node: &Value, org: &Value, keys: &[&str]) -> io::Result<Value> {
+    if node["id"].as_str().is_none_or(|id| !uuid(id)) {
+        return Err(invalid("Invalid Linear item ID"));
+    }
+    let mut row = fields(node, keys);
+    row["workspaceId"] = org["id"].clone();
+    row["workspaceName"] = json!(org["name"].as_str().unwrap_or(""));
+    Ok(row)
+}
+const MEMBER: &[&str] = &["id", "displayName", "avatarUrl"];
+const TEAM: &[&str] = &["id", "key", "name"];
+fn nested(row: &mut Value, node: &Value, key: &str, keys: &[&str]) {
+    if node[key].is_object() {
+        row[key] = fields(&node[key], keys);
+    }
+}
+fn map_view(node: &Value, org: &Value, model: &str) -> io::Result<Value> {
+    let mut row = base(
+        node,
+        org,
+        &[
+            "id",
+            "name",
+            "description",
+            "icon",
+            "shared",
+            "color",
+            "createdAt",
+            "updatedAt",
+        ],
+    )?;
+    if !row["name"].is_string() {
+        return Err(invalid("Missing Linear view name"));
+    }
+    row["model"] = model.into();
+    if let (Some(key), Some(slug)) = (org["urlKey"].as_str(), node["slugId"].as_str())
+        && [key, slug].iter().all(|s| {
+            !s.is_empty()
+                && s.len() <= 256
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+    {
+        row["url"] = format!("https://linear.app/{key}/view/{slug}").into();
+    }
+    nested(&mut row, node, "owner", MEMBER);
+    nested(&mut row, node, "creator", MEMBER);
+    nested(&mut row, node, "team", TEAM);
+    Ok(row)
+}
+fn map_issue(node: &Value, org: &Value) -> io::Result<Value> {
+    let mut row = base(
+        node,
+        org,
+        &[
+            "id",
+            "identifier",
+            "title",
+            "branchName",
+            "description",
+            "url",
+            "priority",
+            "updatedAt",
+            "estimate",
+        ],
+    )?;
+    if ["identifier", "title", "url", "updatedAt"]
+        .iter()
+        .any(|k| !row[k].is_string())
+        || !row["priority"].is_number()
+    {
+        return Err(invalid("Incomplete Linear issue"));
+    }
+    if row["estimate"].is_null() {
+        row["estimate"] = Value::Null;
+    }
+    nested(&mut row, node, "assignee", MEMBER);
+    row["state"] = fields(&node["state"], &["name", "type", "color"]);
+    row["team"] = fields(&node["team"], TEAM);
+    let labels = node["labels"]["nodes"]
+        .as_array()
+        .ok_or_else(|| invalid("Missing Linear issue labels"))?;
+    row["labels"] = json!(
+        labels
+            .iter()
+            .filter_map(|l| l["name"].as_str())
+            .collect::<Vec<_>>()
+    );
+    let ids = if let Some(ids) = node["labelIds"].as_array() {
+        ids.iter().filter_map(Value::as_str).collect::<Vec<_>>()
+    } else {
+        labels.iter().filter_map(|l| l["id"].as_str()).collect()
+    };
+    row["labelIds"] = json!(ids);
+    Ok(row)
+}
+fn map_project(node: &Value, org: &Value) -> io::Result<Value> {
+    let mut row = base(
+        node,
+        org,
+        &[
+            "id",
+            "slugId",
+            "name",
+            "url",
+            "color",
+            "icon",
+            "description",
+            "content",
+            "health",
+            "priority",
+            "priorityLabel",
+            "startDate",
+            "targetDate",
+            "createdAt",
+            "updatedAt",
+            "completedAt",
+            "canceledAt",
+            "startedAt",
+            "progress",
+            "scope",
+        ],
+    )?;
+    if !row["name"].is_string() {
+        return Err(invalid("Missing Linear project name"));
+    }
+    nested(&mut row, node, "status", &["id", "name", "type", "color"]);
+    nested(&mut row, node, "lead", MEMBER);
+    for (field, keys) in [
+        ("teams", TEAM),
+        ("members", MEMBER),
+        ("labels", &["id", "name", "color"][..]),
+    ] {
+        if let Some(nodes) = node[field]["nodes"].as_array() {
+            row[field] = json!(nodes.iter().map(|n| fields(n, keys)).collect::<Vec<_>>());
+        }
+    }
+    for (field, history) in [
+        ("issueCount", "issueCountHistory"),
+        ("completedIssueCount", "completedIssueCountHistory"),
+    ] {
+        if let Some(n) = node[history]
+            .as_array()
+            .and_then(|a| a.last())
+            .filter(|v| v.is_number())
+        {
+            row[field] = n.clone();
+        }
+    }
+    Ok(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::service_test::{Request, serve};
+    const ORG: &str = "00000000-0000-4000-8000-000000000001";
+    const VIEWER: &str = "00000000-0000-4000-8000-000000000002";
+    const VIEW: &str = "00000000-0000-4000-8000-000000000003";
+    const ITEM: &str = "00000000-0000-4000-8000-000000000004";
+    fn viewer() -> Value {
+        json!({"id":VIEWER,"organization":{"id":ORG,"name":"Test org","urlKey":"team"}})
+    }
+    fn fetch(operation: Read<'_>, data: Vec<Value>) -> (io::Result<Value>, Vec<Request>) {
+        serve(
+            data.into_iter()
+                .map(|d| (200, json!({"data":d}).to_string()))
+                .collect(),
+            |origin| {
+                let mut client = Linear::new("fixture-only").unwrap();
+                client.endpoint = format!("{origin}/graphql");
+                let account = Account {
+                    name: "qa".into(),
+                    token_env: "UNUSED".into(),
+                    viewer: VIEWER.into(),
+                    workspace: ORG.into(),
+                    label: "Test org".into(),
+                };
+                account.fetch(&client, operation)
+            },
+        )
+    }
+    #[test]
+    fn saved_view_reads_bind_every_page_to_the_account_and_project_only_public_fields() {
+        let view = json!({"id":VIEW,"name":"Open work","slugId":"the-view","modelName":"Issue",
+            "owner":{"id":VIEWER,"displayName":"Tester","email":"private"},"private":"omitted"});
+        let list = json!({"viewer":viewer(),"customViews":{"nodes":[view],"pageInfo":{"hasNextPage":true}}});
+        let (result, req) = fetch(
+            Read::List {
+                model: "issue",
+                limit: 73,
+            },
+            vec![list],
+        );
+        let result = result.unwrap();
+        assert_eq!(
+            req[0].payload["variables"],
+            json!({"filter":{"modelName":{"eq":"Issue"}},"first":50})
+        );
+        assert_eq!(
+            result["items"][0]["url"],
+            "https://linear.app/team/view/the-view"
+        );
+        assert_eq!(result["items"][0]["workspaceId"], ORG);
+        assert_eq!(result["hasMore"], true);
+        assert!(!result.to_string().contains("private"));
+        let (result, _) = fetch(
+            Read::View {
+                id: VIEW,
+                model: "project",
+            },
+            vec![json!({"viewer":viewer(),"customView":view})],
+        );
+        assert_eq!(result.unwrap(), Value::Null);
+        let (result, _) = fetch(
+            Read::View {
+                id: VIEW,
+                model: "issue",
+            },
+            vec![json!({"viewer":viewer(),"customView":null})],
+        );
+        assert_eq!(result.unwrap(), Value::Null);
+        let (result, _) = fetch(
+            Read::View {
+                id: ITEM,
+                model: "issue",
+            },
+            vec![json!({"viewer":viewer(),"customView":view})],
+        );
+        assert!(result.is_err());
+    }
+    #[test]
+    fn issue_pages_verify_cursor_and_viewer_before_returning_any_results() {
+        let issue = json!({"id":ITEM,"identifier":"QA-1","title":"Issue","updatedAt":"now","url":"https://linear.app/team/issue/QA-1",
+            "priority":1,"state":{"name":"Open","type":"started","color":"red"},"team":{"id":ORG,"key":"QA","name":"QA"},
+            "labels":{"nodes":[{"id":VIEW,"name":"label"}]}});
+        let page = |viewer: Value, rows: Value, more: bool| json!({"viewer":viewer,"customView":{"id":VIEW,"modelName":"Issue","issues":{"nodes":rows,"pageInfo":{"hasNextPage":more,"endCursor":"next"}}}});
+        let first = page(viewer(), json!([issue]), true);
+        let (result, req) = fetch(
+            Read::Issues {
+                id: VIEW,
+                limit: 216,
+            },
+            vec![first.clone(), page(viewer(), json!([]), false)],
+        );
+        let item = &result.unwrap()["items"][0];
+        assert_eq!(item["labels"], json!(["label"]));
+        assert_eq!(item["labelIds"], json!([VIEW]));
+        assert_eq!(req[0].payload["variables"]["first"], 50);
+        assert_eq!(req[1].payload["variables"]["after"], "next");
+        let mut other = viewer();
+        other["organization"]["id"] = ITEM.into();
+        let (result, _) = fetch(
+            Read::Issues {
+                id: VIEW,
+                limit: 216,
+            },
+            vec![first.clone(), page(other, json!([]), false)],
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        let (result, _) = fetch(
+            Read::Issues {
+                id: VIEW,
+                limit: 216,
+            },
+            vec![first.clone(), first],
+        );
+        assert!(result.is_err());
+        let project = json!({"id":ITEM,"name":"Project","issueCountHistory":[4,8],"members":{"nodes":[{"id":VIEWER,"displayName":"T","secret":"omitted"}]}});
+        let (result, _) = fetch(
+            Read::Projects { id: VIEW, limit: 1 },
+            vec![
+                json!({"viewer":viewer(),"customView":{"id":VIEW,"modelName":"Project","projects":{"nodes":[project],"pageInfo":{"hasNextPage":false}}}}),
+            ],
+        );
+        let row = &result.unwrap()["items"][0];
+        assert_eq!(row["issueCount"], 8);
+        assert_eq!(row["members"][0]["displayName"], "T");
+        assert!(!row.to_string().contains("secret"));
+    }
+}

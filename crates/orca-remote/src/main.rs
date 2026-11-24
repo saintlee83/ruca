@@ -105,6 +105,9 @@ struct GithubRepository {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Read Linear views and their contents from shared organizations.
+    #[command(subcommand)]
+    LinearViews(orca_remote::linear_views::Views),
     /// List project groups shared by the paired host.
     ProjectGroups,
     /// Move a selected registered project into an editable group or back to the root.
@@ -2060,6 +2063,7 @@ async fn run(cli: Cli) -> Result<bool> {
             host,
             seed_logins: Some(seed_logins),
         },
+        Action::LinearViews(q) => RuntimeRequest::LinearViews(q),
         Action::GithubIssueTypes { owner, repo, host } => {
             RuntimeRequest::GithubIssueTypes { owner, repo, host }
         }

@@ -10,6 +10,7 @@ pub mod history_usage;
 mod hook_source;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod jira_stream;
+pub mod linear_views;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod peer_desktops;
 pub use hook_source::{HookSource, HookSourceArgs};
@@ -127,6 +128,7 @@ pub struct AgentScope {
 }
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
+    LinearViews(linear_views::Views),
     ProjectGroups,
     ProjectGroupMove {
         repo: String,
@@ -926,6 +928,9 @@ impl RuntimeRequest {
         if matches!(self, Self::HostedReviewCreateStacked { .. }) {
             return Duration::from_secs(125);
         }
+        if matches!(self, Self::LinearViews(_)) {
+            return Duration::from_secs(180);
+        }
         Duration::from_secs(
             if matches!(
                 self,
@@ -946,6 +951,7 @@ impl RuntimeRequest {
 
     fn rpc(self) -> (&'static str, Option<Value>) {
         match self {
+            Self::LinearViews(q) => q.rpc(),
             Self::Artifact {
                 worktree,
                 operation,

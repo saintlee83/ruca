@@ -1,4 +1,5 @@
 mod manage;
+pub mod shared_views;
 use crate::{api, invalid};
 pub use manage::{IssueFields, Relation, ViewModel};
 use reqwest::{
@@ -59,13 +60,25 @@ impl Linear {
         })
     }
     fn query(&self, operation: &str, variables: Value, field: &str) -> io::Result<Value> {
+        self.request(DOCUMENTS, operation, variables)?
+            .get(field)
+            .filter(|v| !v.is_null())
+            .cloned()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Linear did not return the requested resource",
+                )
+            })
+    }
+    fn request(&self, documents: &str, operation: &str, variables: Value) -> io::Result<Value> {
         let response = self
             .client
             .post(&self.endpoint)
             .header(AUTHORIZATION, self.authorization.clone())
             .header(CONTENT_TYPE, "application/json")
             .body(serde_json::to_vec(
-                &json!({"query":DOCUMENTS,"operationName":operation,"variables":variables}),
+                &json!({"query":documents,"operationName":operation,"variables":variables}),
             )?)
             .send()
             .map_err(io::Error::other)?;
@@ -88,16 +101,11 @@ impl Linear {
                 message.chars().take(300).collect::<String>()
             )));
         }
-        reply["data"]
-            .get(field)
-            .filter(|v| !v.is_null())
+        reply
+            .get("data")
+            .filter(|v| v.is_object())
             .cloned()
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "Linear did not return the requested resource",
-                )
-            })
+            .ok_or_else(|| invalid("Missing Linear response data"))
     }
     pub fn issue(&self, id: &str, comments: bool) -> io::Result<Value> {
         self.query(

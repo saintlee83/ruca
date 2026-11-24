@@ -13,6 +13,7 @@ mod hosted_account;
 mod hosted_stacks;
 mod introductions;
 mod jira;
+mod linear_views;
 mod memory;
 mod nested_worktrees;
 mod peer_box;
@@ -107,6 +108,9 @@ struct Args {
     /// Share terminal state and chat provider names in active registered workspaces.
     #[arg(long)]
     share_activity: bool,
+    /// Share saved views and their issue/project contents from this named Linear account. May be repeated.
+    #[arg(long, value_name = "ACCOUNT")]
+    share_linear_views: Vec<String>,
     /// Canonical HTTPS Jira Cloud site for the explicitly shared issue keys.
     #[arg(long, requires = "share_jira_issue")]
     share_jira_site: Option<String>,
@@ -471,6 +475,7 @@ struct Host {
     browse_root: Option<files::browse::Grant>,
     history: Option<Arc<history::Service>>,
     jira: Option<jira::Grant>,
+    linear_views: linear_views::Grants,
     folders: folders::Grants,
     ssh_targets: ssh_targets::Targets,
     ssh_additions: ssh_targets::add::Additions,
@@ -1389,6 +1394,18 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return introductions::cards(&worker, &method, params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "linear.listCustomViews"
+                        | "linear.getCustomView"
+                        | "linear.listCustomViewIssues"
+                        | "linear.listCustomViewProjects"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.query(&worker.store, &method, &params);
                 }
                 if method == "stats.summary" {
                     if caller.is_some() || !worker.share_activity_stats {
@@ -2630,9 +2647,11 @@ async fn serve_host(
             );
         }
     }
+    let linear_views = linear_views::Grants::open(&store, &args.share_linear_views).await?;
     let ssh_additions = pending_ssh.activate(&store)?;
     let directory_pages = files::pages::Cache::new(!files.is_empty() || !edits.is_empty());
     let host = Arc::new(Host {
+        linear_views,
         record_desktop_accounts: args.record_desktop_accounts,
         peer_desktops: peer_desktops::Registry::open(
             args.share_peer_desktops,

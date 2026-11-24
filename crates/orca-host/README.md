@@ -1266,3 +1266,9 @@ ruca-remote --pairing-file runtime.link hosted-review-create-stacked \
 기존 직접 연결·고정 SSH 옵션을 그대로 사용할 수 있습니다. 부모 브랜치에는 열린 PR이 하나 있어야 합니다. 자식은 승인된 체크아웃의 현재 브랜치이며, 같은 이름의 origin upstream을 설정하고 게시해야 합니다. 새 PR을 만들 때는 깨끗한 워크트리가 필요합니다. 선택한 checkout 아래에 별도 등록된 작업공간이나 Git 서브모듈이 있으면 로컬 상태 검증이 제한됩니다. `--use-template`에 본문을 생략하면 게시된 자식 커밋에서 기존 GitHub 템플릿 경로를 확인합니다. 링크와 작업 디렉터리의 비공개 파일은 템플릿으로 읽지 않습니다.
 
 성공하면 `number`, `url`, `stackNumber`, `parentReview`를 받습니다. 등록이 중단되면 `reason`과 이미 확인한 `createdReview`가 제공될 수 있습니다. 응답을 잃은 경우 같은 요청으로 기존 PR·스택을 다시 확인합니다. 계정 변경, 등록 해제나 체크아웃 교체 뒤에는 호스트 권한을 다시 설정해야 합니다. 여러 단계의 생성과 GitLab MR 체인은 소유자 명령 `ruca review create-stack`을 사용합니다. [GitHub Stacks API](https://docs.github.com/en/rest/pulls/stacks)
+
+### Linear saved views
+
+Register a Linear account with `ruca account set linear team --token-env TEAM_LINEAR_KEY`. Start `ruca-host` with `--share-linear-views team` to let paired desktops read saved issue and project views and their contents. At startup the host verifies the viewer and organization at the Linear API. Each page must identify the same viewer and organization. Changing the account's credential variable or removing the named account revokes the grant.
+
+Use `ruca-remote linear-views list issue --environment lab` for summaries. Each row includes its organization UUID in `workspaceId`. Use `linear-views show issue VIEW_UUID --workspace ORGANIZATION_UUID`, `linear-views issues VIEW_UUID --workspace ORGANIZATION_UUID` or `linear-views projects VIEW_UUID --workspace ORGANIZATION_UUID` for a specific view. Issue reads follow cursors in pages of 50, up to 216 issues. Project and view lists return up to 50 rows per organization. With multiple shared accounts, `--workspace all` lists results for every shared organization and reports individual provider failures. Omitting the selector uses the shared account selected in the profile, or the only shared account. Mobile credentials have no access to these methods.
