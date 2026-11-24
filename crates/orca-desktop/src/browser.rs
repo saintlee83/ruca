@@ -100,7 +100,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let events = EventLoopBuilder::<String>::with_user_event().build();
     let window = WindowBuilder::new()
         .with_title(format!(
-            "Orca Browser — {}",
+            "ruca Browser — {}",
             url.origin().ascii_serialization()
         ))
         .build(&events)?;
@@ -128,7 +128,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = &webview;
         *flow = ControlFlow::Wait;
         match event {
-            Event::UserEvent(origin) => window.set_title(&format!("Orca Browser — {origin}")),
+            Event::UserEvent(origin) => window.set_title(&format!("ruca Browser — {origin}")),
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -149,6 +149,7 @@ mod tests {
             "https://test:pwd@example.org",
             "javascript:alert(1)",
             "data:text/html,hi",
+            "ruca://pair",
             "orca://pair",
         ] {
             assert!(address(url).is_err());

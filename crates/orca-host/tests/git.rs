@@ -28,13 +28,13 @@ fn start_with(
     mobile: &Path,
     grants: &[&str],
 ) -> Result<Host> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_orca-host"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
     for grant in grants {
         command.arg(grant).arg(root);
     }
     let mut child = Host(
         command
-            .env("ORCA_RUST_HOME", profile)
+            .env("RUCA_HOME", profile)
             .arg("--pairing-file")
             .arg(link)
             .arg("--mobile-pairing-file")
@@ -327,11 +327,11 @@ async fn shared_git_reads_status_history_blobs_and_authorization_from_an_actual_
     }
     let mobile = fs::read_to_string(mobile)?;
     let mut hint: Value = serde_json::from_slice(
-        &URL_SAFE_NO_PAD.decode(mobile.trim().strip_prefix("orca://pair?code=").unwrap())?,
+        &URL_SAFE_NO_PAD.decode(mobile.trim().strip_prefix("ruca://pair?code=").unwrap())?,
     )?;
     hint["scope"] = "runtime".into();
     let forged = format!(
-        "orca://pair?code={}",
+        "ruca://pair?code={}",
         URL_SAFE_NO_PAD.encode(hint.to_string())
     );
     for op in [

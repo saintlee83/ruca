@@ -20,8 +20,8 @@ mod unix {
     fn clients_can_exit_and_reopen_the_same_process_and_transcript() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("profile");
-        let binary = Path::new(env!("CARGO_BIN_EXE_orca-session"));
-        let command=Command::new(binary).env("ORCA_RUST_HOME",&path).args(["start","--cwd"]).arg(temp.path()).args(["--","/bin/sh","-c",r#"stty -echo; printf 'ready\n'; IFS= read -r line; printf '%s#%s\n' "$1" "$line"; exit 23"#,"sh","literal ; $HOME"]).output().unwrap();
+        let binary = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
+        let command=Command::new(binary).env("RUCA_HOME",&path).args(["start","--cwd"]).arg(temp.path()).args(["--","/bin/sh","-c",r#"stty -echo; printf 'ready\n'; IFS= read -r line; printf '%s#%s\n' "$1" "$line"; exit 23"#,"sh","literal ; $HOME"]).output().unwrap();
         assert!(
             command.status.success(),
             "{}",
@@ -39,7 +39,7 @@ mod unix {
         assert!(reader.screen_since(u64::MAX).unwrap().is_some());
         drop(reader);
         let writer = Command::new(binary)
-            .env("ORCA_RUST_HOME", &path)
+            .env("RUCA_HOME", &path)
             .args(["send", &id.to_string(), "after restart", "--enter"])
             .output()
             .unwrap();
@@ -77,7 +77,7 @@ mod unix {
         let tmp = tempfile::tempdir().unwrap();
         let profile = tmp.path().join("profile");
         let store = Store::at(&profile).unwrap();
-        let binary = Path::new(env!("CARGO_BIN_EXE_orca-session"));
+        let binary = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
         let s = store
             .start(
                 tmp.path(),
@@ -99,7 +99,7 @@ mod unix {
         });
         wait(|| tmp.path().join("child-ready").is_file());
         let status = Command::new(binary)
-            .env("ORCA_RUST_HOME", &profile)
+            .env("RUCA_HOME", &profile)
             .args(["stop", &s.id().to_string()])
             .status()
             .unwrap();
@@ -132,7 +132,7 @@ mod unix {
 #[test]
 fn native_chat_turns_resume_provider_thread_across_cli_restarts() {
     use std::{fs, os::unix::fs::PermissionsExt, process::Command};
-    let binary = env!("CARGO_BIN_EXE_orca-session");
+    let binary = env!("CARGO_BIN_EXE_ruca-session");
     let tmp = tempfile::tempdir().unwrap();
     let profile = tmp.path().join("profile");
     let bin = tmp.path().join("bin");
@@ -169,7 +169,7 @@ printf '{"type":"turn.completed","usage":{}}\n'
     .unwrap();
     let run = |args: &[&str]| {
         let res = Command::new(binary)
-            .env("ORCA_RUST_HOME", &profile)
+            .env("RUCA_HOME", &profile)
             .env("PATH", &path)
             .current_dir(tmp.path())
             .arg("chat")
@@ -200,7 +200,7 @@ printf '{"type":"turn.completed","usage":{}}\n'
         std::thread::sleep(std::time::Duration::from_millis(30));
     }
     let duplicate = Command::new(binary)
-        .env("ORCA_RUST_HOME", &profile)
+        .env("RUCA_HOME", &profile)
         .env("PATH", &path)
         .args(["chat", "send", chat.trim(), "--prompt", "Other"])
         .output()
@@ -261,9 +261,9 @@ echo '{"type":"result","status":"success"}'
     )
     .unwrap();
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_orca-session"))
+        Command::new(env!("CARGO_BIN_EXE_ruca-session"))
             .current_dir(tmp.path())
-            .env("ORCA_RUST_HOME", tmp.path().join("profile"))
+            .env("RUCA_HOME", tmp.path().join("profile"))
             .env("PATH", &path)
             .arg("chat")
             .args(args)
@@ -290,7 +290,7 @@ echo '{"type":"result","status":"success"}'
 fn reusable_bot_task_runs_in_workspace_with_claude_and_can_be_continued() {
     use serde_json::Value;
     use std::{fs, os::unix::fs::PermissionsExt, process::Command};
-    let binary = env!("CARGO_BIN_EXE_orca-session");
+    let binary = env!("CARGO_BIN_EXE_ruca-session");
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("bin");
     fs::create_dir(&bin).unwrap();
@@ -327,7 +327,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s",
     .unwrap();
     let run = |args: &[&str], ok: bool| {
         let r = Command::new(binary)
-            .env("ORCA_RUST_HOME", tmp.path().join("profile"))
+            .env("RUCA_HOME", tmp.path().join("profile"))
             .env("PATH", &path)
             .current_dir(tmp.path())
             .args(args)
@@ -577,7 +577,7 @@ fn detached_conpty_returns_output_and_exit_code_to_later_client() {
     let tmp = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
     let profile = tmp.path().join("profile");
     let store = Store::at(&profile).unwrap();
-    let binary = Path::new(env!("CARGO_BIN_EXE_orca-session"));
+    let binary = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
     let session = store
         .start(
             tmp.path(),

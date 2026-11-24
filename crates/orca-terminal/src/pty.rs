@@ -137,7 +137,7 @@ impl PtySession {
         let writer_updated = updated.clone();
         let write_error = io_error.clone();
         thread::Builder::new()
-            .name("orca-pty-input".into())
+            .name("ruca-pty-input".into())
             .spawn(move || {
                 for bytes in rx {
                     if let Err(err) = writer.write_all(&bytes) {
@@ -148,7 +148,7 @@ impl PtySession {
                 }
             })?;
         thread::Builder::new()
-            .name("orca-pty-output".into())
+            .name("ruca-pty-output".into())
             .spawn(move || {
                 let mut buf = [0; 8192];
                 loop {

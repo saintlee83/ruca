@@ -40,8 +40,9 @@ use tokio_tungstenite::{
 
 #[derive(Parser)]
 #[command(
+    name = env!("CARGO_BIN_NAME"),
     version,
-    about = "Serve a local Orca project's catalog to directly paired v2 clients"
+    about = "Serve a local ruca project's catalog to directly paired v2 clients"
 )]
 struct Args {
     /// IP address and port to advertise. Choose a specific LAN IP for another device.
@@ -142,7 +143,7 @@ impl Host {
         let mut tmp = NamedTempFile::new_in(parent)?;
         writeln!(
             tmp,
-            "orca://pair?code={}",
+            "ruca://pair?code={}",
             URL_SAFE_NO_PAD.encode(offer.to_string())
         )?;
         tmp.as_file().sync_all()?;

@@ -1,6 +1,6 @@
 # Connector wake service
 
-`orca-connector-wake` notifies a connected machine that it should poll its connector. The service implements the original machine WebSocket and signed publisher HTTP routes. The machine’s existing polling API retrieves the work.
+`ruca-connector-wake` notifies a connected machine that it should poll its connector. The service implements the original machine WebSocket and signed publisher HTTP routes. The machine’s existing polling API retrieves the work.
 
 ```sh
 ORCA_WAKE_JWKS_FILE=/etc/orca/auth-public.jwks \

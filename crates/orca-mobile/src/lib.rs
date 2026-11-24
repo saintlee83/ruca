@@ -125,7 +125,7 @@ fn render(
         html += &button("confirm-forget", "Forget host…");
         html.push_str("</footer>");
     } else {
-        html.push_str(r#"<h1>Pair with a host</h1><form><label for="link">Mobile pairing link or code</label><input type="password" id="link" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="132096" required><button class="primary" type="submit">Pair</button></form><p>Generate a mobile pairing link on your Orca host, then paste it here.</p>"#);
+        html.push_str(r#"<h1>Pair with a host</h1><form><label for="link">Mobile pairing link or code</label><input type="password" id="link" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="132096" required><button class="primary" type="submit">Pair</button></form><p>Generate a mobile pairing link on your ruca host, then paste it here.</p>"#);
     }
     Response {
         view: html,

@@ -29,5 +29,5 @@ jobs:
           node crates/orca-web/tests/browser.mjs
       - uses: actions/upload-artifact@v4
         with:
-          name: orca-web
-          path: target/dist/orca-web-*.zip
+          name: ruca-web
+          path: target/dist/ruca-web-*.zip

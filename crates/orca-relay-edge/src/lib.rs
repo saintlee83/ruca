@@ -437,7 +437,7 @@ pub async fn run() -> Result<()> {
     if !args.is_empty() {
         ensure!(
             args.len() == 3 && args[0] == "import-placements",
-            "usage: orca-relay-edge [import-placements <stopped-cell-data-dir> <cell-origin>]"
+            "usage: ruca-relay-edge [import-placements <stopped-cell-data-dir> <cell-origin>]"
         );
         let origin = args[2].to_str().context("invalid cell origin")?;
         let director::Role::Director(d) =

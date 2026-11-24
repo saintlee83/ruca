@@ -50,9 +50,9 @@ fi
 "#).unwrap();
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
     let run = |args: &[&str], success: bool| {
-        let res = Command::new(env!("CARGO_BIN_EXE_orca-session"))
+        let res = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
             .current_dir(dir)
-            .env("ORCA_RUST_HOME", dir.join("profile"))
+            .env("RUCA_HOME", dir.join("profile"))
             .env(
                 "PATH",
                 std::env::join_paths([

@@ -50,7 +50,7 @@ pub(crate) fn validate_edits(
         let id = Handle::from_path(&share.path)?;
         anyhow::ensure!(
             !within(&profile, &id)?,
-            "Editable workspace contains the Orca host profile"
+            "Editable workspace contains the ruca host profile"
         );
         if within(&share.path, &profile_root)? {
             // A managed linked checkout is the only project data placed inside the profile.

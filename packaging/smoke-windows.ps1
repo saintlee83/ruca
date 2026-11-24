@@ -1,4 +1,4 @@
-# Requires PowerShell 7. Run against each installed Orca desktop executable.
+# Requires PowerShell 7. Run against each installed ruca desktop executable.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$DesktopPath,
@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $exe = (Get-Item -LiteralPath $DesktopPath).FullName
 $id = [Guid]::NewGuid().ToString('N')
-$profile = Join-Path ([IO.Path]::GetTempPath()) "orca-webview-$id"
+$profile = Join-Path ([IO.Path]::GetTempPath()) "ruca-webview-$id"
 $server = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 $browser = $null
 
@@ -17,7 +17,7 @@ try {
     $origin = "http://127.0.0.1:$($server.LocalEndpoint.Port)"
     $page = "/$id/index.html"
     $marker = "/$id/rendered"
-    $html = "<!doctype html><meta charset=utf-8><title>Orca test</title><script>fetch('$marker')</script>"
+    $html = "<!doctype html><meta charset=utf-8><title>ruca test</title><script>fetch('$marker')</script>"
     $info = [Diagnostics.ProcessStartInfo]::new($exe, '--workspace-browser')
     $info.UseShellExecute = $false
     $info.RedirectStandardInput = $true

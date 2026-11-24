@@ -343,7 +343,7 @@ pub async fn run() -> Result<()> {
         }
         [] => {}
         _ => anyhow::bail!(
-            "usage: orca-relay-fence-broker [public-key <pkcs8.der> | verify-proof <public-key> <receipt.json>]"
+            "usage: ruca-relay-fence-broker [public-key <pkcs8.der> | verify-proof <public-key> <receipt.json>]"
         ),
     }
     let _ = rustls::crypto::ring::default_provider().install_default();

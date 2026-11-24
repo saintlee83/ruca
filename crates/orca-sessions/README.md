@@ -28,7 +28,7 @@ CLI의 `chat new`와 `bot register`는 `--provider gemini`도 지원합니다. �
 
 OpenCode 2.x는 `--provider opencode`로 선택합니다. Rust 채팅과 봇은 설치된 `opencode2` 또는 `opencode`의 독립 실행 모드에서 입력을 표준 입력으로 전달합니다. 이어지는 턴은 OpenCode의 저장된 세션 ID를 확인한 뒤 재개합니다. `chat cancel`로 실행 중인 턴을 중단할 수 있습니다. OpenCode CLI 2.2.7에서 로컬 모델로 첫 응답·대화 재개·취소를 검증했습니다.
 
-프로필의 `sessions/` 디렉터리에 세션별 SQLite 파일과 채팅 데이터베이스를 저장합니다. 네트워크 리스너 없이 현재 사용자 전용 디렉터리와 OS 파일 잠금으로 소유권을 확인합니다. `ORCA_RUST_HOME`으로 별도 프로필을 지정할 수 있습니다. Windows에서는 사용자 프로필 안의 경로를 사용합니다.
+프로필의 `sessions/` 디렉터리에 세션별 SQLite 파일과 채팅 데이터베이스를 저장합니다. 네트워크 리스너 없이 현재 사용자 전용 디렉터리와 OS 파일 잠금으로 소유권을 확인합니다. `RUCA_HOME`으로 별도 프로필을 지정할 수 있습니다. Windows에서는 사용자 프로필 안의 경로를 사용합니다.
 
 각 세션은 약 4 MiB의 최근 원본 출력과 마지막 화면을 보존합니다. 채팅은 턴마다 최대 128 KiB의 프롬프트와 1 MiB의 답변을 보존합니다. 운영체제 재시작이나 강제 종료 후에는 기록을 읽을 수 있고, 실행 중이던 로컬 프로세스는 종료됩니다. 공급자 CLI가 세션을 보존하고 있어야 기존 채팅을 이어갈 수 있습니다. 대화 기록에는 사용자 메시지와 에이전트 답변, 완료·실패 상태가 포함됩니다.
 
@@ -37,12 +37,12 @@ OpenCode 2.x는 `--provider opencode`로 선택합니다. Rust 채팅과 봇은 
 `chat import`는 지정한 파일에서 대화 하나를 읽고 로컬 대화 ID를 출력합니다. `--cwd`는 가져온 대화를 표시할 작업공간이며 기본값은 현재 디렉터리입니다.
 
 ```sh
-orca-session chat import rollout.jsonl --provider codex --cwd .
-orca-session chat import claude-session.jsonl --provider claude
-orca-session chat import gemini-session.jsonl --provider gemini
-orca-session chat import opencode-backup.db --provider opencode --source-session ses_7e6a123456
-orca-session chat import journal-backup.sqlite --journal-session ORIGINAL_ORCA_SESSION_ID
-orca-session chat history CHAT_UUID
+ruca-session chat import rollout.jsonl --provider codex --cwd .
+ruca-session chat import claude-session.jsonl --provider claude
+ruca-session chat import gemini-session.jsonl --provider gemini
+ruca-session chat import opencode-backup.db --provider opencode --source-session ses_7e6a123456
+ruca-session chat import journal-backup.sqlite --journal-session ORIGINAL_ORCA_SESSION_ID
+ruca-session chat history CHAT_UUID
 ```
 
 - Codex는 세션 메타데이터가 포함된 rollout JSONL의 기존 메시지 형식과 페이지형 `item_completed` 형식을 지원합니다. Claude는 동일 `sessionId`를 가진 대화 JSONL을 읽습니다. Gemini는 `messages` 배열이 있는 기존 `.json`과 수정·순서 변경·되감기 레코드가 있는 `.jsonl`을 읽습니다.
@@ -56,12 +56,12 @@ orca-session chat history CHAT_UUID
 봇은 지정한 작업공간에서 선택한 공급자를 실행합니다. 이름과 목적, 선택 항목인 `--watches`, `--does`, `--reports`가 새 대화의 첫 메시지와 함께 전달됩니다. 데스크톱의 Chat → New conversation에서도 등록한 봇을 선택할 수 있습니다. 작업마다 대화를 하나 만들며 `bot work`에 나온 대화 ID로 데스크톱 Chat 탭이나 CLI에서 이어갈 수 있습니다.
 
 ```sh
-orca-session bot register --name "Release notes" --purpose "Draft release notes from local changes." --cwd . --provider claude
-orca-session bot save-prompt BOT_UUID --name draft --prompt 'Summarize the changes since the last tag.'
-orca-session bot run BOT_UUID --saved draft --wait
-orca-session bot run BOT_UUID --prompt 'Explain the last commit.'
-orca-session bot work BOT_UUID
-orca-session chat history CHAT_UUID
+ruca-session bot register --name "Release notes" --purpose "Draft release notes from local changes." --cwd . --provider claude
+ruca-session bot save-prompt BOT_UUID --name draft --prompt 'Summarize the changes since the last tag.'
+ruca-session bot run BOT_UUID --saved draft --wait
+ruca-session bot run BOT_UUID --prompt 'Explain the last commit.'
+ruca-session bot work BOT_UUID
+ruca-session chat history CHAT_UUID
 ```
 
 `bot list`는 등록된 봇을, `bot prompts BOT_UUID`는 저장된 작업을 조회합니다. 저장된 작업은 `run`으로 실행합니다. 시간에 따른 실행은 로컬 일정을, 정규화된 이벤트로 시작하는 작업은 이벤트 트리거를 사용합니다.
@@ -71,12 +71,12 @@ orca-session chat history CHAT_UUID
 같은 프로필의 소유자는 발신 봇에서 수신 봇으로 가는 권한을 명시적으로 등록합니다. `bot send --type handoff`에는 발신 봇이 소유한 작업의 대화 ID와 수신 봇에 저장된 프롬프트 이름이 필요합니다. 수신 봇은 자신의 작업공간·역할과 해당 시점의 저장 프롬프트로 새 대화를 시작합니다.
 
 ```sh
-orca-session bot allow-handoff --from SENDER_BOT_UUID --to TARGET_BOT_UUID
-orca-session bot handoff-targets SENDER_BOT_UUID
-orca-session bot send --type handoff --from SENDER_BOT_UUID --parent PARENT_CHAT_UUID --to TARGET_BOT_UUID --saved draft --request-id REQUEST_UUID --wait
-orca-session bot requests --parent PARENT_CHAT_UUID
-orca-session bot request REQUEST_UUID
-orca-session bot revoke-handoff --from SENDER_BOT_UUID --to TARGET_BOT_UUID
+ruca-session bot allow-handoff --from SENDER_BOT_UUID --to TARGET_BOT_UUID
+ruca-session bot handoff-targets SENDER_BOT_UUID
+ruca-session bot send --type handoff --from SENDER_BOT_UUID --parent PARENT_CHAT_UUID --to TARGET_BOT_UUID --saved draft --request-id REQUEST_UUID --wait
+ruca-session bot requests --parent PARENT_CHAT_UUID
+ruca-session bot request REQUEST_UUID
+ruca-session bot revoke-handoff --from SENDER_BOT_UUID --to TARGET_BOT_UUID
 ```
 
 `--request-id`에는 작업마다 새로 만든 UUID를 지정하고 같은 요청을 재시도할 때 그대로 사용합니다. 영수증은 부모 작업·자식 대화·첫 턴을 연결합니다. 동시 요청에도 공급자는 한 번만 시작합니다. 로컬 프로세스가 첫 턴을 예약하고 실행하기 전에 중단되면 해당 요청은 `interrupted`로 표시됩니다. 소유자가 결과를 확인해 새 UUID로 작업을 다시 요청할 수 있습니다. 권한 철회는 대기 중인 첫 턴의 실행을 차단합니다. 이미 실행 중인 작업은 계속되며 영수증은 철회한 뒤에도 조회할 수 있습니다. 권한을 다시 등록하면 새 요청 ID가 필요합니다.
@@ -86,14 +86,14 @@ orca-session bot revoke-handoff --from SENDER_BOT_UUID --to TARGET_BOT_UUID
 **로컬 반복 일정**
 
 ```sh
-orca-session bot schedule BOT_UUID --saved draft --every-seconds 3600 --start-now
-orca-session bot schedule BOT_UUID --saved draft --schedule weekdays --time 09:30 --timezone Asia/Seoul
-orca-session bot schedule BOT_UUID --saved draft --rrule 'FREQ=WEEKLY;BYDAY=TU,TH;BYHOUR=10' --timezone Europe/Paris
-orca-session bot schedule BOT_UUID --saved draft --schedule '15 9 1,15 * *' --timezone UTC
-orca-session scheduler
-orca-session bot schedules --bot BOT_UUID
-orca-session bot disable SCHEDULE_UUID
-orca-session bot enable SCHEDULE_UUID
+ruca-session bot schedule BOT_UUID --saved draft --every-seconds 3600 --start-now
+ruca-session bot schedule BOT_UUID --saved draft --schedule weekdays --time 09:30 --timezone Asia/Seoul
+ruca-session bot schedule BOT_UUID --saved draft --rrule 'FREQ=WEEKLY;BYDAY=TU,TH;BYHOUR=10' --timezone Europe/Paris
+ruca-session bot schedule BOT_UUID --saved draft --schedule '15 9 1,15 * *' --timezone UTC
+ruca-session scheduler
+ruca-session bot schedules --bot BOT_UUID
+ruca-session bot disable SCHEDULE_UUID
+ruca-session bot enable SCHEDULE_UUID
 ```
 
 `--schedule`은 `hourly`, `daily`, `weekdays`, `weekly` 프리셋, 5필드 cron 또는 원본의 `FREQ=HOURLY|DAILY|WEEKLY` RRULE을 받습니다. 주간 프리셋에는 `--day 0..6`으로 일요일부터 토요일까지 지정할 수 있습니다. 주간 RRULE은 `BYDAY` 목록을 사용합니다. cron은 범위·목록·간격과 영문 월·요일을 받습니다. 일자와 요일 두 필드를 모두 제한하면 어느 한쪽이 일치할 때 실행합니다. `--timezone`을 생략하면 등록 시점의 호스트 IANA 시간대를 저장합니다.
@@ -109,11 +109,11 @@ orca-session bot enable SCHEDULE_UUID
 `bot trigger-options`는 원본 Orca의 Slack·GitHub·Linear·웹훅·Gmail·Calendar 이벤트 이름을 보여줍니다. 로컬 생산자가 식별한 이벤트를 CLI로 제출하면, 호스트가 등록 당시 보존한 작업 프롬프트를 스케줄러에서 실행합니다. 실제 서비스 구독과 자격 증명은 생산자가 관리합니다.
 
 ```sh
-orca-session bot trigger BOT_UUID --saved draft --on github.pr_opened --subject owner/repo#42
-orca-session bot triggers --bot BOT_UUID
-orca-session bot event TRIGGER_UUID --source github --event pr_opened --subject owner/repo#42 --key DELIVERY_ID
-orca-session scheduler --once
-orca-session bot work BOT_UUID
+ruca-session bot trigger BOT_UUID --saved draft --on github.pr_opened --subject owner/repo#42
+ruca-session bot triggers --bot BOT_UUID
+ruca-session bot event TRIGGER_UUID --source github --event pr_opened --subject owner/repo#42 --key DELIVERY_ID
+ruca-session scheduler --once
+ruca-session bot work BOT_UUID
 ```
 
 `--key`는 각 이벤트에 대해 생산자가 부여한 고유 ID입니다. 동일 트리거에 같은 키를 재전송하면 기존 대화 ID를 돌려줍니다. `--occurred-at-ms`를 지정하면 발생 시각이 트리거 등록 이후이고 현재 시각 이전인지 확인합니다. `--subject`는 등록할 때 선택하는 정확 일치 필터입니다. 작업이 대기 중이거나 실행 중일 때 같은 주제의 후속 이벤트는 그 대화에 합칩니다. 주제와 키는 실행 기록에만 남습니다.
@@ -125,8 +125,8 @@ orca-session bot work BOT_UUID
 이미 등록한 봇의 저장된 프롬프트를 GitHub 이벤트에 연결할 수 있습니다. 숫자 저장소 ID와 트리거 UUID가 수신기 하나의 범위를 정합니다. GitHub 웹훅 설정에서는 JSON 전송을 선택하고, GitHub에 설정한 시크릿을 호스트의 비공개 파일에 저장합니다. 파일 끝의 개행 한 개는 제거합니다.
 
 ```sh
-orca-session bot trigger BOT_UUID --saved draft --on github.pr_opened --subject 'owner/repo#42'
-orca-session github-webhook --listen 127.0.0.1:8787 --trigger TRIGGER_UUID \
+ruca-session bot trigger BOT_UUID --saved draft --on github.pr_opened --subject 'owner/repo#42'
+ruca-session github-webhook --listen 127.0.0.1:8787 --trigger TRIGGER_UUID \
     --repository-id 123456 --secret-file /private/github-hook.secret
 ```
 
@@ -142,15 +142,15 @@ orca-session github-webhook --listen 127.0.0.1:8787 --trigger TRIGGER_UUID \
 | `pull_request_review` / submitted | `review` |
 | `pull_request_review_comment` / created | `review_comment` |
 
-같은 트리거에 같은 원본 본문을 보내면 SHA-256 본문 키로 기존 접수를 찾습니다. 배달 ID가 바뀌거나 수신기가 재시작돼도 중복 작업은 생기지 않습니다. `orca-session scheduler`가 대기열을 처리하며, `--once`로 한 번만 처리할 수 있습니다. 봇에는 트리거 등록 시 저장한 프롬프트가 전달됩니다. 이슈 본문, 댓글 및 PR 제목은 프롬프트에 포함되지 않습니다.
+같은 트리거에 같은 원본 본문을 보내면 SHA-256 본문 키로 기존 접수를 찾습니다. 배달 ID가 바뀌거나 수신기가 재시작돼도 중복 작업은 생기지 않습니다. `ruca-session scheduler`가 대기열을 처리하며, `--once`로 한 번만 처리할 수 있습니다. 봇에는 트리거 등록 시 저장한 프롬프트가 전달됩니다. 이슈 본문, 댓글 및 PR 제목은 프롬프트에 포함되지 않습니다.
 
 **Slack Events API와 Linear 웹훅**
 
-수신기 하나는 로컬 이벤트 트리거 하나에 연결됩니다. HTTPS 프록시에서 Slack은 `POST /slack`, Linear는 `POST /linear`를 해당 루프백 주소로 전달합니다. 원본 JSON 바이트와 서명 헤더를 보존하세요. 각 명령의 `--secret-file`에는 해당 공급자의 웹훅 서명 비밀을 넣습니다. 수신기는 1 MiB까지 읽고 SQLite에 접수한 뒤 응답합니다. `orca-session scheduler`가 트리거에 저장한 프롬프트를 실행합니다.
+수신기 하나는 로컬 이벤트 트리거 하나에 연결됩니다. HTTPS 프록시에서 Slack은 `POST /slack`, Linear는 `POST /linear`를 해당 루프백 주소로 전달합니다. 원본 JSON 바이트와 서명 헤더를 보존하세요. 각 명령의 `--secret-file`에는 해당 공급자의 웹훅 서명 비밀을 넣습니다. 수신기는 1 MiB까지 읽고 SQLite에 접수한 뒤 응답합니다. `ruca-session scheduler`가 트리거에 저장한 프롬프트를 실행합니다.
 
 ```sh
-orca-session bot trigger BOT_UUID --saved draft --on slack.mentioned
-orca-session slack-webhook --trigger TRIGGER_UUID --listen 127.0.0.1:8788 \
+ruca-session bot trigger BOT_UUID --saved draft --on slack.mentioned
+ruca-session slack-webhook --trigger TRIGGER_UUID --listen 127.0.0.1:8788 \
   --team-id T0123 --app-id A0123 --bot-user-id UBOT123 --owner-user-id UOWNER123 \
   --channel-id C0123 --secret-file /private/slack-signing-secret
 ```
@@ -164,8 +164,8 @@ Slack 앱에서 워크스페이스의 채널 메시지 또는 반응 추가 이�
 | `slack.reaction` | 메시지에 대한 `reaction_added`. 대상은 반응이 달린 메시지의 `TEAM:CHANNEL:TS`입니다. |
 
 ```sh
-orca-session bot trigger BOT_UUID --saved draft --on linear.issue_moved --subject ENG-123
-orca-session linear-webhook --trigger TRIGGER_UUID --listen 127.0.0.1:8789 \
+ruca-session bot trigger BOT_UUID --saved draft --on linear.issue_moved --subject ENG-123
+ruca-session linear-webhook --trigger TRIGGER_UUID --listen 127.0.0.1:8789 \
   --organization-id ORGANIZATION_UUID --owner-user-id OWNER_UUID --team-id TEAM_UUID \
   --webhook-id SUBSCRIPTION_UUID --secret-file /private/linear-webhook-secret
 ```

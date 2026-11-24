@@ -17,7 +17,7 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(version, about = "Local restart-surviving Orca terminal sessions")]
+#[command(name = env!("CARGO_BIN_NAME"), version, about = "Local restart-surviving ruca terminal sessions")]
 struct Cli {
     #[command(subcommand)]
     action: Action,
@@ -209,7 +209,7 @@ fn main() {
         return;
     }
     if let Err(err) = run(Cli::parse()) {
-        eprintln!("orca-session: {err}");
+        eprintln!("ruca-session: {err}");
         std::process::exit(1)
     }
 }
@@ -237,7 +237,7 @@ fn run(cli: Cli) -> io::Result<()> {
                     }
                     Err(e) if once => return Err(e),
                     Err(e) => {
-                        eprintln!("orca-session scheduler: {e}");
+                        eprintln!("ruca-session scheduler: {e}");
                         std::thread::sleep(Duration::from_secs(4));
                     }
                 }

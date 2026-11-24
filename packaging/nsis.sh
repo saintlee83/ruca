@@ -13,6 +13,6 @@ trap 'rm -rf "$stage"' EXIT
 python3 packaging/windows-payload.py "$bins" "$stage"
 cp packaging/windows.nsi "$stage/"
 (cd "$stage" && makensis -V2 -DVERSION="$version" -DNUMERIC_VERSION="$numeric" windows.nsi)
-out="$dist/orca-rust-$version-windows-x64-setup.exe"
-mv "$stage/OrcaRustInstall.exe" "$out"
+out="$dist/ruca-$version-windows-x64-setup.exe"
+mv "$stage/ruca-setup.exe" "$out"
 echo "$out"

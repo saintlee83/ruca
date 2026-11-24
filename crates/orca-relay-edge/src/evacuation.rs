@@ -17,7 +17,7 @@ use std::{
 pub(super) fn command(dir: &Path, args: &[OsString]) -> Result<()> {
     let [source, target, id, key, file] = args else {
         anyhow::bail!(
-            "usage: orca-relay-edge evacuate <stopped-source-dir> <stopped-target-dir> <target-cell-id> <trusted-public-key> <fence-receipt.json>"
+            "usage: ruca-relay-edge evacuate <stopped-source-dir> <stopped-target-dir> <target-cell-id> <trusted-public-key> <fence-receipt.json>"
         )
     };
     let public_origin = required("ORCA_RELAY_CELL_URL")?;

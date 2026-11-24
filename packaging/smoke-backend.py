@@ -14,17 +14,17 @@ import time
 import zipfile
 
 TOOLS = (
-    "orca", "orca-host", "orca-remote", "orca-session", "orca-update",
-    "orca-relay-edge", "orca-relay-ingress", "orca-relay-fence-broker",
-    "orca-connector-wake", "orca-push-gateway",
+    "ruca", "ruca-host", "ruca-remote", "ruca-session", "ruca-update",
+    "ruca-relay-edge", "ruca-relay-ingress", "ruca-relay-fence-broker",
+    "ruca-connector-wake", "ruca-push-gateway",
 )
 
 
 def unpack(archive, dest):
     windows = os.name == "nt"
     extension = ".zip" if windows else ".tar.gz"
-    if not archive.name.startswith("orca-backend-") or not archive.name.endswith(extension):
-        raise ValueError(f"Expected an Orca backend {extension} for this platform")
+    if not archive.name.startswith("ruca-backend-") or not archive.name.endswith(extension):
+        raise ValueError(f"Expected a ruca backend {extension} for this platform")
     prefix = archive.name.removesuffix(extension) + "/"
     names = ["LICENSE", *(name + (".exe" if windows else "") for name in TOOLS)]
     with (zipfile.ZipFile(archive) if windows else tarfile.open(archive, "r:gz")) as package:
@@ -55,7 +55,7 @@ def select_archive(path):
     if not os_name or not arch:
         raise ValueError(f"Unsupported native platform {platform.system()} {platform.machine()}")
     extension = ".zip" if os_name == "windows" else ".tar.gz"
-    matches = sorted(path.glob(f"orca-backend-*-{os_name}-{arch}{extension}"))
+    matches = sorted(path.glob(f"ruca-backend-*-{os_name}-{arch}{extension}"))
     if len(matches) != 1:
         raise ValueError(f"Expected one native {os_name}-{arch} archive in {path}, found {len(matches)}. Supply the archive path.")
     return matches[0]
@@ -65,7 +65,7 @@ def smoke(archive):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp).resolve()
         unpack(archive, root)
-        env = dict(os.environ, ORCA_RUST_HOME=str(root / "profile"))
+        env = dict(os.environ, RUCA_HOME=str(root / "profile"))
 
         def exe(tool):
             return str(root / (tool + (".exe" if os.name == "nt" else "")))
@@ -78,9 +78,11 @@ def smoke(archive):
         tree.mkdir()
         note = tree / "note.txt"
         note.write_bytes(b"before\n")
-        run("orca", "repo", "add", "--kind", "folder", "--path", tree)
-        run("orca-session", "--version")
-        run("orca-update", "--version")
+        run("ruca", "repo", "add", "--kind", "folder", "--path", tree)
+        for tool in ("ruca", "ruca-host", "ruca-remote", "ruca-session", "ruca-update"):
+            version = run(tool, "--version").stdout.strip()
+            if not version.startswith((tool + " ").encode("ascii")):
+                raise RuntimeError(f"{tool} reported an unexpected version label: {version!r}")
         plugin = root / "preferences"
         plugin.mkdir()
         manifest = {
@@ -95,7 +97,7 @@ def smoke(archive):
         (plugin / "orca-plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
         (plugin / "main.mjs").write_text("export default s=>s.commands.register('read',()=>s.settings.get('enabled'))", encoding="utf-8")
         def worker(*args):
-            return json.loads(run("orca", "--json", "plugin", "worker", *args).stdout)["result"]["worker"]
+            return json.loads(run("ruca", "--json", "plugin", "worker", *args).stdout)["result"]["worker"]
         worker("install", "--path", plugin)
         worker("setting", "preferences", "enabled", "--value", "false")
         if worker("run", "preferences", "read")["value"] is not False:
@@ -103,7 +105,7 @@ def smoke(archive):
         if worker("setting", "preferences", "enabled", "--reset") is not True:
             raise RuntimeError("Packaged worker setting did not return to its default")
         link = root / "runtime.link"
-        host = subprocess.Popen([exe("orca-host"), "--listen", "127.0.0.1:0", "--pairing-file", str(link),
+        host = subprocess.Popen([exe("ruca-host"), "--listen", "127.0.0.1:0", "--pairing-file", str(link),
                                  "--edit-files", str(tree), "--create-files", str(tree)], cwd=root, env=env, stderr=subprocess.DEVNULL)
         try:
             until = time.monotonic() + 45
@@ -112,7 +114,7 @@ def smoke(archive):
                     raise RuntimeError("Packaged host failed to publish a pairing link")
                 time.sleep(.05)
             def remote(*args, **kwargs):
-                return run("orca-remote", *args, "--pairing-file", link, **kwargs)
+                return run("ruca-remote", *args, "--pairing-file", link, **kwargs)
             repos = json.loads(remote("repositories").stdout)["result"]["repos"]
             if len(repos) != 1:
                 raise RuntimeError("Paired catalog did not return the registered project")

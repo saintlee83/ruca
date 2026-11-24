@@ -1,21 +1,21 @@
 # Direct runtime host
 
-The host exposes the registered Orca Rust project catalog through the upstream direct v2 WebSocket handshake. Desktop, mobile and CLI clients can read host status, repositories and active worktrees. The host uses the same local profile as the CLI and desktop. Desktop and mobile receive separate credentials. Every RPC is bound to its authenticated connection.
+The host exposes the registered ruca project catalog through the upstream direct v2 WebSocket handshake. Desktop, mobile and CLI clients can read host status, repositories and active worktrees. The host uses the same local profile as the CLI and desktop. New invitations use `ruca://pair`. ruca clients also accept existing `orca://pair` links. Desktop and mobile receive separate credentials. Every RPC is bound to its authenticated connection.
 
 ```sh
-mkdir -p -m 700 "$HOME/.orca-rust-host"
-cd "$HOME/.orca-rust-host"
-orca-host --listen 127.0.0.1:47329 --identity-file host.db \
+mkdir -p -m 700 "$HOME/.ruca-host"
+cd "$HOME/.ruca-host"
+ruca-host --listen 127.0.0.1:47329 --identity-file host.db \
     --pairing-file desktop.link --mobile-pairing-file mobile.link
 ```
 
-Choose a specific reachable LAN IP instead of loopback to pair a phone. Copy the mobile invite into the app or give the runtime link to the desktop or `orca-remote`. Access files are created exclusively. Use a directory accessible only to the host account. On Windows the files inherit directory ACLs.
+Choose a specific reachable LAN IP instead of loopback to pair a phone. Copy the mobile invite into the app or give the runtime link to the desktop or `ruca-remote`. Access files are created exclusively. Use a directory accessible only to the host account. On Windows the files inherit directory ACLs.
 
-With a stable address and identity file, paired mobile clients can reconnect after a host restart. Run `orca-host --listen <same-IP:port> --identity-file host.db` to resume, or supply a new link filename to issue another invite at startup. Omitting the identity file creates a transient host. The desktop bearer link is valid for the process lifetime. The mobile client proposes a replacement credential and retires the invitation on first replacement login. Lost exchange responses can be retried. The database stores the host private seed and hashes of mobile credentials.
+With a stable address and identity file, paired mobile clients can reconnect after a host restart. Run `ruca-host --listen <same-IP:port> --identity-file host.db` to resume, or supply a new link filename to issue another invite at startup. Omitting the identity file creates a transient host. The desktop bearer link is valid for the process lifetime. The mobile client proposes a replacement credential and retires the invitation on first replacement login. Lost exchange responses can be retried. The database stores the host private seed and hashes of mobile credentials.
 
 ```sh
-orca-host devices --identity-file host.db
-orca-host revoke DEVICE_ID --identity-file host.db
+ruca-host devices --identity-file host.db
+ruca-host revoke DEVICE_ID --identity-file host.db
 ```
 
 Revocation applies to future requests on existing connections as well as new connections. Run `cargo test -p orca-host` for the complete loopback pairing, restart, and revocation flow.
@@ -49,10 +49,10 @@ Start the host with `--share-activity` to let paired devices list terminal state
 Pass `--share-files` once per active worktree or registered folder at host startup. A runtime pairing link can then list directories, inspect metadata and read UTF-8 previews from those roots. Direct and OpenSSH runtime connections support the same commands.
 
 ```sh
-orca-host --pairing-file /private/host.link --share-files /projects/example
-orca-remote read-dir --pairing-file /private/host.link --worktree /projects/example
-orca-remote read-file --pairing-file /private/host.link --worktree /projects/example --path src/main.rs
-orca-remote stat --pairing-file /private/host.link --worktree /projects/example --path src
+ruca-host --pairing-file /private/host.link --share-files /projects/example
+ruca-remote read-dir --pairing-file /private/host.link --worktree /projects/example
+ruca-remote read-file --pairing-file /private/host.link --worktree /projects/example --path src/main.rs
+ruca-remote stat --pairing-file /private/host.link --worktree /projects/example --path src
 ```
 
 The selector accepts the absolute catalog path, worktree ID, `id:<ID>` or `path:<path>`. The host implements `files.readDir`, `files.read` and `files.stat`. Use `read-dir --limit 100` to request a page. For the next page pass the previous last entry's `--after-name` and add `--after-directory` if it was a directory. Filenames use English numeric collation with directories first. One directory can have up to 10,000 entries and one reply up to 5,000 entries. A text preview returns up to 512 KiB. Its `byteLength` counts the bounded prefix examined, including one lookahead byte when truncated.
@@ -64,9 +64,9 @@ The runtime link grants access to ordinary files and dotfiles in the selected ro
 Start the host with `--edit-files <worktree>` to grant read and guarded save access to a specific active worktree. Repeat it for further worktrees. Existing `--share-files` grants stay read-only. A runtime client can use a direct connection or OpenSSH. Keep the host identity, access links and relay token outside editable roots.
 
 ```sh
-orca-host --pairing-file /private/edit.link --edit-files /projects/example
-orca-remote read-file --worktree /projects/example --path src/main.rs --pairing-file /private/edit.link
-orca-remote write-file --worktree /projects/example --path src/main.rs \
+ruca-host --pairing-file /private/edit.link --edit-files /projects/example
+ruca-remote read-file --worktree /projects/example --path src/main.rs --pairing-file /private/edit.link
+ruca-remote write-file --worktree /projects/example --path src/main.rs \
     --expected-signature "$signature" --input ./edited-main.rs --pairing-file /private/edit.link
 ```
 
@@ -81,12 +81,12 @@ Windows saves require a filesystem that can enumerate data streams and atomicall
 `--share-terminals <worktree>` grants runtime clients read-only access to persisted PTYs started in that worktree, including live output and retained history. Repeat the option to select additional worktrees. The grant is independent of `--share-files` and `--share-activity`. Terminal output can contain any text printed in those sessions.
 
 ```sh
-orca-host --pairing-file /private/terminal.link --share-terminals /projects/example
-orca-remote terminals --worktree /projects/example --pairing-file /private/terminal.link
-orca-remote terminal-show SESSION_UUID --pairing-file /private/terminal.link
-orca-remote terminal-read SESSION_UUID --limit 40 --pairing-file /private/terminal.link
-orca-remote terminal-read SESSION_UUID --cursor 0 --limit 10 --pairing-file /private/terminal.link
-orca-remote terminal-read SESSION_UUID --screen --pairing-file /private/terminal.link
+ruca-host --pairing-file /private/terminal.link --share-terminals /projects/example
+ruca-remote terminals --worktree /projects/example --pairing-file /private/terminal.link
+ruca-remote terminal-show SESSION_UUID --pairing-file /private/terminal.link
+ruca-remote terminal-read SESSION_UUID --limit 40 --pairing-file /private/terminal.link
+ruca-remote terminal-read SESSION_UUID --cursor 0 --limit 10 --pairing-file /private/terminal.link
+ruca-remote terminal-read SESSION_UUID --screen --pairing-file /private/terminal.link
 ```
 
 These commands use `terminal.list`, `terminal.show` and `terminal.read`. The stream tail includes the current partial line. Cursor reads page completed lines and return the next numeric cursor as a string. Screen reads render the saved VT state. Read replies cap lines at 2,000, tail views at 32 KiB and cursor pages at 256 KiB. The host reports history loss when journal retention overtakes a cursor. Sessions created by older workers can still show their retained output. For older journals that already discarded history, the host returns a null cursor and declines absolute cursor requests. Session IDs outside shared worktrees and unknown IDs produce the same denial. The fork exposes one logical pane per persisted PTY. The `writable` field indicates whether the current runtime credential can control that live pane.
@@ -96,16 +96,16 @@ These commands use `terminal.list`, `terminal.show` and `terminal.read`. The str
 Start the host with `--control-terminals WORKTREE` to grant input, resizing and read access to interactive PTYs launched in that worktree. The option works on its own and can be repeated. The runtime access link grants the holder the authority of the shell running in each selected terminal. Commands entered there run with the shell user's filesystem and process permissions.
 
 ```sh
-orca-host --pairing-file /private/terminal.link --control-terminals /projects/example
-orca-remote terminals --worktree /projects/example --pairing-file /private/terminal.link
-orca-remote terminal-resize SESSION_UUID --rows 35 --cols 110 --pairing-file /private/terminal.link
-orca-remote terminal-send SESSION_UUID --text 'git status' --enter --request-id REQUEST_UUID --pairing-file /private/terminal.link
-orca-remote terminal-read SESSION_UUID --screen --pairing-file /private/terminal.link
-orca-remote terminal-send SESSION_UUID --interrupt --pairing-file /private/terminal.link
-orca-remote terminal-resize SESSION_UUID --restore --pairing-file /private/terminal.link
+ruca-host --pairing-file /private/terminal.link --control-terminals /projects/example
+ruca-remote terminals --worktree /projects/example --pairing-file /private/terminal.link
+ruca-remote terminal-resize SESSION_UUID --rows 35 --cols 110 --pairing-file /private/terminal.link
+ruca-remote terminal-send SESSION_UUID --text 'git status' --enter --request-id REQUEST_UUID --pairing-file /private/terminal.link
+ruca-remote terminal-read SESSION_UUID --screen --pairing-file /private/terminal.link
+ruca-remote terminal-send SESSION_UUID --interrupt --pairing-file /private/terminal.link
+ruca-remote terminal-resize SESSION_UUID --restore --pairing-file /private/terminal.link
 ```
 
-`terminal.send` accepts literal UTF-8 text, Enter and Ctrl+C in that order, up to 128 KiB in total. The terminal worker acknowledges input when its PTY writer accepts it. `terminal.resizeForClient` applies a size and reports the previous geometry. Its `mobile-fit` and `restore` wire modes are available to runtime credentials. The CLI accepts 8–200 rows and 20–400 columns. Repeated fits retain the original size. The client named by `--client-id` (default `orca-remote`) can restore its active fit.
+`terminal.send` accepts literal UTF-8 text, Enter and Ctrl+C in that order, up to 128 KiB in total. The terminal worker acknowledges input when its PTY writer accepts it. `terminal.resizeForClient` applies a size and reports the previous geometry. Its `mobile-fit` and `restore` wire modes are available to runtime credentials. The CLI accepts 8–200 rows and 20–400 columns. Repeated fits retain the original size. The client named by `--client-id` (default `ruca-remote`) can restore its active fit.
 
 Supply the same `--request-id` UUID and arguments when retrying an interrupted send or resize. The terminal's SQLite receipt prevents a second write, including after the host restarts and publishes a fresh link. Requests without the option use a fresh UUID. `terminal_delivery_unconfirmed` means the worker did not acknowledge before disconnection or timeout. Read the terminal or retry with the original ID. Poll `terminal-read --cursor` or `--screen` for subsequent output.
 
@@ -113,12 +113,12 @@ Control requires a runtime credential and a live interactive session whose worke
 
 ## Look up registered projects and worktrees
 
-`orca-remote projects` lists local logical projects and `orca-remote project-setups` lists their host registrations. `sourceRepoIds`, `projectId`, and `repoId` link the records. The fork uses the host-local identity of each registration and reports unknown catalog timestamps as zero.
+`ruca-remote projects` lists local logical projects and `ruca-remote project-setups` lists their host registrations. `sourceRepoIds`, `projectId`, and `repoId` link the records. The fork uses the host-local identity of each registration and reports unknown catalog timestamps as zero.
 
 ```sh
-orca-remote repository name:engine --pairing-file /private/host.link
-orca-remote worktree branch:release --pairing-file /private/host.link
-orca-remote git-available --pairing-file /private/host.link
+ruca-remote repository name:engine --pairing-file /private/host.link
+ruca-remote worktree branch:release --pairing-file /private/host.link
+ruca-remote git-available --pairing-file /private/host.link
 ```
 
 Use `id:` or `path:` to distinguish entries with the same name. The worktree command selects active entries and includes registered folders. The corresponding RPCs are `repo.show`, `worktree.show`, `repo.gitAvailable`, `project.list`, and `projectHostSetup.list`. These CLI commands accept direct runtime links and OpenSSH connections.
@@ -128,23 +128,23 @@ Use `id:` or `path:` to distinguish entries with the same name. The worktree com
 Start the host with `--share-git WORKTREE` for each registered active Git worktree that a runtime client may inspect. This grants access to **the repository’s entire local object database**, including history from other branches, plus the selected worktree’s index and status. To read working file contents through `git.diff`, also grant `--share-files WORKTREE` or `--edit-files WORKTREE` on the same worktree. A separate worktree requires its own grant to inspect its status. Direct and OpenSSH runtime clients share the same RPCs.
 
 ```sh
-orca-host --pairing-file /private/git.link --share-git /projects/example --share-files /projects/example
-orca-remote git-status --worktree /projects/example --pairing-file /private/git.link
-orca-remote git-upstream-status --worktree /projects/example --push-remote origin --push-branch main --pairing-file /private/git.link
-orca-remote git-check-ignored --worktree /projects/example --path target/cache.bin --path src/main.rs --pairing-file /private/git.link
-orca-remote git-history --worktree /projects/example --limit 20 --pairing-file /private/git.link
-orca-remote git-branches --worktree /projects/example --pairing-file /private/git.link
-orca-remote git-refs --worktree /projects/example --query origin --pairing-file /private/git.link
-orca-remote git-branch-compare --worktree /projects/example --base-ref origin/main --pairing-file /private/git.link
-orca-remote git-commit-compare --worktree /projects/example --commit "$commit" --pairing-file /private/git.link
-orca-remote git-diff --worktree /projects/example --path src/main.rs --pairing-file /private/git.link
-orca-remote git-diff --worktree /projects/example --path src/main.rs --compare-against-head --pairing-file /private/git.link
-orca-remote git-diff --worktree /projects/example --path src/new.rs --old-path src/old.rs --staged --pairing-file /private/git.link
-orca-remote git-branch-diff --worktree /projects/example --merge-base "$merge_base" --head "$head_oid" \
+ruca-host --pairing-file /private/git.link --share-git /projects/example --share-files /projects/example
+ruca-remote git-status --worktree /projects/example --pairing-file /private/git.link
+ruca-remote git-upstream-status --worktree /projects/example --push-remote origin --push-branch main --pairing-file /private/git.link
+ruca-remote git-check-ignored --worktree /projects/example --path target/cache.bin --path src/main.rs --pairing-file /private/git.link
+ruca-remote git-history --worktree /projects/example --limit 20 --pairing-file /private/git.link
+ruca-remote git-branches --worktree /projects/example --pairing-file /private/git.link
+ruca-remote git-refs --worktree /projects/example --query origin --pairing-file /private/git.link
+ruca-remote git-branch-compare --worktree /projects/example --base-ref origin/main --pairing-file /private/git.link
+ruca-remote git-commit-compare --worktree /projects/example --commit "$commit" --pairing-file /private/git.link
+ruca-remote git-diff --worktree /projects/example --path src/main.rs --pairing-file /private/git.link
+ruca-remote git-diff --worktree /projects/example --path src/main.rs --compare-against-head --pairing-file /private/git.link
+ruca-remote git-diff --worktree /projects/example --path src/new.rs --old-path src/old.rs --staged --pairing-file /private/git.link
+ruca-remote git-branch-diff --worktree /projects/example --merge-base "$merge_base" --head "$head_oid" \
     --path src/main.rs --pairing-file /private/git.link
-orca-remote git-commit-diff --worktree /projects/example --commit "$commit" --parent "$parent" \
+ruca-remote git-commit-diff --worktree /projects/example --commit "$commit" --parent "$parent" \
     --path src/main.rs --pairing-file /private/git.link
-orca-remote git-blame --worktree /projects/example --path src/main.rs --pairing-file /private/git.link
+ruca-remote git-blame --worktree /projects/example --path src/main.rs --pairing-file /private/git.link
 ```
 
 | Upstream RPC | Rust host contract |
@@ -167,38 +167,40 @@ Git data is read in-process through libgit2. The host registers no external diff
 
 ## Live terminal output
 
-Start the host with `--share-terminals WORKTREE` (or the existing `--control-terminals` permission) and take the terminal ID from `orca-remote terminals`. The following command prints one JSON object per line until the PTY exits. It emits an initial screen and scrollback, raw output chunks and a final `end` event. JSON encoding preserves terminal control bytes as data. Direct, SSH and WSL connections use the same protocol.
+Start the host with `--share-terminals WORKTREE` (or the existing `--control-terminals` permission) and take the terminal ID from `ruca-remote terminals`. The following command prints one JSON object per line until the PTY exits. It emits an initial screen and scrollback, raw output chunks and a final `end` event. JSON encoding preserves terminal control bytes as data. Direct, SSH and WSL connections use the same protocol.
 
 ```sh
-orca-remote terminal-follow TERMINAL_UUID --pairing-file /private/runtime.link
+ruca-remote terminal-follow TERMINAL_UUID --pairing-file /private/runtime.link
 ```
 
 `terminal.subscribe` and `terminal.unsubscribe` use request IDs scoped to their authenticated connection. Up to four desktop JSON subscriptions share a socket. Output is paged at 32 KiB. A subscriber that falls behind the retained journal gets a fresh snapshot. The host rechecks the active worktree and terminal's launch directory on every read. Closing the client releases its subscriptions. Binary multiplexing, mobile leases, viewport claims and cross-connection resume require further protocol support.
 
 ## Local WSL distributions
 
-On Windows, `orca-remote wsl-list` reads the current user's WSL registrations from `HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss`. It prints each user distribution's name, registration UUID, and WSL version if recorded. Listing starts no distribution. An explicit `--wsl <name>` query can start the selected distribution. Docker Desktop's internal distributions are excluded.
+On Windows, `ruca-remote wsl-list` reads the current user's WSL registrations from `HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss`. It prints each user distribution's name, registration UUID, and WSL version if recorded. Listing starts no distribution. An explicit `--wsl <name>` query can start the selected distribution. Docker Desktop's internal distributions are excluded.
 
-Install the matching Linux `orca-remote` binary at `/usr/local/bin/orca-remote` inside the distribution. Register projects and start the paired host there. For instance, from the guest shell:
+Install the matching Linux `ruca-remote` binary at `/usr/local/bin/ruca-remote` inside the distribution. Register projects and start the paired host there. For instance, from the guest shell:
 
 ```sh
-sudo install -m 0755 ./orca-remote /usr/local/bin/orca-remote
-mkdir -p -m 700 "$HOME/.orca-rust-host"
-orca repo add --path "$HOME/projects/demo"
-orca-host --listen 127.0.0.1:47329 --identity-file "$HOME/.orca-rust-host/host.db" \
-  --pairing-file "$HOME/.orca-rust-host/desktop.link" --share-files "$HOME/projects/demo"
+sudo install -m 0755 ./ruca-remote /usr/local/bin/ruca-remote
+mkdir -p -m 700 "$HOME/.ruca-host"
+ruca repo add --path "$HOME/projects/demo"
+ruca-host --listen 127.0.0.1:47329 --identity-file "$HOME/.ruca-host/host.db" \
+  --pairing-file "$HOME/.ruca-host/desktop.link" --share-files "$HOME/projects/demo"
 ```
+
+If the guest already has an owner-installed `/usr/local/bin/orca-remote` from the Rust fork with `wsl-stdio` support, `sudo ln -s /usr/local/bin/orca-remote /usr/local/bin/ruca-remote` makes the existing bridge available to the renamed client.
 
 In PowerShell, choose a Windows file containing the desktop/runtime link or provide its explicit guest UNC path. The following example uses a distribution named `Ubuntu` and a Linux user named `alex`:
 
 ```powershell
-orca-remote.exe wsl-list
-$link = '\\wsl.localhost\Ubuntu\home\alex\.orca-rust-host\desktop.link'
-orca-remote.exe --wsl Ubuntu --pairing-file $link status
-orca-remote.exe --wsl Ubuntu --pairing-file $link read-file --worktree '/home/alex/projects/demo' --path 'docs/design notes.md'
+ruca-remote.exe wsl-list
+$link = '\\wsl.localhost\Ubuntu\home\alex\.ruca-host\desktop.link'
+ruca-remote.exe --wsl Ubuntu --pairing-file $link status
+ruca-remote.exe --wsl Ubuntu --pairing-file $link read-file --worktree '/home/alex/projects/demo' --path 'docs/design notes.md'
 ```
 
-A redirected stdin stream is also accepted. Interactive terminal input is refused for this route. The Windows client launches the system `wsl.exe` with `--distribution <registered name> --exec /usr/local/bin/orca-remote wsl-stdio <loopback socket>`. The Windows client authenticates the host's pinned key before sending its credential through the encrypted connection. The executable arguments contain only the distribution, fixed guest command, and loopback socket. Use Linux catalog paths for worktrees and project files. A local `write-file --input` path is read by the Windows client. Direct runtime scopes, per-worktree grants, conflict checks and terminal permissions apply inside the guest.
+A redirected stdin stream is also accepted. Interactive terminal input is refused for this route. The Windows client launches the system `wsl.exe` with `--distribution <registered name> --exec /usr/local/bin/ruca-remote wsl-stdio <loopback socket>`. The Windows client authenticates the host's pinned key before sending its credential through the encrypted connection. The executable arguments contain only the distribution, fixed guest command, and loopback socket. Use Linux catalog paths for worktrees and project files. A local `write-file --input` path is read by the Windows client. Direct runtime scopes, per-worktree grants, conflict checks and terminal permissions apply inside the guest.
 
 After the access link is read, a one-shot query has a 20-second deadline. The guest bridge handles one loopback connection, with a one-hour lifetime and a 512 MiB limit per direction. This CLI path requires an owner-installed guest client and an active host listener. Upstream WSL agent provisioning, daemon supervision, account routing, UNC project migration and distribution lifecycle management remain separate features. The Linux guest bridge was tested over real binary pipes. Paired protocol tests used a substitute for `wsl.exe`. The Windows x64 binary under Wine also read an isolated Lxss registry and invoked a System32 test executable with the expected six arguments. A native Windows installation with WSL was unavailable for an end-to-end test.
 
@@ -207,10 +209,10 @@ After the access link is read, a one-shot query has a 20-second deadline. The gu
 Repeat `--create-files WORKTREE` for each active, registered workspace where runtime clients may create entries. This is a create-only grant. Add `--share-files` for reading or `--edit-files` for guarded editing. A mobile pairing cannot create entries. Direct, OpenSSH and Windows WSL runtime clients use the same methods.
 
 ```sh
-orca-host --pairing-file /private/runtime.link --create-files /projects/demo
-orca-remote --pairing-file /private/runtime.link create-file --worktree /projects/demo --path 'notes/new/analysis.ipynb'
-orca-remote --pairing-file /private/runtime.link create-dir --worktree /projects/demo --path 'notes/review'
-orca-remote --pairing-file /private/runtime.link create-dir --no-clobber --worktree /projects/demo --path 'notes/review/drafts'
+ruca-host --pairing-file /private/runtime.link --create-files /projects/demo
+ruca-remote --pairing-file /private/runtime.link create-file --worktree /projects/demo --path 'notes/new/analysis.ipynb'
+ruca-remote --pairing-file /private/runtime.link create-dir --worktree /projects/demo --path 'notes/review'
+ruca-remote --pairing-file /private/runtime.link create-dir --no-clobber --worktree /projects/demo --path 'notes/review/drafts'
 ```
 
 | RPC | New entry | Missing parents |

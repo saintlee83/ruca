@@ -8,7 +8,7 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(version, about = "Inspect a directly paired Orca runtime")]
+#[command(name = env!("CARGO_BIN_NAME"), version, about = "Inspect a directly paired ruca runtime")]
 struct Cli {
     #[command(subcommand)]
     query: Action,
@@ -208,7 +208,7 @@ enum Action {
         cols: Option<u16>,
         #[arg(long)]
         restore: bool,
-        #[arg(long, default_value = "orca-remote")]
+        #[arg(long, default_value = "ruca-remote")]
         client_id: String,
         #[arg(long)]
         request_id: Option<uuid::Uuid>,
@@ -279,7 +279,7 @@ async fn main() {
         Ok(true) => (),
         Ok(false) => std::process::exit(1),
         Err(error) => {
-            eprintln!("orca-remote: {error}");
+            eprintln!("ruca-remote: {error}");
             std::process::exit(1);
         }
     }

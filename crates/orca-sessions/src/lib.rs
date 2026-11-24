@@ -101,13 +101,7 @@ struct Bootstrap {
 
 impl Store {
     pub fn open_default() -> io::Result<Self> {
-        let path = match env::var_os("ORCA_RUST_HOME") {
-            Some(value) => PathBuf::from(value),
-            None => dirs::data_local_dir()
-                .ok_or_else(|| invalid("Set ORCA_RUST_HOME to an absolute path"))?
-                .join("orca-rust"),
-        };
-        Self::at(&path)
+        Self::at(&orca_workspace::default_profile_dir()?)
     }
     pub fn at(profile: &Path) -> io::Result<Self> {
         if !profile.is_absolute() {
@@ -205,6 +199,7 @@ impl Store {
             command
                 .arg(WORKER)
                 .current_dir(&boot.cwd)
+                .env("RUCA_HOME", &boot.profile)
                 .env("ORCA_RUST_HOME", &boot.profile)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
@@ -234,7 +229,7 @@ impl Store {
             let input = child.stdin.take().unwrap();
             let sent = serde_json::to_writer(input, &boot);
             thread::Builder::new()
-                .name("orca-session-reap".into())
+                .name("ruca-session-reap".into())
                 .spawn(move || {
                     let _ = child.wait();
                 })?;
@@ -524,7 +519,7 @@ pub fn run_worker_if_requested() -> bool {
         worker::run(session, &boot)
     })();
     if let Err(e) = result {
-        eprintln!("orca-session worker: {e}");
+        eprintln!("ruca-session worker: {e}");
     }
     true
 }

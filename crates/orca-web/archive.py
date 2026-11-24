@@ -15,9 +15,9 @@ metadata = subprocess.check_output(
 )
 workspace = json.loads(metadata)
 version = next(p["version"] for p in workspace["packages"] if p["name"] == "orca-web")
-destination = Path(workspace["target_directory"]) / "dist" / f"orca-web-{version}.zip"
+destination = Path(workspace["target_directory"]) / "dist" / f"ruca-web-{version}.zip"
 destination.parent.mkdir(parents=True, exist_ok=True)
-names = {"orca.mjs", "orca.wasm", "Geist.ttf", "Geist-OFL.txt", "LICENSE"}
+names = {"ruca.mjs", "ruca.wasm", "Geist.ttf", "Geist-OFL.txt", "LICENSE"}
 names.update(p.name for p in (here / "static").glob("*") if p.is_file() and not p.name.startswith("."))
 with tempfile.NamedTemporaryFile(dir=destination.parent, suffix=".tmp", delete=False) as output:
     temporary = Path(output.name)

@@ -1,4 +1,4 @@
-package dev.orca.rustmobile;
+package dev.ruca.mobile;
 
 import android.app.Activity;
 import android.content.Intent;
@@ -31,6 +31,7 @@ public final class MainActivity extends Activity {
     private static native String page();
     private static native String request(String action, String value, String saved);
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
+    // Keep the key alias for devices that retain access to an existing pairing record.
     private static final String ALIAS = "dev.orca.rustmobile.host";
     private WebView web;
     private AtomicFile store;
@@ -53,20 +54,22 @@ public final class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) { return true; }
         });
-        web.addJavascriptInterface(new Bridge(), "OrcaNative");
+        web.addJavascriptInterface(new Bridge(), "rucaNative");
         setContentView(web);
         receive(getIntent());
         web.setOnApplyWindowInsetsListener((view,insets) -> {
             view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets.consumeSystemWindowInsets();
         });
-        web.loadDataWithBaseURL("https://orca.invalid/", page(), "text/html", "utf-8", null);
+        web.loadDataWithBaseURL("https://ruca.invalid/", page(), "text/html", "utf-8", null);
     }
 
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); receive(intent); }
     private void receive(Intent intent) {
         Uri uri = intent.getData();
-        if (uri == null || !"orca".equalsIgnoreCase(uri.getScheme()) || !"pair".equalsIgnoreCase(uri.getHost()) || uri.toString().length() > 132096) return;
+        if (uri == null || !"pair".equalsIgnoreCase(uri.getHost()) || uri.toString().length() > 132096) return;
+        String scheme = uri.getScheme();
+        if (!"ruca".equalsIgnoreCase(scheme) && !"orca".equalsIgnoreCase(scheme)) return;
         invitation = uri.toString();
         setIntent(new Intent(this,MainActivity.class));
         if (pageReady && !paused) dispatch("home", "");
@@ -113,8 +116,8 @@ public final class MainActivity extends Activity {
         runOnUiThread(() -> {
             if (closed || paused) return;
             String offered = invitation;
-            String script = "window.orcaView(" + JSONObject.quote(html) + ");";
-            if (offered != null) script += "window.orcaOffer(" + JSONObject.quote(offered) + ")";
+            String script = "window.rucaView(" + JSONObject.quote(html) + ");";
+            if (offered != null) script += "window.rucaOffer(" + JSONObject.quote(offered) + ")";
             web.evaluateJavascript(script, result -> {
                 if ("true".equals(result) && offered != null && offered.equals(invitation)) invitation = null;
             });
@@ -170,6 +173,6 @@ public final class MainActivity extends Activity {
         if (pageReady) dispatch("home", "");
     }
     @Override protected void onDestroy() {
-        closed = true; web.removeJavascriptInterface("OrcaNative"); web.destroy(); super.onDestroy();
+        closed = true; web.removeJavascriptInterface("rucaNative"); web.destroy(); super.onDestroy();
     }
 }

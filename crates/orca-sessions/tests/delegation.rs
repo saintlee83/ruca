@@ -72,7 +72,7 @@ case "$PWD" in
     case "$*" in
       *--resume*) answer='a later answer' ;;
       *)
-        test -z "${ORCA_TEST_REQUEST_TOKEN-}${ANTHROPIC_API_KEY-}${SSH_AUTH_SOCK-}${ORCA_RUST_HOME-}"
+        test -z "${ORCA_TEST_REQUEST_TOKEN-}${ANTHROPIC_API_KEY-}${SSH_AUTH_SOCK-}${ORCA_RUST_HOME-}${RUCA_HOME-}"
         if grep -qx 'WAIT_FOR_STOP' prompt; then
           touch started
           exec sleep 6
@@ -95,12 +95,12 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s",
     ])
     .unwrap();
     let command = |args: &[&str]| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_orca-session"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-session"));
         cmd.current_dir(root)
             .env_clear()
             .env("HOME", root.join("home"))
             .env("PATH", &path)
-            .env("ORCA_RUST_HOME", root.join("home/profile"))
+            .env("RUCA_HOME", root.join("home/profile"))
             .env("ORCA_TEST_REQUEST_TOKEN", "synthetic-request-token")
             .env("ANTHROPIC_API_KEY", "synthetic-key")
             .env("SSH_AUTH_SOCK", "synthetic-socket")

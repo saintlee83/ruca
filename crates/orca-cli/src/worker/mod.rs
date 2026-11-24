@@ -429,7 +429,7 @@ pub fn workspace_created(
             "workspace.created",
             &payload,
         ) {
-            eprintln!("orca: workspace.created handler for {plugin}: {e}");
+            eprintln!("ruca: workspace.created handler for {plugin}: {e}");
         }
     }
     Ok(())

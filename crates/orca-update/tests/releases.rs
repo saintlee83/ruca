@@ -10,7 +10,10 @@ use std::{collections::BTreeMap, fs};
 #[test]
 fn installable_payload_needs_a_trusted_signature_matching_bytes_and_new_version() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let pkg = tmp.path().join("orca-rust-test.zip");
+    let pkg = tmp.path().join("ruca-test.zip");
+    let legacy = tmp.path().join("orca-rust-test.zip");
+    fs::write(&legacy, b"legacy installer")?;
+    assert_eq!(describe(&legacy)?.file, "orca-rust-test.zip");
     let pubkey = tmp.path().join("publisher.pub");
     let feed = tmp.path().join("release.json");
     let out = tmp.path().join("downloads");

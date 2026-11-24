@@ -17,14 +17,14 @@ android)
     shift
     cd "$root/crates/orca-mobile/android"
     ./gradlew "$@" :app:assembleDebug
-    name="orca-mobile-$version-debug.apk"
+    name="ruca-mobile-$version-debug.apk"
     cp app/build/outputs/apk/debug/app-debug.apk "$stage/$name"
     ;;
 android-bundle)
     shift
     cd "$root/crates/orca-mobile/android"
     ./gradlew "$@" :app:bundleRelease
-    name="orca-mobile-$version-unsigned.aab"
+    name="ruca-mobile-$version-unsigned.aab"
     cp app/build/outputs/bundle/release/app-release.aab "$stage/$name"
     python3 - "$stage/$name" <<'PY'
 import re, sys, zipfile
@@ -38,11 +38,11 @@ ios-simulator)
     arch=$(uname -m)
     xcrun --sdk iphonesimulator --show-sdk-path >/dev/null
     product="$target/ios-simulator/$arch"
-    xcodebuild -project crates/orca-mobile/ios/OrcaMobile.xcodeproj -target OrcaMobile \
+    xcodebuild -project crates/orca-mobile/ios/ruca.xcodeproj -target ruca \
         -configuration Debug -sdk iphonesimulator ARCHS="$arch" ONLY_ACTIVE_ARCH=YES \
         CODE_SIGNING_ALLOWED=NO OBJROOT="$target/ios-objects/$arch" CONFIGURATION_BUILD_DIR="$product" build
-    name="orca-mobile-$version-ios-simulator-$arch.zip"
-    ditto -c -k --keepParent "$product/OrcaMobile.app" "$stage/$name"
+    name="ruca-mobile-$version-ios-simulator-$arch.zip"
+    ditto -c -k --keepParent "$product/ruca.app" "$stage/$name"
     ;;
 *) echo 'Usage: packaging/mobile.sh {android|android-bundle} [Gradle options] | ios-simulator' >&2; exit 2;;
 esac

@@ -34,7 +34,7 @@ async fn fixed_guest_command_carries_paired_literal_arguments_and_host_denials()
 import json, os, pathlib, selectors, socket, sys
 argv = sys.argv[1:]
 pathlib.Path(__file__).with_name('guest-argv.json').write_text(json.dumps(argv))
-assert argv[:5] == ['--distribution', 'Ubuntu & Dev', '--exec', '/usr/local/bin/orca-remote', 'wsl-stdio'] and len(argv) == 6
+assert argv[:5] == ['--distribution', 'Ubuntu & Dev', '--exec', '/usr/local/bin/ruca-remote', 'wsl-stdio'] and len(argv) == 6
 host, port = argv[5].split(':')
 s = socket.create_connection((host, int(port)))
 selector = selectors.DefaultSelector()
@@ -96,7 +96,7 @@ while True:
             "--distribution",
             "Ubuntu & Dev",
             "--exec",
-            "/usr/local/bin/orca-remote",
+            "/usr/local/bin/ruca-remote",
             "wsl-stdio",
             &addr.to_string()
         ]

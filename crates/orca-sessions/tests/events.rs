@@ -29,8 +29,8 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"b5252e
     )
     .unwrap();
     let run = |args: &[&str], ok: bool| {
-        let out = Command::new(Path::new(env!("CARGO_BIN_EXE_orca-session")))
-            .env("ORCA_RUST_HOME", tmp.path().join("profile"))
+        let out = Command::new(Path::new(env!("CARGO_BIN_EXE_ruca-session")))
+            .env("RUCA_HOME", tmp.path().join("profile"))
             .env("PATH", &path)
             .current_dir(tmp.path())
             .args(args)

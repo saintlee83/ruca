@@ -1,4 +1,4 @@
-import loadOrca from "./orca.mjs";
+import loadRuca from "./ruca.mjs";
 
 const el = (id) => document.getElementById(id);
 const tabs = [...document.querySelectorAll("[data-query]")];
@@ -214,7 +214,7 @@ el("disconnect").onclick = () => close("Disconnected.");
 window.addEventListener("pagehide", () => close());
 try {
   if (!window.isSecureContext) throw Error();
-  wasm = await loadOrca();
+  wasm = await loadRuca();
   el("submit").disabled = false;
   el("notice").textContent = "";
 } catch {

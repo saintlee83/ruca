@@ -1,4 +1,4 @@
-# Orca relay edge
+# ruca relay edge
 
 A Rust relay cell and director for Orca v1 mobile pairing. Run them together for a single site or deploy one director with independent regional cells. The director assigns a host and resolves a paired phone's credential. The cell connects an authenticated host and phone. Their paired v2 session encrypts its text and binary frames end to end.
 
@@ -33,7 +33,7 @@ SIGTERM stops listeners and releases connected hosts. Restart the process to pic
 
 ## Multiple relay cells
 
-Run one `orca-relay-edge` process per cell with its own private data directory, `ORCA_RELAY_CELL_URL`, region, and `ORCA_RELAY_DIRECTOR_KEY_FILE`. Generate each cell’s private key with `openssl rand -hex 32` and mount a copy into the director. Each cell uses the same trusted host JWT issuer configuration and its own TLS certificate or terminating proxy.
+Run one `ruca-relay-edge` process per cell with its own private data directory, `ORCA_RELAY_CELL_URL`, region, and `ORCA_RELAY_DIRECTOR_KEY_FILE`. Generate each cell’s private key with `openssl rand -hex 32` and mount a copy into the director. Each cell uses the same trusted host JWT issuer configuration and its own TLS certificate or terminating proxy.
 
 Run the director as a separate instance of the same binary with its own data directory, listener and host JWT verification keys. Set `ORCA_RELAY_CELL_URL` on this instance to the public **director** origin. Set `ORCA_RELAY_CELLS_FILE` to an inventory like the following. Key file paths are relative to the inventory file, or can be absolute. The director connects to the configured cell origins via HTTPS, with system certificate roots by default. Set `ORCA_RELAY_CELL_CA_FILE` to trust a private PEM CA bundle for those connections.
 
@@ -56,7 +56,7 @@ To adopt an existing Rust single-cell installation, stop both processes, mount t
 ORCA_RELAY_DATA_DIR=/var/lib/orca/director \
 ORCA_RELAY_CELL_URL=https://director.example.test \
 ORCA_RELAY_CELLS_FILE=/etc/orca/cells.json \
-orca-relay-edge import-placements /mnt/old-cell-data https://us.cell.example.test
+ruca-relay-edge import-placements /mnt/old-cell-data https://us.cell.example.test
 ```
 
 The command takes the cell’s existing process lock, reads its SQLite database and commits the director’s routes together. Repeating the same import is safe. A conflicting owner or origin rolls back the import. Start the old cell as a managed cell using its original data directory and public origin. Its devices, control generations and credential grace periods remain in that directory.
@@ -73,14 +73,14 @@ Build the five cloud service binaries in one non-root image. The build context u
 
 ```sh
 repo_root=/path/to/r-orca
-"$repo_root/packaging/build-cloud.sh" -t orca-cloud:local
+"$repo_root/packaging/build-cloud.sh" -t ruca-cloud:local
 docker run --rm -p 127.0.0.1:8080:8080 \
   --mount type=volume,src=orca-relay-data,dst=/data \
   --mount type=bind,src=/absolute/path/relay.jwks,dst=/config/relay.jwks,readonly \
   -e ORCA_RELAY_CELL_URL=https://cell.example.test \
   -e ORCA_RELAY_JWKS_FILE=/config/relay.jwks \
   -e RELAY_JWT_AUDIENCE=orca-relay \
-  orca-cloud:local
+  ruca-cloud:local
 ```
 
-The same image accepts `orca-relay-ingress`, `orca-push-gateway`, `orca-connector-wake` or `orca-relay-fence-broker` as its command. Each service uses its own configuration and should run as a separate container.
+The same image accepts `ruca-relay-ingress`, `ruca-push-gateway`, `ruca-connector-wake` or `ruca-relay-fence-broker` as its command. Each service uses its own configuration and should run as a separate container.

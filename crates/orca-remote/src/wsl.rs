@@ -67,7 +67,7 @@ async fn connect_registered(
             "--distribution",
             &selected.name,
             "--exec",
-            "/usr/local/bin/orca-remote",
+            "/usr/local/bin/ruca-remote",
             "wsl-stdio",
             &target,
         ]);

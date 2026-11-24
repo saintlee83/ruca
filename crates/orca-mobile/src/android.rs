@@ -6,17 +6,14 @@ use jni::{
 use std::ptr;
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_orca_rustmobile_MainActivity_page(
-    env: JNIEnv,
-    _: JClass,
-) -> jstring {
+pub extern "system" fn Java_dev_ruca_mobile_MainActivity_page(env: JNIEnv, _: JClass) -> jstring {
     env.new_string(super::PAGE)
         .map(JString::into_raw)
         .unwrap_or(ptr::null_mut())
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_orca_rustmobile_MainActivity_request(
+pub extern "system" fn Java_dev_ruca_mobile_MainActivity_request(
     mut env: JNIEnv,
     _: JClass,
     action: JString,

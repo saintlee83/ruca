@@ -16,8 +16,8 @@ use std::{
 
 const SOURCE: &str = "https://source.relay.test";
 const COMMIT: &str = "1234567890123456789012345678901234567890";
-const EDGE: &str = env!("CARGO_BIN_EXE_orca-relay-edge");
-const BROKER: &str = env!("CARGO_BIN_EXE_orca-relay-fence-broker");
+const EDGE: &str = env!("CARGO_BIN_EXE_ruca-relay-edge");
+const BROKER: &str = env!("CARGO_BIN_EXE_ruca-relay-fence-broker");
 
 struct Process {
     child: Child,

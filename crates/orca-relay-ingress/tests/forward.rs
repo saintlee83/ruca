@@ -244,7 +244,7 @@ async fn exercise() -> Result<()> {
         format!("\u{feff}{}\n", "s".repeat(40)),
     )?;
     let mut process = Process(
-        Command::new(env!("CARGO_BIN_EXE_orca-relay-ingress"))
+        Command::new(env!("CARGO_BIN_EXE_ruca-relay-ingress"))
             .current_dir(dir.path())
             .envs([
                 ("HOST", "127.0.0.1"),

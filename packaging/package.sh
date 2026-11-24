@@ -22,17 +22,17 @@ payload="$stage/root"
 
 case "$(uname -s)" in
 Darwin)
-    app="$payload/Applications/Orca Rust.app"
+    app="$payload/Applications/ruca.app"
     bindir="$app/Contents/MacOS"
     mkdir -p "$app/Contents/Resources" "$bindir"
-    cp packaging/orca.icns LICENSE crates/orca-desktop/assets/Geist-OFL.txt "$app/Contents/Resources/"
+    cp packaging/ruca.icns LICENSE crates/orca-desktop/assets/Geist-OFL.txt "$app/Contents/Resources/"
     cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>orca-desktop</string>
-<key>CFBundleIconFile</key><string>orca.icns</string>
-<key>CFBundleIdentifier</key><string>app.orca-rust.desktop</string>
-<key>CFBundleName</key><string>Orca Rust</string>
+<key>CFBundleExecutable</key><string>ruca-desktop</string>
+<key>CFBundleIconFile</key><string>ruca.icns</string>
+<key>CFBundleIdentifier</key><string>app.ruca.desktop</string>
+<key>CFBundleName</key><string>ruca</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$version</string>
@@ -41,19 +41,19 @@ Darwin)
 PLIST
     ;;
 Linux)
-    payload="$stage/debian/orca-rust"
-    bindir="$payload/usr/lib/orca-rust"
+    payload="$stage/debian/ruca"
+    bindir="$payload/usr/lib/ruca"
     mkdir -p "$bindir" "$payload/usr/bin" "$payload/usr/share/applications" \
-        "$payload/usr/share/icons/hicolor/256x256/apps" "$payload/usr/share/doc/orca-rust" "$payload/DEBIAN"
-    install -m 644 crates/orca-desktop/assets/orca.png "$payload/usr/share/icons/hicolor/256x256/apps/orca-rust.png"
-    install -m 644 LICENSE "$payload/usr/share/doc/orca-rust/copyright"
-    install -m 644 crates/orca-desktop/assets/Geist-OFL.txt "$payload/usr/share/doc/orca-rust/"
-    install -m 644 packaging/orca-rust.desktop "$payload/usr/share/applications/"
+        "$payload/usr/share/icons/hicolor/256x256/apps" "$payload/usr/share/doc/ruca" "$payload/DEBIAN"
+    install -m 644 crates/orca-desktop/assets/orca.png "$payload/usr/share/icons/hicolor/256x256/apps/ruca.png"
+    install -m 644 LICENSE "$payload/usr/share/doc/ruca/copyright"
+    install -m 644 crates/orca-desktop/assets/Geist-OFL.txt "$payload/usr/share/doc/ruca/"
+    install -m 644 packaging/ruca.desktop "$payload/usr/share/applications/"
     ;;
 *) echo 'Expected macOS or a Debian-compatible builder' >&2; exit 1;;
 esac
 
-for binary in orca orca-desktop orca-remote orca-host orca-session orca-update; do
+for binary in ruca ruca-desktop ruca-remote ruca-host ruca-session ruca-update; do
     install -m 755 "$release/$binary" "$bindir/$binary"
     if [ "$(uname -s)" = Darwin ]; then
         codesign --force --sign - "$bindir/$binary"
@@ -66,12 +66,12 @@ if [ "$(uname -s)" = Darwin ]; then
     codesign --verify --deep --strict "$app"
     pkgbuild --analyze --root "$payload" "$stage/components.plist"
     plutil -replace 0.BundleIsRelocatable -bool false "$stage/components.plist"
-    name="orca-rust-$version-$(lipo -archs "$bindir/orca-desktop")"
-    pkgbuild --root "$payload" --component-plist "$stage/components.plist" --identifier app.orca-rust.desktop.pkg \
+    name="ruca-$version-$(lipo -archs "$bindir/ruca-desktop")"
+    pkgbuild --root "$payload" --component-plist "$stage/components.plist" --identifier app.ruca.desktop.pkg \
         --version "$version" --install-location / "$stage/release.pkg"
     ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/release.zip"
     ln -s /Applications "$payload/Applications/Applications"
-    hdiutil create -srcfolder "$payload/Applications" -volname 'Orca Rust' -fs HFS+ \
+    hdiutil create -srcfolder "$payload/Applications" -volname 'ruca' -fs HFS+ \
         -format UDZO "$stage/release.dmg"
     for format in pkg zip dmg; do
         mv -f "$stage/release.$format" "$dest/$name.$format"
@@ -79,8 +79,8 @@ if [ "$(uname -s)" = Darwin ]; then
     done
 else
     arch=$(dpkg --print-architecture)
-    printf 'Source: orca-rust\n\nPackage: orca-rust\nArchitecture: any\n' > "$stage/debian/control"
-    shlibs=$(cd "$stage" && dpkg-shlibdeps -O debian/orca-rust/usr/lib/orca-rust/*)
+    printf 'Source: ruca\n\nPackage: ruca\nArchitecture: any\n' > "$stage/debian/control"
+    shlibs=$(cd "$stage" && dpkg-shlibdeps -O debian/ruca/usr/lib/ruca/*)
     depends=${shlibs#shlibs:Depends=}
     if [ "$shlibs" = "$depends" ] || ! printf '%s\n' "$depends" | grep -Eq '(^|, )libc6 \(>= [0-9][^() ,]*\)(,|$)'; then
         echo 'dpkg-shlibdeps did not report a minimum libc6 version' >&2
@@ -94,18 +94,17 @@ else
         esac
     done
     cat > "$payload/DEBIAN/control" <<CONTROL
-Package: orca-rust
+Package: ruca
 Version: $version
 Architecture: $arch
-Maintainer: Orca Rust contributors
+Maintainer: ruca contributors
 Depends: $depends
-Description: Orca Rust workspace IDE, CLI, sessions and direct runtime host
+Description: ruca workspace IDE, CLI, sessions and direct runtime host
 CONTROL
-    ln -s ../lib/orca-rust/orca "$payload/usr/bin/orca-rust"
-    for binary in orca-desktop orca-remote orca-host orca-session orca-update; do
-        ln -s "../lib/orca-rust/$binary" "$payload/usr/bin/$binary"
+    for binary in ruca ruca-desktop ruca-remote ruca-host ruca-session ruca-update; do
+        ln -s "../lib/ruca/$binary" "$payload/usr/bin/$binary"
     done
-    out="$dest/orca-rust_${version}_$arch.deb"
+    out="$dest/ruca_${version}_$arch.deb"
     dpkg-deb --root-owner-group --build "$payload" "$stage/release.deb"
     mv -f "$stage/release.deb" "$out"
     echo "$out"

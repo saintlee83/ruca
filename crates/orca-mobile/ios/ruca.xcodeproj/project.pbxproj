@@ -5,14 +5,14 @@
  objectVersion = 56;
  objects = {
   010000000000000000000001 = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 1600;}; buildConfigurationList = 010000000000000000000020; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; knownRegions = (en, Base); mainGroup = 010000000000000000000003; productRefGroup = 010000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (010000000000000000000002); };
-  010000000000000000000002 = {isa = PBXNativeTarget; buildConfigurationList = 010000000000000000000021; buildPhases = (010000000000000000000015,010000000000000000000011,010000000000000000000012,010000000000000000000013); buildRules = (); dependencies = (); name = OrcaMobile; productName = OrcaMobile; productReference = 010000000000000000000009; productType = "com.apple.product-type.application"; };
+  010000000000000000000002 = {isa = PBXNativeTarget; buildConfigurationList = 010000000000000000000021; buildPhases = (010000000000000000000015,010000000000000000000011,010000000000000000000012,010000000000000000000013); buildRules = (); dependencies = (); name = ruca; productName = ruca; productReference = 010000000000000000000009; productType = "com.apple.product-type.application"; };
   010000000000000000000003 = {isa = PBXGroup; children = (010000000000000000000005,010000000000000000000004); sourceTree = "<group>"; };
   010000000000000000000004 = {isa = PBXGroup; children = (010000000000000000000009); name = Products; sourceTree = "<group>"; };
-  010000000000000000000005 = {isa = PBXGroup; children = (010000000000000000000006,010000000000000000000007,010000000000000000000008,010000000000000000000010); path = OrcaMobile; sourceTree = "<group>"; };
+  010000000000000000000005 = {isa = PBXGroup; children = (010000000000000000000006,010000000000000000000007,010000000000000000000008,010000000000000000000010); path = ruca; sourceTree = "<group>"; };
   010000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
   010000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Rust.h; sourceTree = "<group>"; };
   010000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-  010000000000000000000009 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OrcaMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+  010000000000000000000009 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ruca.app; sourceTree = BUILT_PRODUCTS_DIR; };
   010000000000000000000010 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
   010000000000000000000011 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (010000000000000000000016); runOnlyForDeploymentPostprocessing = 0; };
   010000000000000000000012 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };

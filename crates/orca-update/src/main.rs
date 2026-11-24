@@ -10,8 +10,9 @@ use semver::Version;
 use std::{collections::BTreeMap, fs, path::PathBuf};
 #[derive(Parser)]
 #[command(
+    name = env!("CARGO_BIN_NAME"),
     version,
-    about = "Check and stage Orca Rust installers signed by the configured publisher"
+    about = "Check and stage ruca installers signed by the configured publisher"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -19,10 +20,24 @@ struct Cli {
 }
 #[derive(Args)]
 struct Feed {
-    #[arg(long, env = "ORCA_UPDATE_FEED")]
-    feed: String,
-    #[arg(long, env = "ORCA_UPDATE_PUBLIC_KEY")]
-    public_key: PathBuf,
+    #[arg(long, env = "RUCA_UPDATE_FEED")]
+    feed: Option<String>,
+    #[arg(long, env = "RUCA_UPDATE_PUBLIC_KEY")]
+    public_key: Option<PathBuf>,
+}
+
+impl Feed {
+    fn check(self) -> Result<Update> {
+        let feed = self
+            .feed
+            .or_else(|| std::env::var("ORCA_UPDATE_FEED").ok())
+            .context("Set --feed or RUCA_UPDATE_FEED")?;
+        let key = self
+            .public_key
+            .or_else(|| std::env::var_os("ORCA_UPDATE_PUBLIC_KEY").map(PathBuf::from))
+            .context("Set --public-key or RUCA_UPDATE_PUBLIC_KEY")?;
+        Update::check(&feed, &key)
+    }
 }
 #[derive(Subcommand)]
 enum Action {
@@ -55,7 +70,7 @@ enum Action {
 fn main() -> Result<()> {
     match Cli::parse().command {
         Action::Check(f) => {
-            let u = Update::check(&f.feed, &f.public_key)?;
+            let u = f.check()?;
             println!(
                 "{} {}",
                 if u.available() {
@@ -69,12 +84,7 @@ fn main() -> Result<()> {
         Action::Download {
             source: f,
             directory,
-        } => println!(
-            "{}",
-            Update::check(&f.feed, &f.public_key)?
-                .download(&directory)?
-                .display()
-        ),
+        } => println!("{}", f.check()?.download(&directory)?.display()),
         Action::Keygen {
             private_key,
             public_key,

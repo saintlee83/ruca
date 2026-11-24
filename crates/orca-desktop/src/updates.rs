@@ -30,8 +30,9 @@ impl Updates {
     }
     pub fn button(&mut self, ui: &mut egui::Ui) {
         let (Some(feed), Some(key)) = (
-            std::env::var_os("ORCA_UPDATE_FEED"),
-            std::env::var_os("ORCA_UPDATE_PUBLIC_KEY"),
+            std::env::var_os("RUCA_UPDATE_FEED").or_else(|| std::env::var_os("ORCA_UPDATE_FEED")),
+            std::env::var_os("RUCA_UPDATE_PUBLIC_KEY")
+                .or_else(|| std::env::var_os("ORCA_UPDATE_PUBLIC_KEY")),
         ) else {
             return;
         };

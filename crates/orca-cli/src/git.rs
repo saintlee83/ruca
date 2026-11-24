@@ -125,7 +125,7 @@ impl Git {
         }
         let print_view = |key: &str, data: ws::Changes| {
             if data.truncated && !json_output {
-                eprintln!("orca: showing the first 256 KiB");
+                eprintln!("ruca: showing the first 256 KiB");
             }
             super::print(json_output, key, &data, [&data.text])
         };

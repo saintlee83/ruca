@@ -20,7 +20,7 @@ use std::{
 };
 use tokio::{net::TcpListener, sync::watch, time::Instant};
 use tokio_rustls::TlsAcceptor;
-const HOST: &str = env!("CARGO_BIN_EXE_orca-host");
+const HOST: &str = env!("CARGO_BIN_EXE_ruca-host");
 struct Process(Child);
 impl Drop for Process {
     fn drop(&mut self) {
@@ -182,7 +182,7 @@ async fn rust_host_mobile_catalog_over_authenticated_tls_relay() -> Result<()> {
     let link = dir.join("paired.link");
     let start = |new_link: bool| -> Result<Process> {
         let mut cmd = Command::new(HOST);
-        cmd.env("ORCA_RUST_HOME", dir.join("home"))
+        cmd.env("RUCA_HOME", dir.join("home"))
             .arg("--identity-file")
             .arg(&db)
             .arg("--relay-director")

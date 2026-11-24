@@ -5,8 +5,8 @@ use std::{fs, process::Command};
 fn named_accounts_persist_only_references_and_never_mix_jira_tenants() {
     let tmp = tempfile::tempdir().unwrap();
     let call = |args: &[&str], envs: &[(&str, &str)], ok: bool| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_orca"));
-        cmd.env("ORCA_RUST_HOME", tmp.path())
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca"));
+        cmd.env("RUCA_HOME", tmp.path())
             .env("JIRA_SITE", "https://ambient.atlassian.net")
             .env("JIRA_EMAIL", "source@dummy.test")
             .env("JIRA_API_TOKEN", "fixture-ambient-secret")
@@ -172,9 +172,9 @@ fn registered_repository_accounts_follow_linked_checkouts_and_are_revoked_on_rem
     let subdir = linked.join("subdir");
     fs::create_dir(&subdir).unwrap();
     let run = |cwd: &Path, args: &[&str], ok: bool| -> Value {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_orca"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca"));
         cmd.current_dir(cwd)
-            .env("ORCA_RUST_HOME", &catalog)
+            .env("RUCA_HOME", &catalog)
             .env("GH_TOKEN", "invalid\nambient")
             .env("GITLAB_TOKEN", "invalid\nambient")
             .env("LINEAR_API_KEY", "invalid\nambient")

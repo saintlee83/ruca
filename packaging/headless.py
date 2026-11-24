@@ -11,7 +11,7 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = ("orca", "orca-host", "orca-remote", "orca-session")
+TOOLS = ("ruca", "ruca-host", "ruca-remote", "ruca-session")
 
 
 def main():
@@ -48,7 +48,7 @@ def main():
             for pkg in workspace["packages"] if pkg["name"] not in excluded
             for t in pkg["targets"] if "bin" in t["kind"]
         )
-    name = f"orca-{label}-{version}-{platforms[target]}"
+    name = f"ruca-{label}-{version}-{platforms[target]}"
     dist = Path(workspace["target_directory"]) / "dist"
     dist.mkdir(parents=True, exist_ok=True)
     files = [args.bin_dir / (tool + (".exe" if windows else "")) for tool in tools]

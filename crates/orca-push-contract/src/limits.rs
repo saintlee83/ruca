@@ -15,6 +15,6 @@ pub const UNAUTHENTICATED_REQUESTS_PER_MINUTE_PER_IP: u32 = 30;
 pub const AUTHENTICATED_REQUESTS_PER_MINUTE_PER_IP: u32 = 6_000;
 pub const AUTHENTICATED_REQUESTS_PER_MINUTE_PER_HOST: u32 = 600;
 
-pub const APNS_TOPIC: &str = "com.stably.orca.mobile";
+pub const APNS_TOPIC: &str = "dev.ruca.mobile";
 pub const ANDROID_CHANNEL_ID: &str = "orca-desktop";
 pub const PUSH_HOST_FINGERPRINT_LENGTH: usize = 16;

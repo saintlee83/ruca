@@ -1,4 +1,4 @@
-# Orca Web
+# ruca for the web
 
 Open a pinned runtime connection in a browser to read status, projects, worktrees and opt-in host activity. Each tab owns a fresh encrypted session. Disconnecting or reloading clears its credential. The static site uses the Rust `orca-transport` client handshake, libsodium session keys, transcript checks and RPC catalog shared with the native clients.
 
@@ -15,10 +15,10 @@ Install Rust 1.95, Emscripten 4.0.22 and the target below. Source the SDK enviro
 ```sh
 rustup target add wasm32-unknown-emscripten
 crates/orca-web/build.sh
-python3 -m http.server --bind 127.0.0.1 --directory target/orca-web 8787
+python3 -m http.server --bind 127.0.0.1 --directory target/ruca-web 8787
 ```
 
-Open `http://127.0.0.1:8787`. Pass an output directory to the script to override `target/orca-web`. The build also writes a versioned archive under `target/dist`. It includes the project, font and libsodium licenses.
+Open `http://127.0.0.1:8787`. Pass an output directory to the script to override `target/ruca-web`. The build also writes a versioned archive under `target/dist`. It includes the project, font and libsodium licenses.
 
 ## Verify
 
@@ -29,4 +29,4 @@ cargo build --locked -p orca-host -p orca-cli -p orca-sessions --bins
 node crates/orca-web/tests/browser.mjs
 ```
 
-Set `CHROME` to a custom executable path, `ORCA_WEB_DIR` for a different static directory or `ORCA_BIN_DIR` for a different Rust binary directory. The browser test uses a temporary profile and a real fork host over loopback. It rejects a wrong host key and a relabeled mobile credential, queries every catalog, renders a Korean project name as text and checks both disconnect and reload.
+Set `CHROME` to a custom executable path, `RUCA_WEB_DIR` for a different static directory or `RUCA_BIN_DIR` for a different Rust binary directory. The browser test uses a temporary profile and a real fork host over loopback. It rejects a wrong host key and a relabeled mobile credential, queries every catalog, renders a Korean project name as text and checks both disconnect and reload.

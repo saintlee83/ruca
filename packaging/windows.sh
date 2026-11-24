@@ -12,6 +12,6 @@ trap 'rm -rf "$stage"' EXIT
 python3 packaging/windows-payload.py "$bins" "$stage"
 cp packaging/windows.wxs "$stage/"
 (cd "$stage" && wixl -a x64 -D Version="$version" -o release.msi windows.wxs)
-msiinfo export "$stage/release.msi" File | grep -q orca-desktop.exe
-mv "$stage/release.msi" "$dist/orca-rust-$version-windows-x64.msi"
-echo "$dist/orca-rust-$version-windows-x64.msi"
+msiinfo export "$stage/release.msi" File | grep -q ruca-desktop.exe
+mv "$stage/release.msi" "$dist/ruca-$version-windows-x64.msi"
+echo "$dist/ruca-$version-windows-x64.msi"

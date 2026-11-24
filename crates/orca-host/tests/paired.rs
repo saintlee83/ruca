@@ -26,9 +26,9 @@ fn start(
     share: bool,
     grants: &[(&str, &Path)],
 ) -> Result<Host> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_orca-host"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
     command
-        .env("ORCA_RUST_HOME", home)
+        .env("RUCA_HOME", home)
         .args(["--listen", addr, "--identity-file"])
         .arg(home.join("host.db"))
         .arg("--pairing-file")
@@ -65,7 +65,7 @@ async fn pair_read_restart_revoke() -> Result<()> {
     let host = start(home, "127.0.0.1:0", &runtime, Some(&mobile), false, &[])?;
     let link = fs::read_to_string(&runtime)?;
     let wire: Value = serde_json::from_slice(
-        &URL_SAFE_NO_PAD.decode(link.trim().strip_prefix("orca://pair?code=").unwrap())?,
+        &URL_SAFE_NO_PAD.decode(link.trim().strip_prefix("ruca://pair?code=").unwrap())?,
     )?;
     let addr = wire["endpoint"]
         .as_str()
@@ -158,7 +158,7 @@ async fn pair_read_restart_revoke() -> Result<()> {
             .await
             .is_err()
     );
-    let revoked = Command::new(env!("CARGO_BIN_EXE_orca-host"))
+    let revoked = Command::new(env!("CARGO_BIN_EXE_ruca-host"))
         .arg("--identity-file")
         .arg(home.join("host.db"))
         .args(["revoke", id])
@@ -330,11 +330,11 @@ async fn runtime_file_grants_are_bounded_scoped_and_rechecked() -> Result<()> {
     // The wire link scope is a client hint. The host derives permissions from the authenticated credential.
     let mobile = fs::read_to_string(mobile_path)?;
     let mut wire: Value = serde_json::from_slice(
-        &URL_SAFE_NO_PAD.decode(mobile.trim().strip_prefix("orca://pair?code=").unwrap())?,
+        &URL_SAFE_NO_PAD.decode(mobile.trim().strip_prefix("ruca://pair?code=").unwrap())?,
     )?;
     wire["scope"] = json!("runtime");
     let fake_runtime = format!(
-        "orca://pair?code={}",
+        "ruca://pair?code={}",
         URL_SAFE_NO_PAD.encode(wire.to_string())
     );
     assert_eq!(
@@ -459,13 +459,13 @@ async fn runtime_file_grants_are_bounded_scoped_and_rechecked() -> Result<()> {
         &URL_SAFE_NO_PAD.decode(
             fs::read_to_string(edit_mobile)?
                 .trim()
-                .strip_prefix("orca://pair?code=")
+                .strip_prefix("ruca://pair?code=")
                 .unwrap(),
         )?,
     )?;
     forged["scope"] = "runtime".into();
     let link = format!(
-        "orca://pair?code={}",
+        "ruca://pair?code={}",
         URL_SAFE_NO_PAD.encode(forged.to_string())
     );
     assert_eq!(
@@ -637,13 +637,13 @@ async fn paired_terminal_output_is_scoped_and_cursor_reads_only_completed_lines(
         &URL_SAFE_NO_PAD.decode(
             fs::read_to_string(mobile)?
                 .trim()
-                .strip_prefix("orca://pair?code=")
+                .strip_prefix("ruca://pair?code=")
                 .unwrap(),
         )?,
     )?;
     wire["scope"] = json!("runtime");
     let forged = format!(
-        "orca://pair?code={}",
+        "ruca://pair?code={}",
         URL_SAFE_NO_PAD.encode(wire.to_string())
     );
     assert_eq!(
@@ -807,13 +807,13 @@ async fn paired_control_is_bound_to_the_original_live_pty_and_replays_once() -> 
         &URL_SAFE_NO_PAD.decode(
             fs::read_to_string(&mobile)?
                 .trim()
-                .strip_prefix("orca://pair?code=")
+                .strip_prefix("ruca://pair?code=")
                 .unwrap(),
         )?,
     )?;
     wire["scope"] = "runtime".into();
     let disguised = format!(
-        "orca://pair?code={}",
+        "ruca://pair?code={}",
         URL_SAFE_NO_PAD.encode(wire.to_string())
     );
     assert_eq!(
@@ -1000,7 +1000,7 @@ async fn live_terminal_sends_one_snapshot_deltas_and_end_and_rechecks_the_grant(
     // The invitation's scope hint may be edited; the host checks the actual credential.
     let mobile = fs::read_to_string(mobile)?;
     let mut hint: Value = serde_json::from_slice(
-        &URL_SAFE_NO_PAD.decode(mobile.trim().strip_prefix("orca://pair?code=").unwrap())?,
+        &URL_SAFE_NO_PAD.decode(mobile.trim().strip_prefix("ruca://pair?code=").unwrap())?,
     )?;
     hint["scope"] = "runtime".into();
     let denied = follow(
@@ -1244,7 +1244,7 @@ async fn exclusive_creation_requires_its_own_active_grant_and_preserves_existing
         &URL_SAFE_NO_PAD.decode(
             fs::read_to_string(&mobile)?
                 .trim()
-                .strip_prefix("orca://pair?code=")
+                .strip_prefix("ruca://pair?code=")
                 .unwrap(),
         )?,
     )?;

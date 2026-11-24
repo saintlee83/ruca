@@ -1,12 +1,12 @@
-# Orca relay ingress
+# ruca relay ingress
 
-This Rust service accepts TLS connections on one public hostname and forwards HTTP/1.1 requests and WebSocket upgrades to a configured Orca Relay Edge HTTPS origin. It requires a running edge and a shared ingress secret registered there. The edge owns client authentication, routing and host sessions.
+This Rust service accepts TLS connections on one public hostname and forwards HTTP/1.1 requests and WebSocket upgrades to a configured ruca relay edge HTTPS origin. It requires a running edge and a shared ingress secret registered there. The edge owns client authentication, routing and host sessions.
 
 Build and run it from the fork root with the following commands, after setting the required environment variables.
 
 ```sh
 cargo build --locked --release -p orca-relay-ingress
-./target/release/orca-relay-ingress
+./target/release/ruca-relay-ingress
 ```
 
 | Variable | Value |

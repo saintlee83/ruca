@@ -61,7 +61,7 @@ struct Running {
 }
 impl Running {
     fn start(dir: &Path, jwks: &str) -> Result<Self> {
-        let mut process = Command::new(env!("CARGO_BIN_EXE_orca-connector-wake"))
+        let mut process = Command::new(env!("CARGO_BIN_EXE_ruca-connector-wake"))
             .env_clear()
             .env("WAKE_JWKS", jwks)
             .env("HOST", "127.0.0.1")

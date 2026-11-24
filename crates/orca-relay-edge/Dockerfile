@@ -4,7 +4,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 RUN cargo build --locked --release -p orca-relay-edge -p orca-relay-ingress -p orca-push-gateway -p orca-connector-wake \
     && mkdir /out \
-    && cp target/release/orca-relay-edge target/release/orca-relay-ingress target/release/orca-push-gateway target/release/orca-connector-wake target/release/orca-relay-fence-broker /out/ \
+    && cp target/release/ruca-relay-edge target/release/ruca-relay-ingress target/release/ruca-push-gateway target/release/ruca-connector-wake target/release/ruca-relay-fence-broker /out/ \
     && rm -rf target /usr/local/cargo/registry
 
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
@@ -14,4 +14,4 @@ RUN mkdir -p /data && chown 65532:65532 /data && chmod 0700 /data
 USER 65532:65532
 ENV HOST=0.0.0.0 PORT=8080 ORCA_RELAY_DATA_DIR=/data/relay ORCA_PUSH_DATA_DIR=/data/push ORCA_WAKE_DATA_DIR=/data/wake
 EXPOSE 8080
-CMD ["orca-relay-edge"]
+CMD ["ruca-relay-edge"]

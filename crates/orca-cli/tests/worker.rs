@@ -6,8 +6,8 @@ use std::{
 };
 
 fn call(profile: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_orca"))
-        .env("ORCA_RUST_HOME", profile)
+    Command::new(env!("CARGO_BIN_EXE_ruca"))
+        .env("RUCA_HOME", profile)
         .arg("--json")
         .args(args)
         .output()

@@ -1,8 +1,8 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Orca Rust
-Exec=orca-desktop
-Icon=orca-rust
+Name=ruca
+Exec=ruca-desktop
+Icon=ruca
 Terminal=false
 Categories=Development;IDE;

@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PAGES = [
     Path("README.md"),
     Path("BUILD.md"),
+    Path("docs/remaining-features.md"),
     Path("packaging/linux-extra.md"),
     Path("crates/orca-relay-edge/FENCE.md"),
     *sorted(p.relative_to(ROOT) for p in (ROOT / "crates").glob("*/README.md")),
@@ -70,7 +71,7 @@ def main():
             home = Path(os.path.relpath(site, dest.parent)).as_posix()
             nav = scratch / "navigation.html"
             nav.write_text(
-                f'<nav><a href="{escape(home)}/index.html">Orca Rust</a>'
+                f'<nav><a href="{escape(home)}/index.html">ruca</a>'
                 f'<a href="{escape(home)}/BUILD.html">빌드 가이드</a></nav>', encoding="utf-8"
             )
             subprocess.run([
@@ -84,7 +85,7 @@ def main():
     dist = target / "dist"
     dist.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dist) as temp:
-        archive = Path(temp) / f"orca-guide-{version}.zip"
+        archive = Path(temp) / f"ruca-guide-{version}.zip"
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
             for path in [*ASSETS, *map(page_path, PAGES)]:
                 bundle.write(site / path, path)

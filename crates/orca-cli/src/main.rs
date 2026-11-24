@@ -23,9 +23,9 @@ use std::{
 
 #[derive(Parser)]
 #[command(
-    name = "orca",
+    name = "ruca",
     version,
-    about = "Work with local Orca projects and their workspaces"
+    about = "Work with local ruca projects and their workspaces"
 )]
 struct Cli {
     /// Print structured output for catalog commands.
@@ -560,7 +560,7 @@ fn run(cli: Cli) -> io::Result<i32> {
             };
             let changes = read_changes(&workspace.path, view)?;
             if !cli.json && changes.truncated {
-                eprintln!("orca: showing the first 256 KiB");
+                eprintln!("ruca: showing the first 256 KiB");
             }
             print(
                 cli.json,
@@ -589,7 +589,7 @@ fn run(cli: Cli) -> io::Result<i32> {
                 .ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::NotFound,
-                        format!("Agent '{agent}' unavailable. See 'orca agent installed'."),
+                        format!("Agent '{agent}' unavailable. See 'ruca agent installed'."),
                     )
                 })?;
             return launch(&worktree, &available.argv(prompt.as_deref())?);
@@ -670,7 +670,7 @@ fn run(cli: Cli) -> io::Result<i32> {
                     };
                     let worktree = store.create_worktree(&project, &name, path.as_deref())?;
                     if let Err(e) = worker::workspace_created(&store, &project, &worktree) {
-                        eprintln!("orca: worktree created, plugin event delivery failed: {e}");
+                        eprintln!("ruca: worktree created, plugin event delivery failed: {e}");
                     }
                     worktree
                 }
@@ -694,7 +694,7 @@ fn main() {
                 json!({"ok": false, "error": {"message": error.to_string()}})
             );
         } else {
-            eprintln!("orca: {error}");
+            eprintln!("ruca: {error}");
         }
         1
     });

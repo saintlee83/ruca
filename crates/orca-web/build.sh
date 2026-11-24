@@ -3,7 +3,7 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 target=${CARGO_TARGET_DIR:-"$root/target"}
-output=${1:-"$target/orca-web"}
+output=${1:-"$target/ruca-web"}
 mkdir -p "$target" "$output"
 target=$(cd "$target" && pwd)
 export CARGO_TARGET_DIR="$target"
@@ -29,7 +29,7 @@ emcc "$target/wasm32-unknown-emscripten/release/liborca_web.a" --no-entry -O2 \
   -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web -sDYNAMIC_EXECUTION=0 \
   -sFILESYSTEM=0 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=134217728 \
   '-sEXPORTED_FUNCTIONS=["_orca_web_step","_orca_web_release","_malloc","_free"]' \
-  '-sEXPORTED_RUNTIME_METHODS=["UTF8ToString","HEAPU8"]' -o "$output/orca.mjs"
+  '-sEXPORTED_RUNTIME_METHODS=["UTF8ToString","HEAPU8"]' -o "$output/ruca.mjs"
 cp "$root/LICENSE" "$output/LICENSE"
 cp "$here/static/"* "$output/"
 cp "$root/crates/orca-desktop/assets/Geist.ttf" "$root/crates/orca-desktop/assets/Geist-OFL.txt" "$output/"

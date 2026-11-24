@@ -257,7 +257,7 @@ impl Pull {
             Action::Diff { number } => {
                 let changes = github::pull_diff(path, number)?;
                 if !json && changes.truncated {
-                    eprintln!("orca: showing the first 256 KiB");
+                    eprintln!("ruca: showing the first 256 KiB");
                 }
                 return super::print(json, "diff", &changes, [&changes.text]);
             }

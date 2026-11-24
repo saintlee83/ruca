@@ -421,7 +421,7 @@ pub(super) fn run_turn_if_requested() -> bool {
         result
     })();
     if let Err(e) = result {
-        eprintln!("orca-chat: {e}");
+        eprintln!("ruca-chat: {e}");
         std::process::exit(1)
     }
     true

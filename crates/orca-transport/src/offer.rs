@@ -65,7 +65,7 @@ impl<R: DeserializeOwned> ParsedOffer<R> {
         let text = text.trim();
         let code = if text
             .get(..7)
-            .is_some_and(|s| s.eq_ignore_ascii_case("orca://"))
+            .is_some_and(|s| s.eq_ignore_ascii_case("ruca://") || s.eq_ignore_ascii_case("orca://"))
         {
             let link = Url::parse(text)?;
             ensure!(
@@ -74,7 +74,7 @@ impl<R: DeserializeOwned> ParsedOffer<R> {
                     && link.username().is_empty()
                     && link.password().is_none()
                     && link.port().is_none(),
-                "Invalid Orca pairing link"
+                "Invalid pairing link"
             );
             link.query_pairs()
                 .find(|(k, v)| k == "code" && !v.is_empty())
@@ -95,7 +95,7 @@ impl<R: DeserializeOwned> ParsedOffer<R> {
             .decode(unpadded.replace('-', "+").replace('_', "/"))
             .map_err(|_| anyhow!("Invalid pairing code"))?;
         let offer: WireOffer<R> =
-            serde_json::from_slice(&wire).map_err(|_| anyhow!("Invalid Orca pairing offer"))?;
+            serde_json::from_slice(&wire).map_err(|_| anyhow!("Invalid pairing offer"))?;
         ensure!(
             offer.v == 2
                 && (offer.relay.is_none() || scope == "mobile")

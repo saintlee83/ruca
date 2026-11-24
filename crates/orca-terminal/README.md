@@ -1,11 +1,11 @@
 # 로컬 터미널과 에이전트
 
-`orca agent installed`는 절대 PATH 디렉터리에서 실제 실행 파일을 찾아 표시합니다. JSON 출력의 `accepts_prompt_argument`로 시작 프롬프트 지원 여부를 확인할 수 있습니다. Windows에서는 직접 인자를 전달할 수 있는 네이티브 실행 파일이 필요합니다.
+`ruca agent installed`는 절대 PATH 디렉터리에서 실제 실행 파일을 찾아 표시합니다. JSON 출력의 `accepts_prompt_argument`로 시작 프롬프트 지원 여부를 확인할 수 있습니다. Windows에서는 직접 인자를 전달할 수 있는 네이티브 실행 파일이 필요합니다.
 
 ```sh
-orca --json agent installed
-orca agent launch --agent codex --worktree .
-orca agent launch --agent gemini --worktree . --prompt 'Summarize this workspace'
+ruca --json agent installed
+ruca agent launch --agent codex --worktree .
+ruca agent launch --agent gemini --worktree . --prompt 'Summarize this workspace'
 ```
 
 원본 TUI 카탈로그 45개 항목 중 44개에 실행 명령을 대응했습니다. 별도 Orca 래퍼를 사용하는 Claude Agent Teams는 제외했습니다. DSH는 `dsh-tui` 또는 `dst`와 `dsh`가 함께 있어야 합니다. OMP는 원본의 새 세션 설정 파일(`autoResume: false`)의 절대 경로를 `ORCA_OMP_FRESH_CONFIG`로 지정해야 합니다. Command Code와 Muse의 작업공간 신뢰 선택은 각 프로그램이 표시합니다.

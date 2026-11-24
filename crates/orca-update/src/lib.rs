@@ -48,7 +48,9 @@ pub fn target() -> String {
 
 fn valid_name(s: &str) -> bool {
     s.len() <= 150
-        && (s.starts_with("orca-rust-") || s.starts_with("orca-rust_"))
+        && ["ruca-", "ruca_", "orca-rust-", "orca-rust_"]
+            .iter()
+            .any(|prefix| s.starts_with(prefix))
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         && [".pkg", ".exe", ".msi", ".deb", ".zip"]
@@ -103,7 +105,7 @@ impl Source {
                 let c = Client::builder()
                     .timeout(Duration::from_secs(180))
                     .redirect(Policy::none())
-                    .user_agent("orca-rust-updater")
+                    .user_agent("ruca-updater")
                     .build()?;
                 let response = c.get(url).send()?;
                 ensure!(
@@ -203,7 +205,7 @@ pub fn describe(path: &Path) -> Result<Artifact> {
         .file_name()
         .and_then(|s| s.to_str())
         .filter(|s| valid_name(s))
-        .context("Expected an Orca Rust installer filename")?
+        .context("Expected a ruca installer filename")?
         .to_owned();
     let f = File::open(path)?;
     ensure!(f.metadata()?.is_file(), "Expected a regular installer file");

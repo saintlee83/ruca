@@ -27,7 +27,7 @@ use terminal::Terminal;
 fn main() -> eframe::Result {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--workspace-browser")) {
         if let Err(e) = browser::run() {
-            eprintln!("orca browser: {e}");
+            eprintln!("ruca browser: {e}");
             std::process::exit(1);
         }
         return Ok(());
@@ -36,17 +36,17 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/orca.png"))
-        .expect("embedded Orca icon must be a PNG");
+        .expect("embedded ruca icon must be a PNG");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_app_id("orca-rust")
+            .with_app_id("ruca")
             .with_icon(icon)
             .with_inner_size([1100.0, 720.0])
             .with_min_inner_size([680.0, 450.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "Orca Rust",
+        "ruca",
         options,
         Box::new(|cc| {
             configure_style(&cc.egui_ctx);

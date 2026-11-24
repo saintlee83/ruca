@@ -13,8 +13,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const targetDir = path.resolve(root, process.env.CARGO_TARGET_DIR || "target");
-const debug = process.env.ORCA_BIN_DIR || path.join(targetDir, "debug");
-const site = process.env.ORCA_WEB_DIR || path.join(targetDir, "orca-web");
+const debug = process.env.RUCA_BIN_DIR || process.env.ORCA_BIN_DIR || path.join(targetDir, "debug");
+const site = process.env.RUCA_WEB_DIR || process.env.ORCA_WEB_DIR || path.join(targetDir, "ruca-web");
 const chrome =
   process.env.CHROME ||
   [
@@ -23,8 +23,8 @@ const chrome =
     "/usr/bin/chromium",
   ].find(existsSync);
 assert(chrome, "Set CHROME to a Chromium executable.");
-const temp = await mkdtemp(path.join(tmpdir(), "orca-web-test-"));
-const env = { ...process.env, ORCA_RUST_HOME: path.join(temp, "data") };
+const temp = await mkdtemp(path.join(tmpdir(), "ruca-web-test-"));
+const env = { ...process.env, RUCA_HOME: path.join(temp, "data"), ORCA_RUST_HOME: path.join(temp, "data") };
 const children = [];
 let server, cdp;
 function launch(exe, args, env) {
@@ -45,19 +45,19 @@ try {
   const project = path.join(temp, name);
   await mkdir(project);
   execFileSync(
-    path.join(debug, "orca"),
+    path.join(debug, "ruca"),
     ["repo", "add", "--kind", "folder", "--path", project],
     { env, stdio: "ignore" },
   );
   execFileSync(
-    path.join(debug, "orca-session"),
+    path.join(debug, "ruca-session"),
     ["chat", "new", "--cwd", project, "--provider", "codex"],
     { env, stdio: "ignore" },
   );
   const linkPath = path.join(temp, "runtime.link");
   const mobilePath = path.join(temp, "mobile.link");
   const host = launch(
-    path.join(debug, "orca-host"),
+    path.join(debug, "ruca-host"),
     [
       "--listen",
       "127.0.0.1:0",
@@ -86,8 +86,9 @@ try {
     );
   }
   const encode = (value) =>
-    "orca://pair?code=" +
+    "ruca://pair?code=" +
     Buffer.from(JSON.stringify(value)).toString("base64url");
+  assert.equal(new URL(link).protocol, "ruca:");
   const offer = decode(link);
   const wrong = encode({
     ...offer,
@@ -99,8 +100,8 @@ try {
     "index.html": "text/html",
     "app.css": "text/css",
     "app.js": "text/javascript",
-    "orca.mjs": "text/javascript",
-    "orca.wasm": "application/wasm",
+    "ruca.mjs": "text/javascript",
+    "ruca.wasm": "application/wasm",
     "Geist.ttf": "font/ttf",
   };
   server = createServer(async (req, res) => {
@@ -187,6 +188,8 @@ try {
     'document.getElementById("submit")?.disabled===false',
     "Wasm client did not initialize",
   );
+  assert.equal(await evaluate("document.title"), "ruca — Remote runtime");
+  assert.equal(await evaluate('document.querySelector(".wordmark").textContent'), "ruca");
   await paste(wrong);
   await waitPage(
     'document.querySelector("#submit").disabled===false && document.querySelector("#notice").textContent!==""',
@@ -234,10 +237,10 @@ try {
   );
   await evaluate('document.querySelector("#disconnect").click()');
   await waitPage(textIn("Disconnected."), "Disconnect failed");
-  await paste(link);
+  await paste(link.replace(/^ruca:/, "orca:"));
   await waitPage(
     textIn("Runtime status"),
-    "Could not reconnect after disconnect",
+    "Could not reconnect using a legacy pairing link",
   );
   await call("Page.reload", { ignoreCache: true });
   await waitPage(

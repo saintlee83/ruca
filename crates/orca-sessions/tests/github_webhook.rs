@@ -22,8 +22,8 @@ impl Drop for Receiver {
     }
 }
 fn launch(profile: &Path, secret: &Path, id: Uuid) -> io::Result<Receiver> {
-    let child = Command::new(env!("CARGO_BIN_EXE_orca-session"))
-        .env("ORCA_RUST_HOME", profile)
+    let child = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
+        .env("RUCA_HOME", profile)
         .args([
             "github-webhook",
             "--listen",
@@ -198,8 +198,8 @@ fn signed_http_deliveries_bind_repository_shape_replay_and_saved_task() -> io::R
             std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
         .unwrap();
-        let dispatched = Command::new(env!("CARGO_BIN_EXE_orca-session"))
-            .env("ORCA_RUST_HOME", &profile)
+        let dispatched = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
+            .env("RUCA_HOME", &profile)
             .env("PATH", path)
             .args(["scheduler", "--once"])
             .output()?;

@@ -10,7 +10,7 @@ use std::{
 fn real_guest_binary_pumps_binary_frames_and_honors_half_close() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let data = b"\x00\xff websocket\r\n\x80".to_vec();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_orca-remote"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ruca-remote"))
         .args(["wsl-stdio", &listener.local_addr().unwrap().to_string()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -33,7 +33,7 @@ fn real_guest_binary_pumps_binary_frames_and_honors_half_close() {
 
 #[test]
 fn guest_binary_refuses_external_socket_and_transport_combinations() {
-    let exe = env!("CARGO_BIN_EXE_orca-remote");
+    let exe = env!("CARGO_BIN_EXE_ruca-remote");
     for target in [
         "192.0.2.1:80",
         "example.invalid:443",

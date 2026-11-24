@@ -8,7 +8,7 @@ import sys
 
 PACKAGING = Path(__file__).resolve().parent
 ROOT = PACKAGING.parent
-PROGRAMS = ("orca", "orca-desktop", "orca-host", "orca-remote", "orca-session", "orca-update")
+PROGRAMS = ("ruca", "ruca-desktop", "ruca-host", "ruca-remote", "ruca-session", "ruca-update")
 # SDK 1.0.3800.47. Review the package's redistribution notice when changing the DLL.
 # https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47/License
 LOADER_SHA256 = "86545b66cdb0603bc26b626fb9ad610cb6e71f28d468f5ea66df23b03dda96d5"
@@ -36,7 +36,7 @@ def stage_payload(binary_dir, stage):
     loader = webview_loader(binary_dir)
     shutil.copyfile(loader, payload / loader.name)
     for path in (ROOT / "LICENSE", ROOT / "crates/orca-desktop/assets/Geist-OFL.txt",
-                 PACKAGING / "WebView2-LICENSE.txt", PACKAGING / "orca.ico"):
+                 PACKAGING / "WebView2-LICENSE.txt", PACKAGING / "ruca.ico"):
         shutil.copyfile(path, stage / path.name)
 
 

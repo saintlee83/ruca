@@ -66,8 +66,8 @@ fn launch(root: &Path, source: &str, trigger: Uuid) -> io::Result<Hook> {
     } else {
         LINEAR_ARGS
     };
-    let child = Command::new(env!("CARGO_BIN_EXE_orca-session"))
-        .env("ORCA_RUST_HOME", root.join("profile"))
+    let child = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
+        .env("RUCA_HOME", root.join("profile"))
         .args([
             format!("{source}-webhook"),
             "--trigger".into(),
@@ -196,8 +196,8 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id
     )
     .unwrap();
     let chat = chats.work(bot, 10)?[0].chat;
-    let run = Command::new(env!("CARGO_BIN_EXE_orca-session"))
-        .env("ORCA_RUST_HOME", root.join("profile"))
+    let run = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
+        .env("RUCA_HOME", root.join("profile"))
         .env("PATH", path)
         .args(["scheduler", "--once"])
         .output()?;

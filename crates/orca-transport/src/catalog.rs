@@ -95,7 +95,7 @@ pub fn display_reply(query: Query, reply: &Value) -> Result<Report, &'static str
         for (key, label) in [
             ("machineName", "Machine"),
             ("hostPlatform", "Platform"),
-            ("appVersion", "Orca version"),
+            ("appVersion", "Host version"),
             ("graphStatus", "Graph status"),
             ("deviceScope", "Access scope"),
         ] {

@@ -5,8 +5,8 @@ use std::process::Command;
 fn jira_cli_validates_the_configured_site_and_original_key_flags_before_network_access() {
     let tmp = tempfile::tempdir().unwrap();
     let call = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_orca"))
-            .env("ORCA_RUST_HOME", tmp.path())
+        Command::new(env!("CARGO_BIN_EXE_ruca"))
+            .env("RUCA_HOME", tmp.path())
             .env("JIRA_SITE", "https://demo.atlassian.net")
             .env("JIRA_EMAIL", "fake@example.test")
             .env("JIRA_API_TOKEN", "loopback-fixture-secret")

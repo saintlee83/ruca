@@ -1,11 +1,11 @@
 plugins { id("com.android.application") }
 
 android {
-    namespace = "dev.orca.rustmobile"
+    namespace = "dev.ruca.mobile"
     compileSdk = 35
-    ndkVersion = providers.gradleProperty("orcaNdkVersion").orElse("27.2.12479018").get()
+    ndkVersion = providers.gradleProperty("rucaNdkVersion").orElse(providers.gradleProperty("orcaNdkVersion")).orElse("27.2.12479018").get()
     defaultConfig {
-        applicationId = "dev.orca.rustmobile"
+        applicationId = "dev.ruca.mobile"
         minSdk = 26
         targetSdk = 35
         versionCode = 1

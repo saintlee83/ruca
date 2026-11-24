@@ -35,6 +35,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
 private enum Vault {
     static let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
+        // Preserve pairing records when the signing configuration permits access.
         kSecAttrService as String: "dev.orca.rustmobile.host",
         kSecAttrAccount as String: "paired-host"
     ]
@@ -74,7 +75,7 @@ private enum Vault {
 }
 
 final class MobileScreen: UIViewController, WKScriptMessageHandler, WKNavigationDelegate {
-    private static let worker = DispatchQueue(label: "dev.orca.rustmobile.rpc")
+    private static let worker = DispatchQueue(label: "dev.ruca.mobile.rpc")
     private var invitation: String?
     private var pageReady = false
     private var active = true
@@ -85,7 +86,7 @@ final class MobileScreen: UIViewController, WKScriptMessageHandler, WKNavigation
         view.backgroundColor = .systemBackground
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        config.userContentController.add(self, name: "orca")
+        config.userContentController.add(self, name: "ruca")
         web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.translatesAutoresizingMaskIntoConstraints = false
@@ -99,19 +100,19 @@ final class MobileScreen: UIViewController, WKScriptMessageHandler, WKNavigation
         pageReady = false
         if let html = orca_mobile_page() {
             defer { orca_mobile_release(html) }
-            web.loadHTMLString(String(cString: html), baseURL: URL(string: "https://orca.invalid/"))
+            web.loadHTMLString(String(cString: html), baseURL: URL(string: "https://ruca.invalid/"))
         }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { loadPage() }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        let local = action.request.url?.absoluteString == "about:blank" || action.request.url?.absoluteString == "https://orca.invalid/"
+        let local = action.request.url?.absoluteString == "about:blank" || action.request.url?.absoluteString == "https://ruca.invalid/"
         decisionHandler(action.navigationType == .other && local ? .allow : .cancel)
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.frameInfo.isMainFrame, message.name == "orca", let body = message.body as? [String: String], let action = body["action"] else { return }
+        guard message.frameInfo.isMainFrame, message.name == "ruca", let body = message.body as? [String: String], let action = body["action"] else { return }
         pageReady = true
         dispatch(action, value: body["value"] ?? "")
     }
@@ -123,10 +124,10 @@ final class MobileScreen: UIViewController, WKScriptMessageHandler, WKNavigation
                 var next = action
                 var input = value
                 while true {
-                    guard let raw = orca_mobile_request(next, input, saved) else { throw NSError(domain:"Orca", code: 1) }
+                    guard let raw = orca_mobile_request(next, input, saved) else { throw NSError(domain:"ruca", code: 1) }
                     let data = Data(bytes: raw, count: strlen(raw))
                     orca_mobile_release(raw)
-                    guard let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any], let view = reply["view"] as? String else { throw NSError(domain:"Orca", code: 2) }
+                    guard let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any], let view = reply["view"] as? String else { throw NSError(domain:"ruca", code: 2) }
                     if reply["erase"] as? Bool == true { try Vault.erase() }
                     if let update = reply["save"] as? String { try Vault.write(update); saved = update }
                     guard let follow = reply["next"] as? String else { self?.display(view); break }
@@ -144,19 +145,19 @@ final class MobileScreen: UIViewController, WKScriptMessageHandler, WKNavigation
             guard let self, self.active, let web = self.web else { return }
             let offered = self.invitation
             let arguments: [String: Any] = ["html": html, "link": offered ?? ""]
-            web.callAsyncJavaScript("window.orcaView(html);return link ? window.orcaOffer(link) : false", arguments: arguments, in: nil, in: .page) { result in
+            web.callAsyncJavaScript("window.rucaView(html);return link ? window.rucaOffer(link) : false", arguments: arguments, in: nil, in: .page) { result in
                 if case .success(let filled) = result, filled as? Bool == true, self.invitation == offered { self.invitation = nil }
             }
         }
     }
 
     func receive(_ url: URL) {
-        guard url.scheme?.lowercased() == "orca", url.host?.lowercased() == "pair", url.absoluteString.utf8.count <= 132096 else { return }
+        guard let scheme = url.scheme?.lowercased(), ["ruca", "orca"].contains(scheme), url.host?.lowercased() == "pair", url.absoluteString.utf8.count <= 132096 else { return }
         invitation = url.absoluteString
         if pageReady, active { dispatch("home", value: "") }
     }
 
     func suspend() { active = false; web?.isHidden = true }
     func resume() { active = true; web?.isHidden = false; if pageReady { dispatch("home", value: "") } }
-    func detach() { active = false; web?.configuration.userContentController.removeScriptMessageHandler(forName: "orca"); web?.stopLoading() }
+    func detach() { active = false; web?.configuration.userContentController.removeScriptMessageHandler(forName: "ruca"); web?.stopLoading() }
 }

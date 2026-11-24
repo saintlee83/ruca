@@ -19,9 +19,9 @@ impl Fixture {
         self.0.path().join(name)
     }
     fn cmd(&self) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_orca-session"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ruca-session"));
         c.current_dir(self.0.path())
-            .env("ORCA_RUST_HOME", self.path("profile"))
+            .env("RUCA_HOME", self.path("profile"))
             .arg("chat");
         c
     }

@@ -17,20 +17,20 @@ jobs:
       - name: Build and exercise the packaged services
         shell: bash
         run: |
-          ./packaging/build-cloud.sh -t orca-rust-cloud:local
-          ./packaging/smoke-cloud.sh orca-rust-cloud:local
+          ./packaging/build-cloud.sh -t ruca-cloud:local
+          ./packaging/smoke-cloud.sh ruca-cloud:local
       - name: Save the local image
         shell: bash
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
-          arch=$(docker image inspect orca-rust-cloud:local --format '{{.Architecture}}')
-          image="orca-rust-cloud:$version-$arch"
-          docker tag orca-rust-cloud:local "$image"
+          arch=$(docker image inspect ruca-cloud:local --format '{{.Architecture}}')
+          image="ruca-cloud:$version-$arch"
+          docker tag ruca-cloud:local "$image"
           mkdir -p target/dist
-          docker save "$image" | gzip -1 > "target/dist/orca-cloud-$version-linux-$arch.tar.gz"
+          docker save "$image" | gzip -1 > "target/dist/ruca-cloud-$version-linux-$arch.tar.gz"
           ./packaging/checksums.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: orca-cloud-Linux-${{ runner.arch }}
+          name: ruca-cloud-Linux-${{ runner.arch }}
           path: target/dist/*
           if-no-files-found: error

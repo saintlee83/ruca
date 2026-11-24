@@ -8,9 +8,9 @@ use std::{
 use tempfile::tempdir;
 
 fn orca(root: &Path, cwd: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_orca"))
+    Command::new(env!("CARGO_BIN_EXE_ruca"))
         .args(args)
-        .env("ORCA_RUST_HOME", root.join("profile"))
+        .env("RUCA_HOME", root.join("profile"))
         .current_dir(cwd)
         .output()
         .unwrap()
@@ -23,6 +23,50 @@ fn json(output: Output) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn ruca_home_takes_precedence_and_previous_profile_remains_readable() {
+    let tmp = tempdir().unwrap();
+    let old = tmp.path().join("old");
+    let new = tmp.path().join("new");
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let call = |profile: Option<&Path>, args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ruca"));
+        c.env_remove("RUCA_HOME").env("ORCA_RUST_HOME", &old);
+        if let Some(path) = profile {
+            c.env("RUCA_HOME", path);
+        }
+        c.args(args).output().unwrap()
+    };
+    json(call(
+        None,
+        &[
+            "repo",
+            "add",
+            "--kind",
+            "folder",
+            "--path",
+            repo.to_str().unwrap(),
+            "--json",
+        ],
+    ));
+    let list = ["repo", "list", "--json"];
+    assert_eq!(
+        json(call(None, &list))["result"]["repos"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        json(call(Some(&new), &list))["result"]["repos"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!call(Some(Path::new("relative")), &list).status.success());
 }
 
 #[test]
@@ -60,7 +104,7 @@ fn current_and_exec_select_the_innermost_registered_workspace_after_a_project_mo
         &[
             "exec",
             "--",
-            env!("CARGO_BIN_EXE_orca"),
+            env!("CARGO_BIN_EXE_ruca"),
             "worktree",
             "current",
             "--json",
@@ -75,7 +119,7 @@ fn current_and_exec_select_the_innermost_registered_workspace_after_a_project_mo
             "--worktree",
             root.join("moved").to_str().unwrap(),
             "--",
-            env!("CARGO_BIN_EXE_orca"),
+            env!("CARGO_BIN_EXE_ruca"),
             "--version",
         ],
     );
@@ -101,11 +145,11 @@ fn agent_prompt_is_a_single_literal_argument_and_exit_status_reaches_the_caller(
         &["repo", "add", "--kind", "folder", "--path", ".", "--json"],
     ));
     let prompt = "-a test 'single quotes'\n$HOME";
-    let output = Command::new(env!("CARGO_BIN_EXE_orca"))
+    let output = Command::new(env!("CARGO_BIN_EXE_ruca"))
         .args(["agent", "launch", "--agent", "codex", "--prompt", prompt])
         .current_dir(&root)
         .env("PATH", &root)
-        .env("ORCA_RUST_HOME", root.join("profile"))
+        .env("RUCA_HOME", root.join("profile"))
         .output()
         .unwrap();
     assert_eq!(

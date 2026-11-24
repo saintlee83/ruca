@@ -15,17 +15,17 @@ rpm -K --nosignature "$rpm"
 (cd "$stage/app" && "$image" --appimage-extract >/dev/null)
 cd "$stage"
 for pkg in rpm app/squashfs-root; do
-    for exe in orca orca-desktop orca-remote orca-host orca-session orca-update; do
-        cmp "deb/usr/lib/orca-rust/$exe" "$pkg/usr/lib/orca-rust/$exe"
+    for exe in ruca ruca-desktop ruca-remote ruca-host ruca-session ruca-update; do
+        cmp "deb/usr/lib/ruca/$exe" "$pkg/usr/lib/ruca/$exe"
     done
-    cmp deb/usr/share/applications/orca-rust.desktop "$pkg/usr/share/applications/orca-rust.desktop"
-    cmp deb/usr/share/icons/hicolor/256x256/apps/orca-rust.png "$pkg/usr/share/icons/hicolor/256x256/apps/orca-rust.png"
+    cmp deb/usr/share/applications/ruca.desktop "$pkg/usr/share/applications/ruca.desktop"
+    cmp deb/usr/share/icons/hicolor/256x256/apps/ruca.png "$pkg/usr/share/icons/hicolor/256x256/apps/ruca.png"
 done
 # Run the RPM CLI and open the desktop and browser through the actual AppImage launcher.
-ln -s "$stage/rpm/usr/bin/orca-rust" launch/orca
-cat > launch/orca-desktop <<'LAUNCH'
+ln -s "$stage/rpm/usr/bin/ruca" launch/ruca
+cat > launch/ruca-desktop <<'LAUNCH'
 #!/bin/sh
-exec "$ORCA_SMOKE_APPIMAGE" --appimage-extract-and-run "$@"
+exec "$RUCA_SMOKE_APPIMAGE" --appimage-extract-and-run "$@"
 LAUNCH
-chmod +x launch/orca-desktop
-ORCA_SMOKE_APPIMAGE="$image" "$here/smoke-linux.sh" "$stage/launch"
+chmod +x launch/ruca-desktop
+RUCA_SMOKE_APPIMAGE="$image" "$here/smoke-linux.sh" "$stage/launch"

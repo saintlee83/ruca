@@ -1,4 +1,4 @@
-# Orca push gateway
+# ruca push gateway
 
 A single-instance Rust push gateway for the Orca v1 host and mobile notification contract. It provides host proof challenges and sessions, owned device registration, APNs and FCM delivery, plus a SQLite queue that survives restarts. The public routes are `GET /health`, `GET /ready`, `POST /v1/host/challenge`, `POST /v1/host/session`, authenticated `GET/POST /v1/devices`, `DELETE /v1/devices/<registrationId>` and `POST /v1/send`.
 
@@ -22,7 +22,7 @@ cargo test --locked -p orca-push-gateway
 | `ORCA_PUSH_MODE` | `active` (default) or `validation`. Active mode requires at least one provider. |
 | `ORCA_PUSH_DATA_DIR` | Durable local storage. Defaults to `./data/push-rust`. One process holds the directory lock. |
 | `ORCA_PUSH_APNS_KEY`, `ORCA_PUSH_APNS_KEY_ID`, `ORCA_PUSH_APPLE_TEAM_ID` | PEM PKCS#8 P-256 signing key and both ten-character Apple identifiers. Supply all three to enable APNs. |
-| `ORCA_PUSH_APNS_TOPIC` | Defaults to `com.stably.orca.mobile`. The registration chooses production or sandbox. |
+| `ORCA_PUSH_APNS_TOPIC` | Defaults to `dev.ruca.mobile`. For an existing upstream deployment, set its original bundle ID explicitly. The registration chooses production or sandbox. |
 | `ORCA_PUSH_FCM_PROJECT_ID` | Enables the Firebase HTTP v1 provider for the named project. |
 | `ORCA_PUSH_FCM_ACCESS_TOKEN_FILE` | Optional file containing a short-lived OAuth access token. The worker rereads it for each Android send. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Google service-account JSON used when the token file is absent. Without either file the worker requests a token from Google instance metadata. Other ADC credential types require a managed token file. |

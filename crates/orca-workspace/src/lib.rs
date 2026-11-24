@@ -94,6 +94,26 @@ fn directory(path: &Path) -> io::Result<PathBuf> {
     canonical_path(path)
 }
 
+pub fn default_profile_dir() -> io::Result<PathBuf> {
+    for key in ["RUCA_HOME", "ORCA_RUST_HOME"] {
+        if let Some(path) = env::var_os(key) {
+            let path = PathBuf::from(path);
+            if !path.is_absolute() {
+                return Err(invalid(format!("{key} must be an absolute directory")));
+            }
+            return Ok(path);
+        }
+    }
+    let base =
+        dirs::data_local_dir().ok_or_else(|| invalid("Set RUCA_HOME to an absolute directory"))?;
+    let current = base.join("ruca");
+    let legacy = base.join("orca-rust");
+    if !current.try_exists()? && legacy.try_exists()? {
+        return Ok(legacy);
+    }
+    Ok(current)
+}
+
 impl Store {
     pub fn new(directory: PathBuf) -> Self {
         Self { directory }
@@ -104,14 +124,7 @@ impl Store {
     }
 
     pub fn open_default() -> io::Result<Self> {
-        let directory = match env::var_os("ORCA_RUST_HOME") {
-            Some(path) if Path::new(&path).is_absolute() => PathBuf::from(path),
-            Some(_) => return Err(invalid("ORCA_RUST_HOME must be an absolute directory")),
-            None => dirs::data_local_dir()
-                .ok_or_else(|| invalid("Set ORCA_RUST_HOME to an absolute data directory"))?
-                .join("orca-rust"),
-        };
-        Ok(Self::new(directory))
+        Ok(Self::new(default_profile_dir()?))
     }
 
     pub fn list(&self) -> io::Result<Vec<Project>> {

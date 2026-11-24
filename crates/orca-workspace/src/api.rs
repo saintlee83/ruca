@@ -12,7 +12,7 @@ pub(super) fn client() -> io::Result<Client> {
         .timeout(Duration::from_secs(30))
         .redirect(Policy::none())
         .retry(reqwest::retry::never())
-        .user_agent(concat!("orca-rust/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("ruca/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(io::Error::other)
 }

@@ -1,39 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
-  <Product Id="*" Name="Orca Rust" Language="1033" Version="$(var.Version)" Manufacturer="Orca Rust contributors" UpgradeCode="A14D1FC7-B9C8-546D-8E23-65367A15DCF0">
+  <Product Id="*" Name="ruca" Language="1033" Version="$(var.Version)" Manufacturer="ruca contributors" UpgradeCode="A14D1FC7-B9C8-546D-8E23-65367A15DCF0">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"/>
-    <Media Id="1" Cabinet="orca.cab" EmbedCab="yes"/>
-    <MajorUpgrade DowngradeErrorMessage="A newer Orca Rust version is installed."/>
-    <Icon Id="OrcaIcon" SourceFile="orca.ico"/>
-    <Property Id="ARPPRODUCTICON" Value="OrcaIcon"/>
+    <Media Id="1" Cabinet="ruca.cab" EmbedCab="yes"/>
+    <MajorUpgrade DowngradeErrorMessage="A newer ruca version is installed."/>
+    <Icon Id="rucaIcon" SourceFile="ruca.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="rucaIcon"/>
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="LocalAppDataFolder">
         <Directory Id="ProgramsDir" Name="Programs">
-          <Directory Id="INSTALLDIR" Name="Orca Rust">
-            <Component Id="Cli" Guid="03CDECDE-E6B0-52BA-94D1-847C1C107EEA"><File Id="CliFile" Source="bin/orca.exe" KeyPath="yes"/></Component>
-            <Component Id="Desktop" Guid="803D3E0B-E76F-5536-A36E-E6880E56AE05"><File Id="DesktopFile" Source="bin/orca-desktop.exe" KeyPath="yes"/></Component>
-            <Component Id="Host" Guid="B736CF7B-B727-5BB6-BF5F-0B17922A696E"><File Id="HostFile" Source="bin/orca-host.exe" KeyPath="yes"/></Component>
-            <Component Id="Remote" Guid="8D533097-D72F-5F22-AD9A-C6347ACCDE66"><File Id="RemoteFile" Source="bin/orca-remote.exe" KeyPath="yes"/></Component>
-            <Component Id="Session" Guid="34384CC3-CCD9-565B-95FD-2F10B98FD065"><File Id="SessionFile" Source="bin/orca-session.exe" KeyPath="yes"/></Component>
-            <Component Id="Update" Guid="173AF44C-26B6-595B-830F-B5AFD0ACF39B"><File Id="UpdateFile" Source="bin/orca-update.exe" KeyPath="yes"/></Component>
-            <Component Id="WebViewLoader" Guid="715A92D9-7D28-59D5-BE77-7C9541D46695"><File Id="WebViewLoaderFile" Source="bin/WebView2Loader.dll" KeyPath="yes"/></Component>
-            <Component Id="WebViewLicense" Guid="76B3D3B9-3E68-5503-B877-E1890F670524"><File Id="WebViewLicenseFile" Source="WebView2-LICENSE.txt" KeyPath="yes"/></Component>
-            <Component Id="License" Guid="381A01C0-E230-5E9C-8BDE-EB2D91E2AA49"><File Id="LicenseFile" Source="LICENSE" KeyPath="yes"/></Component>
-            <Component Id="FontLicense" Guid="8B19414F-F442-5515-A351-9131AB73BE79"><File Id="FontLicenseFile" Source="Geist-OFL.txt" KeyPath="yes"/></Component>
+          <Directory Id="INSTALLDIR" Name="ruca">
+            <Component Id="Cli" Guid="F0274027-DE2E-503B-BF87-632016DF89B1"><File Id="CliFile" Source="bin/ruca.exe" KeyPath="yes"/></Component>
+            <Component Id="Desktop" Guid="DCAA2095-FB86-5964-82D0-F23F11A8E62D"><File Id="DesktopFile" Source="bin/ruca-desktop.exe" KeyPath="yes"/></Component>
+            <Component Id="Host" Guid="E484C0BC-EC53-5B8F-8B9C-6B7938754EBC"><File Id="HostFile" Source="bin/ruca-host.exe" KeyPath="yes"/></Component>
+            <Component Id="Remote" Guid="D1B20ED2-C4EA-5DD1-95F6-0157BA589C71"><File Id="RemoteFile" Source="bin/ruca-remote.exe" KeyPath="yes"/></Component>
+            <Component Id="Session" Guid="958C3CC2-070D-541B-A9D8-111BE109B399"><File Id="SessionFile" Source="bin/ruca-session.exe" KeyPath="yes"/></Component>
+            <Component Id="Update" Guid="3FEB9F81-BA6E-5559-BC41-2120B09D73E3"><File Id="UpdateFile" Source="bin/ruca-update.exe" KeyPath="yes"/></Component>
+            <Component Id="WebViewLoader" Guid="A21797BC-FF9E-5810-A381-7B5047329406"><File Id="WebViewLoaderFile" Source="bin/WebView2Loader.dll" KeyPath="yes"/></Component>
+            <Component Id="WebViewLicense" Guid="D9903E91-749D-52CC-9B13-9D7857BAC79C"><File Id="WebViewLicenseFile" Source="WebView2-LICENSE.txt" KeyPath="yes"/></Component>
+            <Component Id="License" Guid="8CD4E71D-6F90-5A4E-A01A-A34389A0967C"><File Id="LicenseFile" Source="LICENSE" KeyPath="yes"/></Component>
+            <Component Id="FontLicense" Guid="BC978D60-22DB-5458-AB4A-AC6CAEF423A9"><File Id="FontLicenseFile" Source="Geist-OFL.txt" KeyPath="yes"/></Component>
           </Directory>
         </Directory>
       </Directory>
       <Directory Id="ProgramMenuFolder">
-        <Directory Id="MenuDir" Name="Orca Rust">
-          <Component Id="Launcher" Guid="C5107E78-A5F8-55F5-869D-59715EC001DE">
-            <Shortcut Id="StartMenu" Name="Orca Rust" Target="[INSTALLDIR]orca-desktop.exe" WorkingDirectory="INSTALLDIR" Icon="OrcaIcon"/>
+        <Directory Id="MenuDir" Name="ruca">
+          <Component Id="Launcher" Guid="DED47626-FAC2-5D5D-A535-3B8BCED56FE9">
+            <Shortcut Id="StartMenu" Name="ruca" Target="[INSTALLDIR]ruca-desktop.exe" WorkingDirectory="INSTALLDIR" Icon="rucaIcon"/>
             <RemoveFolder Id="RemoveMenu" On="uninstall"/>
-            <RegistryValue Root="HKCU" Key="Software\Orca Rust\Desktop" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>
+            <RegistryValue Root="HKCU" Key="Software\ruca\Desktop" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>
           </Component>
         </Directory>
       </Directory>
     </Directory>
-    <Feature Id="DesktopSuite" Title="Orca Rust" Level="1">
+    <Feature Id="DesktopSuite" Title="ruca" Level="1">
       <ComponentRef Id="Cli"/>
       <ComponentRef Id="Desktop"/>
       <ComponentRef Id="Host"/>

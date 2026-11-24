@@ -30,7 +30,7 @@ struct Client {
 impl Client {
     fn start(code: &str) -> Result<(Self, Value)> {
         let mut offer = ParsedOffer::runtime(code.as_bytes())
-            .map_err(|_| "Use a direct runtime access link from your Orca host.")?;
+            .map_err(|_| "Use a direct runtime access link from your ruca host.")?;
         let query: Vec<_> = offer
             .endpoint
             .query_pairs()

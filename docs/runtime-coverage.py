@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Compare the reference RPC catalog with the literal method names in the Rust host dispatchers."""
+"""Audit the pinned Orca RPC catalog and a curated set of user-visible Rust workflows."""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
+from fnmatch import fnmatchcase
 import json
 from pathlib import Path
 import re
@@ -11,42 +12,403 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM = "5340578cddee7aae140a9008ab41160cca1fd015"
 CATALOG = "src/shared/rpc-contract/rpc-params-catalog.generated.ts"
+DOCUMENT = ROOT / "docs/remaining-features.md"
 DISPATCHERS = (
     "crates/orca-host/src/main.rs",
     "crates/orca-host/src/catalog.rs",
     "crates/orca-host/src/files/create.rs",
 )
+SCOPES = {"H": "비앱", "S": "공용", "A": "앱", "U": "미판정"}
+STATES = {"Y": "제공", "P": "일부", "N": "미제공", "U": "미확인"}
+
+# Evidence is an owner-visible entry point, an implementation, a documented boundary or a test.
+EVIDENCE = {
+    "cli": "crates/orca-cli/src/main.rs", "local": "crates/orca-cli/tests/workflow.rs",
+    "profiles": "crates/orca-workspace/tests/local.rs", "accounts": "crates/orca-cli/tests/accounts.rs",
+    "git": "crates/orca-cli/src/git.rs", "git-host": "crates/orca-host/tests/git.rs",
+    "github": "crates/orca-cli/src/pull.rs", "gh-issue": "crates/orca-cli/src/issue.rs",
+    "checks": "crates/orca-workspace/src/github/checks/tests.rs", "gitlab": "crates/orca-cli/src/gitlab.rs",
+    "linear": "crates/orca-cli/src/linear.rs", "jira": "crates/orca-cli/src/jira.rs",
+    "session": "crates/orca-sessions/README.md", "pty": "crates/orca-sessions/tests/session.rs",
+    "import": "crates/orca-sessions/tests/import.rs", "delegation": "crates/orca-sessions/tests/delegation.rs",
+    "events": "crates/orca-sessions/tests/events.rs", "hooks": "crates/orca-sessions/tests/slack_linear_webhooks.rs",
+    "ag": "crates/orca-terminal/README.md", "worker": "crates/orca-cli/tests/worker.rs",
+    "host": "crates/orca-host/README.md", "paired": "crates/orca-host/tests/paired.rs",
+    "relayed": "crates/orca-host/tests/relayed.rs", "edge": "crates/orca-relay-edge/README.md",
+    "fence": "crates/orca-relay-edge/FENCE.md", "ingress": "crates/orca-relay-ingress/README.md",
+    "wake": "crates/orca-connector-wake/tests/protocol.rs", "push": "crates/orca-push-gateway/README.md",
+    "update": "crates/orca-update/tests/releases.rs", "build": "BUILD.md",
+    "desktop": "crates/orca-desktop/src/main.rs", "browser": "crates/orca-desktop/src/browser.rs",
+    "mobile": "crates/orca-mobile/README.md", "web": "crates/orca-web/README.md",
+    "usage": "crates/orca-sessions/src/main.rs",
+    "editor": "crates/orca-desktop/src/document.rs", "explorer": "crates/orca-desktop/src/explorer.rs",
+    "desktop-review": "crates/orca-desktop/src/review.rs", "desktop-pr": "crates/orca-desktop/src/pulls.rs",
+    "desktop-pty": "crates/orca-desktop/src/terminal_session.rs", "desktop-chat": "crates/orca-desktop/src/chat.rs",
+    "desktop-update": "crates/orca-desktop/src/updates.rs", "mobile-ui": "crates/orca-mobile/src/lib.rs",
+    "web-ui": "crates/orca-web/tests/browser.mjs",
+}
+# One row = one outlined operator outcome. ns:a,b expands to exact method names; * is a glob.
+# @path is a pinned upstream source for workflows outside the RPC catalog.
+WORK = """
+# 프로젝트·워크트리·파일
+HP|등록한 저장소·워크트리 목록과 경로 조회|repo:list,show,gitAvailable project:list worktree:list,show projectHostSetup:list|local,paired|로컬 카탈로그와 권한에 따른 페어링 조회가 있다. 호스트 설정 목록은 등록한 로컬 항목으로 제한한다.
+HY|로컬 Git 프로젝트 등록·해제|repo:add,rm|local,profiles|기존 체크아웃의 기본 경로를 등록·해제하며 연결 워크트리를 같은 프로젝트로 묶는다.
+HP|일반 폴더 작업공간 관리|folderWorkspace:*|profiles,local|폴더 등록·목록·해제는 가능하다. 원본 폴더 메타데이터 편집과 상태 계약이 남아 있다.
+HP|연결 워크트리 생성·보관·복원|worktree:create,archive,restore|local,profiles|로컬 CLI로 가능하다. 원본의 전체 생성 옵션과 페어링을 통한 변경이 남아 있다.
+HN|저장소 복제·초기화·원격 추가와 호스트 설정|repo:addRemote,clone,create,checkCloneTarget,defaultCreateParent projectHostSetup:clone,create,delete,setupExistingFolder,update|cli,host|등록된 체크아웃을 사용하는 명령은 있다. 새 원격 복제·호스트 설정을 수행하는 전용 진입점이 없다.
+HN|저장소의 sparse 프리셋·기준 ref·훅·이슈 명령 구성|repo:baseRefDefault,hooks,hooksCheck,issueCommandRead,issueCommandWrite,removeSparsePreset,saveSparsePreset,searchRefs,setBaseRef,setupScriptImports,sparsePresets|cli,local|Git 자체 설정은 사용할 수 있다. 원본 프리셋과 설정 관리 작업은 이식 대상이다.
+HN|프로젝트 그룹과 하위 저장소 일괄 관리|projectGroup:*|cli,profiles|그룹 생성·이동, 중첩 프로젝트 스캔·가져오기와 일괄 변경 명령이 없다.
+HN|워크트리 계보·준비·종료 관리|worktree:adoptProvisionedRoot,forceDeleteBranch,lineageList,listRetiredNames,previewNestedRemoval,resolveCallerParent,resolveMrBase,resolvePrBase,rm,runApprovedSetup|cli,local|부모 계보·준비된 루트 인수·종료 시 제거를 관리하는 원본 흐름이 없다.
+HN|리뷰·이슈 URL을 작업공간에 연결하고 역조회|reference:*|cli,profiles|PR·이슈 API 조회는 제공한다. 작업공간의 참조 컬렉션과 역색인이 없다.
+HN|작업공간 포트 검색·HTTP 확인·프로세스 종료|workspacePorts:*|cli,host|포트 스캔과 선택적 종료를 위한 CLI·페어링 계약이 없다.
+HP|공유 파일과 폴더 탐색·읽기|files:read,readDir,stat|host,paired|허용한 루트의 목록, 메타데이터, 크기 제한이 있는 UTF-8 미리보기를 지원한다.
+HP|새 파일·디렉터리 생성과 조건부 텍스트 저장|files:createDir,createDirNoClobber,createFile,write,writeIfUnchanged|host,paired|별도 권한, 충돌 없는 생성, 서명 선행조건을 지원한다. 기존 파일의 대용량·바이너리 편집은 별도 작업이다.
+HN|공유 파일 복사·이름 변경·삭제와 내용 검색·감시|files:copy,delete,rename,search,searchPaths,watch,unwatch|host,paired|Rust 호스트의 파일 권한과 메서드 집합에 이 연산들이 없다.
+HN|파일 업로드·청크 저장·바이너리 전송|files:commitUpload,readChunk,replaceWithUpload,saveAbort,saveBegin,saveChunk,saveCommit,writeBase64,writeBase64Chunk|host,paired|단일 제한 텍스트 저장은 가능하다. 청크 업로드 수명 주기와 Base64 파일 쓰기가 없다.
+SN|터미널 산출물·채팅 이미지·문서 미리보기 전송|files:readChatImage,readDocPreview*,*TerminalArtifact*,resolveTerminalPath|host,paired|일반 파일 읽기와 별개인 산출물 경로·권한·미리보기 계약이 없다.
+SP|프로젝트·워크트리 정렬·표시·활성 상태 설정|project:update repo:reorder,setHidden,update worktree:activate,persistSortOrder,set|profiles,desktop|보관 상태는 유지된다. 프로젝트 변경·표시 속성·사용자 정렬의 원본 범위는 남아 있다.
+HU|워크트리 생성 전 준비와 백그라운드 활동 점검|worktree:detectedList,prefetchCreateBase,ps,releaseBotHome,sleep,teardownMissingTerminals|local,session|기본 워크트리와 PTY 관리는 있다. 이러한 원본 준비·정리 의미를 각각 입증할 근거는 부족하다.
+SP|서버 경로·문서 목록·텍스트 포맷과 열기·미리보기|files:browseServerDir,formatText,list,listAll,listMarkdownDocuments,open,openDiff,pathsExist,readPreview|host,desktop|허가된 폴더와 텍스트 미리보기를 제공한다. 서버 전체 탐색·포맷·UI 열기의 대응 범위는 다르다.
+# Git과 호스팅 서비스
+HP|Git 상태·ref·blame·이력·커밋과 작업 파일 비교|git:status,upstreamStatus,checkIgnored,refs,branchCompare,diff,branchDiff,commitCompare,history,localBranches,commitDiff,blame|git-host,host|페어링 조회는 SHA-1·자체 객체 저장소와 크기 제한을 적용한다. 작업 파일에는 별도 파일 권한이 필요하다.
+HY|선택한 파일 스테이징·해제와 인덱스 커밋|git:stage,unstage,commit|git,local|등록된 로컬 체크아웃에서 Git 훅과 파일별 경계를 유지한다.
+HP|브랜치·병합·리베이스·체리픽·되돌리기와 충돌 복구|git:abortMerge,abortRebase,checkout,cherryPick,completeMerge,createBranch,fastForward,rebaseFromBase,revert,sequencerAbort,sequencerContinue,switchBranch,resolveConflict|git,local|로컬 CLI는 고정 커밋과 충돌 후 계속·중단을 지원한다. 개별 충돌 해결 편집기와 원격 변경 RPC는 남아 있다.
+HN|Git 원격 동기화와 포크 동기화|git:fetch,pull,push,forkSync|git,host|전용 로컬 명령 또는 짝지은 호스트 RPC로 fetch·pull·push·fork sync를 실행할 수 없다.
+HN|AI 커밋 메시지와 PR 필드 생성|git:*Generate*,generate*,discoverCommitMessageModels|git,github|AI 모델 탐색·생성·취소를 거치는 전용 Git 흐름이 없다.
+HN|변경 폐기와 위험 파일·서브모듈 점검|git:discard,bulkDiscard,atRiskLocalFiles,submoduleStatus|git,host|경로별 스테이징은 제공한다. 작업 파일 폐기와 전용 서브모듈 상태 조회가 없다.
+HP|GitHub 이슈와 PR의 기본 조회·생성·수정·댓글·리뷰·병합|github:addIssueComment,addPRReviewComment,addPRReviewCommentReply,createIssue,issue,listIssues,mergePR,prComments,updateIssue,updatePR,updatePRState,updatePRTitle|github,gh-issue|로컬 API 명령을 제공한다. 모든 원본 필드·원격 호출 경로의 동등성은 확인되지 않았다.
+HP|GitHub PR 체크·커밋 상태 확인|github:prChecks,prCheckDetails|github,checks|PR head를 고정해 체크·승인 대기·상태를 집계한다. 개별 작업 전문과 모든 원본 세부 응답은 제공 범위 밖이다.
+HN|GitHub 리뷰어·자동 병합·체크 재실행·리뷰 상태 관리|github:markPRDraft,markPRReadyForReview,removePRReviewers,requestPRReviewers,rerunPRChecks,resolveReviewThread,setPRAutoMerge,setPRCommentReaction,setPRFileViewed|github,checks|일반 PR 리뷰·병합과 별도로 이 관리 명령들이 없다.
+HN|GitHub Projects 뷰·아이템·필드와 조직 단위 접근|github:project.*|github,gh-issue|저장소의 이슈·PR 조회는 있다. Projects 테이블·필드·뷰 운영 기능이 없다.
+HN|호스팅된 리뷰와 스택 리뷰 생성|hostedReview:*|github,cli|호스팅 리뷰 생성 자격·생성·스택 관리 흐름이 없다.
+HP|GitLab 이슈·MR 조회와 논의·병합 및 파이프라인 결과|gitlab:addIssueComment,addMRComment,addMRInlineComment,createIssue,listIssues,listMRs,mergeMR,resolveMRDiscussion,workItemByPath,workItemDetails|gitlab,cli|로컬 CLI는 IID·고정 SHA 검증과 작업·트리거 상태 요약을 제공한다. 원본 작업 항목의 전체 형태는 미확인이다.
+HN|GitLab 작업 로그와 재시도, MR 리뷰어 갱신·할 일 조회|gitlab:jobTrace,retryJob,updateMRReviewers,todos|gitlab,cli|파이프라인·직접 작업 상태는 읽을 수 있다. 로그 전문·재시도·리뷰어 변경·할 일 목록 진입점이 없다.
+HP|GitHub·GitLab·Linear·Jira의 저장소별 계정 선택|github:listBindableAccounts,validateAccountBinding|accounts,cli|등록된 Git 프로젝트·연결 체크아웃이 환경 변수 참조를 선택한다. 원본 gh 사용자 또는 OAuth 계정 인벤토리 연동은 별도다.
+HP|Linear 이슈·팀·프로젝트 조회, 상태·댓글 변경|linear:getIssue,listIssues,searchIssues,agentIssueList,agentSearchIssues,agentProjectList,agentTeam*,team*,listProjects,listTeams,addIssueComment,issueAddComment,commentEdit,issueSetState,issueComments|linear,accounts|CLI는 페이징·팀 상태·댓글 조회/작성을 지원한다. 원본 에이전트별 문맥·모든 필드 호환은 미검증이다.
+HN|Linear 이슈·프로젝트 생성, 관계·링크·사용자 정의 뷰 관리|linear:createIssue,issueCreate,createProject,issueAttachLink,issueRelationWrite,commentDelete,*CustomView*|linear,cli|이슈 목록과 상태·댓글 변경 외에 이러한 생성·삭제·뷰 편집 명령이 없다.
+HP|Jira 이슈·필드·전환·담당자·우선순위·댓글 관리|jira:addIssueComment,createIssue,getIssue,issueComments,listAssignableUsers,listCreateFields,listIssueTypes,listIssues,listPriorities,listProjects,listTransitions,searchIssues,updateIssue|jira,accounts|테넌트를 검증한 환경 기반 CLI를 제공한다. 지원하는 업데이트 필드와 조회 형태에 제한이 있다.
+HN|Jira 첨부 이미지·스트리밍·즐겨찾기·AI 요약|jira:attachmentImage,*GenerateIssueSummary,generateIssueSummary,getIssueStream,issueCommentsStream,listFavouriteFilters|jira,cli|별도의 스트림·첨부·AI 요약과 필터 목록 명령이 없다.
+HP|외부 서비스 인증 진단·대상 선택과 OAuth 연동|gitlab:diagnoseAuth jira:connect,disconnect,selectSite,testConnection linear:connect,disconnect,selectWorkspace,testConnection|accounts,jira,linear|환경 자격 증명과 Jira 테넌트 지정은 가능하다. 대화형 OAuth 연결 저장소와 교환·갱신 흐름은 없다.
+HP|Git 일괄 스테이징과 작업 중 상태 조회|git:bulkStage,bulkUnstage,conflictOperation,mutationInFlight|git,local|CLI에서 여러 경로를 한 번에 스테이징·해제한다. 원본의 비동기 변경 작업 상태 API는 없다.
+HN|커밋·파일의 호스팅 서비스 URL 만들기|git:remoteCommitUrl,remoteFileUrl|git,host|원격 origin을 읽는 공급자 명령은 있다. 선택한 객체의 공유 URL을 생성하는 전용 경로가 없다.
+HN|GitHub 보조 조회와 첨부 업로드|github:listAssignableUsers,listLabels,prFileContents,prForBranch,rateLimit,uploadAttachment|github,gh-issue|지정한 PR·이슈 조회 외에 담당자·라벨 목록, 브랜치별 PR, 원격 파일, 할당량과 첨부 업로드 경로가 없다.
+HU|호스팅 서비스 통합 작업 항목 목록과 리포지터리 식별|github:countWorkItems,listWorkItems,repoSlug,repoUpstream,workItem,workItemByOwnerRepo,workItemDetails gitlab:listWorkItems|github,gitlab|PR·이슈별 목록과 origin 해석이 있다. 원본 통합 항목 식별·숫자·요약 계약은 개별 확인하지 않았다.
+HN|GitLab 이슈·MR 필드 수정과 담당자·라벨·할당량 조회|gitlab:listAssignableUsers,listLabels,rateLimit,updateIssue,updateMR,updateMRState|gitlab|GitLab CLI에는 생성·댓글·논의·병합 외에 이러한 편집·목록 명령이 없다.
+HU|Jira 사용자·상태·요약 조회와 Linear 이슈 문맥·속성|jira:getProjectStatusOrder,lookupIssueSummary,readStatus,searchUsers,status linear:getProject,issueContext,issueUpdateTask,listProjectIssues,mcpListIssues,resolveCurrentIssue,saveIssue,status,updateIssue|jira,linear|팀·담당자·상태 등의 유사 CLI가 있다. 동일 필드·문맥·필터를 반환하는지는 미판정이다.
+# 에이전트·터미널·봇
+HP|설치된 에이전트 찾기·실행과 로컬 세션 상태 조회|agent:* preflight:detectAgents,installedAgents,refreshAgents|ag,pty|로컬 바이너리를 탐색·실행하고 PTY 기록을 읽는다. 원본 원격 탐색·리플레이 전체는 미검증이다.
+HN|에이전트 CLI 버전 확인·업데이트와 팀 tmux 준비|agentCliUpdate:* agentTeams:*|ag,cli|설치된 프로세스 실행 외에 CLI 업데이트와 팀 tmux 환경 준비 명령이 없다.
+HN|관리형 에이전트 개인 계정 가져오기·로그인·전환|accounts:*|accounts,ag|Rust의 환경 변수 참조 계정은 이슈 서비스용이다. Claude·Codex 등 개별 에이전트 홈 가져오기·로그인·선택 흐름이 없다.
+HP|PTY 생성·종료·재접속, 출력 확인과 입력|terminal:create,stop,stopExact,list,show,read,send,wait session:readTerminalScrollback|pty,host|로컬 PTY를 시작·종료할 수 있고 기존 PTY에 원격 입력과 조회가 가능하다. 원격 새 PTY 생성 등은 남아 있다.
+HP|기존 PTY 화면 크기 조정과 실시간 출력 구독|terminal:resizeForClient,subscribe,unsubscribe|host,paired|데스크톱 자격의 JSON 초기 화면·출력·종료 이벤트, 크기 변경을 지원한다. 원본 공유 뷰포트·리스는 별도다.
+SN|호스트에서 여러 터미널의 바이너리 출력·흐름 제어와 뷰포트 소유권|terminal:multiplex,ackOutput,updateViewport,openInputSession|host,paired|JSON 구독 및 명시적 입력까지 제공한다. 모바일 바이너리 다중화와 창별 전송 확인이 남아 있다.
+HN|터미널 데몬 수용량·유실된 프로세스 인수·복구|terminalDaemon:* terminal:adoptOrphans,recoverPane|pty,host|원본 데몬 한도·절단 상태와 별도 데몬의 고아 세션 재인수 명령이 없다.
+HP|구조화된 대화 생성·전송·중단·기록 확인과 공급자 세션 재개|agentSession:create,ensure,send,cancel,history,restartContinue,restartResume,close|session,import|Codex·Claude·Gemini·OpenCode 텍스트 턴을 다룬다. 각 공급자의 전체 이벤트·도구 상태를 복원하지 않는다.
+HN|에이전트 승인·질문 응답과 대기 메시지 편집|agentSession:approveAutoReviewDenial,respondToApproval,respondToQuestion,skipAsyncQuestions,queuedMessage*,hold,release|session,usage|실행 중 턴 취소가 가능하다. 원본 승인 답변과 대기열 편집·재정렬 인터페이스는 없다.
+HN|에이전트 첨부 파일 청크 업로드와 읽기|agentSessionAttachment:*|session,usage|텍스트 프롬프트·히스토리 외에 첨부 업로드 트랜잭션이 없다.
+HP|기존 대화 가져오기·출처와 분기 계보 확인|@src/main/native-chat/agent-session-journal/database/journal-database-schema.ts @src/main/opencode/transcripts/opencode-session-history.ts|import,session|Orca 저널과 지원 공급자 기록을 읽는다. 가져온 기록은 조회 전용이며 원본 도구·첨부와 모든 공급자 기록 형식은 남아 있다.
+HN|호스트 전체 대화 전문 검색과 세션 인계 준비|aiVault:*|session,import|선택한 대화의 기록 조회는 가능하다. 호스트 전체 전문 검색 색인과 Vault 인계 프롬프트 작업은 없다.
+HP|활성 봇 등록과 저장 작업 실행·상태 조회|bots:create,list,update,delete,activity,session.start,work.list|session,events|로컬 봇 등록과 명명된 작업을 제공한다. 원본 봇 설정 전체·원격 관리 형태는 남아 있다.
+HP|달력·이벤트 자동화와 중복 방지|automation:*|session,events,hooks|시간대와 지원하는 RRULE, 명시적 이벤트, 서명된 GitHub·Slack·Linear를 지원한다. 수신 가능한 이벤트 소스와 예약 규칙에 범위가 있다.
+HP|허가된 봇 사이의 작업 인계와 결과 추적|orchestration:dispatch,dispatchShow,runList,runShow|delegation,session|같은 호스트의 허가된 대상에 저장 작업 하나를 전달한다. 다단계 위임과 자유 형식 에이전트 간 요청은 남아 있다.
+HN|분산 오케스트레이션 연합·피어 메시지와 원격 런 제어|orchestration:federation*,peer*|delegation,session|호스트 간 실행 전송·임대·메일 수신 확인·원격 중단을 제공하는 오케스트레이터가 없다.
+HN|오케스트레이션 승인 게이트·질의·응답|orchestration:approvalAnswer,ask,gate*,reply,inbox|delegation,session|작업 위임 관계와 별개인 승인 게이트, 질의 교환·수신함 관리가 없다.
+HN|봇 그룹·토론 스레드와 작업 항목 보드 관리|bots:groups.*,items.*|session,delegation|로컬 작업 실행 이력과 별개인 그룹 스레드와 항목 소유·상태·댓글·스누즈 작업이 없다.
+HN|봇 기억 편집·되돌리기와 공유 발행|bots:memory.*,share.*|session,usage|기억 이력과 공유 검토·게시·중단 진입점이 없다.
+HN|봇 도구 카탈로그·Composio 연결·로그인|bots:tools.*,composio.*|session,usage|설치된 공급자 CLI로 작업을 실행한다. 도구 카탈로그와 Composio 연결 수명 주기는 없다.
+HN|조직 내 봇 채택·외부 기본 봇과 계정 권한 관리|bots:slack.*,github.*,linear.*,connect.*,access.*|hooks,session|서명 이벤트 수신은 가능하다. Slack 앱 이양·GitHub/Linear 기본 봇·초대 권한 운영은 없다.
+HN|Google Workspace에서 메일·일정·문서·시트·Drive 관리|google:* bots:googleSetup.*|cli,hooks|실제 Gmail·Calendar·Docs·Sheets·Drive·연락처 및 Google 계정 OAuth를 수행하는 전용 연동이 없다.
+HN|외부 커넥터로 회신·반응·Slack 미러 전송|connector:*|wake,hooks|머신 깨우기와 서명된 수신 이벤트가 있다. 외부 계정에 대한 답장·반응·미러 발신 경로는 없다.
+HP|웹훅 수신과 트리거 운영|webhooks:*|hooks,events|세 서비스의 서명 이벤트를 사전 등록 작업으로 전달한다. 원본 사용자 웹훅 카드·호출 기록·비밀 회전 API는 남아 있다.
+HN|오케스트레이션 런·태스크와 구조화된 워커 수명 관리|orchestration:run,runCreate,runCurrent,runStop,runUse,sessionAddress,sessionWorkers,taskCreate,taskList,workerAbandon,workerAutoClose,workerKeepOpen,workerList,workerRead,workerRelease,workerRetain,workerShow,workerStart,workerStop,workerTranscript|delegation,session|동일 호스트의 저장 작업 인계는 있다. 오케스트레이션 런 전환·워커 보유·해제·추적을 제공하는 전용 계층이 없다.
+SN|공유 워커 도크·승인 스트림과 참여자 공간|orchestration:crewSubscribe,partyLocation,partyOpen,workerApprovals*,workerChatTouch,workerDock*,workerTerminalUserInput|delegation,desktop|로컬 PTY 입력 외에 도크·참여자·승인 구독을 다루는 원본 흐름이 없다.
+HN|봇 설정 가져오기·추천·주변 탐색·정리·자동 제안|bots:import.*,lookAround.*,suggest,suggestions.*,templates.suggest,tidyUp.*,skillProjects.scan|usage,session|대화 이력 가져오기는 가능하다. 봇 설정 가져오기 계획·추천과 정리 규칙 운영은 없다.
+SP|봇 채팅 목록·읽음·새 작업 표시와 아바타 관리|bots:chat.*,chats,chats.*,chatTree,upNext.*,avatar.*|session,desktop|로컬 채팅 목록과 이력은 있다. 원본의 봇별 스레드·읽음·아바타 관리가 남아 있다.
+HU|봇 인수·재실행·제안과 실행 요청의 상태 조회|bots:agentChoices,connector.offer,connectors,createOffer,kickoff.retry,request.outcome,roster,sendRunAgain,takeOver,work.forget orchestration:callerShow,check,requestShow,reset|delegation,session|일부 유사 상태가 로컬 DB에 있다. 개별 원본 계약과 같은 상태 전이를 판정하지 않았다.
+HN|공급자 대화 옵션·모델·MCP·도구·목표·되감기 관리|agentSession:commands,conversationCommand,mcp,modelCatalog,options,setOption,threadGoal,toolCaller,rewind|session,usage|클라이언트 내부의 공급자 CLI를 실행한다. 이 옵션·도구·목표를 관리하는 구조화 API는 없다.
+SU|에이전트 대화의 확장 세션 상태·주의 표시와 변경 구독|agentSession:accountUsage,acknowledgeAttention,agents,cancelUsageLimitContinue,continuationContext,continueInterrupted,conversationOutline,createSupport,currentRequests,delete,handoffStatus,item,readVisual,regenerateName,rename,restartLaunchSettled,restartResumable,restartResumableDismiss,reveal,sendRecorded,sleepWorkspace,subscribe*,unsubscribe agentActivity:*|session,desktop|기본 턴과 이력은 확인했다. 구독·재시작·시각 상태 등 각 확장 계약은 미확인이다.
+SP|터미널 탭·색상·모드·패널 식별과 복원|terminal:clearBuffer,close,closeAll,getAutoRestoreFit,getDisplayMode,rename,resetInputModes,resolveActive,resolveIdentity,resolvePane,restoreFit,setAutoRestoreFit,setDisplayMode,setPaneTitle,setViewerColors,sleep|pty,desktop|기본 PTY와 화면 스냅샷이 있다. 원본 탭·패널 상태와 복원 전체는 남아 있다.
+SU|실행 중 터미널의 에이전트·프로세스·Claude 뷰 식별|terminal:agentId,agentStatus,createAgentSession,ensureAgentSession,inferCodexQuestionSkip,inspectProcess,isRunningAgent,readKittyFile,subscribeClaudeAgentViews,viewClaudeAgent agentHooks:* orcad:terminalCensus|ag,pty|Rust는 자체 PTY를 관리한다. 원본 에이전트 감지·후킹·뷰의 개별 의미 대응은 미확인이다.
+# 호스트·개발 도구·배포
+HP|호스트 상태와 암호화된 페어링·릴레이 자격 연결|status:get pairing:*|paired,relayed,edge|초대·기기 키·자격 철회·릴레이 연결을 제공한다. 모든 등록·위임 모바일 동기화 메서드는 처리하지 않는다.
+HP|SSH 대상 선택과 WSL 게스트 접근|ssh:* host:wsl.listDistros,wsl.isAvailable|host,paired|기존 OpenSSH 설정·설치된 WSL 게스트에 연결한다. 대상 설정 UI에 대응하는 전체 편집과 게스트 자동 준비가 남아 있다.
+HN|관리 런타임·서버 설치·업데이트·복구와 레시피 VM 깨우기|managedRuntime:* managedServer:* runtimeEnvironment:*|host,build|별도 설치 도구와 제공 바이너리를 쓸 수 있다. 원본 관리 서버 감독·롤백·VM 준비 흐름이 없다.
+HN|기존 orcad 카탈로그·블롭·스냅샷의 트랜잭션 이전|orcad:migration.*|profiles,session|제한된 프로필·대화 가져오기와 별개인 원본 분할 카탈로그 이전 프로토콜이 없다.
+HN|서버 간 사용자 승인 요청과 허용 목록|pairedServerAsks:*|host,delegation|기기 페어링과 로컬 위임 허가가 있다. 다른 서버의 소개·승인 요청을 처리하는 저장소는 없다.
+HN|Orca 클라우드 계정 로그인·조직 선택과 세션 구독|orcaAccount:*|host,accounts|관리자가 제공하는 자격 증명과 로컬 계정 참조는 사용한다. 원본 조직 로그인과 구독 서비스는 없다.
+HN|작업공간 정리·오래된 이력 용량 확인과 회수|workspaceCleanup:codexHistoryDiskUsage,preview,releaseCodexHistoryDiskUsage,report,runNow,scan|session,local|보관·등록 해제는 가능하다. 원본의 디스크 정리 계획·미리보기·회수 흐름은 없다.
+HN|호스트 사용량 통계·메모리 진단과 환경 검사|usage:* diagnostics:* environment:*|cli,usage|현재 CLI에 호스트 전체 사용량 분석·메모리 스냅샷·환경 doctor가 없다.
+HN|관리 스킬 탐색·설치·공유와 번들 업데이트|skills:*|cli,session|로컬 플러그인 설치는 가능하다. 원본 스킬 유통·계획·청크 업로드 경로는 없다.
+HN|아티팩트 게시·공유·수정과 공유 철회|artifacts:*|cli,host|파일 생성·편집과 별개인 아티팩트 발행·공유 서비스를 제공하지 않는다.
+HP|로컬 플러그인 설치·워커 명령·이벤트와 설정 저장|plugins:install,uninstall,list,invokeCommand,devEmit|worker,cli|패키지 스냅샷·상대 ES 모듈·제한된 SDK를 지원한다. 전체 Node·네트워크·파일시스템 SDK는 남아 있다.
+HN|플러그인 카탈로그 유통·동의·업데이트와 개발 수명 주기|plugins:catalog*,consent,update,devLoad,devUnload,devInspect,devHook,devRequest|worker,cli|버전 관리 카탈로그와 권한 동의·원본 개발 호스트는 없다.
+HP|서명 업데이트 확인·다운로드와 설치|updater:*|update,build|관리자 피드에서 매니페스트 서명과 바이트 지문을 검증한다. 자동 설치·재시작 수명 주기는 남아 있다.
+HU|호스트·셸·피어·원격 에이전트 진단|host:declareAccount,declareClient,gitBash.isAvailable,peerDesktops,platform,pwsh.isAvailable preflight:check,detectRemoteAgents,detectRemoteWindowsTerminalCapabilities stats:summary|host,ag|기본 상태와 설치 CLI 조회는 있다. 원본의 모든 플랫폼·피어 진단과 통계 필드는 미확인이다.
+HU|런타임 자동 작업의 재개와 상태 보고|runtime:automaticWork.*|events,usage|예약 작업 재개와 별도로 원본 자동 작업 상태의 구현 대응은 미확인이다.
+SU|클라이언트 이벤트·기능 광고와 앱 실행 기본설정|runtime:clientCapabilities.*,clientEvents.* settings:*|host,desktop|페어링 상태에서 일부 기능을 광고한다. 원본 클라이언트 이벤트, 전역 실행 옵션·단축 명령 설정의 대응은 미확인이다.
+HP|플러그인 활성 상태·다시 로드·로그 운영|plugins:getLogs,refresh,restart,setEnabled,setSystemEnabled|worker,cli|CLI로 설치·실행·제거하고 재설치로 스냅샷을 갱신할 수 있다. 원본 상시 워커 재시작·로그 관리·활성 스위치는 남아 있다.
+# 앱과 호스트를 함께 쓰는 기능
+SN|브라우저 자동화·페이지 타깃·탐색 스냅샷·입력·캡처|browser:* desktopBrowserBridge:* network:browserTunnel|browser,cli|Rust 데스크톱은 별도 네이티브 WebView 창을 연다. 원본 CLI에서도 쓰는 브라우저 제어·자동화 브리지와 터널은 없다.
+SN|운영체제 접근성·컴퓨터 입력과 에뮬레이터 제어|computer:* emulator:*|cli,desktop|원본 CLI가 앱·창·시뮬레이터를 직접 제어한다. Rust에 대응하는 전용 제어 진입점이 없다.
+SN|음성 받아쓰기·모델 다운로드와 키 관리|speech:*|cli,desktop|원본 CLI와 앱에 연결되는 받아쓰기 스트림·모델 관리는 없다.
+SN|클립보드 이미지 업로드와 임시 파일 전송|clipboard:*|host,desktop|텍스트 파일과 별개의 이미지 업로드 시작·청크·확정 계약이 없다.
+SP|호스트에서 모바일 릴레이 카탈로그와 웹 번들 전달|mobileRelay:* mobileWeb:*|mobile,web,edge|짝지은 모바일·웹은 호스트와 저장소를 조회한다. 원본 모바일 번들 청크·호스트 섹션 계약은 남아 있다.
+SP|푸시 기기 등록·전송·알림 이력과 데스크톱 존재 상태|notifications:*|push,mobile|독립 푸시 게이트웨이에 등록·전송 경로가 있다. 동일 이름의 앱 런타임 구독·누락 이력·데스크톱 존재 상태를 확인하지 못했다.
+SP|탭·패널·레이아웃의 조작과 상태 동기화|layout:* session:tabs.* terminal:split,focus,reveal,closeTab|desktop,host|기본 데스크톱 도구 화면이 있다. 원본 CLI·다른 클라이언트의 탭 이동·창 레이아웃과 구독은 남아 있다.
+AN|독립 데스크톱 IDE 창과 저장한 작업공간 배치 복원|desktop:* @src/renderer/src/store/workspace-layout/frames|desktop|별도 WebView 창은 열 수 있다. 독립 IDE 창·패널 분할 배치·창별 레이아웃 복원은 없다.
+SN|플러그인 패널 렌더링과 캡처|plugins:open,panelAction,readPanelEntry,shot*|desktop,worker|기본 워커는 실행할 수 있다. 원본 CLI에서도 호출하는 패널 렌더·캡처는 제공하지 않는다.
+AU|화면 접기·Jira 빠른 필터와 저장 필터 환경설정|ui:*|desktop,mobile|화면 상태·필터 저장 방식의 원본 대응을 판정하지 않았다.
+SU|사이드바 세션과 원격 목록에 쓰는 작업공간·리뷰 상태|sidebarInputs:* sidebarSession:*|desktop,host|등록 항목은 조회한다. 사이드바 데이터 조합과 호스트 상태 보고의 개별 의미 동등성은 미확인이다.
+SU|네이티브 대화·Markdown 탭·링크 미리보기의 원본 계약|nativeChat:* markdown:* linkPreview:*|desktop,session|대화 기록과 문서 읽기 기능은 있다. 원본 탭·브리지의 의미 대응은 추가 검증이 필요하다.
+SU|편집 중인 저장하지 않은 문서의 정리 전 보고|workspaceCleanup:reportUnsavedEditors|desktop,local|로컬 Git 변경은 확인할 수 있으나 원본 편집기별 미저장 버퍼 보고는 확인하지 않았다.
+# 데스크톱·모바일·웹 화면
+AP|데스크톱 파일 탐색·여러 편집 탭과 저장 충돌 처리|@src/renderer/src/components/editor/EditorPanel.tsx @src/renderer/src/components/editor/external-changes|editor,explorer|여러 UTF-8 버퍼·외부 수정 확인·닫기 전 저장을 지원한다. 파일당 128 KiB, 디렉터리당 512개 항목으로 제한된다.
+AN|데스크톱 노트북 셀·PDF·미디어·풍부한 Markdown 편집 보기|@src/renderer/src/components/editor/notebook @src/renderer/src/components/editor/pdf @src/renderer/src/components/editor/rich-markdown|editor,explorer|호스트의 새 노트북 파일 생성은 가능하다. 데스크톱에서 전문 뷰어와 셀 편집기를 제공하지 않는다.
+AP|데스크톱에서 Git 변경과 PR diff 검토|@src/renderer/src/components/editor/conflict-review @src/renderer/src/components/pull-request-page|desktop-review,desktop-pr|상태·패치와 열린 GitHub PR diff를 읽을 수 있다. 원본 충돌 해결·PR 다중 리뷰 화면은 남아 있다.
+AP|데스크톱 터미널에서 셸·에이전트 세션 사용|@src/renderer/src/components/terminal-pane|desktop-pty,session|셸 실행·입력과 기존 세션 재접속을 제공한다. 고급 패인·표시 모드 전체를 지원하지 않는다.
+AP|데스크톱 기본 채팅 화면|@src/renderer/src/components/native-chat|desktop-chat,session|Codex·Claude 대화를 생성하고 기록을 읽는다. 원본의 도구 카드·승인 UI와 전체 공급자 선택은 남아 있다.
+AP|데스크톱에서 웹 페이지 열기|@src/renderer/src/runtime/browser|browser,desktop|HTTP(S) 페이지를 독립 WebView 창으로 연다. IDE 안에서 원본 페이지 탭과 프로필·탐색 상태를 다루는 기능은 남아 있다.
+AP|데스크톱 테마·외관 변경|@src/renderer/src/components/settings/appearance|desktop,profiles|테마 팩을 설치하고 팔레트를 선택해 저장한다. 원본 외관의 글꼴·창 재질·사이드바 설정 전반은 남아 있다.
+AP|데스크톱 설정에서 업데이트 확인·설치 파일 내려받기|@src/renderer/src/app-shell/updates|desktop-update,update|관리자가 피드와 키를 설정하면 확인·다운로드한다. 앱 자동 설치와 재시작 화면 흐름은 남아 있다.
+AY|휴대폰에서 한 호스트를 페어링하고 상태·작업공간 읽기|@mobile/src/pairing @mobile/src/host-screen/HostScreen.tsx|mobile,mobile-ui|직접·릴레이 초대, 기기 보안 저장소, 재시도와 선택적 활동 목록을 제공한다. 한 호스트를 대상으로 정의한 작업이다.
+AN|휴대폰에서 여러 호스트 카탈로그 선택·관리|@mobile/src/host-catalog/host-store.ts|mobile,mobile-ui|현재 휴대폰에 저장되는 페어링은 한 호스트다.
+AN|휴대폰에서 원격 파일 탐색·편집·저장|@mobile/src/files/preview/MobileFilePreviewEditableSource.tsx @mobile/src/files/explorer|mobile,mobile-ui|휴대폰의 공개 조작 화면에는 파일 편집기와 저장이 없다.
+AN|휴대폰에서 터미널 열기·입력·빠른 명령 실행|@mobile/src/terminal/session @mobile/src/terminal/quick-commands|mobile,mobile-ui|휴대폰은 활동 이름·상태를 읽을 수 있다. 인터랙티브 터미널 화면과 입력은 없다.
+AN|휴대폰 네트워크 단절 중 채팅 보내기 예약·재전송|@mobile/src/session/native-chat/composer/delivery/mobile-native-chat-offline-sends.ts|mobile,mobile-ui|페어링 중 중단된 자격 교환을 복구한다. 오프라인 채팅 보관함과 재전송 기능은 없다.
+AN|휴대폰에서 푸시 권한·기기 등록·수신 및 알림 열기|@mobile/src/notifications/push-registration.ts @mobile/src/notifications/foreground-delivery|mobile,push|서버에 전송 큐가 있다. Rust 모바일 앱의 운영체제 푸시 등록·수신 UI는 없다.
+AY|웹 브라우저에서 페어링해 호스트 상태·프로젝트 조회|@src/renderer/src/web/pairing @src/renderer/src/web/preload-api/workspaces/web-repositories-api.ts|web,web-ui|브라우저 탭별 암호화 세션에서 상태·프로젝트·워크트리·허가된 활동을 읽고 연결을 종료한다.
+AN|웹 클라이언트에서 원격 파일 편집·저장|@src/renderer/src/web/preload-api/filesystem/web-file-mutation-methods.ts|web,web-ui|호스트에 텍스트 저장 RPC가 있지만 배포된 웹 화면에 편집·저장 조작은 없다.
+AN|웹 클라이언트에서 터미널 생성·입출력과 탭 전환|@src/renderer/src/runtime/hosted-terminals/creation @src/renderer/src/runtime/web-session-tabs-sync|web,web-ui|원격 CLI의 PTY 기능과 별개로 웹 앱에서 터미널을 열고 입력하는 화면이 없다.
+# RPC 바깥의 클라우드 운영
+HY|TLS 인그레스에서 HTTP·WebSocket을 서명해 프록시|@cloud/apps/relay-ingress/src|ingress|HTTP/1.1과 WebSocket, TLS 재로드, 드레인과 서명된 원본 IP 전달을 제공한다.
+HY|릴레이 디렉터의 셀 배정·자격 조회와 드레인|@cloud/apps/relay/src/assignment|edge,relayed|관리 셀 재시작·등록·초대 라우팅과 기존 배정 유지를 테스트한다.
+HY|정지한 셀을 펜싱하고 자격 증명과 배정을 이전|@cloud/apps/relay-fence-broker/src|fence,edge|오프라인 셀 퇴역 영수증과 승인을 사용한다. 활성 연결의 생존 이전과 분리된 작업이다.
+HY|독립 푸시 큐와 머신 깨우기 서비스 운용|@cloud/apps/push/src @cloud/apps/connector-wake/src|push,wake|APNs·FCM 큐, 머신 소켓과 서명된 게시자 경로를 제공한다. 실제 클라우드 계정 접근은 검증 조건 밖이다.
+HN|운영 중인 셀에서 코호트별 호스트를 점진적으로 드레인|@cloud/apps/relay/src/edge-relay-evacuation.ts|edge,fence|원본은 호스트 집합을 순회해 드레인·재시도를 요청한다. Rust의 이전은 원본 셀 정지·펜싱과 재접속을 요구한다. 무중단 소켓 이전은 미검증이다.
+HN|PostgreSQL을 사용하는 다중 인스턴스 릴레이 운영|@cloud/README.md @cloud/apps/relay/src/database/database.ts|edge|원본은 운영 PostgreSQL을 문서화한다. Rust는 단일 프로세스 소유 SQLite·정적 셀 목록을 사용한다. 자동 리전 장애 전환의 동등성은 검증하지 않았다.
+HN|관리 클라우드의 인프라 제어·배포|@cloud/apps/relay-fence-broker/src/google-metadata.ts @cloud/apps/relay-edge/wrangler.jsonc|fence,build|자체 호스팅 바이너리·컨테이너가 있다. 관리형 GCE·Cloudflare 리소스를 만드는 전체 운영 절차가 남아 있다.
+"""
+
+
+def git(checkout, *args):
+    return subprocess.check_output(["git", "-C", str(checkout), *args], text=True)
+
+
+def dispatch_names():
+    """Read comparisons, match patterns and catalog match arms in production dispatch code."""
+    names = set()
+    quoted = r'"[A-Za-z0-9_.]+"'
+    alternatives = rf'{quoted}(?:\s*\|\s*{quoted})*'
+    for filename in DISPATCHERS:
+        src = (ROOT / filename).read_text(encoding="utf-8").split("#[cfg(test)]", 1)[0]
+        cases = re.findall(rf'matches!\(\s*method(?:\.as_str\(\))?\s*,\s*({alternatives})\s*\)', src)
+        cases += re.findall(rf'\bmethod\s*==\s*({quoted})', src)
+        if filename.endswith("/catalog.rs"):
+            cases += re.findall(rf'^\s*({alternatives})\s*=>', src.split('match method {', 1)[1], re.M)
+        for case in cases:
+            names.update(re.findall(r'"([\w]+\.[\w.]+)"', case))
+    if not names:
+        raise ValueError("No dispatcher cases found")
+    return names
+
+
+def workflows(checkout, original):
+    tree = set(git(checkout, "ls-tree", "-r", "--name-only", UPSTREAM).splitlines())
+    claimed = set()
+    rows = []
+    section = ""
+    for line in WORK.strip().splitlines():
+        if line.startswith("# "):
+            section = line[2:]
+            continue
+        codes, title, selectors, evidence, note = line.split("|")
+        if codes[0] not in SCOPES or codes[1] not in STATES or len(codes) != 2:
+            raise ValueError(f"Invalid scope/status in {title}")
+        methods, sources = set(), []
+        for selector in selectors.split():
+            if selector.startswith("@"):
+                path = selector[1:]
+                if path not in tree and not any(s.startswith(path + "/") for s in tree):
+                    raise ValueError(f"Missing upstream source: {path}")
+                sources.append(path)
+            else:
+                namespace, suffixes = selector.split(":")
+                for suffix in suffixes.split(","):
+                    pattern = f"{namespace}.{suffix}"
+                    hits = {n for n in original if fnmatchcase(n, pattern)}
+                    if not hits:
+                        raise ValueError(f"No catalog entry for {pattern}")
+                    methods.update(hits)
+        if claimed & methods:
+            raise ValueError(f"Overlapping workflow: {sorted(claimed & methods)}")
+        claimed.update(methods)
+        paths = [EVIDENCE[e] for e in evidence.split(",")]
+        for path in paths:
+            if not (ROOT / path).is_file():
+                raise ValueError(f"Missing Rust evidence: {path}")
+        rows.append(dict(section=section, workflow=title, scope=SCOPES[codes[0]], status=STATES[codes[1]],
+                         methods=sorted(methods), upstream_paths=sources, upstream_directories=[p for p in sources if p not in tree], rust_evidence=paths, note=note))
+    return rows
+
+
+def audit(checkout):
+    source = git(checkout, "show", f"{UPSTREAM}:{CATALOG}")
+    lines = {}
+    for lineno, line in enumerate(source.splitlines(), 1):
+        match = re.match(r"^  '([\w.]+)':", line)
+        if match:
+            name = match[1]
+            if name in lines:
+                raise ValueError(f"Duplicate RPC method: {name}")
+            lines[name] = lineno
+    if not lines:
+        raise ValueError("No upstream catalog entries found")
+    original = set(lines)
+    dispatcher = dispatch_names()
+    recognized = original & dispatcher
+    rows = workflows(checkout, original)
+    unassigned = original - {n for row in rows for n in row["methods"]}
+    unreviewed = unassigned | {n for row in rows if row["status"] == STATES["U"] for n in row["methods"]}
+    counts = defaultdict(Counter)
+    for row in rows:
+        counts[row["scope"]][row["status"]] += 1
+    namespaces = {}
+    unmatched = {}
+    for namespace in sorted({n.split(".")[0] for n in original}):
+        methods = {n for n in original if n.startswith(namespace + ".")}
+        recognized_here = sorted(methods & recognized)
+        missing_here = sorted(methods - recognized)
+        if missing_here:
+            unmatched[namespace] = missing_here
+        namespaces[namespace] = dict(total=len(methods), paired_names=len(recognized_here),
+                                     unpaired_names=len(missing_here), unassessed_methods=len(methods & unreviewed))
+    report = dict(upstream_commit=UPSTREAM, catalog=CATALOG, rust_dispatchers=list(DISPATCHERS),
+                  scope="Matched RPC names are route evidence. Workflow outcomes across local CLI, paired host, apps and cloud are assessed separately.",
+                  upstream_methods=len(original), recognized_method_names=sorted(recognized),
+                  unmatched_method_names=len(original - recognized), unmatched_by_namespace=unmatched,
+                  fork_only_dispatch_names=sorted(dispatcher - original), namespaces=namespaces,
+                  workflow_counts=counts, workflows=rows, unassigned_method_names=sorted(unassigned), unassessed_method_names=sorted(unreviewed))
+    return report, lines
+
+
+def table(headers, rows):
+    return ["| " + " | ".join(map(str, row)) + " |" for row in (headers, ["---"] * len(headers), *rows)]
+
+
+def ref(path, line=None, directory=False):
+    kind = "tree" if directory else "blob"
+    base = f"https://github.com/stablyai/orca/{kind}/{UPSTREAM}/{path}"
+    return base + (f"#L{line}" if line else "")
+
+
+def document(report, lines):
+    names = report["upstream_methods"]
+    matched = len(report["recognized_method_names"])
+    rows = report["workflows"]
+    pending = report["unassessed_method_names"]
+    counts = report["workflow_counts"]
+    namespaces = report["namespaces"]
+    states = list(STATES.values())
+    headless = counts[SCOPES["H"]]
+    cloud = [row for row in rows if row["section"] == "RPC 바깥의 클라우드 운영"]
+    bare = [row for row in rows if not row["methods"]]
+    out = [
+        "# ruca의 남은 기능", "",
+        f"**앱 없이 수행하는 사용자 작업 {sum(headless.values())}종을 조사했습니다.** 이 가운데 "
+        f"{headless['미제공']}종은 전용 진입점을 찾지 못했고, {headless['일부']}종은 추가 구현이 필요하며, "
+        f"{headless['제공']}종은 아래에 정의한 범위로 사용할 수 있습니다. {headless['미확인']}종은 근거가 더 필요합니다. "
+        f"미제공과 일부 제공을 합치면 비앱 작업 {headless['미제공'] + headless['일부']}종에 확인된 잔여 기능이 있습니다. "
+        "공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.", "",
+        f"원본 Orca의 고정 커밋은 `{UPSTREAM[:12]}`입니다. 원본 런타임의 {len(namespaces)}개 네임스페이스에 "
+        f"RPC 이름 {names:,}개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 {matched}개, "
+        f"동일 이름의 분기가 없는 것은 {report['unmatched_method_names']:,}개입니다. "
+        "예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. "
+        f"[고정 RPC 목록]({ref(CATALOG)}) · [Rust 호스트](../crates/orca-host/README.md)", "",
+        "## 계산 기준", "",
+        f"- 작업 표의 분모는 아래에 결과와 경계를 명시한 **{len(rows)}개 사용자 작업 묶음**입니다. "
+        "한 행은 사용자가 달성하려는 한 종류의 결과이며 여러 명령·RPC를 포함할 수 있습니다. 모든 원본 사용자 작업의 총수는 알려져 있지 않습니다.",
+        f"- 표에 배정한 원본 RPC 이름은 {names - len(report['unassigned_method_names']):,}개입니다. RPC 하나는 한 행에만 배정합니다. "
+        f"미확인 행과 미배정 이름을 합쳐 {len(pending)}개 이름의 기능 대응을 보류했습니다. 정확한 이름은 JSON의 `unassessed_method_names`에 있습니다. "
+        f"전체 행 중 {len(bare)}개는 RPC 밖 원본 경로로 확인한 작업이며, 그중 {len(cloud)}개가 클라우드 운영입니다.",
+        "- **비앱**은 GUI 없이 수행하는 프로젝트·호스트·서비스 작업입니다. **공용**은 CLI를 포함해 앱·장치·원격 호스트가 같은 상태 또는 표시 대상을 이용하는 작업입니다. "
+        "**앱**은 창·화면 자체가 결과인 작업입니다. 판단할 근거가 부족한 이름은 별도로 보류합니다.",
+        "- **제공**은 해당 행에서 정의한 결과를 수행할 수 있다는 뜻입니다. **일부**는 지원되는 부분과 남은 부분을 함께 적습니다. "
+        "**미제공**은 Rust 포크의 공개 진입점에서 그 작업을 찾지 못했다는 뜻입니다. **미확인**은 의미·옵션·호스트별 동등성을 확정할 근거가 부족한 경우입니다.",
+        "- 외부 프로그램을 임의로 실행할 수 있는 셸, 공급자의 자체 CLI나 OAuth, 선언된 이벤트 이름만으로 포크가 그 서비스를 구현했다고 세지 않습니다. "
+        "연결된 테스트는 해당 경로의 근거입니다. 이 생성기는 제품 통합 테스트를 재실행하지 않습니다.", "",
+        "## 실행 범위별 작업 수", "",
+    ]
+    summary = [[scope, *[counts.get(scope, {}).get(st, 0) for st in states],
+                sum(counts.get(scope, {}).values())] for scope in SCOPES.values()]
+    summary.append(["합계", *[sum(c[st] for c in counts.values()) for st in states], len(rows)])
+    out += table(["범위", *states, "작업 수"], summary)
+    out += ["", "### 비앱 작업의 영역별 잔여 수", ""]
+    non_app = [r for r in rows if r["scope"] == SCOPES["H"]]
+    by_section = []
+    for section in dict.fromkeys(r["section"] for r in non_app):
+        tally = Counter(r["status"] for r in non_app if r["section"] == section)
+        by_section.append([section, sum(tally.values()), tally["미제공"], tally["일부"], tally["미확인"]])
+    out += table(["영역", "조사한 비앱 작업", "미제공", "일부", "미확인"], by_section)
+    out += ["", "## 기능별 판정과 근거", "",
+            "원본 링크는 각 행의 대표 RPC 선언이나 RPC 밖 구현을 가리킵니다. JSON에는 같은 행에 포함된 전체 이름과 Rust 근거 경로가 들어 있습니다."]
+    for section in dict.fromkeys(row["section"] for row in rows):
+        out += ["", f"### {section}", ""]
+        detail = []
+        for row in (r for r in rows if r["section"] == section):
+            methods = row["methods"]
+            upstream = [f"[원본 RPC {len(methods)}]({ref(CATALOG, lines[methods[0]])})"] if methods else []
+            upstream.extend(f"[원본 소스 {i+1}]({ref(path, directory=path in row['upstream_directories'])})"
+                            for i, path in enumerate(row["upstream_paths"]))
+            rust = []
+            for path in row["rust_evidence"]:
+                if path.endswith(".md"):
+                    rust.append(f"[{Path(path).parent.name if '/' in path else '빌드 문서'}](../{path})")
+                else:
+                    rust.append(f"`{path}`")
+            if not any(path.endswith(".md") for path in row["rust_evidence"]):
+                crate = Path(row["rust_evidence"][0]).parts[1]
+                guide = {"orca-desktop": "README.md", "orca-workspace": "crates/orca-cli/README.md"}.get(crate, f"crates/{crate}/README.md")
+                rust.append(f"[사용 가이드](../{guide})")
+            detail.append([row["workflow"], row["scope"], row["status"], row["note"], " · ".join(upstream + rust)])
+        out += table(["사용자 작업", "범위", "판정", "가능한 일과 잔여 기능", "근거"], detail)
+    out += ["", "## 페어링 RPC 전체 집계", "",
+            "‘작업 판정 보류’는 미확인 행에 속하거나 작업 행에 배정되지 않은 이름 수입니다. 페어링 이름 일치 여부와 독립적으로 셉니다. "
+            f"포크 고유 호스트 분기는 {', '.join(chr(96) + s + chr(96) for s in report['fork_only_dispatch_names'])}입니다.", ""]
+    ns_rows = [[f"`{ns}`", *n.values()] for ns, n in namespaces.items()]
+    ns_rows.append(["합계", names, matched, names - matched, len(pending)])
+    out += table(["원본 네임스페이스", "전체 이름", "페어링 이름 있음", "페어링 이름 없음", "작업 판정 보류"], ns_rows)
+    out += ["", "## 재현", "",
+            "고정 커밋의 Git 객체를 보유한 원본 체크아웃과 Python 3을 사용합니다. 원본 작업 트리의 현재 브랜치는 집계에 영향을 주지 않습니다. "
+            "다음 명령은 Rust 포크의 루트에서 실행합니다.", "", "```sh",
+            "python3 docs/runtime-coverage.py /path/to/upstream-orca --check",
+            "python3 docs/runtime-coverage.py /path/to/upstream-orca > coverage.json",
+            "python3 docs/runtime-coverage.py /path/to/upstream-orca --markdown > docs/remaining-features.md",
+            "```", "",
+            "JSON의 `namespaces`에는 전체 네임스페이스 집계, `workflows`에는 행별 이름·근거, `unmatched_by_namespace`에는 페어링 이름 차이가 들어 있습니다. "
+            "도구는 원본 선언 중복, 존재하지 않는 선택자·근거 경로와 행 사이의 중복 배정을 오류로 처리합니다. "
+            "페어링 측정은 명시한 Rust 디스패처에서 문자열 비교·매치 분기로 정적으로 확인한 이름에 한정합니다. "
+            "매개변수·권한·모든 플랫폼에서의 동작 호환성은 별도 검증 대상입니다.", ""]
+    return "\n".join(out)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference_checkout", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--markdown", action="store_true", help="emit the Korean audit document")
+    mode.add_argument("--check", action="store_true", help="check the tracked Korean audit against the sources")
     args = parser.parse_args()
-    catalog = subprocess.check_output(
-        ["git", "-C", str(args.reference_checkout), "show", f"{UPSTREAM}:{CATALOG}"],
-        text=True,
-    )
-    reference = set(re.findall(r"^  '([\w.]+)':", catalog, re.MULTILINE))
-    if not reference:
-        raise SystemExit("No RPC names found in the reference catalog")
-    literals = set()
-    for source in DISPATCHERS:
-        literals.update(re.findall(r'"([\w.]+)"', (ROOT / source).read_text(encoding="utf-8")))
-    recognized = reference.intersection(literals)
-    remaining = defaultdict(list)
-    for method in sorted(reference - recognized):
-        remaining[method.split(".")[0]].append(method)
-    report = {
-        "upstream_commit": UPSTREAM,
-        "catalog": CATALOG,
-        "rust_dispatchers": list(DISPATCHERS),
-        "scope": "Literal method names in the paired Rust host. Parameter, permission and behavioral compatibility require separate tests. Local CLI, cloud and app features are counted independently.",
-        "upstream_methods": len(reference),
-        "recognized_method_names": sorted(recognized),
-        "unmatched_method_names": len(reference - recognized),
-        "unmatched_by_namespace": remaining,
-    }
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    report, lines = audit(args.reference_checkout)
+    if args.check or args.markdown:
+        result = document(report, lines)
+        if args.markdown:
+            print(result, end="")
+        elif not DOCUMENT.is_file() or DOCUMENT.read_text(encoding="utf-8") != result:
+            raise SystemExit(f"{DOCUMENT.name} differs; regenerate it with --markdown")
+        else:
+            print(f"{DOCUMENT.name}: {report['upstream_methods']} RPC names, {len(report['workflows'])} workflows verified")
+    else:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Fence a stopped relay cell
 
-`orca-relay-fence-broker` serves `POST /v1/fence-source` for a self-hosted Rust managed cell. It acquires the serving process’s exclusive volume lock, verifies the public origin previously recorded by the managed cell, then commits a permanent fence and signed receipt together. A fenced volume rejects relay startup before the service opens a listener. Existing ownership and credential records remain on the volume for recovery operations.
+`ruca-relay-fence-broker` serves `POST /v1/fence-source` for a self-hosted Rust managed cell. It acquires the serving process’s exclusive volume lock, verifies the public origin previously recorded by the managed cell, then commits a permanent fence and signed receipt together. A fenced volume rejects relay startup before the service opens a listener. Existing ownership and credential records remain on the volume for recovery operations.
 
 The proof applies to the specific local storage that the broker and relay share. Provision one authoritative local volume per managed cell, run this version of the relay on it before fencing, and use filesystem storage with working cross-process locks. An old binary, a separate copy of the volume or a restore from a pre-fence snapshot can bypass this software fence. Retire those copies separately. For detached or unreachable virtual machines, infrastructure-level isolation still belongs to the hypervisor or cloud operator. The GCE/Terraform mutation runner, GCS lease takeover and target supersession require separate provider support.
 
@@ -11,7 +11,7 @@ Generate a private Ed25519 receipt key. Publish the resulting verification key t
 ```sh
 umask 077
 openssl genpkey -algorithm Ed25519 -outform DER -out receipt-key.der
-orca-relay-fence-broker public-key receipt-key.der > receipt-public.txt
+ruca-relay-fence-broker public-key receipt-key.der > receipt-public.txt
 ```
 
 | Environment variable | Value |
@@ -26,7 +26,7 @@ orca-relay-fence-broker public-key receipt-key.der > receipt-public.txt
 | `TLS_CERT_FILE`, `TLS_KEY_FILE` | PEM certificate chain and private key. Required unless the broker listens on loopback. |
 | `HOST`, `PORT` | Default `127.0.0.1:8080`. |
 
-Start `orca-relay-fence-broker` with those settings. `GET /healthz` reports the configured revision. Stop the source relay and its automatic restart policy after completing any needed host migration. A successful request permanently retires that volume. The broker does not transfer hosts or reassign their devices.
+Start `ruca-relay-fence-broker` with those settings. `GET /healthz` reports the configured revision. Stop the source relay and its automatic restart policy after completing any needed host migration. A successful request permanently retires that volume. The broker does not transfer hosts or reassign their devices.
 
 ```json
 {
@@ -44,7 +44,7 @@ Save the request as `fence-request.json`. Send it over the configured authentica
 curl --fail-with-body --cacert operator-ca.pem \
   -H "Authorization: Bearer $OPERATOR_ID_TOKEN" -H 'Content-Type: application/json' \
   --data-binary @fence-request.json https://broker.example.test/v1/fence-source > receipt.json
-orca-relay-fence-broker verify-proof receipt-public.txt receipt.json
+ruca-relay-fence-broker verify-proof receipt-public.txt receipt.json
 ```
 
 A successful response retains the upstream `ok`, `operationId` and `fenceCommit` fields and adds a compact Ed25519 JWS under `proof`. Retries with the same command receive the original receipt, including after broker restart or receipt key rotation. Targets are normalized by ID order. A running source, different operation against an already fenced source, mismatched revision, wrong cell identity or an upstream `expectedLease` with no matching outstanding lease produces HTTP 409. The operator may retry after a transient storage error.
@@ -53,7 +53,7 @@ A successful response retains the upstream `ok`, `operationId` and `fenceCommit`
 
 ## Evacuate a fenced source
 
-`orca-relay-edge evacuate` relocates all of a fenced cell’s hosts to one approved managed cell during an outage window. Keep the original director HTTPS origin and its trust configuration reachable by clients. The target must accept the host issuer, audiences and keys used by the source. Update all serving binaries before the move. The director and destination must each have started once with this version to record their roles. A source already fenced by the preceding broker version can be migrated from its persisted epoch-1 data.
+`ruca-relay-edge evacuate` relocates all of a fenced cell’s hosts to one approved managed cell during an outage window. Keep the original director HTTPS origin and its trust configuration reachable by clients. The target must accept the host issuer, audiences and keys used by the source. Update all serving binaries before the move. The director and destination must each have started once with this version to record their roles. A source already fenced by the preceding broker version can be migrated from its persisted epoch-1 data.
 
 Add stable `cellId` fields to the source and destination entries of the director’s `ORCA_RELAY_CELLS_FILE`. The source ID and public origin must match the signed proof, and its entry must have `"draining": true`. The destination ID must appear in the proof's `targetCellIds`; its inventory entry must accept assignments. Each cell has its own director API key.
 
@@ -65,7 +65,7 @@ Add stable `cellId` fields to the source and destination entries of the director
 ORCA_RELAY_CELL_URL=https://director.example.test \
 ORCA_RELAY_CELLS_FILE=/etc/orca/cells.json \
 ORCA_RELAY_DATA_DIR=/mnt/director \
-orca-relay-edge evacuate /mnt/source /mnt/target us-west /etc/orca/receipt-public.txt /var/lib/orca/fence-receipt.json
+ruca-relay-edge evacuate /mnt/source /mnt/target us-west /etc/orca/receipt-public.txt /var/lib/orca/fence-receipt.json
 ```
 
 The response includes the operation ID, source, target, number of relocated hosts and `alreadyCompleted`. The command preserves current and grace resume hashes, credential versions, expiration times, invite attempt counts and idempotency records. New host control sessions present the incremented assignment epoch and prove possession of the host key again. Control rebind secrets, live streams, pending attachment tickets and invite reservation holds expire across the move. A director placement recorded before a failed remote registration can move with its recorded owner and a new epoch.

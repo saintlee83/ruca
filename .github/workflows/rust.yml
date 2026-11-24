@@ -55,7 +55,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo dpkg -i target/dist/*.deb
-          ./packaging/smoke-linux.sh /usr/lib/orca-rust
+          ./packaging/smoke-linux.sh /usr/lib/ruca
           ./packaging/linux-extra.sh target/dist/*.deb
           ./packaging/smoke-linux-extra.sh target/dist/*.deb target/dist/*.rpm target/dist/*.AppImage
       - name: Build desktop executables for Windows
@@ -67,19 +67,19 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: windows-desktop-binaries
+          name: ruca-windows-desktop-binaries
           path: |
-            target/release/orca.exe
-            target/release/orca-desktop.exe
-            target/release/orca-host.exe
-            target/release/orca-remote.exe
-            target/release/orca-session.exe
-            target/release/orca-update.exe
+            target/release/ruca.exe
+            target/release/ruca-desktop.exe
+            target/release/ruca-host.exe
+            target/release/ruca-remote.exe
+            target/release/ruca-session.exe
+            target/release/ruca-update.exe
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os != 'Windows'
         with:
-          name: orca-rust-${{ runner.os }}-${{ runner.arch }}
+          name: ruca-${{ runner.os }}-${{ runner.arch }}
           path: target/dist/*
           if-no-files-found: error
 
@@ -90,7 +90,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
         with:
-          name: windows-desktop-binaries
+          name: ruca-windows-desktop-binaries
           path: target/windows
       - run: sudo apt-get update && sudo apt-get install -y wixl msitools nsis
       - run: ./packaging/windows.sh target/windows
@@ -99,7 +99,7 @@ jobs:
       - run: ./packaging/checksums.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: orca-rust-Windows-X64
+          name: ruca-Windows-X64
           path: target/dist/*
           if-no-files-found: error
 
@@ -110,13 +110,13 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
         with:
-          name: orca-rust-Windows-X64
+          name: ruca-Windows-X64
       - name: Install, run and uninstall each package
         shell: pwsh
         run: |
           $msi = (Get-Item *.msi).FullName
           $setup = (Get-Item *-setup.exe).FullName
-          $env:ORCA_RUST_HOME = Join-Path $env:RUNNER_TEMP 'orca-test-profile'
+          $env:RUCA_HOME = Join-Path $env:RUNNER_TEMP 'ruca-test-profile'
           function RunInstaller($file, $arguments) {
             $proc = Start-Process -FilePath $file -ArgumentList $arguments -Wait -PassThru
             if ($proc.ExitCode -ne 0) { throw "$file exited with $($proc.ExitCode)" }
@@ -124,17 +124,17 @@ jobs:
           foreach ($format in 'MSI','NSIS') {
             if ($format -eq 'MSI') {
               RunInstaller msiexec.exe "/i `"$msi`" /qn /norestart"
-              $folder = Join-Path $env:LOCALAPPDATA 'Programs\Orca Rust'
+              $folder = Join-Path $env:LOCALAPPDATA 'Programs\ruca'
             } else {
               RunInstaller $setup '/S'
-              $folder = Join-Path $env:LOCALAPPDATA 'Programs\Orca Rust (NSIS)'
+              $folder = Join-Path $env:LOCALAPPDATA 'Programs\ruca (NSIS)'
             }
-            $cli = Join-Path $folder 'orca.exe'
+            $cli = Join-Path $folder 'ruca.exe'
             & $cli repo add --kind folder --path $env:RUNNER_TEMP
             if ($LASTEXITCODE -ne 0) { throw 'Packaged CLI registration failed' }
             $catalog = & $cli repo list --json | ConvertFrom-Json
             if (-not $catalog.ok -or $catalog.result.repos.Count -ne 1) { throw 'Packaged catalog failed' }
-            ./packaging/smoke-windows.ps1 -DesktopPath (Join-Path $folder 'orca-desktop.exe')
+            ./packaging/smoke-windows.ps1 -DesktopPath (Join-Path $folder 'ruca-desktop.exe')
             if ($format -eq 'MSI') { RunInstaller msiexec.exe "/x `"$msi`" /qn /norestart" }
             else { RunInstaller (Join-Path $folder 'Uninstall.exe') '/S' }
             for ($i = 0; $i -lt 40 -and (Test-Path $cli); $i++) { Start-Sleep -Milliseconds 250 }
