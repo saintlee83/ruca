@@ -20,6 +20,25 @@ ruca-host revoke DEVICE_ID --identity-file host.db
 
 Revocation applies to future requests on existing connections as well as new connections. Run `cargo test -p orca-host` for the complete loopback pairing, restart, and revocation flow.
 
+## Hosted organization accounts
+
+The owner of a host identity can sign in to an organization issuer from a headless shell. Configure an OIDC public client on your Keycloak realm, enable the device authorization grant, select **ES256** as its ID token signature algorithm, and enable **Add organization id** in the Organization Membership mapper for ID tokens. The client requests `openid organization:*`. Set `$ISSUER` to the exact realm issuer and `$CLIENT_ID` to the client you registered. Ruca uses the issuer's discovery document and requires HTTPS endpoints on that same origin. For a private CA, pass `--ca-file /private/issuer-ca.pem` to `login`. [Keycloak device authorization](https://www.keycloak.org/securing-apps/oidc-layers) · [Keycloak organization claims](https://www.keycloak.org/docs/latest/server_admin/#_mapping_organization_claims) · [RFC 8628](https://www.rfc-editor.org/rfc/rfc8628.html)
+
+```sh
+ruca-host --identity-file host.db relay-identity
+ruca-host --identity-file host.db auth login work --issuer "$ISSUER" --client-id "$CLIENT_ID"
+ruca-host --identity-file host.db auth status
+ruca-host --identity-file host.db auth select work
+ruca-host --identity-file host.db auth select-org work "$ORG_ID"
+ruca-host --identity-file host.db auth watch --timeout 60
+ruca-host --identity-file host.db auth cancel work
+ruca-host --identity-file host.db auth logout work
+```
+
+`login` prints a verification address and one-time user code to stderr. Open the address in your own browser, confirm the account and code, and return to the host. The command waits for approval and prints session JSON on stdout. Use `cancel` from another shell to invalidate a pending login. Use separate names for separate accounts. Reauthenticating an existing name checks its issuer, client and subject. `select-org` accepts IDs in that account's verified membership. `watch` writes the current state, then emits changed states as JSON lines until interrupted or its optional timeout expires.
+
+The private host database retains the issuer, client ID, subject, membership, expiry and local selections. Device codes and OAuth tokens are used during sign-in and discarded. Membership stays valid locally until ID token expiry. Sign in again to renew it or obtain updated membership. `logout` forgets the local session. The issuer controls its browser session. This workflow requires an operator-registered issuer and client. Orca Cloud account registration, upstream account RPC subscriptions and hosted connector credentials require separate service integration.
+
 ## Paired server introductions
 
 Two ruca hosts can ask for an introduction to a bot registered on the receiving host. Start each host with its own private `--identity-file` and runtime pairing file. Privately exchange the runtime links and use `ruca environment add` on each side to save the other host. A saved SSH alias is honored. When a host restarts, update the saved environment's runtime link; the private identity file keeps its host key stable.

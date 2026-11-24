@@ -3909,6 +3909,7 @@ dependencies = [
  "cap-std",
  "cap-tempfile",
  "clap",
+ "form_urlencoded",
  "futures-util",
  "git2",
  "globset",

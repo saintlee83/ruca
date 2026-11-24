@@ -11,6 +11,7 @@ use std::{
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
+mod hosted;
 mod introductions;
 
 pub struct Devices(Connection);
@@ -69,6 +70,7 @@ impl Devices {
         tx.execute_batch("CREATE TABLE IF NOT EXISTS identity (id INTEGER PRIMARY KEY CHECK(id=1), seed BLOB NOT NULL CHECK(length(seed)=32), runtime TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, credential BLOB UNIQUE NOT NULL, proposal BLOB UNIQUE, ticket INTEGER NOT NULL, first_seen INTEGER);")?;
         tx.execute_batch(introductions::SCHEMA)?;
+        tx.execute_batch(hosted::SCHEMA)?;
         let mut seed = [0; 32];
         random::fill_bytes(&mut seed);
         tx.execute(

@@ -4,6 +4,7 @@ mod catalog;
 mod devices;
 mod files;
 mod git_inspection;
+mod hosted_account;
 mod introductions;
 mod relay;
 mod shares;
@@ -110,6 +111,11 @@ enum Action {
     Introductions {
         #[command(subcommand)]
         command: introductions::Command,
+    },
+    /// Sign in to an operator-selected organizational OIDC issuer.
+    Auth {
+        #[command(subcommand)]
+        command: hosted_account::Command,
     },
     /// List mobile device IDs in the identity file.
     Devices,
@@ -659,6 +665,7 @@ async fn main() -> Result<()> {
                     serde_json::to_string_pretty(&introductions::run(command, devices).await?)?
                 );
             }
+            Action::Auth { command } => hosted_account::run(command, devices).await?,
             Action::Devices => println!("{}", serde_json::to_string_pretty(&devices.list()?)?),
             Action::Revoke { device_id } => devices.revoke(&device_id)?,
         }

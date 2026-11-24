@@ -273,3 +273,6 @@ async fn rust_host_mobile_catalog_over_authenticated_tls_relay() -> Result<()> {
     server.await??;
     Ok(())
 }
+
+#[path = "relayed/hosted_accounts.rs"]
+mod hosted_accounts;
