@@ -190,13 +190,16 @@ fn with_locked_index(
         return Err(DENIED);
     }
     let mut lock = IndexLock::acquire(&admin)?;
-    let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
-    {
+    let tmp = {
         use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o700));
-    }
-    let tmp = builder.tempdir().map_err(|_| BAD)?;
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+    };
+    #[cfg(not(unix))]
+    let tmp = tempfile::tempdir();
+    let tmp = tmp.map_err(|_| BAD)?;
     let shadow = tmp.path().join("index");
     match admin.open_with("index", &read_options()) {
         Ok(file) => {
