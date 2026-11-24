@@ -69,6 +69,61 @@ impl CheckGrants {
             cadence: Cadence::Default,
         })
     }
+    pub fn issue_types(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+        if !self.enabled() {
+            return Err(DENIED);
+        }
+        if params.as_object().is_none_or(|m| {
+            m.keys()
+                .any(|k| !matches!(k.as_str(), "owner" | "repo" | "host"))
+        }) {
+            return Err(INVALID);
+        }
+        let part = |k: &str| {
+            params[k]
+                .as_str()
+                .filter(|s| {
+                    !s.is_empty()
+                        && s.len() <= 100
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+                })
+                .ok_or(INVALID)
+        };
+        let slug = format!("{}/{}", part("owner")?, part("repo")?);
+        let host = params
+            .get("host")
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 256)
+                    .ok_or(INVALID)
+            })
+            .transpose()?;
+        let mut candidates = self.projects.0.iter().filter_map(|g| {
+            let (pinned, _, slots) = self.bindings.get(&g.project.path)?;
+            (pinned.slug().eq_ignore_ascii_case(&slug)
+                && host.is_none_or(|h| pinned.matches_host(h))
+                && binding(g, store).is_ok_and(|now| now == *pinned))
+            .then_some((g, pinned, slots))
+        });
+        let (grant, pin, slots) = candidates.next().ok_or(DENIED)?;
+        if candidates.next().is_some() {
+            return Err(DENIED);
+        }
+        let _slot = slots
+            .try_acquire()
+            .map_err(|_| ("github_busy", "This project's GitHub reads are busy"))?;
+        let result = pin.issue_types().map_err(|_| {
+            (
+                "github_issue_types_unavailable",
+                "Could not read issue types for the selected GitHub repository",
+            )
+        })?;
+        if binding(grant, store)? != *pin {
+            return Err(DENIED);
+        }
+        Ok(result)
+    }
     pub fn with_cadence(mut self, cadence: Cadence) -> Self {
         self.cadence = cadence;
         self

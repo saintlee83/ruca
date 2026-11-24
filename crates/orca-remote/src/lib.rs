@@ -237,6 +237,11 @@ pub enum RuntimeRequest {
         selector: String,
         name: String,
     },
+    GithubIssueTypes {
+        owner: String,
+        repo: String,
+        host: Option<String>,
+    },
     GithubPrMergeQueue {
         selector: String,
         number: u64,
@@ -648,6 +653,7 @@ impl RuntimeRequest {
                 Self::GithubPrCheckDetails { .. }
                     | Self::GithubPrChecks { .. }
                     | Self::GithubPrMergeQueue { .. }
+                    | Self::GithubIssueTypes { .. }
             ) {
                 30
             } else {
@@ -851,6 +857,13 @@ impl RuntimeRequest {
                 "repo.setBaseRef",
                 Some(serde_json::json!({"repo":selector,"ref":name})),
             ),
+            Self::GithubIssueTypes { owner, repo, host } => {
+                let mut p = serde_json::json!({"owner":owner,"repo":repo});
+                if let Some(h) = host {
+                    p["host"] = h.into();
+                }
+                ("github.project.listIssueTypesBySlug", Some(p))
+            }
             Self::GithubPrMergeQueue {
                 selector,
                 number,

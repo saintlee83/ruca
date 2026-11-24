@@ -462,6 +462,15 @@ enum Action {
         #[arg(value_name = "REF")]
         name: String,
     },
+    /// List issue types for an explicitly shared GitHub repository.
+    GithubIssueTypes {
+        #[arg(long)]
+        owner: String,
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// Read queue policy and membership for a PR in an approved GitHub project.
     GithubPrMergeQueue {
         #[arg(long)]
@@ -1322,6 +1331,9 @@ async fn run(cli: Cli) -> Result<bool> {
             selector: repo,
             name,
         },
+        Action::GithubIssueTypes { owner, repo, host } => {
+            RuntimeRequest::GithubIssueTypes { owner, repo, host }
+        }
         Action::GithubPrMergeQueue {
             repo,
             pr_number,

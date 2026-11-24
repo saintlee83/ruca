@@ -153,6 +153,9 @@ struct Args {
     /// Permit desktop runtime credentials to list checks, commit statuses and approval blockers for this GitHub project.
     #[arg(long, value_name = "PROJECT")]
     share_github_checks: Vec<PathBuf>,
+    /// Allow runtime clients to list issue types for this registered repository and GitHub account.
+    #[arg(long, value_name = "PROJECT")]
+    share_github_issue_types: Vec<PathBuf>,
     /// Cadence for conditional validation of timer-driven PR checks on this host.
     #[arg(
         long,
@@ -319,6 +322,7 @@ struct Host {
     repo_refs: repo_settings::Grants,
     github_check_details: repo_settings::github::CheckGrants,
     github_checks: repo_settings::github::CheckGrants,
+    github_issue_types: repo_settings::github::CheckGrants,
     github_merge_queue: repo_settings::github::CheckGrants,
     issue_commands: repo_settings::Grants,
     issue_edits: repo_settings::Grants,
@@ -875,6 +879,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return scheduler_state(&worker.store, resume);
                 }
+                if method == "github.project.listIssueTypesBySlug" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .github_issue_types
+                        .issue_types(&worker.store, &params);
+                }
                 if matches!(
                     method.as_str(),
                     "github.prCheckDetails" | "github.prChecks" | "github.prMergeQueueStatus"
@@ -1253,6 +1265,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("github.prMergeQueueStatus.v1"));
                     }
+                    if worker.github_issue_types.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("github.project.listIssueTypesBySlug.v1"));
+                    }
                     if worker.github_checks.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -1602,6 +1620,11 @@ async fn serve_host(
         &args.share_github_merge_queue,
         credentials,
     )?;
+    let github_issue_types = repo_settings::github::CheckGrants::open(
+        &store,
+        &args.share_github_issue_types,
+        credentials,
+    )?;
     let github_checks =
         repo_settings::github::CheckGrants::open(&store, &args.share_github_checks, credentials)?
             .with_cadence(args.github_check_refresh);
@@ -1666,6 +1689,7 @@ async fn serve_host(
         repo_refs,
         github_check_details,
         github_merge_queue,
+        github_issue_types,
         github_checks,
         issue_commands,
         issue_edits,

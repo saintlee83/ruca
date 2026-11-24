@@ -532,6 +532,11 @@ impl RuntimeBinding {
     pub fn read(&self, s: RunSelection<'_>) -> io::Result<Value> {
         self.with_api(None, |api| run_details(api, s, None))
     }
+    pub fn issue_types(&self) -> io::Result<Value> {
+        self.with_api(None, |api| {
+            crate::github::projects::issue_types::list_at(api.base, api.slug()?, api.token)
+        })
+    }
     pub fn merge_queue(&self, number: u64, head: Option<&str>) -> io::Result<Value> {
         self.with_api(None, |api| super::merge_queue::read_at(api, number, head))
     }
