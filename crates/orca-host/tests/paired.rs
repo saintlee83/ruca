@@ -2089,6 +2089,7 @@ async fn linear_status_and_view_contents_require_explicit_runtime_grants() -> Re
         for method in [
             "linear.status",
             "linear.testConnection",
+            "linear.selectWorkspace",
             "linear.listCustomViews",
             "linear.getCustomView",
             "linear.listCustomViewIssues",

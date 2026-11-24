@@ -108,6 +108,13 @@ impl References {
 #[serde(deny_unknown_fields)]
 pub struct Accounts {
     pub selected: Option<String>,
+    /// Linear's aggregate view keeps a concrete active account for single-workspace operations.
+    #[serde(
+        default,
+        rename = "allWorkspaces",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub all_workspaces: bool,
     pub names: BTreeMap<String, References>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub repositories: BTreeMap<PathBuf, String>,
@@ -129,11 +136,16 @@ impl Store {
         }
         refs.validate(service)?;
         self.change_catalog(|c| {
-            c.accounts
-                .entry(service)
-                .or_default()
-                .names
-                .insert(name.to_owned(), refs);
+            let accounts = c.accounts.entry(service).or_default();
+            if service == Service::Linear
+                && accounts
+                    .names
+                    .get(name)
+                    .is_none_or(|r| r.token_env != refs.token_env)
+            {
+                c.linear_grant_ids.remove(name);
+            }
+            accounts.names.insert(name.to_owned(), refs);
             Ok(())
         })
     }
@@ -169,7 +181,50 @@ impl Store {
                 }
             } else {
                 accounts.selected = name.map(str::to_owned);
+                accounts.all_workspaces = false;
             }
+            Ok(())
+        })
+    }
+    /// Choose a concrete Linear account or the aggregate view. Paired grants must match the
+    /// current variable bindings inside the same transaction which changes the selection.
+    pub fn select_linear_workspaces(
+        &self,
+        selected: Option<&str>,
+        approved: Option<&BTreeMap<String, uuid::Uuid>>,
+    ) -> io::Result<()> {
+        self.change_catalog(|c| {
+            let accounts = c
+                .accounts
+                .get_mut(&Service::Linear)
+                .filter(|a| !a.names.is_empty())
+                .ok_or_else(|| invalid("No named Linear accounts are registered"))?;
+            if let Some(name) = selected
+                && !accounts.names.contains_key(name)
+            {
+                return Err(invalid("Unknown Linear account"));
+            }
+            if let Some(approved) = approved {
+                for name in accounts.names.keys() {
+                    if selected.is_none_or(|s| s == name)
+                        && approved
+                            .get(name)
+                            .is_none_or(|id| c.linear_grant_ids.get(name) != Some(id))
+                    {
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
+                }
+            }
+            if let Some(name) = selected {
+                accounts.selected = Some(name.into());
+            } else if accounts
+                .selected
+                .as_ref()
+                .is_none_or(|s| !accounts.names.contains_key(s))
+            {
+                accounts.selected = accounts.names.keys().next().cloned();
+            }
+            accounts.all_workspaces = selected.is_none();
             Ok(())
         })
     }
@@ -193,6 +248,9 @@ impl Store {
                 .names
                 .remove(name)
                 .ok_or_else(|| invalid("Unknown account for this service"))?;
+            if service == Service::Linear {
+                c.linear_grant_ids.remove(name);
+            }
             if accounts.names.is_empty() {
                 c.accounts.remove(&service);
             }
@@ -347,4 +405,62 @@ pub(crate) fn token(
     Ok(default_keys
         .iter()
         .find_map(|key| env::var(key).ok().filter(|v| !v.is_empty())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_the_linear_selection_checks_registrations_and_preserves_the_active_account()
+    -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(dir.path().to_owned());
+        let set = |name: &str, token: &str| {
+            store.set_account(
+                Service::Linear,
+                name,
+                serde_json::from_value(serde_json::json!({"tokenEnv":token}))?,
+            )
+        };
+        set("one", "ONE")?;
+        set("two", "TWO")?;
+        let first = uuid::Uuid::new_v4();
+        let second = uuid::Uuid::new_v4();
+        let grants = BTreeMap::from([("one".to_owned(), first), ("two".to_owned(), second)]);
+        store.change_catalog(|c| {
+            c.linear_grant_ids = grants.clone();
+            Ok(())
+        })?;
+        store.select_linear_workspaces(Some("two"), Some(&grants))?;
+        store.select_linear_workspaces(None, Some(&grants))?;
+        let accounts = store.accounts()?;
+        assert_eq!(accounts[&Service::Linear].selected.as_deref(), Some("two"));
+        assert!(accounts[&Service::Linear].all_workspaces);
+        set("private", "PRIVATE")?;
+        assert!(store.select_linear_workspaces(None, Some(&grants)).is_err());
+        store.select_account(Service::Linear, Some("one"))?;
+        assert!(!store.accounts()?[&Service::Linear].all_workspaces);
+        store.remove_account(Service::Linear, "two")?;
+        set("two", "TWO")?;
+        assert!(
+            store
+                .select_linear_workspaces(Some("two"), Some(&grants))
+                .is_err()
+        );
+        set("one", "ONE")?;
+        store.select_linear_workspaces(Some("one"), Some(&grants))?;
+        set("one", "CHANGED")?;
+        set("one", "ONE")?;
+        assert!(
+            store
+                .select_linear_workspaces(Some("one"), Some(&grants))
+                .is_err()
+        );
+        assert_eq!(
+            store.accounts()?[&Service::Linear].selected.as_deref(),
+            Some("one")
+        );
+        Ok(())
+    }
 }

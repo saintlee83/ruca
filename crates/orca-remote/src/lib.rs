@@ -129,6 +129,7 @@ pub struct AgentScope {
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
     LinearStatus,
+    LinearSelectWorkspace(String),
     LinearTestConnection(Option<String>),
     LinearViews(linear_views::Views),
     ProjectGroups,
@@ -954,6 +955,10 @@ impl RuntimeRequest {
     fn rpc(self) -> (&'static str, Option<Value>) {
         match self {
             Self::LinearViews(q) => q.rpc(),
+            Self::LinearSelectWorkspace(id) => (
+                "linear.selectWorkspace",
+                Some(serde_json::json!({"workspaceId":id})),
+            ),
             Self::LinearStatus => ("linear.status", None),
             Self::LinearTestConnection(workspace) => (
                 "linear.testConnection",

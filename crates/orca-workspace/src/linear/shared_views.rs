@@ -16,6 +16,7 @@ const DOCUMENT: &str = include_str!("shared_views.graphql");
 pub struct Account {
     pub name: String,
     token_env: String,
+    registration: uuid::Uuid,
     viewer: String,
     pub workspace: String,
     pub label: String,
@@ -24,10 +25,24 @@ pub struct Account {
 
 impl Account {
     pub fn capture(store: &Store, name: &str) -> io::Result<Self> {
-        let token_env = token_env(store, name)?;
+        let (token_env, registration) = store.change_catalog(|c| {
+            let token_env = c
+                .accounts
+                .get(&Service::Linear)
+                .and_then(|a| a.names.get(name))
+                .ok_or_else(|| invalid("Unknown named Linear account"))?
+                .token_env
+                .clone();
+            let registration = *c
+                .linear_grant_ids
+                .entry(name.to_owned())
+                .or_insert_with(uuid::Uuid::new_v4);
+            Ok((token_env, registration))
+        })?;
         let client = Linear::new(&accounts::required(&token_env)?)?;
         let identity = client.test_connection()?;
-        Ok(Self {
+        let account = Self {
+            registration,
             identity: std::sync::Mutex::new(public_identity(&identity)),
             name: name.into(),
             token_env,
@@ -37,11 +52,24 @@ impl Account {
                 .as_str()
                 .unwrap_or("")
                 .into(),
-        })
+        };
+        account.check(store)?;
+        Ok(account)
     }
 
+    pub fn select<'a>(
+        store: &Store,
+        selected: Option<&str>,
+        accounts: impl IntoIterator<Item = &'a Self>,
+    ) -> io::Result<()> {
+        let bindings = accounts
+            .into_iter()
+            .map(|a| (a.name.clone(), a.registration))
+            .collect();
+        store.select_linear_workspaces(selected, Some(&bindings))
+    }
     pub fn check(&self, store: &Store) -> io::Result<()> {
-        if token_env(store, &self.name).as_deref().ok() != Some(self.token_env.as_str()) {
+        if store.catalog()?.linear_grant_ids.get(&self.name) != Some(&self.registration) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Ok(())
@@ -204,15 +232,6 @@ fn public_identity(identity: &Value) -> Value {
     }
     row
 }
-fn token_env(store: &Store, name: &str) -> io::Result<String> {
-    store
-        .accounts()?
-        .get(&Service::Linear)
-        .and_then(|a| a.names.get(name))
-        .map(|r| r.token_env.clone())
-        .ok_or_else(|| invalid("Unknown named Linear account"))
-}
-
 #[derive(Clone, Copy)]
 pub enum Read<'a> {
     List { model: &'a str, limit: usize },
@@ -406,6 +425,7 @@ mod tests {
                 let account = Account {
                     name: "qa".into(),
                     token_env: "UNUSED".into(),
+                    registration: uuid::Uuid::new_v4(),
                     viewer: VIEWER.into(),
                     workspace: ORG.into(),
                     label: "Test org".into(),

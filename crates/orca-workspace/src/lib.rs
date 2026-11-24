@@ -137,6 +137,8 @@ struct Catalog {
     folder_creations: BTreeMap<PathBuf, folders::Creation>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     accounts: BTreeMap<accounts::Service, accounts::Accounts>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    linear_grant_ids: BTreeMap<String, uuid::Uuid>,
 }
 
 impl Catalog {

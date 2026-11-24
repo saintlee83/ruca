@@ -107,6 +107,10 @@ struct GithubRepository {
 enum Action {
     /// Read shared Linear organizations and the active viewer display name.
     LinearStatus,
+    /// Select the active Linear organization or all explicitly approved accounts.
+    LinearSelectWorkspace {
+        workspace: String,
+    },
     /// Check the existing credentials for a shared Linear organization.
     LinearTestConnection {
         #[arg(long)]
@@ -2070,6 +2074,9 @@ async fn run(cli: Cli) -> Result<bool> {
             host,
             seed_logins: Some(seed_logins),
         },
+        Action::LinearSelectWorkspace { workspace } => {
+            RuntimeRequest::LinearSelectWorkspace(workspace)
+        }
         Action::LinearStatus => RuntimeRequest::LinearStatus,
         Action::LinearTestConnection { workspace } => {
             RuntimeRequest::LinearTestConnection(workspace)

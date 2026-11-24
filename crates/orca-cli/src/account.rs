@@ -34,10 +34,13 @@ pub enum Action {
     /// Select an account for this provider or restore its standard environment.
     Select {
         service: Service,
-        #[arg(conflicts_with = "default", required_unless_present = "default")]
+        #[arg(conflicts_with_all=["default","all"], required_unless_present_any=["default","all"])]
         name: Option<String>,
         #[arg(long)]
         default: bool,
+        /// Select the aggregate view for all named Linear accounts, keeping the active account.
+        #[arg(long, conflicts_with_all=["default","repo"])]
+        all: bool,
         /// Bind a registered Git project's primary path. With --default, inherit the profile selection.
         #[arg(long)]
         repo: Option<PathBuf>,
@@ -77,8 +80,19 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
             service,
             name,
             default: _,
+            all,
             repo,
         } => {
+            if all {
+                if service != Service::Linear {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "--all selects Linear workspaces",
+                    ));
+                }
+                store.select_linear_workspaces(None, None)?;
+                return super::print(json, "selected", &"all", ["all Linear workspaces"]);
+            }
             store.select_account_for(service, name.as_deref(), repo.as_deref())?;
             super::print(
                 json,

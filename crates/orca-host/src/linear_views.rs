@@ -12,12 +12,19 @@ pub(super) struct Grants {
     accounts: Vec<Account>,
     view_names: BTreeSet<String>,
     status_names: BTreeSet<String>,
+    select_names: BTreeSet<String>,
     slots: tokio::sync::Semaphore,
 }
 impl Grants {
-    pub async fn open(store: &Store, names: &[String], status: &[String]) -> Result<Self> {
+    pub async fn open(
+        store: &Store,
+        names: &[String],
+        status: &[String],
+        select: &[String],
+    ) -> Result<Self> {
         let view_names: BTreeSet<_> = names.iter().cloned().collect();
-        let status_names: BTreeSet<_> = status.iter().cloned().collect();
+        let select_names: BTreeSet<_> = select.iter().cloned().collect();
+        let status_names: BTreeSet<_> = status.iter().chain(select.iter()).cloned().collect();
         ensure!(
             view_names.union(&status_names).count() <= 8,
             "Choose up to eight Linear accounts"
@@ -38,8 +45,41 @@ impl Grants {
             accounts,
             view_names,
             status_names,
+            select_names,
             slots: tokio::sync::Semaphore::new(2),
         })
+    }
+
+    pub fn select(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+        if self.select_names.is_empty() {
+            return Err(DENIED);
+        }
+        let p = params.as_object().filter(|p| p.len() == 1).ok_or(INVALID)?;
+        let requested = p
+            .get("workspaceId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or(INVALID)?;
+        let approved: Vec<_> = self
+            .accounts
+            .iter()
+            .filter(|a| self.select_names.contains(&a.name))
+            .collect();
+        let name = if requested == "all" {
+            None
+        } else {
+            Some(
+                approved
+                    .iter()
+                    .find(|a| a.workspace == requested)
+                    .ok_or(DENIED)?
+                    .name
+                    .as_str(),
+            )
+        };
+        Account::select(store, name, approved.iter().copied()).map_err(|_| DENIED)?;
+        self.status(store, &Value::Null, false)
     }
 
     pub fn status(&self, store: &Store, params: &Value, refresh: bool) -> Result<Value, Fault> {
@@ -63,14 +103,12 @@ impl Grants {
             .iter()
             .filter(|a| self.status_names.contains(&a.name) && a.check(store).is_ok())
             .collect();
-        let selected = store
-            .accounts()
-            .map_err(|_| DENIED)?
-            .get(&Service::Linear)
-            .and_then(|a| a.selected.clone());
+        let accounts = store.accounts().map_err(|_| DENIED)?;
+        let selection = accounts.get(&Service::Linear);
+        let selected = selection.and_then(|a| a.selected.as_ref());
         let default = active
             .iter()
-            .find(|a| Some(a.name.as_str()) == selected.as_deref())
+            .find(|a| Some(&a.name) == selected)
             .or_else(|| active.first())
             .copied();
         if refresh {
@@ -98,6 +136,11 @@ impl Grants {
             .map(|a| a.connection_status(store, false).map_err(|_| DENIED))
             .collect::<Result<_, _>>()?;
         let id = default.map(|a| &a.workspace);
+        let selected_id = if !rows.is_empty() && selection.is_some_and(|a| a.all_workspaces) {
+            Some("all")
+        } else {
+            id.map(String::as_str)
+        };
         let viewer = rows
             .iter()
             .find(|v| v["id"].as_str() == id.map(String::as_str));
@@ -105,7 +148,7 @@ impl Grants {
             a.check(store).map_err(|_| DENIED)?;
         }
         Ok(
-            json!({"connected":!rows.is_empty(),"viewer":viewer,"workspaces":rows,"activeWorkspaceId":id,"selectedWorkspaceId":id,"credentialProtection":null}),
+            json!({"connected":!rows.is_empty(),"viewer":viewer,"workspaces":rows,"activeWorkspaceId":id,"selectedWorkspaceId":selected_id,"credentialProtection":null}),
         )
     }
 
