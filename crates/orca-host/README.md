@@ -327,6 +327,14 @@ Paired worktree lists and detail reads include the owner’s saved display name,
 
 The owner can grant a runtime credential access to the issue command for one registered project with `--share-issue-command PROJECT`. Use `ruca-remote --environment build repo-issue-command --repo name:example` to see the private, shared and effective text. The host checks the profile override, the legacy `.orca/issue-command` and the shared `orca.yaml` in that order. A profile override includes `localStorage: "profile"`. The command text stays inert. A stopped WSL distribution returns its name and an error status. Sharing other project settings requires its own grant.
 
+## Search stored conversations
+
+`ruca-session chat search-consent --enable` builds the conversation index and records the owner's consent. Run the command with no flag to inspect indexed sessions, messages, pending work, and the index generation. Passing `--disable` clears the derived index and preserves conversation history.
+
+Start the host with `--share-session-search` to let paired runtimes search the entire consented profile. `ruca-remote --environment lab search-sessions "build error" --agent codex --limit 10` returns one hit per conversation. Use `--path`, `--workspace`, or `--project` to narrow the search. `--cursor` continues a page. A stale cursor requires restarting from the first page. Search covers the user and assistant text recorded in ruca for Claude, Codex, Gemini, and OpenCode. It uses literal FTS phrases and examines up to 600 matching turns plus one overflow row.
+
+`ruca-remote --environment lab session-search-status` reads index status. Grant `--manage-session-search` separately when the paired runtime may change consent with `session-search-status --enable` or `--disable`.
+
 ## Read session titles
 
 Use `ruca-session chat titles --agent claude SESSION_ID` to read names from the owner's stored history. The same command accepts Codex and batches of up to 64 IDs. A result includes the session ID, the title, and a `kind` of `named` or `fallback`. A fallback uses a short excerpt from the first visible user prompt.

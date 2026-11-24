@@ -161,7 +161,7 @@ impl Chats {
                 .then(|| URL_SAFE_NO_PAD.decode(s).ok())
                 .flatten()
                 .and_then(|bytes| serde_json::from_slice::<Cursor>(&bytes).ok());
-            let Some(c) = cursor.filter(|c| c.k == key && c.o <= CANDIDATE_LIMIT + 1) else {
+            let Some(c) = cursor.filter(|c| c.o <= CANDIDATE_LIMIT + 1) else {
                 tx.commit().map_err(db_err)?;
                 return Ok(json!({"kind":"malformed-cursor"}));
             };
@@ -170,6 +170,10 @@ impl Chats {
                 return Ok(
                     json!({"kind":"stale-cursor","generation":generation,"expectedGeneration":c.g}),
                 );
+            }
+            if c.k != key {
+                tx.commit().map_err(db_err)?;
+                return Ok(json!({"kind":"malformed-cursor"}));
             }
             c.o
         } else {
@@ -180,6 +184,7 @@ impl Chats {
         let phrase = format!("\"{}\"", needle.replace('"', "\"\""));
         let mut hits = Vec::new();
         let mut clipped = false;
+        let mut omitted_snippets = 0;
         if needle.chars().any(char::is_alphanumeric) {
             let allowed = matching_cwds(&tx, &scopes)?;
             let agents = serde_json::to_string(&providers)?;
@@ -202,11 +207,27 @@ impl Chats {
                     .unwrap_or_default();
                 let snippet: String = row.get(8).map_err(db_err)?;
                 clipped = row.get::<_, u64>(11).map_err(db_err)? > CANDIDATE_LIMIT;
+                let supplied = if row.get::<_, bool>(12).map_err(db_err)? {
+                    // A windowed excerpt may begin inside a provider-injected context block.
+                    None
+                } else {
+                    let user: bool = row.get(9).map_err(db_err)?;
+                    let snippet = snippet.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let text = snippet.chars().take(320).collect::<String>();
+                    if hits.len() < limit as usize && text.len() != snippet.len() {
+                        omitted_snippets += 1;
+                    }
+                    Some(
+                        json!({"snippet":text,"role":if user {"user"} else {"assistant"},"timestamp":stamp(row.get(10).map_err(db_err)?)}),
+                    )
+                };
+                if supplied.is_none() && hits.len() < limit as usize {
+                    omitted_snippets += 1;
+                }
                 hits.push(json!({"agent":row.get::<_,String>(0).map_err(db_err)?,"sessionId":row.get::<_,String>(1).map_err(db_err)?,
                     "cwd":path.to_str(),"branch":null,"title":title,"updatedAt":stamp(row.get(5).map_err(db_err)?),
                     "messageCount":row.get::<_,u64>(6).map_err(db_err)?,"score":-row.get::<_,f64>(7).map_err(db_err)?,
-                    "source":{"presence":"unverifiable"},"evidence":{"snippet":snippet.chars().take(320).collect::<String>(),
-                    "role":if row.get::<_,bool>(9).map_err(db_err)? {"user"} else {"assistant"},"timestamp":stamp(row.get(10).map_err(db_err)?)} }));
+                    "source":{"presence":"unverifiable"},"evidence":supplied }));
             }
         }
         let more = hits.len() > limit as usize;
@@ -224,13 +245,13 @@ impl Chats {
         tx.commit().map_err(db_err)?;
         Ok(
             json!({"kind":"results","hits":hits,"page":{"cursor":next,"hasMore":more},"generation":generation,
-            "durationMs":start.elapsed().as_millis() as u64,"truncated":{"candidates":clipped,"snippets":0,"query":query_cut,"freshness":false}}),
+            "durationMs":start.elapsed().as_millis() as u64,"truncated":{"candidates":clipped,"snippets":omitted_snippets,"query":query_cut,"freshness":false}}),
         )
     }
 }
 
 // Materialize FTS snippets before using window functions to pick the best matching turn per session.
-const SEARCH_SQL:&str="
+const SEARCH_SQL: &str = r##"
 WITH matches AS MATERIALIZED (
  SELECT t.chat,t.number,t.created,c.provider,coalesce(i.provider_id,c.thread,i.source_id,c.id) native,
         rank AS score,snippet(chat_search_fts,-1,'','','…',18) excerpt,snippet(chat_search_fts,0,'','','…',18) user_excerpt
@@ -239,13 +260,16 @@ WITH matches AS MATERIALIZED (
  WHERE chat_search_fts MATCH :phrase AND c.provider IN(SELECT value FROM json_each(:agents))
  AND (:cwds IS NULL OR CAST(c.cwd AS TEXT) IN(SELECT value FROM json_each(:cwds)))
  AND (:since IS NULL OR EXISTS(SELECT 1 FROM turns x WHERE x.chat=c.id AND x.created>=:since))
- ORDER BY rank,t.number DESC LIMIT :candidate_limit),
+ ORDER BY CASE WHEN :sort='newest' THEN (SELECT max(created) FROM turns x WHERE x.chat=c.id) END DESC,
+          rank,t.number DESC LIMIT :candidate_limit),
  best AS (SELECT *,row_number() OVER(PARTITION BY provider,native ORDER BY score,number DESC) priority FROM matches),
  totals AS (SELECT chat,max(created) updated,sum((prompt!='')+(answer!='')) messages FROM turns
  WHERE chat IN(SELECT chat FROM matches) GROUP BY chat)
 SELECT b.provider,b.native,c.cwd,i.title,
  (SELECT substr(prompt,1,65536) FROM turns x WHERE x.chat=c.id AND prompt!='' ORDER BY number LIMIT 1),
- totals.updated,totals.messages,b.score,b.excerpt,b.excerpt=b.user_excerpt,b.created,(SELECT count(*) FROM matches)
- FROM best b JOIN chats c ON c.id=b.chat JOIN totals ON totals.chat=c.id LEFT JOIN chat_imports i ON i.chat=c.id
+ totals.updated,totals.messages,b.score,b.excerpt,b.excerpt=b.user_excerpt,b.created,(SELECT count(*) FROM matches),
+ EXISTS(SELECT 1 FROM json_each('["<system-reminder","<codex_internal_context","<goal_context","<current_datetime","<instructions>","# agents.md instructions"]')
+        WHERE instr(lower(CASE WHEN b.excerpt=b.user_excerpt THEN evidence.prompt ELSE evidence.answer END),value)>0)
+ FROM best b JOIN turns evidence ON evidence.number=b.number JOIN chats c ON c.id=b.chat JOIN totals ON totals.chat=c.id LEFT JOIN chat_imports i ON i.chat=c.id
  WHERE priority=1 ORDER BY CASE WHEN :sort='relevance' THEN b.score END,totals.updated DESC,b.provider,b.native
- LIMIT :limit OFFSET :offset";
+ LIMIT :limit OFFSET :offset"##;
