@@ -350,6 +350,24 @@ impl Store {
         repo: &Path,
         ws: &Path,
     ) -> io::Result<Option<CurrentLinearIssue>> {
+        self.selected_linear_issue(repo, ws, false)
+    }
+
+    /// An absent organization hint can be verified by the provider; a conflicting saved hint cannot.
+    pub fn current_linear_write_issue(
+        &self,
+        repo: &Path,
+        ws: &Path,
+    ) -> io::Result<Option<CurrentLinearIssue>> {
+        self.selected_linear_issue(repo, ws, true)
+    }
+
+    fn selected_linear_issue(
+        &self,
+        repo: &Path,
+        ws: &Path,
+        writing: bool,
+    ) -> io::Result<Option<CurrentLinearIssue>> {
         let catalog = self.catalog()?;
         let project = &catalog.projects[project_index(&catalog.projects, repo)?];
         let refs = catalog.workspace_references(&project.path, ws);
@@ -380,11 +398,17 @@ impl Store {
         let Some(identifier) = parsed.identifier else {
             return Ok(None);
         };
-        let workspace_id = catalog
+        let hint = catalog
             .metadata
             .get(&project.path)
             .and_then(|m| m.get(ws))
-            .and_then(|m| m.folder.linear_workspace(&parsed.key, org));
+            .map(|m| m.folder.linear_workspace(&parsed.key, org))
+            .unwrap_or(Ok(None));
+        let workspace_id = if writing {
+            hint.map_err(|()| io::ErrorKind::PermissionDenied)?
+        } else {
+            hint.ok().flatten()
+        };
         Ok(Some(CurrentLinearIssue {
             identifier,
             organization_url_key: org.to_owned(),

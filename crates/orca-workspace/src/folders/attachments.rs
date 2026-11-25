@@ -107,24 +107,35 @@ impl Attachment {
             .filter(|r| r.provider == self.provider && r.kind == self.kind)
     }
 
-    // An inconsistent organization or malformed ID on a matching link invalidates the hint.
     pub(super) fn linear_workspace(
         &self,
         key: &str,
         organization: &str,
-    ) -> Option<Option<uuid::Uuid>> {
-        let stored = self.linear_workspace_id.as_deref()?;
-        if self.reference()?.key != key {
-            return None;
-        }
+    ) -> Result<Option<uuid::Uuid>, ()> {
+        let Some(reference) = self.reference().filter(|r| r.key == key) else {
+            return Ok(None);
+        };
+        let identifier = reference.identifier.as_deref().ok_or(())?;
         if self
             .linear_organization_url_key
-            .as_ref()
+            .as_deref()
             .is_some_and(|org| !org.eq_ignore_ascii_case(organization))
+            || [&self.identifier, &self.linear_identifier]
+                .into_iter()
+                .flatten()
+                .any(|s| !s.eq_ignore_ascii_case(identifier))
         {
-            return Some(None);
+            return Err(());
         }
-        Some(uuid::Uuid::parse_str(stored).ok().filter(|id| !id.is_nil()))
+        self.linear_workspace_id
+            .as_deref()
+            .map(|value| {
+                uuid::Uuid::parse_str(value)
+                    .ok()
+                    .filter(|id| !id.is_nil())
+                    .ok_or(())
+            })
+            .transpose()
     }
 
     fn key(&self) -> Key {

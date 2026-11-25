@@ -76,7 +76,7 @@ impl Grants {
                 return Err(INVALID);
             }
             let params = request.context.as_ref().ok_or(INVALID)?;
-            let selected = contexts.selection(store, params)?;
+            let selected = contexts.write_selection(store, params)?;
             let account = self.context_state_account(
                 store,
                 &selected.issue,

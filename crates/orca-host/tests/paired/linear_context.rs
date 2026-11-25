@@ -217,6 +217,9 @@ async fn selected_issue_is_limited_to_live_registered_roots() -> Result<()> {
     let conflicted = peer.call(METHOD, json!({"cwd":folder})).await?;
     assert_eq!(conflicted["result"]["identifier"], "F-1");
     assert!(conflicted["result"].get("workspaceId").is_none());
+    assert!(
+        matches!(store.current_linear_write_issue(&folder,&folder),Err(e) if e.kind()==std::io::ErrorKind::PermissionDenied)
+    );
     attachment["linearOrganizationUrlKey"] = json!("wrong-org");
     update(json!([attachment]))?;
     assert!(

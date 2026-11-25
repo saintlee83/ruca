@@ -44,18 +44,21 @@ impl Fields {
         )
     }
 
-    pub(crate) fn linear_workspace(&self, key: &str, organization: &str) -> Option<uuid::Uuid> {
+    pub(crate) fn linear_workspace(
+        &self,
+        key: &str,
+        organization: &str,
+    ) -> Result<Option<uuid::Uuid>, ()> {
         let mut workspace = None;
         for attachment in self.linked_items.iter().flatten() {
-            if let Some(id) = attachment.linear_workspace(key, organization) {
-                let id = id?;
+            if let Some(id) = attachment.linear_workspace(key, organization)? {
                 if workspace.is_some_and(|previous| previous != id) {
-                    return None;
+                    return Err(());
                 }
                 workspace = Some(id);
             }
         }
-        workspace
+        Ok(workspace)
     }
 
     pub(crate) fn touch(&mut self) -> io::Result<()> {

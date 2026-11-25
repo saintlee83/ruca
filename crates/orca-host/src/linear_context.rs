@@ -150,7 +150,16 @@ impl Grants {
         Ok((grant, worktree_id))
     }
 
-    pub fn selection(&self, store: &Store, params: &Value) -> Result<Selection<'_>, Fault> {
+    pub fn write_selection(&self, store: &Store, params: &Value) -> Result<Selection<'_>, Fault> {
+        self.selection(store, params, true)
+    }
+
+    fn selection(
+        &self,
+        store: &Store,
+        params: &Value,
+        writing: bool,
+    ) -> Result<Selection<'_>, Fault> {
         if !self.enabled() {
             return Err(DENIED);
         }
@@ -164,21 +173,33 @@ impl Grants {
             }
         }
         let (grant, worktree_id) = self.select(store, &context)?;
-        let selected = store.current_linear_issue(&grant.share.project, &grant.share.path);
+        let selected = if writing {
+            store.current_linear_write_issue(&grant.share.project, &grant.share.path)
+        } else {
+            store.current_linear_issue(&grant.share.project, &grant.share.path)
+        };
         // Recheck the registration and supplied terminal/directory before disclosing even an empty selection.
         let (current, id) = self.select(store, &context)?;
         if !std::ptr::eq(grant, current) || id != worktree_id {
             return Err(REQUIRED);
         }
         Ok(Selection {
-            issue: selected.map_err(|_| REQUIRED)?.ok_or(NO_LINK)?,
+            issue: selected
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::PermissionDenied {
+                        DENIED
+                    } else {
+                        REQUIRED
+                    }
+                })?
+                .ok_or(NO_LINK)?,
             grant,
             worktree_id,
         })
     }
 
     pub fn resolve(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
-        let selected = self.selection(store, params)?;
+        let selected = self.selection(store, params, false)?;
         let mut result = json!(selected.issue);
         result["worktreeId"] = json!(selected.worktree_id);
         result["worktreePath"] = json!(selected.grant.share.path);
@@ -194,7 +215,7 @@ impl Grants {
     ) -> std::io::Result<std::fs::File> {
         let guard = selected.grant.hold_registration(store)?;
         let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        let current = self.selection(store, params).map_err(|_| denied())?;
+        let current = self.write_selection(store, params).map_err(|_| denied())?;
         if !std::ptr::eq(selected.grant, current.grant)
             || current.worktree_id != selected.worktree_id
             || current.issue != selected.issue
