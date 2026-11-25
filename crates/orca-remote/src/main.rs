@@ -1473,6 +1473,10 @@ enum Action {
         #[arg(long)]
         target_only: bool,
     },
+    /// Check whether a shared interactive terminal handle is still live.
+    TerminalResolveIdentity {
+        terminal: String,
+    },
     /// Show the session state, title and most recent screen preview.
     TerminalShow {
         terminal: String,
@@ -3418,6 +3422,9 @@ async fn run(cli: Cli) -> Result<bool> {
             terminal,
             target_only,
         },
+        Action::TerminalResolveIdentity { terminal } => {
+            RuntimeRequest::TerminalResolveIdentity { terminal }
+        }
         Action::TerminalShow { terminal } => RuntimeRequest::TerminalShow { terminal },
         Action::TerminalRead {
             terminal,

@@ -47,7 +47,7 @@ async fn active_terminal_selects_only_live_registered_interactive_sessions() -> 
     let mut peer = Peer::open(&link).await?;
     let strict = json!({"worktree":root,"requireUnambiguous":true});
     let method = "terminal.resolveActive";
-    let _private = start_pty(&hidden)?;
+    let private = start_pty(&hidden)?;
     assert_eq!(
         peer.call(method, json!({})).await?["error"]["code"],
         "no_active_terminal"
@@ -73,6 +73,34 @@ async fn active_terminal_selects_only_live_registered_interactive_sessions() -> 
         peer.call(method, strict.clone()).await?["result"],
         json!({"handle":first.0.id()})
     );
+    let identity = "terminal.resolveIdentity";
+    let handle = |pty: &Running| json!({"terminal":pty.0.id()});
+    assert_eq!(
+        peer.call(identity, handle(&first)).await?["result"],
+        json!({"identity":{"live":true,"handle":first.0.id()}})
+    );
+    assert_eq!(
+        peer.call(identity, handle(&private)).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        mobile.call(identity, handle(&first)).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(identity, json!({"terminal":first.0.id(), "input":"hello"}))
+            .await?["error"]["code"],
+        "invalid_params"
+    );
+    let finished = start_pty(&root)?;
+    finished.0.stop()?;
+    finished
+        .0
+        .wait_stopped(Instant::now() + Duration::from_secs(5))?;
+    assert_eq!(
+        peer.call(identity, handle(&finished)).await?["result"],
+        json!({"identity":{"live":false,"handle":finished.0.id()}})
+    );
     let second = start_pty(&root)?;
     assert_eq!(
         peer.call(method, json!({})).await?["result"],
@@ -89,6 +117,10 @@ async fn active_terminal_selects_only_live_registered_interactive_sessions() -> 
             .join("session.sqlite3"),
     )?;
     db.execute_batch("DROP TABLE terminal_registration")?;
+    assert_eq!(
+        peer.call(identity, handle(&second)).await?["error"]["code"],
+        "permission_denied"
+    );
     assert_eq!(
         peer.call(method, json!({})).await?["result"],
         json!({"handle":first.0.id()})
@@ -125,6 +157,10 @@ async fn active_terminal_selects_only_live_registered_interactive_sessions() -> 
     assert_eq!(
         peer.call(method, strict.clone()).await?["error"]["code"],
         "no_active_terminal"
+    );
+    assert_eq!(
+        peer.call(identity, handle(&first)).await?["error"]["code"],
+        "permission_denied"
     );
     let fresh = start_pty(&root)?;
     assert_eq!(

@@ -2667,15 +2667,23 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .ok_or(shares::DENIED)?
                         .create(&worker.store, &worker.id, &params);
                 }
-                if method == "terminal.resolveActive" {
+                if matches!(
+                    method.as_str(),
+                    "terminal.resolveActive" | "terminal.resolveIdentity"
+                ) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
                     }
-                    return worker.active_terminals.resolve(
-                        &worker.store,
-                        [&worker.terminals, &worker.terminal_controls],
-                        &params,
-                    );
+                    let scopes = [&worker.terminals, &worker.terminal_controls];
+                    return if method == "terminal.resolveActive" {
+                        worker
+                            .active_terminals
+                            .resolve(&worker.store, scopes, &params)
+                    } else {
+                        worker
+                            .active_terminals
+                            .identity(&worker.store, scopes, &params)
+                    };
                 }
                 if method == "terminal.stopExact" {
                     if caller.is_some() {

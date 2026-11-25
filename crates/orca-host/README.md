@@ -273,12 +273,15 @@ The first page defaults to 200 rows, with the discovered total and a truncation 
 ruca-host --pairing-file /private/terminal.link --share-terminals /projects/example
 ruca-remote terminals --worktree /projects/example --pairing-file /private/terminal.link
 ruca-remote terminal-show SESSION_UUID --pairing-file /private/terminal.link
+ruca-remote terminal-resolve-identity SESSION_UUID --pairing-file /private/terminal.link
 ruca-remote terminal-read SESSION_UUID --limit 40 --pairing-file /private/terminal.link
 ruca-remote terminal-read SESSION_UUID --cursor 0 --limit 10 --pairing-file /private/terminal.link
 ruca-remote terminal-read SESSION_UUID --screen --pairing-file /private/terminal.link
 ```
 
-These commands use `terminal.list`, `terminal.show` and `terminal.read`. The stream tail includes the current partial line. Cursor reads page completed lines and return the next numeric cursor as a string. Screen reads render the saved VT state. Read replies cap lines at 2,000, tail views at 32 KiB and cursor pages at 256 KiB. The host reports history loss when journal retention overtakes a cursor. Sessions created by older workers can still show their retained output. For older journals that already discarded history, the host returns a null cursor and declines absolute cursor requests. Session IDs outside shared worktrees and unknown IDs produce the same denial. The fork exposes one logical pane per persisted PTY. The `writable` field indicates whether the current runtime credential can control that live pane.
+Under a terminal read or control grant, `terminal.resolveIdentity` returns the shared interactive PTY handle and its `live` boolean. Finished sessions return `false` while their registration remains valid. The host requires the recorded checkout identity and registration. Unknown handles, other worktrees, structured workers and old sessions without sufficient identity data are outside this lookup.
+
+The list, show and read commands use `terminal.list`, `terminal.show` and `terminal.read`. The stream tail includes the current partial line. Cursor reads page completed lines and return the next numeric cursor as a string. Screen reads render the saved VT state. Read replies cap lines at 2,000, tail views at 32 KiB and cursor pages at 256 KiB. The host reports history loss when journal retention overtakes a cursor. Sessions created by older workers can still show their retained output. For older journals that already discarded history, the host returns a null cursor and declines absolute cursor requests. Session IDs outside shared worktrees and unknown IDs produce the same denial. The fork exposes one logical pane per persisted PTY. The `writable` field indicates whether the current runtime credential can control that live pane.
 
 ## Control an existing terminal
 

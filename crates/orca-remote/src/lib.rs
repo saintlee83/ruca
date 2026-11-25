@@ -936,6 +936,9 @@ pub enum RuntimeRequest {
         terminal: uuid::Uuid,
         target_only: bool,
     },
+    TerminalResolveIdentity {
+        terminal: String,
+    },
     TerminalShow {
         terminal: String,
     },
@@ -2487,6 +2490,10 @@ impl RuntimeRequest {
                 Some(
                     serde_json::json!({"worktree":worktree,"expectedPtyIds":[terminal],"targetOnly":target_only,"keepHistory":true}),
                 ),
+            ),
+            Self::TerminalResolveIdentity { terminal } => (
+                "terminal.resolveIdentity",
+                Some(serde_json::json!({"terminal":terminal})),
             ),
             Self::TerminalShow { terminal } => (
                 "terminal.show",

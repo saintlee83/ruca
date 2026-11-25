@@ -28,6 +28,50 @@ impl Grants {
         Ok(Self(projects))
     }
 
+    pub(crate) fn identity(
+        &self,
+        store: &Store,
+        scopes: [&Shares; 2],
+        params: &Value,
+    ) -> Result<Value, Fault> {
+        if self.0.is_empty() {
+            return Err(DENIED);
+        }
+        let p = params.as_object().filter(|p| p.len() == 1).ok_or(INVALID)?;
+        let handle = p.get("terminal").and_then(Value::as_str).ok_or(INVALID)?;
+        let id = uuid::Uuid::parse_str(handle).map_err(|_| DENIED)?;
+        if id.to_string() != handle {
+            return Err(DENIED);
+        }
+        let sessions = Sessions::at(store.profile_dir()).map_err(|_| UNAVAILABLE)?;
+        let session = sessions.open(id).map_err(|_| DENIED)?;
+        let info = session.info().map_err(|_| DENIED)?;
+        let share = scopes
+            .into_iter()
+            .flat_map(|s| &s.0)
+            .find(|s| s.session_cwd == info.cwd)
+            .ok_or(DENIED)?;
+        let (project, epoch) = self.0.get(&share.project).ok_or(DENIED)?;
+        let _guard = store
+            .hold_repo_settings_grant(project, epoch)
+            .map_err(|_| UNAVAILABLE)?
+            .ok_or(DENIED)?;
+        share.active(store)?;
+        if session
+            .active_terminal_matches(store, &share.path, share.directory(), epoch)
+            .map_err(|_| UNAVAILABLE)?
+            != Some(true)
+        {
+            return Err(DENIED);
+        }
+        let live = match session.info().map_err(|_| UNAVAILABLE)?.state {
+            State::Running => true,
+            State::Starting => return Err(UNAVAILABLE),
+            State::Exited | State::Stopped | State::Lost | State::Failed => false,
+        };
+        Ok(json!({"identity":{"handle":handle,"live":live}}))
+    }
+
     pub(crate) fn resolve(
         &self,
         store: &Store,
