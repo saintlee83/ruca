@@ -26,6 +26,7 @@ mod index;
 pub(crate) use index::IndexFiles;
 pub(crate) mod resume;
 mod search;
+pub(crate) mod terminal_links;
 mod transfer;
 pub(crate) use transfer::{Snapshot, snapshot_limit, source_handle};
 pub(crate) mod upload;

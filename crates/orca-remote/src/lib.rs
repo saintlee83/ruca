@@ -435,6 +435,16 @@ pub enum GitlabCommentTarget {
     MergeRequest(u64),
 }
 
+/// Result requested when opening an operator-approved terminal file link.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, clap::ValueEnum)]
+pub enum TerminalFileView {
+    Resolve,
+    Text,
+    Preview,
+    Stat,
+    Chunk,
+}
+
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
     JiraConnection(JiraConnection),
@@ -973,6 +983,14 @@ pub enum RuntimeRequest {
         worktree: Option<String>,
         limit: Option<u16>,
         preview: bool,
+    },
+    TerminalFile {
+        worktree: String,
+        terminal: uuid::Uuid,
+        path: String,
+        view: TerminalFileView,
+        offset: Option<u64>,
+        length: Option<u32>,
     },
     TerminalResolveActive {
         worktree: Option<String>,
@@ -2576,6 +2594,15 @@ impl RuntimeRequest {
                 }
                 ("terminal.list", Some(p))
             }
+            Self::TerminalFile {
+                worktree,
+                terminal,
+                path,
+                ..
+            } => (
+                "files.resolveTerminalPath",
+                Some(serde_json::json!({"worktree":worktree,"terminal":terminal,"pathText":path})),
+            ),
             Self::TerminalResolveActive {
                 worktree,
                 require_unambiguous,
@@ -3029,6 +3056,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 "{message}"
             );
         }
+        if let RuntimeRequest::TerminalFile {
+            worktree,
+            terminal,
+            path,
+            view,
+            offset,
+            length,
+        } = request
+        {
+            return self
+                .terminal_file(worktree, terminal, path, view, offset, length)
+                .await;
+        }
         let (method, params) = request.rpc();
         let scope = if method == "git.bulkStage" {
             params
@@ -3052,6 +3092,83 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             return self.call("ssh.listTargets", None).await;
         }
         Ok(reply)
+    }
+    async fn terminal_file(
+        &mut self,
+        worktree: String,
+        terminal: uuid::Uuid,
+        path: String,
+        view: TerminalFileView,
+        offset: Option<u64>,
+        length: Option<u32>,
+    ) -> Result<Value> {
+        ensure!(
+            view == TerminalFileView::Chunk || (offset.is_none() && length.is_none()),
+            "Ranges apply only to the chunk view"
+        );
+        let resolved = self
+            .call(
+                "files.resolveTerminalPath",
+                Some(serde_json::json!({"worktree":worktree,"terminal":terminal,"pathText":path})),
+            )
+            .await?;
+        if resolved["ok"] != true || view == TerminalFileView::Resolve {
+            return Ok(resolved);
+        }
+        let target = &resolved["result"]["openTarget"];
+        let (inside, mut params) = match target["kind"].as_str() {
+            Some("worktree-file") => {
+                let relative = target["relativePath"]
+                    .as_str()
+                    .filter(|s| {
+                        !s.is_empty()
+                            && s.len() <= 4096
+                            && s.split(['/', '\\']).all(|c| !matches!(c, "" | "." | ".."))
+                    })
+                    .context("Invalid terminal worktree file")?;
+                (
+                    true,
+                    serde_json::json!({"worktree":worktree,"relativePath":relative}),
+                )
+            }
+            Some("absolute-file") => {
+                let absolute = target["absolutePath"]
+                    .as_str()
+                    .filter(|s| {
+                        !s.is_empty() && s.len() <= 4096 && resolved["result"]["absolutePath"] == *s
+                    })
+                    .context("Invalid terminal artifact path")?;
+                let id = uuid::Uuid::parse_str(
+                    target["grantId"]
+                        .as_str()
+                        .context("Missing terminal file grant")?,
+                )?;
+                (
+                    false,
+                    serde_json::json!({"worktree":worktree,"grantId":id,"absolutePath":absolute}),
+                )
+            }
+            _ => anyhow::bail!("The terminal link did not resolve to a file"),
+        };
+        let method = match view {
+            TerminalFileView::Resolve => unreachable!(),
+            TerminalFileView::Text if inside => "files.read",
+            TerminalFileView::Text => "files.readTerminalArtifact",
+            TerminalFileView::Preview if inside => "files.readPreview",
+            TerminalFileView::Preview => "files.readTerminalArtifactPreview",
+            TerminalFileView::Stat if inside => "files.stat",
+            TerminalFileView::Stat => "files.statTerminalArtifact",
+            TerminalFileView::Chunk => {
+                params["offset"] = offset.unwrap_or(0).into();
+                params["length"] = length.unwrap_or(65536).into();
+                if inside {
+                    "files.readChunk"
+                } else {
+                    "files.readTerminalArtifactChunk"
+                }
+            }
+        };
+        self.call(method, Some(params)).await
     }
     async fn call(&mut self, method: &str, params: Option<Value>) -> Result<Value> {
         self.call_with_id(method, params, uuid::Uuid::new_v4())

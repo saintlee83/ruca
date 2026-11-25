@@ -548,6 +548,9 @@ struct Args {
     /// Share read-only terminal output for this active worktree. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_terminals: Vec<PathBuf>,
+    /// Allow a live shared PTY to open one exact local file from a terminal link.
+    #[arg(long, num_args = 3, value_names = ["WORKTREE", "PTY", "FILE"])]
+    share_terminal_file: Vec<PathBuf>,
     /// Share only this registered worktree’s PTY counts and structured agent state.
     #[arg(long, value_name = "WORKTREE")]
     share_worktree_ps: Vec<PathBuf>,
@@ -824,6 +827,7 @@ struct Host {
     create_protected: Vec<same_file::Handle>,
     terminals: shares::Shares,
     active_terminals: terminals::active::Grants,
+    terminal_files: files::terminal_links::Grants,
     worktree_ps: worktree_ps::Grants,
     terminal_controls: shares::Shares,
     terminal_stops: shares::Shares,
@@ -1109,6 +1113,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let mut upload = files::upload::Session::default();
     let resume = files::resume::Connection::new(&host.resumable_uploads);
     let mut chat_upload = chat_upload::Session::default();
+    let mut terminal_file_links = files::terminal_links::Connection::default();
     let directory = host.directory_pages.connection();
     let mut presence = host.peer_desktops.as_ref().map(|r| r.session());
     let mut account_installation = None;
@@ -1451,6 +1456,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 })
                 .await?;
                 chat_upload = state;
+                result
+            }
+        } else if files::terminal_links::handles(&method) {
+            if caller.is_some() || !worker.terminal_files.enabled() {
+                Err(shares::DENIED)
+            } else {
+                let (state, result) = tokio::task::spawn_blocking(move || {
+                    let result =
+                        terminal_file_links.request(&worker, &method, &params, &operation_id);
+                    (terminal_file_links, result)
+                })
+                .await?;
+                terminal_file_links = state;
                 result
             }
         } else if files::resume::is_method(&method)
@@ -3169,6 +3187,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!(orca_transport::catalog::SEARCH_CANONICAL_REFS),
                         ]);
                     }
+                    if worker.terminal_files.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .extend(files::terminal_links::METHODS.iter().map(|m| json!(m)));
+                    }
                     if !worker.git_links.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
                             json!("git.remoteCommitUrl.v1"),
@@ -4090,6 +4114,13 @@ async fn serve_with_token(
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
     let active_terminals =
         terminals::active::Grants::open(&store, [&terminals, &terminal_controls])?;
+    let terminal_files = files::terminal_links::Grants::open(
+        &store,
+        &terminals,
+        &active_terminals,
+        &args.share_terminal_file,
+        credentials,
+    )?;
     let terminal_start = terminals::launch::Grant::open(
         &store,
         args.start_terminal,
@@ -4302,6 +4333,7 @@ async fn serve_with_token(
         create_protected,
         terminals,
         active_terminals,
+        terminal_files,
         worktree_ps,
         terminal_controls,
         terminal_stops,

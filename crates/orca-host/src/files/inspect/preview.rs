@@ -151,7 +151,7 @@ impl<'a> Document<'a> {
     }
 }
 
-fn mime(name: &str, media: bool) -> Option<&'static str> {
+pub(super) fn mime(name: &str, media: bool) -> Option<&'static str> {
     let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
         "png" => "image/png",
@@ -178,7 +178,7 @@ fn mime(name: &str, media: bool) -> Option<&'static str> {
         _ => return None,
     })
 }
-fn explorer_mime(name: &str) -> Option<&'static str> {
+pub(super) fn explorer_mime(name: &str) -> Option<&'static str> {
     if Path::new(name).extension()?.eq_ignore_ascii_case("avif") {
         return Some("image/avif");
     }
@@ -197,7 +197,7 @@ fn range(file: &File, offset: u64, len: u64) -> Result<Vec<u8>, Fault> {
     }
     Ok(bytes)
 }
-fn binary_limit(request_id: &str) -> Result<u64, Fault> {
+pub(super) fn binary_limit(request_id: &str) -> Result<u64, Fault> {
     // Reserve the RPC envelope and the JSON-escaped ID before sizing the base64 content.
     let overhead =
         br#"{"content":"","isBinary":true,"isImage":true,"mimeType":"application/octet-stream"}"#

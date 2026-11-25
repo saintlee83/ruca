@@ -1444,6 +1444,9 @@ mod worktree_metadata;
 #[cfg(unix)]
 #[path = "paired/active_terminal.rs"]
 mod active_terminal;
+#[cfg(unix)]
+#[path = "paired/terminal_files.rs"]
+mod terminal_files;
 
 #[cfg(unix)]
 #[path = "paired/approved_terminal.rs"]

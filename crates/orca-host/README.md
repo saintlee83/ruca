@@ -1125,6 +1125,22 @@ With `--share-jira-connection ACCOUNT_ID` and `--share-jira-site`, `ruca-remote 
 
 Closing the connection, including stopping the remote CLI, cancels the active Jira fetch. A runtime using a persistent connection may send `ruca.jira.cancelStream` with its own active `requestId`. Its acknowledgement is `{"cancelled":true}` and it does not mark partial data complete. Each connection can have one Jira stream, with four concurrent across the host. Each provider response is bounded to 8 MiB.
 
+### Files printed by a live terminal
+
+The host owner can share an exact file with a running PTY in a registered worktree. Provide its UUID and file path with `--share-terminal-file`. Repeat the option for additional files. Paths relative to the worktree and absolute local paths are accepted. The approval binds the physical file and its directory. Use a canonical path with no symlink components.
+
+```sh
+ruca-host --share-terminals /projects/demo \
+  --share-terminal-file /projects/demo "$PTY" /exports/report.pdf \
+  --pairing-file /private/runtime.link
+ruca-remote --pairing-file /private/runtime.link --ssh dev-host terminal-file \
+  --worktree /projects/demo --terminal "$PTY" --path /exports/report.pdf --view preview
+```
+
+Use the path as printed by the terminal. Ruca checks the last 128 KiB of that PTY's output for the complete link when resolving it. The default `resolve` view returns the upstream terminal path and open target. For a file outside the worktree, `text`, `preview`, `stat` and `chunk` resolve and read on the same authenticated connection. A chunk accepts `--offset` and `--length`, with up to 512 KiB per request. A grant expires after 10 minutes of inactivity. Closing the connection, stopping the PTY, replacing the file or re-registering the worktree invalidates it. A content change requires a fresh grant even if the path still identifies the same file.
+
+A selected file inside the worktree returns a `worktree-file` target. Its subsequent read uses the corresponding ordinary file sharing permission. Add `--share-files /projects/demo` for text or stat and `--share-binary-files /projects/demo` for preview or chunk. The host never issues a write grant here. At most sixteen exact approvals are allowed, with a 10 MiB limit for each selected file. Text and preview keep their respective 512 KiB and Base64 transport limits. Desktop and SSH runtime pairings are supported. Mobile pairing, automatic cross-workspace lookup and native-chat selectors have no terminal file grant.
+
 ### File change subscriptions
 
 Start the host with `--watch-files /registered/worktree src` to watch the visible tree under `src`. Select `.` explicitly to watch the whole registered worktree. Each worktree accepts one directory. Open a runtime pairing and run the following command.

@@ -90,7 +90,7 @@ impl EditPermissions {
 }
 
 /// Compare directories by handle so alternate casing and short names do not change containment.
-fn within(path: &Path, root: &Handle) -> anyhow::Result<bool> {
+pub(super) fn within(path: &Path, root: &Handle) -> anyhow::Result<bool> {
     for parent in path.ancestors() {
         if Handle::from_path(parent)? == *root {
             return Ok(true);

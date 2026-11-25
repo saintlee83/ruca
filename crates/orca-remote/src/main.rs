@@ -1487,6 +1487,21 @@ enum Action {
         #[arg(long, value_parser = clap::value_parser!(u64).range(..=i64::MAX as u64))]
         after_byte: Option<u64>,
     },
+    /// Resolve a link printed by an approved live PTY and optionally read it on the same socket.
+    TerminalFile {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        terminal: uuid::Uuid,
+        #[arg(long)]
+        path: String,
+        #[arg(long, value_enum, default_value = "resolve")]
+        view: orca_remote::TerminalFileView,
+        #[arg(long)]
+        offset: Option<u64>,
+        #[arg(long,value_parser=clap::value_parser!(u32).range(1..=524288))]
+        length: Option<u32>,
+    },
     /// Return the first live interactive PTY among the selected terminal shares.
     TerminalResolveActive {
         #[arg(long)]
@@ -3477,6 +3492,21 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             limit,
             preview,
+        },
+        Action::TerminalFile {
+            worktree,
+            terminal,
+            path,
+            view,
+            offset,
+            length,
+        } => RuntimeRequest::TerminalFile {
+            worktree,
+            terminal,
+            path,
+            view,
+            offset,
+            length,
         },
         Action::TerminalResolveActive {
             worktree,
