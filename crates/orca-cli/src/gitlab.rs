@@ -387,6 +387,13 @@ impl Gitlab {
                 );
             }
         }
+        if self.project_ref.is_some()
+            && matches!(self.action, Action::WorkItem(WorkItem::Browse { .. }))
+        {
+            return Err(io::Error::other(
+                "Browse uses the registered checkout's GitLab project",
+            ));
+        }
         let (project, ws) = resolve_workspace(store, &self.worktree)?;
         if project.kind != ProjectKind::Git {
             return Err(io::Error::other(
@@ -445,11 +452,6 @@ impl Gitlab {
                 assignee,
             }) => {
                 use orca_workspace::gitlab::selected_item::ListKind;
-                if self.project_ref.is_some() {
-                    return Err(io::Error::other(
-                        "Browse uses the registered checkout's GitLab project",
-                    ));
-                }
                 let kind = match kind.as_str() {
                     "issue" => ListKind::Issues,
                     "mr" => ListKind::MergeRequests,
