@@ -140,7 +140,8 @@ impl From<io::Error> for Problem {
     }
 }
 fn changed() -> Problem {
-    Problem::Failed(io::Error::other(
+    Problem::Failed(io::Error::new(
+        io::ErrorKind::InvalidData,
         "Source or destination changed during import",
     ))
 }

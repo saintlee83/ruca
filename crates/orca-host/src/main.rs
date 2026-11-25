@@ -2983,6 +2983,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!(orca_transport::catalog::CHAT_ATTACHMENT_READ));
                     }
+                    if worker.directory_copies.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::COPY_DIRECTORY));
+                    }
                     if !worker.receive_chat_attachments.is_empty()
                         && result["deviceScope"] == "runtime"
                     {

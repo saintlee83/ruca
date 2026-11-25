@@ -37,7 +37,10 @@ fn failed(error: Problem) -> io::Error {
     }
 }
 fn changed() -> io::Error {
-    io::Error::other("Approved source or destination changed")
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "Approved source or destination changed",
+    )
 }
 
 impl DirectoryCopy {

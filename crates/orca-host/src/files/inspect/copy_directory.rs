@@ -56,6 +56,9 @@ fn fault((code, message): Fault) -> anyhow::Error {
 }
 
 impl Grants {
+    pub fn enabled(&self) -> bool {
+        !self.0.is_empty()
+    }
     pub fn open(store: &Store, args: &[String], credentials: &[Option<&Path>]) -> Result<Self> {
         ensure!(
             args.len().is_multiple_of(3) && args.len() <= 12,
@@ -191,7 +194,24 @@ impl Grants {
                 Err(("already_exists", "The destination already exists"))
             }
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(DENIED),
-            Err(_) => Err(CHANGED),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::InvalidData
+                        | io::ErrorKind::UnexpectedEof
+                ) =>
+            {
+                Err(CHANGED)
+            }
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => Err((
+                "cross_device",
+                "The private stage and selected destination must share a volume",
+            )),
+            Err(_) => Err((
+                "copy_failed",
+                "Could not stage, verify or publish the copy on the selected filesystem",
+            )),
         }
     }
 }
