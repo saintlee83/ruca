@@ -36,24 +36,11 @@ impl ListKind {
         {
             return Err(invalid("Unexpected GitLab list option"));
         }
-        let integer = |name: &str, fallback: u32, max: u32| -> io::Result<u32> {
-            match fields.get(name) {
-                None => Ok(fallback),
-                Some(n) => n
-                    .as_f64()
-                    .filter(|n| n.is_finite())
-                    .map(|n| n.trunc().clamp(1., f64::from(max)) as u32)
-                    .ok_or_else(|| invalid("Expected a numeric GitLab page or size")),
-            }
-        };
-        let text = |key: &str| {
-            fields
-                .get(key)
-                .map(|v| {
-                    v.as_str()
-                        .ok_or_else(|| invalid("Expected a GitLab text filter"))
-                })
-                .transpose()
+        let integer = |name: &str, fallback: u32, max: u32| {
+            params[name]
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .map_or(fallback, |n| n.trunc().clamp(1., f64::from(max)) as u32)
         };
         let state = match params["state"].as_str() {
             Some("closed") => "closed",
@@ -67,18 +54,22 @@ impl ListKind {
             }
             _ => return Err(invalid("Invalid GitLab listing state")),
         };
-        let involvement = text("involvement")?;
-        if involvement.is_some_and(|s| !matches!(s, "authored" | "reviewing")) {
-            return Err(invalid("Invalid GitLab involvement filter"));
-        }
-        let query = text("query")?
+        let involvement = match fields.get("involvement") {
+            None => None,
+            Some(v) => match v.as_str() {
+                Some(s @ ("authored" | "reviewing")) => Some(s),
+                _ => return Err(invalid("Invalid GitLab involvement filter")),
+            },
+        };
+        let query = params["query"]
+            .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty() && s.len() <= 2048);
         Ok(ListQuery {
             kind: self,
             state: state.to_owned(),
             page: Page {
-                page: integer("page", 1, 10_000)?,
+                page: integer("page", 1, 10_000),
                 limit: integer(
                     if self == Self::Issues {
                         "limit"
@@ -87,11 +78,11 @@ impl ListKind {
                     },
                     20,
                     100,
-                )?,
+                ),
             },
             query: query.map(str::to_owned),
             involvement: involvement.map(str::to_owned),
-            assigned: text("assignee")? == Some("@me"),
+            assigned: params["assignee"] == "@me",
         })
     }
 }
@@ -307,9 +298,13 @@ mod tests {
             (10000, 2, Some("#42"))
         );
         assert_eq!(q.involvement.as_deref(), Some("authored"));
+        let q = ListKind::MergeRequests
+            .query(&json!({"perPage":"2","page":null,"query":7}))
+            .unwrap();
+        assert_eq!((q.page.page, q.page.limit, q.query), (1, 20, None));
         assert!(
             ListKind::MergeRequests
-                .query(&json!({"perPage":"2"}))
+                .query(&json!({"involvement":null}))
                 .is_err()
         );
     }
