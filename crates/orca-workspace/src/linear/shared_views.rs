@@ -723,7 +723,7 @@ mod tests {
             json!({"id":1,"updatedAt":"2026-04-01T12:00:00+05:00"}),
             json!({"id":2,"updatedAt":"2026-04-01T08:00:00Z"}),
         ];
-        newest_issues_first(&mut rows);
+        newest_issues_first(&mut rows, "updatedAt");
         assert_eq!(rows[0]["id"], 2);
     }
     #[test]

@@ -105,7 +105,7 @@ impl Grants {
         for a in approved {
             a.check(store).map_err(|_| DENIED)?;
         }
-        newest_issues_first(&mut rows);
+        newest_issues_first(&mut rows, "updatedAt");
         if let Some(cap) = limit {
             more |= rows.len() > cap;
             rows.truncate(cap);

@@ -135,7 +135,7 @@ impl Account {
         let mut rows = Vec::new();
         let mut bytes = 0;
         let mut after = json!(mcp.and_then(|m| m.cursor.as_deref()));
-        let mut cursors = BTreeSet::new();
+        let mut cursors: BTreeSet<String> = after.as_str().map(str::to_owned).into_iter().collect();
         let mut ids = BTreeSet::new();
         loop {
             if Instant::now() >= query.deadline || pages >= 200 {
@@ -186,7 +186,7 @@ impl Account {
             }
             let cursor = page["pageInfo"]["endCursor"]
                 .as_str()
-                .filter(|c| !c.is_empty() && c.len() <= 2048)
+                .filter(|c| !c.is_empty() && c.len() <= 2048 && !c.chars().any(char::is_control))
                 .ok_or_else(|| invalid("Missing Linear continuation cursor"))?;
             if nodes.is_empty() || !cursors.insert(cursor.to_owned()) {
                 return Err(invalid("Linear issue list did not advance"));

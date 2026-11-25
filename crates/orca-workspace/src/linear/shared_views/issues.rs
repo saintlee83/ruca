@@ -136,10 +136,10 @@ fn agent_issue(mut row: Value, org: &Value) -> Value {
     row
 }
 
-pub fn newest_issues_first(rows: &mut [Value]) {
+pub fn newest_issues_first(rows: &mut [Value], timestamp: &str) {
     rows.sort_by_cached_key(|r| {
         Reverse(
-            r["updatedAt"]
+            r[timestamp]
                 .as_str()
                 .and_then(|s| s.parse::<jiff::Timestamp>().ok()),
         )

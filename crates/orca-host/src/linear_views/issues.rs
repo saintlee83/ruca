@@ -112,7 +112,7 @@ impl Grants {
             return bounded(issue);
         }
         if agent || accounts.len() > 1 {
-            newest_issues_first(&mut rows);
+            newest_issues_first(&mut rows, "updatedAt");
         }
         let truncated = rows.len() > limit;
         rows.truncate(limit);
