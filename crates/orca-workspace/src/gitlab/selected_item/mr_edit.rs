@@ -119,9 +119,8 @@ impl GitLab {
     // Use a read-only schema probe so a renamed project path cannot retarget the write.
     fn supports_mr_ready(&self) -> io::Result<bool> {
         let r=self.field_graphql_request("query RucaMRReadySchema { __schema { mutationType { fields(includeDeprecated:true) { name } } } }",json!({}))?;
-        if r.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(false);
-        }
+        // A private or unavailable GraphQL endpoint can also answer 404.
+        // The title compatibility path requires a successful schema response.
         let unknown = || invalid("Could not verify GitLab merge request readiness support");
         if r.status() != reqwest::StatusCode::OK {
             return Err(unknown());
