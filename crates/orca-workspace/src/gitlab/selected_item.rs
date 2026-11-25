@@ -202,7 +202,7 @@ impl Store {
         }
         let h = string(&card["projectRef"]["host"], 260)?;
         let p = string(&card["projectRef"]["path"], 1024)?;
-        if crate::api::https_authority(h).is_err() || super::project_path(p).is_none() {
+        if crate::api::https_authority(h).is_err() || super::instance::project_path(p).is_none() {
             return Err(invalid("Invalid recent GitLab project"));
         }
         let lock = self.catalog_lock()?;
@@ -232,5 +232,32 @@ impl Store {
         );
         c.gitlab_recent_projects.truncate(10);
         self.persist_catalog(&c)
+    }
+}
+
+#[cfg(test)]
+mod recents_tests {
+    use super::*;
+    #[test]
+    fn recent_projects_are_durable_bounded_and_deduplicated_by_host_and_path() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = Store::new(tmp.path().into());
+        for i in 0..12 {
+            store.record_gitlab_project(
+                &json!({"projectRef":{"host":"git.example","path":format!("team/p{i}")}}),
+                None,
+            )?;
+        }
+        store.record_gitlab_project(
+            &json!({"projectRef":{"host":"git.example","path":"team/p4"}}),
+            None,
+        )?;
+        let recent = Store::new(tmp.path().into()).recent_gitlab_projects()?;
+        assert_eq!(recent.len(), 10);
+        assert_eq!(recent[0].path, "team/p4");
+        assert_eq!(recent[1].path, "team/p11");
+        assert!(!recent.iter().any(|p| p.path == "team/p0"));
+        assert!(recent[0].last_opened_at.parse::<jiff::Timestamp>().is_ok());
+        Ok(())
     }
 }

@@ -40,7 +40,7 @@ pub(super) fn credential_values(
     Ok((instance, token))
 }
 
-fn project_path(path: &str) -> Option<&str> {
+pub(super) fn project_path(path: &str) -> Option<&str> {
     (path.len() <= 1024
         && path.contains('/')
         && path.split('/').all(|s| {
