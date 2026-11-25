@@ -32,6 +32,7 @@ Windows 실행 파일에는 `.exe`가 붙습니다. 내부 Cargo 패키지는 �
 | `orca-relay-ingress`, `orca-relay-edge`, `orca-push-gateway`, `orca-connector-wake` | 인그레스·셀·디렉터·푸시·커넥터 깨우기 서비스와 펜스 브로커 |
 | `orca-workspace`, `orca-terminal` | 프로젝트 저장소, Git, PTY와 TUI 에이전트 |
 | `orca-transport`, `orca-relay-client`, `orca-push-contract` | 코덱, 암호화 프레임, 릴레이 클라이언트, 푸시 계약 |
+| `orca-artifacts`, `ruca-env` | 아티팩트 문서·게시와 공통 런타임 환경 설정 |
 | `orca-mobile` | Android용 네이티브 공유 라이브러리, iOS용 정적 라이브러리 |
 | `orca-web` | 브라우저 탭 안에서 페어링·조회하는 Rust WebAssembly 라이브러리 |
 
@@ -62,7 +63,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
-앱을 제외한 빌드와 검증은 다음 명령으로 실행합니다. `backend-release`는 17개 크레이트 중 데스크톱·모바일·웹을 제외한 대상의 실행 파일을 빌드합니다. Git과 OpenSSL CLI를 설치하면 임시 저장소와 로컬 TLS를 사용하는 통합 테스트도 실행할 수 있습니다.
+앱을 제외한 빌드와 검증은 다음 명령으로 실행합니다. `backend-release`는 워크스페이스의 19개 크레이트 가운데 16개를 선택해 비앱 실행 파일 10개를 빌드합니다. Git과 OpenSSL CLI를 설치하면 임시 저장소와 로컬 TLS를 사용하는 통합 테스트도 실행할 수 있습니다.
 
 ```sh
 cargo backend-lint
