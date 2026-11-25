@@ -320,6 +320,9 @@ enum Mr {
     },
     /// Start a discussion on a new-side diff line, using diff_refs from mr show.
     Inline {
+        /// Bind the note to the current added line and verify its returned thread and position.
+        #[arg(long)]
+        receipt: bool,
         iid: String,
         #[arg(long)]
         base_sha: String,
@@ -611,6 +614,7 @@ impl Gitlab {
             }
             Action::Mr(Mr::Inline {
                 iid,
+                receipt,
                 base_sha,
                 start_sha,
                 head_sha,
@@ -618,21 +622,22 @@ impl Gitlab {
                 old_path,
                 line,
                 text,
-            }) => (
-                "discussion",
-                api.discuss(
-                    &iid,
-                    &text.read()?,
-                    Some(Position {
-                        base_sha,
-                        start_sha,
-                        head_sha,
-                        new_path: path,
-                        old_path,
-                        new_line: line,
-                    }),
-                )?,
-            ),
+            }) => {
+                let pos = Position {
+                    base_sha,
+                    start_sha,
+                    head_sha,
+                    new_path: path,
+                    old_path,
+                    new_line: line,
+                };
+                let body = text.read()?;
+                if receipt {
+                    ("comment", api.owner_add_inline(&iid, &body, pos)?)
+                } else {
+                    ("discussion", api.discuss(&iid, &body, Some(pos))?)
+                }
+            }
             Action::Mr(Mr::Reply {
                 iid,
                 discussion,

@@ -1,5 +1,6 @@
 //! Publish one visible text note on the verified issue/MR. A POST with no usable
 //! receipt must stay uncertain; inspecting the latest note cannot identify its authoring request.
+mod inline;
 use super::{Binding, GitLab, Method, Resource, Value, invalid, io, json};
 
 pub fn validate_comment(text: &str) -> io::Result<()> {

@@ -1087,6 +1087,23 @@ enum Action {
     GitlabAddIssueComment(GitlabComment),
     /// Post a text note to one approved GitLab merge request.
     GitlabAddMrComment(GitlabComment),
+    /// Comment on a verified new-side added line in the latest approved merge request diff.
+    GitlabAddMrInlineComment {
+        #[command(flatten)]
+        comment: GitlabComment,
+        #[arg(long)]
+        file: String,
+        #[arg(long)]
+        old_file: Option<String>,
+        #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
+        line: u32,
+        #[arg(long)]
+        base_sha: String,
+        #[arg(long)]
+        start_sha: String,
+        #[arg(long)]
+        head_sha: String,
+    },
     /// List the names of labels in an approved GitLab project.
     GitlabListLabels {
         #[arg(long)]
@@ -2747,8 +2764,37 @@ async fn run(cli: Cli) -> Result<bool> {
             per_page,
             query,
         },
-        Action::GitlabAddIssueComment(c) => c.request(true, pairing_stdin)?,
-        Action::GitlabAddMrComment(c) => c.request(false, pairing_stdin)?,
+        Action::GitlabAddIssueComment(c) => {
+            c.request(orca_remote::GitlabCommentTarget::Issue, pairing_stdin)?
+        }
+        Action::GitlabAddMrComment(c) => c.request(
+            orca_remote::GitlabCommentTarget::MergeRequest,
+            pairing_stdin,
+        )?,
+        Action::GitlabAddMrInlineComment {
+            comment,
+            file,
+            old_file,
+            line,
+            base_sha,
+            start_sha,
+            head_sha,
+        } => comment.request(
+            |iid| {
+                orca_remote::GitlabCommentTarget::Inline(
+                    iid,
+                    orca_remote::GitlabInlinePosition {
+                        file,
+                        old_file,
+                        line,
+                        base_sha,
+                        start_sha,
+                        head_sha,
+                    },
+                )
+            },
+            pairing_stdin,
+        )?,
         Action::GitlabListLabels { repo } => RuntimeRequest::GitlabListLabels(repo),
         Action::GitlabListAssignableUsers { repo } => {
             RuntimeRequest::GitlabListAssignableUsers(repo)
@@ -3261,7 +3307,11 @@ struct GitlabComment {
     body_file: Option<PathBuf>,
 }
 impl GitlabComment {
-    fn request(self, issue: bool, pairing_stdin: bool) -> Result<RuntimeRequest> {
+    fn request(
+        self,
+        target: impl FnOnce(u64) -> orca_remote::GitlabCommentTarget,
+        pairing_stdin: bool,
+    ) -> Result<RuntimeRequest> {
         let body = match self.body_file {
             Some(p) => read_text_input(&p, pairing_stdin, 65536)?,
             None => self.body.unwrap_or_default(),
@@ -3270,11 +3320,7 @@ impl GitlabComment {
             .host
             .zip(self.path)
             .map(|(host, path)| serde_json::json!({"host":host,"path":path}));
-        let target = if issue {
-            orca_remote::GitlabCommentTarget::Issue(self.iid)
-        } else {
-            orca_remote::GitlabCommentTarget::MergeRequest(self.iid)
-        };
+        let target = target(self.iid);
         Ok(RuntimeRequest::GitlabAddComment {
             repo: self.repo,
             target,

@@ -322,6 +322,9 @@ struct Args {
     /// Allow desktop peers to post text comments on GitLab merge requests in this project.
     #[arg(long, value_name = "PROJECT")]
     comment_gitlab_mrs: Vec<PathBuf>,
+    /// Permit desktop peers to create discussions on verified added lines of this project's MRs.
+    #[arg(long, value_name = "PROJECT")]
+    comment_gitlab_mr_diffs: Vec<PathBuf>,
     /// Share the label names of a selected GitLab project.
     #[arg(long, value_name = "PROJECT")]
     share_gitlab_labels: Vec<PathBuf>,
@@ -629,6 +632,7 @@ struct Host {
     gitlab_work_item_list: repo_settings::gitlab_items::Projects,
     gitlab_issue_notes: repo_settings::gitlab_items::Projects,
     gitlab_mr_notes: repo_settings::gitlab_items::Projects,
+    gitlab_inline_notes: repo_settings::gitlab_items::Projects,
     gitlab_labels: repo_settings::gitlab_items::Projects,
     gitlab_assignable_users: repo_settings::gitlab_items::Projects,
     github_checks: repo_settings::github::CheckGrants,
@@ -793,6 +797,10 @@ impl Host {
             ),
             ("gitlab.addIssueComment", self.gitlab_issue_notes.enabled()),
             ("gitlab.addMRComment", self.gitlab_mr_notes.enabled()),
+            (
+                "gitlab.addMRInlineComment",
+                self.gitlab_inline_notes.enabled(),
+            ),
         ]
         .into_iter()
         .any(|(name, granted)| granted && method.is_none_or(|requested| requested == name))
@@ -1640,6 +1648,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         (&worker.gitlab_mr_notes, Resource::MergeRequest)
                     };
                     return grant.comment(&worker.store, &params, resource);
+                }
+                if method == "gitlab.addMRInlineComment" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .gitlab_inline_notes
+                        .inline_comment(&worker.store, &params);
                 }
                 if method == "gitlab.updateMRReviewers" {
                     if caller.is_some() {
@@ -2671,6 +2687,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             (&worker.gitlab_work_item_list, "gitlab.listWorkItems.v1"),
                             (&worker.gitlab_issue_notes, "gitlab.addIssueComment.v1"),
                             (&worker.gitlab_mr_notes, "gitlab.addMRComment.v1"),
+                            (&worker.gitlab_inline_notes, "gitlab.addMRInlineComment.v1"),
                             (&worker.gitlab_labels, "gitlab.listLabels.v1"),
                             (&worker.gitlab_reviewers, "gitlab.updateMRReviewers.v1"),
                             (
@@ -3364,6 +3381,13 @@ async fn serve_host(
         1,
     )
     .await?;
+    let gitlab_inline_notes = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.comment_gitlab_mr_diffs,
+        credentials,
+        1,
+    )
+    .await?;
     let gitlab_mr_notes = repo_settings::gitlab_items::Projects::open(
         &store,
         &args.comment_gitlab_mrs,
@@ -3622,6 +3646,7 @@ async fn serve_host(
         gitlab_work_item_list,
         gitlab_issue_notes,
         gitlab_mr_notes,
+        gitlab_inline_notes,
         gitlab_labels,
         gitlab_assignable_users,
         github_field_options,

@@ -355,7 +355,16 @@ pub enum WebhookCommand {
     },
 }
 
+pub struct GitlabInlinePosition {
+    pub file: String,
+    pub old_file: Option<String>,
+    pub line: u32,
+    pub base_sha: String,
+    pub start_sha: String,
+    pub head_sha: String,
+}
 pub enum GitlabCommentTarget {
+    Inline(u64, GitlabInlinePosition),
     Issue(u64),
     MergeRequest(u64),
 }
@@ -2029,6 +2038,18 @@ impl RuntimeRequest {
                 body,
             } => {
                 let (method, field, iid) = match target {
+                    GitlabCommentTarget::Inline(iid, at) => {
+                        let mut input = serde_json::json!({"body":body,"path":at.file,"line":at.line,"baseSha":at.base_sha,"startSha":at.start_sha,"headSha":at.head_sha});
+                        if let Some(old) = at.old_file {
+                            input["oldPath"] = old.into();
+                        }
+                        return (
+                            "gitlab.addMRInlineComment",
+                            Some(
+                                serde_json::json!({"repo":repo,"iid":iid,"input":input,"projectRef":reference}),
+                            ),
+                        );
+                    }
                     GitlabCommentTarget::Issue(n) => ("gitlab.addIssueComment", "number", n),
                     GitlabCommentTarget::MergeRequest(n) => ("gitlab.addMRComment", "iid", n),
                 };

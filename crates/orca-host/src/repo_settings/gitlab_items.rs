@@ -38,6 +38,26 @@ struct Comment {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Inline {
+    repo: String,
+    iid: u64,
+    #[serde(rename = "projectRef")]
+    project_ref: Option<ProjectRef>,
+    input: InlineInput,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct InlineInput {
+    body: String,
+    path: String,
+    old_path: Option<String>,
+    line: u32,
+    base_sha: String,
+    start_sha: String,
+    head_sha: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ByPath {
     repo: String,
     host: String,
@@ -181,11 +201,40 @@ impl Projects {
         {
             return Err(INVALID);
         }
-        let (bound, id, slot) = self.bindings.get(&grant.project.path).ok_or(DENIED)?;
-        if q.project_ref
-            .as_ref()
-            .is_some_and(|p| !bound.matches(&p.host, &p.path))
+        self.publish_note(grant, store, q.project_ref.as_ref(), |bound, id, guard| {
+            bound.add_note(id, r, iid, &q.body, guard)
+        })
+    }
+    pub fn inline_comment(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+        let grant = self.projects.select(store, params)?;
+        let q: Inline = serde_json::from_value(params.clone()).map_err(|_| INVALID)?;
+        if q.repo.is_empty()
+            || !(1..=9_007_199_254_740_991).contains(&q.iid)
+            || orca_workspace::gitlab::selected_item::validate_comment(&q.input.body).is_err()
         {
+            return Err(INVALID);
+        }
+        let at = orca_workspace::gitlab::Position {
+            new_path: q.input.path,
+            old_path: q.input.old_path,
+            new_line: q.input.line,
+            base_sha: q.input.base_sha,
+            start_sha: q.input.start_sha,
+            head_sha: q.input.head_sha,
+        };
+        self.publish_note(grant, store, q.project_ref.as_ref(), |bound, id, guard| {
+            bound.add_inline_note(id, q.iid, &q.input.body, at, guard)
+        })
+    }
+    fn publish_note(
+        &self,
+        grant: &Grant,
+        store: &Store,
+        reference: Option<&ProjectRef>,
+        post: impl FnOnce(&Binding, u64, &dyn Fn() -> std::io::Result<()>) -> std::io::Result<Value>,
+    ) -> Result<Value, Fault> {
+        let (bound, id, slot) = self.bindings.get(&grant.project.path).ok_or(DENIED)?;
+        if reference.is_some_and(|p| !bound.matches(&p.host, &p.path)) {
             return Err(DENIED);
         }
         let guard = || {
@@ -202,7 +251,7 @@ impl Projects {
                 "This project's GitLab comment request is in progress",
             )
         })?;
-        let result = bound.add_note(*id, r, iid, &q.body, || {
+        let result = post(bound, *id, &|| {
             guard().map_err(|_| std::io::Error::other("GitLab sharing changed"))
         });
         guard()?;

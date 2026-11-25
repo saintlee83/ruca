@@ -64,6 +64,29 @@ pub struct Position {
     pub new_line: u32,
 }
 
+impl Position {
+    fn fields(&self) -> io::Result<Value> {
+        for value in [&self.base_sha, &self.start_sha, &self.head_sha] {
+            sha(value)?;
+        }
+        let old = self.old_path.as_deref().unwrap_or(&self.new_path);
+        if self.new_line == 0
+            || [old, &self.new_path].iter().any(|s| {
+                s.len() > 4096
+                    || s.contains('\0')
+                    || s.split('/').any(|part| matches!(part, "" | "." | ".."))
+            })
+        {
+            return Err(invalid(
+                "A positive new line and relative Git paths are required",
+            ));
+        }
+        Ok(
+            json!({"position_type":"text","base_sha":self.base_sha,"start_sha":self.start_sha,"head_sha":self.head_sha,"old_path":old,"new_path":self.new_path,"new_line":self.new_line}),
+        )
+    }
+}
+
 fn body(s: &str, empty: bool) -> io::Result<()> {
     if s.len() > BODY_LIMIT || s.contains('\0') || (!empty && s.trim().is_empty()) {
         return Err(invalid(
@@ -403,22 +426,7 @@ impl GitLab {
         body(text, false)?;
         let mut payload = json!({"body":text});
         if let Some(p) = position {
-            for value in [&p.base_sha, &p.start_sha, &p.head_sha] {
-                sha(value)?;
-            }
-            let old = p.old_path.as_deref().unwrap_or(&p.new_path);
-            if p.new_line == 0
-                || [old, &p.new_path].iter().any(|s| {
-                    s.len() > 4096
-                        || s.contains('\0')
-                        || s.split('/').any(|part| matches!(part, "" | "." | ".."))
-                })
-            {
-                return Err(invalid(
-                    "A positive new line and relative Git paths are required",
-                ));
-            }
-            payload["position"] = json!({"position_type":"text","base_sha":p.base_sha,"start_sha":p.start_sha,"head_sha":p.head_sha,"old_path":old,"new_path":p.new_path,"new_line":p.new_line});
+            payload["position"] = p.fields()?;
         }
         self.object(
             Method::POST,
