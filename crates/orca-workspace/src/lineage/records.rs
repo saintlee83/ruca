@@ -228,6 +228,13 @@ impl Registry {
         Ok(())
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) fn bound_id(&self, path: &Path, checkout: &Checkout) -> Option<String> {
+        self.nodes
+            .get(path)
+            .filter(|node| &node.checkout == checkout)
+            .map(|node| node.id.clone())
+    }
     pub(super) fn owns(&self, path: &Path, id: &str, pin: &Checkout) -> bool {
         self.nodes
             .get(path)

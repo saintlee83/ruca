@@ -13,6 +13,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub(super) mod grant;
 mod restore;
 mod storage;
 use storage::*;
@@ -43,6 +44,15 @@ impl Store {
         path: &Path,
         expected: &str,
     ) -> io::Result<Workspace> {
+        self.archive_checked(p, path, expected, None)
+    }
+    fn archive_checked(
+        &self,
+        p: &Project,
+        path: &Path,
+        expected: &str,
+        approval: Option<&grant::Approval>,
+    ) -> io::Result<Workspace> {
         let path = normalize(path)?;
         check_project(self, p, &path)?;
         let _git_mutation = if present(&path)? {
@@ -54,6 +64,9 @@ impl Store {
             None
         };
         let operation = self.change_catalog_if(|c| {
+            if let Some(grant) = approval {
+                grant.check(c)?;
+            }
             if let Some(old) = c
                 .checkout_archives
                 .get(&p.path)
@@ -84,12 +97,18 @@ impl Store {
             let base = canonical_path(self.profile_dir())?
                 .join("worktree-archive-staging")
                 .join(operation.to_string());
+            let original = Checkout::read(&p.path, &path)?;
+            let archived_instance = c
+                .worktree_lineage
+                .get(&p.path)
+                .and_then(|tree| tree.bound_id(&path, &original));
             let record = Record {
                 operation,
                 original_admin: admin_name(p, &path)?,
                 retiring: base.join("retiring"),
                 primary: Checkout::read(&p.path, &p.path)?,
-                original: Checkout::read(&p.path, &path)?,
+                original,
+                archived_instance,
                 branch,
                 head: expected.into(),
                 archived_at: archive_time()?,
@@ -106,6 +125,9 @@ impl Store {
             Ok((operation, true))
         })?;
         let result = self.change_catalog_if(|c| {
+            if let Some(grant) = approval {
+                grant.check(c)?;
+            }
             let mut r = snapshot(c, p, &path)?;
             if r.head != expected || r.operation != operation {
                 return Err(invalid("The approved archive changed"));
@@ -116,6 +138,9 @@ impl Store {
                 _ => return Err(invalid("Another checkout operation is active")),
             }
             self.reclaim(c, p, &r, &path)?;
+            if let Some(grant) = approval {
+                grant.check(c)?;
+            }
             let row = r.row(&path);
             r.phase = Phase::Archived;
             save(c, p, &path, r);

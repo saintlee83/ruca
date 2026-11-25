@@ -9,6 +9,8 @@ use std::{
 use uuid::Uuid;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod local;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use local::grant::{Action, Approval};
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 enum Phase {
@@ -31,6 +33,8 @@ pub(crate) struct Record {
     operation: Uuid,
     primary: Checkout,
     original: Checkout,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archived_instance: Option<String>,
     original_admin: String,
     retiring: PathBuf,
     branch: String,

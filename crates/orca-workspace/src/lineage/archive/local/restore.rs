@@ -2,10 +2,21 @@
 use super::*;
 impl Store {
     pub fn restore_checkout(&self, p: &Project, path: &Path) -> io::Result<Workspace> {
+        self.restore_checked(p, path, None)
+    }
+    pub(super) fn restore_checked(
+        &self,
+        p: &Project,
+        path: &Path,
+        approval: Option<&grant::Approval>,
+    ) -> io::Result<Workspace> {
         let path = normalize(path)?;
         check_project(self, p, &path)?;
         // Record an exclusive empty staging directory before Git can put any bytes there.
         self.change_catalog_if(|c| {
+            if let Some(grant) = approval {
+                grant.check(c)?;
+            }
             let mut r = snapshot(c, p, &path)?;
             match r.phase {
                 Phase::Archiving => {
@@ -48,6 +59,9 @@ impl Store {
             Ok(((), true))
         })?;
         self.change_catalog_if(|c| {
+            if let Some(grant) = approval {
+                grant.check(c)?;
+            }
             let mut r = snapshot(c, p, &path)?;
             if r.phase == Phase::Restored || r.stage.as_ref().is_some_and(|s| s.checkout.is_some())
             {
@@ -118,6 +132,9 @@ impl Store {
             Ok(((), true))
         })?;
         self.change_catalog_if(|c| {
+            if let Some(grant) = approval {
+                grant.check(c)?;
+            }
             let mut r = snapshot(c, p, &path)?;
             let stage = r
                 .stage
@@ -189,7 +206,9 @@ impl Store {
                 return Err(invalid("Restored Git checkout identity mismatch"));
             }
             let row = workspace(p, &path)?;
-            if row.branch.as_ref() != Some(&r.branch) {
+            if row.branch.as_ref() != Some(&r.branch)
+                || approval.is_some_and(|g| row.head.as_ref() != Some(&g.head))
+            {
                 return Err(invalid("Restored branch changed"));
             }
             clean(&path)?;

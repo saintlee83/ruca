@@ -212,6 +212,14 @@ struct Args {
     /// Permit a runtime pairing to create this one named local branch and managed checkout at the exact commit.
     #[arg(long, num_args=3,value_names=["PRIMARY_GIT_PROJECT","NAME","FULL_BASE_COMMIT"])]
     allow_create_worktree: Vec<String>,
+    /// Allow physical archive of this exact clean attached checkout at its reviewed commit.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[arg(long,num_args=4,value_names=["PROJECT","MANAGED_WORKTREE","ARCHIVE_HEAD","ORIGINAL_INSTANCE_UUID"])]
+    allow_archive_worktree: Vec<String>,
+    /// Allow the original archived checkout to return at this exact retained branch commit.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[arg(long,num_args=4,value_names=["PROJECT","MANAGED_WORKTREE","RESTORE_HEAD","ORIGINAL_INSTANCE_UUID"])]
+    allow_restore_worktree: Vec<String>,
     /// Permit clean detachment of this exact managed Git checkout while retaining its branch and files for recovery.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[arg(long,num_args=3,value_names=["MANAGED_WORKTREE","FULL_HEAD","INSTANCE_UUID"])]
@@ -615,6 +623,10 @@ struct Host {
     create_worktree: Option<git_inspection::new_worktree::Grant>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     remove_worktree: Option<git_inspection::retire_worktree::Grant>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    archive_worktree: Option<git_inspection::archive_worktree::Grant>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    restore_worktree: Option<git_inspection::archive_worktree::Grant>,
     memory: Option<Mutex<memory::Memory>>,
     worktree_memory: Option<memory::Worktrees>,
     share_host_targets: bool,
@@ -1903,6 +1915,25 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .nested_projects
                         .query(&worker.store, &method, &params);
                 }
+                if matches!(method.as_str(), "worktree.archive" | "worktree.restore") {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    {
+                        let selected = if method == "worktree.archive" {
+                            &worker.archive_worktree
+                        } else {
+                            &worker.restore_worktree
+                        };
+                        return selected
+                            .as_ref()
+                            .ok_or(shares::DENIED)?
+                            .call(&worker.store, params);
+                    }
+                    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                    return Err(shares::DENIED);
+                }
                 if method == "worktree.rm" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -2989,6 +3020,20 @@ async fn serve_host(
         &args.allow_remove_worktree,
         credentials,
     )?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let archive_worktree = git_inspection::archive_worktree::Grant::open(
+        &store,
+        &args.allow_archive_worktree,
+        orca_workspace::lineage::archive::Action::Archive,
+        credentials,
+    )?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let restore_worktree = git_inspection::archive_worktree::Grant::open(
+        &store,
+        &args.allow_restore_worktree,
+        orca_workspace::lineage::archive::Action::Restore,
+        credentials,
+    )?;
     let create_worktree = git_inspection::new_worktree::Grant::open(
         &store,
         &args.allow_create_worktree,
@@ -3374,6 +3419,10 @@ async fn serve_host(
         create_worktree,
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         remove_worktree,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        archive_worktree,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        restore_worktree,
         share_references: args.share_references,
         share_reference_origins: args.share_reference_origins,
         persistent_identity: args.identity_file.is_some(),

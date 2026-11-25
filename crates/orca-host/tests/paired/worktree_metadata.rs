@@ -605,3 +605,142 @@ async fn paired_rm_requires_a_clean_exact_managed_instance_and_retains_its_branc
     );
     Ok(())
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn paired_physical_archive_and_restore_bind_one_branch_and_original_uuid() -> Result<()> {
+    use serde_json::json;
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&home)?;
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-b", "main"])?;
+    fs::write(repo.join("tracked"), "saved")?;
+    fs::write(repo.join(".gitignore"), "ignored\n")?;
+    git(&repo, &["add", "."])?;
+    git(&repo, &["commit", "-m", "seed"])?;
+    let store = Store::new(home.clone());
+    let p = store.add(&repo)?;
+    let private_parent = store.create_worktree(&p, "private-parent", None)?;
+    let w = store.create_worktree(&p, "chosen", None)?;
+    store.set_parent(&p, &w.path, Some(&private_parent.path))?;
+    store.workspace_metadata(
+        &p,
+        &w,
+        Patch {
+            name: Some("selected label".into()),
+            ..Default::default()
+        },
+    )?;
+    let id = store
+        .publish_caller_parent(
+            &p,
+            &w.path,
+            &orca_workspace::lineage::Checkout::read(&p.path, &w.path)?,
+        )?
+        .instance_id;
+    let head = w.head.as_deref().unwrap();
+    let link = home.join("a.link");
+    let mobile = home.join("mobile.link");
+    let start = |flag: &str, id: &str, link: &Path, mobile: Option<&Path>| {
+        let mut host = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+        host.arg(flag).arg(&repo).arg(&w.path).arg(head).arg(id);
+        start_command(host, &home, "127.0.0.1:0", link, mobile, &[])
+    };
+    let first = start("--allow-archive-worktree", &id, &link, Some(&mobile))?;
+    let mut peer = super::peer::Peer::open(&link).await?;
+    let phone = orca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?;
+    let mut phone = super::peer::Peer::authenticate(phone, false).await?;
+    let key = format!("{}::{}", p.runtime_id(), w.path.display());
+    let params = json!({"worktree":format!("id:{key}"),"hostId":"local"});
+    let archive = "worktree.archive";
+    let restore = "worktree.restore";
+    assert_eq!(
+        phone.call(archive, params.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(restore, params.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    for (key, value) in [
+        ("worktree", json!(private_parent.path)),
+        ("hostId", json!("elsewhere")),
+        ("force", json!(true)),
+        ("hostId", json!(null)),
+    ] {
+        let mut wrong = params.clone();
+        wrong[key] = value;
+        assert!(peer.call(archive, wrong).await?["error"]["code"].is_string());
+    }
+    fs::write(w.path.join("ignored"), "keep edits")?;
+    let conflict = peer.call(archive, params.clone()).await?;
+    assert_eq!(conflict["error"]["code"], "worktree_archive_conflict");
+    assert!(!conflict.to_string().contains("worktree-archive-staging"));
+    assert_eq!(fs::read(w.path.join("ignored"))?, b"keep edits");
+    fs::remove_file(w.path.join("ignored"))?;
+    let result = json!({"worktreeId":key,"path":w.path,"branch":"chosen"});
+    assert_eq!(peer.call(archive, params.clone()).await?["result"], result);
+    assert!(!w.path.try_exists()?);
+    assert_eq!(peer.call(archive, params.clone()).await?["result"], result);
+    drop(first);
+    fs::create_dir(&w.path)?;
+    fs::write(w.path.join("winner"), "untouched")?;
+    let next = home.join("b.link");
+    let newer = start("--allow-restore-worktree", &id, &next, None)?;
+    let mut peer = super::peer::Peer::open(&next).await?;
+    assert_eq!(
+        peer.call(archive, params.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    for decision in [json!("run"), json!("inherit"), json!(null)] {
+        let mut wrong = params.clone();
+        wrong["setupDecision"] = decision;
+        assert_eq!(
+            peer.call(restore, wrong).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    assert_eq!(
+        peer.call(restore, params.clone()).await?["error"]["code"],
+        "worktree_archive_conflict"
+    );
+    assert_eq!(fs::read(w.path.join("winner"))?, b"untouched");
+    fs::rename(&w.path, tmp.path().join("first-writer"))?;
+    let mut safe = params.clone();
+    safe["setupDecision"] = json!("skip");
+    let reply = peer.call(restore, safe).await?;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let restored = &reply["result"]["worktree"];
+    assert_eq!(restored["id"], key);
+    assert_eq!(restored["displayName"], "selected label");
+    assert_eq!(restored["git"]["head"], head);
+    assert!(restored["parentWorktreeId"].is_null());
+    assert!(!reply.to_string().contains("private-parent"));
+    let next_id = restored["instanceId"].as_str().unwrap();
+    assert_ne!(next_id, id);
+    assert_eq!(fs::read(w.path.join("tracked"))?, b"saved");
+    assert_eq!(
+        peer.call(restore, params.clone()).await?["result"],
+        reply["result"]
+    );
+    drop(newer);
+    // A fresh grant may be prepared for the new incarnation before its next archive.
+    let fresh = home.join("c.link");
+    let _next = start("--allow-restore-worktree", next_id, &fresh, None)?;
+    let mut peer = super::peer::Peer::open(&fresh).await?;
+    assert_eq!(
+        peer.call(restore, params.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    store.archive_checkout(&p, &w.path, head)?;
+    assert_eq!(peer.call(restore, params.clone()).await?["ok"], true);
+    store.remove(&p.path)?;
+    store.add(&repo)?;
+    assert_eq!(
+        peer.call(restore, params).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}

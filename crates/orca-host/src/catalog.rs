@@ -58,6 +58,25 @@ pub(super) fn worktree_row(repo: &str, project: &Project, w: &Workspace) -> Valu
            "head":w.head.as_deref().unwrap_or(""),"isBare":false,"isMainWorktree":w.is_main}})
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) fn selected_restored_worktree(
+    store: &Store,
+    p: &Project,
+    w: &Workspace,
+) -> Result<Value, Fault> {
+    let repo = p.runtime_id();
+    let entry = store
+        .active_workspace_metadata(p)
+        .map_err(|_| IO)?
+        .into_iter()
+        .find(|(row, _)| row == w)
+        .ok_or(crate::shares::DENIED)?;
+    // This grant does not share the rest of the project. Project only this row's annotation.
+    let selected = ActiveWorktrees::with_rows(vec![entry], &repo);
+    let (row, meta) = &selected.rows[0];
+    Ok(selected.row(&repo, p, row, meta))
+}
+
 struct ActiveWorktrees {
     rows: Vec<(Workspace, Metadata)>,
     children: BTreeMap<PathBuf, Vec<String>>,

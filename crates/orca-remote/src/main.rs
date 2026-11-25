@@ -338,7 +338,17 @@ enum Action {
     WorktreeLineageList,
     /// Resolve a parent from the selected runtime’s explicitly shared caller context.
     WorktreeResolveCallerParent(orca_remote::CallerContext),
-    /// Detach the exact clean managed checkout approved by the runtime owner.
+    /// Physically archive the exact clean managed checkout approved by the runtime owner.
+    WorktreeArchive {
+        #[arg(long)]
+        worktree: String,
+    },
+    /// Recreate the explicitly approved archived checkout from its approved local branch commit.
+    WorktreeRestore {
+        #[arg(long)]
+        worktree: String,
+    },
+    /// Retire one explicitly approved clean linked checkout while retaining its files.
     WorktreeRm {
         #[arg(long)]
         worktree: String,
@@ -2257,6 +2267,14 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::RemoteTerminalCapabilities { target }
         }
         Action::SshAgents { target } => RuntimeRequest::RemoteAgents { target },
+        Action::WorktreeArchive { worktree } => RuntimeRequest::PhysicalArchive {
+            worktree,
+            restore: false,
+        },
+        Action::WorktreeRestore { worktree } => RuntimeRequest::PhysicalArchive {
+            worktree,
+            restore: true,
+        },
         Action::WorktreeRm { worktree } => RuntimeRequest::RemoveGrantedWorktree(worktree),
         Action::WorktreeCreate {
             repo,

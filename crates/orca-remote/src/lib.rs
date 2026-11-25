@@ -332,6 +332,10 @@ pub enum RuntimeRequest {
     },
     WorktreeLineageList,
     WorktreeResolveCallerParent(CallerContext),
+    PhysicalArchive {
+        worktree: String,
+        restore: bool,
+    },
     RemoveGrantedWorktree(String),
     CreateGrantedWorktree {
         repo: String,
@@ -1543,6 +1547,22 @@ impl RuntimeRequest {
                     "repo.hooks"
                 },
                 Some(serde_json::json!({"repo":selector})),
+            ),
+            Self::PhysicalArchive {
+                worktree,
+                restore: false,
+            } => (
+                "worktree.archive",
+                Some(serde_json::json!({"worktree":worktree,"hostId":"local"})),
+            ),
+            Self::PhysicalArchive {
+                worktree,
+                restore: true,
+            } => (
+                "worktree.restore",
+                Some(
+                    serde_json::json!({"worktree":worktree,"hostId":"local","setupDecision":"skip"}),
+                ),
             ),
             Self::RemoveGrantedWorktree(worktree) => (
                 "worktree.rm",

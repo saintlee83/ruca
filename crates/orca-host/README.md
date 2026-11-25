@@ -1510,3 +1510,19 @@ ruca-remote --environment my-ssh gitlab-update-mr-reviewers --repo PROJECT --iid
 ```
 
 이 작업은 리뷰어 목록 전체를 교체합니다. 승인된 계정과 숫자 프로젝트 ID에서 MR의 HEAD와 현재 목록을 읽고, 새로 추가하는 ID가 해당 프로젝트의 직접·상속 멤버인지 확인합니다. 같은 목록은 다시 제출하지 않습니다. 쓰기 응답이 끊기면 변경이 반영됐는지 새로 읽습니다. 성공 응답에는 확인한 리뷰어의 표시 필드만 들어갑니다. 현재 리뷰어 및 MR 상태가 사전 확인 도중 달라지면 새 목록을 불러와야 합니다. GitLab의 리뷰어 지정 API에는 원자적인 HEAD·리뷰어 조건부 갱신이 없습니다. 소유자는 같은 확인 절차를 `ruca gitlab --worktree PROJECT mr reviewers 12 --reviewer 31` 또는 `--clear`로 사용할 수 있습니다. [GitLab merge requests API](https://docs.gitlab.com/api/merge_requests/#update-mr)
+
+### Physically archive and restore one shared checkout
+
+On macOS and Linux the host owner can permit each action for one managed Git checkout. Obtain the original checkout UUID with `ruca --json worktree publish-caller-identity --worktree "$WORKTREE"` before archiving. Use the registered primary project path, the managed checkout path and the full current commit of its local branch.
+
+```sh
+ruca-host --identity-file "$IDENTITY" --pairing-file "$LINK" \
+  --allow-archive-worktree "$REPO" "$WORKTREE" "$HEAD" "$INSTANCE" \
+  --allow-restore-worktree "$REPO" "$WORKTREE" "$HEAD" "$INSTANCE"
+ruca-remote --pairing-file "$LINK" worktree-archive --worktree "$WORKTREE"
+ruca-remote --pairing-file "$LINK" worktree-restore --worktree "$WORKTREE"
+```
+
+A desktop peer can use either command over a direct connection or the configured `--ssh` route. Each startup option grants only its own action. The original `worktree.archive` reply identifies the preserved branch and path. The `worktree.restore` reply contains the recreated worktree, its selected metadata and its new physical UUID. It omits relationships to other checkouts. Requests select the exact path or runtime worktree ID and can include `hostId: "local"`. Restoration accepts an omitted setup decision or `setupDecision: "skip"`. Project scripts are disabled.
+
+Archiving requires a clean, idle checkout. A changed branch tip, occupied destination or another checkout holding the branch blocks the relevant operation. The owner can examine `ruca --json worktree archive-status --repo "$REPO" --worktree "$WORKTREE"`. After restarting the host, the restore option accepts the missing original path and original UUID. If the preserved branch moved, review and grant its new full commit. After successful restoration a new archive requires approval of the new UUID. Repeating the same restore returns the existing approved checkout while its identity and branch still match.

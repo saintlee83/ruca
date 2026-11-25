@@ -1,4 +1,6 @@
 //! Runtime-scoped Git inspection. No network transports, external diff tools or filters are registered.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod archive_worktree;
 mod branch_create;
 mod branch_switch;
 pub(crate) mod new_worktree;
