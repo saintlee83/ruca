@@ -2,7 +2,7 @@
 
 **앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 0종은 전용 진입점을 찾지 못했고, 75종은 추가 구현이 필요하며, 15종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 75종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
-원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 255개, 동일 이름의 분기가 없는 것은 904개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
+원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 256개, 동일 이름의 분기가 없는 것은 903개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
 ## 계산 기준
 
@@ -87,7 +87,7 @@
 | GitHub 보조 조회와 첨부 업로드 | 비앱 | 일부 | 담당자·라벨·할당량, 브랜치별 PR과 원격 파일을 조회한다. 선택한 GitHub.com 저장소에 최대 10 MiB의 이미지 파일을 올리는 소유자 CLI가 있다. 실제 계정 업로드와 기업 전용 도메인·모바일 청크 연동은 미검증이다. | [원본 RPC 6](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1650) · `crates/orca-cli/src/pull.rs` · `crates/orca-workspace/src/github/attachments.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 호스팅 서비스 통합 작업 항목 목록과 리포지터리 식별 | 비앱 | 일부 | 선택한 GitHub 저장소·GitLab 프로젝트의 이슈와 리뷰를 함께 검색·집계하고 유형별로 조회한다. 승인한 GitLab 프로젝트에서는 직접 페어링·SSH로 이슈와 MR을 함께 조회하고 원본 카드 형식으로 페이지를 받는다. 서비스 간 집계, 전체 원본 쿼리 문법과 자동 upstream 대체가 남아 있다. | [원본 RPC 8](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1647) · `crates/orca-cli/src/pull.rs` · `crates/orca-cli/src/gitlab.rs` · `crates/orca-workspace/src/gitlab/selected_item/lists.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | GitLab 이슈·MR 필드 수정과 담당자·라벨·할당량 조회 | 비앱 | 일부 | 이슈·MR 제목·본문·상태·라벨·담당자와 멤버·할당량을 처리한다. 숫자 ID 집합을 지정하거나 사용자명으로 담당자를 추가·제거하며, MR 초안과 리뷰 준비 상태를 바꾼다. 페어링과 SSH에서 허용한 프로젝트의 MR을 닫거나 다시 열고 새 상태를 확인한다. 이미 같은 상태면 쓰지 않고 응답을 잃으면 다시 조회한다. 실제 계정에서의 변경은 미검증이다. | [원본 RPC 6](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1704) · `crates/orca-cli/src/gitlab.rs` · `crates/orca-workspace/src/gitlab/manage.rs` · `crates/orca-workspace/src/gitlab/selected_item/state.rs` · [사용 가이드](../crates/orca-cli/README.md) |
-| Jira 사용자·상태·요약 조회와 Linear 이슈 문맥·속성 | 비앱 | 일부 | 승인한 Jira Cloud 사이트의 사용자 검색과 이슈 요약을 직접·SSH로 제공한다. 소유자와 페어링 호출자가 승인된 Jira 프로젝트의 단일 보드에서 상태를 열 순서로 조회하며, Linear 프로젝트·이슈 조회와 속성 변경을 지원한다. 페어링·SSH에서 조직별 커서로 이슈 검색을 이어가고 팀·프로젝트·릴리스·담당자·날짜로 필터링한다. 전체 에이전트 문맥이 남아 있다. | [원본 RPC 14](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1784) · `crates/orca-cli/src/jira.rs` · `crates/orca-cli/src/linear.rs` · `crates/orca-workspace/src/linear/shared_views.graphql` · `crates/orca-workspace/src/linear/shared_views/issues/mcp.rs` · [사용 가이드](../crates/orca-cli/README.md) |
+| Jira 사용자·상태·요약 조회와 Linear 이슈 문맥·속성 | 비앱 | 일부 | 승인한 Jira Cloud 사이트의 사용자 검색과 이슈 요약을 직접·SSH로 제공한다. 소유자와 페어링 호출자가 승인된 Jira 프로젝트의 단일 보드에서 상태를 열 순서로 조회하며, Linear 프로젝트·이슈 조회와 속성 변경을 지원한다. 페어링·SSH에서 조직별 커서로 이슈 검색을 이어가고 팀·프로젝트·릴리스·담당자·날짜로 필터링한다. 승인한 워크트리·폴더 또는 실행 중인 터미널에서 선택된 Linear 이슈 하나를 직접·SSH로 확인한다. 여러 이슈가 선택됐거나 경로·터미널 소유자가 바뀌면 거부한다. 공급자 조회가 필요한 문맥과 전체 에이전트 속성은 남아 있다. | [원본 RPC 14](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1784) · `crates/orca-cli/src/jira.rs` · `crates/orca-cli/src/linear.rs` · `crates/orca-workspace/src/linear/shared_views.graphql` · `crates/orca-workspace/src/linear/shared_views/issues/mcp.rs` · `crates/orca-host/src/linear_context.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 
 ### 에이전트·터미널·봇
 
@@ -238,7 +238,7 @@
 | `hostedReview` | 4 | 4 | 0 | 0 |
 | `jira` | 28 | 17 | 11 | 0 |
 | `layout` | 7 | 0 | 7 | 0 |
-| `linear` | 43 | 31 | 12 | 0 |
+| `linear` | 43 | 32 | 11 | 0 |
 | `linkPreview` | 1 | 0 | 1 | 1 |
 | `managedRuntime` | 4 | 0 | 4 | 0 |
 | `managedServer` | 7 | 0 | 7 | 0 |
@@ -280,7 +280,7 @@
 | `workspaceCleanup` | 7 | 3 | 4 | 0 |
 | `workspacePorts` | 5 | 5 | 0 | 0 |
 | `worktree` | 24 | 14 | 10 | 0 |
-| 합계 | 1159 | 255 | 904 | 76 |
+| 합계 | 1159 | 256 | 903 | 76 |
 
 ## 재현
 

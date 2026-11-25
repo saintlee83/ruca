@@ -62,11 +62,12 @@ ruca profile import --file /path/to/orca-data.json
 
 ## 원격 호스트와 모바일
 
-`ruca-host`는 상태·프로젝트·워크트리 조회와 모바일 초대 교환을 제공합니다. 호스트가 명시적으로 공유한 작업공간에서는 원격 CLI로 파일과 터미널 출력을 읽고, 편집 권한을 받은 UTF-8 파일은 읽을 때의 서명과 대조해 저장할 수 있습니다. 생성 권한이 있는 워크트리에서는 기존 항목을 보존하면서 파일과 폴더를 만들 수 있습니다. 직접 연결 시 CLI는 `ruca-remote status --pairing-file <링크 파일>`을 사용합니다. **Remote runtime**에서도 링크를 선택할 수 있습니다. OpenSSH 호스트는 해당 호스트에서 발급한 루프백 주소의 링크와 기존 SSH 별칭으로 접속합니다. 저장된 환경은 원래 호스트 키를 검증합니다. [호스트 설정·기기 권한 해제](crates/orca-host/README.md)
+`ruca-host`는 상태·프로젝트·워크트리 조회와 모바일 초대 교환을 제공합니다. 호스트가 명시적으로 공유한 작업공간에서는 원격 CLI로 파일과 터미널 출력을 읽고, 편집 권한을 받은 UTF-8 파일은 읽을 때의 서명과 대조해 저장할 수 있습니다. 생성 권한이 있는 워크트리에서는 기존 항목을 보존하면서 파일과 폴더를 만들 수 있습니다. 직접 연결 시 CLI는 `ruca-remote status --pairing-file <링크 파일>`을 사용합니다. **Remote runtime**에서도 링크를 선택할 수 있습니다. OpenSSH 호스트는 해당 호스트에서 발급한 루프백 주소의 링크와 기존 SSH 별칭으로 접속합니다. 저장된 환경은 원래 호스트 키를 검증합니다. 등록한 Linux 게스트에는 서명된 헤드리스 도구를 설치하거나 업데이트할 수 있습니다. [호스트 설정·기기 권한 해제](crates/orca-host/README.md)
 
 ```sh
 ruca environment add work --pairing-file /private/work.link --ssh my-work-host
 ruca environment inspect work repositories
+ruca-remote --environment work ssh-prepare --feed ./signed-feed.json --public-key ./publisher.pub
 ruca-remote worktrees --ssh my-work-host --pairing-file /private/work.link
 ```
 
@@ -92,7 +93,7 @@ macOS 또는 Debian 계열에서는 `./packaging/package.sh`로 패키지를 만
 | --- | --- | --- |
 | Git과 이슈 | 저장소 생성·복제, 그룹·워크트리·sparse 프리셋·연결 이슈 관리, Git 원격 동기화, 스테이징·커밋·브랜치 전환·병합·리베이스·충돌 복구, GitHub 이슈·PR 리뷰·검사 결과·커밋 지정 병합, GitLab 이슈·MR 토론·파이프라인과 작업 결과, Linear·Jira 이슈 관리, 서비스별 기본 계정과 저장소별 계정 지정, GitHub·GitLab 리뷰 스택 계획, Google Workspace CLI | OAuth·키체인 로그인, 병합 대기열·스택 PR, 전체 호스팅 서비스별 작업 |
 | 세션과 봇 | PTY 재접속, Codex·Claude·Gemini·OpenCode 대화, 원본 Orca·OpenCode SQLite와 공급자 텍스트 기록 가져오기, OpenCode 2의 분기 지점·부모 세션 보존, 달력 예약, GitHub·Slack·Linear 서명 웹훅과 중복 제거, 채팅 전문 검색·인계본 내보내기, 그룹 토론·작업 보드·봇 기억, 태스크 승인과 명시적인 워커 실행, 지정한 봇으로 작업 인계 | 공급자별 전체 기록 및 도구 호출 재현, 다단계 위임과 봇 간 질의, Gmail 등 다른 서비스의 이벤트 수집 |
-| 원격 호스트 | 직접·SSH·WSL 게스트·릴레이 연결, 카탈로그, 초대·권한 해제, 워크트리 파일·폴더 생성, 내용·경로 검색, 바이너리 청크 읽기와 조건부 텍스트 저장, Git 상태·참조·이력·브랜치/커밋 비교·blame, HEAD·스테이징·작업 파일 비교, 버전 지정을 지원하는 아티팩트 게시·철회, 지정된 PTY의 실시간 JSON 출력·입력·화면 크기 조정 | 모바일용 바이너리 다중 터미널 스트림, WSL 게스트 설치·수명 주기와 호스트 관리 |
+| 원격 호스트 | 직접·SSH·WSL 게스트·릴레이 연결, 카탈로그, 초대·권한 해제, 워크트리 파일·폴더 생성, 내용·경로 검색, 바이너리 청크 읽기와 조건부 텍스트 저장, Git 상태·참조·이력·브랜치/커밋 비교·blame, HEAD·스테이징·작업 파일 비교, 버전 지정을 지원하는 아티팩트 게시·철회, 지정된 PTY의 실시간 JSON 출력·입력·화면 크기 조정 | 모바일용 바이너리 다중 터미널 스트림, 최초 SSH 연결 시 호스트 자동 기동, 실제 Windows WSL 서비스 검증과 게스트 수명 주기 |
 | 플러그인 | v2 데이터 테마, 패키지 내부 ES 모듈의 명령·이벤트와 설치 스냅샷, 프로젝트 조회와 플러그인별 저장소, 매니페스트 기본값과 CLI·워커의 설정 읽기·변경·복원 | 전체 SDK 권한, Node.js 모듈과 UI 패널 |
 | 클라우드 | 인그레스, 호스트별 드레인, 여러 디렉터의 PostgreSQL 배정 공유, SQLite 펜싱·이전, 푸시·깨우기, GCE 단일 셀 배포 구성 | 운영 중인 셀 간 세션·자격 이전, 자동 리전 장애 전환, 운영 클라우드 검증 |
 | 앱 | 네이티브 데스크톱, 모바일 호스트 전환, 웹 공유 파일 편집·저장 충돌 처리와 기존 PTY 열기·입력 | 원본 다중 창 레이아웃, 모바일 편집기·터미널, 웹 터미널 생성·탭 동기화 |
