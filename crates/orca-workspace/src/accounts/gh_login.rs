@@ -334,3 +334,30 @@ fn available(pipe: &std::process::ChildStdout) -> io::Result<Option<usize>> {
     }
     Ok((count > 0).then_some(count as usize))
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt};
+    #[test]
+    fn named_lookup_bounds_output_and_rejects_executable_replacement() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let gh = temp.path().join("gh");
+        let install = |source: &str| -> io::Result<()> {
+            fs::write(&gh, source)?;
+            fs::set_permissions(&gh, fs::Permissions::from_mode(0o700))
+        };
+        install(
+            "#!/bin/sh\n[ \"$*\" = 'auth token --hostname github.com --user CaseSensitive' ] || exit 2\n[ -z \"$GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN\" ] || exit 3\nprintf 'fixture-key\\n'\n",
+        )?;
+        let bound = GhLogin::new("GitHub.COM", "CaseSensitive", &gh)?;
+        assert_eq!(bound.token()?, "fixture-key");
+        install("#!/bin/sh\nprintf 'other'\n")?;
+        assert!(bound.token().is_err());
+        install("#!/bin/sh\nprintf '%05000d' 0\n")?;
+        assert!(GhLogin::new("github.com", "Alice", &gh)?.token().is_err());
+        install("#!/bin/sh\nprintf 'stderr-only\\n' >&2\n")?;
+        assert!(GhLogin::new("github.com", "Alice", &gh)?.token().is_err());
+        Ok(())
+    }
+}
