@@ -105,9 +105,28 @@ async fn exact_hook_reads_and_pause_rights_are_independent_and_rebinding_invalid
         "permission_denied"
     );
 
+    let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3"))?;
+    db.execute_batch("CREATE TRIGGER block_pause BEFORE UPDATE OF enabled ON bot_event_triggers BEGIN SELECT RAISE(ABORT, 'fixture transaction failed'); END;")?;
+    let failed = peer
+        .call("webhooks.pause", json!({"hookId":write,"paused":false}))
+        .await?;
+    assert_eq!(failed["error"]["code"], "webhooks_unavailable");
+    assert!(!failed.to_string().contains("fixture transaction failed"));
+    assert_eq!(chats.webhook_card(&write)?["state"], "paused");
+    db.execute_batch("DROP TRIGGER block_pause")?;
+    assert_eq!(
+        peer.call("webhooks.pause", json!({"hookId":write,"paused":false}))
+            .await?["result"]["paused"],
+        false
+    );
+    assert_eq!(
+        peer.call("webhooks.pause", json!({"hookId":write,"paused":true}))
+            .await?["result"]["paused"],
+        true
+    );
+
     // Simulate a restored/edited catalog reusing the granted hook ID for a different trigger.
     let replacement = chats.register_event_trigger(bot, "selected", "webhook.call", None, false)?;
-    let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3"))?;
     db.execute(
         "UPDATE user_webhooks SET trigger_id=? WHERE id=?",
         rusqlite::params![replacement.to_string(), write],

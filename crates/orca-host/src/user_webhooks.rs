@@ -27,6 +27,19 @@ pub(super) struct Grants {
     selected: BTreeMap<String, Selected>,
 }
 
+const UNAVAILABLE: Fault = (
+    "webhooks_unavailable",
+    "The local webhook store is unavailable",
+);
+
+fn store_error(error: std::io::Error) -> Fault {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        DENIED
+    } else {
+        UNAVAILABLE
+    }
+}
+
 fn valid_hook(s: &str) -> bool {
     s.strip_prefix("wh_")
         .is_some_and(|id| id.len() == 16 && id.bytes().all(|c| c.is_ascii_alphanumeric()))
@@ -87,7 +100,7 @@ impl Grants {
 
     pub(super) fn query(&self, method: &str, params: &Value) -> Result<Value, Fault> {
         let fields = params.as_object().ok_or(INVALID)?;
-        let chats = self.chats.lock().map_err(|_| DENIED)?;
+        let chats = self.chats.lock().map_err(|_| UNAVAILABLE)?;
         if self.identity != Handle::from_path(&self.path).map_err(|_| DENIED)? {
             return Err(DENIED);
         }
@@ -112,7 +125,7 @@ impl Grants {
                 hooks.push(
                     chats
                         .shared_webhook(&grant.registration, SharedAction::Card)
-                        .map_err(|_| DENIED)?,
+                        .map_err(store_error)?,
                 );
             }
             return Ok(json!({"hooks":hooks}));
@@ -143,6 +156,6 @@ impl Grants {
         };
         chats
             .shared_webhook(&grant.registration, action)
-            .map_err(|_| DENIED)
+            .map_err(store_error)
     }
 }
