@@ -262,7 +262,7 @@ enum Action {
     },
     /// Browse the approved Jira Cloud site.
     JiraSite {
-        #[arg(long, global = true)]
+        #[arg(long)]
         site: String,
         #[command(subcommand)]
         command: orca_remote::JiraSiteRead,
