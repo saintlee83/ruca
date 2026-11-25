@@ -94,6 +94,7 @@ impl GitLab {
         text: &str,
         guard: impl Fn() -> io::Result<()>,
     ) -> io::Result<Value> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         validate_comment(text)?;
         guard()?;
         if self.project_id()? != project {
@@ -116,6 +117,13 @@ impl GitLab {
             return Err(invalid("Selected GitLab project changed before posting"));
         }
         guard()?;
+        // Leave time for the POST and final identity read within the paired request timeout.
+        if std::time::Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "GitLab comment preflight expired",
+            ));
+        }
         // The numeric parent REST route is fixed. Never repeat this POST after a timeout or a bad receipt.
         let note = self.comment(r, &iid.to_string(), text)?;
         let receipt = target.receipt(&note, &viewer, text)?;
