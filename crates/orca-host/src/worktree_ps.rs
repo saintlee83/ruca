@@ -29,12 +29,21 @@ impl Grant {
         credentials: &[Option<&Path>],
         for_peer: bool,
     ) -> Result<Vec<Self>> {
+        Ok(Self::capture_protected(store, paths, credentials, for_peer)?.0)
+    }
+
+    pub fn capture_protected(
+        store: &Store,
+        paths: &[PathBuf],
+        credentials: &[Option<&Path>],
+        for_peer: bool,
+    ) -> Result<(Vec<Self>, Vec<same_file::Handle>)> {
         ensure!(
             paths.len() <= 256,
             "Choose up to 256 worktrees for activity summaries"
         );
         let shares = Shares::open(store, paths)?;
-        crate::files::validate_edits(&shares.0, store, credentials)?;
+        let protected = crate::files::validate_edits(&shares.0, store, credentials)?;
         let mut grants = Vec::new();
         for share in shares.0 {
             if grants.iter().any(|g: &Grant| g.share.id == share.id) {
@@ -52,7 +61,7 @@ impl Grant {
                 generation,
             });
         }
-        Ok(grants)
+        Ok((grants, protected))
     }
 
     pub fn active(&self, store: &Store) -> Result<Workspace, Fault> {

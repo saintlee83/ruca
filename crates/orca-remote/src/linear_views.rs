@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 
 #[derive(Subcommand)]
 pub enum Issues {
+    /// Show the selected issue in an approved worktree, using an explicit host directory or terminal.
+    Current(CurrentIssue),
     /// Query issues by team, project, cycle, release, date, or assignee, and resume a returned cursor.
     Query(Box<TrackerQuery>),
     /// List issues in the shared organizations using workflow filters or agent summaries.
@@ -85,6 +87,24 @@ pub enum Issues {
 }
 #[derive(clap::Args, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CurrentIssue {
+    /// Absolute directory on the runtime host.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_id: Option<String>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_handle: Option<String>,
+    /// The caller's directory belongs to another machine. Require a verified host terminal.
+    #[arg(long)]
+    pub remote: bool,
+}
+
+#[derive(clap::Args, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TrackerQuery {
     #[arg(long)]
     team: Option<String>,
@@ -127,6 +147,7 @@ pub struct TrackerQuery {
 impl Issues {
     pub(super) fn rpc(self) -> (&'static str, Option<Value>) {
         let (method, workspace, mut p) = match self {
+            Self::Current(context) => return ("linear.resolveCurrentIssue", Some(json!(context))),
             Self::Query(q) => {
                 let mut p = json!(q);
                 p.as_object_mut().unwrap().retain(|_, v| !v.is_null());

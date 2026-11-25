@@ -16,6 +16,7 @@ mod hosted_account;
 mod hosted_stacks;
 mod introductions;
 mod jira;
+mod linear_context;
 mod linear_views;
 mod memory;
 mod nested_worktrees;
@@ -494,6 +495,9 @@ struct Args {
     /// Share only this registered worktree’s PTY counts and structured agent state.
     #[arg(long, value_name = "WORKTREE")]
     share_worktree_ps: Vec<PathBuf>,
+    /// Allow paired runtime clients to resolve the selected local Linear issue for this worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    share_linear_context: Vec<PathBuf>,
     /// Allow runtime credentials to read and control existing interactive PTYs in this worktree.
     #[arg(long, value_name = "WORKTREE")]
     control_terminals: Vec<PathBuf>,
@@ -616,6 +620,7 @@ struct Host {
     history: Option<Arc<history::Service>>,
     jira: Option<jira::Grant>,
     linear_views: linear_views::Grants,
+    linear_context: linear_context::Grants,
     folders: folders::Grants,
     ssh_targets: ssh_targets::Targets,
     ssh_additions: ssh_targets::add::Additions,
@@ -1850,6 +1855,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return introductions::cards(&worker, &method, params);
                 }
+                if method == "linear.resolveCurrentIssue" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_context.resolve(&worker.store, &params);
+                }
                 if matches!(
                     method.as_str(),
                     "linear.listCustomViews"
@@ -2910,6 +2921,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!("files.write.identical-noop.v1"),
                         ]);
                     }
+                    if worker.linear_context.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("linear.resolveCurrentIssue.v1"));
+                    }
                     if worker.worktree_ps.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -3541,6 +3558,8 @@ async fn serve_host(
     let worktree_memory = (!args.share_worktree_memory.is_empty())
         .then(|| memory::Worktrees::open(&store, &args.share_worktree_memory, credentials, false))
         .transpose()?;
+    let linear_context =
+        linear_context::Grants::open(&store, &args.share_linear_context, credentials)?;
     let worktree_ps = worktree_ps::Grants::open(&store, &args.share_worktree_ps, credentials)?;
     let terminals = shares::Shares::open(&store, &args.share_terminals)?;
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
@@ -3639,6 +3658,7 @@ async fn serve_host(
     let host = Arc::new(Host {
         webhooks,
         linear_views,
+        linear_context,
         record_desktop_accounts: args.record_desktop_accounts,
         peer_desktops: peer_desktops::Registry::open(
             args.share_peer_desktops,

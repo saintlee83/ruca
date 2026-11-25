@@ -1757,6 +1757,9 @@ async fn automatic_work_shares_the_operator_pause_and_clears_it_once() -> Result
 #[path = "paired/ssh_add.rs"]
 mod ssh_add;
 
+#[path = "paired/linear_context.rs"]
+mod linear_context;
+
 #[path = "paired/worktree_ps.rs"]
 mod worktree_ps;
 

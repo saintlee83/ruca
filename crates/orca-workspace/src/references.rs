@@ -29,6 +29,16 @@ pub struct Reference {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub origins: Vec<Origin>,
 }
+/// The selected local link, without conversation origins or account credentials.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrentLinearIssue {
+    pub identifier: String,
+    pub organization_url_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<Uuid>,
+}
+
 fn issue_key(s: &str) -> Option<String> {
     let (prefix, num) = s.split_once('-')?;
     (prefix.bytes().next()?.is_ascii_alphabetic()
@@ -334,6 +344,54 @@ impl Store {
         let p = &c.projects[project_index(&c.projects, repo)?];
         Ok(c.workspace_references(&p.path, ws).into_owned())
     }
+    /// Resolve a unique selection and its optional folder attachment from the same catalog snapshot.
+    pub fn current_linear_issue(
+        &self,
+        repo: &Path,
+        ws: &Path,
+    ) -> io::Result<Option<CurrentLinearIssue>> {
+        let catalog = self.catalog()?;
+        let project = &catalog.projects[project_index(&catalog.projects, repo)?];
+        let refs = catalog.workspace_references(&project.path, ws);
+        let mut selected = refs
+            .iter()
+            .filter(|r| r.selected && r.provider == "linear" && r.kind == "issue");
+        let Some(row) = selected.next() else {
+            return Ok(None);
+        };
+        if selected.next().is_some() {
+            return Ok(None);
+        }
+        let parsed = Reference::parse(&row.url)?;
+        if parsed.provider != "linear"
+            || parsed.key != row.key
+            || parsed.identifier != row.identifier
+        {
+            return Ok(None);
+        }
+        let url = Url::parse(&parsed.url).map_err(io::Error::other)?;
+        let Some(org) = url
+            .path_segments()
+            .and_then(|mut s| s.next())
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(None);
+        };
+        let Some(identifier) = parsed.identifier else {
+            return Ok(None);
+        };
+        let workspace_id = catalog
+            .metadata
+            .get(&project.path)
+            .and_then(|m| m.get(ws))
+            .and_then(|m| m.folder.linear_workspace(&parsed.key, org));
+        Ok(Some(CurrentLinearIssue {
+            identifier,
+            organization_url_key: org.to_owned(),
+            workspace_id,
+        }))
+    }
+
     pub fn find_references(
         &self,
         query: &str,
