@@ -48,7 +48,7 @@ impl Account {
         self.with_client(store, |client| {
             let read = |selector: &str, expected: Option<&str>| {
                 let mut data =
-                    client.request(DOCUMENT, "IssueIssueWriteTarget", json!({"id":selector}))?;
+                    client.request(DOCUMENT, "IssueStateTarget", json!({"id":selector}))?;
                 let row = data["issue"].take();
                 let org = self.organization(&data)?;
                 if !target.permits(&self.name, org, &row)
