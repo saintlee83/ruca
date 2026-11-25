@@ -123,6 +123,9 @@ impl Native {
         std::mem::take(&mut *self.hints.lock().unwrap_or_else(|e| e.into_inner()))
     }
     fn install(pins: &Pins, hints: Arc<Mutex<Hints>>) -> Option<RecommendedWatcher> {
+        if pins.is_empty() {
+            return None;
+        }
         let mut routes = BTreeMap::new();
         for (display, pin) in pins {
             #[cfg(target_os = "linux")]
@@ -175,10 +178,33 @@ impl Native {
             Config::default().with_follow_symlinks(false),
         )
         .ok()?;
+        // Keep Windows from replacing any selected directory while ReadDirectoryChangesW
+        // obtains its own path-based handle. Normal moves are permitted again after registration.
+        #[cfg(windows)]
+        let mut locks = Vec::with_capacity(subscriptions.len());
         let mut paths = watcher.paths_mut();
         for (path, pin) in &subscriptions {
             if Handle::from_path(path).ok().as_ref() != Some(pin.as_ref()) {
                 return None;
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows_sys::Win32::Storage::FileSystem::{
+                    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+                    FILE_SHARE_READ, FILE_SHARE_WRITE,
+                };
+                let file = std::fs::OpenOptions::new()
+                    .access_mode(FILE_READ_ATTRIBUTES)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(path)
+                    .ok()?;
+                let lock = Handle::from_file(file).ok()?;
+                if &lock != pin.as_ref() {
+                    return None;
+                }
+                locks.push(lock);
             }
             paths.add(path, RecursiveMode::NonRecursive).ok()?;
         }
