@@ -538,6 +538,11 @@ enum Worktree {
         #[arg(long, allow_hyphen_values = true)]
         order: Option<i64>,
     },
+    /// Save this ordered list of active local Git worktrees, from first to last.
+    Reorder {
+        #[arg(long, required = true)]
+        worktree: Vec<PathBuf>,
+    },
     /// Remember a workspace as the explicit "selected" target.
     Activate {
         #[arg(long)]
@@ -1259,6 +1264,23 @@ fn run(cli: Cli) -> io::Result<i32> {
             };
             print(cli.json, "repo", &project, [project.path.display()])?;
         }
+        Command::Worktree(Worktree::Reorder { worktree }) => {
+            if worktree.len() > orca_workspace::worktree_order::MAX_ROWS {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Choose at most 256 worktrees",
+                ));
+            }
+            let targets = worktree
+                .iter()
+                .map(|path| {
+                    let (project, row) = resolve_workspace(&store, path)?;
+                    orca_workspace::worktree_order::Target::capture(&store, &project, &row.path)
+                })
+                .collect::<io::Result<Vec<_>>>()?;
+            let updated = store.persist_worktree_order(&targets.iter().collect::<Vec<_>>())?;
+            print(cli.json, "updated", &updated, [updated.to_string()])?;
+        }
         Command::Worktree(Worktree::Metadata {
             worktree,
             name,
@@ -1538,7 +1560,8 @@ fn run(cli: Cli) -> io::Result<i32> {
                 }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 Worktree::RemovalRecovery { .. } => unreachable!(),
-                Worktree::Metadata { .. }
+                Worktree::Reorder { .. }
+                | Worktree::Metadata { .. }
                 | Worktree::PrepareBase { .. }
                 | Worktree::Ps { .. }
                 | Worktree::PublishCallerIdentity { .. }

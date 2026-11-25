@@ -44,6 +44,7 @@ pub mod retired_names;
 mod setup_imports;
 mod themes;
 pub mod workspace_meta;
+pub mod worktree_order;
 pub use themes::{Appearance, Theme, ThemePack};
 
 use std::{
@@ -523,8 +524,12 @@ impl Store {
             rows.sort_by_key(|w| {
                 entries
                     .get(&w.path)
-                    .and_then(|v| v.order)
-                    .unwrap_or(i64::MAX)
+                    .and_then(|m| {
+                        m.runtime_sort_order
+                            .map(|rank| -i128::from(rank))
+                            .or_else(|| m.order.map(i128::from))
+                    })
+                    .unwrap_or(i128::MAX)
             });
         }
         Ok(rows

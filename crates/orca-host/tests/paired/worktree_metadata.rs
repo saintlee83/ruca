@@ -744,3 +744,111 @@ async fn paired_physical_archive_and_restore_bind_one_branch_and_original_uuid()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn paired_sort_order_is_scoped_atomic_and_stable_across_host_restarts() -> Result<()> {
+    use serde_json::json;
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    fs::create_dir(&home)?;
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-b", "main"])?;
+    git(&repo, &["commit", "--allow-empty", "-m", "seed"])?;
+    let store = Store::new(home.clone());
+    let project = store.add(&repo)?;
+    let a = store.create_worktree(&project, "a", None)?;
+    let b = store.create_worktree(&project, "b", None)?;
+    let c = store.create_worktree(&project, "c", None)?;
+    let private = store.create_worktree(&project, "private", None)?;
+    store.workspace_metadata(
+        &project,
+        &a,
+        Patch {
+            order: Some(42),
+            ..Default::default()
+        },
+    )?;
+    let key = |w: &Workspace| format!("{}::{}", project.runtime_id(), w.path.display());
+    let method = "worktree.persistSortOrder";
+    let grants = [
+        ("--allow-order-worktree", a.path.as_path()),
+        ("--allow-order-worktree", b.path.as_path()),
+        ("--allow-order-worktree", c.path.as_path()),
+    ];
+    let link = home.join("first.link");
+    let mobile = home.join("mobile.link");
+    let first = start(&home, "127.0.0.1:0", &link, Some(&mobile), false, &grants)?;
+    let mut peer = super::peer::Peer::open(&link).await?;
+    let phone = orca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?;
+    let mut phone = super::peer::Peer::authenticate(phone, false).await?;
+    let request = json!({"orderedIds":[key(&b),key(&a),key(&b),key(&private),key(&c)]});
+    assert_eq!(
+        phone.call(method, request.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let saved = peer.call(method, request.clone()).await?;
+    assert_eq!(saved["result"], json!({"updated":3}), "{saved}");
+    let meta = store.project_metadata(&project)?;
+    let rank = |w: &Workspace| meta.get(&w.path).and_then(|m| m.runtime_sort_order);
+    assert!(rank(&b) > rank(&a) && rank(&a) > rank(&c));
+    assert!(rank(&private).is_none());
+    assert_eq!(meta[&a.path].order, Some(42));
+    assert!(!saved.to_string().contains("private"));
+    let sorted = store.workspaces(&project, false)?;
+    assert_eq!(&sorted[..3], &[b.clone(), a.clone(), c.clone()]);
+    // A foreign host and an entirely unknown ID are skipped. Hidden/unknown rows cannot anchor a change.
+    let foreign = json!({"orderedIds":[key(&private),key(&a),"unknown"],"hostIds":["local","ssh:other","local"]});
+    assert_eq!(
+        peer.call(method, foreign).await?["result"],
+        json!({"updated":0})
+    );
+    assert_eq!(
+        peer.call(method, json!({"orderedIds":vec!["unknown";257]}))
+            .await?["error"]["code"],
+        "invalid_params"
+    );
+    assert_eq!(
+        peer.call(method, json!({"orderedIds":[],"hostIds":null}))
+            .await?["error"]["code"],
+        "invalid_params"
+    );
+    drop(first);
+    let new_link = home.join("next.link");
+    let _new = start(&home, "127.0.0.1:0", &new_link, None, false, &grants)?;
+    let mut peer = super::peer::Peer::open(&new_link).await?;
+    assert_eq!(
+        peer.call(method, request.clone()).await?["result"],
+        json!({"updated":0})
+    );
+    let ranked = peer
+        .call(
+            method,
+            json!({"orderedIds":[key(&a),key(&b),key(&c)],"hostIds":["local"]}),
+        )
+        .await?;
+    assert_eq!(ranked["result"], json!({"updated":1}));
+    let previous_c = store.project_metadata(&project)?[&c.path].runtime_sort_order;
+    store.set_archived(&project, &c.path, true)?;
+    assert_eq!(
+        peer.call(method, json!({"orderedIds":[key(&c)]})).await?["result"],
+        json!({"updated":0})
+    );
+    assert_eq!(
+        store.project_metadata(&project)?[&c.path].runtime_sort_order,
+        previous_c
+    );
+    store.remove(&project.path)?;
+    store.add(&project.path)?;
+    assert_eq!(
+        peer.call(method, request).await?["result"],
+        json!({"updated":0})
+    );
+    assert!(
+        store
+            .project_metadata(&project)?
+            .values()
+            .all(|m| m.runtime_sort_order.is_none())
+    );
+    Ok(())
+}

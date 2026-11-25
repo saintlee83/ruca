@@ -120,7 +120,7 @@ impl ActiveWorktrees {
         row["comment"] = json!(m.comment);
         row["isPinned"] = json!(m.pinned);
         row["isUnread"] = json!(m.unread);
-        row["sortOrder"] = json!(m.order.unwrap_or_default());
+        row["sortOrder"] = json!(m.runtime_sort_order.or(m.order).unwrap_or_default());
         if let Some(parent) = &m.parent {
             row["parentWorktreeId"] = json!(format!("{repo}::{}", parent.display()));
         }

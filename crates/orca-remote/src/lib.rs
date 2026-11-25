@@ -367,6 +367,7 @@ pub enum RuntimeRequest {
         unsaved: Vec<String>,
     },
     WorktreeLineageList,
+    WorktreeOrder(Vec<String>),
     WorktreeResolveCallerParent(CallerContext),
     PhysicalArchive {
         worktree: String,
@@ -1640,6 +1641,10 @@ impl RuntimeRequest {
             Self::WorktreeResolveCallerParent(context) => (
                 "worktree.resolveCallerParent",
                 Some(serde_json::json!(context)),
+            ),
+            Self::WorktreeOrder(ids) => (
+                "worktree.persistSortOrder",
+                Some(serde_json::json!({"orderedIds":ids,"hostIds":vec!["local";ids.len()]})),
             ),
             Self::WorktreeLineageList => ("worktree.lineageList", None),
             Self::RetiredWorktreeNames { repo } => (

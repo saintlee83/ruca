@@ -15,6 +15,8 @@ pub struct Metadata {
     pub pinned: bool,
     pub unread: bool,
     pub order: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_sort_order: Option<i64>,
     #[serde(default, skip_serializing_if = "crate::folders::Fields::is_empty")]
     pub(crate) folder: crate::folders::Fields,
 }
@@ -67,6 +69,7 @@ impl Patch {
         }
         if self.order.is_some() {
             m.order = self.order;
+            m.runtime_sort_order = None;
             m.folder.sort_order = None;
         }
     }

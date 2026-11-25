@@ -146,7 +146,7 @@ impl Grants {
             let mut row = json!({"worktreeId":grant.share.id,"hostId":"local","repoId":crate::catalog::repo_id(&grant.project),"repo":grant.project.name,
                 "workspaceKind":if grant.project.kind==ProjectKind::Git {"git"} else {"folder-workspace"},"path":workspace.path,"branch":branch,
                 "isArchived":false,"isMainWorktree":workspace.is_main,"parentWorktreeId":parent,"childWorktreeIds":[],"displayName":name,
-                "workspaceStatus":m.status.as_deref().unwrap_or("in-progress"),"sortOrder":m.order.unwrap_or(0),"linkedIssue":null,"linkedPR":null,
+                "workspaceStatus":m.status.as_deref().unwrap_or("in-progress"),"sortOrder":m.runtime_sort_order.or(m.order).unwrap_or(0),"linkedIssue":null,"linkedPR":null,
                 "linkedLinearIssue":null,"linkedGitLabMR":null,"linkedGitLabIssue":null,"comment":m.comment,"isPinned":m.pinned,"unread":m.unread,"isActive":is_active});
             let has_activity = activity.live_terminals > 0
                 || activity.unverifiable_terminals > 0
