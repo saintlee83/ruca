@@ -167,48 +167,52 @@ impl GitLab {
         }
         check()?;
         let write = self.submit_merge(iid, head, squash);
-        invalidate();
-        match write {
-            Ok(receipt) => {
-                self.card(&receipt, project, Resource::MergeRequest, iid)
-                    .map_err(|_| unconfirmed())?;
-                if !same(&receipt)
-                    || !matches!(
-                        receipt["state"].as_str(),
-                        Some("opened" | "locked" | "merged")
-                    )
-                {
+        let result = (|| {
+            match write {
+                Ok(receipt) => {
+                    self.card(&receipt, project, Resource::MergeRequest, iid)
+                        .map_err(|_| unconfirmed())?;
+                    if !same(&receipt)
+                        || !matches!(
+                            receipt["state"].as_str(),
+                            Some("opened" | "locked" | "merged")
+                        )
+                    {
+                        return Err(unconfirmed());
+                    }
+                }
+                // A broken or incomplete response, including a gateway error, can follow a completed merge.
+                Err(e) => {
+                    if e.get_ref()
+                        .and_then(|cause| cause.downcast_ref::<super::super::HttpFailure>())
+                        .is_some_and(|status| status.0 < 500)
+                    {
+                        return Err(e);
+                    }
+                }
+            }
+            // Poll reads only. An accepted merge may still be opened or locked until its worker runs.
+            for delay in [0, 250, 750, 1500, 2500] {
+                std::thread::sleep(Duration::from_millis(delay));
+                let after = read().map_err(|_| unconfirmed())?;
+                check()?;
+                if !same(&after) {
                     return Err(unconfirmed());
                 }
-            }
-            // A broken or incomplete response, including a gateway error, can follow a completed merge.
-            Err(e) => {
-                if e.get_ref()
-                    .and_then(|cause| cause.downcast_ref::<super::super::HttpFailure>())
-                    .is_some_and(|status| status.0 < 500)
+                if confirmed(&after) {
+                    return Ok(after);
+                }
+                if !matches!(after["state"].as_str(), Some("opened" | "locked"))
+                    || after["merge_error"].as_str().is_some_and(|e| !e.is_empty())
                 {
-                    return Err(e);
+                    break;
                 }
             }
-        }
-        // Poll reads only. An accepted merge may still be opened or locked until its worker runs.
-        for delay in [0, 250, 750, 1500, 2500] {
-            std::thread::sleep(Duration::from_millis(delay));
-            let after = read().map_err(|_| unconfirmed())?;
-            check()?;
-            if !same(&after) {
-                return Err(unconfirmed());
-            }
-            if confirmed(&after) {
-                return Ok(after);
-            }
-            if !matches!(after["state"].as_str(), Some("opened" | "locked"))
-                || after["merge_error"].as_str().is_some_and(|e| !e.is_empty())
-            {
-                break;
-            }
-        }
-        Err(unconfirmed())
+            Err(unconfirmed())
+        })();
+        // Invalidate after polling, so a branch read during the background job cannot outlive confirmation.
+        invalidate();
+        result
     }
     fn submit_merge(&self, iid: u64, head: &str, squash: bool) -> io::Result<Value> {
         let mut payload = json!({"sha":head});

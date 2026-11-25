@@ -288,11 +288,18 @@ impl Projects {
         {
             return Err(INVALID);
         }
-        self.write(grant,store,q.project_ref.as_ref(),|bound,id,guard| {
-            if matches!(q.method, MergeMethod::Rebase) {return Ok(serde_json::json!({"ok":false,"error":"Rebase changes the source branch and is unavailable through this grant."}));}
-            bound.merge_mr(id,q.iid,q.method,q.expected_head_sha.as_deref(),guard,invalidate)?;
-            Ok(serde_json::json!({"ok":true}))
-        },"Could not confirm the selected GitLab merge at the reviewed revision. Refresh the merge request before retrying.")
+        self.write(
+            grant, store, q.project_ref.as_ref(),
+            |bound, id, guard| {
+                if matches!(q.method, MergeMethod::Rebase) {
+                    let message = "Rebase changes the source branch and is unavailable through this grant.";
+                    return Ok(serde_json::json!({"ok":false, "error":message}));
+                }
+                bound.merge_mr(id, q.iid, q.method, q.expected_head_sha.as_deref(), guard, invalidate)?;
+                Ok(serde_json::json!({"ok":true}))
+            },
+            "Could not confirm the selected GitLab merge at the reviewed revision. Refresh the merge request before retrying.",
+        )
     }
     pub fn update_mr(
         &self,
