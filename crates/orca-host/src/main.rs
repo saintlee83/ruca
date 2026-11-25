@@ -280,6 +280,9 @@ struct Args {
     /// Read item bodies, discussions, MR diffs, reviews and same-project CI for this GitLab project.
     #[arg(long, value_name = "PROJECT")]
     share_gitlab_work_item_details: Vec<PathBuf>,
+    /// Allow runtime clients to resolve and reopen merge request discussions on this GitLab project.
+    #[arg(long, value_name = "PROJECT")]
+    resolve_gitlab_discussions: Vec<PathBuf>,
     /// Share GitHub label and assignable-user suggestions for this registered project.
     #[arg(long, value_name = "PROJECT")]
     share_github_field_options: Vec<PathBuf>,
@@ -558,6 +561,7 @@ struct Host {
     github_accounts: repo_settings::github_accounts::Accounts,
     gitlab_items: repo_settings::gitlab_items::Projects,
     gitlab_item_details: repo_settings::gitlab_items::Projects,
+    gitlab_discussions: repo_settings::gitlab_items::Projects,
     github_checks: repo_settings::github::CheckGrants,
     github_issue_types: repo_settings::github::CheckGrants,
     github_field_options: repo_settings::github::CheckGrants,
@@ -1423,6 +1427,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::INVALID);
                     }
                     return scheduler_state(&worker, resume);
+                }
+                if method == "gitlab.resolveMRDiscussion" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.gitlab_discussions.resolve(&worker.store, &params);
                 }
                 if matches!(
                     method.as_str(),
@@ -2354,6 +2364,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!("github.project.listAssignableUsersBySlug.v1"),
                         ]);
                     }
+                    if worker.gitlab_discussions.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("gitlab.resolveMRDiscussion.v1"));
+                    }
                     if worker.gitlab_item_details.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -2958,16 +2974,25 @@ async fn serve_host(
         &args.share_github_issue_types,
         credentials,
     )?;
+    let gitlab_discussions = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.resolve_gitlab_discussions,
+        credentials,
+        1,
+    )
+    .await?;
     let gitlab_item_details = repo_settings::gitlab_items::Projects::open(
         &store,
         &args.share_gitlab_work_item_details,
         credentials,
+        4,
     )
     .await?;
     let gitlab_items = repo_settings::gitlab_items::Projects::open(
         &store,
         &args.share_gitlab_work_items,
         credentials,
+        4,
     )
     .await?;
     let github_accounts = repo_settings::github_accounts::Accounts::open(
@@ -3159,6 +3184,7 @@ async fn serve_host(
         github_issue_types,
         gitlab_items,
         gitlab_item_details,
+        gitlab_discussions,
         github_field_options,
         github_checks,
         github_accounts,

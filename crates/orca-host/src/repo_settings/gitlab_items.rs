@@ -44,6 +44,15 @@ struct ProjectRef {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Resolution {
+    repo: String,
+    iid: u64,
+    discussion_id: String,
+    resolved: bool,
+    project_ref: Option<ProjectRef>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Detail {
     repo: String,
     iid: u64,
@@ -58,6 +67,7 @@ impl Projects {
         store: &Store,
         paths: &[PathBuf],
         credentials: &[Option<&Path>],
+        concurrency: usize,
     ) -> Result<Self> {
         ensure!(
             paths.len() <= 128,
@@ -75,13 +85,65 @@ impl Projects {
                 tokio::task::spawn_blocking(move || scope.pin().map(|id| (scope, id))).await??;
             bindings.insert(
                 g.project.path.clone(),
-                (scope, id, tokio::sync::Semaphore::new(4)),
+                (scope, id, tokio::sync::Semaphore::new(concurrency)),
             );
         }
         Ok(Self { projects, bindings })
     }
     pub fn enabled(&self) -> bool {
         self.projects.is_enabled()
+    }
+    pub fn resolve(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+        if !self.enabled() {
+            return Err(DENIED);
+        }
+        let p: Resolution = serde_json::from_value(params.clone()).map_err(|_| INVALID)?;
+        if p.repo.is_empty()
+            || p.iid == 0
+            || p.iid > 9_007_199_254_740_991
+            || p.discussion_id.len() > 255
+        {
+            return Err(INVALID);
+        }
+        let g = self.projects.select(store, params)?;
+        let (bound, id, slots) = self.bindings.get(&g.project.path).ok_or(DENIED)?;
+        if p.project_ref
+            .as_ref()
+            .is_some_and(|v| !bound.matches(&v.host, &v.path))
+        {
+            return Err(DENIED);
+        }
+        let guard = || {
+            if bound.same(&local(g, store)?) {
+                Ok(())
+            } else {
+                Err(DENIED)
+            }
+        };
+        guard()?;
+        if p.discussion_id.trim().is_empty() {
+            return Ok(
+                serde_json::json!({"ok":false,"error":"Discussion id is required","errorCode":"gitlab.discussionIdRequired"}),
+            );
+        }
+        let _slot = slots.try_acquire().map_err(|_| {
+            (
+                "gitlab_busy",
+                "A GitLab discussion update is in progress for this project",
+            )
+        })?;
+        let result = bound.resolve_discussion(*id, p.iid, &p.discussion_id, p.resolved, || {
+            guard().map_err(|_| std::io::Error::other("GitLab sharing changed"))
+        });
+        guard()?;
+        Ok(match result {
+            Ok(()) => serde_json::json!({"ok":true}),
+            Err(e) => serde_json::json!({"ok":false,"error":match e.kind(){
+                std::io::ErrorKind::PermissionDenied=>"The selected GitLab account cannot update this discussion.",
+                std::io::ErrorKind::NotFound=>"GitLab merge request or discussion was not found.",
+                _=>"Could not confirm the GitLab discussion state. Refresh before retrying."
+            }}),
+        })
     }
     pub fn query(&self, store: &Store, params: &Value, details: bool) -> Result<Value, Fault> {
         if !self.enabled() {

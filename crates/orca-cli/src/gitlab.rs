@@ -546,7 +546,10 @@ impl Gitlab {
                 iid,
                 discussion,
                 unresolve,
-            }) => ("discussion", api.resolve(&iid, &discussion, !unresolve)?),
+            }) => (
+                "discussion",
+                api.owner_resolve_discussion(&iid, &discussion, !unresolve)?,
+            ),
             Action::Mr(Mr::Merge { iid, sha, squash }) => {
                 ("mergeRequest", api.merge(&iid, &sha, squash)?)
             }

@@ -1479,3 +1479,12 @@ The same command accepts the usual global `--ssh` or saved `--environment` optio
 If a connection drops, repeat the command with the same pairing, local source and destination. To split an import intentionally, add `--stop-after N` for the first invocation and omit it on retry. The client binds the operation to the source directory and its manifest. The host remembers the identity of each directory it actually created and compares the accepted prefix or the published file with the client digest. A pre-existing root, changed source, replaced directory or conflicting file stops the transfer. Output identifies acknowledged entries and the path at which a partial transfer stopped. A lost reply can leave one additional acknowledged-on-retry entry on disk. On a partial transfer the host keeps the files it published. There is no automatic recursive deletion.
 
 A final pass rechecks the local tree and every remote directory and file. Restarting the host or allowing its ten-minute receipts to expire ends the resume window. Choose a fresh destination or inspect previously published data. This command selects one exact destination without automatic sibling renaming. It accepts 120 entries including the root, up to 30 nested local levels and 32 levels at the destination, 50 MiB per file and 512 MiB total. Hidden files, links, special files, protected paths and multiple-link files are refused before uploading. On Windows the protected Ruca profile and the destination must be on the same volume. Mobile pairings cannot upload folders.
+
+GitLab MR 토론을 해결하거나 다시 열려면 호스트에서 등록된 주 체크아웃에 `--resolve-gitlab-discussions PROJECT`를 부여합니다. 같은 계정의 GitLab.com 및 자체 호스팅 GitLab에서 다음과 같이 사용합니다.
+
+```sh
+ruca-remote --environment my-ssh gitlab-resolve-mr-discussion --repo PROJECT --iid 12 --discussion-id THREAD_ID --resolved true
+ruca-remote --pairing-file runtime.json gitlab-resolve-mr-discussion --repo PROJECT --iid 12 --discussion-id THREAD_ID --resolved false
+```
+
+이 권한은 데스크톱 자격으로만 사용할 수 있으며 댓글 본문을 반환하지 않습니다. 소유자 CLI의 `ruca gitlab --worktree PROJECT mr resolve 12 THREAD_ID`는 확인한 토론 객체를 반환합니다. 다시 열 때는 `--unresolve`를 붙입니다. GitLab이 보고한 프로젝트·MR·HEAD와 토론의 노트 식별자 및 해결 상태를 확인합니다. 이미 원하는 상태면 쓰기를 생략하고, 쓰기 응답이 끊겨도 읽기로 상태를 확인합니다. GitLab API는 토론 변경과 MR HEAD 확인을 하나의 원자적 연산으로 묶는 기능을 제공하지 않습니다. 동시에 GitLab에서 수정한 경우 최신 상태를 다시 읽어야 합니다. [GitLab Discussions API](https://docs.gitlab.com/api/discussions/#resolve-a-merge-request-thread)

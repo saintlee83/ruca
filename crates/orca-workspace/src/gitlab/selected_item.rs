@@ -1,5 +1,6 @@
 //! Project-bound GitLab work item cards and details.
 mod details;
+mod resolution;
 use super::{GitLab, Method, Resource, ReviewStackApi, Value, json};
 use crate::{Project, Store, invalid};
 pub use details::Options;

@@ -558,6 +558,13 @@ pub enum RuntimeRequest {
         draft: bool,
         use_template: bool,
     },
+    GitlabResolveMrDiscussion {
+        repo: String,
+        reference: Option<Value>,
+        iid: u64,
+        discussion_id: String,
+        resolved: bool,
+    },
     GitlabWorkItemDetails {
         repo: String,
         reference: Option<Value>,
@@ -1120,6 +1127,7 @@ impl RuntimeRequest {
                 Self::CleanupPreview { .. }
                     | Self::CleanupScan(_)
                     | Self::GithubPrCheckDetails { .. }
+                    | Self::GitlabResolveMrDiscussion { .. }
                     | Self::GitlabWorkItemDetails { .. }
                     | Self::GitlabWorkItemByPath { .. }
                     | Self::GithubPrChecks { .. }
@@ -1673,6 +1681,18 @@ impl RuntimeRequest {
                 }
                 ("github.prMergeQueueStatus", Some(p))
             }
+            Self::GitlabResolveMrDiscussion {
+                repo,
+                reference,
+                iid,
+                discussion_id,
+                resolved,
+            } => (
+                "gitlab.resolveMRDiscussion",
+                Some(
+                    serde_json::json!({"repo":repo,"projectRef":reference,"iid":iid,"discussionId":discussion_id,"resolved":resolved}),
+                ),
+            ),
             Self::GitlabWorkItemDetails {
                 repo,
                 reference,

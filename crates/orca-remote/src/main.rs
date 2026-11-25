@@ -936,6 +936,21 @@ enum Action {
         #[arg(long)]
         pr_repo: Option<String>,
     },
+    /// Resolve or reopen a discussion on one approved GitLab merge request.
+    GitlabResolveMrDiscussion {
+        #[arg(long)]
+        repo: String,
+        #[arg(long, requires = "path")]
+        host: Option<String>,
+        #[arg(long, requires = "host")]
+        path: Option<String>,
+        #[arg(long,value_parser=clap::value_parser!(u64).range(1..=9_007_199_254_740_991))]
+        iid: u64,
+        #[arg(long)]
+        discussion_id: String,
+        #[arg(long,action=clap::ArgAction::Set)]
+        resolved: bool,
+    },
     /// Read a selected GitLab issue or MR with its discussions and optional review details.
     GitlabWorkItemDetails {
         #[arg(long)]
@@ -2456,6 +2471,22 @@ async fn run(cli: Cli) -> Result<bool> {
             number: pr_number,
             sha: head_sha,
             pr_repo: github_target(pr_repo.as_deref())?,
+        },
+        Action::GitlabResolveMrDiscussion {
+            repo,
+            host,
+            path,
+            iid,
+            discussion_id,
+            resolved,
+        } => RuntimeRequest::GitlabResolveMrDiscussion {
+            repo,
+            reference: host
+                .zip(path)
+                .map(|(host, path)| serde_json::json!({"host":host,"path":path})),
+            iid,
+            discussion_id,
+            resolved,
         },
         Action::GitlabWorkItemDetails {
             repo,
