@@ -149,6 +149,8 @@ struct Catalog {
     accounts: BTreeMap<accounts::Service, accounts::Accounts>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     linear_grant_ids: BTreeMap<String, uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gitlab_quota_grant: Option<uuid::Uuid>,
 }
 
 impl Catalog {

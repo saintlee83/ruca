@@ -3,6 +3,7 @@ mod attachment;
 mod field_updates;
 mod instance;
 mod manage;
+pub mod quota;
 pub mod selected_item;
 mod stack_api;
 pub use instance::instance_origin;

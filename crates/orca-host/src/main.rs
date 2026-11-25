@@ -296,6 +296,9 @@ struct Args {
     /// Allow runtime clients to list issue types for this registered repository and GitHub account.
     #[arg(long, value_name = "PROJECT")]
     share_github_issue_types: Vec<PathBuf>,
+    /// Share only the account-wide REST quota of this selected GitLab profile account.
+    #[arg(long, value_name = "ACCOUNT")]
+    share_gitlab_rate_limit: Option<String>,
     /// Read issue and MR cards for one selected GitLab project and account.
     #[arg(long, value_name = "PROJECT")]
     share_gitlab_work_items: Vec<PathBuf>,
@@ -649,6 +652,7 @@ struct Host {
     github_check_details: repo_settings::github::CheckGrants,
     github_accounts: repo_settings::github_accounts::Accounts,
     github_login: repo_settings::github_login::Projects,
+    gitlab_quota: Option<orca_workspace::gitlab::quota::Grant>,
     gitlab_items: repo_settings::gitlab_items::Projects,
     gitlab_item_details: repo_settings::gitlab_items::Projects,
     gitlab_discussions: repo_settings::gitlab_items::Projects,
@@ -1713,6 +1717,29 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         worker.hosted_branches.invalidate_project(&params)
                     });
                 }
+                if method == "gitlab.rateLimit" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    let grant = worker.gitlab_quota.as_ref().ok_or(shares::DENIED)?;
+                    #[derive(serde::Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Query {
+                        host: Option<String>,
+                        #[serde(default)]
+                        force: bool,
+                    }
+                    let q: Query = serde_json::from_value(params)
+                        .map_err(|_| ("invalid_params", "Invalid GitLab quota options"))?;
+                    return grant
+                        .read(&worker.store, q.host.as_deref(), q.force)
+                        .map_err(|e| match e.kind() {
+                            std::io::ErrorKind::WouldBlock => {
+                                ("gitlab_busy", "A GitLab quota read is in progress")
+                            }
+                            _ => shares::DENIED,
+                        });
+                }
                 if method == "gitlab.updateMR" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -2707,6 +2734,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     if result["deviceScope"] == "runtime" {
                         let caps = result["capabilities"].as_array_mut().unwrap();
+                        if worker.gitlab_quota.is_some() {
+                            caps.push(json!("gitlab.rateLimit.v1"));
+                        }
                         if worker.share_activity_stats {
                             caps.push(json!("stats.summary.v1"));
                         }
@@ -3481,6 +3511,12 @@ async fn serve_host(
         &args.share_github_issue_types,
         credentials,
     )?;
+    let gitlab_quota = args
+        .share_gitlab_rate_limit
+        .as_deref()
+        .map(|name| orca_workspace::gitlab::quota::Grant::open(&store, name))
+        .transpose()
+        .context("Select the named GitLab profile account to share its quota")?;
     let gitlab_issue_list = repo_settings::gitlab_items::Projects::open(
         &store,
         &args.share_gitlab_issue_list,
@@ -3795,6 +3831,7 @@ async fn serve_host(
         hosted_branch_ttl: args.hosted_review_branch_cache_seconds,
         github_issue_types,
         gitlab_items,
+        gitlab_quota,
         gitlab_item_details,
         gitlab_discussions,
         gitlab_merges,

@@ -202,6 +202,12 @@ impl Store {
             {
                 c.linear_grant_ids.remove(name);
             }
+            if service == Service::Gitlab
+                && accounts.selected.as_deref() == Some(name)
+                && accounts.names.get(name) != Some(&refs)
+            {
+                c.gitlab_quota_grant = None;
+            }
             if let Some(login) = &refs.github_login {
                 if accounts.selected.as_deref() == Some(name) {
                     return Err(invalid(
@@ -271,6 +277,10 @@ impl Store {
                 return Err(invalid(
                     "The GitHub account definition changed during selection",
                 ));
+            }
+            if service == Service::Gitlab && repo.is_none() && accounts.selected.as_deref() != name
+            {
+                c.gitlab_quota_grant = None;
             }
             if let Some(repo) = repo {
                 let project = &c.projects[project_index(&c.projects, repo)?];

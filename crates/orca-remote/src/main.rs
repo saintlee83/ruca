@@ -1130,6 +1130,13 @@ enum Action {
         #[arg(long)]
         head_sha: String,
     },
+    /// Read the REST quota of the explicitly shared GitLab account.
+    GitlabRateLimit {
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
     /// List the names of labels in an approved GitLab project.
     GitlabListLabels {
         #[arg(long)]
@@ -2906,6 +2913,7 @@ async fn run(cli: Cli) -> Result<bool> {
             },
             pairing_stdin,
         )?,
+        Action::GitlabRateLimit { host, force } => RuntimeRequest::GitlabRateLimit { host, force },
         Action::GitlabListLabels { repo } => RuntimeRequest::GitlabListLabels(repo),
         Action::GitlabListAssignableUsers { repo } => {
             RuntimeRequest::GitlabListAssignableUsers(repo)

@@ -289,7 +289,7 @@ impl GitLab {
     pub fn members(&self, page: Page) -> io::Result<Value> {
         self.page(self.url(&["members", "all"]), page)
     }
-    fn account_url(&self, resource: &str) -> Url {
+    pub(super) fn account_url(&self, resource: &str) -> Url {
         let mut url = self.base.clone();
         url.path_segments_mut().unwrap().pop().pop().push(resource);
         url
@@ -326,13 +326,7 @@ impl GitLab {
     /// The quota belongs to the selected account's instance and can be read outside a Git repository.
     pub fn account_rate_limit(path: &Path, host: Option<&str>) -> io::Result<Value> {
         let (instance, token) = super::instance::credentials(path, host)?;
-        let mut request = api::client()?
-            .get(instance.join("api/v4/user").map_err(io::Error::other)?)
-            .header(ACCEPT, "application/json");
-        if let Some(token) = token {
-            request = request.header("PRIVATE-TOKEN", token);
-        }
-        let response = request.send().map_err(io::Error::other)?;
+        let response = super::quota::request(&instance, token.as_ref())?;
         Self::quota_snapshot(&instance, response)
     }
 

@@ -64,9 +64,12 @@ enum Action {
     },
     /// Read the current rate limit from the account selected for this worktree.
     RateLimit {
-        /// Request a fresh snapshot. This CLI always queries GitLab directly.
+        /// Request a fresh snapshot. Each standalone CLI invocation starts with an empty cache.
         #[arg(long)]
         force: bool,
+        /// Return the original GitLab quota result, with reset time in Unix seconds.
+        #[arg(long)]
+        receipt: bool,
     },
     #[command(subcommand)]
     Job(Job),
@@ -384,7 +387,7 @@ impl Gitlab {
                 [serde_json::to_string_pretty(&data)?],
             );
         }
-        if matches!(self.action, Action::RateLimit { .. }) {
+        if let Action::RateLimit { receipt, .. } = self.action {
             if self.project_ref.is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -392,8 +395,12 @@ impl Gitlab {
                 ));
             }
             if matches!(self.worktree.to_str(), Some("active" | "current")) {
-                let data =
-                    GitLab::account_rate_limit(&std::env::current_dir()?, self.host.as_deref())?;
+                let cwd = std::env::current_dir()?;
+                let data = if receipt {
+                    GitLab::account_quota_receipt(&cwd, self.host.as_deref())?
+                } else {
+                    GitLab::account_rate_limit(&cwd, self.host.as_deref())?
+                };
                 return super::print(
                     as_json,
                     "rateLimit",
@@ -550,7 +557,14 @@ impl Gitlab {
                 )?,
             ),
             Action::TestConnection => ("connection", api.test_connection()?),
-            Action::RateLimit { .. } => ("rateLimit", api.rate_limit()?),
+            Action::RateLimit { receipt, .. } => (
+                "rateLimit",
+                if receipt {
+                    api.quota_receipt(self.host.as_deref())
+                } else {
+                    api.rate_limit()?
+                },
+            ),
             Action::Job(Job::Trace { id }) => ("jobTrace", api.job_trace(id)?),
             Action::Job(Job::Retry { id, pipeline }) => ("job", api.retry_job(id, pipeline)?),
             Action::Issue(Issue::Edit {

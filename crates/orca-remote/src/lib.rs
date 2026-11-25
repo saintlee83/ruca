@@ -764,6 +764,10 @@ pub enum RuntimeRequest {
         reference: Option<Value>,
         body: String,
     },
+    GitlabRateLimit {
+        host: Option<String>,
+        force: bool,
+    },
     GitlabListLabels(String),
     GitlabListAssignableUsers(String),
     GitlabUpdateMr {
@@ -1369,6 +1373,7 @@ impl RuntimeRequest {
                 | Self::GitlabListMrs { .. }
                 | Self::GitlabListWorkItems { .. }
                 | Self::GitlabAddComment { .. }
+                | Self::GitlabRateLimit { .. }
                 | Self::GitlabListLabels(..)
                 | Self::GitlabListAssignableUsers(..)
                 | Self::RepoGithubLogin { .. }
@@ -2115,6 +2120,10 @@ impl RuntimeRequest {
                 p[field] = iid.into();
                 (method, Some(p))
             }
+            Self::GitlabRateLimit { host, force } => (
+                "gitlab.rateLimit",
+                Some(serde_json::json!({"host":host,"force":force})),
+            ),
             Self::GitlabListLabels(repo) => {
                 ("gitlab.listLabels", Some(serde_json::json!({"repo":repo})))
             }
