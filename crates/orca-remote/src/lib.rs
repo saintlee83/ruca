@@ -708,6 +708,11 @@ pub enum RuntimeRequest {
         worktree: String,
         operation: GitOperation,
     },
+    RepoAdd {
+        path: String,
+        folder: bool,
+        display_name: Option<String>,
+    },
     RepoSetupScriptImports {
         selector: String,
     },
@@ -1835,6 +1840,18 @@ impl RuntimeRequest {
             Self::SshTargetSummaries => ("ssh.listTargetSummaries", None),
             Self::DefaultCreateParent => ("repo.defaultCreateParent", None),
             Self::GitAvailable => ("repo.gitAvailable", None),
+            Self::RepoAdd {
+                path,
+                folder,
+                display_name,
+            } => {
+                let mut params =
+                    serde_json::json!({"path":path, "kind":if folder {"folder"} else {"git"}});
+                if let Some(name) = display_name {
+                    params["displayName"] = name.into();
+                }
+                ("repo.add", Some(params))
+            }
             Self::RepoSetupScriptImports { selector } => (
                 "repo.setupScriptImports",
                 Some(serde_json::json!({"repo":selector})),
@@ -2889,6 +2906,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             }
         }
         let approval = match &request {
+            RuntimeRequest::RepoAdd { .. } => Some((
+                orca_transport::catalog::APPROVED_REPO_ADD,
+                "Destination did not advertise operator-approved project registration",
+            )),
             RuntimeRequest::RepoHookSource { .. } => Some((
                 orca_transport::catalog::SOURCE_HOOKS,
                 "Host did not advertise read-only local revision hook inspection",

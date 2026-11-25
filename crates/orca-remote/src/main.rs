@@ -975,6 +975,14 @@ enum Action {
         #[arg(long)]
         known_head: Option<String>,
     },
+    /// Register the exact existing project approved on the destination runtime.
+    RepoAdd {
+        path: String,
+        #[arg(long, default_value="git", value_parser=["git","folder"])]
+        kind: String,
+        #[arg(long)]
+        display_name: Option<String>,
+    },
     /// Read setup and archive candidates from an explicitly shared project.
     RepoSetupScriptImports {
         #[arg(long)]
@@ -2857,6 +2865,15 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::SshRemovedTargetLabels => RuntimeRequest::SshRemovedTargetLabels,
         Action::DefaultCreateParent => RuntimeRequest::DefaultCreateParent,
         Action::GitAvailable => RuntimeRequest::GitAvailable,
+        Action::RepoAdd {
+            path,
+            kind,
+            display_name,
+        } => RuntimeRequest::RepoAdd {
+            path,
+            folder: kind == "folder",
+            display_name,
+        },
         Action::RepoSetupScriptImports { repo } => {
             RuntimeRequest::RepoSetupScriptImports { selector: repo }
         }

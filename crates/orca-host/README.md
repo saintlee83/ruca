@@ -11,6 +11,21 @@ ruca-host --listen 127.0.0.1:47329 --identity-file host.db \
 
 Choose a specific reachable LAN IP instead of loopback to pair a phone. Copy the mobile invite into the app or give the runtime link to the desktop or `ruca-remote`. Access files are created exclusively. Use a directory accessible only to the host account. On Windows the files inherit directory ACLs.
 
+### Register a project on the destination host
+
+On the computer that owns the existing directory, grant the desktop credential one exact path and kind at host startup. A primary checkout uses `git`. A plain directory uses `folder`.
+
+```sh
+ruca-host --identity-file host.db --pairing-file runtime.link \
+  --allow-add-repo git /srv/projects/tools --allow-add-repo folder /srv/notes
+ruca-remote --environment buildbox repo-add /srv/projects/tools --display-name Tools
+ruca-remote --environment buildbox repo-add /srv/notes --kind folder
+```
+
+A saved SSH environment authenticates the SSH server and paired runtime before sending `repo.add`. A direct runtime uses `--pairing-file`. The destination alone persists the registration. Identical retries and reconnections return its original ID and display name. Removing or replacing the registration or its directory invalidates the running grant. Restart the destination host with the selected grant to approve the replacement. For local owner registration use `ruca repo add --path PATH`.
+
+The upstream compatibility call `repo.addRemote` on an intermediate server returns `runtime_error` with guidance to connect to the target. The active registration call accepts a canonical absolute primary checkout or plain directory, up to eight exact destinations, an optional display name of up to 128 characters, and defaults to Git. Linked checkouts, symlink paths, overlapping registered projects, mobile credentials, the host profile and directories enclosing pairing credentials are outside this approval.
+
 Add `--share-folder /registered/plain/folder` for each local folder whose saved name, notes, group, ordering, flags and current directory status a paired desktop credential may read. Archived or missing folders keep their saved catalog rows. This grant follows the registered pathname. Dereferencing links and reading folder contents require separate operations. The owner can inspect the same rows with `ruca folder list --json`.
 
 To let runtime pairings change a folder's saved metadata, start the host with `--edit-folder /registered/plain/folder` for that folder. This grant also permits its catalog and path-status reads. A folder shared with `--share-folder` by itself remains read-only. Use the saved ID from `ruca-remote folder-workspaces`.

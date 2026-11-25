@@ -135,6 +135,9 @@ struct Args {
     /// Permit runtime pairings to forget this exact plain-folder registration. May be repeated.
     #[arg(long, value_name = "PATH")]
     allow_remove_folder: Vec<PathBuf>,
+    /// Allow a runtime desktop to register this existing primary checkout or plain folder on this host.
+    #[arg(long, num_args=2, value_names=["KIND","ABSOLUTE_PATH"], action=clap::ArgAction::Append)]
+    allow_add_repo: Vec<String>,
     /// Permit runtime pairings to register this existing plain directory in this project group.
     #[arg(long, num_args = 2, value_names = ["GROUP_ID","EXISTING_PATH"], allow_hyphen_values=true, action = clap::ArgAction::Append)]
     allow_create_folder: Vec<String>,
@@ -679,6 +682,7 @@ struct Host {
     ssh_additions: ssh_targets::add::Additions,
     ssh_moves: ssh_targets::move_address::Moves,
     project_groups: project_groups::Groups,
+    repo_add: files::nested_projects::registration::Destinations,
     nested_projects: files::nested_projects::Grants,
     repo_settings: repo_settings::Grants,
     repo_hooks: repo_settings::Grants,
@@ -2760,6 +2764,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 {
                     return Err(shares::DENIED);
                 }
+                if matches!(method.as_str(), "repo.add" | "repo.addRemote") {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return if method == "repo.add" {
+                        worker.repo_add.add(&worker.store, params)
+                    } else {
+                        files::nested_projects::registration::unserved(params)
+                    };
+                }
                 if matches!(
                     method.as_str(),
                     "folderWorkspace.list"
@@ -3253,6 +3267,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("files.watch.v1"));
                     }
+                    if worker.repo_add.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::APPROVED_REPO_ADD));
+                    }
                     if worker.folders.can_create() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -3635,6 +3655,11 @@ async fn serve_with_token(
     let credentials = credentials.as_slice();
     let cleanup =
         git_inspection::cleanup::Grants::open(&store, &args.share_cleanup_worktree, credentials)?;
+    let repo_add = files::nested_projects::registration::Destinations::open(
+        &store,
+        &args.allow_add_repo,
+        credentials,
+    )?;
     let folders = folders::Grants::open(
         &store,
         args.share_folder,
@@ -4108,6 +4133,7 @@ async fn serve_with_token(
         folders,
         repo_settings,
         project_groups,
+        repo_add,
         nested_projects,
         repo_hooks,
         hook_sources,

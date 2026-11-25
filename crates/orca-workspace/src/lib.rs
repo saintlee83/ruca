@@ -41,6 +41,7 @@ mod provision;
 pub use provision::CloneTargetCheck;
 pub mod references;
 pub mod repo_hooks;
+pub mod repo_registration;
 pub mod repo_settings;
 pub mod retired_names;
 mod setup_imports;

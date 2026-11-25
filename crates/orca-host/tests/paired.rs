@@ -1473,6 +1473,8 @@ mod nested_projects;
 mod peer;
 #[path = "paired/project_groups.rs"]
 mod project_groups;
+#[path = "paired/repo_add.rs"]
+mod repo_add;
 
 #[tokio::test]
 async fn local_branch_switch_keeps_device_and_other_target_kinds_outside_the_grant() -> Result<()> {

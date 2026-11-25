@@ -93,6 +93,12 @@ fn layout(admin: &Dir, private: &[Handle]) -> Result<(), Fault> {
     safe(&open_dir(admin, "refs")?, private)?;
     Ok(())
 }
+pub(super) fn primary_marker(dir: &Dir, private: &[Handle]) -> Result<Handle, Fault> {
+    let admin = open_dir(dir, ".git")?;
+    safe(&admin, private)?;
+    layout(&admin, private)?;
+    files::pin_directory(&admin)
+}
 fn clean(root: &Path, base: &Path, raw: &str) -> Option<PathBuf> {
     let raw = Path::new(raw);
     let mut rel = if raw.is_absolute() {
