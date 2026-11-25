@@ -181,18 +181,23 @@ impl GitLab {
             .as_u64()
             .filter(|n| *n > 0)
             .ok_or_else(|| invalid("Missing GitLab item identity"))?;
-        let url = format!(
-            "{}/{}/-/{}/{iid}",
+        let project_url = format!(
+            "{}/{}/-/",
             self.instance.as_str().trim_end_matches('/'),
-            self.project,
-            r.segment()
+            self.project
         );
+        let actual_url = v["web_url"].as_str().unwrap_or("").trim_end_matches('/');
+        let url = if r == Resource::Issue
+            && actual_url.eq_ignore_ascii_case(&format!("{project_url}work_items/{iid}"))
+        {
+            format!("{project_url}work_items/{iid}")
+        } else {
+            format!("{project_url}{}/{iid}", r.segment())
+        };
         if v["iid"] != iid
             || v["project_id"] != id
             || r == Resource::MergeRequest && v["target_project_id"] != id
-            || v["web_url"]
-                .as_str()
-                .is_none_or(|s| !s.trim_end_matches('/').eq_ignore_ascii_case(&url))
+            || !actual_url.eq_ignore_ascii_case(&url)
         {
             return Err(invalid("GitLab returned an unrelated work item"));
         }

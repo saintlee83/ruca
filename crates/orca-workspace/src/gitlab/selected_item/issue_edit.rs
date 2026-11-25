@@ -225,6 +225,51 @@ impl GitLab {
 mod tests {
     use super::*;
     #[test]
+    fn scoped_issue_assignment_requires_the_numeric_target_and_a_verified_command_result() {
+        use crate::{api, github::service_test::serve};
+        let project = json!({"id":41,"path_with_namespace":"group/repo"}).to_string();
+        let initial = json!({"id":99,"iid":4,"project_id":41,"state":"opened","web_url":"https://gitlab.com/group/repo/-/work_items/4","title":"issue","updated_at":"2026-11-25T00:10:20Z","assignees":[{"id":5,"username":"owner"}]});
+        let mut after = initial.clone();
+        after["assignees"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":7,"username":"kim"}));
+        let inputs = IssueUpdate {
+            add_assignees: vec!["@Kim".into()],
+            ..Default::default()
+        };
+        let (answer, requests) = serve(
+            vec![
+                (200, project.clone()),
+                (200, initial.to_string()),
+                (
+                    200,
+                    json!([{"id":7,"username":"kim","state":"active"}]).to_string(),
+                ),
+                (200, project.clone()),
+                (200, initial.to_string()),
+                (202, "{}".into()),
+                (200, project),
+                (200, after.to_string()),
+            ],
+            |origin| {
+                let gitlab = GitLab {
+                    instance: crate::gitlab::instance_origin("gitlab.com").unwrap(),
+                    client: api::client().unwrap(),
+                    project: "group/repo".into(),
+                    base: reqwest::Url::parse(&format!("{origin}/api/v4/projects/41")).unwrap(),
+                    token: Some(reqwest::header::HeaderValue::from_static("fixture")),
+                };
+                gitlab.edit_selected_issue(41, 4, &inputs, || Ok(()))
+            },
+        );
+        assert_eq!(answer.unwrap(), after);
+        let writes: Vec<_> = requests.iter().filter(|r| r.method != "GET").collect();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].target, "/api/v4/projects/41/issues/4/notes");
+        assert_eq!(writes[0].payload, json!({"body":"/assign @kim"}));
+    }
+    #[test]
     fn issue_edit_sends_only_requested_deltas_and_accepts_a_cleared_description() {
         let row =
             json!({"title":"제목","state":"opened","description":null,"labels":["keep","old"]});
