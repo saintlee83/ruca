@@ -25,7 +25,7 @@ PAGES = [
 ]
 ASSETS = (
     "Cargo.toml", "LICENSE", ".cargo/config.toml", "packaging/smoke-backend.py", "crates/ruca-desktop/assets/Geist-OFL.txt",
-    "crates/ruca-desktop/assets/Geist.ttf", "docs/guide.css", "packaging/ruca.svg",
+    "crates/ruca-desktop/assets/Geist.ttf", "docs/guide.css", "packaging/ruca-logo.png",
     *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / ".github/workflows").glob("*.yml")),
 )
 
@@ -74,16 +74,13 @@ def main():
             nav = scratch / "navigation.html"
             nav.write_text(
                 f'<nav><a href="{escape(home)}/index.html">ruca</a>'
-                f'<a href="{escape(home)}/BUILD.html">빌드 가이드</a></nav>', encoding="utf-8"
+                f'<a href="{escape(home)}/BUILD.html">Build guide</a></nav>', encoding="utf-8"
             )
             subprocess.run([
                 "rustdoc", "--edition", "2024", "--markdown-no-toc", "--markdown-css",
                 f"{home}/docs/guide.css", "--html-before-content", str(nav),
                 str(input_file), "-o", str(dest.parent),
             ], check=True)
-            if re.search(r"[가-힣]", markdown):
-                html = dest.read_text(encoding="utf-8")
-                dest.write_text(html.replace('<html lang="en">', '<html lang="ko">', 1), encoding="utf-8")
     dist = target / "dist"
     dist.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dist) as temp:

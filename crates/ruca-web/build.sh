@@ -33,4 +33,5 @@ emcc "$target/wasm32-unknown-emscripten/release/libruca_web.a" --no-entry -O2 \
 cp "$root/LICENSE" "$output/LICENSE"
 cp "$here/static/"* "$output/"
 cp "$root/crates/ruca-desktop/assets/Geist.ttf" "$root/crates/ruca-desktop/assets/Geist-OFL.txt" "$output/"
+cp "$root/crates/ruca-desktop/assets/ruca.png" "$output/"
 python3 "$here/archive.py" "$output"
