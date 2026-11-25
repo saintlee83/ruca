@@ -884,6 +884,7 @@ async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
         && !host.folders.can_edit()
         && !host.worktree_annotations.enabled()
         && !host.worktree_order.enabled()
+        && !host.linear_views.can_post_comments()
     {
         SMALL_FRAME
     } else {
