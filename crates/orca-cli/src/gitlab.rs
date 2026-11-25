@@ -67,6 +67,16 @@ enum Action {
 }
 #[derive(Subcommand)]
 enum WorkItem {
+    /// Read a selected GitLab issue or MR, including its discussion and review metadata.
+    Details {
+        #[arg(long,value_parser=["issue","mr"])]
+        kind: String,
+        iid: u64,
+        #[arg(long)]
+        skip_review_details: bool,
+        #[arg(long,action=clap::ArgAction::Set)]
+        mark_viewer_comments: Option<bool>,
+    },
     /// Read the card identified by a GitLab host, project path and local IID.
     ByPath {
         #[arg(long)]
@@ -372,6 +382,27 @@ impl Gitlab {
             ),
             Action::Members(p) => ("members", api.members(p.into())?),
             Action::Todos { done, page } => ("todos", api.todos(done, page.into())?),
+            Action::WorkItem(WorkItem::Details {
+                kind,
+                iid,
+                skip_review_details,
+                mark_viewer_comments,
+            }) => (
+                "workItem",
+                api.owner_details(
+                    if kind == "issue" {
+                        Resource::Issue
+                    } else {
+                        Resource::MergeRequest
+                    },
+                    iid,
+                    orca_workspace::gitlab::selected_item::Options {
+                        include_review_details: !skip_review_details,
+                        mark_viewer_comments: mark_viewer_comments
+                            .unwrap_or(kind == "issue" || !skip_review_details),
+                    },
+                )?,
+            ),
             Action::WorkItem(WorkItem::ByPath {
                 host,
                 path,

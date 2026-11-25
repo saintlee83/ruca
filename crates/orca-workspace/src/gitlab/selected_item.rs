@@ -1,6 +1,8 @@
 //! Project-bound GitLab work item cards and details.
+mod details;
 use super::{GitLab, Method, Resource, ReviewStackApi, Value, json};
 use crate::{Project, Store, invalid};
+pub use details::Options;
 use std::io;
 
 pub struct Binding(ReviewStackApi);
@@ -23,6 +25,15 @@ impl Binding {
     pub fn matches(&self, host: &str, path: &str) -> bool {
         self.0.api.matches_item_project(host, path)
     }
+    pub fn details(&self, id: u64, r: Resource, iid: u64, o: Options) -> io::Result<Value> {
+        self.0.api.item_details(
+            id,
+            r,
+            iid,
+            o,
+            std::time::Instant::now() + std::time::Duration::from_secs(85),
+        )
+    }
     pub fn query(&self, id: u64, r: Resource, iid: u64) -> io::Result<Value> {
         self.0.api.selected_card(id, r, iid)
     }
@@ -36,6 +47,21 @@ impl GitLab {
     pub fn matches_item_project(&self, host: &str, path: &str) -> bool {
         crate::api::https_authority(host).is_ok_and(|v| v.origin() == self.instance.origin())
             && path.eq_ignore_ascii_case(&self.project)
+    }
+    pub fn owner_details(&mut self, r: Resource, iid: u64, o: Options) -> io::Result<Value> {
+        let id = self.project_id()?;
+        self.base
+            .path_segments_mut()
+            .unwrap()
+            .pop()
+            .push(&id.to_string());
+        self.item_details(
+            id,
+            r,
+            iid,
+            o,
+            std::time::Instant::now() + std::time::Duration::from_secs(85),
+        )
     }
     pub fn owner_card(
         &mut self,
