@@ -321,13 +321,17 @@ mod tests {
 
     #[test]
     fn background_squash_polls_the_numeric_target_and_never_resends_the_put() {
-        run_merge_case(false);
+        run_merge_case(false, false);
     }
     #[test]
     fn a_provider_head_conflict_is_never_overridden_or_retried() {
-        run_merge_case(true);
+        run_merge_case(true, false);
     }
-    fn run_merge_case(conflict: bool) {
+    #[test]
+    fn fork_squash_pins_the_source_before_submission_and_after_merge() {
+        run_merge_case(false, true);
+    }
+    fn run_merge_case(conflict: bool, fork: bool) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let until = Instant::now() + Duration::from_secs(15);
@@ -342,8 +346,38 @@ mod tests {
         };
         let head = "c".repeat(40);
         let paths = std::thread::scope(|scope| {
-            let worker = scope.spawn(|| serve(listener, &head, until, conflict));
-            let result = api.merge("!7", &head, true);
+            let worker = scope.spawn(|| serve(listener, &head, until, conflict, fork));
+            let result = if fork {
+                let id = api.project_id().unwrap();
+                let mut pinned = api.clone();
+                pinned
+                    .base
+                    .path_segments_mut()
+                    .unwrap()
+                    .pop()
+                    .push(&id.to_string());
+                let checked = std::cell::Cell::new(0);
+                let verify = |id, name: &str, actual: &str| {
+                    assert_eq!((id, name, actual), (117, "feature", head.as_str()));
+                    checked.set(checked.get() + 1);
+                    Ok(())
+                };
+                let result = pinned.confirm_merge(
+                    id,
+                    7,
+                    Merge {
+                        method: MergeMethod::Squash,
+                        expected: Some(&head),
+                        verify_fork: Some(&verify),
+                    },
+                    || Ok(()),
+                    || {},
+                );
+                assert_eq!(checked.get(), 3);
+                result
+            } else {
+                api.merge("!7", &head, true)
+            };
             if conflict {
                 assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
             } else {
@@ -354,7 +388,13 @@ mod tests {
         assert_eq!(paths.iter().filter(|m| *m == "PUT").count(), 1);
     }
 
-    fn serve(listener: TcpListener, head: &str, until: Instant, conflict: bool) -> Vec<String> {
+    fn serve(
+        listener: TcpListener,
+        head: &str,
+        until: Instant,
+        conflict: bool,
+        fork: bool,
+    ) -> Vec<String> {
         let mut records = Vec::new();
         // Resolve the project, preflight twice, submit once and then poll the queued job.
         let requests = if conflict { 6 } else { 10 };
@@ -393,13 +433,17 @@ mod tests {
                 "source_branch":"feature", "target_branch":"main", "sha":head, "title":"Review",
                 "web_url":"https://gitlab.com/team/repo/-/merge_requests/7", "state":"opened"
             });
+            let mut expected = json!({"sha":head, "squash":true});
+            if fork {
+                row["source_project_id"] = 117.into();
+                row["should_remove_source_branch"] = false.into();
+                row["force_remove_source_branch"] = false.into();
+                expected["should_remove_source_branch"] = false.into();
+            }
             let mut status = "200 OK";
             if words[0] == "PUT" {
                 assert_eq!(words[1], "/api/v4/projects/19/merge_requests/7/merge");
-                assert_eq!(
-                    serde_json::from_slice::<Value>(&body).unwrap(),
-                    json!({"sha":head, "squash":true})
-                );
+                assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
                 if conflict {
                     status = "409 Conflict";
                 }
