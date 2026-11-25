@@ -3133,6 +3133,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if !worker.binary_files.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
                             json!("files.readChunk.v1"),
+                            json!("files.readPreview"),
                             json!("files.readDocPreview"),
                             json!("files.readChatImage"),
                         ]);

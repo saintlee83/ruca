@@ -1359,6 +1359,7 @@ pub enum FileOperation {
     Format {
         content: String,
     },
+    ReadPreview,
     ReadChatImage,
     DocPreview {
         entry: String,
@@ -2667,6 +2668,7 @@ impl RuntimeRequest {
                         params["length"] = length.into();
                         "files.readChunk"
                     }
+                    FileOperation::ReadPreview => "files.readPreview",
                     FileOperation::ReadChatImage => {
                         params = serde_json::json!({"worktree":worktree,"path":relative_path});
                         "files.readChatImage"

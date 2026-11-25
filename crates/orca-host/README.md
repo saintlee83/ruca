@@ -766,9 +766,12 @@ A runtime pairing can search a registered, active worktree shared with `--share-
 | `files.searchPaths` | `search-paths --worktree ROOT README --limit 8` |
 | `files.search` | `search-files --worktree ROOT needle --whole-word --include '*.rs' --max-results 50` |
 | `files.readChunk` | `read-chunk --worktree ROOT --path assets/photo.png --offset 1024 --length 4096` |
+| `files.readPreview` | `read-preview --worktree ROOT --path docs/diagram.svg` |
 | `files.readChatImage` | `read-chat-image --worktree ROOT --path assets/diagram` |
 | `files.readDocPreview` | `read-doc-preview --worktree ROOT --entry docs/index.md --path docs/index.md` |
 | `files.readDocPreviewChunk` | `read-doc-preview-chunk --worktree ROOT --entry docs/index.md --implicit-root docs/assets --path docs/assets/figure.png --offset 0 --length 65536` |
+
+Explorer previews use the same `--share-binary-files WORKTREE` grant. On a direct pairing or through `--ssh HOST`, `read-preview` returns image files and PDFs as base64 with their MIME type and `isImage: true`. It preserves their original bytes. Other files up to 512 KiB return UTF-8 text with replacement characters for invalid encoding, or an empty binary result when the first 8 KiB contains a NUL byte. Oversized previews return `file_too_large`. For a large file, use `read-chunk` to read a bounded range. The response budget allows about 3 MiB of image or PDF data per preview.
 
 Range reads require a separate `ruca-host --share-binary-files WORKTREE` grant. Each `files.readChunk` response contains `contentBase64`, `bytesRead` and `eof`. Page size is 1 byte through 512 KiB. A read at or past the end returns an empty page. Both the offset and final byte position must be JavaScript-safe integers. Range reads and recursive content search reject symlinks, Windows reparse points, files with multiple hard links and special files.
 

@@ -26,7 +26,10 @@ const MAX_SAFE: u64 = (1 << 53) - 1;
 pub(crate) fn is_preview(method: &str) -> bool {
     matches!(
         method,
-        "files.readDocPreview" | "files.readDocPreviewChunk" | "files.readChatImage"
+        "files.readPreview"
+            | "files.readDocPreview"
+            | "files.readDocPreviewChunk"
+            | "files.readChatImage"
     )
 }
 
@@ -175,6 +178,13 @@ fn mime(name: &str, media: bool) -> Option<&'static str> {
         _ => return None,
     })
 }
+fn explorer_mime(name: &str) -> Option<&'static str> {
+    if Path::new(name).extension()?.eq_ignore_ascii_case("avif") {
+        return Some("image/avif");
+    }
+    mime(name, false).filter(|m| m.starts_with("image/") || *m == "application/pdf")
+}
+
 fn range(file: &File, offset: u64, len: u64) -> Result<Vec<u8>, Fault> {
     let mut file = file;
     file.seek(SeekFrom::Start(offset)).map_err(|_| UNREADABLE)?;
@@ -220,11 +230,9 @@ fn chat_image(scope: &Scope<'_>, p: &Value, request_id: &str) -> Result<Value, F
     };
     let pin = Pin::open(scope, relative, false)?;
     let name = pin.names.last().ok_or(INVALID)?;
-    let extension = Path::new(name).extension();
-    let named = match extension {
-        Some(e) if e.eq_ignore_ascii_case("avif") => Some("image/avif"),
+    let named = match Path::new(name).extension() {
         Some(_) => Some(
-            mime(name, false)
+            explorer_mime(name)
                 .filter(|m| m.starts_with("image/"))
                 .ok_or(NOT_IMAGE)?,
         ),
@@ -242,8 +250,8 @@ fn chat_image(scope: &Scope<'_>, p: &Value, request_id: &str) -> Result<Value, F
     Ok(json!({"content":STANDARD.encode(bytes),"isBinary":true,"isImage":true,"mimeType":kind}))
 }
 
-fn whole(doc: &Pin<'_>, size: u64, name: &str, request_id: &str) -> Result<Value, Fault> {
-    let kind = mime(name, false);
+fn whole(doc: &Pin<'_>, kind: Option<&str>, request_id: &str) -> Result<Value, Fault> {
+    let size = doc.version.as_ref().ok_or(UNAUTHORIZED)?.size;
     let limit = if kind.is_some() {
         binary_limit(request_id)?
     } else {
@@ -311,6 +319,19 @@ pub(super) fn read(
     if method == "files.readChatImage" {
         return chat_image(scope, p, request_id);
     }
+    if method == "files.readPreview" {
+        if p.as_object().is_none_or(|fields| fields.len() != 2) {
+            return Err(INVALID);
+        }
+        let pin = Pin::open(scope, p["relativePath"].as_str().ok_or(INVALID)?, false)?;
+        let kind = explorer_mime(pin.names.last().ok_or(INVALID)?);
+        let mut result = whole(&pin, kind, request_id)?;
+        if kind.is_some() {
+            result["isImage"] = true.into();
+        }
+        pin.validate(scope)?;
+        return Ok(result);
+    }
     let paged = method == "files.readDocPreviewChunk";
     if !p.as_object().is_some_and(|o| {
         o.keys().all(|key| {
@@ -327,12 +348,16 @@ pub(super) fn read(
         return Err(INVALID);
     }
     let doc = Document::open(scope, p)?;
-    let v = doc.target.version.as_ref().ok_or(UNAUTHORIZED)?;
     let name = doc.target.names.last().ok_or(INVALID)?;
     let reply = if paged {
-        chunk(&doc.target, v, name, p)?
+        chunk(
+            &doc.target,
+            doc.target.version.as_ref().ok_or(UNAUTHORIZED)?,
+            name,
+            p,
+        )?
     } else {
-        whole(&doc.target, v.size, name, request_id)?
+        whole(&doc.target, mime(name, false), request_id)?
     };
     doc.validate(scope)?;
     Ok(reply)

@@ -1412,6 +1412,8 @@ mod chat_image;
 #[cfg(unix)]
 #[path = "paired/directory_links.rs"]
 mod directory_links;
+#[path = "paired/explorer_preview.rs"]
+mod explorer_preview;
 
 #[path = "paired/linked_reads.rs"]
 mod linked_reads;

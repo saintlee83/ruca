@@ -1555,6 +1555,13 @@ enum Action {
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=524288))]
         length: u32,
     },
+    /// Preview text, an image or a PDF in the selected binary-shared worktree.
+    ReadPreview {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        path: String,
+    },
     /// Read a whole chat image from the selected binary-shared worktree.
     ReadChatImage {
         #[arg(long)]
@@ -3521,6 +3528,11 @@ async fn run(cli: Cli) -> Result<bool> {
             length,
         } => RuntimeRequest::File {
             operation: FileOperation::ReadChunk { offset, length },
+            worktree,
+            relative_path: path,
+        },
+        Action::ReadPreview { worktree, path } => RuntimeRequest::File {
+            operation: FileOperation::ReadPreview,
             worktree,
             relative_path: path,
         },
