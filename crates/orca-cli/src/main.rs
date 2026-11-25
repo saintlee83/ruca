@@ -188,6 +188,13 @@ enum ProfileAction {
 #[derive(Subcommand)]
 enum EnvironmentAction {
     List,
+    /// Search concrete aliases in the local OpenSSH configuration and its Include files.
+    SshConfig {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long, default_value = "")]
+        query: String,
+    },
     /// Read or change an SSH destination's display label while keeping its ID.
     Label {
         name: String,
@@ -895,6 +902,36 @@ fn run(cli: Cli) -> io::Result<i32> {
                 let to = rename.as_deref().unwrap_or(&name);
                 store.edit_environment(&name, &original, to, entry)?;
                 print(cli.json, "updated", &to, [to])?;
+            }
+            EnvironmentAction::SshConfig { config, query } => {
+                let home = dirs::home_dir()
+                    .ok_or_else(|| io::Error::other("Could not locate the home directory"))?;
+                if let Some(path) = &config
+                    && !path.metadata()?.is_file()
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Choose a regular SSH config file",
+                    ));
+                }
+                let path = config.unwrap_or_else(|| home.join(".ssh").join("config"));
+                let aliases = orca_workspace::ssh_config::hosts(&path, &home)?;
+                let targets = store.ssh_targets()?;
+                let query = query.trim().to_ascii_lowercase();
+                let mut results = Vec::new();
+                let mut names = Vec::new();
+                for host in aliases.iter().filter(|h| h.matches(&query)) {
+                    let registered: Vec<_> = targets
+                        .iter()
+                        .filter_map(|(name, (_, address))| {
+                            let (route, _, _) = orca_remote::ssh::registered_address(address)?;
+                            route.eq_ignore_ascii_case(&host.alias).then_some(name)
+                        })
+                        .collect();
+                    names.push(&host.alias);
+                    results.push(json!({"alias":host.alias,"hostname":host.hostname,"user":host.user,"port":host.port,"environments":registered}));
+                }
+                print(cli.json, "hosts", &results, names)?;
             }
             EnvironmentAction::List => {
                 let envs = store.environments()?;

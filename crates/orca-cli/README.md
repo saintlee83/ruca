@@ -702,3 +702,13 @@ GitLab 이슈·MR의 `comment` 명령에 `--receipt`를 붙이면 게시 전 프
 
 
 `ruca gitlab --worktree PROJECT issue create --title TITLE --body-file BODY`는 생성된 GitLab 이슈 전체를 반환합니다. `--receipt`를 추가하면 등록된 프로젝트, 생성자와 이슈를 확인한 뒤 원본 형식인 `{ok,number,url}`을 반환합니다. 페어링으로 생성할 때는 `ruca-remote gitlab-create-issue`가 표준 오류에 표시한 UUID를 기록하세요. 같은 요청을 다시 보낼 때만 `--request-id UUID`를 사용합니다.
+
+### OpenSSH 설정에서 접속 이름 찾기
+
+`ruca environment ssh-config`는 로컬 OpenSSH 설정과 Include 파일에서 접속에 쓸 수 있는 Host 이름을 나열합니다. `--query`는 이름·명시한 HostName·사용자에서 검색하고, `--json`은 해당 이름으로 등록한 ruca 환경도 반환합니다. 다른 설정 파일은 `--config PATH`로 지정할 수 있습니다.
+
+```sh
+ruca --json environment ssh-config --query build
+```
+
+이 목록은 설정에 명시된 값을 보여줍니다. 접속 시점의 와일드카드 기본값, Match 조건, 프록시와 인증 설정은 OpenSSH가 적용합니다. 상대 Include는 주 설정 파일의 디렉터리를 기준으로 찾습니다. 파일명 패턴과 홈 경로는 지원하며, 접속 대상에 따라 바뀌는 Include 경로는 대상 선택 이후 OpenSSH가 처리합니다.
