@@ -1253,6 +1253,17 @@ ruca --json pr --worktree /projects/example project resolve-ref 'Acme/7'
 
 The host records the viewer, owner and project node IDs at approval. Each page revalidates these IDs, the local checkout and the selected account. A failed page discards the accumulated summaries. Reads are bounded to 200 pages of 20 views and a 4 MiB paired response. This desktop grant shares the project title and view summaries. [GitHub Projects GraphQL reference](https://docs.github.com/en/graphql/reference/projects#projectv2view)
 
+### Discover the selected account's projects
+
+`ruca --json pr --worktree /projects/example project list-accessible` opens a picker of visible personal and organization projects on the selected GitHub instance. Each result contains its node ID, owner, owner type, number, title, URL, host and source.
+
+```sh
+ruca-host --listen 127.0.0.1:8414 --pairing-file /private/host.link --share-github-project-discovery /projects/example
+ruca-remote --environment build github-projects-accessible --host github.example:8443
+```
+
+The host option shares account-wide **project names, IDs and links**, including private projects visible to the named GitHub account selected for the checkout. Approve the project table and view metadata separately when their contents should also be available. `github.project.listAccessible` accepts `{host?}` and returns `{ok:true,projects,partialFailures?}`. Each personal summary has source `viewer`; organization summaries use `org:LOGIN`. The picker reads up to 40 personal entries followed by up to 20 projects in each of the first 20 organizations. A failure on the organization query rechecks the personal list and returns `partialFailures` when the same account can still read it. Viewer changes and inactive checkouts end the request. If multiple instances are approved, supply an explicit host.
+
 ### Read the items in a saved project view
 
 `--share-github-project-table CHECKOUT OWNER_TYPE OWNER PROJECT_NUMBER` grants a desktop peer access to the selected project's item content, including drafts and issues from other repositories that the selected GitHub account can see in this project. Select this grant independently from view summaries. Project membership, the account's access and the active local registration are rechecked on each provider page.

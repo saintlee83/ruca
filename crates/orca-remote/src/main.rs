@@ -1054,6 +1054,11 @@ enum Action {
         host: String,
         user: String,
     },
+    /// Discover project titles and links for an explicitly approved GitHub account.
+    GithubProjectsAccessible {
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// Read the configured fields and ordered items from one separately approved project.
     GithubProjectTable(orca_remote::GithubProjectTable),
     /// List every view of an explicitly shared GitHub Project v2.
@@ -2998,6 +3003,9 @@ async fn run(cli: Cli) -> Result<bool> {
         },
         Action::GithubValidateAccount { repo, host, user } => {
             RuntimeRequest::GithubValidateAccount { repo, host, user }
+        }
+        Action::GithubProjectsAccessible { host } => {
+            RuntimeRequest::GithubProjectsAccessible { host }
         }
         Action::GithubProjectTable(p) => RuntimeRequest::GithubProjectTable(p),
         Action::GithubProjectViews(p) => RuntimeRequest::GithubProjectViews(p),

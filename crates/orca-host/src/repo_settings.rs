@@ -1,6 +1,7 @@
 mod base;
 pub(super) mod github;
 pub(super) mod github_accounts;
+pub(super) mod github_discovery;
 pub(super) mod github_login;
 pub(super) mod github_views;
 pub(super) mod gitlab_items;

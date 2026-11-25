@@ -4,6 +4,7 @@ use super::{instance::Target, invalid, manage::graph_operation};
 use serde_json::{Value, json};
 use std::{io, path::Path};
 const DOCUMENTS: &str = include_str!("projects.graphql");
+pub mod discovery;
 mod edit;
 pub mod issue_types;
 pub mod views;

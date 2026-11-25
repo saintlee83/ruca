@@ -753,6 +753,9 @@ pub enum RuntimeRequest {
     },
     GithubProjectViews(GithubProjectViews),
     GithubProjectTable(GithubProjectTable),
+    GithubProjectsAccessible {
+        host: Option<String>,
+    },
     GithubProjectResolveRef(GithubProjectReference),
     GithubUpdateIssueType {
         owner: String,
@@ -1455,6 +1458,7 @@ impl RuntimeRequest {
                 | Self::GitlabCreateIssue { .. }
                 | Self::GithubProjectViews(_)
                 | Self::GithubProjectTable(_)
+                | Self::GithubProjectsAccessible { .. }
                 | Self::GithubProjectResolveRef(_)
                 | Self::GithubUpdateIssueType { .. }
                 | Self::GitlabUpdateIssue { .. }
@@ -2071,6 +2075,13 @@ impl RuntimeRequest {
                 "github.validateAccountBinding",
                 Some(serde_json::json!({"repo":repo,"host":host,"user":user})),
             ),
+            Self::GithubProjectsAccessible { host } => {
+                let mut params = serde_json::json!({});
+                if let Some(h) = host {
+                    params["host"] = h.into();
+                }
+                ("github.project.listAccessible", Some(params))
+            }
             Self::GithubProjectTable(mut p) => {
                 // Older hosts ignore empty optional strings. A single space explicitly requests a filter with no terms.
                 if p.query_override.as_deref() == Some("") {

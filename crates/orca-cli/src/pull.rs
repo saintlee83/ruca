@@ -268,6 +268,8 @@ enum ProjectCommand {
     Show {
         number: u32,
     },
+    /// Discover personal and organization projects visible to the selected GitHub account.
+    ListAccessible,
     /// Read one saved view, its configured fields and up to 500 matching project items.
     ViewTable {
         #[arg(long,value_parser=["organization","user"])]
@@ -340,6 +342,7 @@ impl ProjectOptions {
             .run(path)
         };
         let selection = match &self.command {
+            ProjectCommand::ListAccessible => return projects::discovery::run(path),
             ProjectCommand::ViewTable {
                 owner_type,
                 number,

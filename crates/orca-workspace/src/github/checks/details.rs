@@ -585,6 +585,40 @@ impl RuntimeBinding {
             .strip_prefix("https://")
             .expect("validated HTTPS origin")
     }
+    pub fn has_project_account(&self) -> bool {
+        self.account.is_some()
+    }
+    fn verify_project_account(&self, token: Option<&str>, active: bool) -> io::Result<()> {
+        if active && instance::token(self.account.as_ref().map(|(_, key)| key))?.as_deref() == token
+        {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "GitHub account or project sharing changed",
+            ))
+        }
+    }
+    pub fn project_picker_viewer(&self) -> io::Result<crate::github::projects::discovery::Viewer> {
+        self.with_api(None, |api| {
+            crate::github::projects::discovery::pin(api.base, self.project_host(), api.token)
+        })
+    }
+    pub fn discover_projects(
+        &self,
+        viewer: &crate::github::projects::discovery::Viewer,
+        active: impl Fn() -> bool,
+    ) -> io::Result<Value> {
+        self.with_api(None, |api| {
+            crate::github::projects::discovery::list_at(
+                api.base,
+                self.project_host(),
+                api.token,
+                Some(viewer),
+                || self.verify_project_account(api.token, active()),
+            )
+        })
+    }
     pub fn project_view_identity(
         &self,
         request: &crate::github::projects::views::Request,
@@ -602,19 +636,7 @@ impl RuntimeBinding {
     ) -> io::Result<Value> {
         use crate::github::projects::views;
         self.with_api(None, |api| {
-            let verify = || {
-                if active()
-                    && instance::token(self.account.as_ref().map(|(_, key)| key))?.as_deref()
-                        == api.token
-                {
-                    Ok(())
-                } else {
-                    Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "GitHub account or project sharing changed",
-                    ))
-                }
-            };
+            let verify = || self.verify_project_account(api.token, active());
             match table {
                 Some(s) => {
                     views::table::read_at(api.base, api.token, request, Some(identity), s, verify)
