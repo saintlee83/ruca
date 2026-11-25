@@ -30,6 +30,96 @@ fn ok(root: &Path, args: &[&str]) -> Value {
     serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
 }
 #[test]
+fn refreshing_a_creation_base_updates_only_the_requested_ref_and_keeps_an_offline_tip() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    ok(root, &["repo", "create", "--path", "publisher"]);
+    ok(
+        root,
+        &["repo", "clone", "--url", "publisher", "--path", "checkout"],
+    );
+    let publish = root.join("publisher");
+    let checkout = root.join("checkout");
+    let git = |cwd: &Path, args: &[&str]| {
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .args([
+                "-c",
+                "user.name=ruca",
+                "-c",
+                "user.email=user@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8(o.stdout).unwrap().trim().to_owned()
+    };
+    git(&publish, &["checkout", "-b", "ready"]);
+    git(&publish, &["commit", "--allow-empty", "-m", "next"]);
+    let tip = git(&publish, &["rev-parse", "HEAD"]);
+    git(&publish, &["branch", "untouched"]);
+    let before = git(&checkout, &["rev-parse", "HEAD"]);
+    let fetch = |base| {
+        ok(
+            root,
+            &[
+                "worktree",
+                "prepare-base",
+                "--repo",
+                "checkout",
+                "--base",
+                base,
+                "--refresh",
+            ],
+        )["base"]
+            .clone()
+    };
+    let reference = "refs/remotes/origin/ready";
+    assert_eq!(
+        fetch("origin/ready"),
+        json!({"reference":reference,"commit":tip,"refresh":"fetched"})
+    );
+    assert!(git(&checkout, &["branch", "-r", "--list", "origin/untouched"]).is_empty());
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), before);
+    git(
+        &checkout,
+        &["symbolic-ref", "refs/remotes/origin/HEAD", reference],
+    );
+    assert_eq!(fetch("origin/HEAD")["commit"], tip);
+    assert_eq!(fetch(&before)["refresh"], "local");
+    git(&checkout, &["branch", "origin/mine"]);
+    assert_eq!(fetch("origin/mine")["reference"], "refs/heads/origin/mine");
+    fs::rename(&publish, root.join("offline")).unwrap();
+    assert_eq!(
+        fetch(reference),
+        json!({"reference":reference,"commit":tip,"refresh":"cached"})
+    );
+    assert!(
+        !run(
+            root,
+            &[
+                "worktree",
+                "prepare-base",
+                "--repo",
+                "checkout",
+                "--base",
+                "origin/missing",
+                "--refresh"
+            ]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), before);
+}
+
+#[test]
 fn clone_destinations_report_conflicts_and_reuse_the_suggested_path() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();

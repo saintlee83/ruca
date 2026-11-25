@@ -583,6 +583,9 @@ GitHub.com은 같은 저장소의 인접 PR을 네이티브 스택에 등록합�
 
 `ruca worktree prepare-base --repo PATH` prints the effective local ref and its commit before creating a checkout. Use `--base BRANCH --remote NAME` to fetch that branch from a configured Git remote into its remote-tracking ref. Pass the returned commit to `ruca worktree create --base COMMIT` to use the reviewed version.
 
+Use `ruca worktree prepare-base --repo PATH --base origin/main --refresh` to update the selected tracking branch before creating a checkout. It reports `fetched`, `cached` if the update failed but the tracking commit is available locally, or `local` for a local base. With no explicit base, the command checks the saved base, `origin/HEAD`, then `HEAD`. A missing unqualified branch is looked up on `origin`.
+
+
 ### Composio 도구 검색과 사용자별 연결
 
 `COMPOSIO_API_KEY`에 선택한 Composio 프로젝트 키를 설정한 뒤 다음 명령을 사용합니다. 목록은 한 번에 최대 100개입니다. 다음 페이지는 응답의 `next_cursor`를 같은 명령의 `--cursor`로 전달합니다.

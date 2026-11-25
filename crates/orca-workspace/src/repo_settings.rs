@@ -347,6 +347,32 @@ impl Store {
         let commit = resolve_base(&project, &name)?;
         Ok((name, commit))
     }
+    pub fn refresh_worktree_base(
+        &self,
+        repo: &Path,
+        requested: Option<&str>,
+    ) -> io::Result<(String, String, &'static str)> {
+        let project = self.get(repo)?;
+        if project.kind != ProjectKind::Git {
+            return Err(invalid("Choose a registered Git repository"));
+        }
+        if let Some(base) = requested {
+            return crate::index::remote::refresh_base(self.profile_dir(), &project, base);
+        }
+        if let Some(base) = self.repo_settings(&project.path)?.base_ref
+            && let Ok(prepared) =
+                crate::index::remote::refresh_base(self.profile_dir(), &project, &base)
+        {
+            return Ok(prepared);
+        }
+        let base = if resolve_base(&project, "refs/remotes/origin/HEAD").is_ok() {
+            "refs/remotes/origin/HEAD"
+        } else {
+            "HEAD"
+        };
+        crate::index::remote::refresh_base(self.profile_dir(), &project, base)
+    }
+
     pub fn set_base(&self, path: &Path, name: Option<&str>) -> io::Result<Settings> {
         self.change_catalog(|c| {
             let p = &c.projects[project_index(&c.projects, path)?];

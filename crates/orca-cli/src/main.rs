@@ -470,6 +470,9 @@ enum Worktree {
         base: Option<String>,
         #[arg(long, requires = "base")]
         remote: Option<String>,
+        /// Refresh an inferred remote-tracking branch and report whether a cached commit was used.
+        #[arg(long, conflicts_with = "remote")]
+        refresh: bool,
     },
     /// List this user's processes with a working directory inside the checkout (Unix lsof).
     Ps {
@@ -1562,11 +1565,29 @@ fn run(cli: Cli) -> io::Result<i32> {
             store.select_workspace(&p, &w)?;
             print(cli.json, "worktree", &w, [w.path.display()])?;
         }
-        Command::Worktree(Worktree::PrepareBase { repo, base, remote }) => {
-            let (reference, commit) =
-                store.prepare_worktree_base(&repo, base.as_deref(), remote.as_deref())?;
-            let result = serde_json::json!({"reference":reference,"commit":commit});
-            print(cli.json, "base", &result, [format!("{reference} {commit}")])?;
+        Command::Worktree(Worktree::PrepareBase {
+            repo,
+            base,
+            remote,
+            refresh,
+        }) => {
+            if refresh {
+                let (reference, commit, status) =
+                    store.refresh_worktree_base(&repo, base.as_deref())?;
+                let result =
+                    serde_json::json!({"reference":reference,"commit":commit,"refresh":status});
+                print(
+                    cli.json,
+                    "base",
+                    &result,
+                    [format!("{reference} {commit} ({status})")],
+                )?;
+            } else {
+                let (reference, commit) =
+                    store.prepare_worktree_base(&repo, base.as_deref(), remote.as_deref())?;
+                let result = serde_json::json!({"reference":reference,"commit":commit});
+                print(cli.json, "base", &result, [format!("{reference} {commit}")])?;
+            }
         }
         Command::Worktree(Worktree::Ps { worktree }) => {
             let (_, w) = resolve_workspace(&store, &worktree)?;

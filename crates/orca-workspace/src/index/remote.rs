@@ -171,6 +171,77 @@ pub(crate) fn fetch_base(
     Ok(reference)
 }
 
+/// Refresh only the remote-tracking branch selected as a creation base.
+pub(crate) fn refresh_base(
+    profile: &Path,
+    project: &crate::Project,
+    base: &str,
+) -> io::Result<(String, String, &'static str)> {
+    use crate::repo_settings::resolve_base;
+    let path = &project.path;
+    let full = base.strip_prefix("refs/remotes/");
+    let short = full.unwrap_or(base);
+    let names = lines(path, &["remote"])?;
+    let tracking = names
+        .lines()
+        .filter_map(|name| Some((name, short.strip_prefix(name)?.strip_prefix('/')?)))
+        .max_by_key(|(name, _)| name.len());
+    let local = |reference: &str| -> io::Result<(String, String, &'static str)> {
+        Ok((
+            reference.to_owned(),
+            resolve_base(project, reference)?,
+            "local",
+        ))
+    };
+    if base.starts_with("refs/") && full.is_none() || base == "HEAD" || check_oid(base).is_ok() {
+        return local(base);
+    }
+    let (remote, branch) = match tracking {
+        Some((remote, branch)) => {
+            let reference = format!("refs/remotes/{remote}/{branch}");
+            // A same-spelled local branch is usable when this tracking ref has never existed.
+            if full.is_none()
+                && resolve_base(project, &reference).is_err()
+                && resolve_base(project, &format!("refs/heads/{base}")).is_ok()
+            {
+                return local(&format!("refs/heads/{base}"));
+            }
+            (remote, branch)
+        }
+        None if full.is_some() => {
+            return Err(invalid(
+                "The remote for this worktree base is not configured",
+            ));
+        }
+        None => {
+            if let Ok(prepared) = local(base) {
+                return Ok(prepared);
+            }
+            ("origin", base)
+        }
+    };
+    let tracking_ref = format!("refs/remotes/{remote}/{branch}");
+    // origin/HEAD is normally symbolic. Fetch the actual branch, never into the alias.
+    let symbolic = git::git(path)
+        .args(["symbolic-ref", "--quiet", &tracking_ref])
+        .output()?;
+    let branch = match symbolic.status.code() {
+        Some(0) => git::git_line(&symbolic.stdout)?
+            .trim_end_matches('\r')
+            .strip_prefix(&format!("refs/remotes/{remote}/"))
+            .ok_or_else(|| invalid("Tracking base points outside this remote"))?,
+        Some(1) => branch,
+        _ => return Err(invalid("Could not inspect the remote-tracking reference")),
+    };
+    let reference = format!("refs/remotes/{remote}/{branch}");
+    let fetched = fetch_base(profile, path, remote, branch);
+    match (fetched, resolve_base(project, &reference)) {
+        (Ok(_), result) => Ok((reference, result?, "fetched")),
+        (Err(_), Ok(cached)) => Ok((reference, cached, "cached")),
+        (Err(error), Err(_)) => Err(error),
+    }
+}
+
 pub fn transfer(
     path: &Path,
     op: Operation,
