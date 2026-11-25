@@ -30,6 +30,99 @@ fn ok(root: &Path, args: &[&str]) -> Value {
     serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
 }
 #[test]
+fn clone_destinations_report_conflicts_and_reuse_the_suggested_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let parent = home.join("projects");
+    fs::create_dir(&parent).unwrap();
+    let dest = parent.to_str().unwrap();
+    let check = |url, extra: &[&str]| {
+        let mut args = vec![
+            "repo",
+            "check-clone-target",
+            "--url",
+            url,
+            "--destination",
+            dest,
+        ];
+        args.extend_from_slice(extra);
+        ok(home, &args)["target"].clone()
+    };
+    let git_url = "git@host.invalid:team/lib.git";
+    assert_eq!(
+        check(git_url, &[]),
+        json!({"status":"free","folderName":"lib"})
+    );
+    fs::create_dir(parent.join("lib")).unwrap();
+    assert_eq!(
+        check(git_url, &[]),
+        json!({"status":"taken","folderName":"lib","reason":"destination-exists","suggestedFolderName":"lib-team"})
+    );
+    fs::write(parent.join("lib-team"), "keep").unwrap();
+    assert_eq!(
+        check("https://example.invalid/team/lib.git?auth=private", &[])["suggestedFolderName"],
+        "lib-2"
+    );
+    for i in 2..=21 {
+        fs::create_dir(parent.join(format!("lib-{i}"))).unwrap();
+    }
+    assert!(check(git_url, &[])["suggestedFolderName"].is_null());
+    assert_eq!(fs::read(parent.join("lib-team")).unwrap(), b"keep");
+    fs::create_dir(home.join("team")).unwrap();
+    ok(home, &["repo", "create", "--path", "team/own.git"]);
+    let clone = [
+        "repo",
+        "clone",
+        "--url",
+        "team/own.git",
+        "--destination",
+        dest,
+    ];
+    assert_eq!(ok(home, &clone), ok(home, &clone));
+    assert_eq!(check("team/own.git", &[])["status"], "free");
+    assert_eq!(
+        check(git_url, &["--folder-name", "own"])["reason"],
+        "other-repository"
+    );
+    assert!(parent.join("own/.git").is_dir());
+    for invalid in ["..", ".Git", "a/b", "x\\y", "NUL", "git~1", "a:*"] {
+        assert!(
+            !run(
+                home,
+                &[
+                    "repo",
+                    "check-clone-target",
+                    "--url",
+                    git_url,
+                    "--destination",
+                    dest,
+                    "--folder-name",
+                    invalid
+                ]
+            )
+            .status
+            .success(),
+            "{invalid}"
+        );
+    }
+    assert!(
+        !run(
+            home,
+            &[
+                "repo",
+                "check-clone-target",
+                "--url",
+                git_url,
+                "--destination",
+                "projects"
+            ]
+        )
+        .status
+        .success()
+    );
+}
+
+#[test]
 fn cloning_again_reuses_only_the_completed_registered_origin() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path();

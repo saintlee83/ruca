@@ -397,8 +397,25 @@ enum Repo {
     Clone {
         #[arg(long)]
         url: String,
+        #[arg(
+            long,
+            required_unless_present = "destination",
+            conflicts_with = "destination"
+        )]
+        path: Option<PathBuf>,
+        #[arg(long, required_unless_present = "path")]
+        destination: Option<PathBuf>,
+        #[arg(long, requires = "destination")]
+        folder_name: Option<String>,
+    },
+    /// Check a clone directory and suggest a free name on conflict.
+    CheckCloneTarget {
         #[arg(long)]
-        path: PathBuf,
+        url: String,
+        #[arg(long)]
+        destination: PathBuf,
+        #[arg(long)]
+        folder_name: Option<String>,
     },
     /// Check a proposed destination without creating a directory.
     CheckTarget {
@@ -1298,6 +1315,26 @@ fn run(cli: Cli) -> io::Result<i32> {
             let path = store.default_create_parent()?;
             print(cli.json, "parentPath", &path, [path.display()])?;
         }
+        Command::Repo(Repo::CheckCloneTarget {
+            url,
+            destination,
+            folder_name,
+        }) => {
+            use orca_workspace::CloneTargetCheck;
+            let check = store.check_clone_target(&url, &destination, folder_name.as_deref())?;
+            let display = match &check {
+                CloneTargetCheck::Free { folder_name } => format!("{folder_name} is available"),
+                CloneTargetCheck::Taken {
+                    folder_name,
+                    suggested_folder_name,
+                    ..
+                } => match suggested_folder_name {
+                    Some(name) => format!("{folder_name} is occupied. Suggested folder: {name}"),
+                    None => format!("{folder_name} is occupied"),
+                },
+            };
+            print(cli.json, "target", &check, [display])?;
+        }
         Command::Repo(Repo::CheckTarget { path }) => {
             let path = store.new_project_target(&path)?;
             print(cli.json, "available", &path, [path.display()])?;
@@ -1310,11 +1347,21 @@ fn run(cli: Cli) -> io::Result<i32> {
                     (None, Some(name)) => store.create_named_project(&name, kind.into())?,
                     _ => unreachable!("clap requires one destination"),
                 },
-                Repo::Clone { url, path } => {
-                    store.provision(&path, ProjectKind::Git, Some(&url))?
-                }
+                Repo::Clone {
+                    url,
+                    path,
+                    destination,
+                    folder_name,
+                } => match (path, destination) {
+                    (Some(path), None) => store.provision(&path, ProjectKind::Git, Some(&url))?,
+                    (None, Some(parent)) => {
+                        store.clone_under(&url, &parent, folder_name.as_deref())?
+                    }
+                    _ => unreachable!("clap requires one destination"),
+                },
                 Repo::Rename { repo, name } => store.rename_project(&repo, &name)?,
                 Repo::DefaultCreateParent { .. }
+                | Repo::CheckCloneTarget { .. }
                 | Repo::CheckTarget { .. }
                 | Repo::Settings(_)
                 | Repo::Reorder { .. } => {

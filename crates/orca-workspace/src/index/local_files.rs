@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) fn components(p: &Path) -> io::Result<Vec<&str>> {
+pub(crate) fn components(p: &Path) -> io::Result<Vec<&str>> {
     path_components(p, false)
 }
 

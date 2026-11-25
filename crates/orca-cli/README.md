@@ -6,11 +6,16 @@
 
 `ruca repo create`는 새 디렉터리에 Git 저장소와 첫 커밋을 만듭니다. Git 작성자 이름과 이메일이 필요합니다. `--kind folder`는 일반 폴더를 만들며, `ruca repo clone`은 HTTPS·SSH URL 또는 로컬 체크아웃을 받아 새 프로젝트로 등록합니다. 같은 원본을 이미 등록한 복제 경로에 다시 지정하면 체크아웃·작업 파일·프로젝트 설정을 유지합니다. 로컬 원본은 절대 경로, 네트워크 원본은 저장한 URL과 대조합니다. 여러 origin 주소, 다른 저장소, 미등록 대상은 덮어쓰지 않습니다.
 
+복제할 상위 경로를 지정하면 URL이나 로컬 저장소의 마지막 이름에서 `.git`을 뺀 이름을 사용합니다. `check-clone-target`은 같은 원본의 등록된 복제본을 재사용할 수 있는지 확인합니다. 이름이 겹치면 소유자나 그룹 이름을 붙인 후보를 먼저 확인하고, 이어서 2부터 21까지의 번호를 확인합니다. 등록하지 않은 기존 폴더는 비어 있어도 점유된 것으로 표시합니다. 검사와 실행 사이에 생긴 파일이나 폴더도 그대로 보존합니다.
+
+
 `ruca repo default-create-parent`로 새 프로젝트의 상위 경로를 확인합니다. 기본값은 현재 호스트 사용자 홈의 `ruca/projects`입니다. `--set /absolute/path`로 프로필별 경로를 저장하고 `--reset`으로 기본값을 복원합니다. `ruca repo create --name demo`는 그 아래에 프로젝트를 생성합니다. 페어링하거나 SSH로 접속한 클라이언트는 `ruca-remote default-create-parent`로 호스트에 설정된 경로를 읽을 수 있습니다.
 
 ```sh
 ruca repo check-target --path demo
 ruca repo clone --url "$SOURCE" --path demo
+ruca repo check-clone-target --url "$SOURCE" --destination "$HOME/projects"
+ruca repo clone --url "$SOURCE" --destination "$HOME/projects" --folder-name demo-copy
 ruca repo settings --repo demo set-base main
 ruca repo settings --repo demo save-preset rust crates
 ruca worktree create --repo demo --name review --path review --sparse-preset rust

@@ -1,5 +1,7 @@
+mod clone_target;
 mod saved_clone;
 use crate::{Project, ProjectKind, Store, canonical_path, directory, git, invalid, project_index};
+pub use clone_target::CloneTargetCheck;
 use std::{
     ffi::{OsStr, OsString},
     fs, io,
@@ -56,39 +58,24 @@ impl Store {
         path: &Path,
         source: Option<&OsStr>,
     ) -> io::Result<(PathBuf, Option<Project>)> {
-        let absolute = std::path::absolute(path)?;
-        let parent = directory(
-            absolute
-                .parent()
-                .ok_or_else(|| invalid("Expected a project directory"))?,
-        )?;
-        let target = parent.join(
-            absolute
-                .file_name()
-                .ok_or_else(|| invalid("Expected a project name"))?,
-        );
-        if target
-            .components()
-            .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
-        {
-            return Err(invalid("Destination is reserved"));
-        }
+        let target = resolved_target(path)?;
         // Hold registration steady while probing a previously completed clone. Do not hold it during network I/O.
         let lock = source.map(|_| self.catalog_lock()).transpose()?;
         if let Some(guard) = &lock {
             guard.lock_shared()?;
         }
-        if let Some(saved) = self.list()?.iter().find(|p| p.path == target) {
-            return Ok((target, Some(saved_clone::verify(saved, source)?)));
-        }
-        match fs::symlink_metadata(&target) {
-            Ok(_) => Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "Destination already exists",
-            )),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((target, None)),
-            Err(e) => Err(e),
-        }
+        let projects = self.list()?;
+        let saved = match occupancy(&target, &projects)? {
+            Occupancy::Missing => None,
+            Occupancy::Registered(project) => Some(saved_clone::verify(project, source)?),
+            Occupancy::Exists => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "Destination already exists",
+                ));
+            }
+        };
+        Ok((target, saved))
     }
 
     pub fn provision(
@@ -98,6 +85,15 @@ impl Store {
         source: Option<&str>,
     ) -> io::Result<Project> {
         let source = source.map(|s| clone_source(s, kind)).transpose()?;
+        self.provision_from(target, kind, source)
+    }
+
+    fn provision_from(
+        &self,
+        target: &Path,
+        kind: ProjectKind,
+        source: Option<OsString>,
+    ) -> io::Result<Project> {
         let (target, saved) = self.plan_project_target(target, source.as_deref())?;
         if let Some(project) = saved {
             return Ok(project);
@@ -156,6 +152,44 @@ impl Store {
             Ok(projects[i].clone())
         })
     }
+}
+
+enum Occupancy<'a> {
+    Missing,
+    Registered(&'a Project),
+    Exists,
+}
+
+fn occupancy<'a>(target: &Path, projects: &'a [Project]) -> io::Result<Occupancy<'a>> {
+    if let Some(project) = projects.iter().find(|p| p.path == target) {
+        return Ok(Occupancy::Registered(project));
+    }
+    match fs::symlink_metadata(target) {
+        Ok(_) => Ok(Occupancy::Exists),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Occupancy::Missing),
+        Err(e) => Err(e),
+    }
+}
+
+fn resolved_target(path: &Path) -> io::Result<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    let parent = directory(
+        absolute
+            .parent()
+            .ok_or_else(|| invalid("Expected a project directory"))?,
+    )?;
+    let target = parent.join(
+        absolute
+            .file_name()
+            .ok_or_else(|| invalid("Expected a project name"))?,
+    );
+    if target
+        .components()
+        .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+    {
+        return Err(invalid("Destination is reserved"));
+    }
+    Ok(target)
 }
 
 fn clone_source(source: &str, kind: ProjectKind) -> io::Result<OsString> {

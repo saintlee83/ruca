@@ -38,6 +38,7 @@ pub mod plugin;
 #[cfg(feature = "ports")]
 pub mod ports;
 mod provision;
+pub use provision::CloneTargetCheck;
 pub mod references;
 pub mod repo_hooks;
 pub mod repo_settings;
