@@ -4,11 +4,13 @@ use crate::{canonical_path, invalid};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::VecDeque,
     env,
     fs::File,
     io::{self, Read},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -124,7 +126,36 @@ impl GhLogin {
                 "The approved GitHub CLI does not support named logins",
             ));
         }
-        let token = self.token()?;
+        self.verify_user(&self.raw_token()?, true)
+    }
+    pub(crate) fn token(&self) -> io::Result<String> {
+        let token = self.raw_token()?;
+        self.verify_user(&token, false)?;
+        Ok(token)
+    }
+    fn verify_user(&self, token: &str, fresh: bool) -> io::Result<()> {
+        // Only credential fingerprints are cached. A changed token must establish its own
+        // identity before it can reach any repository API.
+        type Confirmations = VecDeque<([u8; 32], Instant)>;
+        static CONFIRMED: OnceLock<Mutex<Confirmations>> = OnceLock::new();
+        let confirmed = CONFIRMED.get_or_init(Default::default);
+        let mut sha = Sha256::new();
+        sha.update(self.host.as_bytes());
+        sha.update([0]);
+        sha.update(self.user.as_bytes());
+        sha.update([0]);
+        sha.update(token.as_bytes());
+        let key = sha.finalize().into();
+        let now = Instant::now();
+        {
+            let mut known = confirmed
+                .lock()
+                .map_err(|_| invalid("GitHub identity checks are unavailable"))?;
+            known.retain(|(k, t)| t.elapsed() < Duration::from_secs(300) && !(fresh && k == &key));
+            if known.iter().any(|(k, _)| k == &key) {
+                return Ok(());
+            }
+        }
         let url = if self.host == "github.com" {
             "https://api.github.com/user".to_owned()
         } else {
@@ -152,9 +183,17 @@ impl GhLogin {
                 "GitHub returned a different account for the selected login",
             ));
         }
+        let mut known = confirmed
+            .lock()
+            .map_err(|_| invalid("GitHub identity checks are unavailable"))?;
+        known.retain(|(k, _)| k != &key);
+        if known.len() >= 128 {
+            known.pop_front();
+        }
+        known.push_back((key, now));
         Ok(())
     }
-    pub(crate) fn token(&self) -> io::Result<String> {
+    fn raw_token(&self) -> io::Result<String> {
         let output = self.run(
             &[
                 "auth",
@@ -351,13 +390,21 @@ mod tests {
             "#!/bin/sh\n[ \"$*\" = 'auth token --hostname github.com --user CaseSensitive' ] || exit 2\n[ -z \"$GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN\" ] || exit 3\nprintf 'fixture-key\\n'\n",
         )?;
         let bound = GhLogin::new("GitHub.COM", "CaseSensitive", &gh)?;
-        assert_eq!(bound.token()?, "fixture-key");
+        assert_eq!(bound.raw_token()?, "fixture-key");
         install("#!/bin/sh\nprintf 'other'\n")?;
-        assert!(bound.token().is_err());
+        assert!(bound.raw_token().is_err());
         install("#!/bin/sh\nprintf '%05000d' 0\n")?;
-        assert!(GhLogin::new("github.com", "Alice", &gh)?.token().is_err());
+        assert!(
+            GhLogin::new("github.com", "Alice", &gh)?
+                .raw_token()
+                .is_err()
+        );
         install("#!/bin/sh\nprintf 'stderr-only\\n' >&2\n")?;
-        assert!(GhLogin::new("github.com", "Alice", &gh)?.token().is_err());
+        assert!(
+            GhLogin::new("github.com", "Alice", &gh)?
+                .raw_token()
+                .is_err()
+        );
         Ok(())
     }
 }
