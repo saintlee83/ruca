@@ -21,7 +21,7 @@ pub struct Jira {
 fn numeric(s: &str) -> bool {
     !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_digit())
 }
-fn project(s: &str) -> io::Result<String> {
+pub fn project(s: &str) -> io::Result<String> {
     let key = s.to_ascii_uppercase();
     if numeric(&key)
         || ((1..=100).contains(&key.len())
@@ -50,6 +50,15 @@ fn id(s: &str) -> io::Result<&str> {
     } else {
         Err(invalid("Expected a numeric Jira ID"))
     }
+}
+/// Construct the fixed create-metadata endpoint for one validated project and optional issue type.
+pub fn create_metadata_path(project_id: &str, issue_type_id: Option<&str>) -> io::Result<String> {
+    let mut path = format!("issue/createmeta/{}/issuetypes", project(project_id)?);
+    if let Some(kind) = issue_type_id {
+        path.push('/');
+        path.push_str(id(kind)?);
+    }
+    Ok(path)
 }
 fn adf(text: &str) -> io::Result<Value> {
     if text.trim().is_empty() || text.len() > 65536 {
@@ -235,16 +244,7 @@ impl Jira {
         success: u16,
     ) -> io::Result<Value> {
         self.verify_tenant()?;
-        let address = if let Some(path) = path.strip_prefix("agile/") {
-            let base = self
-                .endpoint
-                .strip_suffix("/rest/api/3")
-                .ok_or_else(|| invalid("Invalid Jira REST base"))?;
-            format!("{base}/rest/agile/1.0/{path}")
-        } else {
-            format!("{}/{path}", self.endpoint)
-        };
-        let mut url = Url::parse(&address).map_err(io::Error::other)?;
+        let mut url = rest_url(&self.endpoint, path)?;
         if !params.is_empty() {
             url.query_pairs_mut().extend_pairs(params);
         }
@@ -387,18 +387,10 @@ impl Jira {
         self.page("project/search", start, limit)
     }
     pub fn types(&self, p: &str, start: u32, limit: u32) -> io::Result<Value> {
-        self.page(
-            &format!("issue/createmeta/{}/issuetypes", project(p)?),
-            start,
-            limit,
-        )
+        self.page(&create_metadata_path(p, None)?, start, limit)
     }
     pub fn fields(&self, p: &str, kind: &str, start: u32, limit: u32) -> io::Result<Value> {
-        self.page(
-            &format!("issue/createmeta/{}/issuetypes/{}", project(p)?, id(kind)?),
-            start,
-            limit,
-        )
+        self.page(&create_metadata_path(p, Some(kind))?, start, limit)
     }
     pub fn comments(&self, k: &str, start: u32, limit: u32) -> io::Result<Value> {
         self.page(&format!("issue/{}/comment", key(k)?), start, limit)
@@ -642,7 +634,20 @@ impl Jira {
 
 mod attachments;
 mod lookup;
-pub use lookup::{ISSUE_SUMMARY_FIELDS, favourite_filter_list};
+pub use lookup::{ISSUE_SUMMARY_FIELDS, board_columns, favourite_filter_list, single_board};
 
 #[cfg(test)]
 mod tests;
+
+/// Resolve a host-selected REST or Agile resource below the verified Jira tenant API.
+pub fn rest_url(endpoint: &str, path: &str) -> io::Result<Url> {
+    let address = if let Some(path) = path.strip_prefix("agile/") {
+        let base = endpoint
+            .strip_suffix("/rest/api/3")
+            .ok_or_else(|| invalid("Invalid Jira REST base"))?;
+        format!("{base}/rest/agile/1.0/{path}")
+    } else {
+        format!("{endpoint}/{path}")
+    };
+    Url::parse(&address).map_err(io::Error::other)
+}

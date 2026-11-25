@@ -1264,6 +1264,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             }
         } else if matches!(
             method.as_str(),
+            "jira.listIssueTypes" | "jira.listCreateFields" | "jira.getProjectStatusOrder"
+        ) {
+            match &host.jira {
+                Some(grant) if device.is_none() => grant.project_read(&method, params).await,
+                _ => Err(shares::DENIED),
+            }
+        } else if matches!(
+            method.as_str(),
             "jira.listAssignableUsers"
                 | "jira.listFavouriteFilters"
                 | "jira.searchUsers"
@@ -2896,7 +2904,7 @@ async fn main() -> Result<()> {
     }
     let jira = if let Some(site) = args.share_jira_site.clone() {
         let keys = args.share_jira_issue.clone();
-        let reads = args.jira_site_reads;
+        let reads = args.jira_site_reads.clone();
         Some(tokio::task::spawn_blocking(move || jira::Grant::open(site, keys, reads)).await??)
     } else {
         None

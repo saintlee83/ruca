@@ -565,3 +565,98 @@ async fn directory_grants_scope_favourite_filters_member_emails_projects_and_ass
     two.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn project_metadata_pins_project_before_reading_and_preserves_paged_field_options()
+-> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let service = TcpListener::bind("127.0.0.1:0").await?;
+    let mut scoped = grant(&service)?;
+    scoped
+        .reads
+        .share_jira_project_metadata
+        .push(project::parse_grant("eng=78")?);
+    assert!(project::parse_grant("../other=78").is_err());
+    assert!(
+        project::check_grants(&[
+            project::parse_grant("ENG=78")?,
+            project::parse_grant("TEAM=78")?
+        ])
+        .is_err()
+    );
+    let (link, _, task) = host(temp.path(), Some(scoped)).await?;
+    let mut peer = Peer::open(&link, "runtime").await?;
+    let p = json!({"siteId":SITE,"projectIdOrKey":"ENG","issueTypeId":"5","strict":true});
+    for (method, args) in [
+        (
+            "jira.listCreateFields",
+            json!({"siteId":SITE,"projectIdOrKey":"OTHER","issueTypeId":"5"}),
+        ),
+        (
+            "jira.listIssueTypes",
+            json!({"siteId":"other","projectIdOrKey":"ENG"}),
+        ),
+        ("jira.listProjects", json!({"siteId":SITE})),
+    ] {
+        peer.send("scope", method, args).await?;
+        assert_eq!(peer.recv().await?["error"]["code"], "permission_denied");
+    }
+    peer.send("fields", "jira.listCreateFields", p.clone())
+        .await?;
+    reply(
+        provider(&service, "project/78").await?,
+        &json!({"key":"ENG","id":"78"}),
+    )
+    .await?;
+    reply(provider(&service,"issue/createmeta/78/issuetypes/5?maxResults=100&startAt=0").await?,&json!({
+        "startAt":0,"total":2,"fields":[{"key":"labels","name":"Choices","required":true,"schema":{"items":"string","secret":"never"},"allowedValues":[{"id":"7","value":"x","private":"never"}]}]
+    })).await?;
+    reply(
+        provider(
+            &service,
+            "issue/createmeta/78/issuetypes/5?maxResults=100&startAt=1",
+        )
+        .await?,
+        &json!({
+            "startAt":1,"total":2,"fields":{"summary":{"schema":{"type":"string"}}}
+        }),
+    )
+    .await?;
+    assert_eq!(
+        peer.recv().await?["result"],
+        json!([
+            {"key":"labels","name":"Choices","required":true,"schema":{"items":"string"},"allowedValues":[{"id":"7","value":"x"}]},
+            {"key":"summary","name":"summary","required":false,"schema":{"type":"string"}}
+        ])
+    );
+    peer.send("changed", "jira.listCreateFields", p).await?;
+    reply(
+        provider(&service, "project/78").await?,
+        &json!({"id":"78","key":"MOVED"}),
+    )
+    .await?;
+    assert_eq!(peer.recv().await?["error"]["code"], "permission_denied");
+    peer.send(
+        "bad-page",
+        "jira.listIssueTypes",
+        json!({"siteId":SITE,"projectIdOrKey":"78","strict":true}),
+    )
+    .await?;
+    reply(
+        provider(&service, "project/78").await?,
+        &json!({"id":"78","key":"ENG"}),
+    )
+    .await?;
+    reply(
+        provider(
+            &service,
+            "issue/createmeta/78/issuetypes?maxResults=100&startAt=0",
+        )
+        .await?,
+        &json!({"values":[],"isLast":true,"total":1}),
+    )
+    .await?;
+    assert_eq!(peer.recv().await?["error"]["code"], "jira_unavailable");
+    task.abort();
+    Ok(())
+}

@@ -3,7 +3,7 @@ use orca_workspace::jira::favourite_filter_list;
 use std::collections::BTreeSet;
 use tokio::time::{Duration, Instant, timeout_at};
 
-#[derive(clap::Args, Default, Clone, Copy)]
+#[derive(clap::Args, Default, Clone)]
 pub(crate) struct SiteReads {
     /// Read the selected Jira account's favourite filters, including their JQL.
     #[arg(long, requires = "share_jira_site")]
@@ -11,13 +11,19 @@ pub(crate) struct SiteReads {
     /// Read Jira member display names, IDs and any visible account emails.
     #[arg(long, requires = "share_jira_site")]
     pub(super) share_jira_users: bool,
+    /// Share create fields, issue types and board columns of one Jira project. May be repeated.
+    #[arg(long, requires = "share_jira_site", value_name = "KEY=ID", value_parser = super::project::parse_grant)]
+    pub(super) share_jira_project_metadata: Vec<(String, String)>,
     /// Read the Jira project catalog and available issue priorities.
     #[arg(long, requires = "share_jira_site")]
     pub(super) share_jira_projects: bool,
 }
 impl SiteReads {
-    pub(super) fn enabled(self) -> bool {
-        self.share_jira_favourites || self.share_jira_users || self.share_jira_projects
+    pub(super) fn enabled(&self) -> bool {
+        self.share_jira_favourites
+            || self.share_jira_users
+            || self.share_jira_projects
+            || !self.share_jira_project_metadata.is_empty()
     }
 }
 
@@ -133,7 +139,7 @@ impl Grant {
         }
     }
 
-    async fn directory_page(
+    pub(super) async fn directory_page(
         &self,
         route: &str,
         args: &[(&str, &str)],
@@ -142,10 +148,7 @@ impl Grant {
     ) -> Result<Value, Fault> {
         let mut request = self.site_request.try_clone().ok_or(UNAVAILABLE)?;
         let url = request.url_mut();
-        url.path_segments_mut()
-            .map_err(|_| UNAVAILABLE)?
-            .pop_if_empty()
-            .extend(route.split('/'));
+        *url = orca_workspace::jira::rest_url(url.as_str(), route).map_err(|_| UNAVAILABLE)?;
         if !args.is_empty() {
             url.query_pairs_mut().extend_pairs(args);
         }

@@ -965,6 +965,8 @@ The same approved keys support `ruca-remote jira-issue summary --site https://ex
 
 With `--share-jira-site https://example.atlassian.net`, enable `--share-jira-projects` to list visible projects across pages and available priorities, `--share-jira-favourites` to share the selected account's saved filters and JQL, or `--share-jira-users` to share directory IDs, display names, visible email addresses and avatars. These permissions work independently of shared issues. Use `ruca-remote jira-site --site https://example.atlassian.net projects`, `priorities`, `favourite-filters`, or `users "Alice"`. Add `--issue ENG-123` to the user search for assignees of an explicitly shared issue. The same commands work through `--environment` or `--ssh`.
 
+Use `--share-jira-project-metadata ENG=10001` to share issue types, required create fields, allowed values and board columns for one project. The preflight checks the selected site, project key and numeric ID. After a project rename, the owner can approve the new key and the same ID. With `ruca-remote jira-project --site https://example.atlassian.net --project ENG`, select `types`, `fields 10002`, or `status-order`. An ambiguous board selection yields an empty status order. The project catalog and member directory have their own permissions.
+
 Closing the connection, including stopping the remote CLI, cancels the active Jira fetch. A runtime using a persistent connection may send `ruca.jira.cancelStream` with its own active `requestId`. Its acknowledgement is `{"cancelled":true}` and it does not mark partial data complete. Each connection can have one Jira stream, with four concurrent across the host. Each provider response is bounded to 8 MiB.
 
 ### File change subscriptions

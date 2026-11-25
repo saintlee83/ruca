@@ -235,6 +235,30 @@ pub enum JiraIssueRead {
 }
 
 #[derive(clap::Subcommand)]
+pub enum JiraProjectRead {
+    Types,
+    Fields { issue_type_id: String },
+    StatusOrder,
+}
+impl JiraProjectRead {
+    fn rpc(self, site: String, project: String) -> (&'static str, Option<Value>) {
+        let params = serde_json::json!({"siteId":site,"projectIdOrKey":project,"strict":true});
+        match self {
+            Self::Types => ("jira.listIssueTypes", Some(params)),
+            Self::Fields { issue_type_id } => {
+                let mut params = params;
+                params["issueTypeId"] = issue_type_id.into();
+                ("jira.listCreateFields", Some(params))
+            }
+            Self::StatusOrder => (
+                "jira.getProjectStatusOrder",
+                Some(serde_json::json!({"siteId":site,"projectKey":project})),
+            ),
+        }
+    }
+}
+
+#[derive(clap::Subcommand)]
 pub enum JiraSiteRead {
     /// List saved filters, including their JQL.
     FavouriteFilters,
@@ -282,6 +306,7 @@ impl JiraSiteRead {
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
     JiraSite(JiraSiteRead, String),
+    JiraProject(JiraProjectRead, String, String),
     JiraIssue(JiraIssueRead, String, String),
     LinearStatus,
     LinearSelectWorkspace(String),
@@ -1187,6 +1212,7 @@ impl RuntimeRequest {
             Self::LinearViews(_)
                 | Self::LinearTeams(..)
                 | Self::LinearProjects(_)
+                | Self::JiraProject(..)
                 | Self::JiraSite(..)
                 | Self::JiraIssue(..)
                 | Self::LinearIssues(_)
@@ -1219,6 +1245,7 @@ impl RuntimeRequest {
             Self::LinearViews(q) => q.rpc(),
             Self::LinearTeams(q, workspace, agent) => q.rpc(workspace, agent),
             Self::LinearProjects(q) => q.rpc(),
+            Self::JiraProject(command, site, project) => command.rpc(site, project),
             Self::JiraSite(command, site) => command.rpc(site),
             Self::JiraIssue(resource, site, key) => (
                 match resource {

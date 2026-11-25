@@ -14,6 +14,7 @@ use tokio::{
 
 mod directory;
 mod issue_reads;
+mod project;
 pub(super) use directory::SiteReads;
 
 const UNAVAILABLE: Fault = (
@@ -41,6 +42,7 @@ impl Grant {
             keys.len() <= 128 && (!keys.is_empty() || reads.enabled()),
             "Share up to 128 exact Jira issue keys or select a site read"
         );
+        project::check_grants(&reads.share_jira_project_metadata)?;
         let api = Jira::from_env(Some(&site))?;
         let identity = api.connection();
         ensure!(

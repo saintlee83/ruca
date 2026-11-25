@@ -55,60 +55,72 @@ impl Jira {
                 ("maxResults", "2".into()),
             ],
         )?;
-        let rows = boards["values"]
-            .as_array()
-            .ok_or_else(|| invalid("Invalid Jira board page"))?;
-        let empty = json!({"statusIdsByColumn":[]});
-        let [board] = rows.as_slice() else {
-            return Ok(empty);
+        let Some(n) = single_board(&boards)? else {
+            return Ok(json!({"statusIdsByColumn":[]}));
         };
-        if boards["isLast"] == false
-            || !(boards["total"] == 1 || boards["total"].is_null() && boards["isLast"] == true)
-        {
-            return Ok(empty);
-        }
-        let n = board["id"]
-            .as_u64()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| invalid("Invalid Jira board ID"))?;
         let config = self.get(&format!("agile/board/{n}/configuration"), &[])?;
-        if config["id"] != n {
-            return Err(invalid("Jira returned a different board configuration"));
-        }
-        let columns = config["columnConfig"]["columns"]
-            .as_array()
-            .ok_or_else(|| invalid("Missing Jira board columns"))?;
-        let mut seen = HashSet::new();
-        let mut order = Vec::new();
-        let mut details = Vec::new();
-        for column in columns {
-            let mut ids = Vec::new();
-            let statuses = column["statuses"]
-                .as_array()
-                .ok_or_else(|| invalid("Missing Jira board column statuses"))?;
-            for status in statuses {
-                let id = id(status["id"].as_str().unwrap_or(""))?;
-                if seen.insert(id) {
-                    ids.push(id);
-                }
-            }
-            if !ids.is_empty() {
-                order.push(ids.clone());
-            }
-            if let Some(name) = column["name"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                details.push(json!({"name":name,"statusIds":ids}));
-            }
-        }
-        let mut result = json!({"statusIdsByColumn":order});
-        if !details.is_empty() {
-            result["columns"] = details.into();
-        }
-        Ok(result)
+        board_columns(&config, n)
     }
+}
+
+/// Return the board ID only if the complete Jira page proves this project has one board.
+pub fn single_board(boards: &Value) -> io::Result<Option<u64>> {
+    let rows = boards["values"]
+        .as_array()
+        .ok_or_else(|| invalid("Invalid Jira board page"))?;
+    let [board] = rows.as_slice() else {
+        return Ok(None);
+    };
+    if boards["isLast"] == false
+        || !(boards["total"] == 1 || boards["total"].is_null() && boards["isLast"] == true)
+    {
+        return Ok(None);
+    }
+    let n = board["id"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| invalid("Invalid Jira board ID"))?;
+    Ok(Some(n))
+}
+
+/// Read ordered column names and distinct status IDs from the selected board configuration.
+pub fn board_columns(config: &Value, n: u64) -> io::Result<Value> {
+    if config["id"] != n {
+        return Err(invalid("Jira returned a different board configuration"));
+    }
+    let columns = config["columnConfig"]["columns"]
+        .as_array()
+        .ok_or_else(|| invalid("Missing Jira board columns"))?;
+    let mut seen = HashSet::new();
+    let mut order = Vec::new();
+    let mut details = Vec::new();
+    for column in columns {
+        let mut ids = Vec::new();
+        let statuses = column["statuses"]
+            .as_array()
+            .ok_or_else(|| invalid("Missing Jira board column statuses"))?;
+        for status in statuses {
+            let id = id(status["id"].as_str().unwrap_or(""))?;
+            if seen.insert(id) {
+                ids.push(id);
+            }
+        }
+        if !ids.is_empty() {
+            order.push(ids.clone());
+        }
+        if let Some(name) = column["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            details.push(json!({"name":name,"statusIds":ids}));
+        }
+    }
+    let mut result = json!({"statusIdsByColumn":order});
+    if !details.is_empty() {
+        result["columns"] = details.into();
+    }
+    Ok(result)
 }
 
 /// Project the bounded Jira filter picker used by owner and paired clients.

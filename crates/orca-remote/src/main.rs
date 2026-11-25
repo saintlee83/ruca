@@ -260,6 +260,15 @@ enum Action {
         #[arg(long, value_parser=clap::value_parser!(u16).range(1..))]
         batches: Option<u16>,
     },
+    /// Inspect create metadata and board columns for an approved Jira project.
+    JiraProject {
+        #[arg(long)]
+        site: String,
+        #[arg(long)]
+        project: String,
+        #[command(subcommand)]
+        command: orca_remote::JiraProjectRead,
+    },
     /// Browse the approved Jira Cloud site.
     JiraSite {
         #[arg(long)]
@@ -2442,6 +2451,11 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::LinearTestConnection(workspace)
         }
         Action::LinearViews(q) => RuntimeRequest::LinearViews(q),
+        Action::JiraProject {
+            command,
+            site,
+            project,
+        } => RuntimeRequest::JiraProject(command, site, project),
         Action::JiraSite { command, site } => RuntimeRequest::JiraSite(command, site),
         Action::JiraIssue {
             resource,

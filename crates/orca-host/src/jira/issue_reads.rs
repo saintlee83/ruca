@@ -128,7 +128,7 @@ fn status(raw: &Value) -> Value {
     out
 }
 
-fn create_field(fallback: &str, raw: &Value) -> Value {
+pub(super) fn create_field(fallback: &str, raw: &Value) -> Value {
     let key = ["key", "fieldId", "id", "fieldKey"]
         .iter()
         .find_map(|k| raw[k].as_str().filter(|s| !s.is_empty()))
@@ -155,13 +155,8 @@ fn create_field(fallback: &str, raw: &Value) -> Value {
 fn summary_row(issue: &Value, key: &str, site: &str, site_id: &str) -> Result<Value, Fault> {
     let f = &issue["fields"];
     let p = &f["project"];
-    let kind = &f["issuetype"];
     let name = site.strip_prefix("https://").unwrap_or(site);
-    let mut issue_type = json!({"id":kind["id"].as_str().unwrap_or_default(),"name":kind["name"].as_str().unwrap_or("Issue")});
-    string_fields(kind, &mut issue_type, &["description", "iconUrl"]);
-    if let Some(subtask) = kind["subtask"].as_bool() {
-        issue_type["subtask"] = subtask.into();
-    }
+    let issue_type = issue_type(&f["issuetype"]);
     Ok(
         json!({"id":issue["id"].as_str().unwrap_or(key),"key":key,"siteId":site_id,"siteName":name,
         "title":f["summary"].as_str().ok_or(UNAVAILABLE)?,"description":"","url":format!("{site}/browse/{key}"),
@@ -170,4 +165,13 @@ fn summary_row(issue: &Value, key: &str, site: &str, site_id: &str) -> Result<Va
         "issueType":issue_type,"status":status(&f["status"]),"labels":[],
         "createdAt":f["created"].as_str().ok_or(UNAVAILABLE)?,"updatedAt":f["updated"].as_str().ok_or(UNAVAILABLE)?}),
     )
+}
+
+pub(super) fn issue_type(kind: &Value) -> Value {
+    let mut issue_type = json!({"id":kind["id"].as_str().unwrap_or_default(),"name":kind["name"].as_str().unwrap_or("Issue")});
+    string_fields(kind, &mut issue_type, &["description", "iconUrl"]);
+    if let Some(subtask) = kind["subtask"].as_bool() {
+        issue_type["subtask"] = subtask.into();
+    }
+    issue_type
 }
