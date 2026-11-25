@@ -330,7 +330,7 @@ pub enum WebhookCommand {
         #[arg(long)]
         text_contains: Option<String>,
         /// Original filter object, including where clauses and subject selection.
-        #[arg(long, conflicts_with = "text_contains")]
+        #[arg(long, conflicts_with="text_contains",value_parser=|s:&str|serde_json::from_str::<serde_json::Value>(s))]
         filters: Option<Value>,
     },
     List {
