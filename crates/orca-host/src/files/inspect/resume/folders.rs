@@ -138,7 +138,8 @@ impl Folders {
         } else {
             all[&key].directory(&s, &binding, parents)?
         };
-        let parent_id = dir_id(&parent)?;
+        // The outside parent can be an existing user directory; a receipt must allow its rename.
+        let parent_id = crate::files::pin_directory(&parent)?;
         #[cfg(windows)]
         let private = {
             // Existing file-only clients can use their grants without creating a folder stage.
