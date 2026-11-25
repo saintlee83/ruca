@@ -3466,7 +3466,7 @@ async fn main() -> Result<()> {
     } else {
         None
     };
-    let server = serve_host(args, devices, Store::open_default()?, jira, None);
+    let server = serve_host(args, devices, Store::open_default()?, jira);
     if foreground {
         let (closed, channel) = tokio::sync::oneshot::channel();
         // SSH pipe EOF also arrives when the controlling client exits abruptly.
@@ -3482,6 +3482,15 @@ async fn main() -> Result<()> {
 }
 
 async fn serve_host(
+    args: Args,
+    devices: Devices,
+    store: Store,
+    jira: Option<jira::Grant>,
+) -> Result<()> {
+    serve_with_token(args, devices, store, jira, None).await
+}
+
+async fn serve_with_token(
     args: Args,
     devices: Devices,
     store: Store,

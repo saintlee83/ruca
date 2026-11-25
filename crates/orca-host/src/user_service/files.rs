@@ -29,7 +29,7 @@ pub(super) fn directory(path: &Path, create: bool, private: bool) -> Result<()> 
             && path.canonicalize()? == path
             && m.uid() == uid()
             && m.mode() & 0o022 == 0
-            && (!private || m.mode() & 0o777 == 0o700),
+            && (!private || m.mode() & 0o7777 == 0o700),
         "Unsafe owner directory {}",
         path.display()
     );
@@ -43,7 +43,7 @@ pub(super) fn private_file(path: &Path) -> Result<File> {
         .open(path)?;
     let m = f.metadata()?;
     ensure!(
-        m.is_file() && m.uid() == uid() && m.nlink() == 1 && m.mode() & 0o777 == 0o600,
+        m.is_file() && m.uid() == uid() && m.nlink() == 1 && m.mode() & 0o7777 == 0o600,
         "Expected an owner-only regular file at {}",
         path.display()
     );

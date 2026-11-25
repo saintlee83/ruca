@@ -1,7 +1,7 @@
 //! Local systemd user service with one private, restart-stable desktop pairing.
 mod files;
 
-use super::{Args, Devices, Store, encode_offer, random_token, serve_host};
+use super::{Args, Devices, Store, encode_offer, random_token, serve_with_token};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use clap::{Parser, Subcommand};
@@ -173,7 +173,7 @@ impl Installation {
         let raw = self.link.verify(&p.link())?;
         let offer = ParsedOffer::runtime(raw.as_slice())?;
         ensure!(
-            offer.endpoint.as_str() == format!("ws://{}/", self.listen)
+            offer.endpoint == url::Url::parse(&format!("ws://{}", self.listen))?
                 && STANDARD.encode(offer.key) == self.public_key
                 && offer.relay.is_none()
                 && offer.paired_device_id.is_none(),
@@ -275,7 +275,7 @@ pub(super) async fn execute(action: Action) -> Result<()> {
             "--identity-file".as_ref(),
             p.id().as_os_str(),
         ])?;
-        return serve_host(
+        return serve_with_token(
             args,
             m.identity(&p)?,
             Store::open_default()?,
