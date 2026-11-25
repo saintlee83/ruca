@@ -1,4 +1,4 @@
-//! Single-site Jira Cloud REST v3 client. All authenticated requests use a pinned API origin.
+//! Pinned Jira Cloud REST v3 and Jira Server/Data Center REST v2 clients.
 pub mod stream;
 use crate::{api, invalid};
 use reqwest::{
@@ -13,7 +13,7 @@ pub struct Jira {
     site: String,
     cloud: Option<String>,
     endpoint: String,
-    email: String,
+    email: Option<String>,
     token: String,
     client: Client,
     tenant_verified: std::sync::OnceLock<()>,
@@ -114,7 +114,9 @@ impl Jira {
     pub fn for_path(path: &std::path::Path, selected: Option<&str>) -> io::Result<Self> {
         if let Some(refs) = crate::accounts::selected(crate::accounts::Service::Jira, path)? {
             use crate::accounts::required;
-            // Validation on read ensures every selected Jira account has both of these references.
+            if let Some(site) = &refs.jira_server {
+                return Self::server(site, required(&refs.token_env)?, selected);
+            }
             let site = required(
                 refs.site_env
                     .as_deref()
@@ -198,13 +200,16 @@ impl Jira {
             site: canonical,
             cloud: cloud.map(str::to_owned),
             endpoint,
-            email,
+            email: Some(email),
             token,
             client: api::client()?,
             tenant_verified: std::sync::OnceLock::new(),
         })
     }
     pub fn connection(&self) -> Value {
+        if self.is_server() {
+            return json!({"site":self.site,"source":"environment","authType":"server"});
+        }
         json!({"site":self.site,"cloudId":self.cloud,"source":"environment"})
     }
     fn verify_tenant(&self) -> io::Result<()> {
@@ -251,7 +256,7 @@ impl Jira {
         let mut req = self
             .client
             .request(method, url)
-            .basic_auth(&self.email, Some(&self.token))
+            .header(reqwest::header::AUTHORIZATION, self.authorization()?)
             .header(ACCEPT, "application/json");
         if let Some(payload) = payload {
             req = req
@@ -285,6 +290,17 @@ impl Jira {
                 .take(5)
                 .collect::<Vec<_>>()
                 .join(", ");
+            let auth = self.authorization()?;
+            let encoded = auth
+                .to_str()
+                .ok()
+                .and_then(|s| s.split_once(' '))
+                .map(|(_, value)| value);
+            if messages.contains(&self.token)
+                || encoded.is_some_and(|value| messages.contains(value))
+            {
+                return Err(io::Error::other(format!("Jira returned HTTP {status}")));
+            }
             let text: String = messages
                 .chars()
                 .filter(|c| !c.is_control())
@@ -327,6 +343,31 @@ impl Jira {
             ));
         }
         let mut data = json!({"jql":jql,"maxResults":limit.clamp(1,100),"fields":["summary","status","assignee","reporter","updated","project","priority","labels","issuetype"]});
+        if self.is_server() {
+            let start = cursor
+                .unwrap_or("0")
+                .parse::<u32>()
+                .map_err(|_| invalid("Use a numeric Jira Server search offset"))?;
+            data["startAt"] = start.into();
+            let mut page = self.request(Method::POST, "search", &[], Some(data), false, 200)?;
+            let rows = page["issues"]
+                .as_array()
+                .ok_or_else(|| invalid("Invalid Jira Server search page"))?;
+            let total = page["total"]
+                .as_u64()
+                .ok_or_else(|| invalid("Invalid Jira Server search total"))?;
+            let next = u64::from(start) + rows.len() as u64;
+            if page["startAt"].as_u64() != Some(start.into())
+                || rows.len() > limit.clamp(1, 100) as usize
+                || rows.is_empty() && next < total
+            {
+                return Err(invalid("Incomplete Jira Server search page"));
+            }
+            if next < total {
+                page["nextPageToken"] = next.to_string().into();
+            }
+            return Ok(page);
+        }
         if let Some(c) = cursor {
             data["nextPageToken"] = json!(c)
         }
@@ -341,6 +382,7 @@ impl Jira {
             Filter::Assigned => "assignee = currentUser() AND statusCategory != Done".to_owned(),
             Filter::Reported => "reporter = currentUser() AND statusCategory != Done".to_owned(),
             Filter::Done => "assignee = currentUser() AND statusCategory = Done".to_owned(),
+            Filter::All if self.is_server() => "statusCategory != Done".into(),
             Filter::All => {
                 let mut projects = Vec::new();
                 let mut start = 0;
@@ -384,6 +426,9 @@ impl Jira {
         self.search(&format!("{clause} ORDER BY updated DESC"), limit, cursor)
     }
     pub fn projects(&self, start: u32, limit: u32) -> io::Result<Value> {
+        if self.is_server() {
+            return self.server_page("project", start, limit);
+        }
         self.page("project/search", start, limit)
     }
     pub fn types(&self, p: &str, start: u32, limit: u32) -> io::Result<Value> {
@@ -400,7 +445,7 @@ impl Jira {
             Method::POST,
             &format!("issue/{}/comment", key(k)?),
             &[],
-            Some(json!({"body":adf(text)?})),
+            Some(json!({"body":self.text_body(text)?})),
             true,
             201,
         )?;
@@ -432,11 +477,16 @@ impl Jira {
             let value = fields
                 .get_mut(name)
                 .ok_or_else(|| invalid("Missing --user-field in --fields-json"))?;
+            let identity_key = if self.is_server() {
+                "name"
+            } else {
+                "accountId"
+            };
             let convert = |x: &mut Value| -> io::Result<()> {
                 if let Some(s) = x.as_str().filter(|s| !s.trim().is_empty()) {
-                    *x = json!({"accountId":s})
+                    *x = json!({(identity_key):s})
                 }
-                if x["accountId"].as_str().is_none_or(|s| s.trim().is_empty()) {
+                if x[identity_key].as_str().is_none_or(|s| s.trim().is_empty()) {
                     return Err(invalid("Expected an account ID in --user-field"));
                 }
                 Ok(())
@@ -460,7 +510,7 @@ impl Jira {
         fields.insert("issuetype".into(), json!({"id":kind}));
         fields.insert("summary".into(), json!(c.title.trim()));
         if !c.body.trim().is_empty() {
-            fields.insert("description".into(), adf(c.body)?);
+            fields.insert("description".into(), self.text_body(c.body)?);
         }
         let result = self.request(
             Method::POST,
@@ -518,6 +568,9 @@ impl Jira {
         )
     }
     pub fn priorities(&self, start: u32, limit: u32) -> io::Result<Value> {
+        if self.is_server() {
+            return self.server_page("priority", start, limit);
+        }
         self.page("priority/search", start, limit)
     }
     pub fn assignees(
@@ -533,7 +586,14 @@ impl Jira {
             ("maxResults", limit.clamp(1, 100).to_string()),
         ];
         if let Some(q) = query {
-            params.push(("query", q.into()))
+            params.push((
+                if self.is_server() {
+                    "username"
+                } else {
+                    "query"
+                },
+                q.into(),
+            ))
         }
         self.get("user/assignable/search", &params)
     }
@@ -541,14 +601,19 @@ impl Jira {
         if account.is_some_and(|s| s.trim().is_empty() || s.len() > 256) {
             return Err(invalid("Expected a Jira account ID"));
         }
+        let user_key = if self.is_server() {
+            "name"
+        } else {
+            "accountId"
+        };
         self.update(
             k,
             Method::PUT,
             "/assignee",
-            json!({"accountId":account}),
+            json!({(user_key):account}),
             "assignee",
             |v| match account {
-                Some(a) => v["accountId"] == a,
+                Some(a) => v[user_key] == a,
                 None => v.is_null(),
             },
         )
@@ -633,6 +698,8 @@ impl Jira {
 }
 
 mod attachments;
+mod server;
+pub use server::server_site;
 mod lookup;
 pub use lookup::{ISSUE_SUMMARY_FIELDS, board_columns, favourite_filter_list, single_board};
 
@@ -644,6 +711,7 @@ pub fn rest_url(endpoint: &str, path: &str) -> io::Result<Url> {
     let address = if let Some(path) = path.strip_prefix("agile/") {
         let base = endpoint
             .strip_suffix("/rest/api/3")
+            .or_else(|| endpoint.strip_suffix("/rest/api/2"))
             .ok_or_else(|| invalid("Invalid Jira REST base"))?;
         format!("{base}/rest/agile/1.0/{path}")
     } else {

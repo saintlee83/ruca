@@ -38,6 +38,9 @@ pub enum Action {
         email_env: Option<String>,
         #[arg(long)]
         cloud_id_env: Option<String>,
+        /// Jira Server/Data Center HTTPS base URL for this personal access token, including the context path.
+        #[arg(long)]
+        jira_server: Option<String>,
         /// Use an Azure DevOps OAuth bearer token instead of a PAT.
         #[arg(long)]
         azure_bearer: bool,
@@ -76,6 +79,7 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
             email_env,
             cloud_id_env,
             azure_bearer,
+            jira_server,
         } => {
             let github_login = github_login
                 .zip(gh)
@@ -104,6 +108,7 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
                     email_env,
                     cloud_id_env,
                     azure_bearer,
+                    jira_server,
                 },
             )?;
             super::print(json, "saved", &name, [&name])

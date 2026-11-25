@@ -50,8 +50,9 @@ impl Grant {
                 .await;
             let fresh = raw
                 .ok()
-                .filter(|r| r["active"] == true && r["accountId"] == expected)
-                .and_then(|r| directory::user(&r));
+                .filter(|r| r["active"] == true)
+                .and_then(|r| directory::user(&r, self.is_server()))
+                .filter(|v| v["accountId"] == expected);
             let Some(mut viewer) = fresh else {
                 *cached = None;
                 return if live {
@@ -71,7 +72,7 @@ impl Grant {
             return Ok(json!({"ok":true,"viewer":viewer}));
         }
         let id = self.cloud.as_deref().unwrap_or(&self.site);
-        let site = json!({"id":id,"siteUrl":self.site,"displayName":viewer["displayName"],"email":viewer["email"].as_str().unwrap_or(""),"accountId":expected,"authType":"cloud"});
+        let site = json!({"id":id,"siteUrl":self.site,"displayName":viewer["displayName"],"email":viewer["email"].as_str().unwrap_or(""),"accountId":expected,"authType":if self.is_server() {"server"}else{"cloud"}});
         issue_reads::bounded(
             json!({"connected":true,"viewer":viewer,"sites":[site],"activeSiteId":id,"selectedSiteId":id,"supportsScopedTokens":true}),
         )

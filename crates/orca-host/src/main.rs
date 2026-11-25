@@ -139,7 +139,7 @@ struct Args {
     share_activity: bool,
     #[command(flatten)]
     linear: linear_views::Options,
-    /// Canonical HTTPS Jira Cloud site for the explicitly shared issue keys.
+    /// Canonical HTTPS Jira site for the explicitly shared issue keys.
     #[arg(long)]
     share_jira_site: Option<String>,
     /// Exact Jira issue key that a runtime client may read. May be repeated.

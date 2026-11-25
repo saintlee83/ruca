@@ -110,6 +110,11 @@ impl Grant {
             }
             _ => {
                 let mut args = vec![("maxResults", "50")];
+                let query_key = if self.is_server() {
+                    "username"
+                } else {
+                    "query"
+                };
                 let key;
                 let route = if method == "jira.listAssignableUsers" {
                     let raw = params["key"].as_str().ok_or(INVALID)?;
@@ -126,11 +131,16 @@ impl Grant {
                     }
                     args.push(("issueKey", &key));
                     if !query.is_empty() {
-                        args.push(("query", query));
+                        args.push((query_key, query));
                     }
                     "user/assignable/search"
                 } else {
-                    args.push(("query", query));
+                    let filter = if self.is_server() && query.is_empty() {
+                        "."
+                    } else {
+                        query
+                    };
+                    args.push((query_key, filter));
                     "user/search"
                 };
                 let data = self.directory_page(route, &args, strict, deadline).await?;
@@ -138,7 +148,12 @@ impl Grant {
                     .as_array()
                     .filter(|a| a.len() <= 50)
                     .ok_or(UNAVAILABLE)?;
-                super::issue_reads::bounded(Value::Array(nodes.iter().filter_map(user).collect()))
+                super::issue_reads::bounded(Value::Array(
+                    nodes
+                        .iter()
+                        .filter_map(|r| user(r, self.is_server()))
+                        .collect(),
+                ))
             }
         }
     }
@@ -173,22 +188,30 @@ impl Grant {
         let mut start = 0_u64;
         let mut bytes = 0;
         let site_id = self.cloud.as_deref().unwrap_or(&self.site);
+        let server = self.is_server();
         for _ in 0..100 {
-            let page = self
-                .directory_page(
+            let page = if server {
+                self.directory_page("project", &[], strict, deadline)
+                    .await?
+            } else {
+                self.directory_page(
                     "project/search",
                     &[("maxResults", "100"), ("startAt", &start.to_string())],
                     strict,
                     deadline,
                 )
-                .await?;
+                .await?
+            };
             if !strict && page == json!([]) {
                 return Ok(page);
             }
-            let nodes = page["values"]
-                .as_array()
-                .filter(|a| a.len() <= 100)
-                .ok_or(UNAVAILABLE)?;
+            let nodes = if server {
+                page.as_array()
+            } else {
+                page["values"].as_array()
+            }
+            .filter(|a| a.len() <= if server { 10_000 } else { 100 })
+            .ok_or(UNAVAILABLE)?;
             if page["startAt"].as_u64().is_some_and(|n| n != start) {
                 return Err(UNAVAILABLE);
             }
@@ -209,11 +232,13 @@ impl Grant {
                 rows.push(row);
             }
             let next = start + nodes.len() as u64;
-            if page["isLast"].as_bool().unwrap_or_else(|| {
-                page["total"]
-                    .as_u64()
-                    .map_or(nodes.len() < 100, |total| next >= total)
-            }) {
+            if server
+                || page["isLast"].as_bool().unwrap_or_else(|| {
+                    page["total"]
+                        .as_u64()
+                        .map_or(nodes.len() < 100, |total| next >= total)
+                })
+            {
                 rows.sort_by_cached_key(|row| {
                     row["name"].as_str().unwrap_or_default().to_lowercase()
                 });
@@ -228,8 +253,16 @@ impl Grant {
     }
 }
 
-pub(super) fn user(raw: &Value) -> Option<Value> {
-    let id = raw["accountId"].as_str().filter(|s| !s.is_empty())?;
+pub(super) fn user(raw: &Value, server: bool) -> Option<Value> {
+    let id = if server {
+        raw["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or(raw["key"].as_str())
+    } else {
+        raw["accountId"].as_str()
+    }
+    .filter(|s| !s.is_empty())?;
     let mut out =
         json!({"accountId":id,"displayName":raw["displayName"].as_str().unwrap_or("Unknown")});
     if let Some(mail) = raw["emailAddress"].as_str() {

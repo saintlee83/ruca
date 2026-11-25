@@ -669,3 +669,16 @@ ruca account select github --default --repo /work/registered-project
 선택할 때 체크아웃의 `origin`과 지정한 GitHub CLI의 계정을 확인합니다. 이후 해당 프로젝트의 GitHub 데이터 명령과 이미 승인한 페어링 조회는 지정한 호스트의 해당 로그인으로 실행합니다. 호스트가 기존 계정으로 페어링 조회 권한을 열었다면 새 계정을 다시 승인해야 합니다. 계정 이름, 호스트와 실행 파일 경로·지문만 Ruca에 저장됩니다. GitHub CLI가 교체되었거나 로그인이 만료되면 같은 계정을 다시 확인해 등록할 수 있습니다. `--token-env`로 설정한 기존 계정과 프로젝트별 선택을 함께 사용할 수 있습니다.
 
 Use `ruca --json worktree reorder --worktree "$FIRST" --worktree "$SECOND"` to save a first-to-last list of active local Git worktrees. The returned count is zero when all saved ranks already fit the request. Reapply `worktree metadata --worktree "$FIRST" --order NUMBER` to give a row an explicit ascending manual order. [Paired order and rank rules](../orca-host/README.md#save-worktree-display-order)
+
+### Jira Data Center
+
+Register the instance's HTTPS URL, including its context path, and name the environment variable containing the personal access token.
+
+```sh
+ruca account set jira office --jira-server https://jira.example.com/tracker --token-env OFFICE_JIRA_PAT
+ruca account select jira office
+ruca jira test-connection
+ruca jira project list
+```
+
+The owner CLI uses the instance's REST v2 endpoints and bearer authentication. Use a numeric offset for a continued JQL search. Issue descriptions and comments use Jira Server text, and assignee IDs in this mode are usernames. The host can share this selected instance using its full URL in `--share-jira-site` and the same issue, project and account options. Data Center connections require a Jira version with personal access token support. [Atlassian personal access tokens](https://confluence.atlassian.com/enterprise/using-personal-access-tokens-1026032365.html) · [Jira Data Center search](https://developer.atlassian.com/server/jira/platform/rest/v10006/api-group-search/)

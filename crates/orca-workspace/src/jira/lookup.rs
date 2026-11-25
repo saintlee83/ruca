@@ -6,13 +6,18 @@ pub const ISSUE_SUMMARY_FIELDS: &str = "summary,project,issuetype,status,created
 impl Jira {
     pub fn test_connection(&self) -> io::Result<Value> {
         let v = self.get("myself", &[])?;
-        if v["accountId"].as_str().is_none_or(str::is_empty) || v["active"] != true {
+        let viewer = if self.is_server() {
+            v["name"].as_str().or(v["key"].as_str())
+        } else {
+            v["accountId"].as_str()
+        };
+        if viewer.is_none_or(str::is_empty) || v["active"] != true {
             return Err(invalid(
                 "Jira did not return an active authenticated account",
             ));
         }
         Ok(
-            json!({"authenticated":true,"site":self.site,"accountId":v["accountId"],"displayName":v["displayName"]}),
+            json!({"authenticated":true,"site":self.site,"accountId":viewer,"displayName":v["displayName"]}),
         )
     }
     pub fn summary(&self, issue: &str) -> io::Result<Value> {
@@ -33,7 +38,14 @@ impl Jira {
         let result = self.get(
             "user/search",
             &[
-                ("query", query.into()),
+                (
+                    if self.is_server() {
+                        "username"
+                    } else {
+                        "query"
+                    },
+                    query.into(),
+                ),
                 ("startAt", start.to_string()),
                 ("maxResults", limit.clamp(1, 100).to_string()),
             ],

@@ -38,18 +38,34 @@ fn write(
     }
 }
 fn fake(cloud: Option<&str>, steps: Vec<Step>) -> (Jira, JoinHandle<()>) {
+    fixture(cloud, steps, false)
+}
+fn fixture(cloud: Option<&str>, steps: Vec<Step>, server: bool) -> (Jira, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let mut api = Jira::new(
-        "https://example.atlassian.net",
-        cloud,
-        "local@test".into(),
-        "x".into(),
-        None,
-    )
-    .unwrap();
-    api.site = format!("http://{addr}");
-    api.endpoint = format!("http://{addr}/rest/api/3");
+    let mut api = if server {
+        Jira::server(
+            "https://jira.example.test/tracker",
+            "secret-pat".into(),
+            None,
+        )
+        .unwrap()
+    } else {
+        Jira::new(
+            "https://example.atlassian.net",
+            cloud,
+            "local@test".into(),
+            "x".into(),
+            None,
+        )
+        .unwrap()
+    };
+    api.site = if server {
+        format!("http://{addr}/tracker")
+    } else {
+        format!("http://{addr}")
+    };
+    api.endpoint = format!("{}/rest/api/{}", api.site, if server { 2 } else { 3 });
     let job = thread::spawn(move || {
         for step in steps {
             let (mut stream, _) = listener.accept().unwrap();
@@ -81,7 +97,14 @@ fn fake(cloud: Option<&str>, steps: Vec<Step>) -> (Jira, JoinHandle<()>) {
             if step.target == "/_edge/tenant_info" {
                 assert!(auth.is_none())
             } else {
-                assert_eq!(auth.as_deref(), Some("Basic bG9jYWxAdGVzdDp4"))
+                assert_eq!(
+                    auth.as_deref(),
+                    Some(if server {
+                        "Bearer secret-pat"
+                    } else {
+                        "Basic bG9jYWxAdGVzdDp4"
+                    })
+                )
             }
             let mut bytes = vec![0; length];
             reader.read_exact(&mut bytes).unwrap();
@@ -400,5 +423,115 @@ fn connection_exposes_only_selected_tenant_and_identity() {
         result,
         json!({"authenticated":true,"site":api.site,"displayName":"QA","accountId":"id"})
     );
+    server.join().unwrap();
+}
+
+#[test]
+fn server_pat_pins_context_uses_offset_pages_and_classic_mutation_fields() {
+    for site in [
+        "http://jira.example/tracker",
+        "https://user@jira.example/a",
+        "https://jira.example/%2e%2e/x",
+        "https://jira.example/path/../x",
+        "https://jira.example/a//b",
+        "https://jira.example/x?a=1",
+        "https://jira.example/#x",
+    ] {
+        assert!(server_site(site).is_err(), "{site}");
+    }
+    assert_eq!(
+        server_site("https://jira.example:8443/tracker/").unwrap(),
+        "https://jira.example:8443/tracker"
+    );
+    assert!(
+        Jira::server(
+            "https://jira.example/tracker",
+            "a".into(),
+            Some("https://jira.example")
+        )
+        .is_err()
+    );
+    let fields = json!([
+        "summary",
+        "status",
+        "assignee",
+        "reporter",
+        "updated",
+        "project",
+        "priority",
+        "labels",
+        "issuetype"
+    ]);
+    let (api, server) = fixture(
+        None,
+        vec![
+            get(
+                "/tracker/rest/api/2/myself",
+                json!({"name":"owner","key":"user-7","displayName":"Owner","active":true}),
+            ),
+            get(
+                "/tracker/rest/api/2/project",
+                json!([{"id":"1"},{"id":"2"}]),
+            ),
+            write(
+                "POST",
+                "/tracker/rest/api/2/search",
+                json!({"jql":"project = ENG","fields":fields,"startAt":1,"maxResults":1}),
+                200,
+                json!({"issues":[{"key":"ENG-2"}],"startAt":1,"total":3}),
+            ),
+            get(
+                "/tracker/rest/api/2/user/assignable/search?issueKey=ENG-2&startAt=0&maxResults=20&username=Alice",
+                json!([{"name":"alice"}]),
+            ),
+            write(
+                "POST",
+                "/tracker/rest/api/2/issue/ENG-2/comment",
+                json!({"body":"two\nlines"}),
+                201,
+                json!({"id":"15"}),
+            ),
+            write(
+                "PUT",
+                "/tracker/rest/api/2/issue/ENG-2/assignee",
+                json!({"name":"alice"}),
+                204,
+                Value::Null,
+            ),
+            get(
+                "/tracker/rest/api/2/issue/ENG-2?fields=assignee",
+                json!({"key":"ENG-2","fields":{"assignee":{"name":"alice"}}}),
+            ),
+            Step {
+                method: "GET",
+                target: "/tracker/rest/api/2/issue/ENG-2",
+                body: None,
+                status: 403,
+                reply: json!({"errorMessages":["denied Bearer secret-pat"]}),
+            },
+        ],
+        true,
+    );
+    assert_eq!(api.test_connection().unwrap()["accountId"], "owner");
+    assert_eq!(api.projects(1, 1).unwrap()["values"], json!([{"id":"2"}]));
+    assert_eq!(
+        api.search("project = ENG", 1, Some("1")).unwrap()["nextPageToken"],
+        "2"
+    );
+    assert!(api.search("project = ENG", 1, Some("cloud-token")).is_err());
+    assert_eq!(
+        api.assignees("ENG-2", Some("Alice"), 0, 20).unwrap()[0]["name"],
+        "alice"
+    );
+    assert_eq!(api.add_comment("ENG-2", "two\nlines").unwrap()["id"], "15");
+    assert_eq!(api.assignee("ENG-2", Some("alice")).unwrap()["ok"], true);
+    let err = api.issue("ENG-2").unwrap_err().to_string();
+    assert!(err.contains("403") && !err.contains("secret"));
+    let url = api.image_url("15", "résumé 2.png").unwrap();
+    assert!(
+        url.path()
+            .ends_with("/tracker/secure/attachment/15/r%C3%A9sum%C3%A9%202.png")
+    );
+    assert!(api.image_url("15", "../x").is_err());
     server.join().unwrap();
 }

@@ -70,7 +70,7 @@ impl Jira {
         client
             .get(&self.endpoint)
             .header(ACCEPT, "application/json")
-            .basic_auth(&self.email, Some(&self.token))
+            .header(reqwest::header::AUTHORIZATION, self.authorization()?)
             .build()
             .map_err(io::Error::other)
     }

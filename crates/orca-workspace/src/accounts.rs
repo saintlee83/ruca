@@ -67,6 +67,9 @@ pub struct References {
     pub cloud_id_env: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub azure_bearer: bool,
+    /// Explicit fixed Jira Data Center HTTPS instance, including any context path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jira_server: Option<String>,
 }
 impl References {
     fn validate(&self, service: Service) -> io::Result<()> {
@@ -96,7 +99,18 @@ impl References {
             }
             crate::gitlab::instance_origin(host)?;
         }
-        if service == Service::Jira {
+        if let Some(site) = &self.jira_server {
+            if service != Service::Jira
+                || self.site_env.is_some()
+                || self.email_env.is_some()
+                || self.cloud_id_env.is_some()
+            {
+                return Err(invalid(
+                    "Use --jira-server and --token-env for a Jira Server account",
+                ));
+            }
+            crate::jira::server_site(site)?;
+        } else if service == Service::Jira {
             if self.site_env.is_none() || self.email_env.is_none() {
                 return Err(invalid(
                     "A Jira account requires --site-env and --email-env",

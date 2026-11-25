@@ -111,11 +111,8 @@ impl Jira {
         let mime = image_type(selected["mimeType"].as_str().unwrap()).unwrap();
         let res = self
             .client
-            .get(format!(
-                "{}/attachment/content/{attachment}?redirect=false",
-                self.endpoint
-            ))
-            .basic_auth(&self.email, Some(&self.token))
+            .get(self.image_url(attachment, selected["filename"].as_str().unwrap_or(""))?)
+            .header(reqwest::header::AUTHORIZATION, self.authorization()?)
             .header(ACCEPT, "image/*, application/octet-stream")
             .send()
             .map_err(|e| io::Error::other(e.without_url()))?;

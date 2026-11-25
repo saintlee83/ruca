@@ -274,7 +274,7 @@ enum Action {
         #[command(subcommand)]
         command: orca_remote::JiraProjectRead,
     },
-    /// Browse the approved Jira Cloud site.
+    /// Browse the approved Jira site.
     JiraSite {
         #[arg(long)]
         site: String,

@@ -39,6 +39,9 @@ pub(super) struct Grant {
 }
 
 impl Grant {
+    fn is_server(&self) -> bool {
+        self.site_request.url().path().ends_with("/rest/api/2")
+    }
     pub(super) fn open(site: String, keys: Vec<String>, reads: SiteReads) -> Result<Self> {
         ensure!(
             keys.len() <= 128 && (!keys.is_empty() || reads.enabled()),
@@ -123,20 +126,26 @@ async fn get(client: &Client, request: Request) -> Result<Value, Fault> {
 
 async fn get_status(client: &Client, request: Request) -> Result<Result<Value, u16>, Fault> {
     const MAX: usize = 8 * 1024 * 1024;
-    let authorization = request
+    let header = request
         .headers()
         .get(reqwest::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Basic "))
-        .ok_or(UNAVAILABLE)?
-        .to_owned();
-    let basic = STANDARD.decode(&authorization).map_err(|_| UNAVAILABLE)?;
-    let token = std::str::from_utf8(&basic)
-        .ok()
-        .and_then(|s| s.split_once(':'))
-        .map(|(_, secret)| secret)
-        .filter(|s| !s.is_empty())
         .ok_or(UNAVAILABLE)?;
+    let (token, encoded) = if let Some(auth) = header.strip_prefix("Basic ") {
+        let decoded = STANDARD.decode(auth).map_err(|_| UNAVAILABLE)?;
+        let raw = std::str::from_utf8(&decoded).map_err(|_| UNAVAILABLE)?;
+        let (_, token) = raw
+            .split_once(':')
+            .filter(|(_, t)| !t.is_empty())
+            .ok_or(UNAVAILABLE)?;
+        (token.to_owned(), auth.to_owned())
+    } else {
+        let pat = header
+            .strip_prefix("Bearer ")
+            .filter(|t| !t.is_empty())
+            .ok_or(UNAVAILABLE)?;
+        (pat.to_owned(), pat.to_owned())
+    };
     let mut response = client.execute(request).await.map_err(|_| UNAVAILABLE)?;
     if response.status().as_u16() != 200 {
         return Ok(Err(response.status().as_u16()));
@@ -153,7 +162,7 @@ async fn get_status(client: &Client, request: Request) -> Result<Result<Value, u
     }
     let value = serde_json::from_slice(&data).map_err(|_| UNAVAILABLE)?;
     // Jira error messages and credentials reflected in an otherwise valid REST body stay on the host.
-    if contains_secret(&value, token, &authorization) {
+    if contains_secret(&value, &token, &encoded) {
         return Err(UNAVAILABLE);
     }
     Ok(Ok(value))
