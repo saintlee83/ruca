@@ -227,3 +227,65 @@ async fn startup_cancel_capacity_and_replaced_directory_never_switch_the_watch_t
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn native_watch_reports_transient_changes_and_omits_unverified_names() -> Result<()> {
+    let tmp = tempdir()?;
+    let root = tmp.path().join("work");
+    let area = root.join("src");
+    let nested = area.join("other");
+    fs::create_dir_all(&nested)?;
+    let stable = area.join("stable.txt");
+    fs::write(&stable, "before")?;
+    let original_time = fs::metadata(&stable)?.modified()?;
+    let home = tmp.path().join("profile");
+    let store = Store::new(home.clone());
+    let root = store.add_as(&root, ProjectKind::Folder)?.path;
+    store.add_as(&nested, ProjectKind::Folder)?;
+    let link = home.join("runtime");
+    let mut host = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    host.arg("--watch-files").arg(&root).arg("src");
+    let _host = start_command(host, &home, "127.0.0.1:0", &link, None, &[])?;
+    let mut client = Peer::open(&link).await?;
+    let key = subscribe(&mut client, "watch", &root).await?;
+    for path in [area.join(".private"), nested.join("hidden-activity")] {
+        fs::write(&path, "private contents")?;
+        fs::remove_file(path)?;
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1450), client.recv())
+            .await
+            .is_err()
+    );
+    let blink = area.join("fleeting.txt");
+    fs::write(&blink, "never sent")?;
+    fs::remove_file(&blink)?;
+    let frame = tokio::time::timeout(Duration::from_secs(6), client.recv()).await??;
+    assert_eq!(
+        frame["result"],
+        json!({"type":"changed","worktree":root,"events":[{"kind":"overflow","absolutePath":root.join("src")}]})
+    );
+    fs::write(&stable, "after!")?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&stable)?
+        .set_modified(original_time)?;
+    let changed = tokio::time::timeout(Duration::from_secs(6), client.recv()).await??;
+    assert_eq!(
+        changed["result"],
+        json!({"type":"changed","worktree":root,"events":[{"kind":"update","absolutePath":root.join("src/stable.txt"),"isDirectory":false}]})
+    );
+    client
+        .send("cancel", "files.unwatch", json!({"subscriptionId":key}))
+        .await?;
+    assert_eq!(client.recv().await?["result"]["type"], "end");
+    assert_eq!(client.recv().await?["result"]["unsubscribed"], true);
+    fs::write(&blink, "after unsubscribe")?;
+    fs::remove_file(&blink)?;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1100), client.recv())
+            .await
+            .is_err()
+    );
+    Ok(())
+}

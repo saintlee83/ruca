@@ -20,6 +20,7 @@ url = "2"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 orca-artifacts = { path = "../orca-artifacts" }
 ignore = "0.4"
+notify = "8.2.0"
 globset = "0.4"
 regex-automata = "0.4"
 regex-syntax = "0.8"

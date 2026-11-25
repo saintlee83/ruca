@@ -6,7 +6,7 @@ use cap_fs_ext::MetadataExt;
 use same_file::Handle;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -16,6 +16,8 @@ use tokio::{
     sync::{Semaphore, mpsc, oneshot},
     task::JoinHandle,
 };
+
+mod native;
 
 const LIMIT: Fault = (
     "watch_limit",
@@ -129,6 +131,8 @@ impl Grants {
         }
         let mut scan = Scan {
             entries: BTreeMap::new(),
+            directories: BTreeMap::new(),
+            excluded: BTreeSet::new(),
             visited: 0,
             bytes: 0,
             deadline: Instant::now() + Duration::from_secs(2),
@@ -141,6 +145,8 @@ impl Grants {
         }
         Ok(Snapshot {
             entries: scan.entries,
+            directories: scan.directories,
+            excluded: scan.excluded,
             nested: now,
         })
     }
@@ -156,11 +162,15 @@ struct Mark {
 
 struct Snapshot {
     entries: BTreeMap<String, Mark>,
+    directories: BTreeMap<PathBuf, Arc<Handle>>,
+    excluded: BTreeSet<PathBuf>,
     nested: Vec<Handle>,
 }
 
 struct Scan {
     entries: BTreeMap<String, Mark>,
+    directories: BTreeMap<PathBuf, Arc<Handle>>,
+    excluded: BTreeSet<PathBuf>,
     visited: usize,
     bytes: usize,
     deadline: Instant,
@@ -173,6 +183,11 @@ impl Scan {
         parts: &[&str],
         absolute: &Path,
     ) -> Result<(), Fault> {
+        if self.directories.len() < native::MAX_DIRECTORIES
+            && let Ok(pin) = crate::files::pin_directory(dir)
+        {
+            self.directories.insert(absolute.to_owned(), Arc::new(pin));
+        }
         for item in dir.entries().map_err(|_| LOST)? {
             self.visited += 1;
             if self.visited > 4096 || parts.len() >= 48 || Instant::now() > self.deadline {
@@ -185,6 +200,12 @@ impl Scan {
             if !visible(&name) {
                 continue;
             }
+            let path = absolute.join(&name);
+            let path_str = path.to_str().ok_or(LOST)?;
+            self.bytes += path_str.len();
+            if self.bytes > 512 * 1024 {
+                return Err(LIMIT);
+            }
             let meta = match dir.symlink_metadata(&name) {
                 Ok(m) => m,
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,
@@ -192,14 +213,16 @@ impl Scan {
             };
             #[cfg(windows)]
             if cap_std::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+                self.excluded.insert(path);
                 continue;
             }
-            let path = absolute.join(&name);
-            let path_str = path.to_str().ok_or(LOST)?;
             let mark = if meta.is_dir() {
                 let child = match scope.child(dir, &name) {
                     Ok(Some(child)) => child,
-                    Ok(None) | Err(DENIED) => continue,
+                    Ok(None) | Err(DENIED) => {
+                        self.excluded.insert(path);
+                        continue;
+                    }
                     Err(err) => return Err(err),
                 };
                 let mut next = parts.to_vec();
@@ -216,7 +239,10 @@ impl Scan {
                 // By-handle metadata supplies stable identity and link count on Windows as well.
                 let file = match super::single_file(dir, &name) {
                     Ok(f) => f,
-                    Err(DENIED) | Err(super::UNREADABLE) => continue,
+                    Err(DENIED) | Err(super::UNREADABLE) => {
+                        self.excluded.insert(path);
+                        continue;
+                    }
                     Err(err) => return Err(err),
                 };
                 let meta = file.metadata().map_err(|_| LOST)?;
@@ -227,12 +253,9 @@ impl Scan {
                     identity: (meta.dev(), meta.ino()),
                 }
             } else {
+                self.excluded.insert(path);
                 continue;
             };
-            self.bytes += path_str.len();
-            if self.bytes > 512 * 1024 {
-                return Err(LIMIT);
-            }
             self.entries.insert(path_str.to_owned(), mark);
         }
         scope.validate_dir(parts, dir)
@@ -353,11 +376,30 @@ impl Watch {
         tx: &mpsc::Sender<Value>,
         mut stopped: oneshot::Receiver<()>,
     ) -> Result<(), Fault> {
-        let read = || {
+        let observe = |listener: Option<native::Native>| {
             let host = Arc::clone(&host);
-            tokio::task::spawn_blocking(move || host.watches.snapshot(idx, &host.store))
+            tokio::task::spawn_blocking(move || -> Result<_, Fault> {
+                let mut current = host.watches.snapshot(idx, &host.store)?;
+                let mut hints = listener
+                    .as_ref()
+                    .map(native::Native::take)
+                    .unwrap_or_default();
+                let listener = match listener {
+                    Some(existing) if existing.matches(&current.directories) => existing,
+                    previous => {
+                        let next = native::Native::new(&current.directories);
+                        // Re-resolve the grant after attaching OS watches by pathname.
+                        current = host.watches.snapshot(idx, &host.store)?;
+                        if let Some(previous) = previous {
+                            hints.merge(previous.take());
+                        }
+                        next
+                    }
+                };
+                Ok((current, listener, hints))
+            })
         };
-        let mut previous = read().await.map_err(|_| LOST)??;
+        let (mut previous, mut listener, mut hints) = observe(None).await.map_err(|_| LOST)??;
         tx.send(json!({"type":"ready","subscriptionId":key}))
             .await
             .map_err(|_| LOST)?;
@@ -366,11 +408,17 @@ impl Watch {
         let mut deferred = 0;
         loop {
             tokio::select! {
-                _ = &mut stopped => return Ok(()),
+                _ = &mut stopped => {
+                    tokio::task::spawn_blocking(move || drop(listener)).await.map_err(|_|LOST)?;
+                    return Ok(());
+                },
                 _ = tokio::time::sleep(PERIOD) => {}
             }
-            let current = read().await.map_err(|_| LOST)??;
-            let events = differences(&previous, &current, base)?;
+            let (current, next, observed) = observe(Some(listener)).await.map_err(|_| LOST)??;
+            listener = next;
+            hints.merge(observed);
+            let mut events = differences(&previous, &current, base)?;
+            hints.augment(&previous, &current, base, &mut events);
             if !events.is_empty() {
                 host.directory_pages
                     .forget_workspace(&host.watches.roots.0[idx].id);
@@ -389,6 +437,7 @@ impl Watch {
             pending = None;
             deferred = 0;
             previous = current;
+            hints = native::Hints::default();
         }
     }
 }
