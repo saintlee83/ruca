@@ -834,6 +834,10 @@ impl Host {
             ),
             ("linear.commentEdit", self.linear_views.can_edit_comments()),
             (
+                "jira.createIssue",
+                self.jira.as_ref().is_some_and(|g| g.can_create()),
+            ),
+            (
                 "jira.addIssueComment",
                 self.jira.as_ref().is_some_and(|grant| grant.can_comment()),
             ),
@@ -1429,9 +1433,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             "jira.lookupIssueSummary"
                 | "jira.listTransitions"
                 | "jira.addIssueComment"
+                | "jira.createIssue"
                 | "jira.updateIssue"
         ) {
             match &host.jira {
+                Some(grant) if device.is_none() && method == "jira.createIssue" => {
+                    grant.create_issue(params).await
+                }
                 Some(grant) if device.is_none() && method == "jira.updateIssue" => {
                     grant.write_fields(params).await
                 }

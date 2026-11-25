@@ -281,7 +281,24 @@ enum Action {
         #[command(subcommand)]
         command: orca_remote::JiraSiteRead,
     },
-    /// Apply title, label or priority updates to one approved Jira issue.
+    /// Create one Jira issue in an approved project and issue type.
+    JiraCreateIssue {
+        #[arg(long)]
+        site: String,
+        #[arg(long)]
+        project_id: String,
+        #[arg(long)]
+        issue_type_id: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long, default_value="{}", value_parser=|s: &str| serde_json::from_str::<serde_json::Value>(s))]
+        custom_fields: serde_json::Value,
+        #[arg(long)]
+        user_field: Vec<String>,
+    },
+    /// Apply the approved field, assignee and status changes to one Jira issue.
     JiraUpdateIssue {
         #[arg(long)]
         site: String,
@@ -2733,6 +2750,21 @@ async fn run(cli: Cli) -> Result<bool> {
             project,
         } => RuntimeRequest::JiraProject(command, site, project),
         Action::JiraSite { command, site } => RuntimeRequest::JiraSite(command, site),
+        Action::JiraCreateIssue {
+            site,
+            project_id,
+            issue_type_id,
+            title,
+            description,
+            custom_fields,
+            user_field,
+        } => {
+            let mut params = serde_json::json!({"siteId":site,"projectId":project_id,"issueTypeId":issue_type_id,"title":title,"customFields":custom_fields,"userFieldKeys":user_field});
+            if let Some(text) = description {
+                params["description"] = text.into();
+            }
+            RuntimeRequest::JiraCreate(params)
+        }
         Action::JiraUpdateIssue { site, key, updates } => {
             RuntimeRequest::JiraFields { site, key, updates }
         }

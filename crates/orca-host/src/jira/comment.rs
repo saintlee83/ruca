@@ -91,6 +91,21 @@ impl Grant {
         .map_err(|_| DENIED)
     }
 
+    pub(super) async fn check_write_viewer(
+        &self,
+        expected: &str,
+        deadline: Instant,
+    ) -> Result<(), Fault> {
+        self.current_write_payload(None).await?;
+        let viewer = self.directory_page("myself", &[], true, deadline).await?;
+        if viewer["active"] != true
+            || directory::user(&viewer, self.is_server())
+                .is_none_or(|row| row["accountId"] != expected)
+        {
+            return Err(DENIED);
+        }
+        Ok(())
+    }
     pub(super) async fn write_target(
         &self,
         destination: &Destination,
@@ -98,14 +113,8 @@ impl Grant {
         fields: &str,
         deadline: Instant,
     ) -> Result<Value, Fault> {
-        self.current_write_payload(None).await?;
-        let viewer = self.directory_page("myself", &[], true, deadline).await?;
-        if viewer["active"] != true
-            || directory::user(&viewer, self.is_server())
-                .is_none_or(|row| row["accountId"] != destination.viewer)
-        {
-            return Err(DENIED);
-        }
+        self.check_write_viewer(&destination.viewer, deadline)
+            .await?;
         let mut lookup = destination.request.try_clone().ok_or(UNAVAILABLE)?;
         lookup
             .url_mut()

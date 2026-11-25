@@ -454,7 +454,7 @@ impl Jira {
         }
         Ok(res)
     }
-    pub fn create(&self, c: Create<'_>) -> io::Result<Value> {
+    pub fn create_fields(&self, c: Create<'_>) -> io::Result<Value> {
         let project = project(c.project)?;
         let kind = id(c.kind)?;
         if c.title.trim().is_empty() || c.title.chars().count() > 255 {
@@ -512,6 +512,10 @@ impl Jira {
         if !c.body.trim().is_empty() {
             fields.insert("description".into(), self.text_body(c.body)?);
         }
+        Ok(Value::Object(fields))
+    }
+    pub fn create(&self, c: Create<'_>) -> io::Result<Value> {
+        let fields = self.create_fields(c)?;
         let result = self.request(
             Method::POST,
             "issue",

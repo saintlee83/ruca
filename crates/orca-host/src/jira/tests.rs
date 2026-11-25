@@ -162,6 +162,7 @@ fn grant(listener: &TcpListener) -> Result<Grant> {
         site: SITE.into(),
         cloud: None,
         issues: BTreeMap::from([(KEY.to_owned(), issue)]),
+        creations: BTreeMap::new(),
         comments: BTreeMap::new(),
         field_writes: BTreeMap::new(),
         assignments: BTreeMap::new(),
@@ -189,6 +190,13 @@ async fn encrypted_scoped_jira_reads_preserve_chunk_order_and_host_credentials()
         "read-only-fields",
         "jira.updateIssue",
         json!({"key":KEY,"siteId":SITE,"updates":{"title":"forbidden"}}),
+    )
+    .await?;
+    assert_eq!(peer.recv().await?["error"]["code"], "permission_denied");
+    peer.send(
+        "create-read-only",
+        "jira.createIssue",
+        json!({"siteId":SITE,"projectId":"20","issueTypeId":"4","title":"forbidden"}),
     )
     .await?;
     assert_eq!(peer.recv().await?["error"]["code"], "permission_denied");

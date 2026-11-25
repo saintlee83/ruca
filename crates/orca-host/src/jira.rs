@@ -14,6 +14,7 @@ use tokio::{
 
 mod comment;
 mod connection;
+mod create;
 mod directory;
 mod field_write;
 mod issue_reads;
@@ -34,6 +35,7 @@ pub(super) struct Grant {
     site: String,
     cloud: Option<String>,
     issues: BTreeMap<String, Request>,
+    creations: create::Projects,
     comments: BTreeMap<String, comment::Destination>,
     field_writes: BTreeMap<String, comment::Destination>,
     assignments: BTreeMap<String, comment::Destination>,
@@ -74,6 +76,7 @@ impl Grant {
         let site_request = api.paired_site_request(&client)?;
         let transitions =
             transition_write::destinations(&api, &client, &reads.transition_jira_issue)?;
+        let creations = create::grants(&reads.create_jira_issue)?;
         let assignments = comment::destinations(&api, &client, &reads.assign_jira_issue)?;
         let field_writes = comment::destinations(&api, &client, &reads.edit_jira_fields)?;
         let comments = comment::destinations(&api, &client, &reads.allow_jira_comment)?;
@@ -91,6 +94,7 @@ impl Grant {
             client,
             issues,
             comments,
+            creations,
             field_writes,
             assignments,
             transitions,
