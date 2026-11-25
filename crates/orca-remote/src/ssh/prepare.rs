@@ -79,6 +79,7 @@ pub async fn install(
         .as_deref()
         .context("Expected a registered SSH destination")?;
     let (mut ssh, destination) = command(addr)?;
+    ssh.arg("-x");
     let report = auth::configure(&mut ssh).await;
     let mut command = fixed_destination(ssh, &destination);
     // Only this immutable program is quoted into the SSH server's login shell.
@@ -114,6 +115,10 @@ pub async fn install(
             )?
         }
     };
+    ensure!(
+        greeting != "RUCA-SSH-UNSAFE-STAGING",
+        "Expected a root-owned guest /tmp with sticky protection when writable"
+    );
     let arch = greeting
         .strip_prefix("RUCA-SSH-PREPARE/1 ")
         .context("Expected a registered GNU/Linux SSH login")?

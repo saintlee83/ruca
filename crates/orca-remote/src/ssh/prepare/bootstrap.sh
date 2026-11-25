@@ -7,6 +7,12 @@ export PATH LC_ALL
 unset CDPATH
 umask 077
 [ "$(uname -s)" = Linux ]
+safe_tmp() {
+    [ ! -L /tmp ] && [ -d /tmp ] && [ "$(stat -c %u -- /tmp)" = 0 ] || return 1
+    bits=$(stat -c %a -- /tmp)
+    [ "$((0$bits & 022))" -eq 0 ] || [ "$((0$bits & 01000))" -ne 0 ]
+}
+if ! safe_tmp; then printf 'RUCA-SSH-UNSAFE-STAGING\n'; exit 1; fi
 printf 'RUCA-SSH-PREPARE/1 %s\n' "$(uname -m)"
 IFS=' ' read -r mode name manifest_len key_len updater_len archive_len updater_sha publisher rest
 case $mode in install|update) ;; *) exit 1 ;; esac

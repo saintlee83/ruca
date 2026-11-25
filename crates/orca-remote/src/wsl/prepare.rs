@@ -105,6 +105,14 @@ fn selection(profile: &Path, id: Uuid) -> Result<Option<Selection>> {
     Ok(Some(s))
 }
 
+fn safe_stage_parent(stat: &str) -> bool {
+    stat.strip_prefix("0:")
+        .and_then(|raw| u32::from_str_radix(raw, 16).ok())
+        .is_some_and(|mode| {
+            mode & 0o170000 == 0o040000 && (mode & 0o022 == 0 || mode & 0o1000 != 0)
+        })
+}
+
 fn digest(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
@@ -297,6 +305,13 @@ pub(super) async fn install(
             .is_none_or(|s| s.publisher == package.publisher),
         "Different guest runtime publisher"
     );
+    let parent = guest
+        .exec("/usr/bin/stat", &["-c", "%u:%f", "--", "/tmp"], None, 15)
+        .await?;
+    ensure!(
+        safe_stage_parent(&parent),
+        "Expected a root-owned guest /tmp with sticky protection when writable"
+    );
     let stage = format!("/tmp/ruca-wsl-{}", Uuid::new_v4());
     guest
         .exec("/bin/mkdir", &["-m", "700", "--", &stage], None, 15)
@@ -431,6 +446,16 @@ mod tests {
         }
         assert!(valid_home("/home/개발 사용자"));
         assert!(valid_home("/root"));
+    }
+
+    #[test]
+    fn private_stage_needs_a_trusted_parent_directory() {
+        for raw in ["0:43ff", "0:41ed"] {
+            assert!(safe_stage_parent(raw));
+        }
+        for raw in ["0:41ff", "1001:43ff", "0:a3ff", "0:83ff", "0:garbage"] {
+            assert!(!safe_stage_parent(raw));
+        }
     }
 
     #[tokio::test]
