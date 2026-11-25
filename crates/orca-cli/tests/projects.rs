@@ -35,19 +35,32 @@ fn cloning_again_reuses_only_the_completed_registered_origin() {
     let root = t.path();
     let args = ["repo", "clone", "--url", "upstream", "--path", "local"];
     ok(root, &["repo", "create", "--path", "upstream"]);
-    let first = ok(root, &args);
+    let ready = std::sync::Barrier::new(2);
+    let first = std::thread::scope(|race| {
+        let one = race.spawn(|| {
+            ready.wait();
+            ok(root, &args)
+        });
+        ready.wait();
+        let other = ok(root, &args);
+        assert_eq!(one.join().unwrap(), other);
+        other
+    });
     fs::write(root.join("local/unsaved"), [0, 255, 42]).unwrap();
     assert_eq!(ok(root, &args), first);
     let git = |path: &str, args: &[&str]| {
+        let result = Command::new("git")
+            .arg("-C")
+            .arg(root.join(path))
+            .args(args)
+            .output()
+            .unwrap();
         assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(root.join(path))
-                .args(args)
-                .status()
-                .unwrap()
-                .success()
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
         );
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
     };
     git(
         "local",
@@ -64,7 +77,11 @@ fn cloning_again_reuses_only_the_completed_registered_origin() {
     git("empty", &["init", "-q", "-b", "trunk"]);
     let empty = ["repo", "clone", "--url", "empty", "--path", "empty-copy"];
     assert_eq!(ok(root, &empty), ok(root, &empty));
-    git("empty-copy", &["config", "--unset", "branch.trunk.merge"]);
+    let branch = git("empty-copy", &["symbolic-ref", "--short", "HEAD"]);
+    git(
+        "empty-copy",
+        &["config", "--unset", &format!("branch.{branch}.merge")],
+    );
     assert!(!run(root, &empty).status.success());
 }
 
