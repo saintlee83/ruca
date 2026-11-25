@@ -211,6 +211,58 @@ async fn file_arrives_while_preparing_git_for_an_existing_empty_folder() -> Resu
     assert!(!dir.join(".git").exists());
     assert_eq!(fs::metadata(&dir)?.ino(), original.ino());
     assert_eq!(fs::metadata(&dir)?.mode(), original.mode());
-    assert!(Store::new(home).list()?.is_empty());
+    assert!(Store::new(home.clone()).list()?.is_empty());
+
+    // Fail the catalog rename after .git is published. This operation owns only the fixture's path.
+    for file in [
+        dir.join("created-by-owner"),
+        home.join("ready"),
+        home.join("go"),
+    ] {
+        fs::remove_file(file)?;
+    }
+    let request = json!({"parentPath":parent,"name":"approved"});
+    let catalog = home.join("projects.json");
+    let backup = home.join("catalog-before-fixture");
+    let (failed, ()) = tokio::try_join!(peer.call("repo.create", request.clone()), async {
+        let until = Instant::now() + Duration::from_secs(3);
+        while !home.join("ready").exists() {
+            anyhow::ensure!(
+                Instant::now() < until,
+                "Git was not preparing the second request"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if catalog.exists() {
+            fs::rename(&catalog, &backup)?;
+        }
+        fs::create_dir(&catalog)?;
+        fs::write(home.join("go"), b"go")?;
+        Ok(())
+    })?;
+    assert_eq!(
+        failed["result"]["errorCode"], "prepareDirectoryFailed",
+        "{failed}"
+    );
+    assert!(
+        failed["result"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("preserved")
+    );
+    assert!(dir.join(".git/HEAD").is_file());
+    let admin = same_file::Handle::from_path(dir.join(".git"))?;
+    fs::remove_dir(&catalog)?;
+    if backup.exists() {
+        fs::rename(backup, &catalog)?;
+    }
+    let mut reconnect = Peer::open(&link).await?;
+    assert_eq!(
+        reconnect.call("repo.create", request).await?["result"]["repo"]["kind"],
+        "git"
+    );
+    assert_eq!(admin, same_file::Handle::from_path(dir.join(".git"))?);
+    assert_eq!(Store::new(home).list()?.len(), 1);
+
     Ok(())
 }
