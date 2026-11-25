@@ -1264,6 +1264,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             }
         } else if matches!(
             method.as_str(),
+            "jira.status" | "jira.readStatus" | "jira.testConnection"
+        ) {
+            match &host.jira {
+                Some(grant) if device.is_none() => grant.connection(&method, params).await,
+                _ => Err(shares::DENIED),
+            }
+        } else if matches!(
+            method.as_str(),
             "jira.listIssueTypes" | "jira.listCreateFields" | "jira.getProjectStatusOrder"
         ) {
             match &host.jira {

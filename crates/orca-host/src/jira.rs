@@ -12,6 +12,7 @@ use tokio::{
     task::JoinHandle,
 };
 
+mod connection;
 mod directory;
 mod issue_reads;
 mod project;
@@ -34,6 +35,7 @@ pub(super) struct Grant {
     capacity: Arc<Semaphore>,
     reads: SiteReads,
     site_request: Request,
+    viewer: tokio::sync::Mutex<Option<Value>>,
 }
 
 impl Grant {
@@ -71,6 +73,7 @@ impl Grant {
             issues,
             reads,
             site_request,
+            viewer: Default::default(),
             capacity: Arc::new(Semaphore::new(4)),
         })
     }

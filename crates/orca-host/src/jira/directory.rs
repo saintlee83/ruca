@@ -14,6 +14,9 @@ pub(crate) struct SiteReads {
     /// Share create fields, issue types and board columns of one Jira project. May be repeated.
     #[arg(long, requires = "share_jira_site", value_name = "KEY=ID", value_parser = super::project::parse_grant)]
     pub(super) share_jira_project_metadata: Vec<(String, String)>,
+    /// Share connection status and live identity checks for this exact Jira account ID.
+    #[arg(long, requires = "share_jira_site", value_name = "ACCOUNT_ID", value_parser = super::connection::account_id)]
+    pub(super) share_jira_connection: Option<String>,
     /// Read the Jira project catalog and available issue priorities.
     #[arg(long, requires = "share_jira_site")]
     pub(super) share_jira_projects: bool,
@@ -23,6 +26,7 @@ impl SiteReads {
         self.share_jira_favourites
             || self.share_jira_users
             || self.share_jira_projects
+            || self.share_jira_connection.is_some()
             || !self.share_jira_project_metadata.is_empty()
     }
 }
@@ -224,7 +228,7 @@ impl Grant {
     }
 }
 
-fn user(raw: &Value) -> Option<Value> {
+pub(super) fn user(raw: &Value) -> Option<Value> {
     let id = raw["accountId"].as_str().filter(|s| !s.is_empty())?;
     let mut out =
         json!({"accountId":id,"displayName":raw["displayName"].as_str().unwrap_or("Unknown")});

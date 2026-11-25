@@ -260,6 +260,11 @@ enum Action {
         #[arg(long, value_parser=clap::value_parser!(u16).range(1..))]
         batches: Option<u16>,
     },
+    /// Show the approved Jira account's connection status or verify it with Jira.
+    JiraConnection {
+        #[command(subcommand)]
+        command: orca_remote::JiraConnection,
+    },
     /// Inspect create metadata and board columns for an approved Jira project.
     JiraProject {
         #[arg(long)]
@@ -2451,6 +2456,7 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::LinearTestConnection(workspace)
         }
         Action::LinearViews(q) => RuntimeRequest::LinearViews(q),
+        Action::JiraConnection { command } => RuntimeRequest::JiraConnection(command),
         Action::JiraProject {
             command,
             site,

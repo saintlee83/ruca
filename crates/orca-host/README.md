@@ -967,6 +967,8 @@ With `--share-jira-site https://example.atlassian.net`, enable `--share-jira-pro
 
 Use `--share-jira-project-metadata ENG=10001` to share issue types, required create fields, allowed values and board columns for one project. The preflight checks the selected site, project key and numeric ID. After a project rename, the owner can approve the new key and the same ID. With `ruca-remote jira-project --site https://example.atlassian.net --project ENG`, select `types`, `fields 10002`, or `status-order`. An ambiguous board selection yields an empty status order. The project catalog and member directory have their own permissions.
 
+With `--share-jira-connection ACCOUNT_ID` and `--share-jira-site`, `ruca-remote jira-connection status` and `read-status` display the approved Jira identity. The first lookup checks Jira and the host caches that viewer in memory. Use `ruca-remote jira-connection test --site https://example.atlassian.net` for a live check. A changed or inaccessible identity clears the cached viewer. Status includes the email when Jira makes it available.
+
 Closing the connection, including stopping the remote CLI, cancels the active Jira fetch. A runtime using a persistent connection may send `ruca.jira.cancelStream` with its own active `requestId`. Its acknowledgement is `{"cancelled":true}` and it does not mark partial data complete. Each connection can have one Jira stream, with four concurrent across the host. Each provider response is bounded to 8 MiB.
 
 ### File change subscriptions

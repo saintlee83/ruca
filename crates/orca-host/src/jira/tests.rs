@@ -157,6 +157,7 @@ fn grant(listener: &TcpListener) -> Result<Grant> {
         .build()?;
     Ok(Grant {
         reads: SiteReads::default(),
+        viewer: Default::default(),
         site_request,
         site: SITE.into(),
         cloud: None,
@@ -657,6 +658,49 @@ async fn project_metadata_pins_project_before_reading_and_preserves_paged_field_
     )
     .await?;
     assert_eq!(peer.recv().await?["error"]["code"], "jira_unavailable");
+    task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn connection_status_caches_only_the_approved_viewer_and_live_failure_invalidates_it()
+-> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let service = TcpListener::bind("127.0.0.1:0").await?;
+    let mut scoped = grant(&service)?;
+    scoped.reads.share_jira_connection = Some("person-1".into());
+    let (link, _, task) = host(temp.path(), Some(scoped)).await?;
+    let mut peer = Peer::open(&link, "runtime").await?;
+    peer.send("other", "jira.testConnection", json!({"siteId":"other"}))
+        .await?;
+    assert_eq!(peer.recv().await?["error"]["code"], "permission_denied");
+    let me = json!({"active":true,"accountId":"person-1","displayName":"Owner","avatarUrls":{"48x48":"avatar"},"unused":"private"});
+    peer.send("cold", "jira.status", Value::Null).await?;
+    reply(provider(&service, "myself").await?, &me).await?;
+    let status = peer.recv().await?["result"].clone();
+    assert_eq!(
+        status["viewer"],
+        json!({"accountId":"person-1","displayName":"Owner","avatarUrl":"avatar","email":null})
+    );
+    assert_eq!(status["sites"][0]["id"], SITE);
+    peer.send("warm", "jira.readStatus", Value::Null).await?;
+    assert_eq!(peer.recv().await?["result"], status);
+    peer.send("changed", "jira.testConnection", json!({"siteId":SITE}))
+        .await?;
+    reply(
+        provider(&service, "myself").await?,
+        &json!({"active":true,"accountId":"new","displayName":"private-other"}),
+    )
+    .await?;
+    let failure = peer.recv().await?["result"].clone();
+    assert_eq!(failure["ok"], false);
+    assert!(!failure.to_string().contains("private"));
+    peer.send("retry", "jira.status", json!({})).await?;
+    reply(provider(&service, "myself").await?, &me).await?;
+    assert_eq!(peer.recv().await?["result"], status);
+    peer.send("denied", "jira.searchUsers", json!({"siteId":SITE}))
+        .await?;
+    assert_eq!(peer.recv().await?["error"]["code"], "permission_denied");
     task.abort();
     Ok(())
 }

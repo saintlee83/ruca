@@ -235,6 +235,16 @@ pub enum JiraIssueRead {
 }
 
 #[derive(clap::Subcommand)]
+pub enum JiraConnection {
+    Status,
+    ReadStatus,
+    Test {
+        #[arg(long)]
+        site: Option<String>,
+    },
+}
+
+#[derive(clap::Subcommand)]
 pub enum JiraProjectRead {
     Types,
     Fields { issue_type_id: String },
@@ -305,6 +315,7 @@ impl JiraSiteRead {
 
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
+    JiraConnection(JiraConnection),
     JiraSite(JiraSiteRead, String),
     JiraProject(JiraProjectRead, String, String),
     JiraIssue(JiraIssueRead, String, String),
@@ -1212,6 +1223,7 @@ impl RuntimeRequest {
             Self::LinearViews(_)
                 | Self::LinearTeams(..)
                 | Self::LinearProjects(_)
+                | Self::JiraConnection(..)
                 | Self::JiraProject(..)
                 | Self::JiraSite(..)
                 | Self::JiraIssue(..)
@@ -1245,6 +1257,14 @@ impl RuntimeRequest {
             Self::LinearViews(q) => q.rpc(),
             Self::LinearTeams(q, workspace, agent) => q.rpc(workspace, agent),
             Self::LinearProjects(q) => q.rpc(),
+            Self::JiraConnection(command) => match command {
+                JiraConnection::Status => ("jira.status", None),
+                JiraConnection::ReadStatus => ("jira.readStatus", None),
+                JiraConnection::Test { site } => (
+                    "jira.testConnection",
+                    site.map(|s| serde_json::json!({"siteId":s})),
+                ),
+            },
             Self::JiraProject(command, site, project) => command.rpc(site, project),
             Self::JiraSite(command, site) => command.rpc(site),
             Self::JiraIssue(resource, site, key) => (
