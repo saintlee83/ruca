@@ -35,6 +35,16 @@ struct Cli {
     wsl: Option<String>,
 }
 #[derive(clap::Args)]
+struct DirectoryTransfer {
+    #[arg(long)]
+    worktree: String,
+    #[arg(long)]
+    from: String,
+    #[arg(long)]
+    to: String,
+}
+
+#[derive(clap::Args)]
 struct TransferFile {
     #[arg(long)]
     worktree: String,
@@ -1653,14 +1663,9 @@ enum Action {
     /// Copy a regular file into an absent destination in the same shared worktree.
     CopyFile(TransferFile),
     /// Publish one owner-approved directory tree to its exact unused path in a shared worktree.
-    CopyDirectory {
-        #[arg(long)]
-        worktree: String,
-        #[arg(long)]
-        from: String,
-        #[arg(long)]
-        to: String,
-    },
+    CopyDirectory(DirectoryTransfer),
+    /// Move one owner-approved directory to its exact unused name in a shared worktree.
+    RenameDirectory(DirectoryTransfer),
     /// Permanently remove one regular file explicitly approved at host startup.
     DeleteFile {
         #[arg(long)]
@@ -3461,10 +3466,15 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             relative_path: path,
         },
-        Action::CopyDirectory { worktree, from, to } => RuntimeRequest::File {
+        Action::CopyDirectory(DirectoryTransfer { worktree, from, to }) => RuntimeRequest::File {
             worktree,
             relative_path: from,
             operation: FileOperation::CopyDirectory { destination: to },
+        },
+        Action::RenameDirectory(DirectoryTransfer { worktree, from, to }) => RuntimeRequest::File {
+            worktree,
+            relative_path: from,
+            operation: FileOperation::RenameDirectory { destination: to },
         },
         Action::CopyFile(input) => input.request(FileTransfer::Copy),
         Action::RenameFile(input) => input.request(FileTransfer::Rename),

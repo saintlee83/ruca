@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use cap_std::fs::Dir;
 use orca_workspace::{
     Project, Store,
-    file_import::directory::{DirectoryCopy, Publication},
+    file_import::directory::{ApprovedDirectory, Publication},
 };
 use same_file::Handle;
 use serde_json::{Value, json};
@@ -31,7 +31,13 @@ const MOVED: Fault = (
     "The copy was published but a selected path changed. Inspect both paths",
 );
 
-pub(crate) struct Grants(Vec<Entry>);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Operation {
+    Copy,
+    Rename,
+}
+
+pub(crate) struct Grants(Vec<Entry>, Operation);
 struct Entry {
     share: Share,
     project: Project,
@@ -41,7 +47,7 @@ struct Entry {
     source: Handle,
     from_parent: Handle,
     to_parent: Handle,
-    approved: DirectoryCopy,
+    approved: ApprovedDirectory,
     completed: Mutex<bool>,
     protected: Vec<Handle>,
 }
@@ -59,10 +65,15 @@ impl Grants {
     pub fn enabled(&self) -> bool {
         !self.0.is_empty()
     }
-    pub fn open(store: &Store, args: &[String], credentials: &[Option<&Path>]) -> Result<Self> {
+    pub fn open(
+        store: &Store,
+        args: &[String],
+        credentials: &[Option<&Path>],
+        operation: Operation,
+    ) -> Result<Self> {
         ensure!(
             args.len().is_multiple_of(3) && args.len() <= 12,
-            "Approve at most four exact directory copies"
+            "Approve at most four exact directory transfers per operation"
         );
         let mut entries: Vec<Entry> = vec![];
         for item in args.chunks_exact(3) {
@@ -74,7 +85,7 @@ impl Grants {
                 !entries
                     .iter()
                     .any(|e| e.share.id == share.id && e.to == item[2]),
-                "Duplicate directory copy destination"
+                "Duplicate directory transfer destination"
             );
             let protected = validate_edits(std::slice::from_ref(&share), store, credentials)?;
             let project = store.get(&share.project)?;
@@ -98,7 +109,7 @@ impl Grants {
             .map_err(fault)?;
             let from_parent = pin_directory(&from_dir).map_err(fault)?;
             let to_parent = pin_directory(&to_dir).map_err(fault)?;
-            let approved = DirectoryCopy::approve(
+            let approved = ApprovedDirectory::approve(
                 (&from_dir, from),
                 (&to_dir, to),
                 scope
@@ -122,26 +133,41 @@ impl Grants {
                 protected,
             });
         }
-        Ok(Self(entries))
+        Ok(Self(entries, operation))
+    }
+
+    fn selection(&self, p: &Value) -> Option<&Entry> {
+        let (from, to) = match self.1 {
+            Operation::Copy => ("sourceRelativePath", "destinationRelativePath"),
+            Operation::Rename => ("oldRelativePath", "newRelativePath"),
+        };
+        let selector = p["worktree"].as_str()?;
+        let from = p[from].as_str()?;
+        let to = p[to].as_str()?;
+        self.0
+            .iter()
+            .find(|e| e.share.matches(selector) && e.from == from && e.to == to)
+    }
+
+    pub fn matches(&self, params: &Value) -> bool {
+        self.selection(params).is_some()
     }
 
     pub fn apply(&self, store: &Store, p: &Value) -> Result<Value, Fault> {
         let map = p.as_object().ok_or(INVALID)?;
-        if map.len() != 3 {
+        let host_expectation =
+            self.1 == Operation::Rename && map.contains_key("expectedExecutionHostId");
+        if map.len() != 3 + usize::from(host_expectation)
+            || host_expectation && p["expectedExecutionHostId"] != "local"
+        {
             return Err(INVALID);
         }
-        let selector = p["worktree"].as_str().ok_or(INVALID)?;
-        let from = p["sourceRelativePath"].as_str().ok_or(INVALID)?;
-        let to = p["destinationRelativePath"].as_str().ok_or(INVALID)?;
-        let entry = self
-            .0
-            .iter()
-            .find(|e| e.share.matches(selector) && e.from == from && e.to == to)
-            .ok_or(DENIED)?;
+        let entry = self.selection(p).ok_or(DENIED)?;
+        let (from, to) = (&entry.from, &entry.to);
         let mut done = entry
             .completed
             .try_lock()
-            .map_err(|_| ("busy", "This directory copy is already running"))?;
+            .map_err(|_| ("busy", "This directory transfer is already running"))?;
         let _lease = store
             .hold_repo_settings_grant(&entry.project, &entry.registration)
             .map_err(|_| DENIED)?
@@ -152,43 +178,67 @@ impl Grants {
             nested: nested(&entry.share, store)?,
         };
         if *done {
-            return Err(PUBLISHED);
+            return Err(match self.1 {
+                Operation::Copy => PUBLISHED,
+                Operation::Rename => (
+                    "rename_already_applied",
+                    "This approval already moved an entry. Inspect both paths",
+                ),
+            });
         }
         let (source, leaf) = parent(&scope, from)?;
         let (dest, name) = parent(&scope, to)?;
-        let recheck = || -> Result<(), Fault> {
+        let check_parents = || -> Result<(), Fault> {
             create::check_root(&entry.share)?;
             let (s, _) = parent(&scope, from)?;
             let (d, _) = parent(&scope, to)?;
-            let root = scope.child(&s, leaf)?.ok_or(CHANGED)?;
-            if pin_directory(&s)? != entry.from_parent
-                || pin_directory(&d)? != entry.to_parent
-                || pin_directory(&root)? != entry.source
-            {
+            if pin_directory(&s)? != entry.from_parent || pin_directory(&d)? != entry.to_parent {
                 return Err(CHANGED);
             }
             Ok(())
         };
-        recheck()?;
-        let private = super::private_directory_stage(store.profile_dir())?;
-        match entry.approved.publish(
-            &source,
-            (&dest, name),
-            scope
-                .nested
-                .iter()
-                .chain(scope.protected)
-                .map(Handle::as_file),
-            private.as_ref(),
-            || recheck().map_err(|(_, msg)| io::Error::new(io::ErrorKind::PermissionDenied, msg)),
-        ) {
+        let check_source = || -> Result<(), Fault> {
+            check_parents()?;
+            let root = scope.child(&source, leaf)?.ok_or(CHANGED)?;
+            if pin_directory(&root)? != entry.source {
+                return Err(CHANGED);
+            }
+            Ok(())
+        };
+        check_source()?;
+        let protected = scope
+            .nested
+            .iter()
+            .chain(scope.protected)
+            .map(Handle::as_file);
+        let error = |(_, msg): Fault| io::Error::new(io::ErrorKind::PermissionDenied, msg);
+        let result = match self.1 {
+            Operation::Copy => {
+                let private = super::private_directory_stage(store.profile_dir())?;
+                entry
+                    .approved
+                    .publish(&source, (&dest, name), protected, private.as_ref(), || {
+                        check_source().map_err(error)
+                    })
+            }
+            Operation::Rename => entry
+                .approved
+                .rename(&source, &dest, protected, || check_parents().map_err(error)),
+        };
+        match result {
             Ok(Publication::Verified) => {
                 *done = true;
                 Ok(json!({"ok":true}))
             }
             Ok(Publication::PathsChanged) => {
                 *done = true;
-                Err(MOVED)
+                Err(match self.1 {
+                    Operation::Copy => MOVED,
+                    Operation::Rename => (
+                        "rename_identity_changed",
+                        "An entry moved, but a selected path or its contents changed. Inspect both paths",
+                    ),
+                })
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 Err(("already_exists", "The destination already exists"))
@@ -206,7 +256,11 @@ impl Grants {
             }
             Err(e) if e.kind() == io::ErrorKind::CrossesDevices => Err((
                 "cross_device",
-                "The private stage and selected destination must share a volume",
+                "Both sides of the transfer must be on the same volume",
+            )),
+            Err(_) if self.1 == Operation::Rename => Err((
+                "rename_failed",
+                "Could not move the selected directory on this filesystem",
             )),
             Err(_) => Err((
                 "copy_failed",

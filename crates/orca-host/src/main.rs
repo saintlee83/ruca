@@ -501,6 +501,9 @@ struct Args {
     /// Approve one immutable directory tree for publication under this unused relative path.
     #[arg(long, num_args=3, value_names=["WORKTREE","FROM","TO"], action=clap::ArgAction::Append)]
     allow_copy_directory: Vec<String>,
+    /// Approve moving one captured directory to this unused worktree-relative path.
+    #[arg(long, num_args=3, value_names=["WORKTREE","FROM","TO"], action=clap::ArgAction::Append)]
+    allow_rename_directory: Vec<String>,
     /// Allow permanent deletion of this one currently registered regular file, preserving an identity and bytes check.
     #[arg(long, num_args = 2, value_names = ["WORKTREE","RELATIVE_FILE"], action = clap::ArgAction::Append)]
     allow_delete_file: Vec<String>,
@@ -770,6 +773,7 @@ struct Host {
     upload_slots: Arc<Semaphore>,
     resumable_uploads: files::resume::Service,
     directory_copies: files::copy_directory::Grants,
+    directory_moves: files::copy_directory::Grants,
     exact_deletions: files::delete::Grants,
     transfers: shares::Shares,
     transfer_protected: Vec<same_file::Handle>,
@@ -2476,6 +2480,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.directory_copies.apply(&worker.store, &params);
                 }
+                if method == "ruca.files.renameDirectory"
+                    || method == "files.rename" && worker.directory_moves.matches(&params)
+                {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.directory_moves.apply(&worker.store, &params);
+                }
                 if method == "files.delete" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3016,6 +3028,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!(orca_transport::catalog::CHAT_ATTACHMENT_READ));
                     }
+                    if worker.directory_moves.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::RENAME_DIRECTORY));
+                    }
                     if worker.directory_copies.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -3434,9 +3452,10 @@ async fn serve_host(
         .chunks_exact(3)
         .map(|v| PathBuf::from(&v[0]))
         .collect();
-    let directory_copy_roots: Vec<_> = args
+    let directory_transfer_roots: Vec<_> = args
         .allow_copy_directory
         .chunks_exact(3)
+        .chain(args.allow_rename_directory.chunks_exact(3))
         .map(|p| PathBuf::from(&p[0]))
         .collect();
     let agent_updates = agent_updates::Service::open(
@@ -3447,7 +3466,7 @@ async fn serve_host(
             &args.edit_files,
             &args.create_files,
             &args.transfer_files,
-            &directory_copy_roots,
+            &directory_transfer_roots,
             &args.upload_files,
             &args.resumable_upload_files,
             &args.replace_upload_files,
@@ -3760,8 +3779,18 @@ async fn serve_host(
         &creates,
         credentials,
     )?;
-    let directory_copies =
-        files::copy_directory::Grants::open(&store, &args.allow_copy_directory, credentials)?;
+    let directory_copies = files::copy_directory::Grants::open(
+        &store,
+        &args.allow_copy_directory,
+        credentials,
+        files::copy_directory::Operation::Copy,
+    )?;
+    let directory_moves = files::copy_directory::Grants::open(
+        &store,
+        &args.allow_rename_directory,
+        credentials,
+        files::copy_directory::Operation::Rename,
+    )?;
     let exact_deletions =
         files::delete::Grants::open(&store, &args.allow_delete_file, credentials)?;
     let transfer_protected = files::validate_edits(&transfers.0, &store, credentials)?;
@@ -3982,6 +4011,7 @@ async fn serve_host(
         upload_slots: Arc::new(Semaphore::new(8)),
         transfers,
         directory_copies,
+        directory_moves,
         exact_deletions,
         transfer_protected,
         create_protected,

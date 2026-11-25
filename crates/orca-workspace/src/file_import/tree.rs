@@ -30,7 +30,7 @@ pub(super) fn scan(
     bounds: &Bounds,
     stage: Option<&mut Stage<'_>>,
 ) -> CopyResult<Tree> {
-    scan_for(parent, name, bounds, stage, None)
+    scan_for(parent, name, bounds, stage, None, None)
 }
 
 pub(super) fn scan_for(
@@ -39,9 +39,11 @@ pub(super) fn scan_for(
     bounds: &Bounds,
     stage: Option<&mut Stage<'_>>,
     shared: Option<fn(&str) -> bool>,
+    expected: Option<&Tree>,
 ) -> CopyResult<Tree> {
     let mut walk = Walk {
         shared,
+        expected,
         bounds,
         stage,
         tree: Tree::new(),
@@ -53,11 +55,22 @@ pub(super) fn scan_for(
 struct Walk<'a, 'b> {
     shared: Option<fn(&str) -> bool>,
     bounds: &'a Bounds,
+    expected: Option<&'a Tree>,
     stage: Option<&'a mut Stage<'b>>,
     tree: Tree,
     bytes: u64,
 }
 impl Walk<'_, '_> {
+    fn check_identity(&self, path: &Path, id: Id, directory: bool) -> CopyResult<()> {
+        if self.expected.is_some_and(|tree| {
+            tree.get(path)
+                .is_none_or(|stamp| stamp.id != id || stamp.directory != directory)
+        }) {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
     fn entry(&mut self, parent: &Dir, name: &OsStr, path: &Path, depth: usize) -> CopyResult<()> {
         let max_entries = if self.bounds.upload { 120 } else { MAX_ENTRIES };
         if self.bounds.upload && (depth > 30 || name.to_str().is_none_or(|s| s.starts_with('.'))) {
@@ -85,6 +98,7 @@ impl Walk<'_, '_> {
             self.bounds.dir(&dir)?;
             let m = dir.dir_metadata()?;
             let key = id(&m);
+            self.check_identity(path, key, true)?;
             if self.tree.values().any(|n| n.directory && n.id == key) {
                 return Err(Problem::Skip("unsupported"));
             }
@@ -139,6 +153,7 @@ impl Walk<'_, '_> {
             if redirected(&m) || !m.is_file() || m.nlink() != 1 {
                 return Err(Problem::Skip("unsupported"));
             }
+            self.check_identity(path, id(&m), false)?;
             if self.bounds.ids.contains(&id(&m)) {
                 return Err(Problem::Skip("permission-denied"));
             }

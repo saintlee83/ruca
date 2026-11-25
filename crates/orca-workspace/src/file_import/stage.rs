@@ -102,25 +102,10 @@ impl<'a> Stage<'a> {
             .created
             .first()
             .ok_or_else(|| invalid("Missing import payload"))?;
-        let mut opts = OpenOptions::new();
-        opts.read(true).follow(FollowSymlinks::No);
-        #[cfg(windows)]
-        {
-            use cap_std::fs::OpenOptionsExt;
-            use windows_sys::Win32::{
-                Foundation::GENERIC_READ,
-                Storage::FileSystem::{DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ},
-            };
-            opts.access_mode(GENERIC_READ | DELETE)
-                .share_mode(FILE_SHARE_READ)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
-        }
-        let f = self.directory().open_with(PAYLOAD, &opts)?;
-        let m = f.metadata()?;
-        if redirected(&m) || id(&m) != source.id || !self.is_ours()? {
+        if !self.is_ours()? {
             return Err(invalid("Import staging directory changed"));
         }
-        Ok(f.into_std())
+        rename_source(self.directory(), PAYLOAD, source.id)
     }
     pub fn commit(&mut self, source: &std::fs::File, dest: &Dir, name: &str) -> io::Result<()> {
         publish::move_new(source, self.directory(), PAYLOAD, dest, name)?;
@@ -241,6 +226,33 @@ pub fn publish_new_directory(
     stage.commit(&rename, parent, name)?;
     // Keep the original object live until the final name has yielded an independent pin.
     published(parent, name, true, expected)
+}
+
+pub(super) fn rename_source(parent: &Dir, name: &str, expected: Id) -> io::Result<std::fs::File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_fs_ext::OpenOptionsSyncExt;
+        opts.nonblock(true);
+    }
+    #[cfg(windows)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        use windows_sys::Win32::{
+            Foundation::GENERIC_READ,
+            Storage::FileSystem::{DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ},
+        };
+        opts.access_mode(GENERIC_READ | DELETE)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    let f = parent.open_with(name, &opts)?;
+    let m = f.metadata()?;
+    if redirected(&m) || id(&m) != expected {
+        return Err(invalid("Selected entry identity changed"));
+    }
+    Ok(f.into_std())
 }
 
 pub(super) fn published(

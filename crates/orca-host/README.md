@@ -947,6 +947,21 @@ A changed source reports `disk_conflict` or a permission denial. A volume mismat
 
 If the host process dies before publication, the destination remains unused and an owner-private staging directory can remain. On Unix the stage is a reserved `.orca-create-stage-*` sibling of the destination. On Windows it is under the private profile's `folder-upload-staging` directory. Inspect any retained stage under the owner's account. Starting a new host and approving the same source and still-unused destination captures a fresh snapshot. If the host died after publication, inspect the complete tree at the destination.
 
+### Move an approved directory within a shared worktree
+
+Select the source and an unused destination with existing parents in the same registered worktree. The move retains the directory and file identities, file bytes, empty directories, and filesystem permissions.
+
+```sh
+ruca-host --pairing-file /private/runtime.link --allow-rename-directory /projects/demo drafts guides/old-drafts
+ruca-remote --pairing-file /private/runtime.link rename-directory --worktree /projects/demo --from drafts --to guides/old-drafts
+```
+
+The runtime accepts Orca’s `files.rename` with `worktree`, `oldRelativePath`, `newRelativePath` and optional `expectedExecutionHostId: "local"`. It returns `{"ok":true}` after verifying the moved tree. The CLI uses the directory-specific `ruca.files.renameDirectory` method, so it requires this exact approval even on hosts that also offer regular-file transfers. Saved SSH connections support the same command. [Orca rename method](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/files/file-mutations.ts)
+
+The host verifies the registered worktree, both parents, every approved entry and its contents, then asks the filesystem to move the directory into the unused name on the same volume. The source tree has the same entry, size and protected-path restrictions as approved directory copies. Four directory moves may be approved per host. The destination must be outside the source tree. A case-only change on a case-insensitive volume needs a separate intermediate name and a new approval. A destination collision leaves both trees intact. The host creates no upload or copy stage for the move.
+
+An occupied destination can be retried after its owner frees that name. A successful move consumes its approval. Retries return `rename_already_applied` and preserve later edits or new occupants. Simultaneous callers may receive `busy`. If another local process changes a path or the contents during the kernel rename, the host reports `rename_identity_changed` after publication and preserves both paths for inspection. Unix looks up the source name during the syscall. Windows uses the captured source handle. If the host or connection stops without a reply, inspect both names before granting a fresh move. Mobile links cannot move directories.
+
 ### Keep an approved SSH runtime connected
 
 On the host, register the remote ruca runtime with its pairing file and known SSH host key. Approve that saved name at startup. From a runtime client paired to the host, open or inspect that destination.
