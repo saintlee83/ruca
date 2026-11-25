@@ -773,6 +773,13 @@ pub enum RuntimeRequest {
         number: u64,
         updates: Value,
     },
+    GitlabMergeMr {
+        repo: String,
+        reference: Option<Value>,
+        iid: u64,
+        squash: bool,
+        expected: Option<String>,
+    },
     GitlabUpdateMrState {
         repo: String,
         reference: Option<Value>,
@@ -1362,6 +1369,7 @@ impl RuntimeRequest {
                 | Self::RepoGithubLogin { .. }
                 | Self::GitlabUpdateMr { .. }
                 | Self::GitlabUpdateIssue { .. }
+                | Self::GitlabMergeMr { .. }
                 | Self::GitlabUpdateMrState { .. }
                 | Self::GitlabUpdateMrReviewers { .. }
                 | Self::GitlabResolveMrDiscussion { .. }
@@ -2128,6 +2136,19 @@ impl RuntimeRequest {
                     serde_json::json!({"repo":repo,"projectRef":reference,"number":number,"updates":updates}),
                 ),
             ),
+            Self::GitlabMergeMr {
+                repo,
+                reference,
+                iid,
+                squash,
+                expected,
+            } => {
+                let mut params = serde_json::json!({"repo":repo,"projectRef":reference,"iid":iid,"method":if squash {"squash"} else {"merge"}});
+                if let Some(head) = expected {
+                    params["expectedHeadSha"] = head.into();
+                }
+                ("gitlab.mergeMR", Some(params))
+            }
             Self::GitlabUpdateMrState {
                 repo,
                 reference,

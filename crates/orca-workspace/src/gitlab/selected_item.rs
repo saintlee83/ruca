@@ -6,6 +6,8 @@ mod issue_edit;
 pub use issue_edit::IssueUpdate;
 mod lists;
 pub use lists::{ListKind, ListQuery};
+mod merge;
+pub use merge::MergeMethod;
 mod mr_edit;
 pub use mr_edit::MrUpdate;
 mod resolution;

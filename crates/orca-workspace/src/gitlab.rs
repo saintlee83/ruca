@@ -29,6 +29,7 @@ impl std::fmt::Display for HttpFailure {
 }
 impl std::error::Error for HttpFailure {}
 
+#[derive(Clone)]
 pub struct GitLab {
     client: Client,
     instance: Url,
@@ -466,25 +467,6 @@ impl GitLab {
             Some(json!({"resolved":resolved})),
         )
     }
-    pub fn merge(&self, id: &str, head: &str, squash: bool) -> io::Result<Value> {
-        sha(head)?;
-        let mut payload = json!({"sha":head});
-        if squash {
-            payload["squash"] = true.into();
-        }
-        let iid = self.iid(Resource::MergeRequest, id)?;
-        let mr = self.object(
-            Method::PUT,
-            &["merge_requests", &iid.to_string(), "merge"],
-            Some(payload),
-        )?;
-        if mr["iid"].as_u64() != Some(iid) || mr["state"] != "merged" {
-            return Err(io::Error::other(
-                "GitLab did not confirm this merge request was merged. Check mr show before attempting another merge.",
-            ));
-        }
-        Ok(mr)
-    }
 }
 
 #[cfg(test)]
@@ -743,27 +725,6 @@ mod tests {
         result.unwrap();
         assert_eq!(req.method, "PUT");
         assert_eq!(req.body, json!({"resolved":true}));
-        let (result, req) = exchange("200 OK", "", json!({"iid":7,"state":"merged"}), |a| {
-            a.merge("!7", &sha, true)
-        });
-        result.unwrap();
-        assert_eq!(req.method, "PUT");
-        assert!(req.url.path().ends_with("/merge_requests/7/merge"));
-        assert_eq!(req.body, json!({"sha":sha,"squash":true}));
-        let (unconfirmed, _) = exchange("200 OK", "", json!({"iid":7,"state":"opened"}), |a| {
-            a.merge("7", &sha, false)
-        });
-        assert!(
-            unconfirmed
-                .unwrap_err()
-                .to_string()
-                .contains("did not confirm")
-        );
-        let (result, req) = exchange("409 Conflict", "", json!({"message":"stale head"}), |a| {
-            a.merge("7", &sha, false)
-        });
-        assert!(result.unwrap_err().to_string().contains("409"));
-        assert_eq!(req.body, json!({"sha":sha}));
         let (result, _) = exchange(
             "307 Redirect",
             "Location: /forbidden-target\r\n",

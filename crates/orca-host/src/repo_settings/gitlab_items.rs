@@ -77,6 +77,16 @@ struct ProjectRef {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct MergeMr {
+    repo: String,
+    iid: u64,
+    #[serde(default)]
+    method: orca_workspace::gitlab::selected_item::MergeMethod,
+    expected_head_sha: Option<String>,
+    project_ref: Option<ProjectRef>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct MrEdit {
     repo: String,
     iid: u64,
@@ -260,6 +270,29 @@ impl Projects {
             |bound, id, guard| bound.add_inline_note(id, q.iid, &q.input.body, at, guard),
             COMMENT_UNCONFIRMED,
         )
+    }
+    pub fn merge_mr(
+        &self,
+        store: &Store,
+        params: &Value,
+        invalidate: impl FnOnce(),
+    ) -> Result<Value, Fault> {
+        use orca_workspace::gitlab::selected_item::MergeMethod;
+        let grant = self.projects.select(store, params)?;
+        let q: MergeMr = serde_json::from_value(params.clone()).map_err(|_| INVALID)?;
+        if q.repo.is_empty()
+            || !(1..=9_007_199_254_740_991).contains(&q.iid)
+            || q.expected_head_sha
+                .as_deref()
+                .is_some_and(|s| !orca_workspace::github::checks::valid_check_head(s))
+        {
+            return Err(INVALID);
+        }
+        self.write(grant,store,q.project_ref.as_ref(),|bound,id,guard| {
+            if matches!(q.method, MergeMethod::Rebase) {return Ok(serde_json::json!({"ok":false,"error":"Rebase changes the source branch and is unavailable through this grant."}));}
+            bound.merge_mr(id,q.iid,q.method,q.expected_head_sha.as_deref(),guard,invalidate)?;
+            Ok(serde_json::json!({"ok":true}))
+        },"Could not confirm the selected GitLab merge at the reviewed revision. Refresh the merge request before retrying.")
     }
     pub fn update_mr(
         &self,

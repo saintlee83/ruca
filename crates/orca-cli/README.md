@@ -495,12 +495,13 @@ ruca gitlab issue attach '#42' ./build.log
 
 `labels --names`는 전체 라벨 이름을, `assignable-users --all`은 프로젝트 사용자의 ID·사용자명·표시 이름·아바타·상태를 배열로 반환합니다. 전체 조회는 100개씩 최대 100페이지까지 읽습니다. 더 큰 프로젝트에서는 `labels`와 `assignable-users`의 `--page`·`--limit`으로 개별 페이지를 읽을 수 있습니다. `rate-limit`은 현재 워크트리 계정에서 매번 새로 조회합니다. `rest`에는 한도·잔여량·초기화 시각(Unix 밀리초), `fetchedAt`에는 조회 시각(Unix 밀리초)이 들어갑니다. 한도 헤더가 없으면 `rest`는 `null`입니다. 기존 `resetEpochSeconds`는 초 단위를 유지합니다. [프로젝트 사용자 API](https://docs.gitlab.com/api/projects/#list-all-users-of-a-project) · [GitLab 할당량 응답 헤더](https://docs.gitlab.com/administration/settings/user_and_ip_rate_limits/)
 
-원본의 여섯 RPC에 해당하는 CLI 명령은 아래 표와 같습니다. 프로젝트 작업은 등록된 체크아웃과 선택된 인스턴스를 사용합니다. `rate-limit`은 체크아웃 밖에서도 프로필에서 선택한 GitLab 계정으로 조회할 수 있습니다. Ruca의 `--json` 출력은 결과를 `result.labels`, `result.assignableUsers`, `result.rateLimit`처럼 명령별 키에 담습니다. 원본 `projectRef.host`와 `projectRef.path`는 각각 `--host`, `--project-ref`에 대응합니다. [원본 RPC 입력 계약](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/source-control/gitlab-params.ts) · [원본 공개 클라이언트 형식](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/preload/api/gitlab/gitlab-api.ts)
+원본 RPC에 해당하는 CLI 명령은 아래 표와 같습니다. 프로젝트 작업은 등록된 체크아웃과 선택된 인스턴스를 사용합니다. `rate-limit`은 체크아웃 밖에서도 프로필에서 선택한 GitLab 계정으로 조회할 수 있습니다. Ruca의 `--json` 출력은 결과를 `result.labels`, `result.assignableUsers`, `result.rateLimit`처럼 명령별 키에 담습니다. 원본 `projectRef.host`와 `projectRef.path`는 각각 `--host`, `--project-ref`에 대응합니다. [원본 RPC 입력 계약](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/source-control/gitlab-params.ts) · [원본 공개 클라이언트 형식](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/preload/api/gitlab/gitlab-api.ts)
 
 | 원본 메서드 | Ruca 명령 |
 | --- | --- |
 | `gitlab.updateIssue` | `gitlab issue edit`의 제목·본문·상태·라벨·사용자명 담당자 변경 |
 | `gitlab.updateMR` | `gitlab mr edit`의 제목·본문·라벨·검토 준비 상태 |
+| `gitlab.mergeMR` | `gitlab mr merge !12 --sha SHA [--squash]`로 소스 커밋을 지정해 일반·squash 병합 |
 | `gitlab.updateMRState` | `gitlab mr edit --state opened\|closed` |
 | `gitlab.listAssignableUsers` | `gitlab assignable-users --all` |
 | `gitlab.listLabels` | `gitlab labels --names` |

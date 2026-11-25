@@ -1162,6 +1162,22 @@ enum Action {
         #[arg(long)]
         ready_for_review: bool,
     },
+    /// Merge an approved GitLab merge request at its reviewed source revision.
+    GitlabMergeMr {
+        #[arg(long)]
+        repo: String,
+        #[arg(long, requires = "path")]
+        host: Option<String>,
+        #[arg(long, requires = "host")]
+        path: Option<String>,
+        #[arg(long,value_parser=clap::value_parser!(u64).range(1..=9_007_199_254_740_991))]
+        iid: u64,
+        #[arg(long, value_parser=["merge","squash"], default_value="merge")]
+        method: String,
+        /// Require the source revision observed during review.
+        #[arg(long)]
+        expected_head: Option<String>,
+    },
     /// Close or reopen a merge request in an approved GitLab project.
     GitlabUpdateMrState {
         #[arg(long)]
@@ -2930,6 +2946,22 @@ async fn run(cli: Cli) -> Result<bool> {
                 updates,
             }
         }
+        Action::GitlabMergeMr {
+            repo,
+            host,
+            path,
+            iid,
+            method,
+            expected_head,
+        } => RuntimeRequest::GitlabMergeMr {
+            repo,
+            reference: host
+                .zip(path)
+                .map(|(host, path)| serde_json::json!({"host":host,"path":path})),
+            iid,
+            squash: method == "squash",
+            expected: expected_head,
+        },
         Action::GitlabUpdateMrState {
             repo,
             host,
