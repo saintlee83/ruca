@@ -3957,38 +3957,54 @@ fn read_text_input(path: &std::path::Path, pairing_stdin: bool, max: u64) -> Res
 }
 
 #[cfg(test)]
+fn on_cli_stack(check: fn()) {
+    // The unoptimized Clap command tree needs the standard executable's main-thread stack.
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(check)
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[cfg(test)]
 mod port_arguments {
     use super::*;
     #[test]
     fn project_field_json_is_a_typed_object_on_the_wire() {
-        let args = [
-            "ruca-remote",
-            "github-project-update-item-field",
-            "--project-id",
-            "P",
-            "--item-id",
-            "I",
-            "--field-id",
-            "F",
-            "--value",
-        ];
-        let cli = Cli::try_parse_from(
-            args.into_iter()
-                .chain([r#"{"kind":"number","number":2.5}"#]),
-        )
-        .unwrap();
-        let Action::GithubProjectUpdateItemField { value, .. } = cli.query else {
-            panic!("expected project field edit")
-        };
-        assert_eq!(value, serde_json::json!({"kind":"number","number":2.5}));
-        assert!(Cli::try_parse_from(args.into_iter().chain(["{broken"])).is_err());
+        on_cli_stack(|| {
+            let args = [
+                "ruca-remote",
+                "github-project-update-item-field",
+                "--project-id",
+                "P",
+                "--item-id",
+                "I",
+                "--field-id",
+                "F",
+                "--value",
+            ];
+            let cli = Cli::try_parse_from(
+                args.into_iter()
+                    .chain([r#"{"kind":"number","number":2.5}"#]),
+            )
+            .unwrap();
+            let Action::GithubProjectUpdateItemField { value, .. } = cli.query else {
+                panic!("expected project field edit")
+            };
+            assert_eq!(value, serde_json::json!({"kind":"number","number":2.5}));
+            assert!(Cli::try_parse_from(args.into_iter().chain(["{broken"])).is_err());
+        });
     }
 
     #[test]
     fn workspace_ports_accepts_a_catalog_id_starting_with_a_dash() {
-        let cli =
-            Cli::try_parse_from(["ruca-remote", "workspace-ports", "--repo", "-zExample"]).unwrap();
-        assert!(matches!(cli.query,Action::WorkspacePorts{repo:Some(id)} if id=="-zExample"));
+        on_cli_stack(|| {
+            let cli =
+                Cli::try_parse_from(["ruca-remote", "workspace-ports", "--repo", "-zExample"])
+                    .unwrap();
+            assert!(matches!(cli.query,Action::WorkspacePorts{repo:Some(id)} if id=="-zExample"));
+        });
     }
 }
 
@@ -3997,34 +4013,38 @@ mod peer_options_tests {
     use super::*;
     #[test]
     fn a_server_peer_is_independent_of_the_outer_connection_selector() {
-        let id = "00000000-0000-0000-0000-000000000001";
-        let selected = Cli::try_parse_from([
-            "ruca-remote",
-            "--environment",
-            "gateway",
-            "server-introduce-chat",
-            "--bot",
-            id,
-            "--root-session",
-            id,
-            "--peer",
-            "origin",
-        ])
-        .unwrap();
-        assert_eq!(selected.environment.as_deref(), Some("gateway"));
-        assert!(matches!(selected.query,Action::ServerIntroduceChat {peer,..} if peer=="origin"));
-        let explicit = Cli::try_parse_from([
-            "ruca-remote",
-            "--pairing-file",
-            "local.link",
-            "server-allow",
-            "--bot",
-            id,
-            "--peer",
-            "origin",
-        ])
-        .unwrap();
-        assert!(explicit.environment.is_none());
-        assert!(matches!(explicit.query,Action::ServerAllow {peer,..} if peer=="origin"));
+        on_cli_stack(|| {
+            let id = "00000000-0000-0000-0000-000000000001";
+            let selected = Cli::try_parse_from([
+                "ruca-remote",
+                "--environment",
+                "gateway",
+                "server-introduce-chat",
+                "--bot",
+                id,
+                "--root-session",
+                id,
+                "--peer",
+                "origin",
+            ])
+            .unwrap();
+            assert_eq!(selected.environment.as_deref(), Some("gateway"));
+            assert!(
+                matches!(selected.query,Action::ServerIntroduceChat {peer,..} if peer=="origin")
+            );
+            let explicit = Cli::try_parse_from([
+                "ruca-remote",
+                "--pairing-file",
+                "local.link",
+                "server-allow",
+                "--bot",
+                id,
+                "--peer",
+                "origin",
+            ])
+            .unwrap();
+            assert!(explicit.environment.is_none());
+            assert!(matches!(explicit.query,Action::ServerAllow {peer,..} if peer=="origin"));
+        });
     }
 }
