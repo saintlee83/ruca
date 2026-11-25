@@ -68,7 +68,7 @@ impl Desktop {
         }
         egui::SidePanel::right("right-sidebar")
             .frame(controls::surface(p.sidebar))
-            .default_width(300.0)
+            .default_width(self.saved.right_sidebar_width.unwrap_or(300.0))
             .width_range(220.0..=520.0)
             .show(ctx, |ui| {
                 egui::TopBottomPanel::top("activity-bar")

@@ -1,0 +1,101 @@
+//! What the window remembers between runs, kept in the profile as `desktop.json`.
+
+use crate::split::Split;
+use ruca_sessions::Uuid;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io;
+use std::path::Path;
+
+const FILE: &str = "desktop.json";
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Saved {
+    pub sidebar_hidden: bool,
+    pub right_sidebar_hidden: bool,
+    /// The right sidebar shows source control instead of the explorer.
+    pub source_control: bool,
+    pub sidebar_width: Option<f32>,
+    pub right_sidebar_width: Option<f32>,
+    /// Tab strips by workspace path.
+    // shortcut: strips of removed workspaces stay in the file, prune once every project's worktrees are loaded.
+    pub workspaces: BTreeMap<String, SavedTabs>,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedTabs {
+    pub tabs: Vec<SavedTab>,
+    pub front: usize,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub enum SavedTab {
+    /// The split shape, with each pane's session.
+    Terminal(Split<Uuid>),
+    NewSession,
+    Chat,
+    Browser,
+    Changes,
+    File(String),
+}
+
+impl Saved {
+    /// The remembered state, or the defaults when there is none or it cannot be read.
+    pub fn load(profile: &Path) -> Self {
+        std::fs::read(profile.join(FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn store(&self, profile: &Path) -> io::Result<()> {
+        // Written beside the target and renamed, so a crash never leaves half a file.
+        let partial = profile.join(format!("{FILE}.partial"));
+        std::fs::write(&partial, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(partial, profile.join(FILE))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_state_survives_a_round_trip_and_bad_files_fall_back() -> io::Result<()> {
+        let profile = tempfile::tempdir()?;
+        assert!(Saved::load(profile.path()) == Saved::default());
+        let pane = Uuid::new_v4();
+        let saved = Saved {
+            right_sidebar_hidden: true,
+            sidebar_width: Some(312.0),
+            workspaces: BTreeMap::from([(
+                "/w".to_owned(),
+                SavedTabs {
+                    tabs: vec![
+                        SavedTab::Terminal(Split::Branch {
+                            down: true,
+                            first: Box::new(Split::Leaf(pane)),
+                            second: Box::new(Split::Leaf(Uuid::new_v4())),
+                        }),
+                        SavedTab::File("src/한글.rs".into()),
+                    ],
+                    front: 1,
+                },
+            )]),
+            ..Default::default()
+        };
+        saved.store(profile.path())?;
+        assert!(Saved::load(profile.path()) == saved);
+
+        // A file from a newer or older build still loads what it can.
+        std::fs::write(
+            profile.path().join(FILE),
+            r#"{"sidebar_hidden":true,"later":1}"#,
+        )?;
+        assert!(Saved::load(profile.path()).sidebar_hidden);
+        std::fs::write(profile.path().join(FILE), "not json")?;
+        assert!(Saved::load(profile.path()) == Saved::default());
+        Ok(())
+    }
+}

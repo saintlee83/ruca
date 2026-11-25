@@ -130,7 +130,7 @@ impl Desktop {
         let p = theme::palette(ctx);
         egui::SidePanel::left("project-navigation")
             .frame(controls::surface(p.worktree_sidebar))
-            .default_width(280.0)
+            .default_width(self.saved.sidebar_width.unwrap_or(280.0))
             .width_range(220.0..=500.0)
             .show(ctx, |ui| {
                 egui::TopBottomPanel::top("sidebar-header")

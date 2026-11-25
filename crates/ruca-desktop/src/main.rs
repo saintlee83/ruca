@@ -17,6 +17,7 @@ mod right_sidebar;
 mod shortcuts;
 mod sidebar;
 mod split;
+mod state;
 mod status_bar;
 mod tabs;
 mod terminal;
@@ -165,6 +166,9 @@ struct Desktop {
     right_sidebar_open: bool,
     /// The front tab the strip last showed, to scroll to it when it changes.
     revealed: Option<(PathBuf, usize)>,
+    /// The window state as last read from or written to the profile.
+    saved: state::Saved,
+    saved_at: std::time::Instant,
     activity: right_sidebar::Activity,
     review: review::Review,
     browser: browser::Browser,
@@ -182,6 +186,7 @@ struct Desktop {
 
 impl Desktop {
     fn new(store: Store) -> io::Result<Self> {
+        let saved = state::Saved::load(store.profile_dir());
         let mut app = Self {
             sessions: ruca_sessions::Store::at(store.profile_dir())?,
             store,
@@ -194,10 +199,16 @@ impl Desktop {
             workspace: None,
             explorer: None,
             benches: HashMap::new(),
-            sidebar_open: true,
-            right_sidebar_open: true,
+            sidebar_open: !saved.sidebar_hidden,
+            right_sidebar_open: !saved.right_sidebar_hidden,
             revealed: None,
-            activity: Default::default(),
+            activity: if saved.source_control {
+                right_sidebar::Activity::SourceControl
+            } else {
+                right_sidebar::Activity::Explorer
+            },
+            saved,
+            saved_at: std::time::Instant::now(),
             review: review::Review::default(),
             remote: remote::Remote::default(),
             browser: browser::Browser::default(),
@@ -295,36 +306,133 @@ impl Desktop {
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
-        if self.explorer.is_some()
-            && let Err(e) = self.restore_sessions(&path)
-        {
-            self.error = Some(e.to_string());
+        if self.explorer.is_some() {
+            // The next run opens on the workspace opened last.
+            let selected = match (
+                &self.project,
+                self.workspaces.iter().find(|w| w.path == path),
+            ) {
+                (Some(project), Some(workspace)) => self.store.select_workspace(project, workspace),
+                _ => Ok(()),
+            };
+            if let Err(e) = selected.and_then(|()| self.restore_sessions(&path)) {
+                self.error = Some(e.to_string());
+            }
         }
         self.workspace = Some(path);
     }
 
-    /// Builds the workspace's tab strip the first time it is opened: its running sessions,
-    /// or the page that starts one, followed by the workspace tools.
+    /// Builds the workspace's tab strip the first time it is opened: the strip of the last run
+    /// without what is gone since, then sessions started elsewhere, then any missing tool.
     fn restore_sessions(&mut self, workspace: &Path) -> io::Result<()> {
+        use state::SavedTab;
         if self.benches.contains_key(workspace) {
             return Ok(());
         }
+        let mut running = running_in(self.sessions.list()?, &workspace.canonicalize()?);
+        let saved = workspace
+            .to_str()
+            .and_then(|key| self.saved.workspaces.get(key))
+            .cloned();
+        let first_visit = saved.is_none();
+        let saved = saved.unwrap_or_default();
         let mut list = Vec::new();
-        for id in running_in(self.sessions.list()?, &workspace.canonicalize()?) {
+        let mut front = 0;
+        for (index, tab) in saved.tabs.into_iter().enumerate() {
+            if index == saved.front {
+                front = list.len();
+            }
+            match tab {
+                SavedTab::Terminal(shape) => {
+                    let split = shape.filter_map(&mut |id| {
+                        let at = running.iter().position(|r| *r == id)?;
+                        running.remove(at);
+                        Terminal::attach(self.sessions.open(id).ok()?).ok()
+                    });
+                    list.extend(split.map(Tab::Terminal));
+                }
+                SavedTab::File(path) => {
+                    // A file that is gone or no longer opens simply has no tab.
+                    if let Some(explorer) = &mut self.explorer
+                        && explorer.preview(PathBuf::from(&path)).is_ok()
+                    {
+                        list.push(Tab::File(path.into()));
+                    }
+                }
+                SavedTab::NewSession => list.push(Tab::NewSession),
+                SavedTab::Chat => list.push(Tab::Chat),
+                SavedTab::Browser => list.push(Tab::Browser),
+                SavedTab::Changes => list.push(Tab::Changes),
+            }
+        }
+        for id in running {
             list.push(Tab::Terminal(split::Split::Leaf(Terminal::attach(
                 self.sessions.open(id)?,
             )?)));
         }
-        if list.is_empty() {
+        if first_visit && list.is_empty() {
             list.push(Tab::NewSession);
         }
-        list.extend([Tab::Chat, Tab::Browser]);
-        if self.is_git() {
+        if !list.iter().any(|t| matches!(t, Tab::Chat)) {
+            list.push(Tab::Chat);
+        }
+        if !list.iter().any(|t| matches!(t, Tab::Browser)) {
+            list.push(Tab::Browser);
+        }
+        if self.is_git() && !list.iter().any(|t| matches!(t, Tab::Changes)) {
             list.push(Tab::Changes);
         }
+        let front = front.min(list.len() - 1);
         self.benches
-            .insert(workspace.to_owned(), tabs::Tabs { list, front: 0 });
+            .insert(workspace.to_owned(), tabs::Tabs { list, front });
         Ok(())
+    }
+
+    /// The window state worth keeping: sidebars and the tab strip of every workspace opened.
+    fn snapshot(&self, ctx: &egui::Context) -> state::Saved {
+        use state::{SavedTab, SavedTabs};
+        let width = |panel: &str| {
+            egui::containers::panel::PanelState::load(ctx, egui::Id::new(panel))
+                .map(|state| state.rect.width())
+        };
+        // Workspaces not opened in this run keep the strip they had.
+        let mut workspaces = self.saved.workspaces.clone();
+        for (path, tabs) in &self.benches {
+            let Some(key) = path.to_str() else { continue };
+            let mut saved = SavedTabs::default();
+            for (index, tab) in tabs.list.iter().enumerate() {
+                if index == tabs.front {
+                    saved.front = saved.tabs.len();
+                }
+                saved.tabs.extend(match tab {
+                    Tab::Terminal(split) => Some(SavedTab::Terminal(split.map(&Terminal::id))),
+                    Tab::NewSession => Some(SavedTab::NewSession),
+                    Tab::Chat => Some(SavedTab::Chat),
+                    Tab::Browser => Some(SavedTab::Browser),
+                    Tab::Changes => Some(SavedTab::Changes),
+                    Tab::File(path) => path.to_str().map(|p| SavedTab::File(p.to_owned())),
+                });
+            }
+            workspaces.insert(key.to_owned(), saved);
+        }
+        state::Saved {
+            sidebar_hidden: !self.sidebar_open,
+            right_sidebar_hidden: !self.right_sidebar_open,
+            source_control: self.activity == right_sidebar::Activity::SourceControl,
+            sidebar_width: width("project-navigation").or(self.saved.sidebar_width),
+            right_sidebar_width: width("right-sidebar").or(self.saved.right_sidebar_width),
+            workspaces,
+        }
+    }
+
+    /// Writes the window state to the profile when it changed.
+    fn save_state(&mut self, ctx: &egui::Context) {
+        let now = self.snapshot(ctx);
+        if now != self.saved {
+            // Best effort: the window works the same without a remembered layout.
+            let _ = now.store(self.store.profile_dir());
+            self.saved = now;
+        }
     }
 
     fn add_project(&mut self, path: &Path) {
@@ -564,6 +672,11 @@ impl Desktop {
         self.updates.show(ctx);
         self.dialog(ctx);
         self.finish_navigation(ctx);
+        // At most once a second: a sidebar drag changes the state on every frame.
+        if self.saved_at.elapsed() >= std::time::Duration::from_secs(1) {
+            self.saved_at = std::time::Instant::now();
+            self.save_state(ctx);
+        }
     }
 }
 
@@ -612,6 +725,20 @@ mod tests {
         assert!(app.explorer.as_ref().unwrap().documents.is_empty());
         // The last tab of the strip closes onto its left neighbor.
         assert!(matches!(app.front_tab(), Some(Tab::Browser)));
+
+        // A second window on the same profile opens with the strip the first one left.
+        harness.get_by_label("notes").click();
+        harness.run_steps(3);
+        harness.get_by_label("Hide sidebar").click();
+        harness.run_steps(2);
+        let ctx = harness.ctx.clone();
+        harness.state_mut().save_state(&ctx);
+        let reopened = Desktop::new(Store::new(root.path().join("state")))?;
+        assert!(!reopened.right_sidebar_open);
+        assert!(
+            matches!(reopened.front_tab(), Some(Tab::File(path)) if path.as_os_str() == "notes")
+        );
+        assert_eq!(reopened.explorer.as_ref().unwrap().documents.len(), 1);
         Ok(())
     }
 

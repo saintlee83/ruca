@@ -4831,6 +4831,7 @@ dependencies = [
  "ruca-update",
  "ruca-workspace",
  "same-file",
+ "serde",
  "serde_json",
  "tao",
  "tempfile",

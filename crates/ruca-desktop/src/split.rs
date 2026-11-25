@@ -7,6 +7,7 @@ use crate::theme;
 use eframe::egui::{self, Align, Frame, Label, Layout, RichText, Ui};
 use ruca_sessions::Uuid;
 
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Split<T> {
     Leaf(T),
     Branch {
@@ -26,6 +27,41 @@ impl<T> Split<T> {
                 leaves.extend(second.leaves());
                 leaves
             }
+        }
+    }
+
+    /// The same tree over another kind of leaf.
+    pub fn map<U>(&self, leaf: &impl Fn(&T) -> U) -> Split<U> {
+        match self {
+            Self::Leaf(value) => Split::Leaf(leaf(value)),
+            Self::Branch {
+                down,
+                first,
+                second,
+            } => Split::Branch {
+                down: *down,
+                first: Box::new(first.map(leaf)),
+                second: Box::new(second.map(leaf)),
+            },
+        }
+    }
+
+    /// Rebuilds the tree from the leaves `leaf` keeps; a split with one side gone closes up.
+    pub fn filter_map<U>(self, leaf: &mut impl FnMut(T) -> Option<U>) -> Option<Split<U>> {
+        match self {
+            Self::Leaf(value) => leaf(value).map(Split::Leaf),
+            Self::Branch {
+                down,
+                first,
+                second,
+            } => match (first.filter_map(leaf), second.filter_map(leaf)) {
+                (Some(first), Some(second)) => Some(Split::Branch {
+                    down,
+                    first: Box::new(first),
+                    second: Box::new(second),
+                }),
+                (side, other) => side.or(other),
+            },
         }
     }
 
@@ -244,6 +280,15 @@ mod tests {
         let (tree, _) = tree.unwrap().remove(&is(3));
         let tree = tree.unwrap();
         assert_eq!(shape(&tree), "4");
+
+        // A saved shape comes back without the panes that are gone.
+        let (saved, _) = Split::Leaf(1).insert(&is(1), false, 2);
+        let (saved, _) = saved.insert(&is(2), true, 3);
+        let doubled = saved.map(&|n| n * 2);
+        assert_eq!(shape(&doubled), "(2|(4/6))");
+        let kept = doubled.filter_map(&mut |n| (n != 4).then_some(n)).unwrap();
+        assert_eq!(shape(&kept), "(2|6)");
+        assert!(kept.filter_map(&mut |_| None::<u8>).is_none());
         assert!(matches!(tree.remove(&is(4)), (None, Some(4))));
     }
 }

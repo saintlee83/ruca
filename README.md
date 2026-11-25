@@ -20,7 +20,7 @@ Ruca development uses Rust 1.95, Cargo, and the system linker. Git worktree feat
 cargo run --locked -p ruca-desktop
 ```
 
-Add a project in the desktop app and select a workspace in the left sidebar. Open a file from **Explorer** in the right sidebar to edit it in a tab. **Source control** lists staged and unstaged files, and the **Changes** tab shows their patches. On the **New session** page, click **Shell** or an installed agent to run it in a terminal tab. **Split right** and **Split down** in a pane's bar add panes to that tab. **New worktree** asks which program its first terminal runs.
+Add a project in the desktop app and select a workspace in the left sidebar. Open a file from **Explorer** in the right sidebar to edit it in a tab. **Source control** lists staged and unstaged files, and the **Changes** tab shows their patches. On the **New session** page, click **Shell** or an installed agent to run it in a terminal tab. **Split right** and **Split down** in a pane's bar add panes to that tab. **New worktree** asks which program its first terminal runs. The app reopens on the workspace used last and remembers its sidebars and each workspace's tabs, split panes, and open files in `desktop.json` in the profile.
 
 The CLI uses the same project list. These commands create a branch and checkout in the current repository and inspect its changes. Use a path such as `../ruca-demo` that does not exist yet. If you omit `--path`, Ruca creates the checkout in its data directory.
 
