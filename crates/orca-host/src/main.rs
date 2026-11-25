@@ -484,7 +484,7 @@ struct Args {
     /// Private SQLite file for a stable host key and mobile devices across restarts.
     #[arg(long, global = true)]
     identity_file: Option<PathBuf>,
-    /// Public HTTPS origin of the Orca relay director.
+    /// Public HTTPS origin of the ruca relay director.
     #[arg(long, requires = "relay_token_file")]
     relay_director: Option<String>,
     /// File containing the short-lived host-control JWT issued for this host identity.
