@@ -921,7 +921,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let limit = if device.is_none() && host.accepts_large_requests() {
         LARGE_RPC_FRAME
     } else if device.is_none()
-        && (host.worktree_annotations.enabled() || host.worktree_order.enabled())
+        && (host.worktree_annotations.enabled()
+            || host.worktree_order.enabled()
+            || host.linear_views.can_post_comments())
     {
         ordinary_limit.max(EDIT_FRAME)
     } else {
@@ -1017,7 +1019,11 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             frame.len() <= ordinary_limit
                 || (device.is_none()
                     && frame.len() <= EDIT_FRAME
-                    && ((method == "worktree.set" && host.worktree_annotations.enabled())
+                    && ((matches!(
+                        method.as_str(),
+                        "linear.addIssueComment" | "linear.issueAddComment"
+                    ) && host.linear_views.can_post_comments())
+                        || (method == "worktree.set" && host.worktree_annotations.enabled())
                         || (method == "worktree.persistSortOrder"
                             && host.worktree_order.enabled())))
                 || (method == "aiVault.prepareSessionHandoffPrompt"
@@ -1780,6 +1786,17 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         method == "linear.agentIssueList",
                         &params,
                     );
+                }
+                if matches!(
+                    method.as_str(),
+                    "linear.addIssueComment" | "linear.issueAddComment"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .linear_views
+                        .post_comment(&worker.store, &method, params);
                 }
                 if method == "linear.issueComments" {
                     if caller.is_some() {

@@ -28,6 +28,9 @@ pub(super) struct Options {
     /// Read issue comment text, author display names and expiring embedded file URLs for this account.
     #[arg(long, value_name = "ACCOUNT")]
     share_linear_comments: Vec<String>,
+    /// Allow a desktop to post comments to only this immutable issue of the named Linear account.
+    #[arg(long,num_args=2,value_names=["ACCOUNT","ISSUE_UUID"],action=clap::ArgAction::Append)]
+    allow_linear_comment: Vec<String>,
     /// Share cached account display names and organization IDs and allow a live Linear connection check.
     #[arg(long, value_name = "ACCOUNT")]
     share_linear_status: Vec<String>,
@@ -43,11 +46,15 @@ pub(super) struct Grants {
     project_names: BTreeSet<String>,
     issue_names: BTreeSet<String>,
     comment_names: BTreeSet<String>,
+    comment_writes: BTreeSet<(String, String)>,
     status_names: BTreeSet<String>,
     select_names: BTreeSet<String>,
     slots: tokio::sync::Semaphore,
 }
 impl Grants {
+    pub(super) fn can_post_comments(&self) -> bool {
+        !self.comment_writes.is_empty()
+    }
     pub async fn open(store: &Store, args: &Options) -> Result<Self> {
         let view_names: BTreeSet<_> = args.share_linear_views.iter().cloned().collect();
         let select_names: BTreeSet<_> = args.select_linear_workspace.iter().cloned().collect();
@@ -61,6 +68,18 @@ impl Grants {
         let project_names: BTreeSet<_> = args.share_linear_projects.iter().cloned().collect();
         let issue_names: BTreeSet<_> = args.share_linear_issues.iter().cloned().collect();
         let comment_names: BTreeSet<_> = args.share_linear_comments.iter().cloned().collect();
+        ensure!(
+            args.allow_linear_comment.len() <= 256,
+            "Approve at most 128 Linear comment destinations"
+        );
+        let mut comment_writes = BTreeSet::new();
+        for pair in args.allow_linear_comment.chunks_exact(2) {
+            let id = uuid::Uuid::parse_str(&pair[1])?.to_string();
+            ensure!(
+                comment_writes.insert((pair[0].clone(), id)),
+                "Duplicate Linear comment approval"
+            );
+        }
         let granted: BTreeSet<_> = view_names
             .iter()
             .chain(&status_names)
@@ -68,6 +87,7 @@ impl Grants {
             .chain(&project_names)
             .chain(&issue_names)
             .chain(&comment_names)
+            .chain(comment_writes.iter().map(|(name, _)| name))
             .collect();
         ensure!(granted.len() <= 8, "Choose up to eight Linear accounts");
         let mut accounts: Vec<Account> = vec![];
@@ -89,6 +109,7 @@ impl Grants {
             project_names,
             issue_names,
             comment_names,
+            comment_writes,
             status_names,
             select_names,
             slots: tokio::sync::Semaphore::new(2),

@@ -156,3 +156,20 @@ query IssueDiscussion($id: String!) {
     comments(first: 50) { nodes { id body createdAt user { displayName avatarUrl } } }
   }
 }
+
+fragment ApprovedIssueComment on Comment {
+  id body url user { id } issue { id } parent { id }
+}
+query CommentWriteTarget($id: String!, $filter: CommentFilter!) {
+  viewer { ...Workspace }
+  issue(id: $id) {
+    id identifier url
+    comments(first: 3, filter: $filter) {
+      nodes { ...ApprovedIssueComment }
+      pageInfo { hasNextPage }
+    }
+  }
+}
+mutation CreatePinnedIssueComment($input: CommentCreateInput!) {
+  commentCreate(input: $input) { success comment { ...ApprovedIssueComment } }
+}

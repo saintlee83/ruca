@@ -23,6 +23,21 @@ pub enum Issues {
         #[arg(long, value_parser=|s: &str| serde_json::from_str::<Value>(s))]
         attribute_filter: Option<Value>,
     },
+    /// Post to the approved issue UUID. Reuse the write ID when retrying the same comment.
+    AddComment {
+        issue_id: String,
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        body: String,
+        #[arg(long)]
+        write_id: Option<uuid::Uuid>,
+        #[arg(long)]
+        reply_to: Option<uuid::Uuid>,
+        /// Use the simple issue comment RPC.
+        #[arg(long, conflicts_with_all=["write_id","reply_to"])]
+        legacy: bool,
+    },
     /// Read the latest 50 comments on an issue, oldest first.
     Comments {
         issue_id: String,
@@ -126,6 +141,31 @@ impl Issues {
                     workspace,
                     p,
                 )
+            }
+            Self::AddComment {
+                issue_id,
+                workspace,
+                body,
+                write_id,
+                reply_to,
+                legacy,
+            } => {
+                if legacy {
+                    (
+                        "linear.addIssueComment",
+                        Some(workspace),
+                        json!({"issueId":issue_id,"body":body}),
+                    )
+                } else {
+                    let mut p = json!({"input":issue_id,"body":body});
+                    if let Some(id) = write_id {
+                        p["writeId"] = id.to_string().into();
+                    }
+                    if let Some(id) = reply_to {
+                        p["replyTo"] = id.to_string().into();
+                    }
+                    ("linear.issueAddComment", Some(workspace), p)
+                }
             }
             Self::Comments {
                 issue_id,

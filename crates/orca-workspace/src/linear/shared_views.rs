@@ -6,7 +6,7 @@ use crate::{
     Store,
     accounts::{self, Service},
 };
-pub use issues::{IssueList, IssueRead, McpList, newest_issues_first};
+pub use issues::{CommentWrite, IssueList, IssueRead, McpList, newest_issues_first};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
