@@ -119,6 +119,24 @@ impl Grant {
             }
             return issue_reads::bounded(board_columns(&config, board).map_err(|_| UNAVAILABLE)?);
         }
+        self.metadata(&route, fields, strict, deadline, |fallback, raw| {
+            if fields {
+                issue_reads::create_field(fallback, raw)
+            } else {
+                issue_reads::issue_type(raw)
+            }
+        })
+        .await
+    }
+
+    pub(super) async fn metadata(
+        &self,
+        route: &str,
+        fields: bool,
+        strict: bool,
+        deadline: Instant,
+        project_row: impl Fn(&str, &Value) -> Value,
+    ) -> Result<Value, Fault> {
         let mut start = 0_u64;
         let mut result = Vec::new();
         let mut ids = BTreeSet::new();
@@ -126,7 +144,7 @@ impl Grant {
         for _ in 0..100 {
             let page = self
                 .directory_page(
-                    &route,
+                    route,
                     &[("maxResults", "100"), ("startAt", &start.to_string())],
                     strict,
                     deadline,
@@ -152,11 +170,7 @@ impl Grant {
                 return Err(UNAVAILABLE);
             }
             for (fallback, raw) in rows {
-                let value = if fields {
-                    issue_reads::create_field(fallback, raw)
-                } else {
-                    issue_reads::issue_type(raw)
-                };
+                let value = project_row(fallback, raw);
                 let row_id = value[if fields { "key" } else { "id" }]
                     .as_str()
                     .unwrap_or_default();

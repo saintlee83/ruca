@@ -1,3 +1,4 @@
+mod screen;
 use super::{
     BUSY, DENIED, Fault, Grant, INVALID, UNAVAILABLE, connection, numeric_id, project,
     response_status,
@@ -61,6 +62,23 @@ fn created(reply: &Value, project: &str, site: &str) -> Option<Value> {
 }
 
 impl Grant {
+    async fn create_target(
+        &self,
+        project: &str,
+        project_id: &str,
+        viewer: &str,
+        deadline: Instant,
+    ) -> Result<(), Fault> {
+        self.check_write_viewer(viewer, deadline).await?;
+        let identity = self
+            .directory_page(&format!("project/{project_id}"), &[], true, deadline)
+            .await?;
+        if identity["key"] != project || identity["id"] != project_id {
+            return Err(DENIED);
+        }
+        Ok(())
+    }
+
     pub(crate) fn can_create(&self) -> bool {
         !self.creations.is_empty()
     }
@@ -72,7 +90,7 @@ impl Grant {
         if params.to_string().len() > 128 * 1024 {
             return Err(INVALID);
         }
-        let p: Input = serde_json::from_value(params).map_err(|_| INVALID)?;
+        let mut p: Input = serde_json::from_value(params).map_err(|_| INVALID)?;
         if p.site_id
             .as_deref()
             .is_some_and(|s| s != self.site && Some(s) != self.cloud.as_deref())
@@ -88,19 +106,39 @@ impl Grant {
             || p.description.as_deref().is_some_and(|v| v.contains('\0'))
             || p.custom_fields.len() > 64
             || p.user_field_keys.len() > 64
-            || p.custom_fields
-                .keys()
-                .any(|key| !key.strip_prefix("customfield_").is_some_and(numeric_id))
         {
             return Err(INVALID);
         }
+        let standards = screen::standard_keys(&p.custom_fields)?;
         let _slot = self.capacity.try_acquire().map_err(|_| BUSY)?;
         let deadline = Instant::now() + Duration::from_secs(80);
+        let mut text_fields = Vec::new();
+        if !standards.is_empty() {
+            self.create_target(project, &project_id, viewer, deadline)
+                .await?;
+            let route =
+                orca_workspace::jira::create_metadata_path(&project_id, Some(&p.issue_type_id))
+                    .map_err(|_| INVALID)?;
+            let fields = self
+                .metadata(&route, true, true, deadline, screen::field)
+                .await?;
+            text_fields = screen::validate(
+                &fields,
+                &standards,
+                &p.custom_fields,
+                &mut p.user_field_keys,
+                self.is_server(),
+            )?;
+        }
         let captured = self.site_request.try_clone().ok_or(UNAVAILABLE)?;
         let site = self.site.clone();
         let fields = tokio::task::spawn_blocking(move || {
             let api = Jira::from_env(Some(&site)).map_err(|_| DENIED)?;
             api.check_paired_credential(&captured).map_err(|_| DENIED)?;
+            for (name, text) in text_fields {
+                p.custom_fields
+                    .insert(name, api.text_body(&text).map_err(|_| INVALID)?);
+            }
             api.create_fields(Create {
                 project: &p.project_id,
                 kind: &p.issue_type_id,
@@ -113,13 +151,8 @@ impl Grant {
         })
         .await
         .map_err(|_| UNAVAILABLE)??;
-        self.check_write_viewer(viewer, deadline).await?;
-        let identity = self
-            .directory_page(&format!("project/{project_id}"), &[], true, deadline)
+        self.create_target(project, &project_id, viewer, deadline)
             .await?;
-        if identity["key"] != *project || identity["id"] != project_id {
-            return Err(DENIED);
-        }
         let mut request = self.site_request.try_clone().ok_or(UNAVAILABLE)?;
         *request.url_mut() = rest_url(request.url().as_str(), "issue").map_err(|_| UNAVAILABLE)?;
         *request.method_mut() = Method::POST;
