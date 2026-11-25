@@ -371,6 +371,21 @@ enum Action {
         #[arg(long, requires = "start")]
         pairing_out: Option<PathBuf>,
     },
+    /// Enroll an SSH login on first use, install a signed GNU/Linux runtime, and start its loopback host.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    SshEnroll {
+        name: String,
+        address: String,
+        #[arg(long)]
+        listen_port: std::num::NonZeroU16,
+        #[arg(long)]
+        feed: PathBuf,
+        #[arg(long)]
+        public_key: PathBuf,
+        /// Save the enrolled desktop credential to a new private file.
+        #[arg(long)]
+        pairing_out: PathBuf,
+    },
     /// Prepare the selected registered WSL distribution from an owner-trusted local signed Linux package.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     WslPrepare {
@@ -1781,28 +1796,61 @@ async fn run(cli: Cli) -> Result<bool> {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let mut cli = cli;
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    if let Action::SshPrepare {
-        feed,
-        public_key,
-        update,
-        pairing_out,
-        ..
-    } = &cli.query
-    {
-        let name = cli
-            .environment
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("Select a saved SSH login with --environment NAME"))?;
+    if matches!(
+        cli.query,
+        Action::SshPrepare { .. } | Action::SshEnroll { .. }
+    ) {
         let store = orca_workspace::Store::open_default()?;
-        let (result, running) = orca_remote::ssh::prepare::install(
-            &store,
-            name,
-            feed,
-            public_key,
-            *update,
-            pairing_out.as_deref(),
-        )
-        .await?;
+        let (result, running) = match &cli.query {
+            Action::SshPrepare {
+                feed,
+                public_key,
+                update,
+                pairing_out,
+                ..
+            } => {
+                let name = cli.environment.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!("Select a saved SSH login with --environment NAME")
+                })?;
+                orca_remote::ssh::prepare::install(
+                    &store,
+                    name,
+                    feed,
+                    public_key,
+                    *update,
+                    pairing_out.as_deref(),
+                )
+                .await?
+            }
+            Action::SshEnroll {
+                name,
+                address,
+                listen_port,
+                feed,
+                public_key,
+                pairing_out,
+            } => {
+                anyhow::ensure!(
+                    cli.environment.is_none()
+                        && cli.ssh.is_none()
+                        && cli.wsl.is_none()
+                        && !cli.relay_mobile
+                        && cli.pairing_file == std::path::Path::new("-"),
+                    "Choose the SSH destination in ssh-enroll"
+                );
+                orca_remote::ssh::prepare::enroll(
+                    &store,
+                    name,
+                    address,
+                    *listen_port,
+                    feed,
+                    public_key,
+                    pairing_out,
+                )
+                .await?
+            }
+            _ => unreachable!(),
+        };
         serde_json::to_writer_pretty(io::stdout().lock(), &result)?;
         println!();
         if let Some(session) = running {
@@ -2126,7 +2174,10 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::Artifact(options) => options.request(pairing_stdin)?,
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        Action::WslList | Action::WslPrepare { .. } | Action::SshPrepare { .. } => unreachable!(),
+        Action::WslList
+        | Action::WslPrepare { .. }
+        | Action::SshPrepare { .. }
+        | Action::SshEnroll { .. } => unreachable!(),
         #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
         Action::WslStdio { .. } => unreachable!(),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]

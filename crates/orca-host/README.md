@@ -1759,3 +1759,15 @@ For paired Jira issue creation, pass the form values in `--custom-fields` on `ru
 Use the dedicated project ID, issue type ID, title and description options for those four fields. The host rejects overrides in the additional field map, optional system fields other than assignee, and field shapes the create dialog cannot represent. A lost creation acknowledgment still requires checking Jira before retrying.
 
 같은 인스턴스의 포크에서 기본 저장소로 병합하려면 등록한 두 체크아웃에 동일한 이름의 GitLab 계정을 선택하세요. 호스트에 `--merge-gitlab-mrs TARGET --allow-gitlab-mr-fork TARGET SOURCE`를 지정하고 데스크톱에서 `ruca-remote --environment my-ssh gitlab-merge-mr --repo TARGET --iid 12 --method squash --expected-head SHA`를 실행합니다. 승인할 쌍마다 `--allow-gitlab-mr-fork`를 반복하세요. 호스트는 MR에 기록된 숫자 소스 프로젝트, 실제 사용자, 소스 브랜치의 전체 커밋을 확인합니다. 브랜치 보존 정책을 확인할 수 있는 일반 병합과 스쿼시를 지원합니다. 병합 요청에 소스 브랜치 보존을 명시하며 GitLab이 병합을 완료한 뒤에도 소스 브랜치와 커밋을 다시 조회합니다. GitLab이 원자적으로 검사하는 값은 소스 SHA이며, 원격 설정이나 권한 변경으로 결과를 확인할 수 없으면 MR을 다시 조회하세요. [GitLab MR 병합](https://docs.gitlab.com/api/merge_requests/#merge-a-merge-request)
+
+### First SSH login
+
+On the owner computer, choose a GNU/Linux login in OpenSSH's known hosts, a free guest loopback port, a local signed backend feed, and an unused file in a private directory. `ssh-enroll` installs the verified package, obtains the runtime identity over the authenticated SSH channel, and registers a fresh private pairing. An existing guest identity is reused. The host runs in the foreground and stops when its owner exits or removes the environment.
+
+```sh
+ruca-remote ssh-enroll lab user@lab --listen-port 4400 --feed release.json --public-key publisher.pub --pairing-out "$HOME/.ruca/lab.link"
+# From another terminal while the first command runs
+ruca-remote --environment lab status
+```
+
+Keep the pairing file in place while using that registration. After stopping the host, use `--environment lab ssh-prepare --start` with a new output file to issue the next credential.

@@ -294,7 +294,7 @@ impl Store {
         })
     }
     pub fn add_environment(&self, name: &str, env: Environment) -> io::Result<()> {
-        self.store_environment(None, name, env)
+        self.store_environment(None, name, env, None).map(drop)
     }
     pub fn edit_environment(
         &self,
@@ -303,14 +303,39 @@ impl Store {
         name: &str,
         env: Environment,
     ) -> io::Result<()> {
-        self.store_environment(Some((old_name, expected)), name, env)
+        self.store_environment(Some((old_name, expected)), name, env, None)
+            .map(drop)
+    }
+    pub fn check_new_environment(&self, name: &str) -> io::Result<()> {
+        validate_name(name)?;
+        if self.catalog()?.environments.contains_key(name) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "An environment with this name already exists",
+            ));
+        }
+        Ok(())
+    }
+    /// Publish the named SSH login and its exact registration generation in one catalog update.
+    pub fn add_pinned_ssh_environment(
+        &self,
+        name: &str,
+        env: Environment,
+    ) -> io::Result<(String, Environment)> {
+        if env.ssh.is_none() {
+            return Err(invalid("Choose an SSH login"));
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let stored = self.store_environment(None, name, env, Some(&id))?;
+        Ok((id, stored))
     }
     fn store_environment(
         &self,
         old: Option<(&str, &Environment)>,
         name: &str,
         mut env: Environment,
-    ) -> io::Result<()> {
+        pin: Option<&str>,
+    ) -> io::Result<Environment> {
         validate_name(name)?;
         env.pairing_file = canonical_path(&env.pairing_file)?;
         if !fs::metadata(&env.pairing_file)?.is_file() {
@@ -341,8 +366,9 @@ impl Store {
                 }
             }
             if c.environments.get(name) != Some(&env) { c.ssh_grant_ids.remove(name); }
-            c.environments.insert(name.to_owned(), env);
-            Ok(())
+            if let Some(pin) = pin { c.ssh_grant_ids.insert(name.to_owned(), pin.to_owned()); }
+            c.environments.insert(name.to_owned(), env.clone());
+            Ok(env)
         })
     }
     /// Remove only this approved registration, even if another client reuses the name.

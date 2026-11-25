@@ -65,14 +65,15 @@ impl Output {
     pub(super) fn publish(
         mut self,
         link: &str,
-        previous: &Offer,
+        expected_key: &str,
+        old: Option<&Offer>,
         addr: SocketAddr,
-    ) -> Result<PathBuf> {
+    ) -> Result<(PathBuf, Offer)> {
         let fresh = Offer::read(link.as_bytes())
             .map_err(|_| anyhow::anyhow!("Invalid foreground pairing link"))?;
         ensure!(
-            fresh.key == previous.key
-                && fresh.token != previous.token
+            fresh.pinned_host_key() == expected_key
+                && old.is_none_or(|old| fresh.token != old.token)
                 && fresh.paired_device_id.is_none()
                 && fresh.relay.is_none()
                 && address(&fresh)? == addr,
@@ -83,7 +84,7 @@ impl Output {
         self.file
             .persist_noclobber(&self.path)
             .context("Choose an unused path for the new pairing file")?;
-        Ok(self.path)
+        Ok((self.path, fresh))
     }
 }
 
@@ -166,7 +167,12 @@ mod tests {
         ] {
             assert!(
                 Output::open(&path)?
-                    .publish(&rejected, &previous, addr)
+                    .publish(
+                        &rejected,
+                        &previous.pinned_host_key(),
+                        Some(&previous),
+                        addr
+                    )
                     .is_err()
             );
             assert!(!path.exists());
@@ -174,8 +180,12 @@ mod tests {
         let valid = link(1, "ws://127.0.0.1:80", "fixture-new");
         let first = Output::open(&path)?;
         let racing = Output::open(&path)?;
-        first.publish(&valid, &previous, addr)?;
-        assert!(racing.publish(&valid, &previous, addr).is_err());
+        first.publish(&valid, &previous.pinned_host_key(), Some(&previous), addr)?;
+        assert!(
+            racing
+                .publish(&valid, &previous.pinned_host_key(), Some(&previous), addr)
+                .is_err()
+        );
         assert_eq!(std::fs::read_to_string(&path)?.trim(), valid);
         assert_eq!(path.metadata()?.permissions().mode() & 0o077, 0);
         assert!(Output::open(&path).is_err());

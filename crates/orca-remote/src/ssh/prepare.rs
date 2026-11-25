@@ -67,6 +67,31 @@ async fn line<R: AsyncRead + Unpin>(reader: &mut BufReader<R>) -> Result<String>
     String::from_utf8(bytes).context("Invalid guest response")
 }
 
+enum Login<'a> {
+    Saved(Registration<'a>),
+    New {
+        store: &'a Store,
+        name: &'a str,
+        ssh: &'a str,
+        port: std::num::NonZeroU16,
+    },
+}
+
+impl Login<'_> {
+    fn check(&self) -> Result<()> {
+        match self {
+            Self::Saved(r) => r.check(),
+            Self::New { store, name, .. } => Ok(store.check_new_environment(name)?),
+        }
+    }
+    fn listen_address(&self) -> Result<std::net::SocketAddr> {
+        match self {
+            Self::Saved(r) => foreground::address(&r.offer),
+            Self::New { port, .. } => Ok((std::net::Ipv4Addr::LOCALHOST, port.get()).into()),
+        }
+    }
+}
+
 pub async fn install<'a>(
     store: &'a Store,
     name: &'a str,
@@ -75,17 +100,63 @@ pub async fn install<'a>(
     update: bool,
     pairing_out: Option<&Path>,
 ) -> Result<(Value, Option<Running<'a>>)> {
+    prepare(
+        Login::Saved(Registration::open(store, name)?),
+        feed,
+        key,
+        update,
+        pairing_out,
+    )
+    .await
+}
+
+pub async fn enroll<'a>(
+    store: &'a Store,
+    name: &'a str,
+    ssh: &'a str,
+    port: std::num::NonZeroU16,
+    feed: &Path,
+    key: &Path,
+    pairing_out: &Path,
+) -> Result<(Value, Option<Running<'a>>)> {
+    prepare(
+        Login::New {
+            store,
+            name,
+            ssh,
+            port,
+        },
+        feed,
+        key,
+        false,
+        Some(pairing_out),
+    )
+    .await
+}
+
+async fn prepare<'a>(
+    login: Login<'a>,
+    feed: &Path,
+    key: &Path,
+    update: bool,
+    pairing_out: Option<&Path>,
+) -> Result<(Value, Option<Running<'a>>)> {
+    login.check()?;
     let output_file = pairing_out.map(foreground::Output::open).transpose()?;
-    let registration = Registration::open(store, name)?;
     if output_file.is_some() {
-        foreground::address(&registration.offer)?;
+        login.listen_address()?;
     }
-    let addr = registration
-        .binding
-        .1
-        .ssh
-        .as_deref()
-        .context("Expected a registered SSH destination")?;
+    let (name, addr) = match &login {
+        Login::Saved(r) => (
+            r.name,
+            r.binding
+                .1
+                .ssh
+                .as_deref()
+                .context("Expected a registered SSH destination")?,
+        ),
+        Login::New { name, ssh, .. } => (*name, *ssh),
+    };
     let (mut ssh, destination) = command(addr)?;
     ssh.arg("-x");
     let report = auth::configure(&mut ssh).await;
@@ -137,11 +208,15 @@ pub async fn install<'a>(
         let arch = arch.clone();
         tokio::task::spawn_blocking(move || GuestPackage::verify(&feed, &key, &arch)).await??
     };
-    let operation = match (update, output_file.is_some()) {
-        (false, false) => "install",
-        (true, false) => "update",
-        (false, true) => "install-run",
-        (true, true) => "update-run",
+    let operation = if matches!(login, Login::New { .. }) {
+        "install-enroll"
+    } else {
+        match (update, output_file.is_some()) {
+            (false, false) => "install",
+            (true, false) => "update",
+            (false, true) => "install-run",
+            (true, true) => "update-run",
+        }
     };
     let file = package
         .archive
@@ -167,7 +242,7 @@ pub async fn install<'a>(
         package.updater_sha256,
         package.publisher
     );
-    registration.check()?;
+    login.check()?;
     let transfer = async {
         stdin.write_all(header.as_bytes()).await?;
         for (expected, mut input) in entries {
@@ -179,7 +254,7 @@ pub async fn install<'a>(
             line(&mut output).await? == "RUCA-SSH-READY/1",
             "Guest did not acknowledge the complete transfer"
         );
-        registration.check()?;
+        login.check()?;
         stdin.write_all(b"APPLY\n").await?;
         stdin.flush().await?;
         let reply = line(&mut output).await?;
@@ -216,23 +291,67 @@ pub async fn install<'a>(
             "host": format!("{dir}/ruca-host"), "client": format!("{dir}/ruca-remote")
         });
         let running = if let Some(file) = output_file {
-            let addr = foreground::address(&registration.offer)?;
-            registration.check()?;
-            let request = format!(
-                "RUN {slot} {} {} {addr}\n",
-                package.host_sha256,
-                registration.offer.pinned_host_key()
-            );
+            let addr = login.listen_address()?;
+            login.check()?;
+            let mut expected_key = match &login {
+                Login::Saved(r) => r.offer.pinned_host_key(),
+                Login::New { .. } => "NEW".to_owned(),
+            };
+            let request = format!("RUN {slot} {} {expected_key} {addr}\n", package.host_sha256);
             stdin.write_all(request.as_bytes()).await?;
             stdin.flush().await?;
+            if matches!(login, Login::New { .. }) {
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                let identity: Value = serde_json::from_str(&line(&mut output).await?)?;
+                let key = identity["publicKeyB64"]
+                    .as_str()
+                    .context("Missing signed host identity")?;
+                let bytes: [u8; 32] = STANDARD
+                    .decode(key)?
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("Invalid SSH runtime identity"))?;
+                expected_key = STANDARD.encode(bytes);
+                ensure!(expected_key == key, "Invalid SSH runtime identity");
+                login.check()?;
+                stdin
+                    .write_all(format!("PIN {expected_key}\n").as_bytes())
+                    .await?;
+                stdin.flush().await?;
+            }
             let ready = line(&mut output)
                 .await
                 .context("The signed guest host did not start with its enrolled identity")?;
             let link = ready
                 .strip_prefix("RUCA-SSH-HOST/1 ")
                 .context("The guest host did not confirm startup")?;
-            registration.check()?;
-            let path = file.publish(link, &registration.offer, addr)?;
+            login.check()?;
+            let prior = match &login {
+                Login::Saved(r) => Some(&r.offer),
+                Login::New { .. } => None,
+            };
+            let (path, fresh) = file.publish(link, &expected_key, prior, addr)?;
+            let registration = match login {
+                Login::Saved(r) => r,
+                Login::New {
+                    store, name, ssh, ..
+                } => {
+                    let env = Environment {
+                        pairing_file: path.clone(),
+                        host_key: expected_key,
+                        ssh: Some(ssh.to_owned()),
+                    };
+                    let binding = store.add_pinned_ssh_environment(name, env)
+                        .with_context(|| format!("Could not register the new SSH environment. Its private access link is at {}", path.display()))?;
+                    let registration = Registration {
+                        store,
+                        name,
+                        binding,
+                        offer: fresh,
+                    };
+                    registration.check()?;
+                    registration
+                }
+            };
             status["pairingFile"] = json!(path);
             status["listen"] = json!(addr);
             Some(Running::new(registration, child, stdin, output, diagnostic))
@@ -292,6 +411,45 @@ mod tests {
         store.remove_environment("test")?;
         store.add_environment("test", env)?;
         assert!(registration.check().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn enrolling_a_login_claims_only_its_own_vacant_name() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(dir.path().join("profile"));
+        let link = dir.path().join("runtime.link");
+        let key = STANDARD.encode([73; 32]);
+        std::fs::write(
+            &link,
+            URL_SAFE_NO_PAD.encode(
+                json!({
+                    "v":2,"scope":"runtime","endpoint":"ws://127.0.0.1:4400",
+                    "publicKeyB64":key,"deviceToken":"fixture-fresh"
+                })
+                .to_string(),
+            ),
+        )?;
+        let env = Environment {
+            pairing_file: link,
+            host_key: key,
+            ssh: Some("fixture".to_owned()),
+        };
+        assert!(store.check_new_environment(" bad ").is_err());
+        store.check_new_environment("lab")?;
+        let binding = store.add_pinned_ssh_environment("lab", env.clone())?;
+        assert_eq!(store.pin_ssh_environment("lab")?, binding);
+        assert!(store.check_new_environment("lab").is_err());
+        assert!(
+            store
+                .add_pinned_ssh_environment("lab", env.clone())
+                .is_err()
+        );
+        let r = Registration::open(&store, "lab")?;
+        store.remove_environment("lab")?;
+        let new = store.add_pinned_ssh_environment("lab", env)?;
+        assert_ne!(binding.0, new.0);
+        assert!(r.check().is_err());
         Ok(())
     }
 

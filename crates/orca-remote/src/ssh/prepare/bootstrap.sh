@@ -16,8 +16,10 @@ if ! safe_tmp; then printf 'RUCA-SSH-UNSAFE-STAGING\n'; exit 1; fi
 printf 'RUCA-SSH-PREPARE/1 %s\n' "$(uname -m)"
 IFS=' ' read -r mode name manifest_len key_len updater_len archive_len updater_sha publisher rest
 start=no
+enroll=no
 case $mode in
     install|update) ;;
+    install-enroll) start=yes; enroll=yes; mode=install ;;
     install-run|update-run) start=yes; mode=${mode%-run} ;;
     *) exit 1 ;;
 esac
@@ -98,7 +100,8 @@ chmod 700 -- "$stage/ruca-update"
 
 if [ "$start" = yes ]; then
     IFS=' ' read -r run slot host_sha key addr rest
-    [ "$run" = RUN ] && [ -z "$rest" ] && [ "${#slot}" = 36 ] && [ "${#host_sha}" = 64 ] && [ "${#key}" = 44 ] || exit 1
+    [ "$run" = RUN ] && [ -z "$rest" ] && [ "${#slot}" = 36 ] && [ "${#host_sha}" = 64 ] || exit 1
+    if [ "$enroll" = yes ]; then [ "$key" = NEW ]; else [ "${#key}" = 44 ]; fi
     case $slot in *[!a-f0-9-]*) exit 1 ;; esac
     case $host_sha in *[!a-f0-9]*) exit 1 ;; esac
     case $key in *[!A-Za-z0-9/+=]*) exit 1 ;; esac
@@ -109,10 +112,20 @@ if [ "$start" = yes ]; then
     [ "${got%% *}" = "$host_sha" ]
     identity_dir=$home/.ruca-host
     identity=$identity_dir/host.db
+    if [ "$enroll" = yes ] && [ ! -d "$identity_dir" ]; then mkdir -m 700 -- "$identity_dir"; fi
     [ ! -L "$identity_dir" ] && [ -d "$identity_dir" ] && [ "$(stat -c %u:%a -- "$identity_dir")" = "$uid:700" ] || exit 1
+    if [ "$enroll" = yes ] && [ ! -e "$identity" ] && [ ! -L "$identity" ]; then
+        "$host" --identity-file "$identity" relay-identity >/dev/null
+    fi
     [ ! -L "$identity" ] && [ -f "$identity" ] && [ "$(stat -c %u:%h -- "$identity")" = "$uid:1" ] || exit 1
     bits=$(stat -c %a -- "$identity")
     [ "$((0$bits & 077))" -eq 0 ]
+    if [ "$enroll" = yes ]; then
+        "$host" --identity-file "$identity" relay-identity
+        IFS=' ' read -r confirm key rest
+        [ "$confirm" = PIN ] && [ -z "$rest" ] && [ "${#key}" = 44 ] || exit 1
+        case $key in *[!A-Za-z0-9/+=]*) exit 1 ;; esac
+    fi
     cleanup
     trap - EXIT HUP INT TERM
     exec 9<&-
