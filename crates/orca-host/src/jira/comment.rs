@@ -20,6 +20,28 @@ pub(super) struct Destination {
 }
 
 impl Destination {
+    pub(super) fn open(
+        api: &Jira,
+        client: &Client,
+        viewer: &str,
+        issue: &str,
+    ) -> Result<(String, Self)> {
+        let viewer = connection::account_id(viewer).map_err(anyhow::Error::msg)?;
+        let (key, id) = issue
+            .split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("Use ISSUE_KEY=NUMERIC_ID"))?;
+        ensure!(super::numeric_id(id), "Expected a numeric Jira issue ID");
+        let (key, request) = api.paired_issue_request(client, key)?;
+        Ok((
+            key,
+            Self {
+                viewer,
+                issue: id.to_owned(),
+                request,
+            },
+        ))
+    }
+
     pub(super) fn same_identity(&self, other: &Self) -> bool {
         self.viewer == other.viewer && self.issue == other.issue
     }
@@ -37,27 +59,10 @@ pub(super) fn destinations(
     let mut seen = BTreeSet::new();
     let mut destinations = BTreeMap::new();
     for pair in args.chunks_exact(2) {
-        let viewer = connection::account_id(&pair[0]).map_err(anyhow::Error::msg)?;
-        let (key, id) = pair[1]
-            .split_once('=')
-            .ok_or_else(|| anyhow::anyhow!("Use ISSUE_KEY=NUMERIC_ID"))?;
+        let (key, destination) = Destination::open(api, client, &pair[0], &pair[1])?;
         ensure!(
-            !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_digit()),
-            "Expected a numeric Jira issue ID"
-        );
-        let (key, request) = api.paired_issue_request(client, key)?;
-        ensure!(
-            seen.insert(id)
-                && destinations
-                    .insert(
-                        key,
-                        Destination {
-                            viewer,
-                            issue: id.into(),
-                            request
-                        }
-                    )
-                    .is_none(),
+            seen.insert(destination.issue.clone())
+                && destinations.insert(key, destination).is_none(),
             "Duplicate Jira issue approval"
         );
     }
@@ -156,9 +161,7 @@ impl Grant {
         );
         let result = response_status(&self.client, request, 201).await;
         if let Ok(Ok(row)) = result
-            && let Some(id) = row["id"].as_str().filter(|id| {
-                !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_digit())
-            })
+            && let Some(id) = row["id"].as_str().filter(|id| super::numeric_id(id))
         {
             return Ok(json!({"ok":true,"id":id}));
         }

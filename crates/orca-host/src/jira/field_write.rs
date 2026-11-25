@@ -66,11 +66,7 @@ impl<'a> Changes<'a> {
                     } else {
                         let id = value
                             .as_str()
-                            .filter(|s| {
-                                !s.is_empty()
-                                    && s.len() <= 40
-                                    && s.bytes().all(|b| b.is_ascii_digit())
-                            })
+                            .filter(|s| super::numeric_id(s))
                             .ok_or(INVALID)?;
                         json!({"id":id})
                     };
@@ -133,6 +129,10 @@ impl<'a> Changes<'a> {
 
 enum Edit<'a> {
     Fields(Changes<'a>),
+    Transition {
+        id: String,
+        status: &'a str,
+    },
     Assignee {
         property: &'static str,
         user: Option<String>,
@@ -144,11 +144,15 @@ impl Edit<'_> {
         match self {
             Self::Fields(_) => "summary,labels,priority",
             Self::Assignee { .. } => "assignee",
+            Self::Transition { .. } => "status",
         }
     }
     fn matches(&self, issue: &Value) -> bool {
         match self {
             Self::Fields(c) => c.matches(issue),
+            Self::Transition { status, .. } => {
+                issue["fields"]["status"]["id"].as_str() == Some(*status)
+            }
             Self::Assignee { property, user } => {
                 issue["fields"]
                     .get("assignee")
@@ -162,6 +166,7 @@ impl Edit<'_> {
     fn request(&self) -> (&'static str, Value) {
         match self {
             Self::Fields(c) => ("", c.payload()),
+            Self::Transition { id, .. } => ("transitions", json!({"transition":{"id":id}})),
             Self::Assignee { property, user } => ("assignee", json!({(*property):user})),
         }
     }
@@ -180,19 +185,31 @@ impl Grant {
         if edit.matches(&before) {
             return Ok(true);
         }
-        let mut put = target.request.try_clone().ok_or(UNAVAILABLE)?;
+        let mut request = target.request.try_clone().ok_or(UNAVAILABLE)?;
         let (subresource, payload) = edit.request();
-        pin_resource(&mut put, &before, subresource)?;
-        *put.method_mut() = Method::PUT;
-        put.headers_mut()
+        pin_resource(&mut request, &before, subresource)?;
+        *request.method_mut() = if let Edit::Transition { id, status } = &edit {
+            self.check_transition(
+                target.request.try_clone().ok_or(UNAVAILABLE)?,
+                &before,
+                id,
+                status,
+            )
+            .await?;
+            Method::POST
+        } else {
+            Method::PUT
+        };
+        request
+            .headers_mut()
             .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        *put.body_mut() = Some(serde_json::to_vec(&payload).map_err(|_| INVALID)?.into());
+        *request.body_mut() = Some(serde_json::to_vec(&payload).map_err(|_| INVALID)?.into());
         self.current_write_payload(None).await?;
         if Instant::now() >= deadline {
             return Err(UNAVAILABLE);
         }
-        // A lost PUT response may follow a committed change. Confirm the requested state once.
-        drop(self.client.execute(put).await);
+        // A lost response may follow a committed change. Confirm the requested state once.
+        drop(self.client.execute(request).await);
         Ok(self
             .write_target(
                 target,
@@ -205,7 +222,10 @@ impl Grant {
     }
 
     pub(crate) async fn write_fields(&self, params: Value) -> Result<Value, Fault> {
-        if self.field_writes.is_empty() && self.assignments.is_empty() {
+        if self.field_writes.is_empty()
+            && self.assignments.is_empty()
+            && self.transitions.is_empty()
+        {
             return Err(DENIED);
         }
         let mut p: Request = serde_json::from_value(params).map_err(|_| INVALID)?;
@@ -218,23 +238,21 @@ impl Grant {
         let key = p.key.trim().to_ascii_uppercase();
         let input = p.updates.as_object_mut().ok_or(INVALID)?;
         let assignment = input.remove("assigneeAccountId");
-        let has_fields = !input.is_empty();
-        if !has_fields && assignment.is_none() {
+        let transition = input.remove("transitionId");
+        if input.contains_key("transitionComment") || input.contains_key("transitionFields") {
             return Err(INVALID);
         }
-        let mut edits = Vec::with_capacity(2);
+        let has_fields = !input.is_empty();
+        if !has_fields && assignment.is_none() && transition.is_none() {
+            return Err(INVALID);
+        }
+        let mut edits = Vec::with_capacity(3);
         if has_fields {
             let dest = self.field_writes.get(&key).ok_or(DENIED)?;
             edits.push((dest, Edit::Fields(Changes::parse(&p.updates)?)));
         }
         if let Some(value) = assignment {
             let dest = self.assignments.get(&key).ok_or(DENIED)?;
-            if edits
-                .first()
-                .is_some_and(|(first, _)| !dest.same_identity(first))
-            {
-                return Err(DENIED);
-            }
             let user = if value.is_null() {
                 None
             } else {
@@ -249,6 +267,31 @@ impl Grant {
                 "accountId"
             };
             edits.push((dest, Edit::Assignee { property, user }));
+        }
+        if let Some(transition) = transition {
+            let id = transition
+                .as_str()
+                .filter(|v| super::numeric_id(v))
+                .ok_or(INVALID)?
+                .to_string();
+            let approved = self
+                .transitions
+                .get(&(key.clone(), id.clone()))
+                .ok_or(DENIED)?;
+            edits.push((
+                &approved.destination,
+                Edit::Transition {
+                    id,
+                    status: &approved.status,
+                },
+            ));
+        }
+        if edits
+            .iter()
+            .skip(1)
+            .any(|(dest, _)| !dest.same_identity(edits[0].0))
+        {
+            return Err(DENIED);
         }
         let _permit = self.capacity.try_acquire().map_err(|_| BUSY)?;
         let deadline = Instant::now() + Duration::from_secs(90);

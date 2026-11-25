@@ -11,10 +11,7 @@ pub(super) fn parse_grant(raw: &str) -> Result<(String, String)> {
         .ok_or_else(|| anyhow::anyhow!("Use a Jira project KEY=ID"))?;
     let key = project(key)?;
     ensure!(
-        key.as_bytes()[0].is_ascii_uppercase()
-            && !id.is_empty()
-            && id.len() <= 40
-            && id.bytes().all(|b| b.is_ascii_digit()),
+        key.as_bytes()[0].is_ascii_uppercase() && super::numeric_id(id),
         "Expected a Jira project key and numeric project ID"
     );
     Ok((key, id.to_owned()))

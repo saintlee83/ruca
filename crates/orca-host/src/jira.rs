@@ -1,4 +1,4 @@
-//! Scoped reads and comment writes for the host-selected Jira Cloud or Data Center site.
+//! Scoped reads and issue writes for the host-selected Jira Cloud or Data Center site.
 use crate::shares::{DENIED, Fault, INVALID};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -18,6 +18,7 @@ mod directory;
 mod field_write;
 mod issue_reads;
 mod project;
+mod transition_write;
 pub(super) use directory::SiteReads;
 
 const UNAVAILABLE: Fault = (
@@ -36,11 +37,16 @@ pub(super) struct Grant {
     comments: BTreeMap<String, comment::Destination>,
     field_writes: BTreeMap<String, comment::Destination>,
     assignments: BTreeMap<String, comment::Destination>,
+    transitions: BTreeMap<(String, String), transition_write::Transition>,
     client: Client,
     capacity: Arc<Semaphore>,
     reads: SiteReads,
     site_request: Request,
     viewer: tokio::sync::Mutex<Option<Value>>,
+}
+
+fn numeric_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_digit())
 }
 
 impl Grant {
@@ -66,6 +72,8 @@ impl Grant {
             .timeout(Duration::from_secs(30))
             .build()?;
         let site_request = api.paired_site_request(&client)?;
+        let transitions =
+            transition_write::destinations(&api, &client, &reads.transition_jira_issue)?;
         let assignments = comment::destinations(&api, &client, &reads.assign_jira_issue)?;
         let field_writes = comment::destinations(&api, &client, &reads.edit_jira_fields)?;
         let comments = comment::destinations(&api, &client, &reads.allow_jira_comment)?;
@@ -85,6 +93,7 @@ impl Grant {
             comments,
             field_writes,
             assignments,
+            transitions,
             reads,
             site_request,
             viewer: Default::default(),
