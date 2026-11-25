@@ -104,7 +104,10 @@ fn require_deltas(api: &GitLab, issue: &Value) -> io::Result<()> {
         .get("errors")
         .is_some_and(|v| v.as_array().is_none_or(|rows| !rows.is_empty()))
         || item["id"] != id
-        || (item["iid"] != iid && item["iid"] != iid.to_string())
+        || item["iid"]
+            .as_u64()
+            .or_else(|| item["iid"].as_str()?.parse::<u64>().ok())
+            != Some(iid)
         || !verified_url
         || !found
             .next()
