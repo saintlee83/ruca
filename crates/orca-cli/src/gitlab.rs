@@ -75,6 +75,23 @@ enum Action {
 }
 #[derive(Subcommand)]
 enum WorkItem {
+    /// Browse the same registered project and task-page shape as the paired runtime.
+    Browse {
+        #[arg(long,value_parser=["issue","mr","combined"],default_value="combined")]
+        kind: String,
+        #[arg(long,value_parser=["opened","closed","all","merged"])]
+        state: Option<String>,
+        #[arg(long, default_value_t = 1)]
+        page: u32,
+        #[arg(long, default_value_t = 20, alias = "per-page")]
+        limit: u32,
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long,value_parser=["authored","reviewing"])]
+        involvement: Option<String>,
+        #[arg(long)]
+        assignee: Option<String>,
+    },
     /// Read a selected GitLab issue or MR, including its discussion and review metadata.
     Details {
         #[arg(long,value_parser=["issue","mr"])]
@@ -418,6 +435,47 @@ impl Gitlab {
             ),
             Action::Members(p) => ("members", api.members(p.into())?),
             Action::Todos { done, page } => ("todos", api.todos(done, page.into())?),
+            Action::WorkItem(WorkItem::Browse {
+                kind,
+                state,
+                page,
+                limit,
+                query,
+                involvement,
+                assignee,
+            }) => {
+                use orca_workspace::gitlab::selected_item::ListKind;
+                if self.project_ref.is_some() {
+                    return Err(io::Error::other(
+                        "Browse uses the registered checkout's GitLab project",
+                    ));
+                }
+                let kind = match kind.as_str() {
+                    "issue" => ListKind::Issues,
+                    "mr" => ListKind::MergeRequests,
+                    _ => ListKind::WorkItems,
+                };
+                let mut params = serde_json::json!({"page":page});
+                params[if kind == ListKind::Issues {
+                    "limit"
+                } else {
+                    "perPage"
+                }] = limit.into();
+                for (key, value) in [
+                    ("state", state),
+                    ("query", query),
+                    ("involvement", involvement),
+                    ("assignee", assignee),
+                ] {
+                    if let Some(v) = value {
+                        params[key] = v.into();
+                    }
+                }
+                (
+                    "page",
+                    api.owner_list_items(&project.runtime_id(), &kind.query(&params)?)?,
+                )
+            }
             Action::WorkItem(WorkItem::Details {
                 kind,
                 iid,

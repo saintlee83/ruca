@@ -1015,6 +1015,47 @@ enum Action {
         #[arg(long)]
         pr_repo: Option<String>,
     },
+    /// Read the approved GitLab issue page.
+    GitlabListIssues {
+        #[arg(long)]
+        repo: String,
+        #[arg(long,value_parser=["opened","closed","all"])]
+        state: Option<String>,
+        #[arg(long)]
+        page: Option<u32>,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        assignee: Option<String>,
+    },
+    /// Read the approved GitLab merge request page.
+    GitlabListMrs {
+        #[arg(long)]
+        repo: String,
+        #[arg(long,value_parser=["opened","merged","closed","all"])]
+        state: Option<String>,
+        #[arg(long)]
+        page: Option<u32>,
+        #[arg(long)]
+        per_page: Option<u32>,
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long,value_parser=["authored","reviewing"])]
+        involvement: Option<String>,
+    },
+    /// Read the approved GitLab combined work item page.
+    GitlabListWorkItems {
+        #[arg(long)]
+        repo: String,
+        #[arg(long,value_parser=["opened","merged","closed","all"])]
+        state: Option<String>,
+        #[arg(long)]
+        page: Option<u32>,
+        #[arg(long)]
+        per_page: Option<u32>,
+        #[arg(long)]
+        query: Option<String>,
+    },
     /// List the names of labels in an approved GitLab project.
     GitlabListLabels {
         #[arg(long)]
@@ -2618,6 +2659,47 @@ async fn run(cli: Cli) -> Result<bool> {
             number: pr_number,
             sha: head_sha,
             pr_repo: github_target(pr_repo.as_deref())?,
+        },
+        Action::GitlabListIssues {
+            repo,
+            state,
+            page,
+            limit,
+            assignee,
+        } => RuntimeRequest::GitlabListIssues {
+            repo,
+            state,
+            page,
+            limit,
+            assignee,
+        },
+        Action::GitlabListMrs {
+            repo,
+            state,
+            page,
+            per_page,
+            query,
+            involvement,
+        } => RuntimeRequest::GitlabListMrs {
+            repo,
+            state,
+            page,
+            per_page,
+            query,
+            involvement,
+        },
+        Action::GitlabListWorkItems {
+            repo,
+            state,
+            page,
+            per_page,
+            query,
+        } => RuntimeRequest::GitlabListWorkItems {
+            repo,
+            state,
+            page,
+            per_page,
+            query,
         },
         Action::GitlabListLabels { repo } => RuntimeRequest::GitlabListLabels(repo),
         Action::GitlabListAssignableUsers { repo } => {

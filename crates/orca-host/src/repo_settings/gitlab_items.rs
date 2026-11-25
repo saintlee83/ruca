@@ -101,6 +101,32 @@ impl Projects {
     pub fn enabled(&self) -> bool {
         self.projects.is_enabled()
     }
+    pub fn list(
+        &self,
+        store: &Store,
+        params: &Value,
+        kind: orca_workspace::gitlab::selected_item::ListKind,
+    ) -> Result<Value, Fault> {
+        let g = self.projects.select(store, params)?;
+        let q = kind.query(params).map_err(|_| INVALID)?;
+        let (bound, id, slots) = self.bindings.get(&g.project.path).ok_or(DENIED)?;
+        if !bound.same(&local(g, store)?) {
+            return Err(DENIED);
+        }
+        let _slot = slots
+            .try_acquire()
+            .map_err(|_| ("gitlab_busy", "This project's GitLab reads are busy"))?;
+        let result = bound.list_items(*id, &g.project.runtime_id(), &q);
+        if !bound.same(&local(g, store)?) {
+            return Err(DENIED);
+        }
+        result.map_err(|_| {
+            (
+                "gitlab_unavailable",
+                "Could not verify the selected GitLab project",
+            )
+        })
+    }
     pub fn options(
         &self,
         store: &Store,

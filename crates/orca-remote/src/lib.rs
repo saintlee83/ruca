@@ -659,6 +659,28 @@ pub enum RuntimeRequest {
         draft: bool,
         use_template: bool,
     },
+    GitlabListIssues {
+        repo: String,
+        state: Option<String>,
+        page: Option<u32>,
+        limit: Option<u32>,
+        assignee: Option<String>,
+    },
+    GitlabListMrs {
+        repo: String,
+        state: Option<String>,
+        page: Option<u32>,
+        per_page: Option<u32>,
+        query: Option<String>,
+        involvement: Option<String>,
+    },
+    GitlabListWorkItems {
+        repo: String,
+        state: Option<String>,
+        page: Option<u32>,
+        per_page: Option<u32>,
+        query: Option<String>,
+    },
     GitlabListLabels(String),
     GitlabListAssignableUsers(String),
     GitlabUpdateMrReviewers {
@@ -1219,6 +1241,10 @@ pub enum FileOperation {
     },
 }
 
+fn present_gitlab_fields(mut params: Value) -> Value {
+    params.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+    params
+}
 impl From<Query> for RuntimeRequest {
     fn from(query: Query) -> Self {
         Self::Catalog(query)
@@ -1231,6 +1257,9 @@ impl RuntimeRequest {
             self,
             Self::HostedReviewCreateStacked { .. }
                 | Self::HostedReviewCreate { .. }
+                | Self::GitlabListIssues { .. }
+                | Self::GitlabListMrs { .. }
+                | Self::GitlabListWorkItems { .. }
                 | Self::GitlabListLabels(..)
                 | Self::GitlabListAssignableUsers(..)
                 | Self::RepoGithubLogin { .. }
@@ -1856,6 +1885,43 @@ impl RuntimeRequest {
                 }
                 ("github.prMergeQueueStatus", Some(p))
             }
+            Self::GitlabListIssues {
+                repo,
+                state,
+                page,
+                limit,
+                assignee,
+            } => (
+                "gitlab.listIssues",
+                Some(present_gitlab_fields(
+                    serde_json::json!({ "repo":repo,"state":state,"page":page,"limit":limit,"assignee":assignee }),
+                )),
+            ),
+            Self::GitlabListMrs {
+                repo,
+                state,
+                page,
+                per_page,
+                query,
+                involvement,
+            } => (
+                "gitlab.listMRs",
+                Some(present_gitlab_fields(
+                    serde_json::json!({ "repo":repo,"state":state,"page":page,"perPage":per_page,"query":query,"involvement":involvement }),
+                )),
+            ),
+            Self::GitlabListWorkItems {
+                repo,
+                state,
+                page,
+                per_page,
+                query,
+            } => (
+                "gitlab.listWorkItems",
+                Some(present_gitlab_fields(
+                    serde_json::json!({ "repo":repo,"state":state,"page":page,"perPage":per_page,"query":query }),
+                )),
+            ),
             Self::GitlabListLabels(repo) => {
                 ("gitlab.listLabels", Some(serde_json::json!({"repo":repo})))
             }

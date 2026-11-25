@@ -1,5 +1,7 @@
 //! Project-bound GitLab work item cards and details.
 mod details;
+mod lists;
+pub use lists::{ListKind, ListQuery};
 mod resolution;
 mod reviewers;
 use super::{GitLab, Method, Resource, ReviewStackApi, Value, json};
@@ -229,7 +231,8 @@ impl GitLab {
                     item[out] = json!(s);
                 }
             }
-            item["isCrossRepository"] = json!(v["source_project_id"] != v["target_project_id"]);
+            item["isCrossRepository"] =
+                json!(v["source_project_id"].as_u64().is_some_and(|n| n != id));
             if v.get("has_conflicts").is_some() || v.get("detailed_merge_status").is_some() {
                 let diff = v.get("changes_count").is_none_or(|c| !c.is_null());
                 item["mergeable"] = json!(if diff
