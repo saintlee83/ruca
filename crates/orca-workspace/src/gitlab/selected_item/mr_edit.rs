@@ -309,6 +309,47 @@ impl GitLab {
 mod tests {
     use super::*;
     #[test]
+    fn a_hidden_graphql_endpoint_never_falls_back_to_a_title_write() {
+        use crate::{api, github::service_test::serve};
+        let project = json!({"id":47,"path_with_namespace":"group/repo"});
+        let mr = json!({"id":671,"iid":7,"project_id":47,"target_project_id":47,"source_project_id":47,"state":"opened","draft":true,
+            "web_url":"https://gitlab.com/group/repo/-/merge_requests/7","title":"Draft: kept","sha":"a".repeat(40),"updated_at":"2026-11-25T00:10:20Z"});
+        let (answer, requests) = serve(
+            vec![
+                (200, project.to_string()),
+                (200, mr.to_string()),
+                (404, "{}".into()),
+            ],
+            |base| {
+                let gitlab = GitLab {
+                    project: "group/repo".into(),
+                    instance: crate::gitlab::instance_origin("gitlab.com").unwrap(),
+                    base: reqwest::Url::parse(&format!("{base}/api/v4/projects/47")).unwrap(),
+                    client: api::client().unwrap(),
+                    token: Some(reqwest::header::HeaderValue::from_static("fixture")),
+                };
+                gitlab.edit_selected_mr(
+                    47,
+                    7,
+                    MrUpdate {
+                        ready_for_review: Some(true),
+                        ..Default::default()
+                    },
+                    || Ok(()),
+                    || panic!("unexpected write"),
+                )
+            },
+        );
+        assert!(answer.is_err());
+        assert_eq!(requests[2].target, "/api/graphql");
+        assert!(
+            requests[2].payload["query"]
+                .as_str()
+                .unwrap()
+                .starts_with("query ")
+        );
+    }
+    #[test]
     fn legacy_draft_prefix_preserves_the_rest_of_the_title() {
         for prefix in ["Draft: ", "wip  : ", "Draft - ", "(WIP)  ", "[Draft]"] {
             assert_eq!(
