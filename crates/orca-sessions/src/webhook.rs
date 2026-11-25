@@ -192,11 +192,10 @@ fn read_key(path: &Path) -> io::Result<hmac::Key> {
     Ok(hmac::Key::new(hmac::HMAC_SHA256, bytes))
 }
 
-type Parse = dyn Fn(&hmac::Key, &HeaderMap, &[u8], &Receiver) -> Result<Value, Fault> + Send + Sync;
+type Parse = dyn Fn(&HeaderMap, &[u8]) -> Result<Value, Fault> + Send + Sync;
 struct Endpoint {
-    route: &'static str,
-    receiver: Receiver,
-    key: hmac::Key,
+    route: String,
+    max_body: usize,
     parse: Box<Parse>,
 }
 
@@ -213,10 +212,24 @@ pub fn serve(
     if !listen.ip().is_loopback() {
         return Err(invalid("Choose a loopback listen address"));
     }
+    let key = read_key(secret)?;
+    serve_local(listen, route.to_owned(), MAX_BODY, move |headers, body| {
+        parse(&key, headers, body, &receiver)
+    })
+}
+
+pub fn serve_local(
+    listen: SocketAddr,
+    route: String,
+    max_body: usize,
+    parse: impl Fn(&HeaderMap, &[u8]) -> Result<Value, Fault> + Send + Sync + 'static,
+) -> io::Result<()> {
+    if !listen.ip().is_loopback() {
+        return Err(invalid("Choose a loopback listen address"));
+    }
     let hook = Arc::new(Endpoint {
         route,
-        key: read_key(secret)?,
-        receiver,
+        max_body,
         parse: Box::new(parse),
     });
     tokio::runtime::Builder::new_current_thread()
@@ -226,7 +239,7 @@ pub fn serve(
             let server = TcpListener::bind(listen).await?;
             println!(
                 "{}",
-                json!({"listening":format!("http://{}{route}",server.local_addr()?)})
+                json!({"listening":format!("http://{}{}",server.local_addr()?,hook.route)})
             );
             let slots = Arc::new(Semaphore::new(16));
             loop {
@@ -288,14 +301,12 @@ async fn handle(req: Request<Incoming>, hook: Arc<Endpoint>) -> Result<Value, Fa
         return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, "expected_json"));
     }
     let (parts, body) = req.into_parts();
-    let body = timeout(TIMEOUT, Limited::new(body, MAX_BODY).collect())
+    let body = timeout(TIMEOUT, Limited::new(body, hook.max_body).collect())
         .await
         .map_err(|_| (StatusCode::REQUEST_TIMEOUT, "body_timeout"))?
         .map_err(|_| (StatusCode::PAYLOAD_TOO_LARGE, "invalid_or_large_body"))?
         .to_bytes();
-    tokio::task::spawn_blocking(move || {
-        (hook.parse)(&hook.key, &parts.headers, &body, &hook.receiver)
-    })
-    .await
-    .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "queue_unavailable"))?
+    tokio::task::spawn_blocking(move || (hook.parse)(&parts.headers, &body))
+        .await
+        .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "queue_unavailable"))?
 }

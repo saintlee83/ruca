@@ -17,6 +17,7 @@ mod opencode;
 pub mod options;
 pub mod queued;
 mod references;
+pub mod webhooks;
 pub use references::ReferenceWorkers;
 pub mod runs;
 pub mod schedule;
@@ -148,7 +149,7 @@ impl Store {
     }
 }
 // Earlier releases created chat tables without setting user_version.
-const CHAT_SCHEMA_VERSION: i64 = 4;
+const CHAT_SCHEMA_VERSION: i64 = 5;
 fn initialize_schema(db: &mut Connection) -> io::Result<()> {
     let version = |db: &Connection| {
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
@@ -162,6 +163,7 @@ fn initialize_schema(db: &mut Connection) -> io::Result<()> {
         .map_err(db_err)?;
     match version(&schema)? {
         CHAT_SCHEMA_VERSION => return Ok(()),
+        4 => return finish_webhook_schema(schema),
         3 => return finish_pressure_schema(schema),
         2 => return finish_scheduler_schema(schema),
         1 => return finish_image_schema(schema),
@@ -250,6 +252,10 @@ fn finish_scheduler_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> 
 }
 fn finish_pressure_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
     schedule::pressure::schema(&schema)?;
+    finish_webhook_schema(schema)
+}
+fn finish_webhook_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
+    webhooks::schema(&schema)?;
     schema
         .pragma_update(None, "user_version", CHAT_SCHEMA_VERSION)
         .map_err(db_err)?;

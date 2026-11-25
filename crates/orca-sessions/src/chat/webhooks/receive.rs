@@ -1,0 +1,127 @@
+use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ring::hmac;
+
+pub enum Admission {
+    Accepted { call: String, state: String },
+    InvalidSignature,
+    InvalidPayload,
+    DuplicateConflict,
+    Paused,
+    OverBudget,
+}
+
+impl Chats {
+    pub fn receive_webhook(
+        &self,
+        hook: &str,
+        id: &str,
+        timestamp: &str,
+        signatures: &str,
+        body: &[u8],
+    ) -> io::Result<Admission> {
+        if id.is_empty()
+            || id.len() > 128
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            || body.len() > 65536
+        {
+            return Ok(Admission::InvalidPayload);
+        }
+        let Some(seconds) = timestamp
+            .parse::<u64>()
+            .ok()
+            .filter(|s| s.to_string() == timestamp)
+        else {
+            return Ok(Admission::InvalidSignature);
+        };
+        if (now() / 1000).abs_diff(seconds) > 300 {
+            return Ok(Admission::InvalidSignature);
+        }
+        let Some((key_id,hash,generation))=self.db.query_row("SELECT h.key_id,k.fingerprint,h.generation FROM user_webhooks h JOIN user_webhook_keys k ON k.key_id=h.key_id WHERE h.id=?",[hook],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,u64>(2)?))).optional().map_err(db_err)? else {return Ok(Admission::InvalidSignature);};
+        let secret = self.store.webhook_secret(
+            key_id
+                .parse()
+                .map_err(|_| invalid("Invalid stored key ID"))?,
+        )?;
+        if fingerprint(secret.as_ref()) != hash {
+            return Err(invalid("Registered webhook key file changed"));
+        }
+        let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_ref());
+        let mut signed = format!("{id}.{timestamp}.").into_bytes();
+        signed.extend_from_slice(body);
+        if !signatures
+            .split_ascii_whitespace()
+            .take(8)
+            .filter_map(|s| s.strip_prefix("v1,"))
+            .any(|s| {
+                let mut tag = [0u8; 32];
+                STANDARD.decode_slice(s, &mut tag) == Ok(32)
+                    && hmac::verify(&key, &signed, &tag).is_ok()
+            })
+        {
+            return Ok(Admission::InvalidSignature);
+        }
+        // The signed JSON is deliberately opaque: no sender text, including its message ID, gets into the saved task.
+        if !serde_json::from_slice::<Value>(body).is_ok_and(|v| v.is_object()) {
+            return Ok(Admission::InvalidPayload);
+        }
+        let event_key = format!("{hook}/{}", fingerprint(id.as_bytes()));
+        let body_hash = fingerprint(body);
+        let tx = transaction(&self.db)?;
+        let Some(binding)=tx.query_row("SELECT t.id,t.bot,t.name,t.prompt,t.source,t.event,t.subject,t.enabled,t.created FROM bot_event_triggers t JOIN user_webhooks h ON h.trigger_id=t.id WHERE h.id=? AND h.key_id=? AND h.generation=?",params![hook,key_id,generation],Trigger::row).optional().map_err(db_err)? else {return Ok(Admission::InvalidSignature);};
+        if !binding.enabled {
+            return Ok(Admission::Paused);
+        }
+        if binding.source != "webhook" || binding.event != "call" {
+            return Err(invalid("Webhook trigger binding changed"));
+        }
+        let prior = tx
+            .query_row(
+                "SELECT call_id,body_hash FROM user_webhook_calls WHERE hook=? AND event_key=?",
+                params![hook, event_key],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        if let Some((call, old)) = prior {
+            if old != body_hash {
+                return Ok(Admission::DuplicateConflict);
+            }
+            tx.execute(
+                "UPDATE user_webhook_calls SET duplicates=duplicates+1 WHERE call_id=?",
+                [&call],
+            )
+            .map_err(db_err)?;
+            tx.commit().map_err(db_err)?;
+            return Ok(Admission::Accepted {
+                call,
+                state: "duplicate".into(),
+            });
+        }
+        let received = now();
+        let (own,total):(u64,u64)=tx.query_row("SELECT COUNT(CASE WHEN hook=?1 THEN 1 END),COUNT(*) FROM user_webhook_calls WHERE received>?2",params![hook,received.saturating_sub(3_600_000)],|r|Ok((r.get(0)?,r.get(1)?))).map_err(db_err)?;
+        if own >= 200 || total >= 300 {
+            return Ok(Admission::OverBudget);
+        }
+        let receipt = self.queue_event(
+            &tx,
+            &binding,
+            &event_key,
+            binding.subject.as_deref(),
+            None,
+            None,
+        )?;
+        if receipt.status == "duplicate" {
+            return Ok(Admission::DuplicateConflict);
+        }
+        let call = public_id("call_", 20);
+        tx.execute("INSERT INTO user_webhook_calls(call_id,hook,event_key,body_hash,received,state,chat) VALUES(?,?,?,?,?,?,?)",params![call,hook,event_key,body_hash,received,receipt.status,receipt.chat]).map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(Admission::Accepted {
+            call,
+            state: receipt.status.into(),
+        })
+    }
+}

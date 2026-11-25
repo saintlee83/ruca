@@ -13,6 +13,7 @@ mod queue_cli;
 mod run_cli;
 mod slack_cli;
 mod slack_webhook;
+mod user_webhook;
 mod webhook;
 use clap::{Parser, Subcommand};
 #[cfg(windows)]
@@ -54,6 +55,9 @@ enum Action {
         #[command(subcommand)]
         command: run_cli::RunCommand,
     },
+    /// Register, inspect and serve local user webhooks.
+    #[command(subcommand)]
+    Webhook(user_webhook::Action),
     /// Admit signed GitHub deliveries for one local event trigger.
     GithubWebhook(github_webhook::Args),
     /// Reply or react in the thread selected by an existing Slack event trigger.
@@ -489,6 +493,7 @@ enum SchedulerControl {
 fn run(cli: Cli) -> io::Result<()> {
     let store = Store::open_default()?;
     match cli.action {
+        Action::Webhook(action) => user_webhook::run(store, action)?,
         Action::GithubWebhook(args) => github_webhook::run(store, args)?,
         Action::Slack(command) => slack_cli::run(&store, command)?,
         Action::SlackWebhook(args) => slack_webhook::run(store, args)?,

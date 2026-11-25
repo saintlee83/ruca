@@ -430,3 +430,29 @@ Save text with `ruca-session chat queue add CHAT --prompt "…"`. The reply incl
 Set a model and goal with `ruca-session chat options CHAT --model MODEL --goal "Preserve compatibility"`. Codex and Claude receive the model at launch and on resume. The provider receives the goal with each prompt. Run `chat options CHAT` to inspect the saved values or use `--clear-model` and `--clear-goal` to reset them while the conversation is idle.
 
 An explicit `chat references` request extracts canonical issue and review URLs from one completed or imported assistant answer (up to 1 MiB). Add `--attach` to save the URLs and originating conversation in its exact, registered active workspace. Repeating a request deduplicates by canonical URL and chat identity.
+
+### 로컬 사용자 웹훅
+
+소유자가 저장한 작업을 `webhook.call` 트리거로 등록한 뒤 서명 키 하나를 연결합니다. `keygen`은 소유자 전용 프로필에 256비트 키 파일을 만들고 파일 위치와 키 ID를 표시합니다. 서명 키 파일을 사용할 송신자에게 전달하는 과정은 소유자가 관리합니다.
+
+```sh
+ruca-session bot trigger "$BOT" --saved "$TASK" --on webhook.call
+ruca-session webhook keygen
+ruca-session webhook register --trigger "$TRIGGER" --key "$KEY_ID"
+ruca-session webhook serve --hook "$HOOK_ID" --listen 127.0.0.1:8790
+ruca-session webhook list --bot "$BOT"
+ruca-session webhook card --hook "$HOOK_ID"
+ruca-session webhook calls --hook "$HOOK_ID" --limit 20
+ruca-session webhook pause --hook "$HOOK_ID"
+ruca-session webhook resume --hook "$HOOK_ID"
+ruca-session webhook keygen
+ruca-session webhook rotate --hook "$HOOK_ID" --key "$NEW_KEY_ID" --expect-generation 1
+```
+
+송신자는 `POST /webhooks/HOOK_ID`로 최대 64KiB의 JSON 객체를 전송합니다. `Content-Type: application/json`과 Standard Webhooks의 `webhook-id`, `webhook-timestamp`, `webhook-signature` 헤더를 보냅니다. 메시지 ID에는 영숫자·하이픈·밑줄을 최대 128자 사용할 수 있습니다. 타임스탬프는 Unix 초 단위이며 5분 이내여야 합니다. `whsec_` 뒤의 Base64를 디코딩한 키로 `메시지ID.타임스탬프.원본본문`의 HMAC-SHA256을 계산해 `v1,BASE64` 서명을 구성합니다. 수신기는 루프백 주소에서 지정한 훅 하나만 받습니다. [Standard Webhooks 서명 규약](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md)
+
+같은 ID와 본문으로 다시 보내면 같은 호출 ID를 반환합니다. 타임스탬프는 갱신할 수 있습니다. 이미 쓴 ID의 본문이 달라지면 HTTP 409입니다. 한 시간에 훅당 200건, 프로필 전체 300건의 새 호출이 접수될 수 있습니다. 호출 기록과 기존 이벤트 큐가 한 트랜잭션으로 저장됩니다. 본문·서명 키·송신자 ID 원문은 호출 이력이나 봇 프롬프트에 저장되지 않습니다. 스케줄러가 처리하는 입력은 소유자가 저장한 기존 작업입니다.
+
+일시정지는 연결된 트리거를 비활성화하고 아직 시작하지 않은 대기 작업을 취소합니다. 키 교체는 실행 중인 수신기에도 즉시 적용되며 기존에 접수된 작업은 계속됩니다. 이전 세대 키를 다시 등록할 수 없습니다. 같은 세대와 새 키로 교체를 재시도하면 기존 결과를 반환합니다. 프로필을 백업할 때 SQLite 데이터와 별도 `sessions/webhook-keys` 디렉터리를 함께 보관하세요.
+
+현재 지원 범위는 로컬 소유자 명령, 표준 서명, 승인·중복 이력과 실제 로컬 실행 상태입니다. 원본의 클라우드 URL·키 중첩 기간·샘플 실행·본문 검색과 필터·페어링 관리 RPC 및 다른 공급자 어댑터는 이 경로에 포함되지 않습니다. 서명 오류와 승인되지 않은 입력은 호출 이력을 만들지 않습니다. [Orca 관리 계약](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/webhooks-params.ts)

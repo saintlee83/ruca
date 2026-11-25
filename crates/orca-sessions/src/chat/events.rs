@@ -51,7 +51,7 @@ pub struct Trigger {
 }
 
 impl Trigger {
-    fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+    pub(super) fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             id: r.get(0)?,
             bot: r.get(1)?,
@@ -272,7 +272,7 @@ impl Chats {
         Ok(receipt)
     }
 
-    fn queue_event(
+    pub(super) fn queue_event(
         &self,
         tx: &rusqlite::Transaction<'_>,
         binding: &Trigger,
