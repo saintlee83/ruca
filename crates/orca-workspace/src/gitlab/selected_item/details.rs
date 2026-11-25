@@ -11,13 +11,13 @@ pub struct Options {
 fn vals(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or(&[])
 }
-fn user(v: &Value) -> Option<Value> {
+pub(super) fn user(v: &Value) -> Option<Value> {
     let name = v["username"].as_str().filter(|s| !s.is_empty())?;
     let mut out = json!({"username":name,"name":v["name"].as_str(),"avatarUrl":v["avatar_url"].as_str().unwrap_or("")});
     if v["id"].is_number() {
         out["id"] = v["id"].clone();
     }
-    if v["state"].is_string() {
+    if v.get("state").is_some_and(|s| s.is_string() || s.is_null()) {
         out["state"] = v["state"].clone();
     }
     Some(out)
@@ -106,7 +106,7 @@ fn approvals(approved: Option<Value>, state: Option<Value>) -> Option<Value> {
     )
 }
 impl GitLab {
-    fn item_pages(&self, path: &[&str], deadline: Instant) -> io::Result<Vec<Value>> {
+    pub(super) fn item_pages(&self, path: &[&str], deadline: Instant) -> io::Result<Vec<Value>> {
         let mut items = vec![];
         let mut expected = None;
         let mut bytes = 0;

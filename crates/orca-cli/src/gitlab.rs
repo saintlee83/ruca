@@ -38,6 +38,9 @@ enum Action {
         /// Return label names across all pages.
         #[arg(long,conflicts_with_all=["page","limit"])]
         names: bool,
+        /// Return valid label names from the pinned project for the remote-compatible picker.
+        #[arg(long,conflicts_with_all=["page","limit","names"])]
+        picker: bool,
     },
     /// List project users eligible for selection by username.
     AssignableUsers {
@@ -46,6 +49,9 @@ enum Action {
         /// Return project users across all pages in a single array.
         #[arg(long,conflicts_with_all=["page","limit"])]
         all: bool,
+        /// Return the complete assignable picker, including members inherited from groups.
+        #[arg(long,conflicts_with_all=["page","limit","all"])]
+        inherited: bool,
     },
     /// List project members, including inherited group members.
     Members(Paging),
@@ -378,17 +384,33 @@ impl Gitlab {
             Action::RecentProjects => {
                 unreachable!("owner recents handled before checkout resolution")
             }
-            Action::Labels { page, names } => (
+            Action::Labels {
+                page,
+                names,
+                picker,
+            } => (
                 "labels",
-                if names {
+                if picker {
+                    api.owner_project_options(
+                        orca_workspace::gitlab::selected_item::ProjectOptions::Labels,
+                    )?
+                } else if names {
                     api.label_names()?
                 } else {
                     api.labels(page.into())?
                 },
             ),
-            Action::AssignableUsers { page, all } => (
+            Action::AssignableUsers {
+                page,
+                all,
+                inherited,
+            } => (
                 "assignableUsers",
-                if all {
+                if inherited {
+                    api.owner_project_options(
+                        orca_workspace::gitlab::selected_item::ProjectOptions::AssignableUsers,
+                    )?
+                } else if all {
                     api.all_assignable_users()?
                 } else {
                     api.assignable_users(page.into())?

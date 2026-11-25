@@ -558,6 +558,8 @@ pub enum RuntimeRequest {
         draft: bool,
         use_template: bool,
     },
+    GitlabListLabels(String),
+    GitlabListAssignableUsers(String),
     GitlabResolveMrDiscussion {
         repo: String,
         reference: Option<Value>,
@@ -1106,6 +1108,8 @@ impl RuntimeRequest {
             self,
             Self::HostedReviewCreateStacked { .. }
                 | Self::HostedReviewCreate { .. }
+                | Self::GitlabListLabels(..)
+                | Self::GitlabListAssignableUsers(..)
                 | Self::GitlabResolveMrDiscussion { .. }
                 | Self::GitlabWorkItemDetails { .. }
                 | Self::GitlabWorkItemByPath { .. }
@@ -1681,6 +1685,13 @@ impl RuntimeRequest {
                 }
                 ("github.prMergeQueueStatus", Some(p))
             }
+            Self::GitlabListLabels(repo) => {
+                ("gitlab.listLabels", Some(serde_json::json!({"repo":repo})))
+            }
+            Self::GitlabListAssignableUsers(repo) => (
+                "gitlab.listAssignableUsers",
+                Some(serde_json::json!({"repo":repo})),
+            ),
             Self::GitlabResolveMrDiscussion {
                 repo,
                 reference,

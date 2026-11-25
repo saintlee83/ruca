@@ -6,6 +6,12 @@ use crate::{Project, Store, invalid};
 pub use details::Options;
 use std::io;
 
+#[derive(Clone, Copy)]
+pub enum ProjectOptions {
+    Labels,
+    AssignableUsers,
+}
+
 pub struct Binding(ReviewStackApi);
 impl Binding {
     pub fn local(store: &Store, p: &Project, origin: &str) -> io::Result<Self> {
@@ -25,6 +31,9 @@ impl Binding {
     }
     pub fn matches(&self, host: &str, path: &str) -> bool {
         self.0.api.matches_item_project(host, path)
+    }
+    pub fn project_options(&self, id: u64, options: ProjectOptions) -> io::Result<Value> {
+        self.0.api.project_options(id, options)
     }
     pub fn details(&self, id: u64, r: Resource, iid: u64, o: Options) -> io::Result<Value> {
         self.0.api.item_details(
@@ -48,6 +57,46 @@ impl GitLab {
     pub fn matches_item_project(&self, host: &str, path: &str) -> bool {
         crate::api::https_authority(host).is_ok_and(|v| v.origin() == self.instance.origin())
             && path.eq_ignore_ascii_case(&self.project)
+    }
+    pub fn owner_project_options(&mut self, options: ProjectOptions) -> io::Result<Value> {
+        let id = self.project_id()?;
+        self.base
+            .path_segments_mut()
+            .unwrap()
+            .pop()
+            .push(&id.to_string());
+        self.project_options(id, options)
+    }
+    fn project_options(&self, id: u64, options: ProjectOptions) -> io::Result<Value> {
+        if self.project_id()? != id {
+            return Err(invalid("Selected GitLab project changed"));
+        }
+        let path: &[&str] = match options {
+            ProjectOptions::Labels => &["labels"],
+            ProjectOptions::AssignableUsers => &["members", "all"],
+        };
+        let rows = self.item_pages(
+            path,
+            std::time::Instant::now() + std::time::Duration::from_secs(55),
+        )?;
+        if self.project_id()? != id {
+            return Err(invalid("Selected GitLab project changed"));
+        }
+        let values = rows
+            .iter()
+            .filter_map(|v| match options {
+                ProjectOptions::Labels => v["name"]
+                    .as_str()
+                    .filter(|n| !n.is_empty())
+                    .map(|n| Value::String(n.to_owned())),
+                ProjectOptions::AssignableUsers => details::user(v),
+            })
+            .collect::<Vec<_>>();
+        let result = Value::Array(values);
+        if serde_json::to_vec(&result)?.len() > 800 * 1024 {
+            return Err(invalid("GitLab options exceed the response limit"));
+        }
+        Ok(result)
     }
     pub fn owner_details(&mut self, r: Resource, iid: u64, o: Options) -> io::Result<Value> {
         let id = self.project_id()?;

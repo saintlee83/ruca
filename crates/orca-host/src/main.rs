@@ -283,6 +283,12 @@ struct Args {
     /// Allow runtime clients to resolve and reopen merge request discussions on this GitLab project.
     #[arg(long, value_name = "PROJECT")]
     resolve_gitlab_discussions: Vec<PathBuf>,
+    /// Share the label names of a selected GitLab project.
+    #[arg(long, value_name = "PROJECT")]
+    share_gitlab_labels: Vec<PathBuf>,
+    /// Share a selected GitLab project's assignable users, including inherited members.
+    #[arg(long, value_name = "PROJECT")]
+    share_gitlab_assignable_users: Vec<PathBuf>,
     /// Share GitHub label and assignable-user suggestions for this registered project.
     #[arg(long, value_name = "PROJECT")]
     share_github_field_options: Vec<PathBuf>,
@@ -562,6 +568,8 @@ struct Host {
     gitlab_items: repo_settings::gitlab_items::Projects,
     gitlab_item_details: repo_settings::gitlab_items::Projects,
     gitlab_discussions: repo_settings::gitlab_items::Projects,
+    gitlab_labels: repo_settings::gitlab_items::Projects,
+    gitlab_assignable_users: repo_settings::gitlab_items::Projects,
     github_checks: repo_settings::github::CheckGrants,
     github_issue_types: repo_settings::github::CheckGrants,
     github_field_options: repo_settings::github::CheckGrants,
@@ -1427,6 +1435,24 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::INVALID);
                     }
                     return scheduler_state(&worker, resume);
+                }
+                if matches!(
+                    method.as_str(),
+                    "gitlab.listLabels" | "gitlab.listAssignableUsers"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    use orca_workspace::gitlab::selected_item::ProjectOptions;
+                    let (grant, opts) = if method == "gitlab.listLabels" {
+                        (&worker.gitlab_labels, ProjectOptions::Labels)
+                    } else {
+                        (
+                            &worker.gitlab_assignable_users,
+                            ProjectOptions::AssignableUsers,
+                        )
+                    };
+                    return grant.options(&worker.store, &params, opts);
                 }
                 if method == "gitlab.resolveMRDiscussion" {
                     if caller.is_some() {
@@ -2364,6 +2390,22 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!("github.project.listAssignableUsersBySlug.v1"),
                         ]);
                     }
+                    if result["deviceScope"] == "runtime" {
+                        for (g, name) in [
+                            (&worker.gitlab_labels, "gitlab.listLabels.v1"),
+                            (
+                                &worker.gitlab_assignable_users,
+                                "gitlab.listAssignableUsers.v1",
+                            ),
+                        ] {
+                            if g.enabled() {
+                                result["capabilities"]
+                                    .as_array_mut()
+                                    .unwrap()
+                                    .push(json!(name));
+                            }
+                        }
+                    }
                     if worker.gitlab_discussions.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -2974,6 +3016,20 @@ async fn serve_host(
         &args.share_github_issue_types,
         credentials,
     )?;
+    let gitlab_labels = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.share_gitlab_labels,
+        credentials,
+        4,
+    )
+    .await?;
+    let gitlab_assignable_users = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.share_gitlab_assignable_users,
+        credentials,
+        4,
+    )
+    .await?;
     let gitlab_discussions = repo_settings::gitlab_items::Projects::open(
         &store,
         &args.resolve_gitlab_discussions,
@@ -3185,6 +3241,8 @@ async fn serve_host(
         gitlab_items,
         gitlab_item_details,
         gitlab_discussions,
+        gitlab_labels,
+        gitlab_assignable_users,
         github_field_options,
         github_checks,
         github_accounts,

@@ -1488,3 +1488,12 @@ ruca-remote --pairing-file runtime.json gitlab-resolve-mr-discussion --repo PROJ
 ```
 
 이 권한은 데스크톱 자격으로만 사용할 수 있으며 댓글 본문을 반환하지 않습니다. 소유자 CLI의 `ruca gitlab --worktree PROJECT mr resolve 12 THREAD_ID`는 확인한 토론 객체를 반환합니다. 다시 열 때는 `--unresolve`를 붙입니다. GitLab이 보고한 프로젝트·MR·HEAD와 토론의 노트 식별자 및 해결 상태를 확인합니다. 이미 원하는 상태면 쓰기를 생략하고, 쓰기 응답이 끊겨도 읽기로 상태를 확인합니다. GitLab API는 토론 변경과 MR HEAD 확인을 하나의 원자적 연산으로 묶는 기능을 제공하지 않습니다. 동시에 GitLab에서 수정한 경우 최신 상태를 다시 읽어야 합니다. [GitLab Discussions API](https://docs.gitlab.com/api/discussions/#resolve-a-merge-request-thread)
+
+GitLab 편집기의 선택 목록은 목적별로 승인합니다.
+
+| 호스트 옵션 | 원격 명령 | 반환값 |
+|---|---|---|
+| `--share-gitlab-labels PROJECT` | `gitlab-list-labels --repo PROJECT` | 선택한 프로젝트의 라벨 이름 |
+| `--share-gitlab-assignable-users PROJECT` | `gitlab-list-assignable-users --repo PROJECT` | 직접·상속 멤버의 ID·사용자명·표시명·아바타·상태 |
+
+두 명령 모두 데스크톱 페어링과 SSH 환경에서 사용할 수 있습니다. 호스트는 동일한 계정·origin·프로젝트 ID를 확인하고, 페이지 전부를 확인한 결과만 반환합니다. 원본 RPC와 같이 공급자 조회 실패나 미완료 페이지의 결과는 빈 배열입니다. 한 조회에서 최대 1,000개와 원본 JSON 4 MiB를 처리합니다. 소유자는 `ruca gitlab --worktree PROJECT labels --picker` 및 `ruca gitlab --worktree PROJECT assignable-users --inherited`로 이 목록을 확인할 수 있습니다.

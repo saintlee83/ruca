@@ -936,6 +936,16 @@ enum Action {
         #[arg(long)]
         pr_repo: Option<String>,
     },
+    /// List the names of labels in an approved GitLab project.
+    GitlabListLabels {
+        #[arg(long)]
+        repo: String,
+    },
+    /// List inherited and direct assignable members of an approved GitLab project.
+    GitlabListAssignableUsers {
+        #[arg(long)]
+        repo: String,
+    },
     /// Resolve or reopen a discussion on one approved GitLab merge request.
     GitlabResolveMrDiscussion {
         #[arg(long)]
@@ -2472,6 +2482,10 @@ async fn run(cli: Cli) -> Result<bool> {
             sha: head_sha,
             pr_repo: github_target(pr_repo.as_deref())?,
         },
+        Action::GitlabListLabels { repo } => RuntimeRequest::GitlabListLabels(repo),
+        Action::GitlabListAssignableUsers { repo } => {
+            RuntimeRequest::GitlabListAssignableUsers(repo)
+        }
         Action::GitlabResolveMrDiscussion {
             repo,
             host,

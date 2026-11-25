@@ -4,7 +4,7 @@ use orca_workspace::{
     Store,
     gitlab::{
         Resource,
-        selected_item::{Binding, Options},
+        selected_item::{Binding, Options, ProjectOptions},
     },
 };
 use serde::Deserialize;
@@ -92,6 +92,36 @@ impl Projects {
     }
     pub fn enabled(&self) -> bool {
         self.projects.is_enabled()
+    }
+    pub fn options(
+        &self,
+        store: &Store,
+        params: &Value,
+        options: ProjectOptions,
+    ) -> Result<Value, Fault> {
+        if !self.enabled() {
+            return Err(DENIED);
+        }
+        if params
+            .as_object()
+            .is_none_or(|o| o.len() != 1 || !o.get("repo").is_some_and(Value::is_string))
+        {
+            return Err(INVALID);
+        }
+        let g = self.projects.select(store, params)?;
+        let (bound, id, slots) = self.bindings.get(&g.project.path).ok_or(DENIED)?;
+        if !bound.same(&local(g, store)?) {
+            return Err(DENIED);
+        }
+        let _slot = slots
+            .try_acquire()
+            .map_err(|_| ("gitlab_busy", "This project's GitLab reads are busy"))?;
+        let result = bound.project_options(*id, options);
+        if !bound.same(&local(g, store)?) {
+            return Err(DENIED);
+        }
+        // Both original pickers return [] on an inaccessible or incomplete provider result.
+        Ok(result.unwrap_or_else(|_| Value::Array(vec![])))
     }
     pub fn resolve(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
         if !self.enabled() {
