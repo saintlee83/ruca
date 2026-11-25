@@ -88,6 +88,30 @@ fn refreshing_a_creation_base_updates_only_the_requested_ref_and_keeps_an_offlin
     assert!(git(&checkout, &["branch", "-r", "--list", "origin/untouched"]).is_empty());
     assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), before);
     git(
+        &publish,
+        &["commit", "--allow-empty", "-m", "another update"],
+    );
+    let tip = git(&publish, &["rev-parse", "HEAD"]);
+    let created = ok(
+        root,
+        &[
+            "worktree",
+            "create",
+            "--repo",
+            "checkout",
+            "--name",
+            "inspect-ready",
+            "--path",
+            "review",
+            "--base",
+            "origin/ready",
+            "--refresh-base",
+        ],
+    );
+    assert_eq!(created["worktree"]["head"], tip);
+    assert_eq!(git(&root.join("review"), &["rev-parse", "HEAD"]), tip);
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), before);
+    git(
         &checkout,
         &["symbolic-ref", "refs/remotes/origin/HEAD", reference],
     );
@@ -117,6 +141,52 @@ fn refreshing_a_creation_base_updates_only_the_requested_ref_and_keeps_an_offlin
         .success()
     );
     assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), before);
+    let cached = run(
+        root,
+        &[
+            "worktree",
+            "create",
+            "--repo",
+            "checkout",
+            "--name",
+            "offline-review",
+            "--path",
+            "offline-review",
+            "--base",
+            "origin/ready",
+            "--refresh-base",
+        ],
+    );
+    assert!(
+        cached.status.success() && String::from_utf8_lossy(&cached.stderr).contains("Using cached")
+    );
+    assert_eq!(
+        git(&root.join("offline-review"), &["rev-parse", "HEAD"]),
+        tip
+    );
+    assert!(
+        !run(
+            root,
+            &[
+                "worktree",
+                "create",
+                "--repo",
+                "checkout",
+                "--name",
+                "absent",
+                "--path",
+                "absent",
+                "--base",
+                "origin/missing",
+                "--refresh-base"
+            ]
+        )
+        .status
+        .success()
+    );
+    assert!(
+        !root.join("absent").exists() && git(&checkout, &["branch", "--list", "absent"]).is_empty()
+    );
 }
 
 #[test]

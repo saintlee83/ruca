@@ -619,6 +619,9 @@ enum Worktree {
         /// Start from this local ref instead of the repository default.
         #[arg(long)]
         base: Option<String>,
+        /// Refresh the selected base and create from the exact resolved commit.
+        #[arg(long)]
+        refresh_base: bool,
         /// Apply a named sparse directory selection to the new worktree.
         #[arg(long)]
         sparse_preset: Option<String>,
@@ -1644,6 +1647,7 @@ fn run(cli: Cli) -> io::Result<i32> {
                     name,
                     path,
                     base,
+                    refresh_base,
                     sparse_preset,
                     parent_worktree,
                     no_parent,
@@ -1662,6 +1666,18 @@ fn run(cli: Cli) -> io::Result<i32> {
                             &mut context,
                             parent_worktree.as_deref(),
                         )?
+                    };
+                    let base = if refresh_base {
+                        let (reference, commit, status) =
+                            store.refresh_worktree_base(&project.path, base.as_deref())?;
+                        if status == "cached" {
+                            eprintln!(
+                                "ruca: remote refresh failed. Using cached {reference} at {commit}"
+                            );
+                        }
+                        Some(commit)
+                    } else {
+                        base
                     };
                     let worktree = if let Some(name) = name {
                         store.create_worktree_parented(
