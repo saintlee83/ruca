@@ -59,10 +59,13 @@ struct Approved {
     handle: Handle,
     protected: Vec<Handle>,
 }
-pub(crate) struct Grants(Vec<Approved>, tokio::sync::Semaphore);
+pub(crate) struct Grants {
+    items: Vec<Approved>,
+    reads: tokio::sync::Semaphore,
+}
 impl Grants {
     pub fn enabled(&self) -> bool {
-        !self.0.is_empty()
+        !self.items.is_empty()
     }
     pub fn open(
         store: &Store,
@@ -77,11 +80,11 @@ impl Grants {
         );
         let mut files = Vec::new();
         for spec in args.chunks_exact(3) {
-            let workspace = canonical_path(&spec[0])?;
+            let workspace = std::path::absolute(&spec[0])?;
             let share = terminals
                 .0
                 .iter()
-                .find(|s| s.path == workspace)
+                .find(|s| s.path == workspace || s.supplied_path == workspace)
                 .ok_or_else(|| anyhow::anyhow!("Share this terminal worktree first"))?;
             let terminal = Uuid::parse_str(spec[1].to_str().unwrap_or_default())?;
             let live = live_session(store, terminals, active, share, terminal).map_err(|_| {
@@ -142,7 +145,10 @@ impl Grants {
             );
             files.push(entry);
         }
-        Ok(Self(files, tokio::sync::Semaphore::new(4)))
+        Ok(Self {
+            items: files,
+            reads: tokio::sync::Semaphore::new(4),
+        })
     }
 }
 
@@ -290,7 +296,7 @@ impl Connection {
         p: &Value,
         request: &str,
     ) -> Result<Value, Fault> {
-        let _slot = host.terminal_files.1.try_acquire().map_err(|_| {
+        let _slot = host.terminal_files.reads.try_acquire().map_err(|_| {
             (
                 "terminal_file_grant_limit",
                 "Too many active terminal file reads",
@@ -336,7 +342,7 @@ impl Connection {
             let requested = share.path.join(printed_path);
             let (item, approval) = host
                 .terminal_files
-                .0
+                .items
                 .iter()
                 .enumerate()
                 .find(|(_, a)| {
@@ -389,7 +395,7 @@ impl Connection {
         }
         let id = Uuid::parse_str(p["grantId"].as_str().ok_or(INVALID)?).map_err(|_| DENIED)?;
         let lease = self.leases.get_mut(&id).ok_or(DENIED)?;
-        let approval = &host.terminal_files.0[lease.item];
+        let approval = &host.terminal_files.items[lease.item];
         if p["absolutePath"].as_str() != approval.path.to_str() {
             return Err(DENIED);
         }
