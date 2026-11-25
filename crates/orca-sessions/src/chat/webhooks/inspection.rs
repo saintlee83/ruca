@@ -311,7 +311,7 @@ mod tests {
         chats
             .db
             .execute_batch(
-                "DROP TABLE webhook_bodies; DROP TABLE webhook_retention; PRAGMA user_version=5",
+                "DROP TABLE webhook_minutes; DROP TABLE webhook_bodies; DROP TABLE webhook_retention; PRAGMA user_version=5",
             )
             .map_err(db_err)?;
         drop(chats);
@@ -321,7 +321,7 @@ mod tests {
                 .db
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .map_err(db_err)?,
-            6
+            crate::chat::CHAT_SCHEMA_VERSION
         );
         assert!(chats.webhook_retention_epoch(&hook).is_err());
         let key = store.webhook_secret(signing)?;

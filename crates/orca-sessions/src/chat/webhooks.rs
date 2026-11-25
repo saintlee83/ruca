@@ -228,7 +228,7 @@ mod tests {
         )?;
         chats.save_prompt(bot, "saved", "owner approved")?;
         let trig = chats.register_event_trigger(bot, "saved", "webhook.call", None, true)?;
-        chats.db.execute_batch("DROP VIEW user_webhook_history; DROP TABLE user_webhook_calls; DROP TABLE user_webhook_keys; DROP TABLE user_webhooks; PRAGMA user_version=4;").map_err(db_err)?;
+        chats.db.execute_batch("DROP TABLE webhook_minutes; DROP VIEW user_webhook_history; DROP TABLE user_webhook_calls; DROP TABLE user_webhook_keys; DROP TABLE user_webhooks; PRAGMA user_version=4;").map_err(db_err)?;
         drop(chats);
         let chats = store.chats()?;
         assert_eq!(
@@ -363,6 +363,26 @@ mod tests {
                 .len(),
             3
         );
+        chats
+            .db
+            .execute_batch("DROP TABLE webhook_minutes; PRAGMA user_version=6;")
+            .map_err(db_err)?;
+        drop(chats);
+        let restored = store.chats()?;
+        let old_count: u64 = restored
+            .db
+            .query_row("SELECT count(*) FROM webhook_minutes", [], |r| r.get(0))
+            .map_err(db_err)?;
+        assert_eq!(old_count, 0);
+        let prior: u64 = restored
+            .db
+            .query_row(
+                "SELECT SUM(duplicates) FROM user_webhook_calls WHERE hook=?",
+                [&hook],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        assert_eq!(prior, 2);
         Ok(())
     }
 }
