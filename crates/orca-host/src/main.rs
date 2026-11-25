@@ -296,6 +296,9 @@ struct Args {
     /// Allow runtime clients to list issue types for this registered repository and GitHub account.
     #[arg(long, value_name = "PROJECT")]
     share_github_issue_types: Vec<PathBuf>,
+    /// Allow desktop peers to assign and clear issue types in this registered GitHub project.
+    #[arg(long, value_name = "PROJECT")]
+    edit_github_issue_types: Vec<PathBuf>,
     /// Share only the account-wide REST quota of this selected GitLab profile account.
     #[arg(long, value_name = "ACCOUNT")]
     share_gitlab_rate_limit: Option<String>,
@@ -684,6 +687,7 @@ struct Host {
     gitlab_assignable_users: repo_settings::gitlab_items::Projects,
     github_checks: repo_settings::github::CheckGrants,
     github_issue_types: repo_settings::github::CheckGrants,
+    github_type_edits: repo_settings::github::CheckGrants,
     github_field_options: repo_settings::github::CheckGrants,
     github_merge_queue: repo_settings::github::CheckGrants,
     hosted_stacks: hosted_stacks::Grants,
@@ -1841,6 +1845,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 if matches!(
                     method.as_str(),
                     "github.project.listIssueTypesBySlug"
+                        | "github.project.updateIssueTypeBySlug"
                         | "github.project.listLabelsBySlug"
                         | "github.project.listAssignableUsersBySlug"
                 ) {
@@ -1849,6 +1854,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     let grant = if method == "github.project.listIssueTypesBySlug" {
                         &worker.github_issue_types
+                    } else if method == "github.project.updateIssueTypeBySlug" {
+                        &worker.github_type_edits
                     } else {
                         &worker.github_field_options
                     };
@@ -2924,6 +2931,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("gitlab.workItemByPath.v1"));
                     }
+                    if worker.github_type_edits.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("github.project.updateIssueTypeBySlug.v1"));
+                    }
                     if worker.github_issue_types.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -3594,6 +3607,12 @@ async fn serve_host(
         &args.share_github_field_options,
         credentials,
     )?;
+    let github_type_edits = repo_settings::github::CheckGrants::for_type_edits(
+        &store,
+        &args.edit_github_issue_types,
+        credentials,
+    )
+    .await?;
     let github_issue_types = repo_settings::github::CheckGrants::open(
         &store,
         &args.share_github_issue_types,
@@ -3942,6 +3961,7 @@ async fn serve_host(
         hosted_branches,
         hosted_branch_ttl: args.hosted_review_branch_cache_seconds,
         github_issue_types,
+        github_type_edits,
         gitlab_items,
         gitlab_quota,
         gitlab_item_details,

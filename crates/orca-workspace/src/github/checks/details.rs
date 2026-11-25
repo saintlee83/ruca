@@ -546,11 +546,11 @@ impl RuntimeBinding {
         crate::api::https_authority(host)
             .is_ok_and(|url| url.origin().ascii_serialization() == self.target.web)
     }
-    fn with_api(
+    fn with_api<T>(
         &self,
         shared: Option<(&Cache, Intent)>,
-        read: impl FnOnce(&Api<'_>) -> io::Result<Value>,
-    ) -> io::Result<Value> {
+        read: impl FnOnce(&Api<'_>) -> io::Result<T>,
+    ) -> io::Result<T> {
         let token = instance::token(self.account.as_ref().map(|(_, key)| key))?;
         let mut api = Api::for_target(&self.target, token.as_deref(), Duration::from_secs(25))?;
         api.shared = shared;
@@ -577,6 +577,47 @@ impl RuntimeBinding {
                     && instance::token(self.account.as_ref().map(|(_, key)| key))
                         .is_ok_and(|now| now.as_deref() == api.token)
             })
+        })
+    }
+    pub fn issue_type_authority(
+        &self,
+    ) -> io::Result<crate::github::projects::issue_types::Authority> {
+        self.with_api(None, |api| {
+            crate::github::projects::issue_types::Authority::pin(api.base, api.slug()?, api.token)
+        })
+    }
+    pub fn update_issue_type(
+        &self,
+        grant: &crate::github::projects::issue_types::Authority,
+        number: u32,
+        kind: Option<&str>,
+        still_selected: impl Fn() -> bool,
+    ) -> io::Result<Value> {
+        self.with_api(None, |api| {
+            let until = std::time::Instant::now() + Duration::from_secs(60);
+            crate::github::projects::issue_types::update_shared(
+                api.base,
+                api.slug()?,
+                api.token,
+                number,
+                kind,
+                Some(grant),
+                || {
+                    if !still_selected()
+                        || instance::token(self.account.as_ref().map(|(_, key)| key))?.as_deref()
+                            != api.token
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "GitHub sharing or credentials changed",
+                        ));
+                    }
+                    if std::time::Instant::now() >= until {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    Ok(())
+                },
+            )
         })
     }
     pub fn issue_types(&self) -> io::Result<Value> {

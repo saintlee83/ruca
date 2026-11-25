@@ -1779,3 +1779,7 @@ ruca-remote --environment lab ssh-prepare --start --activate --feed release.json
 ```
 
 Activation preserves the SSH address and host key, and invalidates approvals bound to the previous registration. The previous file is kept for the owner.
+
+등록된 GitHub 저장소에서 이슈 유형을 바꿀 데스크톱 피어에는 `--edit-github-issue-types PROJECT`를 승인하세요. `ruca-remote --environment my-ssh github-update-issue-type --owner Acme --repo Project --number 3 --type-id TYPE_NODE_ID`로 지정하고 `--clear`로 해제합니다. 자체 호스팅 GitHub에는 `--host HOST[:PORT]`를 지정할 수 있습니다. 유형 목록 권한은 `--share-github-issue-types`로 따로 선택합니다.
+
+호스트는 승인 당시의 GitHub 사용자와 저장소 노드, 지정한 이슈의 노드와 `viewerCanType`, 해당 저장소에서 활성화된 유형을 확인합니다. 현재 유형이 이미 같으면 변경 요청을 생략합니다. 변경 응답을 잃으면 이슈를 다시 읽어 결과를 확인합니다. 응답과 현재 상태가 다르면 이슈를 다시 조회하세요. GitHub의 유형 변경 API는 기존 유형의 원자적 일치를 조건으로 받지 않아 동시에 편집한 다른 사용자의 변경과 경합할 수 있습니다. GitHub Enterprise Server는 이슈 유형을 지원하는 스키마가 필요합니다. [GitHub GraphQL 이슈 유형](https://docs.github.com/en/graphql/reference/issues#updateissueissuetype)

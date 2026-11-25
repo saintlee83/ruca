@@ -18,6 +18,7 @@ pub(crate) struct CheckGrants {
     projects: Grants,
     bindings: BTreeMap<PathBuf, (RuntimeBinding, Cache, tokio::sync::Semaphore)>,
     cadence: Cadence,
+    type_edits: BTreeMap<PathBuf, orca_workspace::github::projects::issue_types::Authority>,
 }
 fn binding(grant: &Grant, store: &Store) -> Result<RuntimeBinding, Fault> {
     let (State::Ready(Some(repo)), Root::Git(pin)) = (grant.active(store)?, &grant.root) else {
@@ -45,7 +46,27 @@ impl CheckGrants {
             projects,
             bindings,
             cadence: Cadence::Default,
+            type_edits: BTreeMap::new(),
         })
+    }
+    pub async fn for_type_edits(
+        store: &Store,
+        paths: &[PathBuf],
+        credentials: &[Option<&Path>],
+    ) -> Result<Self> {
+        let mut grants = Self::open(store, paths, credentials)?;
+        if !paths.is_empty() {
+            grants = tokio::task::spawn_blocking(move || -> Result<_> {
+                for (path, (pin, _, _)) in &grants.bindings {
+                    grants
+                        .type_edits
+                        .insert(path.clone(), pin.issue_type_authority()?);
+                }
+                Ok(grants)
+            })
+            .await??;
+        }
+        Ok(grants)
     }
     pub fn project_options(
         &self,
@@ -55,12 +76,15 @@ impl CheckGrants {
     ) -> Result<Value, Fault> {
         use orca_workspace::github::lookup::field_options::FieldOptions;
         let assignees = method == "github.project.listAssignableUsersBySlug";
+        let edit = method == "github.project.updateIssueTypeBySlug";
         if !self.enabled() {
             return Err(DENIED);
         }
         if params.as_object().is_none_or(|m| {
             m.keys().any(|k| {
-                !(matches!(k.as_str(), "owner" | "repo" | "host") || assignees && k == "seedLogins")
+                !(matches!(k.as_str(), "owner" | "repo" | "host")
+                    || assignees && k == "seedLogins"
+                    || edit && matches!(k.as_str(), "number" | "issueTypeId"))
             })
         }) {
             return Err(INVALID);
@@ -97,9 +121,27 @@ impl CheckGrants {
             return Err(DENIED);
         }
         let _slot = slots
-            .try_acquire()
-            .map_err(|_| ("github_busy", "This project's GitHub reads are busy"))?;
+            .try_acquire_many(if edit { 4 } else { 1 })
+            .map_err(|_| ("github_busy", "This project's GitHub requests are busy"))?;
         let result = match method {
+            "github.project.updateIssueTypeBySlug" => {
+                let authority = self.type_edits.get(&grant.project.path).ok_or(DENIED)?;
+                let number = params["number"]
+                    .as_u64()
+                    .filter(|n| (1..=i32::MAX as u64).contains(n))
+                    .ok_or(INVALID)? as u32;
+                let kind = match params.get("issueTypeId") {
+                    Some(Value::Null) => None,
+                    Some(Value::String(s)) if s.is_empty() => None,
+                    Some(Value::String(s)) if s.len() <= 256 => Some(s.as_str()),
+                    _ => return Err(INVALID),
+                };
+                Ok(pin
+                    .update_issue_type(authority, number, kind, || {
+                        binding(grant, store).is_ok_and(|now| now == *pin)
+                    })
+                    .unwrap_or_else(issue_type_failure))
+            }
             "github.project.listIssueTypesBySlug" => pin.issue_types().map_err(|_| {
                 (
                     "github_issue_types_unavailable",
@@ -301,4 +343,26 @@ impl CheckGrants {
         }
         Ok(response)
     }
+}
+
+fn issue_type_failure(error: std::io::Error) -> Value {
+    use std::io::ErrorKind;
+    let problem = match error.kind() {
+        ErrorKind::NotFound => {
+            serde_json::json!({"type":"not_found", "reason":"issue_not_found", "message":"Issue not found."})
+        }
+        ErrorKind::PermissionDenied => {
+            serde_json::json!({"type":"scope_missing", "message":"GitHub did not authorize this issue type change for the selected account."})
+        }
+        ErrorKind::InvalidInput => {
+            serde_json::json!({"type":"validation_error", "reason":"request_invalid", "message":"Could not verify the issue or its type. Refresh before editing."})
+        }
+        _ if error.to_string() == "GitHub rate-limited the selected account" => {
+            serde_json::json!({"type":"rate_limited", "message":"GitHub rate-limited the selected account."})
+        }
+        _ => {
+            serde_json::json!({"type":"network_error", "reason":"request_failed", "message":"Could not confirm the issue type change. Refresh before retrying."})
+        }
+    };
+    serde_json::json!({"ok":false,"error":problem})
 }

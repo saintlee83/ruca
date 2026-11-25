@@ -708,6 +708,13 @@ pub enum RuntimeRequest {
         host: String,
         user: String,
     },
+    GithubUpdateIssueType {
+        owner: String,
+        repo: String,
+        host: Option<String>,
+        number: u32,
+        type_id: Option<String>,
+    },
     GithubIssueTypes {
         owner: String,
         repo: String,
@@ -1396,6 +1403,7 @@ impl RuntimeRequest {
                 | Self::RepoGithubLogin { .. }
                 | Self::GitlabUpdateMr { .. }
                 | Self::GitlabCreateIssue { .. }
+                | Self::GithubUpdateIssueType { .. }
                 | Self::GitlabUpdateIssue { .. }
                 | Self::GitlabMergeMr { .. }
                 | Self::GitlabUpdateMrState { .. }
@@ -2008,6 +2016,19 @@ impl RuntimeRequest {
                 "github.validateAccountBinding",
                 Some(serde_json::json!({"repo":repo,"host":host,"user":user})),
             ),
+            Self::GithubUpdateIssueType {
+                owner,
+                repo,
+                host,
+                number,
+                type_id,
+            } => {
+                let mut p = serde_json::json!({"owner":owner,"repo":repo,"number":number,"issueTypeId":type_id});
+                if let Some(h) = host {
+                    p["host"] = h.into();
+                }
+                ("github.project.updateIssueTypeBySlug", Some(p))
+            }
             Self::GithubIssueTypes { owner, repo, host } => {
                 let mut p = serde_json::json!({"owner":owner,"repo":repo});
                 if let Some(h) = host {

@@ -1044,6 +1044,21 @@ enum Action {
         host: String,
         user: String,
     },
+    /// Set or clear one issue's type in a separately approved GitHub repository.
+    GithubUpdateIssueType {
+        #[arg(long)]
+        owner: String,
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long, value_parser=clap::value_parser!(u32).range(1..=i32::MAX as i64))]
+        number: u32,
+        #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
+        type_id: Option<String>,
+        #[arg(long)]
+        clear: bool,
+    },
     /// List issue types for an explicitly shared GitHub repository.
     GithubIssueTypes {
         #[arg(long)]
@@ -2927,6 +2942,26 @@ async fn run(cli: Cli) -> Result<bool> {
         },
         Action::GithubValidateAccount { repo, host, user } => {
             RuntimeRequest::GithubValidateAccount { repo, host, user }
+        }
+        Action::GithubUpdateIssueType {
+            owner,
+            repo,
+            host,
+            number,
+            type_id,
+            clear,
+        } => {
+            anyhow::ensure!(
+                clear || type_id.as_deref().is_some_and(|s| !s.is_empty()),
+                "Use an issue type ID or --clear"
+            );
+            RuntimeRequest::GithubUpdateIssueType {
+                owner,
+                repo,
+                host,
+                number,
+                type_id,
+            }
         }
         Action::GithubIssueTypes { owner, repo, host } => {
             RuntimeRequest::GithubIssueTypes { owner, repo, host }

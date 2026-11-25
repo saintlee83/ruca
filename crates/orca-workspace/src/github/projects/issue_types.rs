@@ -1,15 +1,17 @@
 //! Read and assign issue types within the GitHub repository selected by the checkout.
+mod paired;
 use super::super::{
     instance::Target,
     invalid,
     manage::{graph_data, graph_operation, graph_response, node_id},
 };
+pub use paired::Authority;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, io, path::Path};
 
 const LIST: &str = "query RucaIssueTypes($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){id nameWithOwner issueTypes(first:50){nodes{id name color description}}}}";
 const IDENTITY: &str = "query RucaIssueTypeRepository($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){id nameWithOwner}}";
-const SCOPE: &str = "query RucaIssueTypeTarget($owner:String!,$repo:String!,$number:Int!,$select:Boolean!,$after:String){repository(owner:$owner,name:$repo){id nameWithOwner issue(number:$number){id number viewerCanType repository{id}} issueTypes(first:100,after:$after) @include(if:$select){nodes{id isEnabled} pageInfo{hasNextPage endCursor}}}}";
+const SCOPE: &str = "query RucaIssueTypeTarget($owner:String!,$repo:String!,$number:Int!,$select:Boolean!,$after:String){viewer{id} repository(owner:$owner,name:$repo){id nameWithOwner issue(number:$number){id number viewerCanType repository{id} issueType{id}} issueTypes(first:100,after:$after) @include(if:$select){nodes{id isEnabled} pageInfo{hasNextPage endCursor}}}}";
 const UPDATE: &str = "mutation RucaUpdateIssueType($issue:ID!,$kind:ID){updateIssueIssueType(input:{issueId:$issue,issueTypeId:$kind}){issue{id number repository{id nameWithOwner} issueType{id}}}}";
 
 fn variables(slug: &str) -> io::Result<Value> {
@@ -131,6 +133,17 @@ fn update_at(
     kind: Option<&str>,
     verify: impl Fn() -> io::Result<()>,
 ) -> io::Result<Value> {
+    update_shared(base, slug, token, number, kind, None, verify)
+}
+pub(crate) fn update_shared(
+    base: &str,
+    slug: &str,
+    token: Option<&str>,
+    number: u32,
+    kind: Option<&str>,
+    authority: Option<&Authority>,
+    verify: impl Fn() -> io::Result<()>,
+) -> io::Result<Value> {
     if !(1..=i32::MAX as u32).contains(&number) || kind.is_some_and(|s| !node_id(s)) {
         return Err(invalid(
             "Expected a positive GitHub issue number and a valid issue type ID",
@@ -142,7 +155,7 @@ fn update_at(
     vars["after"] = Value::Null;
     let mut seen = BTreeSet::new();
     let mut identity = None;
-    let (repo_id, issue_id) = loop {
+    let (repo_id, issue_id, initial_type) = loop {
         verify()?;
         let data = graph_operation(
             base,
@@ -152,6 +165,9 @@ fn update_at(
             token,
         )?;
         let repo = repository(&data, slug)?;
+        if let Some(grant) = authority {
+            grant.verify_scope(&data)?;
+        }
         let issue = &repo["issue"];
         if issue.is_null() {
             return Err(io::Error::new(
@@ -172,7 +188,14 @@ fn update_at(
                 "The selected account cannot set this issue's type",
             ));
         }
-        let current = (repo["id"].as_str().unwrap().to_owned(), id.to_owned());
+        let current = (
+            repo["id"].as_str().unwrap().to_owned(),
+            id.to_owned(),
+            authority
+                .map(|_| paired::current_type(issue))
+                .transpose()?
+                .flatten(),
+        );
         if identity.as_ref().is_some_and(|old| old != &current) {
             return Err(invalid(
                 "GitHub issue changed while checking its available types",
@@ -206,14 +229,47 @@ fn update_at(
         vars["after"] = json!(next);
         identity = Some(current);
     };
+    let state = |grant: &Authority| {
+        verify()?;
+        let state = grant.state(base, slug, token, number, &issue_id)?;
+        verify()?;
+        Ok::<_, io::Error>(state)
+    };
+    if let Some(grant) = authority {
+        let observed = state(grant)?;
+        if observed.as_deref() == kind {
+            return Ok(json!({"ok":true}));
+        }
+        if observed != initial_type {
+            return Err(invalid(
+                "The GitHub issue type changed. Refresh before editing",
+            ));
+        }
+    }
     verify()?;
-    let data = graph_operation(
+    let response = graph_operation(
         base,
         UPDATE,
         Some("RucaUpdateIssueType"),
         json!({"issue":issue_id,"kind":kind}),
         token,
-    )?;
+    );
+    let data = match response {
+        Ok(data) => data,
+        Err(e) => {
+            // A disconnected state-changing request can have landed. Re-read once, without retrying the mutation.
+            if let Some(grant) = authority
+                && !matches!(
+                    e.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
+                )
+                && state(grant)?.as_deref() == kind
+            {
+                return Ok(json!({"ok":true}));
+            }
+            return Err(e);
+        }
+    };
     let returned = &data["updateIssueIssueType"]["issue"];
     if returned["id"] != issue_id
         || returned["number"] != number
@@ -233,6 +289,14 @@ fn update_at(
             "GitHub did not confirm the requested issue and type",
         ));
     }
+    if let Some(grant) = authority
+        && state(grant)?.as_deref() != kind
+    {
+        return Err(invalid(
+            "The requested GitHub issue type could not be confirmed",
+        ));
+    }
+    verify()?;
     Ok(json!({"ok":true}))
 }
 
@@ -248,6 +312,53 @@ mod tests {
     }
     fn receipt(kind: Option<&str>) -> Value {
         json!({"data":{"updateIssueIssueType":{"issue":{"id":"I3","number":3,"repository":{"id":"R1","nameWithOwner":"acme/demo"},"issueType":kind.map(|id|json!({"id":id}))}}}})
+    }
+    #[test]
+    fn paired_type_edits_compare_identity_and_recover_an_applied_write_once() {
+        let mut before = target();
+        before["data"]["viewer"] = json!({"id":"U1"});
+        before["data"]["repository"]["issue"]["issueType"] = Value::Null;
+        let mut after = before.clone();
+        after["data"]["repository"]["issue"]["issueType"] = json!({"id":"T1"});
+        let mut other = after.clone();
+        other["data"]["viewer"]["id"] = "U2".into();
+        let responses = vec![
+            reply(before.clone()),
+            reply(before.clone()),
+            reply(before),
+            (502, String::new()),
+            reply(after.clone()),
+            reply(after.clone()),
+            reply(after),
+            reply(other),
+        ];
+        let (_, requests) = serve(responses, |root| {
+            let base = format!("{root}/repos/acme/demo");
+            let grant = Authority::pin(&base, "acme/demo", Some("qa")).unwrap();
+            let edit = || {
+                update_shared(
+                    &base,
+                    "acme/demo",
+                    Some("qa"),
+                    3,
+                    Some("T1"),
+                    Some(&grant),
+                    || Ok(()),
+                )
+            };
+            assert_eq!(edit().unwrap(), json!({"ok":true}));
+            assert_eq!(edit().unwrap(), json!({"ok":true}));
+            assert_eq!(edit().unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        });
+        let writes: Vec<_> = requests
+            .iter()
+            .filter(|r| r.payload["operationName"] == "RucaUpdateIssueType")
+            .collect();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(
+            writes[0].payload["variables"],
+            json!({"issue":"I3","kind":"T1"})
+        );
     }
     #[test]
     fn selected_repository_issue_type_list_and_verified_old_schema() {
