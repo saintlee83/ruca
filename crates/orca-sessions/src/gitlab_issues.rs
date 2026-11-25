@@ -29,28 +29,45 @@ impl Attempt {
         let contents = hash(&[title, body])?;
         let key = hash(&[scope, operation])?;
         let dir = owner_directory(&profile.join("gitlab-issue-requests"))?;
-        let mut file = private::try_lock(&dir.join(key), true)?.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "GitLab issue creation is already in progress",
-            )
-        })?;
+        let path = dir.join(key);
+        let existing = || {
+            private::try_lock(&path, false)?.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "GitLab issue creation is already in progress",
+                )
+            })
+        };
+        let mut file = match existing() {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                // Publish a complete, flushed reservation exactly once, before any HTTP write. An
+                // empty or truncated existing receipt must never be mistaken for a fresh request.
+                let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+                writeln!(tmp, "{contents}")?;
+                tmp.as_file().sync_all()?;
+                tmp.as_file().lock()?;
+                match tmp.persist_noclobber(&path) {
+                    Ok(file) => {
+                        #[cfg(unix)]
+                        {
+                            File::open(&dir)?.sync_all()?;
+                            File::open(profile)?.sync_all()?;
+                        }
+                        return Ok(Self::New(Claim(file)));
+                    }
+                    Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => existing()?,
+                    Err(e) => return Err(e.error),
+                }
+            }
+            Err(e) => return Err(e),
+        };
         #[cfg(windows)]
         if private::file_link_count(&file)? != 1 {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let mut saved = String::new();
         (&mut file).take(130).read_to_string(&mut saved)?;
-        if saved.is_empty() {
-            writeln!(file, "{contents}")?;
-            file.sync_all()?;
-            #[cfg(unix)]
-            {
-                File::open(&dir)?.sync_all()?;
-                File::open(profile)?.sync_all()?;
-            }
-            return Ok(Self::New(Claim(file)));
-        }
         let Some(record) = saved.strip_prefix(&format!("{contents}\n")) else {
             return Err(invalid(
                 "GitLab creation request already belongs to different contents",
@@ -106,6 +123,11 @@ mod tests {
             reserve("b", "body")?,
             Attempt::Confirmed { id: 123, iid: 7 }
         ));
+        let key = hash(&["project-and-actor", "truncated"])?;
+        let path = profile.join("gitlab-issue-requests").join(key);
+        let file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        file.persist_noclobber(path)?;
+        assert!(reserve("truncated", "body").is_err());
         Ok(())
     }
 }
