@@ -1,5 +1,7 @@
 //! Named references to environment variables. Credential values stay in the calling process.
+mod gh_login;
 use crate::{Project, ProjectKind, Store, git, invalid, project_index, workspaces};
+pub use gh_login::GhLogin;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -51,7 +53,10 @@ pub struct References {
     /// HTTPS authority for a GitLab account. Legacy or omitted values select GitLab.com.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gitlab_host: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub token_env: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_login: Option<GhLogin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site_env: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,7 +114,19 @@ impl References {
                 "Site and cloud ID references require Jira. Email is available for Jira and Bitbucket API tokens",
             ));
         }
+        if let Some(login) = &self.github_login {
+            login.validate()?;
+            if service != Service::Github
+                || !self.token_env.is_empty()
+                || self.github_host.as_deref() != Some(&login.host)
+            {
+                return Err(invalid(
+                    "A bound GitHub CLI login requires its own matching GitHub host",
+                ));
+            }
+        }
         for key in std::iter::once(&self.token_env)
+            .filter(|_| self.github_login.is_none())
             .chain(self.site_env.iter())
             .chain(self.email_env.iter())
             .chain(self.cloud_id_env.iter())
@@ -169,6 +186,18 @@ impl Store {
             {
                 c.linear_grant_ids.remove(name);
             }
+            if let Some(login) = &refs.github_login {
+                if accounts.selected.as_deref() == Some(name) {
+                    return Err(invalid(
+                        "Choose a project-specific account name for a GitHub CLI login",
+                    ));
+                }
+                for (root, selected) in &accounts.repositories {
+                    if selected == name {
+                        login.for_project(root)?;
+                    }
+                }
+            }
             accounts.names.insert(name.to_owned(), refs);
             Ok(())
         })
@@ -182,12 +211,50 @@ impl Store {
         name: Option<&str>,
         repo: Option<&Path>,
     ) -> io::Result<()> {
+        // Check this login before changing the profile. The transaction below rejects a
+        // concurrently replaced definition rather than selecting credentials we did not check.
+        let checked_login = if service == Service::Github
+            && let Some(name) = name
+        {
+            let c = self.catalog()?;
+            let login = c
+                .accounts
+                .get(&service)
+                .and_then(|a| a.names.get(name))
+                .and_then(|r| r.github_login.clone());
+            if let Some(login) = &login {
+                let path = repo.ok_or_else(|| {
+                    invalid(
+                        "Select a GitHub CLI login for an explicit registered project using --repo",
+                    )
+                })?;
+                let project = &c.projects[project_index(&c.projects, path)?];
+                if project.kind != ProjectKind::Git {
+                    return Err(invalid("Select a registered Git project"));
+                }
+                login.for_project(&project.path)?;
+                drop(login.token()?);
+            }
+            login
+        } else {
+            None
+        };
         self.change_catalog(|c| {
             let accounts = c.accounts.entry(service).or_default();
             if let Some(name) = name
                 && !accounts.names.contains_key(name)
             {
                 return Err(invalid("Unknown account for this service"));
+            }
+            if service == Service::Github
+                && name
+                    .and_then(|n| accounts.names.get(n))
+                    .and_then(|r| r.github_login.as_ref())
+                    != checked_login.as_ref()
+            {
+                return Err(invalid(
+                    "The GitHub account definition changed during selection",
+                ));
             }
             if let Some(repo) = repo {
                 let project = &c.projects[project_index(&c.projects, repo)?];
@@ -197,6 +264,13 @@ impl Store {
                     ));
                 }
                 if let Some(name) = name {
+                    if let Some(login) = accounts
+                        .names
+                        .get(name)
+                        .and_then(|r| r.github_login.as_ref())
+                    {
+                        login.for_project(&project.path)?;
+                    }
                     accounts
                         .repositories
                         .insert(project.path.clone(), name.to_owned());
@@ -204,6 +278,14 @@ impl Store {
                     accounts.repositories.remove(&project.path);
                 }
             } else {
+                if name
+                    .and_then(|n| accounts.names.get(n))
+                    .is_some_and(|r| r.github_login.is_some())
+                {
+                    return Err(invalid(
+                        "Select a GitHub CLI login for an explicit registered project using --repo",
+                    ));
+                }
                 accounts.selected = name.map(str::to_owned);
                 accounts.all_workspaces = false;
             }
@@ -430,6 +512,10 @@ pub(crate) fn token(
             return Err(invalid(
                 "This GitHub.com operation cannot use an Enterprise account",
             ));
+        }
+        if let Some(login) = &refs.github_login {
+            login.for_project(path)?;
+            return login.token().map(Some);
         }
         return required(&refs.token_env).map(Some);
     }

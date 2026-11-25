@@ -13,7 +13,7 @@ pub(super) const PUBLIC: &str = "https://github.com";
 pub(super) struct Selection {
     pub target: Target,
     pub token: Option<String>,
-    account: Option<(String, String)>,
+    account: Option<(String, Credential)>,
 }
 #[derive(PartialEq, Eq)]
 pub(super) struct Target {
@@ -21,6 +21,19 @@ pub(super) struct Target {
     pub web: String,
     pub slug: String,
     pub blob: Option<String>,
+}
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Credential {
+    Variable(String),
+    Login(crate::accounts::GhLogin),
+}
+impl Credential {
+    pub(super) fn from_refs(r: &References) -> Self {
+        match &r.github_login {
+            Some(login) => Self::Login(login.clone()),
+            None => Self::Variable(r.token_env.clone()),
+        }
+    }
 }
 impl Selection {
     pub(super) fn same_named_account(&self, other: &Self) -> bool {
@@ -37,11 +50,12 @@ impl Selection {
         let named = crate::accounts::github_primary_binding(store, project)?;
         let account = named.as_ref().map(|(_, r)| r);
         let target = Target::from_origin(origin, account)?;
-        let token = token(account.map(|a| a.token_env.as_str()))?;
+        let account = named.map(|(name, r)| (name, Credential::from_refs(&r)));
+        let token = token(account.as_ref().map(|(_, c)| c))?;
         Ok(Self {
             target,
             token,
-            account: named.map(|(n, r)| (n, r.token_env)),
+            account,
         })
     }
 }
@@ -108,17 +122,19 @@ impl Target {
             .filter(|_| output.status.success())
             .ok_or_else(|| invalid("Choose a checkout with a GitHub origin"))?;
         let target = Self::from_origin(remote.trim_end_matches(['\r', '\n']), account)?;
-        let token = token(account.as_ref().map(|a| a.token_env.as_str()))?;
+        let account = named.map(|(name, r)| (name, Credential::from_refs(&r)));
+        let token = token(account.as_ref().map(|(_, c)| c))?;
         Ok(Selection {
             target,
             token,
-            account: named.map(|(name, refs)| (name, refs.token_env)),
+            account,
         })
     }
 }
-pub(super) fn token(key: Option<&str>) -> io::Result<Option<String>> {
+pub(super) fn token(key: Option<&Credential>) -> io::Result<Option<String>> {
     match key {
-        Some(key) => crate::accounts::required(key).map(Some),
+        Some(Credential::Variable(key)) => crate::accounts::required(key).map(Some),
+        Some(Credential::Login(login)) => login.token().map(Some),
         None => Ok(["GH_TOKEN", "GITHUB_TOKEN"]
             .iter()
             .find_map(|key| std::env::var(key).ok().filter(|s| !s.is_empty()))),

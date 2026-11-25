@@ -524,7 +524,7 @@ fn read_at(api: &Api<'_>, s: Selection<'_>) -> io::Result<Value> {
 #[derive(PartialEq, Eq)]
 pub struct RuntimeBinding {
     target: Target,
-    account: Option<(String, String)>,
+    account: Option<(String, instance::Credential)>,
 }
 impl RuntimeBinding {
     pub fn pin(
@@ -536,7 +536,7 @@ impl RuntimeBinding {
         let target = Target::from_origin(raw_origin, account.as_ref().map(|(_, refs)| refs))?;
         Ok(Self {
             target,
-            account: account.map(|(name, refs)| (name, refs.token_env)),
+            account: account.map(|(name, refs)| (name, instance::Credential::from_refs(&refs))),
         })
     }
     pub fn slug(&self) -> &str {
@@ -551,11 +551,11 @@ impl RuntimeBinding {
         shared: Option<(&Cache, Intent)>,
         read: impl FnOnce(&Api<'_>) -> io::Result<Value>,
     ) -> io::Result<Value> {
-        let token = instance::token(self.account.as_ref().map(|(_, key)| key.as_str()))?;
+        let token = instance::token(self.account.as_ref().map(|(_, key)| key))?;
         let mut api = Api::for_target(&self.target, token.as_deref(), Duration::from_secs(25))?;
         api.shared = shared;
         let result = read(&api)?;
-        if instance::token(self.account.as_ref().map(|(_, key)| key.as_str()))? != token {
+        if instance::token(self.account.as_ref().map(|(_, key)| key))? != token {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "GitHub credentials changed during the read",
@@ -574,7 +574,7 @@ impl RuntimeBinding {
         self.with_api(None, |api| {
             selection.list_at(api.base, api.token, || {
                 still_selected()
-                    && instance::token(self.account.as_ref().map(|(_, key)| key.as_str()))
+                    && instance::token(self.account.as_ref().map(|(_, key)| key))
                         .is_ok_and(|now| now.as_deref() == api.token)
             })
         })

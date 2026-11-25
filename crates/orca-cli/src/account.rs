@@ -11,8 +11,18 @@ pub enum Action {
     Set {
         service: Service,
         name: String,
-        #[arg(long)]
-        token_env: String,
+        #[arg(
+            long,
+            required_unless_present = "github_login",
+            conflicts_with = "github_login"
+        )]
+        token_env: Option<String>,
+        /// Use this exact login from GitHub CLI's credential store for an explicit project.
+        #[arg(long, requires = "gh")]
+        github_login: Option<String>,
+        /// Absolute path of the installed GitHub CLI whose executable is approved.
+        #[arg(long, requires = "github_login")]
+        gh: Option<PathBuf>,
         /// Bind GitHub checks to this HTTPS instance (host or host:port).
         #[arg(long)]
         github_host: Option<String>,
@@ -57,6 +67,8 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
             service,
             name,
             token_env,
+            github_login,
+            gh,
             github_host,
             github_log_host,
             gitlab_host,
@@ -65,11 +77,26 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
             cloud_id_env,
             azure_bearer,
         } => {
+            let github_login = github_login
+                .zip(gh)
+                .map(|(user, program)| {
+                    orca_workspace::accounts::GhLogin::new(
+                        github_host.as_deref().unwrap_or("github.com"),
+                        &user,
+                        &program,
+                    )
+                })
+                .transpose()?;
+            let github_host = github_login
+                .as_ref()
+                .map(|l| l.host.clone())
+                .or(github_host);
             store.set_account(
                 service,
                 &name,
                 References {
-                    token_env,
+                    token_env: token_env.unwrap_or_default(),
+                    github_login,
                     github_host,
                     github_log_host,
                     gitlab_host,

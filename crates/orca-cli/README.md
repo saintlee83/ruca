@@ -657,3 +657,13 @@ The branch, workspace path, annotations and references remain recorded. Restorat
 A live terminal, pinned or locked checkout, nested project, dependent child, modified index, untracked or ignored files prevent physical archive. These commands support regular local Git checkouts. Sparse worktrees, submodules, tracked symbolic links, external filters and partial clones require owner attention. As with an ordinary Git checkout, empty untracked directories have no representation in the branch. Archive and restore disable Git hooks and run no project setup or teardown scripts.
 
 A durable archive record precedes reclamation. Ruca moves the approved directory to a private location and asks Git to remove that checkout without force. Restore stages the kept branch privately and publishes its directory to the original unused name. After an interrupted command, `archive-status` reports the phase and both private paths. Re-run the interrupted command after resolving any reported path or branch conflict. A replacement file or directory at the original path is preserved. Desktop peers can use the same operations with separate host startup approvals for the original checkout UUID and exact branch tip. See the [paired checkout archive and restore guide](../orca-host/README.md#physically-archive-and-restore-one-shared-checkout). [Orca physical checkout archive and restore](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/workspaces/archive/runtime-workspace-archive.ts)
+
+GitHub CLI에 이미 로그인한 계정을 특정 프로젝트의 기본 계정으로 사용할 수 있습니다. `--gh`에는 소유자가 설치한 실행 파일의 절대 경로를 지정합니다. `--github-host`는 기본값이 `github.com`이며 자체 호스팅 GitHub의 호스트와 포트도 지정할 수 있습니다.
+
+```sh
+ruca account set github work --github-login alice --gh /usr/local/bin/gh --github-host github.example.org
+ruca account select github work --repo /work/registered-project
+ruca account select github --default --repo /work/registered-project
+```
+
+선택할 때 체크아웃의 `origin`과 지정한 GitHub CLI의 계정을 확인합니다. 이후 해당 프로젝트의 GitHub 데이터 명령과 이미 승인한 페어링 조회는 지정한 호스트의 해당 로그인으로 실행합니다. 호스트가 기존 계정으로 페어링 조회 권한을 열었다면 새 계정을 다시 승인해야 합니다. 계정 이름, 호스트와 실행 파일 경로·지문만 Ruca에 저장됩니다. GitHub CLI가 교체되었거나 로그인이 만료되면 같은 계정을 다시 확인해 등록할 수 있습니다. `--token-env`로 설정한 기존 계정과 프로젝트별 선택을 함께 사용할 수 있습니다.
