@@ -301,6 +301,7 @@ impl Grant {
             };
             edits.push((dest, Edit::Assignee { property, user }));
         }
+        let _transition_guard;
         if let Some(transition) = transition {
             let id = transition
                 .as_str()
@@ -340,6 +341,8 @@ impl Grant {
                 }
                 _ => return Err(INVALID),
             };
+            // Reserve the issue before any mixed edit or status read can reach Jira.
+            _transition_guard = approved.in_flight.try_lock().map_err(|_| BUSY)?;
             edits.push((
                 &approved.destination,
                 Edit::Transition {

@@ -3,12 +3,17 @@ use anyhow::{Result, ensure};
 use orca_workspace::jira::Jira;
 use reqwest::{Client, Request};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+use tokio::sync::Mutex;
 
 pub(super) struct Transition {
     pub destination: comment::Destination,
     pub status: String,
     pub fields: BTreeSet<String>,
+    pub in_flight: Arc<Mutex<()>>,
 }
 
 pub(super) fn destinations(
@@ -21,6 +26,7 @@ pub(super) fn destinations(
         "Approve at most 128 Jira transitions"
     );
     let mut allowed = BTreeMap::new();
+    let mut issue_locks = BTreeMap::<String, Arc<Mutex<()>>>::new();
     for parts in inputs.chunks_exact(3) {
         let (id, status) = parts[2]
             .split_once('=')
@@ -47,6 +53,10 @@ pub(super) fn destinations(
             "Expected numeric Jira transition and destination status IDs"
         );
         let (key, destination) = comment::Destination::open(api, client, &parts[0], &parts[1])?;
+        let in_flight = issue_locks
+            .entry(destination.issue.clone())
+            .or_default()
+            .clone();
         ensure!(
             allowed
                 .insert(
@@ -54,7 +64,8 @@ pub(super) fn destinations(
                     Transition {
                         destination,
                         status: status.to_owned(),
-                        fields
+                        fields,
+                        in_flight,
                     }
                 )
                 .is_none(),

@@ -15,7 +15,7 @@ use tokio::time::{Duration, Instant};
 
 pub(super) struct Destination {
     viewer: String,
-    issue: String,
+    pub(super) issue: String,
     pub(super) request: Request,
 }
 
