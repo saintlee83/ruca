@@ -612,19 +612,6 @@ ruca-remote git-create-branch --pairing-file /private/branches.link --worktree /
 
 A saved SSH environment accepts the same request with `--environment NAME`. The request takes a full SHA-1 or SHA-256 object ID. An annotated tag may point to the commit. A successful response contains `outcome: "landed"`, the branch name and the lowercase input ID. Creation assigns no upstream tracking and preserves existing Git configuration. An existing branch returns `error.data.existingBranch` with its name. Packed-ref prefix conflicts, lock contention, redirected Git metadata, mobile credentials and inactive grants fail. Removing and registering the same project requires a fresh grant. Separately registered folders and credential directories stay protected inside linked-worktree ref storage. The operation publishes through Git's local files ref backend, supports loose and packed refs, and uses bounded local object verification. Reftable repositories use the owner's native Git CLI. Branch creation does not execute hooks on the paired host. On repositories with branch reflogs, the initial entry identifies the writer as `ruca <ruca@localhost>`. After a process interruption, the owner can use Git's normal stale lock recovery and retry the same object and branch. The host preserves existing reflogs and recognizes its matching initial entry.
 
-#### Resolve one Git conflict
-
-The host owner can approve one current unmerged path and one decision. First finish any manual edits in the working file. Start the host with the exact checkout, relative path and decision. The paired desktop can then run the matching command directly or over its configured OpenSSH connection.
-
-```sh
-ruca-host --pairing-file /private/git.link --resolve-git-conflict /projects/example src/model.rs mark_resolved
-ruca-remote --pairing-file /private/git.link git-resolve-conflict --worktree /projects/example --path src/model.rs --resolution mark_resolved
-```
-
-`git.resolveConflict` takes `worktree`, `filePath` and `resolution`, returning `{"ok":true}` on success. `mark_resolved` stages the merged working file for content or addition conflicts. For modify/delete conflicts choose `keep_file` to stage the working version or `keep_deletion` to record removal. Already-absent files and both-deleted conflicts can use `keep_deletion` when Git reports the corresponding unmerged stages.
-
-Each approval applies once, to the captured Git stages and current regular file (up to 4 MiB). Changed bytes, a new file at the same name, a different decision or registration, and mobile credentials require a new desktop approval or are refused. Git's existing index lock takes precedence. External filters, symlinks, hard links, submodules and nested projects are excluded. Other staged edits and unresolved paths stay in the index. Removing an existing working file saves the original as `RUCA_HOME/git-conflict-recovery/<id>/entry` with its path in `origin.json`; this requires the profile and working file to share a volume. Inspect that journal after a crash or a failed restoration. To recover a saved file, copy it to a fresh name and inspect it before editing the checkout.
-
 The host owner can grant `--edit-git-index WORKTREE` for an active registered checkout. A desktop runtime pairing can then edit the checkout’s index over direct, SSH or WSL connections. Read access to history and write access to working files each require their own grant.
 
 ```sh
@@ -642,6 +629,19 @@ An untracked symlink configured by the owner in the project's `symlinkPaths` or 
 One path calls `git.stage` or `git.unstage`. Repeated paths call `git.bulkStage` or `git.bulkUnstage` with an explicit list. All changes in a request share one Git index transaction. Staging takes the current contents of each regular file or records a tracked deletion. Unstaging restores its HEAD index entry, or removes a new entry before the first commit. Both leave the working files intact. On a busy index the host returns `git_index_locked`.
 
 Use up to 128 literal file names, 4 MiB per file and 16 MiB of file content per request. The index limit is 64 MiB. Directories, links, nested projects, ignored new files, external clean filters, and custom working-tree encodings require the owner’s local Git CLI. Mobile credentials cannot use this grant.
+
+## Resolve one Git conflict
+
+The host owner can approve one current unmerged path and one decision. First finish any manual edits in the working file. Start the host with the exact checkout, relative path and decision. The paired desktop can then run the matching command directly or over its configured OpenSSH connection.
+
+```sh
+ruca-host --pairing-file /private/git.link --resolve-git-conflict /projects/example src/model.rs mark_resolved
+ruca-remote --pairing-file /private/git.link git-resolve-conflict --worktree /projects/example --path src/model.rs --resolution mark_resolved
+```
+
+`git.resolveConflict` takes `worktree`, `filePath` and `resolution`, returning `{"ok":true}` on success. `mark_resolved` stages the merged working file for content or addition conflicts. For modify/delete conflicts choose `keep_file` to stage the working version or `keep_deletion` to record removal. Already-absent files and both-deleted conflicts can use `keep_deletion` when Git reports the corresponding unmerged stages.
+
+Each approval applies once, to the captured Git stages and current regular file (up to 4 MiB). The host rejects changed bytes, a new file at the same name, a different decision or a changed registration. Mobile invitations cannot use this operation. Git's existing index lock takes precedence. External filters, symlinks, hard links, submodules and nested projects are excluded. Other staged edits and unresolved paths stay in the index. Removing an existing working file saves the original as `RUCA_HOME/git-conflict-recovery/<id>/entry` with its path in `origin.json`; this requires the profile and working file to share a volume. Inspect that journal after a crash or a failed restoration. To recover a saved file, copy it to a fresh name and inspect it before editing the checkout.
 
 ## Switch an approved Git worktree to a local branch
 

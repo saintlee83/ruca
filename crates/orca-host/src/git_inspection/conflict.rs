@@ -343,7 +343,7 @@ fn keep_deletion(
     }
     let clear = || {
         let _ = journal.remove_file("origin.json");
-        let _ = std::fs::remove_dir(&journal_path);
+        let _ = journal.try_clone().and_then(Dir::remove_open_dir);
     };
     if move_new(source.as_file(), parent, leaf, &journal, "entry").is_err() {
         clear();
@@ -363,9 +363,12 @@ fn keep_deletion(
         }
         let named = files::single_regular(&journal, "entry", false)?;
         let named = Handle::from_file(named.into_std()).map_err(|_| CHANGED)?;
+        if named != file.handle {
+            return Err(CHANGED);
+        }
         let bytes = files::snapshot_limit(named.as_file(), io::sink(), false, LIMIT)
             .map_err(|_| CHANGED)?;
-        if named != file.handle || !bytes.same_bytes(&file.bytes) {
+        if !bytes.same_bytes(&file.bytes) {
             return Err(CHANGED);
         }
         publish()
