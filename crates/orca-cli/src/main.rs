@@ -1296,12 +1296,7 @@ fn run(cli: Cli) -> io::Result<i32> {
                 store.set_default_create_parent(set)?;
             }
             let path = store.default_create_parent()?;
-            print(
-                cli.json,
-                "parent",
-                &serde_json::json!({"parentPath":path}),
-                [path.display()],
-            )?;
+            print(cli.json, "parentPath", &path, [path.display()])?;
         }
         Command::Repo(Repo::CheckTarget { path }) => {
             let path = store.new_project_target(&path)?;
