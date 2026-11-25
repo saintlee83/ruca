@@ -1,0 +1,7 @@
+view(number:$view){
+  id number name layout filter
+  fields(first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{...ViewField}}
+  groupByFields(first:10){nodes{...ViewField}}
+  __VERTICAL__
+  sortByFields(first:10){nodes{direction field{...ViewField}}}
+}

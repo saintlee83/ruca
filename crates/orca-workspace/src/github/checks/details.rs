@@ -597,28 +597,30 @@ impl RuntimeBinding {
         &self,
         request: &crate::github::projects::views::Request,
         identity: &crate::github::projects::views::Identity,
+        table: Option<&crate::github::projects::views::table::Selector>,
         active: impl Fn() -> bool,
     ) -> io::Result<Value> {
+        use crate::github::projects::views;
         self.with_api(None, |api| {
-            crate::github::projects::views::read_at(
-                api.base,
-                api.token,
-                request,
-                Some(identity),
-                || {
-                    if active()
-                        && instance::token(self.account.as_ref().map(|(_, key)| key))?.as_deref()
-                            == api.token
-                    {
-                        Ok(())
-                    } else {
-                        Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            "GitHub account or project sharing changed",
-                        ))
-                    }
-                },
-            )
+            let verify = || {
+                if active()
+                    && instance::token(self.account.as_ref().map(|(_, key)| key))?.as_deref()
+                        == api.token
+                {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "GitHub account or project sharing changed",
+                    ))
+                }
+            };
+            match table {
+                Some(s) => {
+                    views::table::read_at(api.base, api.token, request, Some(identity), s, verify)
+                }
+                None => views::read_at(api.base, api.token, request, Some(identity), verify),
+            }
         })
     }
     pub fn issue_type_authority(

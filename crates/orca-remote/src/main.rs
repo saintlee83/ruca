@@ -1054,6 +1054,8 @@ enum Action {
         host: String,
         user: String,
     },
+    /// Read the configured fields and ordered items from one separately approved project.
+    GithubProjectTable(orca_remote::GithubProjectTable),
     /// List every view of an explicitly shared GitHub Project v2.
     GithubProjectViews(orca_remote::GithubProjectViews),
     /// Resolve a link or owner/number reference for an explicitly shared GitHub Project v2.
@@ -2997,6 +2999,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::GithubValidateAccount { repo, host, user } => {
             RuntimeRequest::GithubValidateAccount { repo, host, user }
         }
+        Action::GithubProjectTable(p) => RuntimeRequest::GithubProjectTable(p),
         Action::GithubProjectViews(p) => RuntimeRequest::GithubProjectViews(p),
         Action::GithubProjectResolveRef(p) => RuntimeRequest::GithubProjectResolveRef(p),
         Action::GithubUpdateIssueType {

@@ -1,5 +1,6 @@
 //! Project reference resolution and ordered view summaries for one selected instance and project.
 mod request;
+pub mod table;
 #[cfg(test)]
 mod tests;
 use super::super::{
@@ -64,6 +65,11 @@ pub fn failure(e: io::Error) -> Value {
             None,
             "The selected account or its access to the project changed.",
         ),
+        (_, _, io::ErrorKind::InvalidData) => (
+            "schema_drift",
+            None,
+            "The selected instance returned incomplete GitHub Project data.",
+        ),
         (_, _, io::ErrorKind::InvalidInput) => {
             let (reason, message) = match e.to_string().as_str() {
                 "input_required" => ("input_required", "A project reference is required."),
@@ -108,7 +114,12 @@ fn page(
     after: Option<&str>,
 ) -> io::Result<Page> {
     let vars = json!({"owner":request.owner,"number":request.number,"list":list,"after":after});
-    let mut data = graph_operation(base, QUERY, Some("RucaProjectViews"), vars, token)?;
+    selected_page(
+        request,
+        graph_operation(base, QUERY, Some("RucaProjectViews"), vars, token)?,
+    )
+}
+fn selected_page(request: &Request, mut data: Value) -> io::Result<Page> {
     let owner = &data["repositoryOwner"];
     if owner.is_null() {
         return Err(missing("owner_not_found"));

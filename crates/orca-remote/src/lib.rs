@@ -152,6 +152,25 @@ pub struct GithubProjectViews {
     pub host: Option<String>,
 }
 #[derive(clap::Args, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubProjectTable {
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: GithubProjectViews,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view_id: Option<String>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view_number: Option<u32>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view_name: Option<String>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query_override: Option<String>,
+}
+#[derive(clap::Args, serde::Serialize)]
 pub struct GithubProjectReference {
     pub input: String,
     #[arg(long)]
@@ -733,6 +752,7 @@ pub enum RuntimeRequest {
         user: String,
     },
     GithubProjectViews(GithubProjectViews),
+    GithubProjectTable(GithubProjectTable),
     GithubProjectResolveRef(GithubProjectReference),
     GithubUpdateIssueType {
         owner: String,
@@ -1434,6 +1454,7 @@ impl RuntimeRequest {
                 | Self::GitlabUpdateMr { .. }
                 | Self::GitlabCreateIssue { .. }
                 | Self::GithubProjectViews(_)
+                | Self::GithubProjectTable(_)
                 | Self::GithubProjectResolveRef(_)
                 | Self::GithubUpdateIssueType { .. }
                 | Self::GitlabUpdateIssue { .. }
@@ -2049,6 +2070,10 @@ impl RuntimeRequest {
             Self::GithubValidateAccount { repo, host, user } => (
                 "github.validateAccountBinding",
                 Some(serde_json::json!({"repo":repo,"host":host,"user":user})),
+            ),
+            Self::GithubProjectTable(p) => (
+                "github.project.viewTable",
+                Some(serde_json::to_value(p).expect("serializable project table")),
             ),
             Self::GithubProjectViews(p) => (
                 "github.project.listViews",

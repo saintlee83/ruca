@@ -1253,6 +1253,18 @@ ruca --json pr --worktree /projects/example project resolve-ref 'Acme/7'
 
 The host records the viewer, owner and project node IDs at approval. Each page revalidates these IDs, the local checkout and the selected account. A failed page discards the accumulated summaries. Reads are bounded to 200 pages of 20 views and a 4 MiB paired response. This desktop grant shares the project title and view summaries. [GitHub Projects GraphQL reference](https://docs.github.com/en/graphql/reference/projects#projectv2view)
 
+### Read the items in a saved project view
+
+`--share-github-project-table CHECKOUT OWNER_TYPE OWNER PROJECT_NUMBER` grants a desktop peer access to the selected project's item content, including drafts and issues from other repositories that the selected GitHub account can see in this project. Select this grant independently from view summaries. Project membership, the account's access and the active local registration are rechecked on each provider page.
+
+```sh
+ruca-host --listen 127.0.0.1:8414 --pairing-file /private/host.link --share-github-project-table /projects/example organization Acme 7
+ruca-remote --environment build github-project-table --owner Acme --owner-type organization --project-number 7 --view-number 3
+ruca --json pr --worktree /projects/example project view-table --owner Acme --owner-type organization 7 --view-name '진행 중' --query-override ''
+```
+
+`github.project.viewTable` takes `{owner,ownerType,projectNumber,host?,viewId?,viewNumber?,viewName?,queryOverride?}` and returns `{ok:true,data:{project,selectedView,rows,totalCount,parentFieldDropped}}`. An empty filter override clears the saved filter for that read. On each view page an ID outranks a number and a name. With no selector, the default is the first table, followed by the first roadmap and then the first board. The API returns up to 500 items in GitHub position order, across pages. Larger views report `too_large` and the provider's count. An unfamiliar layout reports `unsupported_layout` with a count when available. Item access includes available field values, assignees, labels, issue types, linked pull requests and hierarchy. Restricted rows carry a placeholder. Queries on older versions can omit unavailable vertical groups, parent links, sub-issue summaries or linked PRs. Changes to page cursors, the selected account, project identity or item count during retrieval can require a fresh read.
+
 ## Share GitHub issue types
 
 Start the paired host with `--share-github-issue-types /projects/example` for each registered primary Git checkout. The approved direct origin must match the GitHub instance selected for its account. Runtime credentials can use the repository slug to list up to 50 visible types through a direct or saved SSH environment.

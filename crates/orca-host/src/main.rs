@@ -295,6 +295,9 @@ struct Args {
     /// Maximum age of a reused branch review (0 always rechecks, 60s found, up to 900s absent).
     #[arg(long, default_value_t=0, value_parser=clap::value_parser!(u64).range(0..=900))]
     hosted_review_branch_cache_seconds: u64,
+    /// Read item rows and configuration from one named GitHub Project, including content across repositories.
+    #[arg(long, num_args=4, value_names=["CHECKOUT","OWNER_TYPE","OWNER","PROJECT_NUMBER"])]
+    share_github_project_table: Vec<PathBuf>,
     /// Share the identity and view summaries of one GitHub Project v2 through this checkout and account.
     #[arg(long, num_args=4, value_names=["CHECKOUT","OWNER_TYPE","OWNER","PROJECT_NUMBER"])]
     share_github_project_views: Vec<PathBuf>,
@@ -703,6 +706,7 @@ struct Host {
     github_issue_types: repo_settings::github::CheckGrants,
     github_type_edits: repo_settings::github::CheckGrants,
     github_project_views: repo_settings::github_views::Projects,
+    github_project_tables: repo_settings::github_views::Projects,
     github_field_options: repo_settings::github::CheckGrants,
     github_merge_queue: repo_settings::github::CheckGrants,
     hosted_stacks: hosted_stacks::Grants,
@@ -1874,6 +1878,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     };
                     return grant.query(&worker.store, &params, detail);
                 }
+                if method == "github.project.viewTable" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .github_project_tables
+                        .query(&worker.store, &method, params);
+                }
                 if matches!(
                     method.as_str(),
                     "github.project.listViews" | "github.project.resolveRef"
@@ -3000,6 +3012,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("gitlab.workItemByPath.v1"));
                     }
+                    if worker.github_project_tables.enabled() && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("github.project.viewTable.v1"));
+                    }
                     if worker.github_project_views.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
                             json!("github.project.listViews.v1"),
@@ -3708,6 +3727,12 @@ async fn serve_with_token(
         &args.share_github_field_options,
         credentials,
     )?;
+    let github_project_tables = repo_settings::github_views::Projects::open(
+        &store,
+        &args.share_github_project_table,
+        credentials,
+    )
+    .await?;
     let github_project_views = repo_settings::github_views::Projects::open(
         &store,
         &args.share_github_project_views,
@@ -4072,6 +4097,7 @@ async fn serve_with_token(
         github_issue_types,
         github_type_edits,
         github_project_views,
+        github_project_tables,
         gitlab_items,
         gitlab_quota,
         gitlab_item_details,

@@ -1,0 +1,25 @@
+items(first:100,after:$after,query:$filter,orderBy:{field:POSITION,direction:ASC}){
+  totalCount pageInfo{hasNextPage endCursor}
+  nodes{
+    id type updatedAt content{
+      __typename
+      ... on Issue{number title url state stateReason repository{nameWithOwner} assignees(first:5){nodes{login name avatarUrl}} labels(first:10){nodes{name color}} issueType{id name color description} __PARENT__ __PROGRESS__}
+      ... on PullRequest{number title url pullState:state isDraft repository{nameWithOwner} assignees(first:5){nodes{login name avatarUrl}} labels(first:10){nodes{name color}}}
+      ... on DraftIssue{title body}
+    }
+    fieldValues(first:100){
+      pageInfo{hasNextPage}
+      nodes{
+        __typename
+        ... on ProjectV2ItemFieldSingleSelectValue {field{...ValueField} optionId name color}
+        ... on ProjectV2ItemFieldIterationValue {field{...ValueField} iterationId title startDate duration}
+        ... on ProjectV2ItemFieldTextValue {field{...ValueField} text}
+        ... on ProjectV2ItemFieldNumberValue {field{...ValueField} number}
+        ... on ProjectV2ItemFieldDateValue {field{...ValueField} date}
+        ... on ProjectV2ItemFieldLabelValue {field{...ValueField} labels(first:10){nodes{name color}}}
+        ... on ProjectV2ItemFieldUserValue {field{...ValueField} users(first:5){nodes{login name avatarUrl}}}
+        __LINKED__
+      }
+    }
+  }
+}

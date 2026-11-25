@@ -1,0 +1,6 @@
+fragment ViewField on ProjectV2FieldConfiguration {
+  __typename
+  ... on ProjectV2FieldCommon {id name dataType}
+  ... on ProjectV2SingleSelectField {options{id name color}}
+  ... on ProjectV2IterationField {configuration{completedIterations{id title startDate duration} iterations{id title startDate duration}}}
+}

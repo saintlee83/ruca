@@ -268,6 +268,20 @@ enum ProjectCommand {
     Show {
         number: u32,
     },
+    /// Read one saved view, its configured fields and up to 500 matching project items.
+    ViewTable {
+        #[arg(long,value_parser=["organization","user"])]
+        owner_type: String,
+        number: u32,
+        #[arg(long)]
+        view_id: Option<String>,
+        #[arg(long)]
+        view_number: Option<u32>,
+        #[arg(long)]
+        view_name: Option<String>,
+        #[arg(long)]
+        query_override: Option<String>,
+    },
     /// Return every view summary for the selected user or organization project.
     ListViews {
         #[arg(long,value_parser=["organization","user"])]
@@ -326,6 +340,27 @@ impl ProjectOptions {
             .run(path)
         };
         let selection = match &self.command {
+            ProjectCommand::ViewTable {
+                owner_type,
+                number,
+                view_id,
+                view_number,
+                view_name,
+                query_override,
+            } => {
+                return projects::views::table::run(
+                    path,
+                    self.owner.as_deref(),
+                    owner_type,
+                    *number,
+                    &projects::views::table::Selector {
+                        view_id: view_id.clone(),
+                        view_number: *view_number,
+                        view_name: view_name.clone(),
+                        query_override: query_override.clone(),
+                    },
+                );
+            }
             ProjectCommand::ListViews { owner_type, number } => {
                 return projects::views::run(path, |host, default| {
                     projects::views::Request::list(

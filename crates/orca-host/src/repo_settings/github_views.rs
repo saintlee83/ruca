@@ -97,8 +97,24 @@ impl Projects {
         if !self.enabled() {
             return Err(DENIED);
         }
+        let mut params = params;
+        let selector = if method == "github.project.viewTable" {
+            let map = params.as_object_mut().ok_or(INVALID)?;
+            let mut selection = serde_json::Map::new();
+            for k in ["viewId", "viewNumber", "viewName", "queryOverride"] {
+                if let Some(v) = map.remove(k) {
+                    if v.is_null() {
+                        return Err(INVALID);
+                    }
+                    selection.insert(k.to_owned(), v);
+                }
+            }
+            Some(serde_json::from_value(Value::Object(selection)).map_err(|_| INVALID)?)
+        } else {
+            None
+        };
         let req = match method {
-            "github.project.listViews" => {
+            "github.project.listViews" | "github.project.viewTable" => {
                 let p: Views = serde_json::from_value(params).map_err(|_| INVALID)?;
                 Request::list(&p.owner, &p.owner_type, p.project_number, p.host.as_deref())
             }
@@ -125,9 +141,10 @@ impl Projects {
         if !active() {
             return Err(DENIED);
         }
-        let result = grant
-            .binding
-            .project_view_read(&req, &grant.identity, active);
+        let result =
+            grant
+                .binding
+                .project_view_read(&req, &grant.identity, selector.as_ref(), active);
         if !active() {
             return Err(DENIED);
         }
