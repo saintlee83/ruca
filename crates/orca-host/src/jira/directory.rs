@@ -32,8 +32,8 @@ pub(crate) struct SiteReads {
     /// Allow assigning or unassigning this one issue as the named Jira viewer.
     #[arg(long, requires="share_jira_site", num_args=2, value_names=["ACCOUNT_ID","ISSUE_KEY=ID"], action=clap::ArgAction::Append)]
     pub(super) assign_jira_issue: Vec<String>,
-    /// Permit a state-only transition with the approved numeric transition and destination status IDs.
-    #[arg(long, requires="share_jira_site", num_args=3, value_names=["ACCOUNT_ID","ISSUE_KEY=ID","TRANSITION_ID=STATUS_ID"], action=clap::ArgAction::Append)]
+    /// Permit one transition and destination status, optionally with named transition-screen fields.
+    #[arg(long, requires="share_jira_site", num_args=3, value_names=["ACCOUNT_ID","ISSUE_KEY=ID","TRANSITION_ID=STATUS_ID[:FIELD,...]"], action=clap::ArgAction::Append)]
     pub(super) transition_jira_issue: Vec<String>,
 }
 impl SiteReads {

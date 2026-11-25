@@ -834,6 +834,12 @@ impl Host {
             ),
             ("linear.commentEdit", self.linear_views.can_edit_comments()),
             (
+                "jira.updateIssue",
+                self.jira
+                    .as_ref()
+                    .is_some_and(|g| g.can_comment_on_transition()),
+            ),
+            (
                 "jira.createIssue",
                 self.jira.as_ref().is_some_and(|g| g.can_create()),
             ),

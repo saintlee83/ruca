@@ -2,12 +2,13 @@ use super::{Fault, Grant, INVALID, UNAVAILABLE, comment, get, pin_resource};
 use anyhow::{Result, ensure};
 use orca_workspace::jira::Jira;
 use reqwest::{Client, Request};
-use serde_json::Value;
-use std::collections::BTreeMap;
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Transition {
     pub destination: comment::Destination,
     pub status: String,
+    pub fields: BTreeSet<String>,
 }
 
 pub(super) fn destinations(
@@ -24,6 +25,23 @@ pub(super) fn destinations(
         let (id, status) = parts[2]
             .split_once('=')
             .ok_or_else(|| anyhow::anyhow!("Use TRANSITION_ID=STATUS_ID"))?;
+        let (status, list) = status
+            .split_once(':')
+            .map_or((status, None), |(s, fields)| (s, Some(fields)));
+        let mut fields = BTreeSet::new();
+        if let Some(list) = list {
+            for key in list.split(',') {
+                ensure!(
+                    fields.len() < 64
+                        && (key == "resolution"
+                            || key
+                                .strip_prefix("customfield_")
+                                .is_some_and(super::numeric_id))
+                        && fields.insert(key.to_owned()),
+                    "Expected unique Jira resolution or custom field keys"
+                );
+            }
+        }
         ensure!(
             super::numeric_id(id) && super::numeric_id(status),
             "Expected numeric Jira transition and destination status IDs"
@@ -35,7 +53,8 @@ pub(super) fn destinations(
                     (key, id.to_owned()),
                     Transition {
                         destination,
-                        status: status.to_owned()
+                        status: status.to_owned(),
+                        fields
                     }
                 )
                 .is_none(),
@@ -52,17 +71,23 @@ impl Grant {
         issue: &Value,
         id: &str,
         status: &str,
+        supplied: &Map<String, Value>,
     ) -> Result<(), Fault> {
         pin_resource(&mut request, issue, "transitions")?;
         request
             .url_mut()
             .query_pairs_mut()
             .append_pair("expand", "transitions.fields");
-        available(&get(&self.client, request).await?, id, status)
+        available(&get(&self.client, request).await?, id, status, supplied)
     }
 }
 
-fn available(body: &Value, id: &str, status: &str) -> Result<(), Fault> {
+fn available(
+    body: &Value,
+    id: &str,
+    status: &str,
+    supplied: &Map<String, Value>,
+) -> Result<(), Fault> {
     let mut found = body["transitions"]
         .as_array()
         .ok_or(UNAVAILABLE)?
@@ -72,12 +97,20 @@ fn available(body: &Value, id: &str, status: &str) -> Result<(), Fault> {
     if found.next().is_some() || row["to"]["id"] != status || row["isAvailable"] == false {
         return Err(INVALID);
     }
-    // The state-only permission never supplies arbitrary transition-screen fields.
     let fields = row["fields"].as_object().ok_or(UNAVAILABLE)?;
-    if fields
-        .values()
-        .any(|f| f["required"].as_bool() != Some(false) && f["hasDefaultValue"] != true)
-    {
+    if supplied.keys().any(|key| {
+        fields
+            .get(key)
+            .and_then(|f| f["operations"].as_array())
+            .is_none_or(|ops| !ops.iter().any(|op| op == "set"))
+    }) {
+        return Err(INVALID);
+    }
+    if fields.iter().any(|(key, f)| {
+        f["required"].as_bool() != Some(false)
+            && f["hasDefaultValue"] != true
+            && supplied.get(key).is_none_or(Value::is_null)
+    }) {
         return Err((
             "jira_transition_fields_required",
             "The selected transition requires additional fields",
@@ -94,7 +127,7 @@ mod tests {
     #[test]
     fn transition_must_be_available_unique_and_usable_without_extra_input() {
         let row = json!({"id":"8","to":{"id":"6"},"fields":{}});
-        let check = |rows: Value| available(&json!({"transitions":rows}), "8", "6");
+        let check = |rows: Value| available(&json!({"transitions":rows}), "8", "6", &Map::new());
         assert!(check(json!([row])).is_ok());
         assert!(check(json!([row, row])).is_err());
         assert!(check(json!([])).is_err());
@@ -111,5 +144,18 @@ mod tests {
         let mut defaulted = row;
         defaulted["fields"] = json!({"resolution":{"required":true,"hasDefaultValue":true}});
         assert!(check(json!([defaulted])).is_ok());
+        let required = json!({"transitions":[{"id":"8","to":{"id":"6"},"fields":{"resolution":{"required":true,"operations":["set"]}}}]});
+        let object = |v: Value| v.as_object().unwrap().clone();
+        assert!(
+            available(
+                &required,
+                "8",
+                "6",
+                &object(json!({"resolution":{"id":"3"}}))
+            )
+            .is_ok()
+        );
+        assert!(available(&required, "8", "6", &object(json!({"resolution":null}))).is_err());
+        assert!(available(&required, "8", "6", &object(json!({"other":"x"}))).is_err());
     }
 }

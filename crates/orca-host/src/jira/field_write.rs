@@ -132,6 +132,8 @@ enum Edit<'a> {
     Transition {
         id: String,
         status: &'a str,
+        fields: Map<String, Value>,
+        comment: Option<String>,
     },
     Assignee {
         property: &'static str,
@@ -140,6 +142,9 @@ enum Edit<'a> {
 }
 
 impl Edit<'_> {
+    fn has_transition_details(&self) -> bool {
+        matches!(self,Self::Transition {fields,comment,..} if !fields.is_empty() || comment.is_some())
+    }
     fn lookup_fields(&self) -> &'static str {
         match self {
             Self::Fields(_) => "summary,labels,priority",
@@ -166,7 +171,13 @@ impl Edit<'_> {
     fn request(&self) -> (&'static str, Value) {
         match self {
             Self::Fields(c) => ("", c.payload()),
-            Self::Transition { id, .. } => ("transitions", json!({"transition":{"id":id}})),
+            Self::Transition { id, fields, .. } => {
+                let mut payload = json!({"transition":{"id":id}});
+                if !fields.is_empty() {
+                    payload["fields"] = json!(fields);
+                }
+                ("transitions", payload)
+            }
             Self::Assignee { property, user } => ("assignee", json!({(*property):user})),
         }
     }
@@ -183,19 +194,31 @@ impl Grant {
         let read = || self.write_target(target, key, edit.lookup_fields(), deadline);
         let before = read().await?;
         if edit.matches(&before) {
-            return Ok(true);
+            // A status alone cannot prove that a previous transition submitted the same fields or comment.
+            return Ok(!edit.has_transition_details());
         }
         let mut request = target.request.try_clone().ok_or(UNAVAILABLE)?;
-        let (subresource, payload) = edit.request();
+        let (subresource, mut payload) = edit.request();
         pin_resource(&mut request, &before, subresource)?;
-        *request.method_mut() = if let Edit::Transition { id, status } = &edit {
+        *request.method_mut() = if let Edit::Transition {
+            id,
+            status,
+            fields,
+            comment,
+        } = &edit
+        {
             self.check_transition(
                 target.request.try_clone().ok_or(UNAVAILABLE)?,
                 &before,
                 id,
                 status,
+                fields,
             )
             .await?;
+            if let Some(text) = comment {
+                let body = self.current_write_payload(Some(text.to_owned())).await?;
+                payload["update"] = json!({"comment":[{"add":{"body":body}}]});
+            }
             Method::POST
         } else {
             Method::PUT
@@ -209,8 +232,12 @@ impl Grant {
             return Err(UNAVAILABLE);
         }
         // A lost response may follow a committed change. Confirm the requested state once.
-        drop(self.client.execute(request).await);
-        Ok(self
+        let accepted = self
+            .client
+            .execute(request)
+            .await
+            .is_ok_and(|r| r.status() == reqwest::StatusCode::NO_CONTENT);
+        let confirmed = self
             .write_target(
                 target,
                 key,
@@ -218,9 +245,13 @@ impl Grant {
                 Instant::now() + Duration::from_secs(55),
             )
             .await
-            .is_ok_and(|issue| edit.matches(&issue)))
+            .is_ok_and(|issue| edit.matches(&issue));
+        Ok(confirmed && (accepted || !edit.has_transition_details()))
     }
 
+    pub(crate) fn can_comment_on_transition(&self) -> bool {
+        !self.transitions.is_empty() && !self.comments.is_empty()
+    }
     pub(crate) async fn write_fields(&self, params: Value) -> Result<Value, Fault> {
         if self.field_writes.is_empty()
             && self.assignments.is_empty()
@@ -239,7 +270,9 @@ impl Grant {
         let input = p.updates.as_object_mut().ok_or(INVALID)?;
         let assignment = input.remove("assigneeAccountId");
         let transition = input.remove("transitionId");
-        if input.contains_key("transitionComment") || input.contains_key("transitionFields") {
+        let fields = input.remove("transitionFields");
+        let comment = input.remove("transitionComment");
+        if transition.is_none() && (fields.is_some() || comment.is_some()) {
             return Err(INVALID);
         }
         let has_fields = !input.is_empty();
@@ -278,11 +311,42 @@ impl Grant {
                 .transitions
                 .get(&(key.clone(), id.clone()))
                 .ok_or(DENIED)?;
+            let fields = match fields {
+                None => Map::new(),
+                Some(Value::Object(fields))
+                    if fields.len() <= 64
+                        && serde_json::to_vec(&fields).map_err(|_| INVALID)?.len() <= 16384 =>
+                {
+                    fields
+                }
+                _ => return Err(INVALID),
+            };
+            if fields.keys().any(|k| !approved.fields.contains(k)) {
+                return Err(DENIED);
+            }
+            let comment = match comment {
+                None => None,
+                Some(Value::String(v)) if v.len() <= 65536 && !v.contains('\0') => {
+                    let text = v.trim();
+                    if text.is_empty() {
+                        None
+                    } else {
+                        let authorization = self.comments.get(&key).ok_or(DENIED)?;
+                        if !authorization.same_identity(&approved.destination) {
+                            return Err(DENIED);
+                        }
+                        Some(text.to_owned())
+                    }
+                }
+                _ => return Err(INVALID),
+            };
             edits.push((
                 &approved.destination,
                 Edit::Transition {
                     id,
                     status: &approved.status,
+                    fields,
+                    comment,
                 },
             ));
         }
