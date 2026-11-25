@@ -31,12 +31,15 @@ pub struct Saved {
 #[serde(default)]
 pub struct Settings {
     pub terminal_font_size: f32,
+    /// Commands every terminal pane offers to run.
+    pub quick_commands: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             terminal_font_size: 14.0,
+            quick_commands: vec![],
         }
     }
 }

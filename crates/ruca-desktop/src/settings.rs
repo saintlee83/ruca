@@ -33,6 +33,32 @@ impl Desktop {
                                 .step_by(1.0),
                             );
                         });
+                        section(ui, "Quick commands");
+                        ui.label(
+                            RichText::new("Commands a terminal pane runs from its bar.")
+                                .size(12.5)
+                                .weak(),
+                        );
+                        let commands = &mut self.settings.quick_commands;
+                        let mut remove = None;
+                        for (index, command) in commands.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(command)
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_width(420.0),
+                                );
+                                if controls::ghost_button(ui, true, "Remove").clicked() {
+                                    remove = Some(index);
+                                }
+                            });
+                        }
+                        if let Some(index) = remove {
+                            commands.remove(index);
+                        }
+                        if ui.button("Add command").clicked() {
+                            commands.push(String::new());
+                        }
                         if Updates::configured() {
                             section(ui, "Updates");
                             if ui.button("Check for updates…").clicked() {

@@ -142,6 +142,15 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
     (event, response)
 }
 
+/// Drops keyboard focus, so the next widget that asks for it gets it.
+fn ui_focus_release(ctx: &egui::Context) {
+    ctx.memory_mut(|memory| {
+        if let Some(focused) = memory.focused() {
+            memory.surrender_focus(focused);
+        }
+    });
+}
+
 impl Desktop {
     /// Keeps the tab list true to what is open: every document has a tab, tabs whose content is
     /// gone leave, and the editor follows the file tab in front.
@@ -560,7 +569,7 @@ impl Desktop {
             tabs.list.get_mut(front)
         });
         match front {
-            Some(Tab::Terminal(split)) => match split.show(ui) {
+            Some(Tab::Terminal(split)) => match split.show(ui, &self.settings.quick_commands) {
                 Some((pane, Action::Split { down })) => {
                     self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
                 }
@@ -770,6 +779,14 @@ impl Desktop {
             (Command::SplitRight | Command::SplitDown, Some(pane)) => {
                 let down = command == Command::SplitDown;
                 self.start_session(ctx, workspace, vec![], Some((pane, down)));
+            }
+            (Command::Find, Some(_)) => {
+                if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {
+                    // Opening takes the keyboard from the terminal so the bar can claim it.
+                    let pane = split.focused_mut();
+                    pane.find.get_or_insert_default();
+                    ui_focus_release(ctx);
+                }
             }
             (Command::NextPane | Command::PreviousPane, Some(_)) => {
                 if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {

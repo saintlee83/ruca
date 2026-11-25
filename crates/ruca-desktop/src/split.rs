@@ -175,9 +175,17 @@ impl Split<Terminal> {
         panes[(current + if forward { 1 } else { count - 1 }) % count].grab_focus();
     }
 
-    pub fn show(&mut self, ui: &mut Ui) -> Option<(Uuid, Action)> {
+    /// The pane the keyboard is in, or the first one.
+    pub fn focused_mut(&mut self) -> &mut Terminal {
+        let mut panes = self.leaves_mut();
+        let index = panes.iter().position(|t| t.focused).unwrap_or(0);
+        panes.swap_remove(index)
+    }
+
+    /// Shows the panes. `commands` are the quick commands every pane offers.
+    pub fn show(&mut self, ui: &mut Ui, commands: &[String]) -> Option<(Uuid, Action)> {
         match self {
-            Self::Leaf(terminal) => pane(ui, terminal),
+            Self::Leaf(terminal) => pane(ui, terminal, commands),
             Self::Branch {
                 down,
                 first,
@@ -192,7 +200,7 @@ impl Split<Terminal> {
                         .resizable(true)
                         .default_height(space / 2.0)
                         .height_range(60.0..=(space - 60.0).max(60.0))
-                        .show_inside(ui, |ui| first.show(ui))
+                        .show_inside(ui, |ui| first.show(ui, commands))
                         .inner
                 } else {
                     let space = ui.available_width();
@@ -201,12 +209,12 @@ impl Split<Terminal> {
                         .resizable(true)
                         .default_width(space / 2.0)
                         .width_range(120.0..=(space - 120.0).max(120.0))
-                        .show_inside(ui, |ui| first.show(ui))
+                        .show_inside(ui, |ui| first.show(ui, commands))
                         .inner
                 };
                 let b = egui::CentralPanel::default()
                     .frame(Frame::NONE)
-                    .show_inside(ui, |ui| second.show(ui))
+                    .show_inside(ui, |ui| second.show(ui, commands))
                     .inner;
                 a.or(b)
             }
@@ -214,7 +222,7 @@ impl Split<Terminal> {
     }
 }
 
-fn pane(ui: &mut Ui, terminal: &mut Terminal) -> Option<(Uuid, Action)> {
+fn pane(ui: &mut Ui, terminal: &mut Terminal, commands: &[String]) -> Option<(Uuid, Action)> {
     let p = theme::palette(ui.ctx());
     let mut action = None;
     // The terminal surface starts right under its bar.
@@ -236,6 +244,17 @@ fn pane(ui: &mut Ui, terminal: &mut Terminal) -> Option<(Uuid, Action)> {
             if controls::small_icon_button(ui, Icon::SplitRight, "Split right").clicked() {
                 action = Some(Action::Split { down: false });
             }
+            if !commands.is_empty() && !terminal.ended {
+                let menu = controls::small_icon_button(ui, Icon::Terminal, "Quick commands");
+                egui::Popup::menu(&menu).show(|ui| {
+                    for command in commands {
+                        if ui.button(command).clicked() {
+                            terminal.run(command);
+                            ui.close();
+                        }
+                    }
+                });
+            }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add(
                     Label::new(
@@ -253,10 +272,54 @@ fn pane(ui: &mut Ui, terminal: &mut Terminal) -> Option<(Uuid, Action)> {
             });
         });
     });
+    if terminal.find.is_some() {
+        find_bar(ui, terminal);
+    }
     if let Some(link) = terminal.show(ui) {
         action = Some(Action::Open(link));
     }
     action.map(|action| (terminal.id(), action))
+}
+
+/// `terminal.search`: a line under the pane bar that steps through output holding the text.
+fn find_bar(ui: &mut Ui, terminal: &mut Terminal) {
+    let p = theme::palette(ui.ctx());
+    let mut step = None;
+    let mut close = false;
+    controls::bar(ui, 30.0, 8.0, p.card, |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let field = ui.add(
+            egui::TextEdit::singleline(terminal.find.get_or_insert_default())
+                .hint_text("Find in terminal")
+                .desired_width(220.0),
+        );
+        // The bar opens with the keyboard in it; Enter steps to older output, as a shell's
+        // history search does, and Escape gives the keyboard back to the terminal.
+        if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            step = Some(true);
+            field.request_focus();
+        } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        } else if !field.has_focus() && ui.memory(|m| m.focused().is_none()) {
+            field.request_focus();
+        }
+        if controls::small_icon_button(ui, Icon::ArrowUp, "Older match").clicked() {
+            step = Some(true);
+        }
+        if controls::small_icon_button(ui, Icon::ChevronDown, "Newer match").clicked() {
+            step = Some(false);
+        }
+        if controls::small_icon_button(ui, Icon::Close, "Close find").clicked() {
+            close = true;
+        }
+    });
+    if let Some(older) = step {
+        terminal.find_step(older);
+    }
+    if close {
+        terminal.find = None;
+        terminal.grab_focus();
+    }
 }
 
 #[cfg(test)]

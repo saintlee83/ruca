@@ -13,6 +13,8 @@ pub struct Terminal {
     pub title: String,
     /// Where the session runs: relative paths it prints resolve against this.
     cwd: std::path::PathBuf,
+    /// The find bar's text while the bar is open.
+    pub find: Option<String>,
     /// As of the last frame it was shown.
     pub ended: bool,
     pub focused: bool,
@@ -33,6 +35,7 @@ impl Terminal {
     pub(super) fn attach(session: ruca_sessions::Session) -> io::Result<Self> {
         Ok(Self {
             cwd: session.info()?.cwd,
+            find: None,
             title: session.info()?.title,
             session: Attachment::new(session)?,
             ended: false,
@@ -49,6 +52,37 @@ impl Terminal {
     /// Takes the keyboard the next time the terminal is shown.
     pub fn grab_focus(&mut self) {
         self.focus = true;
+    }
+
+    /// Scrolls toward older output, or back toward newer, until the line that comes into
+    /// view holds the find text.
+    pub fn find_step(&mut self, older: bool) {
+        let Some(text) = self.find.as_deref().filter(|text| !text.is_empty()) else {
+            return;
+        };
+        let text = text.to_ascii_lowercase();
+        loop {
+            let before = self.session.with_screen(Screen::scrollback);
+            self.session.scroll(if older { 1 } else { -1 });
+            let (now, line) = self.session.with_screen(|s| {
+                let (rows, cols) = s.size();
+                let row = if older { 0 } else { rows.get() - 1 };
+                (s.scrollback(), s.contents_between(row, 0, row, cols.get()))
+            });
+            // The scrollback does not move past either end.
+            if now == before || line.to_ascii_lowercase().contains(&text) {
+                break;
+            }
+        }
+    }
+
+    /// Types a command into the session and runs it.
+    pub fn run(&mut self, command: &str) {
+        match self.session.send(format!("{command}\r").as_bytes()) {
+            // Back to the newest output, where the command's result appears.
+            Ok(()) => self.session.scroll(isize::MIN),
+            Err(err) => self.error = Some(err.to_string()),
+        }
     }
     pub fn id(&self) -> ruca_sessions::Uuid {
         self.session.session.id()
@@ -222,7 +256,11 @@ impl Terminal {
             }
         }
         self.session.with_screen(|s| {
-            paint(&painter, area.min, cell, &font, s, self.selection, &colors);
+            let marks = Marks {
+                selection: self.selection,
+                find: self.find.as_deref().unwrap_or_default(),
+            };
+            paint(&painter, area.min, cell, &font, s, &marks, &colors);
             let (r, c) = s.cursor_position();
             let cursor = area.min + egui::vec2(f32::from(c) * cell.x, f32::from(r) * cell.y);
             if focused && running && s.scrollback() == 0 {
@@ -423,11 +461,29 @@ fn key_input(key: Key, m: Modifiers, application_cursor: bool) -> Vec<u8> {
     }
 }
 
+/// What is highlighted on the screen: the selected cells and the find text.
+struct Marks<'a> {
+    selection: Option<(CellPos, CellPos)>,
+    find: &'a str,
+}
+
 /// The colors a cell falls back to when the program set none.
 struct Colors {
     background: Color32,
     foreground: Color32,
     selection: Color32,
+}
+
+/// The column ranges where `text` occurs in a screen line, ignoring ASCII case.
+fn occurrences(line: &str, text: &str) -> Vec<std::ops::Range<usize>> {
+    let (line, text) = (line.to_ascii_lowercase(), text.to_ascii_lowercase());
+    let width = text.chars().count();
+    line.match_indices(&text)
+        .map(|(byte, _)| {
+            let column = line[..byte].chars().count();
+            column..column + width
+        })
+        .collect()
 }
 
 /// A path as a shell would need it typed: quoted when it holds anything a shell reads.
@@ -472,11 +528,17 @@ fn paint(
     size: Vec2,
     font: &FontId,
     screen: &Screen,
-    selection: Option<(CellPos, CellPos)>,
+    marks: &Marks,
     colors: &Colors,
 ) {
+    let Marks { selection, find } = *marks;
     let (rows, cols) = screen.size();
     for r in 0..rows.get() {
+        let found = if find.is_empty() {
+            vec![]
+        } else {
+            occurrences(&screen.contents_between(r, 0, r, cols.get()), find)
+        };
         for c in 0..cols.get() {
             let Some(cell) = screen.cell(r, c) else {
                 continue;
@@ -491,6 +553,14 @@ fn paint(
             }
             if cell.dim() {
                 fg = fg.gamma_multiply(0.65);
+            }
+            if found
+                .iter()
+                .any(|columns| columns.contains(&usize::from(c)))
+            {
+                // `--markdown-search-match`, with ink that reads on it in either theme.
+                bg = Color32::from_rgb(0xfa, 0xcc, 0x15);
+                fg = Color32::from_rgb(0x17, 0x17, 0x17);
             }
             if selection.is_some_and(|(a, b)| a <= (r, c) && (r, c) <= b) {
                 bg = colors.selection;
@@ -523,6 +593,12 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn find_marks_every_occurrence_by_column() {
+        assert_eq!(occurrences("한글 Error: error", "ERR"), [3..6, 10..13]);
+        assert!(occurrences("nothing here", "error").is_empty());
+    }
+
     #[test]
     fn printed_paths_and_addresses_resolve_to_links() -> io::Result<()> {
         let line = "error at (src/한 a.rs) src/lib.rs:12:5, see \"https://example.org/x\".";

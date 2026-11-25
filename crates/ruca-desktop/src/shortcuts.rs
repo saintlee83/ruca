@@ -30,6 +30,8 @@ pub enum Command {
     NextPane,
     /// `terminal.focusPreviousPane`
     PreviousPane,
+    /// `terminal.search`
+    Find,
     /// `sidebar.left.toggle`
     ToggleSidebar,
     /// `sidebar.right.toggle`
@@ -66,6 +68,7 @@ fn bindings() -> Vec<(Command, Modifiers, Key)> {
         (Command::NextPane, command, Key::CloseBracket),
         (Command::PreviousPane, command, Key::OpenBracket),
         (Command::RecentTab, Modifiers::CTRL, Key::Tab),
+        (Command::Find, command, Key::F),
         (Command::NewBrowser, command | shift, Key::B),
         (Command::ToggleSidebar, command, Key::B),
         (Command::ToggleRightSidebar, command, Key::L),
