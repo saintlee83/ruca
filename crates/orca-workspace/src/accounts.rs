@@ -233,7 +233,7 @@ impl Store {
                     return Err(invalid("Select a registered Git project"));
                 }
                 login.for_project(&project.path)?;
-                drop(login.token()?);
+                login.confirm()?;
             }
             login
         } else {

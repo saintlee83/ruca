@@ -114,7 +114,67 @@ impl GhLogin {
         crate::github::binding_repository(&self.host, origin)?;
         Ok(())
     }
+    pub(super) fn confirm(&self) -> io::Result<()> {
+        let help = self.run(&["auth", "token", "--help"], 64 * 1024)?;
+        if !help
+            .split(|b| b.is_ascii_whitespace())
+            .any(|arg| arg == b"--user")
+        {
+            return Err(invalid(
+                "The approved GitHub CLI does not support named logins",
+            ));
+        }
+        let token = self.token()?;
+        let url = if self.host == "github.com" {
+            "https://api.github.com/user".to_owned()
+        } else {
+            format!("https://{}/api/v3/user", self.host)
+        };
+        let response = crate::api::client()?
+            .get(url)
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .map_err(|_| invalid("Could not verify the selected GitHub login"))?;
+        if !response.status().is_success() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "GitHub did not validate the selected login",
+            ));
+        }
+        let user: serde_json::Value = crate::api::read_json(response)?;
+        if user["login"]
+            .as_str()
+            .is_none_or(|v| !v.eq_ignore_ascii_case(&self.user))
+            || user["id"].as_u64().is_none_or(|v| v == 0)
+        {
+            return Err(invalid(
+                "GitHub returned a different account for the selected login",
+            ));
+        }
+        Ok(())
+    }
     pub(crate) fn token(&self) -> io::Result<String> {
+        let output = self.run(
+            &[
+                "auth",
+                "token",
+                "--hostname",
+                &self.host,
+                "--user",
+                &self.user,
+            ],
+            4096,
+        )?;
+        let text =
+            String::from_utf8(output).map_err(|_| invalid("Invalid response from GitHub CLI"))?;
+        let text = text.trim_end_matches(['\r', '\n']);
+        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(invalid("Invalid response from GitHub CLI"));
+        }
+        Ok(text.to_owned())
+    }
+    fn run(&self, args: &[&str], limit: usize) -> io::Result<Vec<u8>> {
         self.validate()?;
         if identity(&self.path)? != self.sha256 {
             return Err(invalid(
@@ -131,14 +191,7 @@ impl GhLogin {
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .stdout(Stdio::piped())
-            .args([
-                "auth",
-                "token",
-                "--hostname",
-                &self.host,
-                "--user",
-                &self.user,
-            ]);
+            .args(args);
         for k in [
             "HOME",
             "USERPROFILE",
@@ -175,7 +228,7 @@ impl GhLogin {
         let mut child = cmd
             .spawn()
             .map_err(|_| invalid("Could not start the approved GitHub CLI"))?;
-        let output = capture(&mut child);
+        let output = capture(&mut child, limit);
         if output.is_err() {
             #[cfg(unix)]
             unsafe {
@@ -184,16 +237,10 @@ impl GhLogin {
             let _ = child.kill();
             let _ = child.wait();
         }
-        let text =
-            String::from_utf8(output?).map_err(|_| invalid("Invalid response from GitHub CLI"))?;
-        let text = text.trim_end_matches(['\r', '\n']);
-        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err(invalid("Invalid response from GitHub CLI"));
-        }
-        Ok(text.to_owned())
+        output
     }
 }
-fn capture(child: &mut Child) -> io::Result<Vec<u8>> {
+fn capture(child: &mut Child, limit: usize) -> io::Result<Vec<u8>> {
     let mut pipe = child
         .stdout
         .take()
@@ -231,7 +278,7 @@ fn capture(child: &mut Child) -> io::Result<Vec<u8>> {
                     match pipe.read(&mut buf[..n]) {
                         Ok(0) => done = true,
                         Ok(n) => {
-                            if data.len() + n > 4096 {
+                            if data.len() + n > limit {
                                 return Err(invalid("Invalid response from GitHub CLI"));
                             }
                             data.extend_from_slice(&buf[..n]);
