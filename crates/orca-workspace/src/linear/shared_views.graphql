@@ -75,10 +75,16 @@ query ProjectCatalog($first: Int!, $after: String, $summary: Boolean!) {
     nodes { id name url teams(first: 10) { nodes { id key name } } ...ProjectRow @skip(if: $summary) } pageInfo { ...PageCursor }
   }
 }
+fragment ProjectSearchDetails on ProjectSearchResult {
+  slugId color icon description content health priority priorityLabel progress scope
+  issueCountHistory completedIssueCountHistory startDate targetDate createdAt updatedAt
+  completedAt canceledAt startedAt status { id name type color } lead { ...Member }
+  members(first: 10) { nodes { ...Member } } labels(first: 20) { nodes { id name color } }
+}
 query SearchProjectCatalog($first: Int!, $after: String, $term: String!, $summary: Boolean!) {
   viewer { ...Workspace }
   projects: searchProjects(term: $term, first: $first, after: $after) {
-    nodes { id name url teams(first: 10) { nodes { id key name } } ...ProjectRow @skip(if: $summary) } pageInfo { ...PageCursor }
+    nodes { id name url teams(first: 10) { nodes { id key name } } ...ProjectSearchDetails @skip(if: $summary) } pageInfo { ...PageCursor }
   }
 }
 query ProjectDetail($id: String!) {
@@ -109,10 +115,15 @@ query DirectoryIssue($id: String!) {
     children(first: 25) { nodes { id identifier title url state { name color type } } }
   }
 }
+fragment SearchIssueRow on IssueSearchResult {
+  id identifier title branchName description url priority estimate updatedAt labelIds dueDate
+  state { name type color } team { id name key } assignee { ...Member }
+  project { id name url color } labels(first: 50) { nodes { id name } }
+}
 query SearchIssueDirectory($term: String!, $first: Int!, $agent: Boolean!) {
   viewer { ...Workspace }
   searchIssues(term: $term, first: $first) {
-    nodes { ...IssueDetailRow }
+    nodes { ...SearchIssueRow }
     totalCount @include(if: $agent)
   }
 }

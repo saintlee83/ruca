@@ -86,6 +86,8 @@ python3 packaging/smoke-backend.py target/backend/dist
 
 릴레이 디렉터의 PostgreSQL 테스트 두 개는 별도 데이터베이스가 필요합니다. Docker가 실행 중일 때 `./packaging/test-director-postgres.sh`를 실행하면 루프백 임시 포트의 PostgreSQL 17에서 두 항목을 포함한 릴레이 테스트를 수행합니다. 이 스크립트는 테스트 전용 역할과 데이터베이스 컨테이너를 만들고 완료 후 제거합니다. 릴리스 모드에서는 `./packaging/test-director-postgres.sh --release`를 사용합니다. Ubuntu x64 백엔드 CI도 같은 스크립트를 실행합니다.
 
+Linear 연동은 공식 SDK 스키마로 요청 문서 전체를 검사할 수 있습니다. Python 환경에 `graphql-core==3.2.6`을 설치하고 고정 버전의 `schema.graphql`을 받은 뒤 `python3 packaging/test-linear-schema.py /path/to/schema.graphql`을 실행합니다. 사용한 스키마의 SHA-256은 `e1320809eee99cfb76a0d12811d82b96a02381a30d7cef1845a1f92fddbd2658`입니다. [Linear 공식 스키마](https://github.com/linear/linear/blob/2ca00918e3ae699a0aa1a6b07330b433397cd201/packages/sdk/src/schema.graphql)
+
 Git·PTY·SQLite·WebSocket·TLS 통합 테스트는 임시 프로젝트와 프로필을 만듭니다. 일부 TLS 테스트는 OpenSSL CLI를 실행합니다. Linux 데스크톱과 브라우저를 격리된 X11 화면에서 확인하려면 `xvfb`, `xdotool`, `xauth`, Python 3을 설치한 뒤 다음을 실행합니다.
 
 ```sh
