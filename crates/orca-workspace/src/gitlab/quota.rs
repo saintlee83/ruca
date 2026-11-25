@@ -1,6 +1,6 @@
 //! Account-wide GitLab REST quota. Only quota headers enter the paired response or cache.
 use super::{GitLab, Value, instance, json};
-use crate::{Store, accounts::Service, api, invalid};
+use crate::{Store, accounts::Service, api};
 use reqwest::{
     Method, Url,
     blocking::Response,
