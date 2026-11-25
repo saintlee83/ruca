@@ -151,12 +151,12 @@ impl Recovery {
         })
     }
     fn folder(&self, store: &Store, create: bool) -> io::Result<Dir> {
-        let profile = crate::index::scoped::root(store.profile_dir())?;
+        let profile = crate::index::scoped::root(&crate::canonical_path(store.profile_dir())?)?;
         let root = private_child(&profile, "worktree-removals", create)?;
         private_child(&root, &self.instance.to_string(), create)
     }
     pub fn read(store: &Store, instance: Uuid) -> io::Result<Self> {
-        let profile = crate::index::scoped::root(store.profile_dir())?;
+        let profile = crate::index::scoped::root(&crate::canonical_path(store.profile_dir())?)?;
         let root = private_child(&profile, "worktree-removals", false)?;
         let dir = private_child(&root, &instance.to_string(), false)?;
         let s = crate::repo_hooks::read_single_config(&dir, "record.json", 64 * 1024)?

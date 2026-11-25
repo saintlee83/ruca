@@ -454,9 +454,13 @@ async fn paired_create_uses_an_exact_local_grant_and_an_isolated_checkout() -> R
     let sha = store.workspaces(&p, false)?[0].head.clone().unwrap();
     let link = profile.join("runtime.link");
     let mobile = profile.join("mobile.link");
+    let provided = temp.path().join("owner-repo-alias");
+    let unapproved = temp.path().join("unapproved-repo-alias");
+    std::os::unix::fs::symlink(&p.path, &provided)?;
+    std::os::unix::fs::symlink(&p.path, &unapproved)?;
     let mut host = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
     host.arg("--allow-create-worktree")
-        .arg(&p.path)
+        .arg(&provided)
         .args(["chosen", &sha]);
     let _host = start_command(
         host,
@@ -490,6 +494,13 @@ async fn paired_create_uses_an_exact_local_grant_and_an_isolated_checkout() -> R
         wrong[field] = value;
         assert!(peer.call(method, wrong).await?["error"]["code"].is_string());
     }
+    let mut alias = raw.clone();
+    alias["repo"] = serde_json::json!(&unapproved);
+    assert_eq!(
+        peer.call(method, alias.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    alias["repo"] = serde_json::json!(format!("path:{}", provided.display()));
     let created = peer.call(method, raw.clone()).await?;
     assert_eq!(created["ok"], true, "{created}");
     let result = &created["result"];
@@ -504,7 +515,7 @@ async fn paired_create_uses_an_exact_local_grant_and_an_isolated_checkout() -> R
     assert!(result["workspaceLineage"].is_object());
     fs::write(path.join("tracked.txt"), b"owner edits")?;
     assert_eq!(
-        peer.call(method, raw).await?["error"]["code"],
+        peer.call(method, alias).await?["error"]["code"],
         "worktree_exists"
     );
     assert_eq!(fs::read(path.join("tracked.txt"))?, b"owner edits");
@@ -529,9 +540,13 @@ async fn paired_rm_requires_a_clean_exact_managed_instance_and_retains_its_branc
     let w = store.create_worktree(&p, "selected", None)?;
     let pin = orca_workspace::lineage::Checkout::read(&p.path, &w.path)?;
     let instance = store.publish_caller_parent(&p, &w.path, &pin)?.instance_id;
+    let provided = temp.path().join("owner-checkout-alias");
+    let unapproved = temp.path().join("unapproved-checkout-alias");
+    std::os::unix::fs::symlink(&w.path, &provided)?;
+    std::os::unix::fs::symlink(&w.path, &unapproved)?;
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
     cmd.arg("--allow-remove-worktree")
-        .arg(&w.path)
+        .arg(&provided)
         .arg(w.head.as_ref().unwrap())
         .arg(&instance);
     let link = profile.join("runtime.link");
@@ -555,9 +570,16 @@ async fn paired_rm_requires_a_clean_exact_managed_instance_and_retains_its_branc
         wrong[field] = value;
         assert!(peer.call("worktree.rm", wrong).await?["error"]["code"].is_string());
     }
+    let mut alias = raw.clone();
+    alias["worktree"] = serde_json::json!(&unapproved);
+    assert_eq!(
+        peer.call("worktree.rm", alias.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    alias["worktree"] = serde_json::json!(format!("path:{}", provided.display()));
     fs::write(w.path.join("ignored"), b"never discard")?;
     assert_eq!(
-        peer.call("worktree.rm", raw.clone()).await?["error"]["code"],
+        peer.call("worktree.rm", alias).await?["error"]["code"],
         "worktree_remove_dirty"
     );
     assert_eq!(fs::read(w.path.join("ignored"))?, b"never discard");

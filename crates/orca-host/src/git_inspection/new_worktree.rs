@@ -44,6 +44,8 @@ pub(crate) struct Grant {
     project: Project,
     name: String,
     commit: String,
+    profile: PathBuf,
+    supplied_project: PathBuf,
     parent_dir: PathBuf,
     parent_id: Handle,
 }
@@ -91,13 +93,15 @@ impl Grant {
             name.len() <= 96 && name.is_ascii() && !name.contains('/') && valid_name(name),
             "Choose a portable single-component local branch name"
         );
-        let project = store.get(Path::new(project))?;
+        let supplied_project = std::path::absolute(project)?;
+        let project = store.get(&supplied_project)?;
+        let profile = orca_workspace::canonical_path(store.profile_dir())?;
         ensure!(
-            project.kind == orca_workspace::ProjectKind::Git
-                && !project.path.starts_with(store.profile_dir()),
+            project.kind == orca_workspace::ProjectKind::Git && !project.path.starts_with(&profile),
             "Choose the registered primary Git repository"
         );
-        let writes = BranchWrites::open(store, std::slice::from_ref(&project.path), credentials)?;
+        let writes =
+            BranchWrites::open(store, std::slice::from_ref(&supplied_project), credentials)?;
         let (pin, _, _) = writes
             .get(
                 store,
@@ -114,7 +118,7 @@ impl Grant {
             id.to_string() == *commit && repo.find_commit(id).is_ok(),
             "Choose a local commit at startup"
         );
-        let managed = orca_sessions::owner_directory(&store.profile_dir().join("worktrees"))?;
+        let managed = orca_sessions::owner_directory(&profile.join("worktrees"))?;
         let parent_dir = orca_sessions::owner_directory(
             &managed.join(
                 project
@@ -135,6 +139,8 @@ impl Grant {
             commit: commit.clone(),
             parent_dir,
             parent_id,
+            profile,
+            supplied_project,
         }))
     }
 
@@ -150,7 +156,9 @@ impl Grant {
             .remove("repo")
             .and_then(|v| v.as_str().map(str::to_owned))
             .ok_or(INVALID)?;
-        if !repo_matches(&self.project, &repo)
+        let supplied_path =
+            Path::new(repo.strip_prefix("path:").unwrap_or(&repo)) == self.supplied_project;
+        if !(repo_matches(&self.project, &repo) || supplied_path)
             || p.remove("name").as_ref().and_then(Value::as_str) != Some(&self.name)
         {
             return Err(DENIED);
@@ -234,6 +242,11 @@ impl Grant {
         let (pin, project, _) = self.writes.get(store, selector)?;
         let verify = || {
             self.writes.get(store, selector)?;
+            if orca_workspace::canonical_path(store.profile_dir()).map_err(|_| DENIED)?
+                != self.profile
+            {
+                return Err(DENIED);
+            }
             crate::files::check_root(&pin.share)?;
             pin.share.active(store)?;
             let destination = self.parent_dir.join(&self.name);
@@ -282,7 +295,7 @@ impl Grant {
         }
         let stage = tempfile::Builder::new()
             .prefix(".ruca-worktree-")
-            .tempdir_in(store.profile_dir())
+            .tempdir_in(&self.profile)
             .map_err(|_| BAD)?;
         #[cfg(unix)]
         {

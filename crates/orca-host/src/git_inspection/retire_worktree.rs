@@ -72,11 +72,11 @@ impl Grant {
         let [path, head, id] = fields else {
             anyhow::bail!("Choose one managed checkout, full HEAD and published instance UUID")
         };
-        let path = std::path::absolute(path)?;
-        guard_wsl(&path).map_err(|(_, s)| anyhow::anyhow!(s))?;
-        let path = orca_workspace::canonical_path(&path)?;
+        let supplied_path = std::path::absolute(path)?;
+        guard_wsl(&supplied_path).map_err(|(_, s)| anyhow::anyhow!(s))?;
+        let path = orca_workspace::canonical_path(&supplied_path)?;
         let uuid = uuid::Uuid::parse_str(id)?;
-        let writes = BranchWrites::open(store, std::slice::from_ref(&path), credentials)?;
+        let writes = BranchWrites::open(store, std::slice::from_ref(&supplied_path), credentials)?;
         let (pin, p, epoch) = writes
             .get(
                 store,
