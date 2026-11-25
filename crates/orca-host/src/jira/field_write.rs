@@ -213,6 +213,7 @@ impl Grant {
                 id,
                 status,
                 fields,
+                comment.is_some(),
             )
             .await?;
             if let Some(text) = comment {

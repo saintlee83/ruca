@@ -83,13 +83,20 @@ impl Grant {
         id: &str,
         status: &str,
         supplied: &Map<String, Value>,
+        has_comment: bool,
     ) -> Result<(), Fault> {
         pin_resource(&mut request, issue, "transitions")?;
         request
             .url_mut()
             .query_pairs_mut()
             .append_pair("expand", "transitions.fields");
-        available(&get(&self.client, request).await?, id, status, supplied)
+        available(
+            &get(&self.client, request).await?,
+            id,
+            status,
+            supplied,
+            has_comment,
+        )
     }
 }
 
@@ -98,6 +105,7 @@ fn available(
     id: &str,
     status: &str,
     supplied: &Map<String, Value>,
+    has_comment: bool,
 ) -> Result<(), Fault> {
     let mut found = body["transitions"]
         .as_array()
@@ -109,6 +117,24 @@ fn available(
         return Err(INVALID);
     }
     let fields = row["fields"].as_object().ok_or(UNAVAILABLE)?;
+    if has_comment && let Some(comment) = fields.get("comment") {
+        // A transition comment is an add operation on the system field.
+        let schema = &comment["schema"];
+        if !comment.is_object()
+            || !(schema.is_null() || schema.is_object())
+            || !schema["custom"].is_null()
+            || schema.get("system").is_some_and(|name| name != "comment")
+            || ["key", "id", "fieldId", "fieldKey"]
+                .iter()
+                .any(|name| comment.get(*name).is_some_and(|value| value != "comment"))
+            || comment.get("operations").is_some_and(|ops| {
+                !ops.as_array()
+                    .is_some_and(|ops| ops.iter().any(|op| op == "add"))
+            })
+        {
+            return Err(INVALID);
+        }
+    }
     if supplied.keys().any(|key| {
         fields
             .get(key)
@@ -120,6 +146,7 @@ fn available(
     if fields.iter().any(|(key, f)| {
         f["required"].as_bool() != Some(false)
             && f["hasDefaultValue"] != true
+            && !(key == "comment" && has_comment)
             && supplied.get(key).is_none_or(Value::is_null)
     }) {
         return Err((
@@ -138,7 +165,8 @@ mod tests {
     #[test]
     fn transition_must_be_available_unique_and_usable_without_extra_input() {
         let row = json!({"id":"8","to":{"id":"6"},"fields":{}});
-        let check = |rows: Value| available(&json!({"transitions":rows}), "8", "6", &Map::new());
+        let check =
+            |rows: Value| available(&json!({"transitions":rows}), "8", "6", &Map::new(), false);
         assert!(check(json!([row])).is_ok());
         assert!(check(json!([row, row])).is_err());
         assert!(check(json!([])).is_err());
@@ -162,11 +190,49 @@ mod tests {
                 &required,
                 "8",
                 "6",
-                &object(json!({"resolution":{"id":"3"}}))
+                &object(json!({"resolution":{"id":"3"}})),
+                false
             )
             .is_ok()
         );
-        assert!(available(&required, "8", "6", &object(json!({"resolution":null}))).is_err());
-        assert!(available(&required, "8", "6", &object(json!({"other":"x"}))).is_err());
+        assert!(
+            available(
+                &required,
+                "8",
+                "6",
+                &object(json!({"resolution":null})),
+                false
+            )
+            .is_err()
+        );
+        assert!(available(&required, "8", "6", &object(json!({"other":"x"})), false).is_err());
+    }
+
+    #[test]
+    fn required_system_comment_uses_the_separate_add_operation() {
+        let check = |comment: Value, submitted: bool| {
+            let transitions = json!({"transitions":[{"id":"8","to":{"id":"6"},"fields":{
+                "resolution":{"required":true,"operations":["set"]}, "comment":comment
+            }}]});
+            let supplied = serde_json::from_value(json!({"resolution":{"id":"4"}})).unwrap();
+            available(&transitions, "8", "6", &supplied, submitted)
+        };
+        let field = json!({"required":true,"schema":{"system":"comment"},"operations":["add"]});
+        assert!(check(field.clone(), true).is_ok());
+        assert_eq!(
+            check(field.clone(), false).unwrap_err().0,
+            "jira_transition_fields_required"
+        );
+        assert!(check(json!({"required":true}), true).is_ok());
+        for (key, change) in [
+            ("schema", json!({"custom":"plugin:text"})),
+            ("schema", json!({"system":"resolution"})),
+            ("key", json!("customfield_3")),
+            ("operations", json!(["set"])),
+        ] {
+            let mut other = field.clone();
+            other[key] = change;
+            assert_eq!(check(other, true).unwrap_err(), INVALID);
+        }
     }
 }
