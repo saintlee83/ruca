@@ -52,6 +52,12 @@ impl GhLoginChoices {
         {
             return Err(invalid("Registered Git project changed"));
         }
+        if c.archived
+            .get(&p.path)
+            .is_some_and(|paths| paths.contains(&p.path))
+        {
+            return Err(invalid("The selected project is archived"));
+        }
         let accounts = c
             .accounts
             .get(&Service::Github)
@@ -115,6 +121,9 @@ impl GhLoginChoices {
         guard()?;
         let want = selected.as_ref().map(|(n, _)| n);
         store.change_catalog_if(|c| {
+            // Recheck the pinned checkout at the commit boundary, while registration
+            // and profile changes are excluded by the catalog lock.
+            guard()?;
             let actual = check(c)?;
             if actual != before {
                 return Err(invalid(
