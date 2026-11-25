@@ -1,8 +1,10 @@
+mod target;
 use crate::{Project, Store, Workspace, invalid, project_index, workspaces};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::PathBuf};
+pub use target::Target;
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Metadata {
     #[serde(skip)]

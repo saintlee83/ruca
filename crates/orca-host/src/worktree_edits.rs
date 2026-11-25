@@ -28,7 +28,7 @@ impl Grants {
     pub fn open(store: &Store, paths: &[PathBuf], credentials: &[Option<&Path>]) -> Result<Self> {
         ensure!(
             paths.len() <= MAX_ROWS,
-            "Choose at most 256 worktree order grants"
+            "Choose at most 256 worktree grants"
         );
         let shares = Shares::open(store, paths)?.0;
         files::validate_edits(&shares, store, credentials)?;
@@ -38,6 +38,42 @@ impl Grants {
             grants.insert(share.id.clone(), (share, target));
         }
         Ok(Self(grants))
+    }
+    pub fn edit(&self, store: &Store, params: Value) -> Result<Value, Fault> {
+        if self.0.is_empty() {
+            return Err(DENIED);
+        }
+        let input: orca_remote::WorktreeSet =
+            serde_json::from_value(params).map_err(|_| INVALID)?;
+        if input.worktree.is_empty() {
+            return Err(INVALID);
+        }
+        let (share, target) = self
+            .0
+            .values()
+            .find(|(s, _)| s.matches(&input.worktree))
+            .ok_or(DENIED)?;
+        guard_wsl(&share.project)?;
+        guard_wsl(&share.path)?;
+        files::check_root(share)?;
+        let patch = orca_workspace::workspace_meta::Patch {
+            name: input.display_name,
+            comment: input.comment,
+            pinned: input.is_pinned,
+            unread: input.is_unread,
+            ..Default::default()
+        };
+        let (project, row, meta) = target
+            .update(store, patch)
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::InvalidInput {
+                    INVALID
+                } else {
+                    ("internal_error", "Could not update the selected checkout")
+                }
+            })?
+            .ok_or(DENIED)?;
+        Ok(json!({"worktree":crate::catalog::selected_worktree_row(&project,(row,meta))}))
     }
     pub fn persist(&self, store: &Store, params: Value) -> Result<Value, Fault> {
         if self.0.is_empty() {

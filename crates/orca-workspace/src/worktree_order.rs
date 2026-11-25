@@ -1,52 +1,13 @@
 //! Persist a desktop list's descending ranks in one catalog transaction.
-use crate::{Catalog, Project, ProjectKind, Store, invalid, lineage::Checkout};
+pub use crate::workspace_meta::Target;
+use crate::{Store, invalid};
 use std::{
     collections::BTreeSet,
     io,
-    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 pub const MAX_ROWS: usize = 256;
-
-pub struct Target {
-    project: PathBuf,
-    path: PathBuf,
-    physical: Checkout,
-    registration: String,
-}
-impl Target {
-    pub fn capture(store: &Store, project: &Project, path: &Path) -> io::Result<Self> {
-        if project.kind != ProjectKind::Git
-            || !store
-                .workspaces(project, false)?
-                .iter()
-                .any(|w| w.path == path)
-        {
-            return Err(invalid("Choose an active registered Git worktree"));
-        }
-        Ok(Self {
-            project: project.path.clone(),
-            path: path.into(),
-            physical: Checkout::read(&project.path, path)?,
-            registration: store.grant_repo_settings(project)?,
-        })
-    }
-    fn active(&self, c: &Catalog) -> bool {
-        c.projects
-            .iter()
-            .any(|p| p.kind == ProjectKind::Git && p.path == self.project)
-            && c.repo_settings
-                .get(&self.project)
-                .and_then(|p| p.sharing_registration.as_ref())
-                == Some(&self.registration)
-            && !c
-                .archived
-                .get(&self.project)
-                .is_some_and(|v| v.contains(&self.project) || v.contains(&self.path))
-            && Checkout::read(&self.project, &self.path).is_ok_and(|v| v == self.physical)
-    }
-}
 
 impl Store {
     pub fn persist_worktree_order(&self, targets: &[&Target]) -> io::Result<usize> {

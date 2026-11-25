@@ -852,3 +852,126 @@ async fn paired_sort_order_is_scoped_atomic_and_stable_across_host_restarts() ->
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn paired_worktree_set_merges_requested_annotations_without_exposing_other_checkouts()
+-> Result<()> {
+    use serde_json::json;
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    fs::create_dir(&home)?;
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-b", "main"])?;
+    git(&repo, &["commit", "--allow-empty", "-m", "seed"])?;
+    let store = Store::new(home.clone());
+    let p = store.add(&repo)?;
+    let w = store.create_worktree(&p, "chosen", None)?;
+    let private = store.create_worktree(&p, "private-parent", None)?;
+    store.set_parent(&p, &w.path, Some(&private.path))?;
+    let reg = store.publish_caller_parent(
+        &p,
+        &w.path,
+        &orca_workspace::lineage::Checkout::read(&p.path, &w.path)?,
+    )?;
+    let link = home.join("runtime");
+    let mobile = home.join("mobile");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &link,
+        Some(&mobile),
+        false,
+        &[
+            ("--edit-worktree-metadata", &w.path),
+            ("--allow-order-worktree", &private.path),
+        ],
+    )?;
+    let method = "worktree.set";
+    let id = format!("{}::{}", p.runtime_id(), w.path.display());
+    let get = json!({"worktree":format!("id:{id}")});
+    let mut peer = super::peer::Peer::open(&link).await?;
+    let phone = orca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?;
+    let mut phone = super::peer::Peer::authenticate(phone, false).await?;
+    assert_eq!(
+        phone
+            .call(method, json!({"worktree":w.path,"isPinned":true}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(method, json!({"worktree":private.path,"comment":"never"}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    let all = json!({"worktree":format!("path:{}",w.path.display()),"displayName":"Review","comment":"line one\n한글","isPinned":true,"isUnread":true});
+    let initial = peer.call(method, all.clone()).await?;
+    assert_eq!(initial["ok"], true, "{initial}");
+    assert_eq!(initial["result"]["worktree"]["id"], id);
+    assert_eq!(initial["result"]["worktree"]["instanceId"], reg.instance_id);
+    assert_eq!(initial["result"]["worktree"]["displayName"], "Review");
+    assert_eq!(initial["result"]["worktree"]["isUnread"], true);
+    assert_eq!(initial["result"]["worktree"]["comment"], "line one\n한글");
+    assert!(initial["result"]["worktree"]["parentWorktreeId"].is_null());
+    assert!(!initial.to_string().contains("private-parent"));
+    let saved = fs::read(home.join("projects.json"))?;
+    assert_eq!(peer.call(method, all).await?["result"], initial["result"]);
+    assert_eq!(saved, fs::read(home.join("projects.json"))?);
+    for (field, value) in [
+        ("sparseDirectories", json!([])),
+        ("isArchived", json!(true)),
+        ("acknowledgeAttention", json!(true)),
+        ("isPinned", json!(null)),
+        ("displayName", json!("over\nlines")),
+        ("comment", json!("x".repeat(65537))),
+    ] {
+        let mut bad = json!({"worktree":id,"isUnread":false});
+        bad[field] = value;
+        assert_eq!(
+            peer.call(method, bad).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    assert_eq!(
+        peer.call(method, get.clone()).await?["result"],
+        initial["result"]
+    );
+    let mut second = super::peer::Peer::open(&link).await?;
+    let (first, other) = tokio::join!(
+        peer.call(method, json!({"worktree":id,"comment":"second writer"})),
+        second.call(
+            method,
+            json!({"worktree":id,"displayName":"second name","isUnread":false})
+        )
+    );
+    assert_eq!(first?["ok"], true);
+    assert_eq!(other?["ok"], true);
+    let read = peer.call(method, get.clone()).await?;
+    let r = &read["result"]["worktree"];
+    assert_eq!(r["comment"], "second writer");
+    assert_eq!(r["displayName"], "second name");
+    assert_eq!(r["isPinned"], true);
+    assert_eq!(r["isUnread"], false);
+    let clear = peer
+        .call(method, json!({"worktree":id,"displayName":"","comment":""}))
+        .await?;
+    assert_eq!(clear["result"]["worktree"]["displayName"], "chosen");
+    assert_eq!(clear["result"]["worktree"]["comment"], "");
+    let owner = store.workspace_metadata(&p, &w, Patch::default())?;
+    assert_eq!(owner.parent, Some(private.path.clone()));
+    assert!(owner.name.is_none() && owner.pinned);
+    store.set_archived(&p, &w.path, true)?;
+    assert_eq!(
+        peer.call(method, get.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    store.set_archived(&p, &w.path, false)?;
+    assert_eq!(peer.call(method, get.clone()).await?["ok"], true);
+    store.remove(&p.path)?;
+    store.add(&p.path)?;
+    assert_eq!(
+        peer.call(method, get).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}

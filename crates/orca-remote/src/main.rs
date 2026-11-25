@@ -350,6 +350,8 @@ enum Action {
     ProjectSetups,
     /// Read verified links between Git checkouts explicitly shared for lineage.
     WorktreeLineageList,
+    /// Edit the explicitly shared Git checkout label, note, pinned and unread flags.
+    WorktreeSet(orca_remote::WorktreeSet),
     /// Save the approved local Git worktree IDs in first-to-last order.
     WorktreeOrder {
         #[arg(long = "id", required = true)]
@@ -2346,6 +2348,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::WorktreeResolveCallerParent(context) => {
             RuntimeRequest::WorktreeResolveCallerParent(context)
         }
+        Action::WorktreeSet(fields) => RuntimeRequest::WorktreeSet(fields),
         Action::WorktreeOrder { ids } => RuntimeRequest::WorktreeOrder(ids),
         Action::WorktreeLineageList => RuntimeRequest::WorktreeLineageList,
         Action::WorktreeRetiredNames { repo } => RuntimeRequest::RetiredWorktreeNames { repo },

@@ -1563,3 +1563,18 @@ ruca-remote --environment my-ssh repo-github-login --repo /work/project --clear
 ```
 
 이 권한은 원본 `repo.update`의 `updates.ghAccount`만 허용합니다. 해제하면 프로젝트의 명시적 로그인이 사라지고 소유자의 기본 자격 설정을 상속합니다. 다른 프로젝트, 모바일, 환경 변수 자격 또는 승인 목록 밖의 프로젝트별 계정은 이 권한으로 바꿀 수 없습니다. 유효성 확인 중 소유자가 선택이나 프로필을 바꾸면 요청을 거절합니다. 새 로그인으로 GitHub 데이터를 공유하려면 그 계정으로 데이터 권한을 다시 열어야 합니다.
+
+### Edit a selected Git checkout's annotations
+
+Start `ruca-host` with `--edit-worktree-metadata WORKTREE_PATH` for each active Git checkout an authenticated desktop can annotate. The owner can already read and edit the same fields with `ruca worktree metadata`. A paired client can use a registered worktree ID or the exact shared path.
+
+```sh
+ruca-remote --pairing-file "$LINK" worktree-set --worktree "$WORKTREE" \
+  --display-name "Review" --comment "Ready for review" --pinned true --unread false
+ruca-remote --pairing-file "$LINK" --ssh "$TARGET" worktree-set \
+  --worktree "$WORKTREE" --display-name "" --comment ""
+```
+
+Omit a field to retain it. The original `worktree.set` parameters supported here are `displayName`, `comment`, `isPinned` and `isUnread`. An empty label restores the checkout's automatic name, and an empty comment clears its note. Pinning a worktree in the sidebar is independent of naming it. Marking it read changes the unread flag only. Names are limited to 128 single-line characters and comments to 64 KiB. A request with only a selector returns the current row. Its `worktree` result includes the selected row's annotations and omits other checkouts' relationships.
+
+All fields in a request commit together. Concurrent edits to different fields merge, and the last committed write to the same field wins. Replaying unchanged values leaves the catalog untouched. An archived, replaced or re-registered checkout loses its original grant while unavailable. Fields for provider links, parent changes, physical archive, sparse checkout, activity clocks and notification acknowledgements have separate contracts and are refused by this endpoint. Plain-folder metadata uses the folder workspace API. [Orca worktree metadata handler](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/rpc/methods/workspaces/worktree-set-method.ts)

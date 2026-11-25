@@ -33,8 +33,8 @@ mod shells;
 mod ssh_targets;
 mod terminal_stream;
 mod terminals;
+mod worktree_edits;
 mod worktree_lineage;
-mod worktree_order;
 mod worktree_ps;
 use devices::{Devices, random_token};
 
@@ -210,6 +210,9 @@ struct Args {
     /// Let a paired desktop order this particular active local Git checkout.
     #[arg(long, value_name = "WORKTREE")]
     allow_order_worktree: Vec<PathBuf>,
+    /// Let a desktop edit the selected Git checkout's label, note, pinned and unread flags.
+    #[arg(long, value_name = "WORKTREE")]
+    edit_worktree_metadata: Vec<PathBuf>,
     /// Publish this active Git checkout as a possible parent for paired runtime callers.
     #[arg(long, value_name = "WORKTREE")]
     resolve_worktree_parent: Vec<PathBuf>,
@@ -630,7 +633,8 @@ struct Host {
     detected_worktrees: repo_settings::Grants,
     retired_worktrees: repo_settings::Grants,
     worktree_lineage: worktree_lineage::Grants,
-    worktree_order: worktree_order::Grants,
+    worktree_order: worktree_edits::Grants,
+    worktree_annotations: worktree_edits::Grants,
     caller_parents: worktree_lineage::Grants,
     create_worktree: Option<git_inspection::new_worktree::Grant>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -2013,6 +2017,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         params,
                     );
                 }
+                if method == "worktree.set" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.worktree_annotations.edit(&worker.store, params);
+                }
                 if method == "worktree.persistSortOrder" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3100,8 +3110,10 @@ async fn serve_host(
     )?;
     let caller_parents =
         worktree_lineage::Grants::open_caller(&store, &args.resolve_worktree_parent, credentials)?;
+    let worktree_annotations =
+        worktree_edits::Grants::open(&store, &args.edit_worktree_metadata, credentials)?;
     let worktree_order =
-        worktree_order::Grants::open(&store, &args.allow_order_worktree, credentials)?;
+        worktree_edits::Grants::open(&store, &args.allow_order_worktree, credentials)?;
     let worktree_lineage =
         worktree_lineage::Grants::open(&store, &args.share_worktree_lineage, credentials)?;
     let retired_worktrees =
@@ -3483,6 +3495,7 @@ async fn serve_host(
         retired_worktrees,
         worktree_lineage,
         worktree_order,
+        worktree_annotations,
         caller_parents,
         create_worktree,
         #[cfg(any(target_os = "macos", target_os = "linux"))]

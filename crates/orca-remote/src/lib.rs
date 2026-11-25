@@ -19,6 +19,8 @@ pub mod linear_views;
 pub mod peer_desktops;
 pub use hook_source::{HookSource, HookSourceArgs};
 mod caller_parent;
+mod worktree_set;
+pub use worktree_set::WorktreeSet;
 pub mod cleanup;
 pub use caller_parent::CallerContext;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -368,6 +370,7 @@ pub enum RuntimeRequest {
     },
     WorktreeLineageList,
     WorktreeOrder(Vec<String>),
+    WorktreeSet(WorktreeSet),
     WorktreeResolveCallerParent(CallerContext),
     PhysicalArchive {
         worktree: String,
@@ -1656,6 +1659,7 @@ impl RuntimeRequest {
                 "worktree.resolveCallerParent",
                 Some(serde_json::json!(context)),
             ),
+            Self::WorktreeSet(fields) => ("worktree.set", Some(serde_json::json!(fields))),
             Self::WorktreeOrder(ids) => (
                 "worktree.persistSortOrder",
                 Some(serde_json::json!({"orderedIds":ids,"hostIds":vec!["local";ids.len()]})),

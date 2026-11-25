@@ -64,7 +64,6 @@ pub(super) fn selected_restored_worktree(
     p: &Project,
     w: &Workspace,
 ) -> Result<Value, Fault> {
-    let repo = p.runtime_id();
     let entry = store
         .active_workspace_metadata(p)
         .map_err(|_| IO)?
@@ -72,9 +71,13 @@ pub(super) fn selected_restored_worktree(
         .find(|(row, _)| row == w)
         .ok_or(crate::shares::DENIED)?;
     // This grant does not share the rest of the project. Project only this row's annotation.
+    Ok(selected_worktree_row(p, entry))
+}
+pub(super) fn selected_worktree_row(p: &Project, entry: (Workspace, Metadata)) -> Value {
+    let repo = p.runtime_id();
     let selected = ActiveWorktrees::with_rows(vec![entry], &repo);
     let (row, meta) = &selected.rows[0];
-    Ok(selected.row(&repo, p, row, meta))
+    selected.row(&repo, p, row, meta)
 }
 
 struct ActiveWorktrees {
