@@ -265,7 +265,14 @@ mod tests {
             serde_json::from_slice(&private.read("ticket.journal/origin.json")?)?;
         let entries = manifest["entries"].as_array().unwrap();
         let slot = |path: &str| {
-            entries.iter().find(|r| r["relativePath"] == path).unwrap()["slot"]
+            entries
+                .iter()
+                .find(|r| {
+                    r["relativePath"]
+                        .as_str()
+                        .is_some_and(|p| Path::new(p) == Path::new(path))
+                })
+                .unwrap()["slot"]
                 .as_u64()
                 .unwrap()
         };
