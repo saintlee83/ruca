@@ -26,7 +26,7 @@ impl std::str::FromStr for FieldValue {
 }
 
 impl FieldValue {
-    fn data_type(&self) -> &'static str {
+    pub(super) fn data_type(&self) -> &'static str {
         match self {
             Self::Text(_) => "TEXT",
             Self::Number(_) => "NUMBER",
@@ -83,28 +83,48 @@ impl FieldEdit<'_> {
                 "The selected item and field must both belong to the selected GitHub project",
             ));
         }
-        let mut input =
-            json!({"projectId": project_id, "itemId": self.item, "fieldId": self.field});
-        let (document, result_field) = if let Some(value) = self.value {
-            if scope["field"]["dataType"] != value.data_type() {
-                return Err(invalid(
-                    "The value does not match the GitHub project field type",
-                ));
-            }
-            input["value"] = serde_json::to_value(value)?;
-            (SET, "updateProjectV2ItemFieldValue")
-        } else {
-            (CLEAR, "clearProjectV2ItemFieldValue")
-        };
-        let data = graph_operation(base, document, None, json!({"input":input}), token)?;
-        let item = &data[result_field]["projectV2Item"];
-        if item["id"] != self.item || &item["project"]["id"] != project_id {
+        if let Some(value) = self.value
+            && scope["field"]["dataType"] != value.data_type()
+        {
             return Err(invalid(
-                "GitHub returned a different or missing updated item",
+                "The value does not match the GitHub project field type",
             ));
         }
-        Ok(item.clone())
+        mutate(
+            base,
+            token,
+            project_id.as_str().expect("validated project ID"),
+            self.item,
+            self.field,
+            self.value,
+        )
     }
+}
+
+pub(super) fn mutate(
+    base: &str,
+    token: Option<&str>,
+    project: &str,
+    item_id: &str,
+    field: &str,
+    value: Option<&FieldValue>,
+) -> io::Result<Value> {
+    let mut input = json!({"projectId":project,"itemId":item_id,"fieldId":field});
+    let (document, result_field) = match value {
+        Some(value) => {
+            input["value"] = serde_json::to_value(value)?;
+            (SET, "updateProjectV2ItemFieldValue")
+        }
+        None => (CLEAR, "clearProjectV2ItemFieldValue"),
+    };
+    let data = graph_operation(base, document, None, json!({"input":input}), token)?;
+    let item = &data[result_field]["projectV2Item"];
+    if item["id"] != item_id || item["project"]["id"] != project {
+        return Err(invalid(
+            "GitHub returned a different or missing updated item",
+        ));
+    }
+    Ok(item.clone())
 }
 
 const SCOPE: &str = "query ProjectFieldTarget($owner:String!,$number:Int!,$item:ID!,$field:ID!){

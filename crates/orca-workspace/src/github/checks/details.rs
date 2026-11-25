@@ -627,6 +627,30 @@ impl RuntimeBinding {
             crate::github::projects::views::pin(api.base, api.token, request)
         })
     }
+    pub fn project_field_identity(
+        &self,
+        request: &crate::github::projects::views::Request,
+    ) -> io::Result<crate::github::projects::views::Identity> {
+        self.with_api(None, |api| {
+            crate::github::projects::views::fields::pin(api.base, api.token, request)
+        })
+    }
+    pub fn edit_project_field(
+        &self,
+        request: &crate::github::projects::views::Request,
+        identity: &crate::github::projects::views::Identity,
+        item: &str,
+        field: &str,
+        value: Option<&crate::github::projects::FieldValue>,
+        active: impl Fn() -> bool,
+    ) -> io::Result<Value> {
+        use crate::github::projects::views::fields::Edit;
+        self.with_api(None, |api| {
+            Edit { item, field, value }.apply(api.base, api.token, request, identity, || {
+                self.verify_project_account(api.token, active())
+            })
+        })
+    }
     pub fn project_view_read(
         &self,
         request: &crate::github::projects::views::Request,

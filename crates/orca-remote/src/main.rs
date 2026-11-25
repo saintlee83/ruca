@@ -1074,6 +1074,16 @@ enum Action {
         #[arg(long)]
         host: Option<String>,
     },
+    /// Set one existing item field in a separately approved GitHub Project.
+    GithubProjectUpdateItemField {
+        #[command(flatten)]
+        cell: orca_remote::GithubProjectCell,
+        /// Typed field value, e.g. '{"kind":"text","text":"Ready"}'.
+        #[arg(long)]
+        value: serde_json::Value,
+    },
+    /// Clear one existing item field in a separately approved GitHub Project.
+    GithubProjectClearItemField(orca_remote::GithubProjectCell),
     /// Read the configured fields and ordered items from one separately approved project.
     GithubProjectTable(orca_remote::GithubProjectTable),
     /// List every view of an explicitly shared GitHub Project v2.
@@ -3042,6 +3052,13 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::GithubProjectsAccessible { host } => {
             RuntimeRequest::GithubProjectsAccessible { host }
+        }
+        Action::GithubProjectUpdateItemField { cell, value } => RuntimeRequest::GithubProjectCell {
+            cell,
+            value: Some(value),
+        },
+        Action::GithubProjectClearItemField(cell) => {
+            RuntimeRequest::GithubProjectCell { cell, value: None }
         }
         Action::GithubProjectTable(p) => RuntimeRequest::GithubProjectTable(p),
         Action::GithubProjectViews(p) => RuntimeRequest::GithubProjectViews(p),

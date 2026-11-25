@@ -1,0 +1,29 @@
+query RucaProjectCell($owner:String!, $number:Int!, $item:ID!, $field:ID!, $read:Boolean!, $after:String) {
+  viewer { id }
+  repositoryOwner(login:$owner) {
+    __typename id login
+    ... on ProjectV2Owner { projectV2(number:$number) { id number viewerCanUpdate } }
+  }
+  field:node(id:$field) {
+    ... on ProjectV2FieldCommon { id dataType project { id } }
+    ... on ProjectV2SingleSelectField { options { id } }
+    ... on ProjectV2IterationField { configuration { iterations { id } completedIterations { id } } }
+  }
+  item:node(id:$item) {
+    ... on ProjectV2Item {
+      id project { id } updatedAt
+      fieldValues(first:100,after:$after) @include(if:$read) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          __typename
+          ... on ProjectV2ItemFieldValueCommon { field { ... on ProjectV2FieldCommon { id } } }
+          ... on ProjectV2ItemFieldTextValue { text }
+          ... on ProjectV2ItemFieldNumberValue { number }
+          ... on ProjectV2ItemFieldDateValue { date }
+          ... on ProjectV2ItemFieldSingleSelectValue { optionId }
+          ... on ProjectV2ItemFieldIterationValue { iterationId }
+        }
+      }
+    }
+  }
+}

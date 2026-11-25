@@ -137,6 +137,19 @@ pub struct AgentScope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_host_id: Option<String>,
 }
+#[derive(clap::Args, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubProjectCell {
+    #[arg(long)]
+    pub project_id: String,
+    #[arg(long)]
+    pub item_id: String,
+    #[arg(long)]
+    pub field_id: String,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+}
 /// Read the ordered summaries of one user or organization project.
 #[derive(clap::Args, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -763,6 +776,10 @@ pub enum RuntimeRequest {
     },
     GithubProjectViews(GithubProjectViews),
     GithubProjectTable(GithubProjectTable),
+    GithubProjectCell {
+        cell: GithubProjectCell,
+        value: Option<Value>,
+    },
     GithubProjectsAccessible {
         host: Option<String>,
     },
@@ -1469,6 +1486,7 @@ impl RuntimeRequest {
                 | Self::GitlabCreateIssue { .. }
                 | Self::GithubProjectViews(_)
                 | Self::GithubProjectTable(_)
+                | Self::GithubProjectCell { .. }
                 | Self::GithubProjectsAccessible { .. }
                 | Self::GithubProjectResolveRef(_)
                 | Self::GithubUpdateIssueType { .. }
@@ -2114,6 +2132,16 @@ impl RuntimeRequest {
                     params["host"] = h.into();
                 }
                 ("github.project.listAccessible", Some(params))
+            }
+            Self::GithubProjectCell { cell, value } => {
+                let mut p =
+                    serde_json::to_value(cell).expect("serializable project field selector");
+                if let Some(value) = value {
+                    p["value"] = value;
+                    ("github.project.updateItemField", Some(p))
+                } else {
+                    ("github.project.clearItemField", Some(p))
+                }
             }
             Self::GithubProjectTable(mut p) => {
                 // Older hosts ignore empty optional strings. A single space explicitly requests a filter with no terms.

@@ -111,7 +111,7 @@ fn error(kind: &str, reason: Option<&str>, message: &str) -> Value {
     }
     json!({"ok":false,"error":e})
 }
-fn next(connection: &Value, seen: &mut BTreeSet<String>) -> io::Result<Option<String>> {
+pub(super) fn next(connection: &Value, seen: &mut BTreeSet<String>) -> io::Result<Option<String>> {
     match connection["pageInfo"]["hasNextPage"].as_bool() {
         Some(false) => Ok(None),
         Some(true) => {
@@ -127,7 +127,7 @@ fn next(connection: &Value, seen: &mut BTreeSet<String>) -> io::Result<Option<St
         None => Err(drift("Incomplete GitHub pagination")),
     }
 }
-fn nodes(connection: &Value, limit: usize) -> io::Result<&Vec<Value>> {
+pub(super) fn nodes(connection: &Value, limit: usize) -> io::Result<&Vec<Value>> {
     connection["nodes"]
         .as_array()
         .filter(|a| a.len() <= limit)

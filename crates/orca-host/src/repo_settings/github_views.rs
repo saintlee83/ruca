@@ -43,6 +43,21 @@ impl Projects {
         values: &[PathBuf],
         credentials: &[Option<&Path>],
     ) -> Result<Self> {
+        Self::open_grants(store, values, credentials, false).await
+    }
+    pub async fn for_edits(
+        store: &Store,
+        values: &[PathBuf],
+        credentials: &[Option<&Path>],
+    ) -> Result<Self> {
+        Self::open_grants(store, values, credentials, true).await
+    }
+    async fn open_grants(
+        store: &Store,
+        values: &[PathBuf],
+        credentials: &[Option<&Path>],
+        edit: bool,
+    ) -> Result<Self> {
         ensure!(
             values.len().is_multiple_of(4) && values.len() <= 4 * 64,
             "Choose at most 64 individual GitHub Projects"
@@ -76,7 +91,15 @@ impl Projects {
                     !out.iter().any(|a: &Approved| key.matches(&a.key)),
                     "Choose a single account and checkout for each shared GitHub Project"
                 );
-                let identity = pin.project_view_identity(&key)?;
+                let identity = if edit {
+                    ensure!(
+                        pin.has_project_account(),
+                        "Select a named GitHub account before approving field edits"
+                    );
+                    pin.project_field_identity(&key)?
+                } else {
+                    pin.project_view_identity(&key)?
+                };
                 ensure!(
                     binding(&checkout, &store).is_ok_and(|active| active == pin),
                     "The selected GitHub checkout or account changed during approval"
@@ -86,12 +109,71 @@ impl Projects {
                     binding: pin,
                     key,
                     identity,
-                    slots: tokio::sync::Semaphore::new(2),
+                    slots: tokio::sync::Semaphore::new(if edit { 1 } else { 2 }),
                 });
             }
             Ok(Self(out))
         })
         .await?
+    }
+    pub fn edit(&self, store: &Store, method: &str, mut params: Value) -> Result<Value, Fault> {
+        if !self.enabled() {
+            return Err(DENIED);
+        }
+        let value = if method == "github.project.updateItemField" {
+            let raw = params
+                .as_object_mut()
+                .and_then(|m| m.remove("value"))
+                .ok_or(INVALID)?;
+            let typed =
+                serde_json::from_value::<views::fields::MutationValue>(raw).map_err(|_| INVALID)?;
+            match typed.checked() {
+                Ok(v) => Some(v),
+                Err(e) => return Ok(views::failure(e)),
+            }
+        } else {
+            None
+        };
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Cell {
+            project_id: String,
+            item_id: String,
+            field_id: String,
+            host: Option<String>,
+        }
+        let p: Cell = serde_json::from_value(params).map_err(|_| INVALID)?;
+        let mut grants = self.0.iter().filter(|g| {
+            g.identity.project_id() == p.project_id
+                && p.host
+                    .as_deref()
+                    .filter(|h| !h.is_empty())
+                    .is_none_or(|host| g.binding.matches_host(host))
+        });
+        let g = grants.next().ok_or(DENIED)?;
+        if grants.next().is_some() {
+            return Err(DENIED);
+        }
+        let _slot = g
+            .slots
+            .try_acquire()
+            .map_err(|_| ("github_busy", "The selected GitHub Project is busy"))?;
+        let active = || binding(&g.checkout, store).is_ok_and(|now| now == g.binding);
+        if !active() {
+            return Err(DENIED);
+        }
+        let result = g.binding.edit_project_field(
+            &g.key,
+            &g.identity,
+            &p.item_id,
+            &p.field_id,
+            value.as_ref(),
+            active,
+        );
+        if !active() {
+            return Err(DENIED);
+        }
+        Ok(result.unwrap_or_else(views::failure))
     }
     pub fn query(&self, store: &Store, method: &str, params: Value) -> Result<Value, Fault> {
         if !self.enabled() {

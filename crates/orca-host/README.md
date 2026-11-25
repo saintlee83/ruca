@@ -1309,6 +1309,20 @@ ruca --json pr --worktree /projects/example project view-table --owner Acme --ow
 
 `github.project.viewTable` takes `{owner,ownerType,projectNumber,host?,viewId?,viewNumber?,viewName?,queryOverride?}` and returns `{ok:true,data:{project,selectedView,rows,totalCount,parentFieldDropped}}`. The CLI's explicit empty filter override clears the saved filter for that read. Existing RPC clients sending an empty optional string retain the saved filter. A single space expresses the explicit unfiltered request on the wire. On each view page an ID outranks a number and a name. With no selector, the default is the first table, followed by the first roadmap and then the first board. The API returns up to 500 items in GitHub position order, across pages. Larger views report `too_large` and the provider's count. An unfamiliar layout reports `unsupported_layout` with a count when available. Item access includes available field values, assignees, labels, issue types, linked pull requests and hierarchy. Restricted rows carry a placeholder. GitHub Enterprise Server 3.19 supports unfiltered items. A nonempty saved or explicit filter requires a server version exposing the GraphQL `ProjectV2.items(query:)` argument. Use an explicit empty override to request all items on such a server. Queries on older versions can omit unavailable vertical groups, parent links, sub-issue summaries or linked PRs. Changes to page cursors, the selected account, project identity or item count during retrieval can require a fresh read.
 
+### Edit project item fields
+
+Approve a primary checkout, its selected named GitHub account, the project owner and the project number. A desktop peer with this grant can set or clear writable fields on any item in that project, including items from other repositories. The grant is independent of table reads, view summaries, account discovery and issue-type edits.
+
+```sh
+ruca-host --listen 127.0.0.1:8414 --pairing-file /private/host.link --edit-github-project-fields /projects/example organization Acme 7
+ruca-remote --environment build github-project-update-item-field --project-id PVT_7 --item-id PVTI_2 --field-id PVTF_3 --value '{"kind":"number","number":3.5}'
+ruca-remote --environment build github-project-clear-item-field --project-id PVT_7 --item-id PVTI_2 --field-id PVTF_3
+```
+
+`github.project.updateItemField` takes `{projectId,itemId,fieldId,host?,value}`. Pass a typed value as `{"kind":"text","text":"Ready"}`, `{"kind":"number","number":3.5}`, `{"kind":"date","date":"2026-11-25"}`, `{"kind":"single-select","optionId":"OPTION"}` or `{"kind":"iteration","iterationId":"ITERATION"}`. Clearing uses the same selectors with `github.project.clearItemField`. Both return `{ok:true}` on success. Use `--host` to disambiguate an opaque project ID present on two instances. The existing owner commands remain `ruca pr --worktree CHECKOUT project set-field NUMBER ITEM FIELD --value '{"number":3.5}'` and `clear-field NUMBER ITEM FIELD`.
+
+Before changing a field, the host verifies the approved viewer and project, current write permission, item and field membership, field type, and any selected option or iteration. It reads up to 1,000 current field values and checks the item’s update time across pages. A value already in the requested state succeeds without a write. After a successful or interrupted write the host checks the resulting cell. A failed confirmation requires a fresh read before another edit. A GitHub actor can still change the value between the host's final read and the mutation because the API accepts no prior-value or revision precondition. One paired edit runs at a time per approved project in each host process. [GitHub Projects mutations](https://docs.github.com/en/graphql/reference/mutations#updateprojectv2itemfieldvalue)
+
 ## Share GitHub issue types
 
 Start the paired host with `--share-github-issue-types /projects/example` for each registered primary Git checkout. The approved direct origin must match the GitHub instance selected for its account. Runtime credentials can use the repository slug to list up to 50 visible types through a direct or saved SSH environment.

@@ -1,4 +1,5 @@
 //! Project reference resolution and ordered view summaries for one selected instance and project.
+pub mod fields;
 mod request;
 pub mod table;
 #[cfg(test)]
@@ -24,6 +25,12 @@ pub struct Identity {
     viewer: String,
     owner: String,
     project: String,
+}
+
+impl Identity {
+    pub fn project_id(&self) -> &str {
+        &self.project
+    }
 }
 
 fn missing(reason: &'static str) -> io::Error {

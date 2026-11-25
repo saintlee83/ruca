@@ -5,6 +5,7 @@ use super::super::{
     invalid,
     manage::{graph_data, graph_operation, graph_response, node_id},
 };
+pub(in crate::github) use paired::ambiguous;
 pub use paired::{Authority, runtime_failure};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, io, path::Path};

@@ -304,6 +304,9 @@ struct Args {
     /// Share the selected named account's visible personal and organization GitHub project titles and links.
     #[arg(long, value_name = "CHECKOUT")]
     share_github_project_discovery: Vec<PathBuf>,
+    /// Allow desktop peers to change item fields in one named GitHub Project.
+    #[arg(long,num_args=4,value_names=["CHECKOUT","OWNER_TYPE","OWNER","PROJECT_NUMBER"])]
+    edit_github_project_fields: Vec<PathBuf>,
     /// Read item rows and configuration from one named GitHub Project, including content across repositories.
     #[arg(long, num_args=4, value_names=["CHECKOUT","OWNER_TYPE","OWNER","PROJECT_NUMBER"])]
     share_github_project_table: Vec<PathBuf>,
@@ -718,6 +721,7 @@ struct Host {
     github_type_edits: repo_settings::github::CheckGrants,
     github_project_views: repo_settings::github_views::Projects,
     github_project_tables: repo_settings::github_views::Projects,
+    github_project_field_edits: repo_settings::github_views::Projects,
     github_project_discovery: repo_settings::github_discovery::Accounts,
     github_field_options: repo_settings::github::CheckGrants,
     github_merge_queue: repo_settings::github::CheckGrants,
@@ -1896,6 +1900,17 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.github_project_discovery.query(&worker.store, params);
                 }
+                if matches!(
+                    method.as_str(),
+                    "github.project.updateItemField" | "github.project.clearItemField"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .github_project_field_edits
+                        .edit(&worker.store, &method, params);
+                }
                 if method == "github.project.viewTable" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3054,6 +3069,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("github.project.listAccessible.v1"));
                     }
+                    if worker.github_project_field_edits.enabled()
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!("github.project.updateItemField.v1"),
+                            json!("github.project.clearItemField.v1"),
+                        ]);
+                    }
                     if worker.github_project_tables.enabled() && result["deviceScope"] == "runtime"
                     {
                         result["capabilities"]
@@ -3798,6 +3821,12 @@ async fn serve_with_token(
         credentials,
     )
     .await?;
+    let github_project_field_edits = repo_settings::github_views::Projects::for_edits(
+        &store,
+        &args.edit_github_project_fields,
+        credentials,
+    )
+    .await?;
     let github_project_tables = repo_settings::github_views::Projects::open(
         &store,
         &args.share_github_project_table,
@@ -4171,6 +4200,7 @@ async fn serve_with_token(
         github_type_edits,
         github_project_views,
         github_project_tables,
+        github_project_field_edits,
         github_project_discovery,
         gitlab_items,
         gitlab_quota,

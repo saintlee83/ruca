@@ -83,7 +83,7 @@ fn http_status(error: &io::Error) -> Option<u16> {
         .map(|status| status.0)
 }
 
-pub(super) fn ambiguous(error: &io::Error) -> bool {
+pub(in crate::github) fn ambiguous(error: &io::Error) -> bool {
     if let Some(status) = http_status(error) {
         return status >= 500;
     }
