@@ -56,6 +56,15 @@ async fn destination_preflight_pins_parent_and_preserves_original_conflict_shape
             "invalid_params"
         );
     }
+    let long = "n".repeat(251);
+    fs::write(parent.join(&long), b"occupied")?;
+    let mut long_req = req.clone();
+    long_req["folderName"] = json!(long);
+    let long_check = conn.call(rpc, long_req).await?;
+    assert_eq!(
+        long_check["result"]["target"]["suggestedFolderName"],
+        format!("{long}-2")
+    );
     let child = parent.join("tools");
     let store = Store::new(owner.path().to_owned());
     fs::create_dir(&child)?;

@@ -208,11 +208,18 @@ impl Grants {
         let remote = Remote::parse(&req.url).ok_or(INVALID)?;
         let names = CloneTargetNames::new(Path::new(&remote.path), req.folder_name.as_deref())
             .map_err(|_| INVALID)?;
+        let public_name = |name: &str| {
+            name.len() <= 255 && !name.starts_with('.') && files::valid_edit_name(name)
+        };
+        if !public_name(names.folder_name()) {
+            return Err(INVALID);
+        }
         let check = store
             .with_clone_catalog(|projects| {
                 names.check(|name| {
-                    if name.len() > 255 || name.starts_with('.') || !files::valid_edit_name(name) {
-                        return Err(io::ErrorKind::InvalidInput.into());
+                    if !public_name(name) {
+                        // This suggested suffix cannot be published. Try the next candidate.
+                        return Ok(Some("invalid-name"));
                     }
                     let candidate = scope.path.join(name);
                     let registered = projects
@@ -251,13 +258,7 @@ impl Grants {
                     Ok((!free).then_some(conflict))
                 })
             })
-            .map_err(|e| {
-                if e.kind() == io::ErrorKind::InvalidInput {
-                    INVALID
-                } else {
-                    DENIED
-                }
-            })?;
+            .map_err(|_| DENIED)?;
         scope.root.checked_root()?;
         Ok(json!({"target":check}))
     }

@@ -57,6 +57,10 @@ impl CloneTargetNames {
             owner,
         })
     }
+    pub fn folder_name(&self) -> &str {
+        &self.folder_name
+    }
+
     pub fn check<E>(
         self,
         mut reason: impl FnMut(&str) -> Result<Option<&'static str>, E>,
