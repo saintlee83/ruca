@@ -639,3 +639,21 @@ GitLab의 원본 형식 카드와 상세는 `ruca gitlab --worktree /checkout wo
 GitHub Enterprise Server 또는 자체 호스팅 GitLab을 선택한 저장소에서도 현재 체크아웃의 `ruca review create`를 사용할 수 있습니다. 등록된 계정의 호스트와 origin이 일치해야 하며 양쪽의 게시된 Git 커밋을 확인합니다. 공개 GitHub.com·GitLab.com의 기존 소유자 생성 명령은 기존 JSON 형식을 유지합니다.
 
 소유자 또는 페어링에서 `work-item by-path`로 카드를 성공적으로 열면 `ruca gitlab recent-projects`에서 최근 프로젝트 10곳을 확인할 수 있습니다. 같은 호스트·경로는 맨 앞으로 이동하며 누락된 카드나 거부된 요청은 기록하지 않습니다.
+
+### Physically archive and restore a managed Git checkout
+
+On macOS and Linux, the owner can reclaim the working files of a clean managed checkout. Select its registered primary repository, original checkout path and full reviewed commit.
+
+```sh
+ruca worktree preview-removal --worktree "$WORKTREE"
+ruca --json worktree archive-checkout --repo "$REPO" --worktree "$WORKTREE" --expect-head "$HEAD"
+ruca --json worktree list --repo "$REPO" --archived
+ruca --json worktree archive-status --repo "$REPO" --worktree "$WORKTREE"
+ruca --json worktree restore-checkout --repo "$REPO" --worktree "$WORKTREE"
+```
+
+The branch, workspace path, annotations and references remain recorded. Restoration uses the current tip of the preserved local branch and keeps another occupant of the original path intact. A branch checked out elsewhere must be released before restoration. The recreated checkout gets a fresh physical instance ID, and its previously recorded relationship to an unchanged parent is kept. The simpler `worktree archive` and `worktree restore` commands control list visibility while retaining the entire on-disk working tree.
+
+A live terminal, pinned or locked checkout, nested project, dependent child, modified index, untracked or ignored files prevent physical archive. These commands support regular local Git checkouts. Sparse worktrees, submodules, tracked symbolic links, external filters and partial clones require owner attention. As with an ordinary Git checkout, empty untracked directories have no representation in the branch. Archive and restore disable Git hooks and run no project setup or teardown scripts.
+
+A durable archive record precedes reclamation. Ruca moves the approved directory to a private location and asks Git to remove that checkout without force. Restore stages the kept branch privately and publishes its directory to the original unused name. After an interrupted command, `archive-status` reports the phase and both private paths. Re-run the interrupted command after resolving any reported path or branch conflict. A replacement file or directory at the original path is preserved. This owner workflow requires local access to the profile. Automatic policy and paired archive RPCs are separate integrations. [Orca physical checkout archive and restore](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/workspaces/archive/runtime-workspace-archive.ts)

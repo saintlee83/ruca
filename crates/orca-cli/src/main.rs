@@ -488,6 +488,32 @@ enum Worktree {
         #[arg(long)]
         nested: bool,
     },
+    /// Physically reclaim the selected clean managed checkout and keep its branch and records.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    ArchiveCheckout {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long)]
+        worktree: PathBuf,
+        #[arg(long)]
+        expect_head: String,
+    },
+    /// Show one physical checkout archive, including the exact paths of an interrupted operation.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    ArchiveStatus {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long)]
+        worktree: PathBuf,
+    },
+    /// Recreate a physically archived checkout at its original path from the preserved local branch.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    RestoreCheckout {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long)]
+        worktree: PathBuf,
+    },
     /// Remove a clean linked checkout with the exact reviewed HEAD, retaining its Git branch.
     Remove {
         #[arg(long)]
@@ -1348,6 +1374,50 @@ fn run(cli: Cli) -> io::Result<i32> {
                 [serde_json::to_string_pretty(&plan)?],
             )?;
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Command::Worktree(Worktree::ArchiveCheckout {
+            repo,
+            worktree,
+            expect_head,
+        }) => {
+            let p = store.get(&repo)?;
+            let abs = std::path::absolute(&worktree)?;
+            let path = orca_workspace::canonical_path(
+                abs.parent()
+                    .ok_or_else(|| io::Error::other("Expected a managed checkout parent"))?,
+            )?
+            .join(
+                abs.file_name()
+                    .ok_or_else(|| io::Error::other("Expected a checkout name"))?,
+            );
+            let session_store = orca_sessions::Store::at(store.profile_dir())?;
+            let w = session_store.with_starts_paused(|| {
+                if orca_sessions::activity::checkout_busy(store.profile_dir(), &path)? {
+                    return Err(io::Error::other(
+                        "Checkout has an active or unresolved terminal",
+                    ));
+                }
+                store.archive_checkout(&p, &path, &expect_head)
+            })?;
+            let result = json!({"worktreeId": format!("{}::{}",p.runtime_id(),w.path.display()),"path":w.path,"branch":w.branch});
+            print(cli.json, "archive", &result, [w.path.display()])?;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Command::Worktree(Worktree::ArchiveStatus { repo, worktree }) => {
+            let status = store.checkout_archive_status(&store.get(&repo)?, &worktree)?;
+            print(
+                cli.json,
+                "archive",
+                &status,
+                [serde_json::to_string_pretty(&status)?],
+            )?;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Command::Worktree(Worktree::RestoreCheckout { repo, worktree }) => {
+            let p = store.get(&repo)?;
+            let w = store.restore_checkout(&p, &worktree)?;
+            print(cli.json, "worktree", &w, [w.path.display()])?;
+        }
         Command::Worktree(Worktree::Remove {
             worktree,
             expect_head,
@@ -1396,6 +1466,12 @@ fn run(cli: Cli) -> io::Result<i32> {
         }
         Command::Worktree(action) => {
             let workspace = match action {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                Worktree::ArchiveCheckout { .. }
+                | Worktree::ArchiveStatus { .. }
+                | Worktree::RestoreCheckout { .. } => {
+                    unreachable!()
+                }
                 Worktree::RetiredNames { repo } => {
                     let project = repo_at(&store, &repo)?;
                     let remembered =

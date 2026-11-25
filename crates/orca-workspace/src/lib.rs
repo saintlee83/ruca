@@ -91,6 +91,8 @@ pub struct Store {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Catalog {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    checkout_archives: lineage::archive::Records,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     gitlab_recent_projects: Vec<gitlab::selected_item::RecentProject>,
     #[serde(
@@ -155,6 +157,7 @@ impl Catalog {
         self.folder_ids.remove(&project.path);
         self.folder_creations.remove(&project.path);
         self.archived.remove(&project.path);
+        self.checkout_archives.remove(&project.path);
         self.repo_settings.remove(&project.path);
         self.references.remove(&project.path);
         self.metadata.remove(&project.path);
@@ -513,6 +516,9 @@ impl Store {
     ) -> io::Result<(Vec<Workspace>, Vec<Workspace>)> {
         let hidden = catalog.archived.get(&project.path);
         let mut rows = workspaces(project)?;
+        if !catalog.checkout_archives.is_empty() {
+            lineage::archive::Record::adjust_rows(&catalog.checkout_archives, project, &mut rows);
+        }
         if let Some(entries) = catalog.metadata.get(&project.path) {
             rows.sort_by_key(|w| {
                 entries

@@ -1,3 +1,4 @@
+pub mod archive;
 mod records;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod recovery;
@@ -273,6 +274,9 @@ impl Store {
         })
     }
     fn forget_removed(c: &mut Catalog, p: &Project, path: &Path) {
+        if let Some(entries) = c.checkout_archives.get_mut(&p.path) {
+            entries.remove(path);
+        }
         if let Some(entries) = c.metadata.get_mut(&p.path) {
             entries.remove(path);
         }

@@ -8,13 +8,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 #[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
-struct FileId {
+pub(super) struct FileId {
     dev: u64,
     ino: u64,
     born: Duration,
 }
 impl FileId {
-    fn from(m: Metadata) -> io::Result<Self> {
+    pub(super) fn from(m: Metadata) -> io::Result<Self> {
         let born = m
             .created()?
             .into_std()
@@ -136,6 +136,22 @@ pub(crate) struct Registry {
 }
 
 impl Registry {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn restore_node(&mut self, path: &Path, original: &Checkout, restored: Checkout) {
+        let Some(node) = self.nodes.get(path) else {
+            return;
+        };
+        if &node.checkout != original {
+            return;
+        }
+        let previous = node.id.clone();
+        let next = self.bind(path, restored);
+        if let Some(edge) = self.edges.get_mut(path)
+            && edge.child_id == previous
+        {
+            edge.child_id = next;
+        }
+    }
     fn bind(&mut self, path: &Path, checkout: Checkout) -> String {
         if let Some(existing) = self.nodes.get(path)
             && existing.checkout == checkout
