@@ -668,6 +668,8 @@ ruca account select github --default --repo /work/registered-project
 
 선택할 때 체크아웃의 `origin`과 지정한 GitHub CLI의 계정을 확인합니다. 이후 해당 프로젝트의 GitHub 데이터 명령과 이미 승인한 페어링 조회는 지정한 호스트의 해당 로그인으로 실행합니다. 호스트가 기존 계정으로 페어링 조회 권한을 열었다면 새 계정을 다시 승인해야 합니다. 계정 이름, 호스트와 실행 파일 경로·지문만 Ruca에 저장됩니다. GitHub CLI가 교체되었거나 로그인이 만료되면 같은 계정을 다시 확인해 등록할 수 있습니다. `--token-env`로 설정한 기존 계정과 프로젝트별 선택을 함께 사용할 수 있습니다.
 
+Ruca는 새 토큰을 사용하기 전에 지정한 GitHub 호스트의 `/user`에서 로그인과 숫자 사용자 ID를 확인합니다. 토큰이 교체되면 이 확인을 다시 수행합니다. 한 프로세스는 호스트·로그인·토큰의 동일한 조합에 대한 성공 확인을 최대 5분, 128개까지 메모리에 보관합니다. 메모리 확인 목록에는 토큰의 해시만 들어갑니다. 프로젝트에서 계정을 명시적으로 선택할 때는 서버에 다시 확인합니다.
+
 Use `ruca --json worktree reorder --worktree "$FIRST" --worktree "$SECOND"` to save a first-to-last list of active local Git worktrees. The returned count is zero when all saved ranks already fit the request. Reapply `worktree metadata --worktree "$FIRST" --order NUMBER` to give a row an explicit ascending manual order. [Paired order and rank rules](../orca-host/README.md#save-worktree-display-order)
 
 ### Jira Data Center
