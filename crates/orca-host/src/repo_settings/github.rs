@@ -140,7 +140,7 @@ impl CheckGrants {
                     .update_issue_type(authority, number, kind, || {
                         binding(grant, store).is_ok_and(|now| now == *pin)
                     })
-                    .unwrap_or_else(issue_type_failure))
+                    .unwrap_or_else(orca_workspace::github::projects::issue_types::runtime_failure))
             }
             "github.project.listIssueTypesBySlug" => pin.issue_types().map_err(|_| {
                 (
@@ -343,26 +343,4 @@ impl CheckGrants {
         }
         Ok(response)
     }
-}
-
-fn issue_type_failure(error: std::io::Error) -> Value {
-    use std::io::ErrorKind;
-    let problem = match error.kind() {
-        ErrorKind::NotFound => {
-            serde_json::json!({"type":"not_found", "reason":"issue_not_found", "message":"Issue not found."})
-        }
-        ErrorKind::PermissionDenied => {
-            serde_json::json!({"type":"scope_missing", "message":"GitHub did not authorize this issue type change for the selected account."})
-        }
-        ErrorKind::InvalidInput => {
-            serde_json::json!({"type":"validation_error", "reason":"request_invalid", "message":"Could not verify the issue or its type. Refresh before editing."})
-        }
-        _ if error.to_string() == "GitHub rate-limited the selected account" => {
-            serde_json::json!({"type":"rate_limited", "message":"GitHub rate-limited the selected account."})
-        }
-        _ => {
-            serde_json::json!({"type":"network_error", "reason":"request_failed", "message":"Could not confirm the issue type change. Refresh before retrying."})
-        }
-    };
-    serde_json::json!({"ok":false,"error":problem})
 }

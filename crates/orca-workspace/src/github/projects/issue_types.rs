@@ -5,7 +5,7 @@ use super::super::{
     invalid,
     manage::{graph_data, graph_operation, graph_response, node_id},
 };
-pub use paired::Authority;
+pub use paired::{Authority, runtime_failure};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, io, path::Path};
 
@@ -259,10 +259,7 @@ pub(crate) fn update_shared(
         Err(e) => {
             // A disconnected state-changing request can have landed. Re-read once, without retrying the mutation.
             if let Some(grant) = authority
-                && !matches!(
-                    e.kind(),
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
-                )
+                && paired::ambiguous(&e)
                 && state(grant)?.as_deref() == kind
             {
                 return Ok(json!({"ok":true}));

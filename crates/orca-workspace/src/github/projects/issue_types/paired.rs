@@ -71,3 +71,57 @@ pub(super) fn current_type(issue: &Value) -> io::Result<Option<String>> {
         _ => Err(invalid("GitHub did not identify the current issue type")),
     }
 }
+
+fn http_status(error: &io::Error) -> Option<u16> {
+    error
+        .get_ref()?
+        .downcast_ref::<crate::github::HttpFailure>()
+        .map(|status| status.0)
+}
+
+pub(super) fn ambiguous(error: &io::Error) -> bool {
+    if let Some(status) = http_status(error) {
+        return status >= 500;
+    }
+    if error.to_string() == "GitHub rate-limited the selected account" {
+        return false;
+    }
+    !matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound | io::ErrorKind::InvalidInput
+    )
+}
+
+/// GitHub Projects runtime failures use vendor-compatible categories and omit raw provider diagnostics.
+pub fn runtime_failure(error: io::Error) -> Value {
+    let code = http_status(&error);
+    let problem = match (code, error.kind()) {
+        (Some(401), _) => {
+            json!({"type":"auth_required", "message":"Sign in to the selected GitHub account."})
+        }
+        (Some(404), _) | (_, io::ErrorKind::NotFound) => {
+            json!({"type":"not_found", "reason":"issue_not_found", "message":"Issue not found."})
+        }
+        (Some(429), _) => {
+            json!({"type":"rate_limited", "message":"GitHub rate-limited the selected account."})
+        }
+        (_, io::ErrorKind::PermissionDenied) => {
+            json!({"type":"scope_missing", "message":"GitHub did not authorize this issue type change for the selected account."})
+        }
+        _ if error.to_string() == "GitHub rate-limited the selected account" => {
+            json!({"type":"rate_limited", "message":"GitHub rate-limited the selected account."})
+        }
+        _ if error.to_string()
+            == "GitHub GraphQL rejected the operation or returned incomplete data" =>
+        {
+            json!({"type":"schema_drift","message":"The selected GitHub instance could not provide the issue type operation."})
+        }
+        (Some(422), _) | (_, io::ErrorKind::InvalidInput) => {
+            json!({"type":"validation_error", "reason":"request_invalid", "message":"Could not verify the issue or its type. Refresh before editing."})
+        }
+        _ => {
+            json!({"type":"network_error", "reason":"request_failed", "message":"Could not confirm the issue type change. Refresh before retrying."})
+        }
+    };
+    json!({"ok":false,"error":problem})
+}
