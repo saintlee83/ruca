@@ -183,6 +183,13 @@ async fn encrypted_scoped_jira_reads_preserve_chunk_order_and_host_credentials()
     )
     .await?;
     assert_eq!(peer.recv().await?["error"]["code"], "permission_denied");
+    peer.send(
+        "read-only-fields",
+        "jira.updateIssue",
+        json!({"key":KEY,"siteId":SITE,"updates":{"title":"forbidden"}}),
+    )
+    .await?;
+    assert_eq!(peer.recv().await?["error"]["code"], "permission_denied");
     let mobile = MobileProfile::prepare(&invite)?.finish().await?;
     let code = serde_json::to_value(mobile)?;
     let mut mobile = Peer::open(code["code"].as_str().unwrap(), "mobile").await?;
