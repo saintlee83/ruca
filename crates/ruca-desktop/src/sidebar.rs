@@ -10,8 +10,63 @@ use eframe::egui::{
     self, Align, Frame, Label, Layout, Margin, Rect, Response, RichText, Sense, Ui, WidgetInfo,
     WidgetType, pos2, vec2,
 };
-use ruca_workspace::ProjectKind;
+use ruca_workspace::lineage::Removal;
 use ruca_workspace::workspace_meta::Patch;
+use ruca_workspace::{Project, ProjectKind, Workspace};
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// A question the sidebar asks before it changes a workspace or a project.
+pub(crate) enum Prompt {
+    Details {
+        workspace: Workspace,
+        name: String,
+        status: String,
+        comment: String,
+    },
+    /// The removal as planned by the store; a plan that is not removable only explains why.
+    Delete(Removal),
+    RemoveProject(Project),
+}
+
+/// What a card's or a project's menu asked for, carried out after the list is drawn.
+enum Request {
+    Details(Workspace),
+    Delete(PathBuf),
+    RemoveProject(Project),
+}
+
+const REVEAL: &str = if cfg!(target_os = "macos") {
+    "Reveal in Finder"
+} else {
+    "Show in file manager"
+};
+
+/// Opens the folder in the system's file manager.
+fn reveal(path: &Path) {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let path = path.to_owned();
+    // Waited for off the UI thread so the helper process is reaped.
+    std::thread::spawn(move || drop(std::process::Command::new(program).arg(path).status()));
+}
+
+/// The entries every card and project row shares.
+fn location_menu(ui: &mut Ui, path: &Path) {
+    if ui.button(REVEAL).clicked() {
+        reveal(path);
+        ui.close();
+    }
+    if ui.button("Copy path").clicked() {
+        ui.ctx().copy_text(path.display().to_string());
+        ui.close();
+    }
+}
 
 struct Card<'a> {
     title: &'a str,
@@ -293,6 +348,7 @@ impl Desktop {
         let mut open_workspace = None;
         let mut archive_change = None;
         let mut meta_change = None;
+        let mut request = None;
         for project in &self.projects {
             let current = self.project.as_ref() == Some(project);
             let (rect, response) = controls::row(ui, 30.0, false, true, fill, &project.name);
@@ -330,13 +386,18 @@ impl Desktop {
                     theme::mix(p.foreground, 0.8, p.worktree_sidebar)
                 },
             );
-            if response
-                .on_hover_text(project.path.display().to_string())
-                .clicked()
-                && !current
-            {
+            let response = response.on_hover_text(project.path.display().to_string());
+            if response.clicked() && !current {
                 open_project = Some(project.clone());
             }
+            response.context_menu(|ui| {
+                location_menu(ui, &project.path);
+                ui.separator();
+                if ui.button("Remove project…").clicked() {
+                    request = Some(Request::RemoveProject(project.clone()));
+                    ui.close();
+                }
+            });
             if !current {
                 continue;
             }
@@ -422,12 +483,25 @@ impl Desktop {
                         ));
                         ui.close();
                     }
+                    if ui.button("Edit details…").clicked() {
+                        request = Some(Request::Details(w.clone()));
+                        ui.close();
+                    }
+                    ui.separator();
+                    location_menu(ui, &w.path);
                     if !w.is_main || project.kind == ProjectKind::Folder {
                         ui.separator();
                         if ui.button("Archive worktree").clicked() {
                             archive_change = Some((w.path.clone(), true));
                             ui.close();
                         }
+                    }
+                    if !w.is_main
+                        && project.kind == ProjectKind::Git
+                        && ui.button("Delete worktree…").clicked()
+                    {
+                        request = Some(Request::Delete(w.path.clone()));
+                        ui.close();
                     }
                 });
             }
@@ -479,6 +553,34 @@ impl Desktop {
                 });
             }
         }
+        match request {
+            Some(Request::Details(workspace)) => {
+                let meta = self.metadata.get(&workspace.path);
+                self.error = None;
+                self.prompt = Some(Prompt::Details {
+                    name: meta.and_then(|m| m.name.clone()).unwrap_or_default(),
+                    status: meta.and_then(|m| m.status.clone()).unwrap_or_default(),
+                    comment: meta.map(|m| m.comment.clone()).unwrap_or_default(),
+                    workspace,
+                });
+            }
+            Some(Request::Delete(path)) => {
+                if let Some(project) = &self.project {
+                    match self.store.preview_removal(project, &path) {
+                        Ok(plan) => {
+                            self.error = None;
+                            self.prompt = Some(Prompt::Delete(plan));
+                        }
+                        Err(e) => self.error = Some(e.to_string()),
+                    }
+                }
+            }
+            Some(Request::RemoveProject(project)) => {
+                self.error = None;
+                self.prompt = Some(Prompt::RemoveProject(project));
+            }
+            None => {}
+        }
         if let Some((workspace, patch)) = meta_change
             && let Some(project) = &self.project
         {
@@ -506,5 +608,198 @@ impl Desktop {
         if let Some(path) = open_workspace {
             self.next = Some(Navigation::Workspace(path));
         }
+    }
+
+    /// Shows the open prompt and carries out its answer.
+    pub(crate) fn prompt_dialog(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = &mut self.prompt else {
+            return;
+        };
+        let p = theme::palette(ctx);
+        let mut confirmed = false;
+        let modal = egui::Modal::new("sidebar-prompt".into())
+            .frame(controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let quiet = |ui: &mut Ui, text: String| {
+                    ui.label(RichText::new(text).size(13.0).color(p.muted_foreground));
+                };
+                let field = |ui: &mut Ui, label: &str, text: &mut String, hint: &str| {
+                    let label =
+                        ui.add(Label::new(RichText::new(label).size(13.0)).selectable(false));
+                    ui.add(
+                        egui::TextEdit::singleline(text)
+                            .hint_text(hint)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .labelled_by(label.id);
+                };
+                // What the affirmative button says, and whether it deletes.
+                let (action, destructive) = match prompt {
+                    Prompt::Details {
+                        workspace,
+                        name,
+                        status,
+                        comment,
+                    } => {
+                        ui.heading("Workspace details");
+                        ui.monospace(workspace.path.display().to_string());
+                        field(
+                            ui,
+                            "Name",
+                            name,
+                            workspace.branch.as_deref().unwrap_or_default(),
+                        );
+                        field(ui, "Status", status, "");
+                        let label = ui
+                            .add(Label::new(RichText::new("Comment").size(13.0)).selectable(false));
+                        ui.add(
+                            egui::TextEdit::multiline(comment)
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .labelled_by(label.id);
+                        (Some("Save"), false)
+                    }
+                    Prompt::Delete(plan) => {
+                        ui.heading("Delete worktree?");
+                        ui.monospace(plan.workspace.path.display().to_string());
+                        if plan.removable {
+                            quiet(
+                                ui,
+                                "The checkout is removed from disk. Its branch and commits stay \
+                                 in the repository."
+                                    .into(),
+                            );
+                            (Some("Delete worktree"), true)
+                        } else {
+                            if plan.dirty_or_ignored {
+                                quiet(ui, "It holds uncommitted or ignored files.".into());
+                            }
+                            if plan.locked {
+                                quiet(ui, "It is locked.".into());
+                            }
+                            if !plan.children.is_empty() {
+                                quiet(
+                                    ui,
+                                    format!(
+                                        "{} workspaces are nested under it.",
+                                        plan.children.len()
+                                    ),
+                                );
+                            }
+                            if !plan.nested.is_empty() {
+                                quiet(
+                                    ui,
+                                    format!("It contains {} other checkouts.", plan.nested.len()),
+                                );
+                            }
+                            quiet(ui, "Resolve this, then delete it.".into());
+                            (None, false)
+                        }
+                    }
+                    Prompt::RemoveProject(project) => {
+                        ui.heading("Remove project?");
+                        ui.monospace(project.path.display().to_string());
+                        quiet(
+                            ui,
+                            "Ruca forgets the project. Its files and branches stay on disk.".into(),
+                        );
+                        (Some("Remove project"), false)
+                    }
+                };
+                if let Some(error) = &self.error {
+                    ui.colored_label(p.destructive, error);
+                }
+                ui.add_space(8.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 28.0),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        if let Some(action) = action {
+                            confirmed = if destructive {
+                                controls::destructive_button(ui, true, action).clicked()
+                            } else {
+                                controls::primary_button(ui, true, action).clicked()
+                            };
+                        }
+                        let back = if action.is_some() { "Cancel" } else { "Close" };
+                        if controls::ghost_button(ui, true, back).clicked() {
+                            ui.close();
+                        }
+                    },
+                );
+            });
+        if modal.should_close() {
+            self.prompt = None;
+            self.error = None;
+            return;
+        }
+        if !confirmed {
+            return;
+        }
+        let result = match self.prompt.take() {
+            Some(Prompt::Details {
+                workspace,
+                name,
+                status,
+                comment,
+            }) => {
+                let patch = Patch {
+                    name: Some(name.clone()),
+                    status: Some(status.clone()),
+                    comment: Some(comment.clone()),
+                    ..Default::default()
+                };
+                let saved = self.project.as_ref().map_or(Ok(()), |project| {
+                    self.store
+                        .workspace_metadata(project, &workspace, patch)
+                        .and_then(|_| self.store.project_metadata(project))
+                        .map(|entries| self.metadata = entries)
+                });
+                // A refused edit keeps the dialog and what was typed.
+                saved.inspect_err(|_| {
+                    self.prompt = Some(Prompt::Details {
+                        workspace,
+                        name,
+                        status,
+                        comment,
+                    });
+                })
+            }
+            Some(Prompt::Delete(plan)) => self.delete_worktree(plan),
+            Some(Prompt::RemoveProject(project)) => self.store.remove(&project.path).map(|_| {
+                self.next = Some(Navigation::Refresh);
+            }),
+            None => Ok(()),
+        };
+        self.error = result.err().map(|e| e.to_string());
+    }
+
+    /// Stops the worktree's sessions and removes its checkout.
+    fn delete_worktree(&mut self, plan: Removal) -> io::Result<()> {
+        let path = &plan.workspace.path;
+        if self.workspace.as_ref() == Some(path) && self.has_edits() {
+            let refused = io::Error::other("Save or discard your edits in this worktree first.");
+            self.prompt = Some(Prompt::Delete(plan));
+            return Err(refused);
+        }
+        let (Some(project), Some(head)) = (&self.project, &plan.workspace.head) else {
+            return Err(io::Error::other(
+                "The worktree has no commit to check against.",
+            ));
+        };
+        self.store.remove_linked_worktree(project, path, head)?;
+        // Only after the checkout is gone: a refused removal leaves its sessions running.
+        if let Some(tabs) = self.benches.remove(path) {
+            for terminal in tabs.terminals().flat_map(|split| split.leaves()) {
+                if !terminal.ended {
+                    let _ = terminal.stop();
+                }
+            }
+        }
+        self.next = Some(Navigation::Refresh);
+        Ok(())
     }
 }

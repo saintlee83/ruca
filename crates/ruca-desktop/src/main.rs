@@ -184,6 +184,7 @@ struct Desktop {
     session_start: Option<Launch>,
     agents: Vec<Agent>,
     form: Option<Form>,
+    prompt: Option<sidebar::Prompt>,
     creation: Option<Creation>,
     error: Option<String>,
 }
@@ -225,6 +226,7 @@ impl Desktop {
             session_start: None,
             agents: installed(),
             form: None,
+            prompt: None,
             creation: None,
             error: None,
         };
@@ -686,6 +688,7 @@ impl Desktop {
         self.remote.show(ctx);
         self.updates.show(ctx);
         self.dialog(ctx);
+        self.prompt_dialog(ctx);
         self.finish_navigation(ctx);
         // At most once a second: a sidebar drag changes the state on every frame.
         if self.saved_at.elapsed() >= std::time::Duration::from_secs(1) {
@@ -720,6 +723,177 @@ mod tests {
         configure_style(&harness.ctx);
         harness.run_steps(2);
         Ok(harness)
+    }
+
+    #[test]
+    fn a_clean_worktree_is_deleted_and_one_with_changes_is_refused() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("readme"), "hi")?;
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "."],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        ] {
+            let done = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()?;
+            assert!(done.success(), "git {args:?}");
+        }
+        let store = Store::new(root.path().join("state"));
+        let project = store.add(&repo)?;
+        let clean =
+            store.create_worktree(&project, "feature/clean", Some(&root.path().join("clean")))?;
+        let changed = store.create_worktree(
+            &project,
+            "feature/changed",
+            Some(&root.path().join("changed")),
+        )?;
+        std::fs::write(changed.path.join("untracked"), "work in progress")?;
+
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        let ask_to_delete = |harness: &mut egui_kittest::Harness<'_, Desktop>, card: &str| {
+            let pos = harness.get_by_label(card).rect().center();
+            for pressed in [true, false] {
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerMoved(pos));
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(2);
+            }
+            harness.get_by_label("Delete worktree…").click();
+            harness.run_steps(2);
+        };
+
+        // Work that is not committed is never deleted: the dialog only explains.
+        ask_to_delete(&mut harness, "feature/changed");
+        assert!(harness.query_by_label("Delete worktree").is_none());
+        harness.get_by_label("Close").click();
+        harness.run_steps(2);
+        assert!(changed.path.join("untracked").is_file());
+
+        ask_to_delete(&mut harness, "feature/clean");
+        harness.get_by_label("Delete worktree").click();
+        harness.run_steps(4);
+        let app = harness.state();
+        assert_eq!(app.error, None);
+        assert!(!clean.path.exists());
+        let left: Vec<_> = app
+            .workspaces
+            .iter()
+            .filter_map(|w| w.branch.as_deref())
+            .collect();
+        assert_eq!(left, ["main", "feature/changed"]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_sidebar_edits_a_workspace_and_removes_a_project() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let card = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            // The project row and its workspace card carry the same name; the card is lower.
+            harness
+                .get_all_by_label("project")
+                .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+                .unwrap()
+                .rect()
+                .center()
+        };
+        let secondary = |harness: &mut egui_kittest::Harness<'_, Desktop>, pos: egui::Pos2| {
+            for pressed in [true, false] {
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerMoved(pos));
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(2);
+            }
+        };
+
+        let pos = card(&harness);
+        secondary(&mut harness, pos);
+        harness.get_by_label("Edit details…").click();
+        harness.run_steps(2);
+        // The field takes the keyboard a frame after it is clicked.
+        let name = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::TextInput, "Name")
+                .rect()
+                .center()
+        };
+        let pos = name(&harness);
+        for pressed in [true, false] {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(pos));
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(2);
+        }
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("Scratch".into()));
+        harness.run_steps(2);
+        harness.get_by_label("Save").click();
+        harness.run_steps(3);
+        let app = harness.state();
+        assert!(app.prompt.is_none());
+        let named: Vec<_> = app
+            .metadata
+            .values()
+            .filter_map(|m| m.name.as_deref())
+            .collect();
+        assert_eq!(named, ["Scratch"]);
+
+        // Removing the project only forgets it: the folder and its file stay.
+        // The explorer names the folder too; the project row is the one in the left sidebar.
+        let row = harness
+            .get_all_by_label("project")
+            .map(|node| node.rect())
+            .find(|rect| rect.right() < 500.0)
+            .unwrap()
+            .center();
+        secondary(&mut harness, row);
+        harness.get_by_label("Remove project…").click();
+        harness.run_steps(2);
+        harness.get_by_label("Remove project").click();
+        harness.run_steps(3);
+        assert!(harness.state().projects.is_empty());
+        assert!(root.path().join("project/notes").is_file());
+        Ok(())
     }
 
     #[test]

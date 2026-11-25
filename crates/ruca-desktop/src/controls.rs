@@ -187,6 +187,23 @@ pub fn primary_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
     .inner
 }
 
+/// An action that deletes or cannot be undone. Cancel and Close are never this.
+pub fn destructive_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
+    let p = theme::palette(ui.ctx());
+    ui.scope(|ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        for state in [
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+        ] {
+            state.fg_stroke.color = p.destructive;
+        }
+        ui.add_enabled(enabled, egui::Button::new(label))
+    })
+    .inner
+}
+
 /// A quiet action: no fill or edge until hovered. Cancel, Close and Discard use this.
 pub fn ghost_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
     ui.scope(|ui| {
