@@ -12,10 +12,12 @@ pub enum MergeMethod {
     Rebase,
 }
 
+pub type VerifyFork<'a> = dyn Fn(u64, &str, &str) -> io::Result<()> + 'a;
+
 struct Merge<'a> {
     method: MergeMethod,
     expected: Option<&'a str>,
-    same_project_only: bool,
+    verify_fork: Option<&'a VerifyFork<'a>>,
 }
 impl Binding {
     pub fn merge_mr(
@@ -27,20 +29,75 @@ impl Binding {
         guard: impl Fn() -> io::Result<()>,
         invalidate: impl FnOnce(),
     ) -> io::Result<()> {
+        self.merge_with_fork(
+            project,
+            iid,
+            (method, expected),
+            &|_, _, _| {
+                Err(invalid(
+                    "Share this source fork and target project together before merging",
+                ))
+            },
+            guard,
+            invalidate,
+        )
+    }
+    pub fn merge_with_fork(
+        &self,
+        project: u64,
+        iid: u64,
+        review: (MergeMethod, Option<&str>),
+        verify_fork: &VerifyFork<'_>,
+        guard: impl Fn() -> io::Result<()>,
+        invalidate: impl FnOnce(),
+    ) -> io::Result<()> {
         self.0
             .api
             .confirm_merge(
                 project,
                 iid,
                 Merge {
-                    method,
-                    expected,
-                    same_project_only: true,
+                    method: review.0,
+                    expected: review.1,
+                    verify_fork: Some(verify_fork),
                 },
                 guard,
                 invalidate,
             )
             .map(|_| ())
+    }
+    pub fn same_fork_account(&self, target: &Self) -> bool {
+        self.0.same_named_account(&target.0)
+    }
+    pub fn verify_fork_revision(
+        &self,
+        project: u64,
+        actor: u64,
+        branch: &str,
+        head: &str,
+        guard: &dyn Fn() -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.check_project_actor(project, actor, guard)?;
+        if branch
+            .split('/')
+            .any(|s| s.is_empty() || s == "." || s == "..")
+        {
+            return Err(invalid("Invalid GitLab source branch"));
+        }
+        let row = self
+            .0
+            .api
+            .object(Method::GET, &["repository", "branches", branch], None)?;
+        if row["name"] != branch
+            || row["commit"]["id"]
+                .as_str()
+                .is_none_or(|oid| !oid.eq_ignore_ascii_case(head))
+        {
+            return Err(invalid(
+                "The source fork branch no longer points to the reviewed commit",
+            ));
+        }
+        guard()
     }
 }
 impl GitLab {
@@ -70,7 +127,7 @@ impl GitLab {
                     MergeMethod::Merge
                 },
                 expected: Some(head),
-                same_project_only: false,
+                verify_fork: None,
             },
             || Ok(()),
             || {},
@@ -117,12 +174,25 @@ impl GitLab {
             .as_u64()
             .filter(|n| *n > 0)
             .ok_or_else(|| invalid("The merge request source project is unavailable"))?;
-        if request.same_project_only && source != project {
-            return Err(invalid(
-                "Paired merge requires source and target branches in the shared project",
-            ));
-        }
-        string(&before["source_branch"], 1024)?;
+        let source_branch = string(&before["source_branch"], 1024)?;
+        let fork = request.verify_fork.filter(|_| source != project);
+        let keeps_fork = |row: &Value| {
+            fork.is_none()
+                || (row["should_remove_source_branch"] == false
+                    && row["force_remove_source_branch"] == false)
+        };
+        let check_fork = |row: &Value| {
+            if let Some(verify) = fork {
+                if !keeps_fork(row) {
+                    return Err(invalid(
+                        "Cannot confirm the source fork branch will be preserved",
+                    ));
+                }
+                verify(source, source_branch, head)?;
+            }
+            Ok(())
+        };
+        check_fork(&before)?;
         string(&before["target_branch"], 1024)?;
         let same = |v: &Value| {
             [
@@ -165,14 +235,16 @@ impl GitLab {
         if !same(&now) || !eligible(&now) {
             return Err(invalid("The merge request changed. Refresh before merging"));
         }
+        check_fork(&now)?;
         check()?;
-        let write = self.submit_merge(iid, head, squash);
+        let write = self.submit_merge(iid, head, squash, fork.is_some());
         let result = (|| {
             match write {
                 Ok(receipt) => {
                     self.card(&receipt, project, Resource::MergeRequest, iid)
                         .map_err(|_| unconfirmed())?;
                     if !same(&receipt)
+                        || !keeps_fork(&receipt)
                         || !matches!(
                             receipt["state"].as_str(),
                             Some("opened" | "locked" | "merged")
@@ -200,6 +272,8 @@ impl GitLab {
                     return Err(unconfirmed());
                 }
                 if confirmed(&after) {
+                    check_fork(&after)?;
+                    check()?;
                     return Ok(after);
                 }
                 if !matches!(after["state"].as_str(), Some("opened" | "locked"))
@@ -214,8 +288,17 @@ impl GitLab {
         invalidate();
         result
     }
-    fn submit_merge(&self, iid: u64, head: &str, squash: bool) -> io::Result<Value> {
+    fn submit_merge(
+        &self,
+        iid: u64,
+        head: &str,
+        squash: bool,
+        keep_fork: bool,
+    ) -> io::Result<Value> {
         let mut payload = json!({"sha":head});
+        if keep_fork {
+            payload["should_remove_source_branch"] = false.into();
+        }
         if squash {
             payload["squash"] = true.into();
         }

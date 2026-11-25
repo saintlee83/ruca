@@ -14,12 +14,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod fork_merges;
+
 const COMMENT_UNCONFIRMED: &str =
     "The GitLab comment could not be confirmed. Refresh the discussion before retrying.";
 
 pub(crate) struct Projects {
     projects: Grants,
     creators: BTreeMap<PathBuf, u64>,
+    forks: fork_merges::Sources,
     bindings: BTreeMap<PathBuf, (Binding, u64, tokio::sync::Semaphore)>,
 }
 fn local(g: &Grant, s: &Store) -> Result<Binding, Fault> {
@@ -168,6 +171,7 @@ impl Projects {
             projects,
             bindings,
             creators: BTreeMap::new(),
+            forks: BTreeMap::new(),
         })
     }
     pub async fn for_creation(
@@ -226,7 +230,7 @@ impl Projects {
                 }
                 Ok(())
             };
-            bound.check_issue_creation(project, actor, &check)?;
+            bound.check_project_actor(project, actor, &check)?;
             let scope = serde_json::to_string(&(&grant.registration, bound.issue_creation_scope(), project, actor))?;
             let attempt = Attempt::reserve(store.profile_dir(), &scope, frame_id, issue.title, issue.body)?;
             let (id, iid) = match attempt {
@@ -245,7 +249,7 @@ impl Projects {
                     (id, iid)
                 }
             };
-            bound.check_issue_creation(project, actor, guard)?;
+            bound.check_project_actor(project, actor, guard)?;
             let receipt = bound.creation_receipt(project, actor, id, iid)?;
             guard()?;
             Ok(receipt)
@@ -381,7 +385,8 @@ impl Projects {
                     let message = "Rebase changes the source branch and is unavailable through this grant.";
                     return Ok(serde_json::json!({"ok":false, "error":message}));
                 }
-                bound.merge_mr(id, q.iid, q.method, q.expected_head_sha.as_deref(), guard, invalidate)?;
+                bound.merge_with_fork(id, q.iid, (q.method, q.expected_head_sha.as_deref()),
+                    &|source, branch, head| self.check_fork(store, grant, source, branch, head, guard), guard, invalidate)?;
                 Ok(serde_json::json!({"ok":true}))
             },
             "Could not confirm the selected GitLab merge at the reviewed revision. Refresh the merge request before retrying.",

@@ -34,7 +34,7 @@ impl Binding {
     pub fn issue_creation_scope(&self) -> &str {
         self.0.web()
     }
-    pub fn check_issue_creation(
+    pub fn check_project_actor(
         &self,
         project: u64,
         actor: u64,
@@ -47,7 +47,7 @@ impl Binding {
         }
         guard()?;
         if api.creation_actor()? != actor {
-            return Err(invalid("GitLab creator changed"));
+            return Err(invalid("Selected GitLab user changed"));
         }
         guard()
     }

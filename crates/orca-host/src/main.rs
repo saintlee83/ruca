@@ -311,6 +311,9 @@ struct Args {
     /// Allow desktop peers to merge reviewed source revisions within this registered GitLab project.
     #[arg(long, value_name = "PROJECT")]
     merge_gitlab_mrs: Vec<PathBuf>,
+    /// Allow one registered source fork in a previously approved GitLab merge target. Repeat per pair.
+    #[arg(long, num_args = 2, value_names = ["TARGET", "SOURCE"])]
+    allow_gitlab_mr_fork: Vec<PathBuf>,
     /// Allow desktop peers to edit merge request metadata and mark drafts ready in this project.
     #[arg(long, value_name = "PROJECT")]
     update_gitlab_mrs: Vec<PathBuf>,
@@ -3639,9 +3642,13 @@ async fn serve_host(
         4,
     )
     .await?;
-    let gitlab_merges =
-        repo_settings::gitlab_items::Projects::open(&store, &args.merge_gitlab_mrs, credentials, 1)
-            .await?;
+    let gitlab_merges = repo_settings::gitlab_items::Projects::for_merges(
+        &store,
+        &args.merge_gitlab_mrs,
+        &args.allow_gitlab_mr_fork,
+        credentials,
+    )
+    .await?;
     let gitlab_mr_updates = repo_settings::gitlab_items::Projects::open(
         &store,
         &args.update_gitlab_mrs,
