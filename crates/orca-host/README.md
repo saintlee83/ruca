@@ -630,6 +630,19 @@ One path calls `git.stage` or `git.unstage`. Repeated paths call `git.bulkStage`
 
 Use up to 128 literal file names, 4 MiB per file and 16 MiB of file content per request. The index limit is 64 MiB. Directories, links, nested projects, ignored new files, external clean filters, and custom working-tree encodings require the owner’s local Git CLI. Mobile credentials cannot use this grant.
 
+## Commit the approved staged tree
+
+Inspect the staged changes with `git diff --cached`. On the host, select the active registered worktree. This captures its attached local branch, current parent (or initial branch) and exact staged tree for one commit. The paired desktop supplies the message, using its runtime offer directly or over OpenSSH.
+
+```sh
+ruca-host --allow-git-commit /projects/example --pairing-file /private/commit.link
+ruca-remote --pairing-file /private/commit.link git-commit --worktree /projects/example --message 'Document the release'
+```
+
+`git.commit` takes `worktree` and `message` and returns `{"success":true}` or `{"success":false,"error":"…"}` for an ineligible Git operation. The CLI exits unsuccessfully on refusal. Unstaged files remain untouched. Staging another change, changing the branch, advancing its parent or replacing the registration invalidates the approval. Identical simultaneous requests or a replay after a lost reply return the same success while that commit remains at the selected branch tip. The owner must start a new grant for a further commit. A transient ref or reflog failure can be retried with the same message.
+
+The host consults its installed Git for effective configuration, including conditional and system settings. It requires an explicit UTF-8 user name and email and the files ref backend. The paired path supports ordinary initial and single-parent commits with UTF-8 messages up to 64 KiB. For signing, custom hook paths, relevant named/installed hooks, author/committer overrides, unresolved or in-progress merges, detached HEAD and nonstandard cleanup or encoding, use the owner's local `ruca git commit`. The local command continues to use Git's own hooks and signing behavior. Mobile credentials cannot use this capability. [Git commit hooks](https://git-scm.com/docs/githooks) and [configuration-based hooks](https://git-scm.com/docs/git-hook).
+
 ## Resolve one Git conflict
 
 The host owner can approve one current unmerged path and one decision. First finish any manual edits in the working file. Start the host with the exact checkout, relative path and decision. The paired desktop can then run the matching command directly or over its configured OpenSSH connection.

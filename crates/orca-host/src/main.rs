@@ -430,6 +430,9 @@ struct Args {
     /// Approve one current conflict version and resolution for a runtime client.
     #[arg(long, num_args=3, value_names=["WORKTREE","FILE","RESOLUTION"], action=clap::ArgAction::Append)]
     resolve_git_conflict: Vec<String>,
+    /// Approve one commit of this worktree's current staged tree, branch and parent.
+    #[arg(long, value_name = "WORKTREE")]
+    allow_git_commit: Vec<PathBuf>,
     /// Permit reading and guarded replacement of existing project text files. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     edit_files: Vec<PathBuf>,
@@ -676,6 +679,7 @@ struct Host {
     git_links: git_inspection::Grants,
     git_index: git_inspection::Grants,
     conflicts: git_inspection::conflict::Grants,
+    commits: git_inspection::commit::Grants,
     branch_creates: git_inspection::BranchWrites,
     branch_switches: git_inspection::BranchWrites,
     git_index_protected: Vec<same_file::Handle>,
@@ -1882,6 +1886,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .git_links
                         .source_link(&worker.store, &method, &params);
                 }
+                if method == "git.commit" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.commits.apply(&worker.store, &params);
+                }
                 if method == "git.resolveConflict" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3056,6 +3066,7 @@ async fn serve_host(
             &args.switch_git_branches,
             &args.edit_git_index,
             &conflict_roots,
+            &args.allow_git_commit,
         ],
     )?;
     let binary_files = shares::Shares::open(&store, &args.share_binary_files)?;
@@ -3263,6 +3274,8 @@ async fn serve_host(
         git_inspection::BranchWrites::open(&store, &args.create_git_branches, credentials)?;
     let branch_switches =
         git_inspection::BranchWrites::open(&store, &args.switch_git_branches, credentials)?;
+    let commits =
+        git_inspection::commit::Grants::open(&store, &args.allow_git_commit, credentials)?;
     let conflicts =
         git_inspection::conflict::Grants::open(&store, &args.resolve_git_conflict, credentials)?;
     let index_shares = shares::Shares::open(&store, &args.edit_git_index)?;
@@ -3458,6 +3471,7 @@ async fn serve_host(
         git_links,
         git_index,
         conflicts,
+        commits,
         branch_creates,
         branch_switches,
         git_index_protected,

@@ -780,6 +780,9 @@ pub enum RuntimeRequest {
 }
 
 pub enum GitOperation {
+    Commit {
+        message: String,
+    },
     ResolveConflict {
         path: String,
         resolution: String,
@@ -923,6 +926,10 @@ impl GitOperation {
                 p["name"] = name.into();
                 p["startPoint"] = start.into();
                 "git.createBranch"
+            }
+            Self::Commit { message } => {
+                p["message"] = message.into();
+                "git.commit"
             }
             Self::ResolveConflict { path, resolution } => {
                 p["filePath"] = path.into();

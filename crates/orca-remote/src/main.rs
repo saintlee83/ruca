@@ -663,6 +663,13 @@ enum Action {
         #[arg(long, value_name = "FULL_OBJECT_ID")]
         start: String,
     },
+    /// Commit the exact staged snapshot that the owner approved.
+    GitCommit {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long, allow_hyphen_values = true)]
+        message: String,
+    },
     /// Apply the owner's approved resolution to one conflicted path.
     GitResolveConflict {
         #[arg(long)]
@@ -1621,6 +1628,7 @@ async fn run(cli: Cli) -> Result<bool> {
     };
 
     use orca_remote::GitOperation;
+    let git_commit = matches!(&cli.query, Action::GitCommit { .. });
     let request = match cli.query {
         #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
         Action::AgentTeams(action) => {
@@ -1926,6 +1934,10 @@ async fn run(cli: Cli) -> Result<bool> {
         } => RuntimeRequest::Git {
             worktree,
             operation: GitOperation::CreateBranch { name, start },
+        },
+        Action::GitCommit { worktree, message } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::Commit { message },
         },
         Action::GitResolveConflict {
             worktree,
@@ -3094,7 +3106,9 @@ async fn run(cli: Cli) -> Result<bool> {
     };
     serde_json::to_writer_pretty(io::stdout().lock(), &reply)?;
     println!();
-    Ok(reply["ok"] == true && reply["result"]["ok"] != false)
+    Ok(reply["ok"] == true
+        && reply["result"]["ok"] != false
+        && (!git_commit || reply["result"]["success"] == true))
 }
 
 fn read_edit_text(path: &std::path::Path, pairing_stdin: bool, max: u64) -> Result<String> {

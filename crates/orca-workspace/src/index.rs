@@ -125,12 +125,17 @@ pub fn stage_worktree(worktree: &Path, include_untracked: bool) -> io::Result<()
     scoped::stage(worktree, include_untracked, &Default::default())
 }
 
-pub fn commit_staged(worktree: &Path, message: &str) -> io::Result<String> {
+pub fn validate_commit_message(message: &str) -> io::Result<()> {
     if message.trim().is_empty() || message.len() > 65536 || message.contains('\0') {
         return Err(invalid(
             "Commit message must contain 1 to 65536 bytes of text",
         ));
     }
+    Ok(())
+}
+
+pub fn commit_staged(worktree: &Path, message: &str) -> io::Result<String> {
+    validate_commit_message(message)?;
     let mut file = tempfile::NamedTempFile::new()?;
     file.write_all(message.as_bytes())?;
     let mut cmd = checkout(worktree)?;
