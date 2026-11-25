@@ -42,15 +42,31 @@ impl Accounts {
         }
         let grants = Grants::open(store, paths, credentials)?;
         let store = store.clone();
-        tokio::task::spawn_blocking(move||{
-            let mut out=Vec::new();
-            for checkout in grants.0{
-                let pin=binding(&checkout,&store).map_err(|_|anyhow::anyhow!("Choose a registered primary GitHub checkout for project discovery"))?;
-                ensure!(pin.has_project_account(),"Select a named GitHub account for this checkout before sharing account-wide project discovery");
-                ensure!(!out.iter().any(|a:&Approved|a.binding.project_host()==pin.project_host()),"Choose only one discovery account on each GitHub instance");
-                let viewer=pin.project_picker_viewer()?;
-                ensure!(binding(&checkout,&store).is_ok_and(|v|v==pin),"The selected GitHub account changed during approval");
-                out.push(Approved{checkout,binding:pin,viewer,slots:tokio::sync::Semaphore::new(2)});
+        tokio::task::spawn_blocking(move || {
+            let mut out = Vec::new();
+            for checkout in grants.0 {
+                let pin = binding(&checkout, &store).map_err(|_| {
+                    anyhow::anyhow!("Choose a registered primary GitHub checkout for project discovery")
+                })?;
+                ensure!(
+                    pin.has_project_account(),
+                    "Select a named GitHub account for this checkout before sharing account-wide project discovery"
+                );
+                ensure!(
+                    !out.iter().any(|a: &Approved| a.binding.project_host() == pin.project_host()),
+                    "Choose only one discovery account on each GitHub instance"
+                );
+                let viewer = pin.project_picker_viewer()?;
+                ensure!(
+                    binding(&checkout, &store).is_ok_and(|v| v == pin),
+                    "The selected GitHub account changed during approval"
+                );
+                out.push(Approved {
+                    checkout,
+                    binding: pin,
+                    viewer,
+                    slots: tokio::sync::Semaphore::new(2)
+                });
             }
             Ok(Self(out))
         }).await?
