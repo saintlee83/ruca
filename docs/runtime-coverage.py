@@ -96,6 +96,7 @@ EVIDENCE = {
     "wake": "crates/orca-connector-wake/tests/protocol.rs", "push": "crates/orca-push-gateway/README.md",
     "update": "crates/orca-update/tests/releases.rs", "build": "BUILD.md",
     "file-transfer": "crates/orca-host/tests/paired/file_transfer.rs", "watch": "crates/orca-host/tests/paired/file_watch.rs",
+    "active-pty": "crates/orca-host/tests/paired/active_terminal.rs",
     "approved-pty": "crates/orca-host/tests/paired/approved_terminal.rs", "setup-import": "crates/orca-cli/tests/setup_imports.rs",
     "repo-settings": "crates/orca-host/tests/git/repo_settings.rs",
     "peer-mail": "crates/orca-host/src/peer_mail.rs", "gce-cell": "deploy/gcp/relay-cell/README.md",
@@ -173,7 +174,7 @@ HP|Jira 사용자·상태·요약 조회와 Linear 이슈 문맥·속성|jira:ge
 HP|설치된 에이전트 찾기·실행과 로컬 세션 상태 조회|agent:* preflight:detectAgents,installedAgents,refreshAgents|ag,pty|로컬 바이너리를 탐색·실행하고 PTY 기록을 읽는다. 연결된 SSH 대상과 중계 호스트가 모두 진단을 허용하면 대상의 실제 실행 경로에서 설치된 에이전트 ID를 읽는다. 호스트 프로필에 기본 에이전트와 비활성 목록을 저장한다. 로컬 CLI는 설치 여부와 설정을 적용해 자동 선택하고, 페어링 클라이언트는 호스트 전체 또는 승인한 로컬 작업공간의 설치 ID와 선택 설정을 조회한다. 관리형 게스트의 명령 재정의와 재생 옵션이 남아 있다.
 HP|에이전트 CLI 버전 확인·업데이트와 팀 tmux 준비|agentCliUpdate:* agentTeams:*|ag,cli,agent-updates,agent-teams|에이전트 CLI 17종의 설치 버전과 릴리스 상태를 확인한다. 승인된 설치는 공급자별 고정 인자로 업데이트하고 완료·실패를 구독할 수 있다. 수동 업데이트가 필요한 공급자와 버전은 해당 절차를 표시한다. macOS·Linux에서 실제 tmux 전용 서버에 팀을 준비하고 소유자가 허용한 패널을 만들거나 조회·종료할 수 있다. 전체 tmux 명령 호환과 다른 작업자 유형은 남아 있다.
 HP|관리형 에이전트 개인 계정 가져오기·로그인·전환|accounts:*|agent-accounts,ag|로컬 Codex·Claude 전용 홈을 등록하고 대화 생성 시 선택해 재시작 뒤에도 같은 계정으로 이어간다. 계정 해제는 추가 실행을 막는다. OAuth 로그인·자동 갱신·사용량 조회가 남아 있다.
-HP|PTY 생성·종료·재접속, 출력 확인과 입력|terminal:create,stop,stopExact,list,show,read,send,wait session:readTerminalScrollback|pty,host,approved-pty|로컬 PTY를 시작·종료하고 기존 PTY에 원격 입력과 조회를 할 수 있다. 별도 권한을 받은 런타임은 고른 PTY와 살아 있는 세션 목록을 대조해 종료하며 기록을 보존한다. 직접 연결과 SSH·WSL 런타임 경로에서 호스트가 미리 지정한 실행 파일·인수·워크트리로 PTY를 만들고 같은 요청 UUID로 재접속해 같은 세션을 찾는다. 원격 셸·에이전트 선택과 종료한 패인의 수면·복원은 남아 있다.
+HP|PTY 생성·종료·재접속, 출력 확인과 입력|terminal:create,stop,stopExact,list,show,read,resolveActive,send,wait session:readTerminalScrollback|pty,host,approved-pty,active-pty|로컬 PTY를 시작·종료하고 기존 PTY에 원격 입력과 조회를 할 수 있다. 별도 권한을 받은 런타임은 고른 PTY와 살아 있는 세션 목록을 대조해 종료하며 기록을 보존한다. 직접 연결과 SSH·WSL 런타임 경로에서 호스트가 미리 지정한 실행 파일·인수·워크트리로 PTY를 만들고 같은 요청 UUID로 재접속해 같은 세션을 찾는다. 승인한 워크트리에 살아 있는 대화형 PTY 중 가장 최근 것을 찾는다. 단일 결과를 요구하면 둘 이상인 경우 거부한다. 구조화된 에이전트와 재등록 전 PTY는 선택에서 제외한다. 원격 셸·에이전트 선택과 종료한 패인의 수면·복원은 남아 있다.
 HP|기존 PTY 화면 크기 조정과 실시간 출력 구독|terminal:resizeForClient,subscribe,unsubscribe|host,paired|데스크톱 자격의 JSON 초기 화면·출력·종료 이벤트, 크기 변경을 지원한다. 원본 공유 뷰포트·리스는 별도다.
 SN|호스트에서 여러 터미널의 바이너리 출력·흐름 제어와 뷰포트 소유권|terminal:multiplex,ackOutput,updateViewport,openInputSession|host,paired|JSON 구독 및 명시적 입력까지 제공한다. 모바일 바이너리 다중화와 창별 전송 확인이 남아 있다.
 HP|터미널 데몬 수용량·유실된 프로세스 인수·복구|terminalDaemon:* terminal:adoptOrphans,recoverPane|capacity,pty|프로필별 PTY 한도를 저장하며 CLI·데스크톱·봇의 동시 시작에 적용한다. 시작·실행·유실 상태를 확인한다. 다른 데몬의 프로세스 인수·복구는 남아 있다.
@@ -201,7 +202,7 @@ SP|봇 채팅 목록·읽음·새 작업 표시와 아바타 관리|bots:chat.*,
 HP|봇 인수·재실행·제안과 실행 요청의 상태 조회|bots:agentChoices,connector.offer,connectors,createOffer,kickoff.retry,request.outcome,roster,sendRunAgain,takeOver,work.forget orchestration:callerShow,check,requestShow,reset|delegation,session|로컬 위임 요청은 UUID로 조회해 첫 턴의 완료·중단 상태와 답변을 확인한다. 대화 카드의 메시지 ID 조회, 다른 서버의 요청, 인수·재실행·제안 처리는 남아 있다.
 HP|공급자 대화 옵션·모델·MCP·도구·목표·되감기 관리|agentSession:commands,conversationCommand,mcp,modelCatalog,options,setOption,threadGoal,toolCaller,rewind|session,usage|소유자는 대화별 Codex·Claude 모델과 프롬프트 목표를 저장·해제할 수 있다. 새 실행과 재개에 적용한다. 모델 목록, MCP·도구 설정과 되감기가 남아 있다.
 SU|에이전트 대화의 확장 세션 상태·주의 표시와 변경 구독|agentSession:accountUsage,acknowledgeAttention,agents,cancelUsageLimitContinue,continuationContext,continueInterrupted,conversationOutline,createSupport,currentRequests,delete,handoffStatus,item,readVisual,regenerateName,rename,restartLaunchSettled,restartResumable,restartResumableDismiss,reveal,sendRecorded,sleepWorkspace,subscribe*,unsubscribe agentActivity:*|session,desktop|기본 턴과 이력은 확인했다. 구독·재시작·시각 상태 등 각 확장 계약은 미확인이다.
-SP|터미널 탭·색상·모드·패널 식별과 복원|terminal:clearBuffer,close,closeAll,getAutoRestoreFit,getDisplayMode,rename,resetInputModes,resolveActive,resolveIdentity,resolvePane,restoreFit,setAutoRestoreFit,setDisplayMode,setPaneTitle,setViewerColors,sleep|pty,desktop|기본 PTY와 화면 스냅샷이 있다. 원본 탭·패널 상태와 복원 전체는 남아 있다.
+SP|터미널 탭·색상·모드·패널 식별과 복원|terminal:clearBuffer,close,closeAll,getAutoRestoreFit,getDisplayMode,rename,resetInputModes,resolveIdentity,resolvePane,restoreFit,setAutoRestoreFit,setDisplayMode,setPaneTitle,setViewerColors,sleep|pty,desktop|기본 PTY와 화면 스냅샷이 있다. 원본 탭·패널 상태와 복원 전체는 남아 있다.
 SU|실행 중 터미널의 에이전트·프로세스·Claude 뷰 식별|terminal:agentId,agentStatus,createAgentSession,ensureAgentSession,inferCodexQuestionSkip,inspectProcess,isRunningAgent,readKittyFile,subscribeClaudeAgentViews,viewClaudeAgent agentHooks:* orcad:terminalCensus|ag,pty|Rust는 자체 PTY를 관리한다. 원본 에이전트 감지·후킹·뷰의 개별 의미 대응은 미확인이다.
 # 호스트·개발 도구·배포
 HP|호스트 상태와 암호화된 페어링·릴레이 자격 연결|status:get pairing:*|paired,relayed,edge|초대·기기 키·자격 철회·릴레이 연결을 제공한다. 모든 등록·위임 모바일 동기화 메서드는 처리하지 않는다.
