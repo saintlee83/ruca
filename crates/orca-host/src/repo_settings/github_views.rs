@@ -125,8 +125,12 @@ impl Projects {
                 .as_object_mut()
                 .and_then(|m| m.remove("value"))
                 .ok_or(INVALID)?;
-            let typed =
-                serde_json::from_value::<views::fields::MutationValue>(raw).map_err(|_| INVALID)?;
+            let typed = serde_json::from_value::<views::fields::MutationValue>(raw);
+            let Ok(typed) = typed else {
+                return Ok(
+                    serde_json::json!({"ok":false,"error":{"type":"validation_error","message":"Invalid GitHub project field value."}}),
+                );
+            };
             match typed.checked() {
                 Ok(v) => Some(v),
                 Err(e) => return Ok(views::failure(e)),

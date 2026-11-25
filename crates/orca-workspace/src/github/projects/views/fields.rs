@@ -157,7 +157,7 @@ impl Edit<'_> {
             ));
         }
         let until = Instant::now() + Duration::from_secs(75);
-        let verify = || {
+        let verify = || -> io::Result<()> {
             active()?;
             if Instant::now() >= until {
                 return Err(io::ErrorKind::TimedOut.into());
