@@ -5,6 +5,46 @@ use orca_workspace::linear::shared_views::{IssueRead, newest_issues_first};
 use std::io;
 
 impl Grants {
+    pub fn comments(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+        if self.comment_names.is_empty() {
+            return Err(DENIED);
+        }
+        let p = params.as_object().ok_or(INVALID)?;
+        if p.keys()
+            .any(|key| !matches!(key.as_str(), "workspaceId" | "issueId"))
+        {
+            return Err(INVALID);
+        }
+        let text = |key: &str| {
+            p.get(key)
+                .map(|v| {
+                    v.as_str()
+                        .map(str::trim)
+                        .filter(|v| {
+                            !v.is_empty() && v.len() <= 255 && !v.chars().any(char::is_control)
+                        })
+                        .ok_or(INVALID)
+                })
+                .transpose()
+        };
+        let id = text("issueId")?.ok_or(INVALID)?;
+        let workspace = text("workspaceId")?;
+        let account = self.account(store, &self.comment_names, workspace)?;
+        let _slot = self
+            .slots
+            .try_acquire()
+            .map_err(|_| ("busy", "Linear requests are currently busy"))?;
+        match account.comments(store, id) {
+            Ok(rows) => bounded(rows),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(DENIED),
+            Err(e) if e.kind() == io::ErrorKind::FileTooLarge => Err(TOO_LARGE),
+            Err(_) => Err((
+                "linear_unavailable",
+                "Could not read the selected Linear issue comments",
+            )),
+        }
+    }
+
     pub fn issues(&self, store: &Store, method: &str, params: &Value) -> Result<Value, Fault> {
         if self.issue_names.is_empty() {
             return Err(DENIED);

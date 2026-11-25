@@ -72,9 +72,11 @@ impl Linear {
             })
     }
     fn request(&self, documents: &str, operation: &str, variables: Value) -> io::Result<Value> {
-        let response = self
-            .client
-            .post(&self.endpoint)
+        let mut request = self.client.post(&self.endpoint);
+        if operation == "IssueDiscussion" {
+            request = request.header("public-file-urls-expire-in", "3600");
+        }
+        let response = request
             .header(AUTHORIZATION, self.authorization.clone())
             .header(CONTENT_TYPE, "application/json")
             .body(serde_json::to_vec(

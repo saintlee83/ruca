@@ -11,38 +11,63 @@ use orca_workspace::{
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, io};
 
+#[derive(clap::Args)]
+pub(super) struct Options {
+    /// Share saved views and their issue/project contents from this named Linear account. May be repeated.
+    #[arg(long, value_name = "ACCOUNT")]
+    share_linear_views: Vec<String>,
+    /// Share a named organization's teams, workflow states, labels and member directory (including email).
+    #[arg(long, value_name = "ACCOUNT")]
+    share_linear_teams: Vec<String>,
+    /// Share a named organization's projects, project details and project issues.
+    #[arg(long, value_name = "ACCOUNT")]
+    share_linear_projects: Vec<String>,
+    /// Share this named organization's issue search, issue details and child summaries.
+    #[arg(long, value_name = "ACCOUNT")]
+    share_linear_issues: Vec<String>,
+    /// Read issue comment text, author display names and expiring embedded file URLs for this account.
+    #[arg(long, value_name = "ACCOUNT")]
+    share_linear_comments: Vec<String>,
+    /// Share cached account display names and organization IDs and allow a live Linear connection check.
+    #[arg(long, value_name = "ACCOUNT")]
+    share_linear_status: Vec<String>,
+    /// Permit changing the profile's active Linear organization to this named account. Includes its status.
+    #[arg(long, value_name = "ACCOUNT")]
+    select_linear_workspace: Vec<String>,
+}
+
 pub(super) struct Grants {
     accounts: Vec<Account>,
     view_names: BTreeSet<String>,
     team_names: BTreeSet<String>,
     project_names: BTreeSet<String>,
     issue_names: BTreeSet<String>,
+    comment_names: BTreeSet<String>,
     status_names: BTreeSet<String>,
     select_names: BTreeSet<String>,
     slots: tokio::sync::Semaphore,
 }
 impl Grants {
-    pub async fn open(
-        store: &Store,
-        names: &[String],
-        status: &[String],
-        select: &[String],
-        teams: &[String],
-        projects: &[String],
-        issues: &[String],
-    ) -> Result<Self> {
-        let view_names: BTreeSet<_> = names.iter().cloned().collect();
-        let select_names: BTreeSet<_> = select.iter().cloned().collect();
-        let status_names: BTreeSet<_> = status.iter().chain(select.iter()).cloned().collect();
-        let team_names: BTreeSet<_> = teams.iter().cloned().collect();
-        let project_names: BTreeSet<_> = projects.iter().cloned().collect();
-        let issue_names: BTreeSet<_> = issues.iter().cloned().collect();
+    pub async fn open(store: &Store, args: &Options) -> Result<Self> {
+        let view_names: BTreeSet<_> = args.share_linear_views.iter().cloned().collect();
+        let select_names: BTreeSet<_> = args.select_linear_workspace.iter().cloned().collect();
+        let status_names: BTreeSet<_> = args
+            .share_linear_status
+            .iter()
+            .chain(&select_names)
+            .cloned()
+            .collect();
+        let team_names: BTreeSet<_> = args.share_linear_teams.iter().cloned().collect();
+        let project_names: BTreeSet<_> = args.share_linear_projects.iter().cloned().collect();
+        let issue_names: BTreeSet<_> = args.share_linear_issues.iter().cloned().collect();
+        let comment_names: BTreeSet<_> = args.share_linear_comments.iter().cloned().collect();
         let granted: BTreeSet<_> = view_names
             .iter()
             .chain(&status_names)
             .chain(&team_names)
             .chain(&project_names)
             .chain(&issue_names)
+            .chain(&comment_names)
             .collect();
         ensure!(granted.len() <= 8, "Choose up to eight Linear accounts");
         let mut accounts: Vec<Account> = vec![];
@@ -63,6 +88,7 @@ impl Grants {
             team_names,
             project_names,
             issue_names,
+            comment_names,
             status_names,
             select_names,
             slots: tokio::sync::Semaphore::new(2),

@@ -148,3 +148,11 @@ query McpIssueDirectory($first: Int!, $after: String, $filter: IssueFilter, $ord
     pageInfo { ...PageCursor }
   }
 }
+
+query IssueDiscussion($id: String!) {
+  viewer { ...Workspace }
+  issue(id: $id) {
+    id identifier
+    comments(first: 50) { nodes { id body createdAt user { displayName avatarUrl } } }
+  }
+}

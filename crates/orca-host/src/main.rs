@@ -136,24 +136,8 @@ struct Args {
     /// Share terminal state and chat provider names in active registered workspaces.
     #[arg(long)]
     share_activity: bool,
-    /// Share saved views and their issue/project contents from this named Linear account. May be repeated.
-    #[arg(long, value_name = "ACCOUNT")]
-    share_linear_views: Vec<String>,
-    /// Share a named organization's teams, workflow states, labels and member directory (including email).
-    #[arg(long, value_name = "ACCOUNT")]
-    share_linear_teams: Vec<String>,
-    /// Share a named organization's projects, project details and project issues.
-    #[arg(long, value_name = "ACCOUNT")]
-    share_linear_projects: Vec<String>,
-    /// Share this named organization's issue search, issue details and child summaries.
-    #[arg(long, value_name = "ACCOUNT")]
-    share_linear_issues: Vec<String>,
-    /// Share cached account display names and organization IDs and allow a live Linear connection check.
-    #[arg(long, value_name = "ACCOUNT")]
-    share_linear_status: Vec<String>,
-    /// Permit changing the profile's active Linear organization to this named account. Includes its status.
-    #[arg(long, value_name = "ACCOUNT")]
-    select_linear_workspace: Vec<String>,
+    #[command(flatten)]
+    linear: linear_views::Options,
     /// Canonical HTTPS Jira Cloud site for the explicitly shared issue keys.
     #[arg(long, requires = "share_jira_issue")]
     share_jira_site: Option<String>,
@@ -1637,6 +1621,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         &params,
                     );
                 }
+                if method == "linear.issueComments" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.comments(&worker.store, &params);
+                }
                 if matches!(
                     method.as_str(),
                     "linear.getIssue" | "linear.searchIssues" | "linear.agentSearchIssues"
@@ -3119,16 +3109,7 @@ async fn serve_host(
             );
         }
     }
-    let linear_views = linear_views::Grants::open(
-        &store,
-        &args.share_linear_views,
-        &args.share_linear_status,
-        &args.select_linear_workspace,
-        &args.share_linear_teams,
-        &args.share_linear_projects,
-        &args.share_linear_issues,
-    )
-    .await?;
+    let linear_views = linear_views::Grants::open(&store, &args.linear).await?;
     let ssh_additions = pending_ssh.activate(&store)?;
     let directory_pages = files::pages::Cache::new(!files.is_empty() || !edits.is_empty());
     let host = Arc::new(Host {

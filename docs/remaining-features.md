@@ -2,7 +2,7 @@
 
 **앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 0종은 전용 진입점을 찾지 못했고, 76종은 추가 구현이 필요하며, 14종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 76종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
-원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 209개, 동일 이름의 분기가 없는 것은 950개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
+원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 210개, 동일 이름의 분기가 없는 것은 949개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
 ## 계산 기준
 
@@ -77,7 +77,7 @@
 | GitLab 이슈·MR 조회와 논의·병합 및 파이프라인 결과 | 비앱 | 일부 | 로컬 CLI는 IID·고정 SHA 검증과 작업·트리거 상태 요약을 제공한다. 페어링·SSH에서는 승인한 호스트·프로젝트의 이슈·MR 카드를 조회한다. 상세 권한이 있으면 논의·diff·승인과 같은 프로젝트의 파이프라인 작업을 읽는다. 소유자는 최근 연 프로젝트 10곳을 조회한다. 원본 병합·댓글 쓰기 경로의 전체 호환은 미검증이다. | [원본 RPC 10](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1698) · `crates/orca-cli/src/gitlab.rs` · `crates/orca-cli/src/main.rs` · `crates/orca-host/src/repo_settings/gitlab_items.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | GitLab 작업 로그와 재시도, MR 리뷰어 갱신·할 일 조회 | 비앱 | 제공 | 선택한 프로젝트에서 작업 목록·로그·재시도와 MR 리뷰어 교체, 계정의 할 일 목록을 지원한다. 로그는 UTF-8 최대 8 MiB이다. | [원본 RPC 4](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1703) · `crates/orca-cli/src/gitlab.rs` · `crates/orca-workspace/src/gitlab/manage.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | GitHub·GitLab·Linear·Jira의 저장소별 계정 선택 | 비앱 | 일부 | 등록된 Git 프로젝트·연결 체크아웃이 환경 변수 참조를 선택한다. GitLab 계정은 HTTPS 호스트와 포트에 고정되며 같은 인스턴스에서 명시한 프로젝트 경로·ID도 대조한다. 승인한 저장소의 직접 origin과 일치하는 호스트에서 gh의 활성 계정·토큰 출처·범위를 조회하고 특정 저장된 로그인을 검증한다. 기존 CLI 데이터 작업에서 해당 gh 로그인을 기본 계정으로 쓰는 경로는 남아 있다. | [원본 RPC 2](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1651) · `crates/orca-cli/tests/accounts.rs` · `crates/orca-cli/src/main.rs` · `crates/orca-host/tests/paired/github_accounts.rs` · [사용 가이드](../crates/orca-cli/README.md) |
-| Linear 이슈·팀·프로젝트 조회, 상태·댓글 변경 | 비앱 | 일부 | CLI는 페이징·팀 상태·댓글 조회/작성을 지원한다. 팀 디렉터리 공유를 승인한 조직에서는 페어링으로 팀 목록·진행 상태·라벨·멤버를 페이지 끝까지 조회한다. 프로젝트를 공유한 조직에서는 이름으로 검색하고 마일스톤·리소스·최신 업데이트와 프로젝트 이슈를 페어링·SSH로 읽는다. 별도로 이슈를 공유한 조직에서는 담당·생성·완료 이슈와 속성 필터, 식별자 조회, 검색을 제공한다. 에이전트용 팀·프로젝트·이슈 요약은 여러 조직의 결과와 실패를 구분한다. 댓글 변경 등 원본 쓰기 RPC가 남아 있다. | [원본 RPC 20](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1810) · `crates/orca-cli/src/linear.rs` · `crates/orca-cli/tests/accounts.rs` · `crates/orca-workspace/src/linear/shared_views/teams.rs` · `crates/orca-workspace/src/linear/shared_views.graphql` · `crates/orca-workspace/src/linear/shared_views/issues.rs` · [사용 가이드](../crates/orca-cli/README.md) |
+| Linear 이슈·팀·프로젝트 조회, 상태·댓글 변경 | 비앱 | 일부 | CLI는 페이징·팀 상태·댓글 조회/작성을 지원한다. 팀 디렉터리 공유를 승인한 조직에서는 페어링으로 팀 목록·진행 상태·라벨·멤버를 페이지 끝까지 조회한다. 프로젝트를 공유한 조직에서는 이름으로 검색하고 마일스톤·리소스·최신 업데이트와 프로젝트 이슈를 페어링·SSH로 읽는다. 별도로 이슈를 공유한 조직에서는 담당·생성·완료 이슈와 속성 필터, 식별자 조회, 검색을 제공한다. 댓글을 공유한 조직에서는 최근 댓글 50개를 작성 시각순으로 읽는다. 에이전트용 팀·프로젝트·이슈 요약은 여러 조직의 결과와 실패를 구분한다. 댓글 변경 등 원본 쓰기 RPC가 남아 있다. | [원본 RPC 20](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1810) · `crates/orca-cli/src/linear.rs` · `crates/orca-cli/tests/accounts.rs` · `crates/orca-workspace/src/linear/shared_views/teams.rs` · `crates/orca-workspace/src/linear/shared_views.graphql` · `crates/orca-workspace/src/linear/shared_views/issues.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | Linear 이슈·프로젝트 생성, 관계·링크·사용자 정의 뷰 관리 | 비앱 | 일부 | 이슈·프로젝트 생성, 이슈 필드·관계·링크·댓글 변경과 저장된 뷰의 페이지 조회가 있다. 승인한 Linear 조직의 저장 뷰 목록·상세·이슈와 프로젝트를 페어링 CLI에서 조회한다. 조직별 권한을 확인하며 여러 조직을 함께 조회해도 한 조직의 공급자 오류가 나머지 결과를 지우지 않는다. 일부 이슈 쓰기 속성과 원본 페어링 쓰기 경로가 남아 있다. | [원본 RPC 10](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1818) · `crates/orca-cli/src/linear.rs` · `crates/orca-cli/tests/accounts.rs` · `crates/orca-workspace/src/linear/shared_views.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | Jira 이슈·필드·전환·담당자·우선순위·댓글 관리 | 비앱 | 일부 | 테넌트를 검증한 환경 기반 CLI를 제공한다. 지원하는 업데이트 필드와 조회 형태에 제한이 있다. | [원본 RPC 13](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1775) · `crates/orca-cli/src/jira.rs` · `crates/orca-cli/tests/accounts.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | Jira 첨부 이미지·스트리밍·즐겨찾기·AI 요약 | 비앱 | 일부 | 즐겨찾기 필터 및 이슈에 속한 첨부 목록을 조회하고, 크기와 이미지 형식을 확인해 이미지를 내려받는다. 로컬 CLI는 이슈와 선택한 댓글 페이지를 JSON 줄 단위로 출력하며 유니코드를 분리하지 않는다. 페어링에서는 승인된 사이트·이슈의 REST JSON을 같은 청크로 받고 연결을 끊으면 Jira 요청도 종료한다. 원본 앱 전용 모델·첨부 참조 변환과 AI 요약은 남아 있다. | [원본 RPC 6](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1776) · `crates/orca-cli/src/jira.rs` · `crates/orca-cli/tests/accounts.rs` · [사용 가이드](../crates/orca-cli/README.md) |
@@ -238,7 +238,7 @@
 | `hostedReview` | 4 | 4 | 0 | 0 |
 | `jira` | 28 | 2 | 26 | 0 |
 | `layout` | 7 | 0 | 7 | 0 |
-| `linear` | 43 | 25 | 18 | 0 |
+| `linear` | 43 | 26 | 17 | 0 |
 | `linkPreview` | 1 | 0 | 1 | 1 |
 | `managedRuntime` | 4 | 0 | 4 | 0 |
 | `managedServer` | 7 | 0 | 7 | 0 |
@@ -280,7 +280,7 @@
 | `workspaceCleanup` | 7 | 3 | 4 | 0 |
 | `workspacePorts` | 5 | 5 | 0 | 0 |
 | `worktree` | 24 | 10 | 14 | 0 |
-| 합계 | 1159 | 209 | 950 | 76 |
+| 합계 | 1159 | 210 | 949 | 76 |
 
 ## 재현
 

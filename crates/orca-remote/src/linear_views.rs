@@ -23,6 +23,12 @@ pub enum Issues {
         #[arg(long, value_parser=|s: &str| serde_json::from_str::<Value>(s))]
         attribute_filter: Option<Value>,
     },
+    /// Read the latest 50 comments on an issue, oldest first.
+    Comments {
+        issue_id: String,
+        #[arg(long)]
+        workspace: Option<String>,
+    },
     /// Show one issue by UUID or identifier, including its child issue summaries.
     Show {
         id: String,
@@ -121,6 +127,14 @@ impl Issues {
                     p,
                 )
             }
+            Self::Comments {
+                issue_id,
+                workspace,
+            } => (
+                "linear.issueComments",
+                workspace,
+                json!({"issueId":issue_id}),
+            ),
             Self::Show { id, workspace } => ("linear.getIssue", workspace, json!({"id":id})),
             Self::Search {
                 query,
