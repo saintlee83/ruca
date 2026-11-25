@@ -30,9 +30,11 @@ impl Grants {
             {
                 continue;
             }
-            let identity = account
-                .connection_status(store, false)
-                .map_err(|_| DENIED)?;
+            let identity = match account.connection_status(store, false) {
+                Ok(identity) => identity,
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => continue,
+                Err(_) => return Err(DENIED),
+            };
             if identity["organizationUrlKey"]
                 .as_str()
                 .is_some_and(|slug| slug.eq_ignore_ascii_case(&link.organization_url_key))
