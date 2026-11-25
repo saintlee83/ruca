@@ -53,7 +53,9 @@ impl ApprovedDirectory {
         };
         private.create_dir_with(&record_name, &mode)?;
         let journal = private.open_dir_nofollow(&record_name)?;
-        let record = || -> io::Result<()> {
+        let journal_id = id(&journal.dir_metadata()?);
+        let bound = || stage::published(private, &record_name, true, journal_id);
+        let record = || -> io::Result<crate::file_import::Id> {
             let entries = self.source.iter().rev().enumerate().map(|(slot,(path,stamp))| {
                 json!({"slot":slot,"relativePath":path,"directory":stamp.directory})
             }).collect::<Vec<_>>();
@@ -67,24 +69,36 @@ impl ApprovedDirectory {
             origin.flush()?;
             origin.sync_all()?;
             sync_directory(&journal)?;
+            sync_directory(private)?;
+            Ok(id(&origin.metadata()?))
+        };
+        let marker = record()?;
+        let clear = |journal: Dir| -> io::Result<()> {
+            let witness = bound()?;
+            let entry = stage::published(&journal, "origin.json", false, marker)?;
+            if journal.entries()?.count() != 1 {
+                return Err(changed());
+            }
+            journal.remove_file("origin.json")?;
+            drop(entry);
+            drop(journal);
+            #[cfg(windows)]
+            stage::remove_empty_if_same(private, &record_name, &witness)?;
+            #[cfg(not(windows))]
+            {
+                stage::published(private, &record_name, true, journal_id)?;
+                private.remove_dir(&record_name)?;
+            }
+            drop(witness);
             sync_directory(private)
         };
-        let clear = |journal: Dir| {
-            let _ = journal.remove_file("origin.json");
-            drop(journal);
-            let _ = private.remove_dir(&record_name);
-            let _ = sync_directory(private);
-        };
-        if let Err(error) = record() {
-            clear(journal);
-            return Err(error);
-        }
+
         let protected: Vec<_> = protected.collect();
         match self.rename(parent, private, protected.iter().copied(), &check_parents) {
             Ok(Publication::Verified) => release_source(),
             Ok(Publication::PathsChanged) => return Ok(Removal::RecoveryRequired),
             Err(error) => {
-                clear(journal);
+                let _ = clear(journal);
                 return Err(error);
             }
         }
@@ -95,6 +109,7 @@ impl ApprovedDirectory {
             check_parents()?;
             let bounds = super::bounds(protected.into_iter())?;
             for (slot, (path, stamp)) in self.source.iter().rev().enumerate() {
+                bound()?;
                 let (from, name) = self.quarantined_parent(private, path)?;
                 let handle = stage::rename_source(&from, name, stamp.id)?;
                 let slot = slot.to_string();
@@ -114,6 +129,7 @@ impl ApprovedDirectory {
                 self.verify_removal_slot(&journal, &slot.to_string(), stamp, &bounds)?;
             }
             for (slot, stamp) in self.source.values().rev().enumerate() {
+                bound()?;
                 let slot = slot.to_string();
                 self.verify_removal_slot(&journal, &slot, stamp, &bounds)?;
                 if stamp.directory {
@@ -127,7 +143,8 @@ impl ApprovedDirectory {
         if finish().is_err() {
             return Ok(Removal::RecoveryRequired);
         }
-        clear(journal);
+        // Erasure has committed even if the underlying filesystem retains an empty record.
+        let _ = clear(journal);
         Ok(Removal::Deleted)
     }
 

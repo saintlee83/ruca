@@ -52,8 +52,25 @@ fn error((code, msg): Fault) -> anyhow::Error {
     anyhow::anyhow!("{code}: {msg}")
 }
 fn recovery(profile: &Path) -> io::Result<Dir> {
-    let path = orca_sessions::owner_directory(&profile.join("directory-delete-recovery"))?;
-    Dir::open_ambient_dir(path, cap_std::ambient_authority())
+    use cap_fs_ext::DirExt;
+    let target = profile.join("directory-delete-recovery");
+    let path = orca_sessions::owner_directory(&target)?;
+    let parent = Dir::open_ambient_dir(
+        path.parent()
+            .ok_or_else(|| io::Error::other("Missing profile"))?,
+        cap_std::ambient_authority(),
+    )?;
+    let selected = parent.open_dir_nofollow("directory-delete-recovery")?;
+    let checked = orca_sessions::owner_directory(&target)?;
+    if path != checked
+        || Handle::from_path(checked)? != Handle::from_file(selected.try_clone()?.into_std_file())?
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Recovery directory changed",
+        ));
+    }
+    Ok(selected)
 }
 impl Grants {
     pub fn enabled(&self) -> bool {

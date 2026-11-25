@@ -171,7 +171,11 @@ impl Drop for Stage<'_> {
 }
 
 #[cfg(windows)]
-fn remove_empty_if_same(parent: &Dir, name: &str, witness: &std::fs::File) -> io::Result<()> {
+pub(super) fn remove_empty_if_same(
+    parent: &Dir,
+    name: &str,
+    witness: &std::fs::File,
+) -> io::Result<()> {
     use cap_std::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
