@@ -169,10 +169,7 @@ pub async fn test_login(address: &str) -> Result<()> {
         .await
         .context("Check the SSH login, port, and known host key")?;
     // A login shell may emit a banner before it executes the fixed command.
-    let last = out
-        .split(|b| *b == b'\n')
-        .filter(|line| !line.is_empty())
-        .next_back();
+    let last = out.split(|b| *b == b'\n').rfind(|line| !line.is_empty());
     anyhow::ensure!(
         last.is_some_and(|line| line.strip_suffix(b"\r").unwrap_or(line) == b"RUCA-SSH-LOGIN/1"),
         "The remote login did not confirm the SSH test"
