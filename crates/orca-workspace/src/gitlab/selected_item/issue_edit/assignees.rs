@@ -1,7 +1,7 @@
 //! GitLab's /assign and /unassign apply deltas to a numeric issue. Only assembled,
 //! literal usernames from the selected project's provider records reach this endpoint.
 use super::{GitLab, IssueUpdate, Method, Value, invalid, io, json};
-use crate::gitlab::{api, field_updates::usernames};
+use crate::gitlab::{Page, field_updates::usernames};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Users = BTreeMap<String, u64>;
@@ -36,6 +36,35 @@ fn current(issue: &Value) -> io::Result<Users> {
         }
     }
     Ok(out)
+}
+fn active_member(api: &GitLab, name: &str, guard: &impl Fn() -> io::Result<()>) -> io::Result<u64> {
+    let mut url = api.url(&["members", "all"]);
+    url.query_pairs_mut().append_pair("query", name);
+    for page in 1..=10 {
+        guard()?;
+        let result = api.page(url.clone(), Page { page, limit: 100 })?;
+        let rows = result["items"]
+            .as_array()
+            .filter(|v| v.len() <= 100)
+            .ok_or_else(|| invalid("Invalid GitLab project members page"))?;
+        let mut exact = rows.iter().filter(|v| {
+            v["username"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(name))
+        });
+        if let Some(user) = exact.next() {
+            if exact.next().is_some() || user["state"] != "active" {
+                break;
+            }
+            return member(user).map(|(_, id)| id);
+        }
+        if result["nextPage"].as_u64() != Some(u64::from(page) + 1) {
+            break;
+        }
+    }
+    Err(invalid(
+        "Cannot verify an active member of the selected GitLab project",
+    ))
 }
 pub(super) struct Assignments {
     add: Users,
@@ -76,28 +105,7 @@ impl Assignments {
                 add.insert(name, *id);
                 continue;
             }
-            guard()?;
-            let mut url = api.url(&["members", "all"]);
-            url.query_pairs_mut()
-                .append_pair("query", &name)
-                .append_pair("per_page", "100");
-            let rows: Vec<Value> = api::read_json(api.send(Method::GET, url, None)?)?;
-            if rows.len() > 100 {
-                return Err(invalid("GitLab returned too many project members"));
-            }
-            let mut exact = rows.iter().filter(|v| {
-                v["username"]
-                    .as_str()
-                    .is_some_and(|s| s.eq_ignore_ascii_case(&name))
-                    && v["state"] == "active"
-            });
-            let user = exact
-                .next()
-                .ok_or_else(|| invalid("Choose an active member of the selected GitLab project"))?;
-            let (_, id) = member(user)?;
-            if exact.next().is_some() {
-                return Err(invalid("GitLab returned ambiguous project members"));
-            }
+            let id = active_member(api, &name, guard)?;
             add.insert(name, id);
         }
         Ok(Self {
