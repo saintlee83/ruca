@@ -1106,6 +1106,9 @@ impl RuntimeRequest {
             self,
             Self::HostedReviewCreateStacked { .. }
                 | Self::HostedReviewCreate { .. }
+                | Self::GitlabResolveMrDiscussion { .. }
+                | Self::GitlabWorkItemDetails { .. }
+                | Self::GitlabWorkItemByPath { .. }
                 | Self::HostedReviewEligibility(_)
                 | Self::HostedReviewForBranch(_)
         ) {
@@ -1127,9 +1130,6 @@ impl RuntimeRequest {
                 Self::CleanupPreview { .. }
                     | Self::CleanupScan(_)
                     | Self::GithubPrCheckDetails { .. }
-                    | Self::GitlabResolveMrDiscussion { .. }
-                    | Self::GitlabWorkItemDetails { .. }
-                    | Self::GitlabWorkItemByPath { .. }
                     | Self::GithubPrChecks { .. }
                     | Self::GithubPrMergeQueue { .. }
                     | Self::GithubBindableAccounts { .. }
