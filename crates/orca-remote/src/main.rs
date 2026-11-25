@@ -1164,6 +1164,19 @@ enum Action {
         #[arg(long)]
         repo: String,
     },
+    /// Create one issue, printing its retry UUID to standard error before sending.
+    GitlabCreateIssue {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long, conflicts_with = "body_file")]
+        body: Option<String>,
+        #[arg(long)]
+        body_file: Option<std::path::PathBuf>,
+        #[arg(long)]
+        request_id: Option<uuid::Uuid>,
+    },
     /// Change the title, description, state, labels or individual assignees of an approved issue.
     GitlabUpdateIssue {
         #[command(flatten)]
@@ -2966,6 +2979,31 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::GitlabListLabels { repo } => RuntimeRequest::GitlabListLabels(repo),
         Action::GitlabListAssignableUsers { repo } => {
             RuntimeRequest::GitlabListAssignableUsers(repo)
+        }
+        Action::GitlabCreateIssue {
+            repo,
+            title,
+            body,
+            body_file,
+            request_id,
+        } => {
+            let body = if let Some(path) = body_file {
+                read_edit_text(&path, pairing_stdin, 64 * 1024)?
+            } else {
+                body.unwrap_or_default()
+            };
+            anyhow::ensure!(
+                body.len() <= 64 * 1024,
+                "Supply up to 64 KiB of issue description"
+            );
+            let id = request_id.unwrap_or_else(uuid::Uuid::new_v4);
+            eprintln!("GitLab issue creation request ID: {id}");
+            RuntimeRequest::GitlabCreateIssue {
+                repo,
+                title,
+                body,
+                id,
+            }
         }
         Action::GitlabUpdateIssue {
             fields,

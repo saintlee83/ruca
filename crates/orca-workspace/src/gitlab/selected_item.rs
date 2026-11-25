@@ -2,6 +2,8 @@
 mod comments;
 pub use comments::validate_comment;
 mod details;
+mod issue_create;
+pub use issue_create::NewIssue;
 mod issue_edit;
 pub use issue_edit::IssueUpdate;
 mod lists;

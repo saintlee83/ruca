@@ -314,6 +314,9 @@ struct Args {
     /// Allow desktop peers to edit merge request metadata and mark drafts ready in this project.
     #[arg(long, value_name = "PROJECT")]
     update_gitlab_mrs: Vec<PathBuf>,
+    /// Allow desktop peers to create issues as the selected GitLab user in this registered project.
+    #[arg(long, value_name = "PROJECT")]
+    create_gitlab_issues: Vec<PathBuf>,
     /// Allow desktop peers to edit issue fields and apply label changes in this registered GitLab project.
     #[arg(long, value_name = "PROJECT")]
     update_gitlab_issues: Vec<PathBuf>,
@@ -661,6 +664,7 @@ struct Host {
     gitlab_discussions: repo_settings::gitlab_items::Projects,
     gitlab_merges: repo_settings::gitlab_items::Projects,
     gitlab_mr_updates: repo_settings::gitlab_items::Projects,
+    gitlab_issue_creation: repo_settings::gitlab_items::Projects,
     gitlab_issue_updates: repo_settings::gitlab_items::Projects,
     gitlab_mr_state: repo_settings::gitlab_items::Projects,
     gitlab_reviewers: repo_settings::gitlab_items::Projects,
@@ -853,6 +857,7 @@ impl Host {
                 self.jira.as_ref().is_some_and(|grant| grant.can_comment()),
             ),
             ("gitlab.updateMR", self.gitlab_mr_updates.enabled()),
+            ("gitlab.createIssue", self.gitlab_issue_creation.enabled()),
             ("gitlab.updateIssue", self.gitlab_issue_updates.enabled()),
             ("gitlab.addIssueComment", self.gitlab_issue_notes.enabled()),
             ("gitlab.addMRComment", self.gitlab_mr_notes.enabled()),
@@ -1768,6 +1773,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .update_mr(&worker.store, &params, || {
                             worker.hosted_branches.invalidate_project(&params)
                         });
+                }
+                if method == "gitlab.createIssue" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.gitlab_issue_creation.create_issue(
+                        &worker.store,
+                        &params,
+                        &operation_id,
+                    );
                 }
                 if method == "gitlab.updateIssue" {
                     if caller.is_some() {
@@ -2853,6 +2868,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             (&worker.gitlab_labels, "gitlab.listLabels.v1"),
                             (&worker.gitlab_merges, "gitlab.mergeMR.v1"),
                             (&worker.gitlab_mr_updates, "gitlab.updateMR.v1"),
+                            (&worker.gitlab_issue_creation, "gitlab.createIssue.v1"),
                             (&worker.gitlab_issue_updates, "gitlab.updateIssue.v1"),
                             (&worker.gitlab_mr_state, "gitlab.updateMRState.v1"),
                             (&worker.gitlab_reviewers, "gitlab.updateMRReviewers.v1"),
@@ -3633,6 +3649,12 @@ async fn serve_host(
         1,
     )
     .await?;
+    let gitlab_issue_creation = repo_settings::gitlab_items::Projects::for_creation(
+        &store,
+        &args.create_gitlab_issues,
+        credentials,
+    )
+    .await?;
     let gitlab_issue_updates = repo_settings::gitlab_items::Projects::open(
         &store,
         &args.update_gitlab_issues,
@@ -3890,6 +3912,7 @@ async fn serve_host(
         gitlab_discussions,
         gitlab_merges,
         gitlab_mr_updates,
+        gitlab_issue_creation,
         gitlab_issue_updates,
         gitlab_mr_state,
         gitlab_reviewers,

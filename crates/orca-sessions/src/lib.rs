@@ -3,6 +3,7 @@ pub mod activity;
 pub mod capacity;
 pub mod chat;
 pub mod control;
+pub mod gitlab_issues;
 pub mod legacy_restore;
 mod private;
 pub use private::approved_installation;

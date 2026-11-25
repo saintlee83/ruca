@@ -19,6 +19,7 @@ const COMMENT_UNCONFIRMED: &str =
 
 pub(crate) struct Projects {
     projects: Grants,
+    creators: BTreeMap<PathBuf, u64>,
     bindings: BTreeMap<PathBuf, (Binding, u64, tokio::sync::Semaphore)>,
 }
 fn local(g: &Grant, s: &Store) -> Result<Binding, Fault> {
@@ -163,7 +164,89 @@ impl Projects {
                 (scope, id, tokio::sync::Semaphore::new(concurrency)),
             );
         }
-        Ok(Self { projects, bindings })
+        Ok(Self {
+            projects,
+            bindings,
+            creators: BTreeMap::new(),
+        })
+    }
+    pub async fn for_creation(
+        store: &Store,
+        paths: &[PathBuf],
+        credentials: &[Option<&Path>],
+    ) -> Result<Self> {
+        let mut grants = Self::open(store, paths, credentials, 1).await?;
+        if !paths.is_empty() {
+            grants = tokio::task::spawn_blocking(move || -> Result<Self> {
+                for (path, (bound, _, _)) in &grants.bindings {
+                    grants.creators.insert(path.clone(), bound.create_actor()?);
+                }
+                Ok(grants)
+            })
+            .await??;
+        }
+        Ok(grants)
+    }
+    pub fn create_issue(
+        &self,
+        store: &Store,
+        params: &Value,
+        frame_id: &str,
+    ) -> Result<Value, Fault> {
+        use orca_sessions::gitlab_issues::Attempt;
+        use orca_workspace::gitlab::selected_item::NewIssue;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        struct Create {
+            repo: String,
+            title: String,
+            body: String,
+        }
+        let grant = self.projects.select(store, params)?;
+        let actor = *self.creators.get(&grant.project.path).ok_or(DENIED)?;
+        let q: Create = serde_json::from_value(params.clone()).map_err(|_| INVALID)?;
+        let issue = NewIssue {
+            title: q.title.trim(),
+            body: &q.body,
+        };
+        if q.repo.is_empty() || frame_id.is_empty() || frame_id.len() > 256 {
+            return Err(INVALID);
+        }
+        let failure = "Could not confirm the issue creation for this project and request ID. Check existing issues before starting a new request.";
+        self.write(grant, store, None, |bound, project, guard| {
+            if issue.title.is_empty() {
+                return Ok(serde_json::json!({"ok":false,"error":"Title is required","errorCode":"titleRequired"}));
+            }
+            issue.validate()?;
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let check = || {
+                guard()?;
+                if std::time::Instant::now() >= until {
+                    return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "GitLab issue creation preflight expired"));
+                }
+                Ok(())
+            };
+            bound.check_issue_creation(project, actor, &check)?;
+            let scope = serde_json::to_string(&(&grant.registration, bound.issue_creation_scope(), project, actor))?;
+            let attempt = Attempt::reserve(store.profile_dir(), &scope, frame_id, issue.title, issue.body)?;
+            let (id, iid) = match attempt {
+                Attempt::Unknown => {
+                    let error = "A previous creation attempt has no confirmed receipt. Check the project's issue list before starting a new request.";
+                    return Ok(serde_json::json!({"ok":false,"error":error}));
+                }
+                Attempt::Confirmed {id, iid} => (id, iid),
+                Attempt::New(claim) => {
+                    check()?;
+                    let (id, iid) = bound.submit_issue(project, actor, &issue)?;
+                    claim.confirm(id, iid)?;
+                    (id, iid)
+                }
+            };
+            bound.check_issue_creation(project, actor, guard)?;
+            let receipt = bound.creation_receipt(project, actor, id, iid)?;
+            guard()?;
+            Ok(receipt)
+        }, failure)
     }
     pub fn enabled(&self) -> bool {
         self.projects.is_enabled()

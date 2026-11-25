@@ -777,6 +777,12 @@ pub enum RuntimeRequest {
         iid: u64,
         updates: Value,
     },
+    GitlabCreateIssue {
+        repo: String,
+        title: String,
+        body: String,
+        id: uuid::Uuid,
+    },
     GitlabUpdateIssue {
         repo: String,
         reference: Option<Value>,
@@ -1386,6 +1392,7 @@ impl RuntimeRequest {
                 | Self::GitlabListAssignableUsers(..)
                 | Self::RepoGithubLogin { .. }
                 | Self::GitlabUpdateMr { .. }
+                | Self::GitlabCreateIssue { .. }
                 | Self::GitlabUpdateIssue { .. }
                 | Self::GitlabMergeMr { .. }
                 | Self::GitlabUpdateMrState { .. }
@@ -2155,6 +2162,12 @@ impl RuntimeRequest {
                     serde_json::json!({"repo":repo,"projectRef":reference,"iid":iid,"updates":updates}),
                 ),
             ),
+            Self::GitlabCreateIssue {
+                repo, title, body, ..
+            } => (
+                "gitlab.createIssue",
+                Some(serde_json::json!({"repo":repo,"title":title,"body":body})),
+            ),
             Self::GitlabUpdateIssue {
                 repo,
                 reference,
@@ -2732,6 +2745,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
 
     async fn request(&mut self, request: RuntimeRequest) -> Result<Value> {
         let id = match &request {
+            RuntimeRequest::GitlabCreateIssue { id, .. } => *id,
             RuntimeRequest::TerminalControl {
                 request_id: Some(id),
                 ..

@@ -189,7 +189,7 @@ pub fn approved_installation(path: &Path) -> io::Result<()> {
             ));
         }
         win::verify_ancestors(&canonical, &home)?;
-        if file_link_count(&canonical)? != 1 {
+        if file_link_count(&fs::File::open(&canonical)?)? != 1 {
             return Err(io::Error::other("Choose a singly linked executable"));
         }
     }
@@ -197,12 +197,11 @@ pub fn approved_installation(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn file_link_count(path: &Path) -> io::Result<u32> {
+pub(super) fn file_link_count(f: &fs::File) -> io::Result<u32> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
     };
-    let f = fs::File::open(path)?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());

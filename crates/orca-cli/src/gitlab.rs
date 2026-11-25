@@ -257,6 +257,9 @@ enum Issue {
         iid: String,
     },
     Create {
+        /// Return the verified original creation receipt.
+        #[arg(long)]
+        receipt: bool,
         #[arg(long)]
         title: String,
         #[command(flatten)]
@@ -636,8 +639,27 @@ impl Gitlab {
             }
             Action::Issue(Issue::List(q)) => ("issues", q.fetch(&api, issue)?),
             Action::Issue(Issue::Show { iid }) => ("issue", api.show(issue, &iid)?),
-            Action::Issue(Issue::Create { title, text }) => {
-                ("issue", api.create_issue(&title, &text.read()?)?)
+            Action::Issue(Issue::Create {
+                title,
+                text,
+                receipt,
+            }) => {
+                let text = text.read()?;
+                let value = if receipt {
+                    if title.trim().is_empty() {
+                        serde_json::json!({"ok":false,"error":"Title is required","errorCode":"titleRequired"})
+                    } else {
+                        api.owner_create_issue_receipt(
+                            &orca_workspace::gitlab::selected_item::NewIssue {
+                                title: &title,
+                                body: &text,
+                            },
+                        )?
+                    }
+                } else {
+                    api.create_issue(&title, &text)?
+                };
+                ("issue", value)
             }
             Action::Issue(Issue::Comment { iid, text, receipt }) => {
                 let body = text.read()?;
