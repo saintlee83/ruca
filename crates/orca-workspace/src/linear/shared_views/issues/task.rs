@@ -135,10 +135,11 @@ fn snapshot(row: &Value) -> io::Result<Value> {
     if !assignee.is_null() && !assignee["id"].as_str().is_some_and(uuid) {
         return Err(missing());
     }
-    let priority = row
-        .get("priority")
-        .filter(|v| v.as_u64().is_some_and(|n| n <= 4))
-        .ok_or_else(missing)?;
+    // Linear declares the response as Float and the update input as Int.
+    let priority = row["priority"]
+        .as_f64()
+        .filter(|n| n.fract() == 0.0 && (0.0..=4.0).contains(n))
+        .ok_or_else(missing)? as u8;
     let estimate = row
         .get("estimate")
         .filter(|v| v.is_null() || v.is_number())
@@ -352,6 +353,11 @@ mod tests {
             &snapshot(&row).unwrap(),
             &json!({"assigneeId":null})
         ));
+        row["priority"] = json!(2.0);
+        assert!(matches(&snapshot(&row).unwrap(), &json!({"priority":2})));
+        row["priority"] = json!(2.5);
+        assert!(snapshot(&row).is_err());
+        row["priority"] = json!(0);
         row["labels"]["pageInfo"]["hasNextPage"] = true.into();
         assert!(snapshot(&row).is_err());
         row["labels"]["pageInfo"]["hasNextPage"] = false.into();
