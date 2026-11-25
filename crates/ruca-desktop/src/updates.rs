@@ -1,6 +1,7 @@
+use crate::job::Job;
 use eframe::egui;
 use ruca_update::Update;
-use std::{ffi::OsString, path::PathBuf, sync::mpsc};
+use std::{ffi::OsString, io, path::PathBuf};
 
 enum Reply {
     Checked(Update),
@@ -10,23 +11,18 @@ enum Reply {
 pub(super) struct Updates {
     open: bool,
     checked: Option<Update>,
-    pending: Option<mpsc::Receiver<Result<Reply, String>>>,
+    pending: Option<Job<Reply>>,
     message: Option<String>,
 }
 
 impl Updates {
     fn start(
         &mut self,
-        ctx: egui::Context,
-        job: impl FnOnce() -> Result<Reply, String> + Send + 'static,
+        ctx: &egui::Context,
+        work: impl FnOnce() -> io::Result<Reply> + Send + 'static,
     ) {
-        let (tx, rx) = mpsc::channel();
-        self.pending = Some(rx);
         self.message = None;
-        std::thread::spawn(move || {
-            let _ = tx.send(job());
-            ctx.request_repaint();
-        });
+        self.pending = Some(Job::start(ctx, work));
     }
     /// The signed feed and its public key, when this build was given an update source.
     fn source() -> Option<(OsString, OsString)> {
@@ -48,36 +44,27 @@ impl Updates {
         self.open = true;
         if self.pending.is_none() {
             self.checked = None;
-            self.start(ctx.clone(), move || {
-                Update::check(
-                    feed.to_str().ok_or("Invalid feed location")?,
-                    &PathBuf::from(key),
-                )
-                .map(Reply::Checked)
-                .map_err(|e| e.to_string())
+            self.start(ctx, move || {
+                let feed = feed
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("Invalid feed location"))?;
+                Update::check(feed, &PathBuf::from(key))
+                    .map(Reply::Checked)
+                    .map_err(|e| io::Error::other(e.to_string()))
             });
         }
     }
     pub fn show(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.pending {
-            match rx.try_recv() {
-                Ok(Ok(Reply::Checked(u))) => {
-                    self.checked = Some(u);
-                    self.pending = None;
-                }
-                Ok(Ok(Reply::Downloaded(p))) => {
+        if let Some(job) = &self.pending
+            && let Some(reply) = job.poll()
+        {
+            self.pending = None;
+            match reply {
+                Ok(Reply::Checked(u)) => self.checked = Some(u),
+                Ok(Reply::Downloaded(p)) => {
                     self.message = Some(format!("Verified installer saved to {}", p.display()));
-                    self.pending = None;
                 }
-                Ok(Err(e)) => {
-                    self.message = Some(e);
-                    self.pending = None;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.message = Some("Update worker stopped".into());
-                    self.pending = None;
-                }
-                Err(mpsc::TryRecvError::Empty) => (),
+                Err(e) => self.message = Some(e.to_string()),
             }
         }
         let mut open = self.open;
@@ -100,10 +87,10 @@ impl Updates {
                         && let Some(dir) = rfd::FileDialog::new().pick_folder()
                     {
                         let u = self.checked.take().unwrap();
-                        self.start(ctx.clone(), move || {
+                        self.start(ctx, move || {
                             u.download(&dir)
                                 .map(Reply::Downloaded)
-                                .map_err(|e| e.to_string())
+                                .map_err(|e| io::Error::other(e.to_string()))
                         });
                     }
                 }

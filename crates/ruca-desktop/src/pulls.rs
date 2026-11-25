@@ -1,16 +1,13 @@
 use crate::controls::{self, RowFill};
 use crate::diff::DiffView;
+use crate::job::Job;
 use crate::theme;
 use eframe::egui::{self, Margin, pos2};
 use ruca_workspace::{
     Changes,
     github::{PullRequest, pull_diff, pulls},
 };
-use std::{
-    io,
-    path::{Path, PathBuf},
-    sync::mpsc,
-};
+use std::path::{Path, PathBuf};
 
 struct Patch {
     number: u64,
@@ -22,7 +19,7 @@ pub(super) struct Pulls {
     pub path: PathBuf,
     rows: Vec<PullRequest>,
     patch: Option<Patch>,
-    pending: Option<mpsc::Receiver<io::Result<Reply>>>,
+    pending: Option<Job<Reply>>,
     error: Option<String>,
 }
 
@@ -44,19 +41,12 @@ impl Pulls {
         pane
     }
     fn load(&mut self, number: Option<u64>, ctx: &egui::Context) {
-        let (tx, rx) = mpsc::channel();
-        self.pending = Some(rx);
         self.error = None;
         let path = self.path.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let reply = match number {
-                None => pulls(&path).map(Reply::List),
-                Some(n) => pull_diff(&path, n).map(|diff| Reply::Diff(n, diff)),
-            };
-            let _ = tx.send(reply);
-            ctx.request_repaint();
-        });
+        self.pending = Some(Job::start(ctx, move || match number {
+            None => pulls(&path).map(Reply::List),
+            Some(n) => pull_diff(&path, n).map(|diff| Reply::Diff(n, diff)),
+        }));
     }
     pub fn busy(&self) -> bool {
         self.pending.is_some()
@@ -67,33 +57,23 @@ impl Pulls {
     }
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let p = theme::palette(ui.ctx());
-        if let Some(rx) = &self.pending {
-            match rx.try_recv() {
-                Ok(Ok(Reply::List(rows))) => {
-                    self.rows = rows;
-                    self.pending = None;
-                }
-                Ok(Ok(Reply::Diff(number, patch))) => {
+        if let Some(job) = &self.pending {
+            let Some(reply) = job.poll() else {
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| ui.spinner());
+                return;
+            };
+            self.pending = None;
+            match reply {
+                Ok(Reply::List(rows)) => self.rows = rows,
+                Ok(Reply::Diff(number, patch)) => {
                     self.patch = Some(Patch {
                         number,
                         truncated: patch.truncated,
                         view: DiffView::new(patch.text),
                     });
-                    self.pending = None;
                 }
-                Ok(Err(e)) => {
-                    self.error = Some(e.to_string());
-                    self.pending = None;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.error = Some("GitHub reader stopped".into());
-                    self.pending = None;
-                }
-                Err(mpsc::TryRecvError::Empty) => {
-                    ui.add_space(24.0);
-                    ui.vertical_centered(|ui| ui.spinner());
-                    return;
-                }
+                Err(e) => self.error = Some(e.to_string()),
             }
         }
         if let Some(error) = &self.error {

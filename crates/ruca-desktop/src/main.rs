@@ -7,6 +7,7 @@ mod diff;
 mod document;
 mod explorer;
 mod icons;
+mod job;
 use ruca_workspace::file_metadata;
 mod navigation;
 mod pulls;
@@ -31,7 +32,6 @@ use ruca_workspace::{Project, ProjectKind, Store, Workspace};
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use terminal::Terminal;
 
 fn main() -> eframe::Result {
@@ -137,7 +137,7 @@ struct Creation {
     project: Project,
     /// What the first terminal of the new worktree runs; empty is a shell.
     argv: Vec<std::ffi::OsString>,
-    result: mpsc::Receiver<io::Result<Workspace>>,
+    result: job::Job<Workspace>,
 }
 
 /// The running sessions of `cwd`, oldest first: the tabs a workspace reopens with.
@@ -159,7 +159,7 @@ struct Launch {
     workspace: PathBuf,
     /// The pane to split and whether the new one goes below it; `None` opens a tab.
     beside: Option<(ruca_sessions::Uuid, bool)>,
-    result: mpsc::Receiver<io::Result<Terminal>>,
+    result: job::Job<Terminal>,
 }
 
 struct Desktop {
@@ -355,26 +355,26 @@ impl Desktop {
         let Some(project) = self.project.clone() else {
             return;
         };
-        let (tx, result) = mpsc::channel();
+        let store = self.store.clone();
+        let target = project.clone();
         self.creation = Some(Creation {
-            project: project.clone(),
+            project,
             argv,
-            result,
+            result: job::Job::start(ctx, move || {
+                store.create_worktree(&target, &branch, path.as_deref())
+            }),
         });
         self.error = None;
         self.form = None;
-        let ctx = ctx.clone();
-        let store = self.store.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(store.create_worktree(&project, &branch, path.as_deref()));
-            ctx.request_repaint();
-        });
     }
 
     fn finish_creation(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.creation else { return };
-        match job.result.try_recv() {
-            Ok(Ok(workspace)) => {
+        let Some(result) = job.result.poll() else {
+            return;
+        };
+        match result {
+            Ok(workspace) => {
                 if self.project.as_ref() == Some(&job.project) {
                     match self.store.workspaces(&job.project, false) {
                         Ok(list) => {
@@ -391,11 +391,7 @@ impl Desktop {
                     }
                 }
             }
-            Ok(Err(e)) => self.error = Some(e.to_string()),
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.error = Some("Worktree creation stopped unexpectedly.".into())
-            }
-            Err(mpsc::TryRecvError::Empty) => return,
+            Err(e) => self.error = Some(e.to_string()),
         }
         self.creation = None;
     }

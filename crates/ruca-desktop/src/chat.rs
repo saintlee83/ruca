@@ -1,4 +1,5 @@
 use crate::controls;
+use crate::job::Job;
 use crate::theme;
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText};
 use ruca_sessions::{
@@ -8,7 +9,6 @@ use ruca_sessions::{
 use std::{
     io,
     path::Path,
-    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -23,7 +23,7 @@ pub(super) struct Chat {
     list: Vec<Conversation>,
     turns: Vec<Turn>,
     prompt: String,
-    pending: Option<mpsc::Receiver<io::Result<Uuid>>>,
+    pending: Option<Job<Uuid>>,
     updated: Option<Instant>,
     loaded: bool,
     before: Option<u64>,
@@ -73,26 +73,19 @@ impl Chat {
         Ok(())
     }
     pub(super) fn show(&mut self, ui: &mut egui::Ui, sessions: &Store, cwd: &Path) {
-        if let Some(rx) = &self.pending {
-            match rx.try_recv() {
-                Ok(result) => {
-                    self.pending = None;
-                    self.updated = None;
-                    match result {
-                        Ok(id) => {
-                            self.current = Some(id);
-                            self.prompt.clear();
-                            self.error = None;
-                            self.before = None;
-                        }
-                        Err(e) => self.error = Some(e.to_string()),
-                    }
+        if let Some(job) = &self.pending
+            && let Some(result) = job.poll()
+        {
+            self.pending = None;
+            self.updated = None;
+            match result {
+                Ok(id) => {
+                    self.current = Some(id);
+                    self.prompt.clear();
+                    self.error = None;
+                    self.before = None;
                 }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.pending = None;
-                    self.error = Some("Chat launcher ended unexpectedly".into());
-                }
-                Err(mpsc::TryRecvError::Empty) => {}
+                Err(e) => self.error = Some(e.to_string()),
             }
         }
         if self
@@ -301,38 +294,31 @@ impl Chat {
             });
 
         if send {
-            let (tx, rx) = mpsc::channel();
-            self.pending = Some(rx);
             let prompt = self.prompt.clone();
             let provider = self.provider;
             let bot = self.bot;
             let current = self.current;
             let cwd = cwd.to_owned();
-            let ctx = ui.ctx().clone();
             let sessions = sessions.clone();
-            std::thread::spawn(move || {
-                let result = (|| {
-                    let chats = sessions.chats()?;
-                    if current.is_none()
-                        && let Some(id) = bot
-                    {
-                        return Ok(chats
-                            .run_task(id, &prompt, false, &std::env::current_exe()?)?
-                            .0);
-                    }
-                    if current.is_none() {
-                        provider.executable()?;
-                    }
-                    let id = match current {
-                        Some(id) => id,
-                        None => chats.create(&cwd, provider)?,
-                    };
-                    chats.send(id, &prompt, &std::env::current_exe()?)?;
-                    Ok(id)
-                })();
-                let _ = tx.send(result);
-                ctx.request_repaint();
-            });
+            self.pending = Some(Job::start(ui.ctx(), move || {
+                let chats = sessions.chats()?;
+                if current.is_none()
+                    && let Some(id) = bot
+                {
+                    return Ok(chats
+                        .run_task(id, &prompt, false, &std::env::current_exe()?)?
+                        .0);
+                }
+                if current.is_none() {
+                    provider.executable()?;
+                }
+                let id = match current {
+                    Some(id) => id,
+                    None => chats.create(&cwd, provider)?,
+                };
+                chats.send(id, &prompt, &std::env::current_exe()?)?;
+                Ok(id)
+            }));
         }
         ui.ctx().request_repaint_after(Duration::from_millis(700));
     }

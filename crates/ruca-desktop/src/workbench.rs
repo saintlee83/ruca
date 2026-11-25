@@ -2,6 +2,7 @@
 
 use crate::controls;
 use crate::icons::{self, Icon};
+use crate::job::Job;
 use crate::navigation::Navigation;
 use crate::split::{Action, Split};
 use crate::terminal::Terminal;
@@ -14,9 +15,7 @@ use eframe::egui::{
 use ruca_sessions::Uuid;
 use ruca_terminal::agents::installed;
 use std::ffi::OsString;
-use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 
 struct Tab<'a> {
     icon: Icon,
@@ -477,17 +476,12 @@ impl Desktop {
         if self.session_start.is_some() {
             return;
         }
-        let (tx, result) = mpsc::channel();
-        self.session_start = Some(Launch {
-            workspace: workspace.clone(),
-            beside,
-            result,
-        });
-        let ctx = ctx.clone();
         let sessions = self.sessions.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(Terminal::open(&sessions, &workspace, &argv));
-            ctx.request_repaint();
+        let cwd = workspace.clone();
+        self.session_start = Some(Launch {
+            workspace,
+            beside,
+            result: Job::start(ctx, move || Terminal::open(&sessions, &cwd, &argv)),
         });
     }
 
@@ -496,12 +490,8 @@ impl Desktop {
         let Some(launch) = &self.session_start else {
             return;
         };
-        let result = match launch.result.try_recv() {
-            Ok(result) => result,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Err(io::Error::other("Session launcher ended unexpectedly"))
-            }
-            Err(mpsc::TryRecvError::Empty) => return,
+        let Some(result) = launch.result.poll() else {
+            return;
         };
         let launch = self.session_start.take().unwrap();
         let mut terminal = match result {

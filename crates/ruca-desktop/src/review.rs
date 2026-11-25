@@ -1,6 +1,7 @@
 use crate::controls::{self, RowFill};
 use crate::diff::DiffView;
 use crate::icons::{self, Icon};
+use crate::job::Job;
 use crate::pulls::Pulls;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
@@ -8,8 +9,6 @@ use ruca_workspace::{ChangeView, Changes, read_changes};
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::mpsc,
-    thread,
 };
 
 /// Rows painted per section; a larger change set is summarized instead of laid out every frame.
@@ -18,7 +17,7 @@ const MAX_ROWS: usize = 400;
 #[derive(Default)]
 struct Load {
     requested: Option<(PathBuf, ChangeView)>,
-    pending: Option<mpsc::Receiver<io::Result<Changes>>>,
+    pending: Option<Job<Changes>>,
     result: Option<io::Result<Changes>>,
     /// Counts finished reads, so a view built from a result knows when it was replaced.
     generation: u64,
@@ -31,14 +30,8 @@ impl Load {
     }
 
     fn poll(&mut self, ctx: &egui::Context, worktree: &Path, view: ChangeView) {
-        if let Some(receiver) = &self.pending {
-            let result = match receiver.try_recv() {
-                Ok(result) => result,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    Err(io::Error::other("Git reader stopped"))
-                }
-                Err(mpsc::TryRecvError::Empty) => return,
-            };
+        if let Some(job) = &self.pending {
+            let Some(result) = job.poll() else { return };
             self.result = Some(result);
             self.pending = None;
             self.generation += 1;
@@ -51,13 +44,7 @@ impl Load {
                 self.result = None;
             }
             self.requested = Some(current.clone());
-            let (tx, rx) = mpsc::channel();
-            self.pending = Some(rx);
-            let ctx = ctx.clone();
-            thread::spawn(move || {
-                let _ = tx.send(read_changes(&current.0, current.1));
-                ctx.request_repaint();
-            });
+            self.pending = Some(Job::start(ctx, move || read_changes(&current.0, current.1)));
         }
     }
 }
