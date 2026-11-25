@@ -885,6 +885,7 @@ async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
         && !host.worktree_annotations.enabled()
         && !host.worktree_order.enabled()
         && !host.linear_views.can_post_comments()
+        && !host.linear_views.can_edit_comments()
     {
         SMALL_FRAME
     } else {
@@ -924,7 +925,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     } else if device.is_none()
         && (host.worktree_annotations.enabled()
             || host.worktree_order.enabled()
-            || host.linear_views.can_post_comments())
+            || host.linear_views.can_post_comments()
+            || host.linear_views.can_edit_comments())
     {
         ordinary_limit.max(EDIT_FRAME)
     } else {
@@ -1024,6 +1026,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         method.as_str(),
                         "linear.addIssueComment" | "linear.issueAddComment"
                     ) && host.linear_views.can_post_comments())
+                        || (method == "linear.commentEdit"
+                            && host.linear_views.can_edit_comments())
                         || (method == "worktree.set" && host.worktree_annotations.enabled())
                         || (method == "worktree.persistSortOrder"
                             && host.worktree_order.enabled())))
@@ -1798,6 +1802,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     return worker
                         .linear_views
                         .post_comment(&worker.store, &method, params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "linear.commentEdit" | "linear.commentDelete"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.change_comment(
+                        &worker.store,
+                        method == "linear.commentEdit",
+                        params,
+                    );
                 }
                 if method == "linear.issueComments" {
                     if caller.is_some() {

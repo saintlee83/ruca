@@ -23,6 +23,20 @@ pub enum Issues {
         #[arg(long, value_parser=|s: &str| serde_json::from_str::<Value>(s))]
         attribute_filter: Option<Value>,
     },
+    /// Replace the body of the individually approved comment.
+    EditComment {
+        comment_id: uuid::Uuid,
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        body: String,
+    },
+    /// Remove the individually approved comment.
+    DeleteComment {
+        comment_id: uuid::Uuid,
+        #[arg(long)]
+        workspace: String,
+    },
     /// Post to the approved issue UUID. Reuse the write ID when retrying the same comment.
     AddComment {
         issue_id: String,
@@ -142,6 +156,23 @@ impl Issues {
                     p,
                 )
             }
+            Self::EditComment {
+                comment_id,
+                workspace,
+                body,
+            } => (
+                "linear.commentEdit",
+                Some(workspace),
+                json!({"commentId":comment_id,"body":body}),
+            ),
+            Self::DeleteComment {
+                comment_id,
+                workspace,
+            } => (
+                "linear.commentDelete",
+                Some(workspace),
+                json!({"commentId":comment_id}),
+            ),
             Self::AddComment {
                 issue_id,
                 workspace,

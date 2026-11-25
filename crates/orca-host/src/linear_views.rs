@@ -9,7 +9,10 @@ use orca_workspace::{
     linear::shared_views::{Account, Read, TeamRead},
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
 
 #[derive(clap::Args)]
 pub(super) struct Options {
@@ -31,6 +34,12 @@ pub(super) struct Options {
     /// Allow a desktop to post comments to only this immutable issue of the named Linear account.
     #[arg(long,num_args=2,value_names=["ACCOUNT","ISSUE_UUID"],action=clap::ArgAction::Append)]
     allow_linear_comment: Vec<String>,
+    /// Permit editing exactly this comment from the named account and issue.
+    #[arg(long, num_args=3, value_names=["ACCOUNT","ISSUE_UUID","COMMENT_UUID"], action=clap::ArgAction::Append)]
+    edit_linear_comment: Vec<String>,
+    /// Permit deleting exactly this comment from the named account and issue.
+    #[arg(long, num_args=3, value_names=["ACCOUNT","ISSUE_UUID","COMMENT_UUID"], action=clap::ArgAction::Append)]
+    delete_linear_comment: Vec<String>,
     /// Share cached account display names and organization IDs and allow a live Linear connection check.
     #[arg(long, value_name = "ACCOUNT")]
     share_linear_status: Vec<String>,
@@ -47,11 +56,16 @@ pub(super) struct Grants {
     issue_names: BTreeSet<String>,
     comment_names: BTreeSet<String>,
     comment_writes: BTreeSet<(String, String)>,
+    comment_edits: BTreeMap<(String, String), String>,
+    comment_deletions: BTreeMap<(String, String), String>,
     status_names: BTreeSet<String>,
     select_names: BTreeSet<String>,
     slots: tokio::sync::Semaphore,
 }
 impl Grants {
+    pub(super) fn can_edit_comments(&self) -> bool {
+        !self.comment_edits.is_empty()
+    }
     pub(super) fn can_post_comments(&self) -> bool {
         !self.comment_writes.is_empty()
     }
@@ -80,6 +94,24 @@ impl Grants {
                 "Duplicate Linear comment approval"
             );
         }
+        let parse_changes = |values: &[String]| -> Result<BTreeMap<(String, String), String>> {
+            ensure!(
+                values.len() <= 384,
+                "Approve at most 128 individual comments per permission"
+            );
+            let mut rows = BTreeMap::new();
+            for parts in values.chunks_exact(3) {
+                let issue = uuid::Uuid::parse_str(&parts[1])?.to_string();
+                let comment = uuid::Uuid::parse_str(&parts[2])?.to_string();
+                ensure!(
+                    rows.insert((parts[0].clone(), comment), issue).is_none(),
+                    "Duplicate Linear comment approval"
+                );
+            }
+            Ok(rows)
+        };
+        let comment_edits = parse_changes(&args.edit_linear_comment)?;
+        let comment_deletions = parse_changes(&args.delete_linear_comment)?;
         let granted: BTreeSet<_> = view_names
             .iter()
             .chain(&status_names)
@@ -88,6 +120,12 @@ impl Grants {
             .chain(&issue_names)
             .chain(&comment_names)
             .chain(comment_writes.iter().map(|(name, _)| name))
+            .chain(
+                comment_edits
+                    .keys()
+                    .chain(comment_deletions.keys())
+                    .map(|(name, _)| name),
+            )
             .collect();
         ensure!(granted.len() <= 8, "Choose up to eight Linear accounts");
         let mut accounts: Vec<Account> = vec![];
@@ -110,6 +148,8 @@ impl Grants {
             issue_names,
             comment_names,
             comment_writes,
+            comment_edits,
+            comment_deletions,
             status_names,
             select_names,
             slots: tokio::sync::Semaphore::new(2),

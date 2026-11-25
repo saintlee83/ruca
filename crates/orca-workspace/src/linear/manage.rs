@@ -366,7 +366,12 @@ impl Linear {
         }
         self.delete_verified("DeleteComment", "commentDelete", id)
     }
-    fn delete_verified(&self, operation: &str, field: &str, id: &str) -> io::Result<Value> {
+    pub(super) fn delete_verified(
+        &self,
+        operation: &str,
+        field: &str,
+        id: &str,
+    ) -> io::Result<Value> {
         let r = self
             .query(operation, json!({"id":id}), field)
             .map_err(|e| unknown(id, e))?;

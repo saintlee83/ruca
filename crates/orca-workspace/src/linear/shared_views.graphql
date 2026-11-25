@@ -173,3 +173,7 @@ query CommentWriteTarget($id: String!, $filter: CommentFilter!) {
 mutation CreatePinnedIssueComment($input: CommentCreateInput!) {
   commentCreate(input: $input) { success comment { ...ApprovedIssueComment } }
 }
+
+mutation EditPinnedIssueComment($id: String!, $input: CommentUpdateInput!) {
+  commentUpdate(id: $id, input: $input) { success comment { ...ApprovedIssueComment } }
+}

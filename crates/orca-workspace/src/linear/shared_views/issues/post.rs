@@ -63,7 +63,12 @@ impl Account {
         })
     }
 
-    fn comment_target(&self, client: &Linear, issue: &str, ids: &[&str]) -> io::Result<Value> {
+    pub(super) fn comment_target(
+        &self,
+        client: &Linear,
+        issue: &str,
+        ids: &[&str],
+    ) -> io::Result<Value> {
         let query = json!({"id":issue,"filter":{"id":{"in":ids}}});
         let data = client.request(DOCUMENT, "CommentWriteTarget", query)?;
         self.organization(&data)?;
