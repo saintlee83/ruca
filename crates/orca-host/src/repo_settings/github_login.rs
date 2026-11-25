@@ -67,24 +67,7 @@ impl Projects {
         if !self.enabled() {
             return Err(DENIED);
         }
-        if params
-            .as_object()
-            .is_none_or(|o| o.len() != 2 || !o.get("repo").is_some_and(Value::is_string))
-        {
-            return Err(INVALID);
-        }
-        let updates = params["updates"]
-            .as_object()
-            .filter(|o| o.len() == 1)
-            .ok_or(INVALID)?;
-        let value = updates.get("ghAccount").ok_or(INVALID)?;
-        let requested: Option<Login> =
-            serde_json::from_value(value.clone()).map_err(|_| INVALID)?;
-        if requested.as_ref().is_some_and(|l| {
-            l.host.is_empty() || l.host.len() > 260 || l.user.is_empty() || l.user.len() > 255
-        }) {
-            return Err(INVALID);
-        }
+        let requested = patch(params)?;
         let g = self.projects.select(store, params)?;
         let entry = self.entries.get(&g.project.path).ok_or(DENIED)?;
         let _slot = entry
@@ -116,5 +99,54 @@ impl Projects {
             row["ghAccount"] = json!({"host":host,"user":user});
         }
         Ok(json!({"repo":row}))
+    }
+}
+
+fn patch(params: &Value) -> Result<Option<Login>, Fault> {
+    if params
+        .as_object()
+        .is_none_or(|o| o.len() != 2 || !o.get("repo").is_some_and(Value::is_string))
+    {
+        return Err(INVALID);
+    }
+    let updates = params["updates"]
+        .as_object()
+        .filter(|o| o.len() == 1)
+        .ok_or(INVALID)?;
+    let value = updates.get("ghAccount").ok_or(INVALID)?;
+    let requested: Option<Login> = serde_json::from_value(value.clone()).map_err(|_| INVALID)?;
+    if requested.as_ref().is_some_and(|l| {
+        l.host.is_empty() || l.host.len() > 260 || l.user.is_empty() || l.user.len() > 255
+    }) {
+        return Err(INVALID);
+    }
+    Ok(requested)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_an_explicit_gh_account_field_may_change_the_registered_project() {
+        let update = |updates: Value| patch(&json!({"repo":"project","updates":updates}));
+        assert!(update(json!({"ghAccount":null})).unwrap().is_none());
+        assert_eq!(
+            update(json!({"ghAccount":{"host":"gh.example","user":"Alice"}}))
+                .unwrap()
+                .unwrap()
+                .user,
+            "Alice"
+        );
+        for v in [
+            json!({}),
+            json!({"displayName":"other"}),
+            json!({"ghAccount":null,"badgeColor":"red"}),
+            json!({"ghAccount":{"host":"example","user":"Alice","gh":"/other/gh"}}),
+            json!({"ghAccount":{}}),
+        ] {
+            assert!(update(v).is_err());
+        }
+        assert!(
+            patch(&json!({"repo":"project","host":"other","updates":{"ghAccount":null}})).is_err()
+        );
     }
 }
