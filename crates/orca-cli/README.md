@@ -503,8 +503,8 @@ ruca gitlab issue attach '#42' ./build.log
 | `gitlab.updateMR` | `gitlab mr edit`의 제목·본문·라벨·검토 준비 상태 |
 | `gitlab.mergeMR` | `gitlab mr merge !12 --sha SHA [--squash]`로 소스 커밋을 지정해 일반·squash 병합 |
 | `gitlab.updateMRState` | `gitlab mr edit --state opened\|closed` |
-| `gitlab.listAssignableUsers` | `gitlab assignable-users --all` |
-| `gitlab.listLabels` | `gitlab labels --names` |
+| `gitlab.listAssignableUsers` | `gitlab assignable-users --inherited`로 상위 그룹 멤버까지 조회 |
+| `gitlab.listLabels` | `gitlab labels --picker` |
 | `gitlab.rateLimit` | `gitlab rate-limit [--force] [--host HOST]` |
 
 자체 호스팅 GitLab은 이름 있는 계정에 HTTPS 호스트와 전용 토큰의 환경변수 이름을 등록한 뒤 선택합니다. 운영자가 등록한 호스트와 HTTPS 포트가 API 대상입니다. Git SSH 원격의 SSH 포트는 별도로 사용할 수 있습니다. 기존 계정 설정과 기본 환경변수 `GITLAB_TOKEN`은 GitLab.com을 선택합니다. HTTPS 인스턴스 루트에서 제공되는 `/api/v4`와 `/api/graphql`을 사용합니다.
