@@ -281,6 +281,15 @@ enum Action {
         #[command(subcommand)]
         command: orca_remote::JiraSiteRead,
     },
+    /// Post one comment to an explicitly approved Jira issue.
+    JiraAddComment {
+        #[arg(long)]
+        site: String,
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        body: String,
+    },
     /// Read the approved issue's summary, or available transitions and their required fields.
     JiraIssue {
         #[arg(value_enum)]
@@ -2558,6 +2567,9 @@ async fn run(cli: Cli) -> Result<bool> {
             project,
         } => RuntimeRequest::JiraProject(command, site, project),
         Action::JiraSite { command, site } => RuntimeRequest::JiraSite(command, site),
+        Action::JiraAddComment { site, key, body } => {
+            RuntimeRequest::JiraComment { site, key, body }
+        }
         Action::JiraIssue {
             resource,
             site,

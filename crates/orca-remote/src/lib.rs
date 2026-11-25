@@ -321,6 +321,11 @@ pub enum RuntimeRequest {
     JiraSite(JiraSiteRead, String),
     JiraProject(JiraProjectRead, String, String),
     JiraIssue(JiraIssueRead, String, String),
+    JiraComment {
+        site: String,
+        key: String,
+        body: String,
+    },
     LinearStatus,
     LinearSelectWorkspace(String),
     LinearTestConnection(Option<String>),
@@ -1281,6 +1286,7 @@ impl RuntimeRequest {
                 | Self::JiraProject(..)
                 | Self::JiraSite(..)
                 | Self::JiraIssue(..)
+                | Self::JiraComment { .. }
                 | Self::LinearIssues(_)
                 | Self::LinearTestConnection(_)
         ) {
@@ -1321,6 +1327,10 @@ impl RuntimeRequest {
             },
             Self::JiraProject(command, site, project) => command.rpc(site, project),
             Self::JiraSite(command, site) => command.rpc(site),
+            Self::JiraComment { site, key, body } => (
+                "jira.addIssueComment",
+                Some(serde_json::json!({"key":key,"body":body,"siteId":site})),
+            ),
             Self::JiraIssue(resource, site, key) => (
                 match resource {
                     JiraIssueRead::Summary => "jira.lookupIssueSummary",

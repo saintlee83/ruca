@@ -1,4 +1,4 @@
-//! Runtime-only, per-connection reads of a host-selected Jira Cloud site.
+//! Scoped reads and comment writes for the host-selected Jira Cloud or Data Center site.
 use crate::shares::{DENIED, Fault, INVALID};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -12,6 +12,7 @@ use tokio::{
     task::JoinHandle,
 };
 
+mod comment;
 mod connection;
 mod directory;
 mod issue_reads;
@@ -31,6 +32,7 @@ pub(super) struct Grant {
     site: String,
     cloud: Option<String>,
     issues: BTreeMap<String, Request>,
+    comments: BTreeMap<String, comment::Destination>,
     client: Client,
     capacity: Arc<Semaphore>,
     reads: SiteReads,
@@ -61,6 +63,7 @@ impl Grant {
             .timeout(Duration::from_secs(30))
             .build()?;
         let site_request = api.paired_site_request(&client)?;
+        let comments = comment::destinations(&api, &client, &reads.allow_jira_comment)?;
         let mut issues = BTreeMap::new();
         for key in keys {
             let (key, request) = api.paired_issue_request(&client, &key)?;
@@ -74,6 +77,7 @@ impl Grant {
             cloud: identity["cloudId"].as_str().map(str::to_owned),
             client,
             issues,
+            comments,
             reads,
             site_request,
             viewer: Default::default(),
@@ -125,6 +129,14 @@ async fn get(client: &Client, request: Request) -> Result<Value, Fault> {
 }
 
 async fn get_status(client: &Client, request: Request) -> Result<Result<Value, u16>, Fault> {
+    response_status(client, request, 200).await
+}
+
+async fn response_status(
+    client: &Client,
+    request: Request,
+    expected: u16,
+) -> Result<Result<Value, u16>, Fault> {
     const MAX: usize = 8 * 1024 * 1024;
     let header = request
         .headers()
@@ -147,7 +159,7 @@ async fn get_status(client: &Client, request: Request) -> Result<Result<Value, u
         (pat.to_owned(), pat.to_owned())
     };
     let mut response = client.execute(request).await.map_err(|_| UNAVAILABLE)?;
-    if response.status().as_u16() != 200 {
+    if response.status().as_u16() != expected {
         return Ok(Err(response.status().as_u16()));
     }
     if response.content_length().is_some_and(|n| n > MAX as u64) {

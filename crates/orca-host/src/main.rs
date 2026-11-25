@@ -884,6 +884,7 @@ async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
         && !host.folders.can_edit()
         && !host.worktree_annotations.enabled()
         && !host.worktree_order.enabled()
+        && !host.jira.as_ref().is_some_and(|j| j.can_comment())
         && !host.linear_views.can_post_comments()
         && !host.linear_views.can_edit_comments()
     {
@@ -925,6 +926,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     } else if device.is_none()
         && (host.worktree_annotations.enabled()
             || host.worktree_order.enabled()
+            || host.jira.as_ref().is_some_and(|j| j.can_comment())
             || host.linear_views.can_post_comments()
             || host.linear_views.can_edit_comments())
     {
@@ -1028,6 +1030,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     ) && host.linear_views.can_post_comments())
                         || (method == "linear.commentEdit"
                             && host.linear_views.can_edit_comments())
+                        || (method == "jira.addIssueComment"
+                            && host.jira.as_ref().is_some_and(|j| j.can_comment()))
                         || (method == "worktree.set" && host.worktree_annotations.enabled())
                         || (method == "worktree.persistSortOrder"
                             && host.worktree_order.enabled())))
@@ -1347,9 +1351,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             }
         } else if matches!(
             method.as_str(),
-            "jira.lookupIssueSummary" | "jira.listTransitions"
+            "jira.lookupIssueSummary" | "jira.listTransitions" | "jira.addIssueComment"
         ) {
             match &host.jira {
+                Some(grant) if device.is_none() && method == "jira.addIssueComment" => {
+                    grant.post_comment(params).await
+                }
                 Some(grant) if device.is_none() => grant.read_issue(&method, params).await,
                 _ => Err(shares::DENIED),
             }
