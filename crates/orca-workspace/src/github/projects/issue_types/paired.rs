@@ -72,6 +72,10 @@ pub(super) fn current_type(issue: &Value) -> io::Result<Option<String>> {
     }
 }
 
+fn graph_failure(error: &io::Error) -> Option<&crate::github::manage::GraphFailure> {
+    error.get_ref()?.downcast_ref()
+}
+
 fn http_status(error: &io::Error) -> Option<u16> {
     error
         .get_ref()?
@@ -83,7 +87,7 @@ pub(super) fn ambiguous(error: &io::Error) -> bool {
     if let Some(status) = http_status(error) {
         return status >= 500;
     }
-    if error.to_string() == "GitHub rate-limited the selected account" {
+    if graph_failure(error).is_some() {
         return false;
     }
     !matches!(
@@ -94,8 +98,12 @@ pub(super) fn ambiguous(error: &io::Error) -> bool {
 
 /// GitHub Projects runtime failures use vendor-compatible categories and omit raw provider diagnostics.
 pub fn runtime_failure(error: io::Error) -> Value {
+    use crate::github::manage::GraphFailure;
     let code = http_status(&error);
     let problem = match (code, error.kind()) {
+        _ if matches!(graph_failure(&error), Some(GraphFailure::AuthRequired)) => {
+            json!({"type":"auth_required", "message":"Sign in to the selected GitHub account."})
+        }
         (Some(401), _) => {
             json!({"type":"auth_required", "message":"Sign in to the selected GitHub account."})
         }
@@ -108,12 +116,10 @@ pub fn runtime_failure(error: io::Error) -> Value {
         (_, io::ErrorKind::PermissionDenied) => {
             json!({"type":"scope_missing", "message":"GitHub did not authorize this issue type change for the selected account."})
         }
-        _ if error.to_string() == "GitHub rate-limited the selected account" => {
+        _ if matches!(graph_failure(&error), Some(GraphFailure::RateLimited)) => {
             json!({"type":"rate_limited", "message":"GitHub rate-limited the selected account."})
         }
-        _ if error.to_string()
-            == "GitHub GraphQL rejected the operation or returned incomplete data" =>
-        {
+        _ if matches!(graph_failure(&error), Some(GraphFailure::Schema)) => {
             json!({"type":"schema_drift","message":"The selected GitHub instance could not provide the issue type operation."})
         }
         (Some(422), _) | (_, io::ErrorKind::InvalidInput) => {

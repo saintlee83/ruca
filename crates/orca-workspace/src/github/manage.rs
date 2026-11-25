@@ -175,6 +175,29 @@ pub(super) fn graph_url(base: &str) -> io::Result<String> {
     })
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum GraphFailure {
+    AuthRequired,
+    Forbidden,
+    NotFound,
+    RateLimited,
+    Schema,
+    Rejected,
+}
+impl std::fmt::Display for GraphFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::AuthRequired | Self::Forbidden => "GitHub denied access for the selected account",
+            Self::NotFound => "GitHub could not find the selected resource",
+            Self::RateLimited => "GitHub rate-limited the selected account",
+            Self::Schema | Self::Rejected => {
+                "GitHub GraphQL rejected the operation or returned incomplete data"
+            }
+        })
+    }
+}
+impl std::error::Error for GraphFailure {}
+
 pub(super) fn graph_data(reply: Value) -> io::Result<Value> {
     if reply
         .get("errors")
@@ -189,18 +212,18 @@ pub(super) fn graph_data(reply: Value) -> io::Result<Value> {
                     .as_str()
                     .or_else(|| e["extensions"]["code"].as_str())
             });
-        return Err(match kind {
-            Some("FORBIDDEN" | "UNAUTHORIZED" | "UNAUTHENTICATED") => io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "GitHub denied access for the selected account",
-            ),
-            Some("NOT_FOUND") => io::Error::new(
-                io::ErrorKind::NotFound,
-                "GitHub could not find the selected resource",
-            ),
-            Some("RATE_LIMITED") => io::Error::other("GitHub rate-limited the selected account"),
-            _ => invalid("GitHub GraphQL rejected the operation or returned incomplete data"),
-        });
+        use io::ErrorKind as K;
+        let (kind, failure) = match kind {
+            Some("UNAUTHENTICATED") => (K::PermissionDenied, GraphFailure::AuthRequired),
+            Some("FORBIDDEN" | "UNAUTHORIZED") => (K::PermissionDenied, GraphFailure::Forbidden),
+            Some("NOT_FOUND") => (K::NotFound, GraphFailure::NotFound),
+            Some("RATE_LIMITED") => (K::Other, GraphFailure::RateLimited),
+            Some("undefinedField" | "GRAPHQL_VALIDATION_FAILED") => {
+                (K::InvalidInput, GraphFailure::Schema)
+            }
+            _ => (K::InvalidInput, GraphFailure::Rejected),
+        };
+        return Err(io::Error::new(kind, failure));
     }
     Ok(reply["data"].clone())
 }
