@@ -1,7 +1,7 @@
 items(first:100,after:$after,query:$filter,orderBy:{field:POSITION,direction:ASC}){
   totalCount pageInfo{hasNextPage endCursor}
   nodes{
-    id type updatedAt content{
+    id type updatedAt project{id} content{
       __typename
       ... on Issue{number title url state stateReason repository{nameWithOwner} assignees(first:5){nodes{login name avatarUrl}} labels(first:10){nodes{name color}} issueType{id name color description} __PARENT__ __PROGRESS__}
       ... on PullRequest{number title url pullState:state isDraft repository{nameWithOwner} assignees(first:5){nodes{login name avatarUrl}} labels(first:10){nodes{name color}}}

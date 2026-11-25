@@ -24,11 +24,12 @@ fn view_config(layout: &str, fields: Value) -> Value {
     v
 }
 fn ok_field_values(v: &mut Value) {
+    v["project"] = json!({"id":"P"});
     v["groupByFields"] = conn(json!([]), None);
     v["sortByFields"] = conn(json!([]), None);
 }
 fn issue() -> Value {
-    json!({"id":"ITEM","type":"ISSUE","updatedAt":"today","content":{"__typename":"Issue","number":1,"state":"OPEN","title":"한글","body":"unrequested","repository":{"nameWithOwner":"Acme/private"}}, "fieldValues":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"ProjectV2ItemFieldNumberValue","field":{"id":"F"},"number":0},{"__typename":"ProjectV2ItemFieldTextValue","field":{"id":"T"},"text":"메모"}]}})
+    json!({"id":"ITEM","project":{"id":"P"},"type":"ISSUE","updatedAt":"today","content":{"__typename":"Issue","number":1,"state":"OPEN","title":"한글","body":"unrequested","repository":{"nameWithOwner":"Acme/private"}}, "fieldValues":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"ProjectV2ItemFieldNumberValue","field":{"id":"F"},"number":0},{"__typename":"ProjectV2ItemFieldTextValue","field":{"id":"T"},"text":"메모"}]}})
 }
 fn req() -> Request {
     Request::list("Acme", "organization", 3, None).unwrap()

@@ -313,6 +313,12 @@ impl<F: Fn() -> io::Result<()>> Read<'_, F> {
             if raw["id"] != v["id"] || raw["number"] != num || raw["layout"] != v["layout"] {
                 return Err(invalid("Selected GitHub view changed"));
             }
+            if raw["project"]["id"] != self.pin.project {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "The view belongs to a different GitHub project",
+                ));
+            }
             let config = rows::view(raw)?;
             config_bytes += serde_json::to_vec(if selected.is_some() {
                 &config["fields"]
@@ -433,6 +439,12 @@ impl<F: Fn() -> io::Result<()>> Read<'_, F> {
                 return Err(invalid("GitHub item count changed during pagination"));
             }
             for item in nodes(c, 100)?.iter().filter(|v| !v.is_null()) {
+                if item["project"]["id"] != self.pin.project {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "The item belongs to a different GitHub project",
+                    ));
+                }
                 let row = rows::row(item, rows.len())?;
                 if !ids.insert(row["id"].as_str().unwrap().to_owned()) || rows.len() >= n as usize {
                     return Err(drift("GitHub item order changed during pagination"));

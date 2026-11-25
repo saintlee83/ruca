@@ -1,5 +1,5 @@
 view(number:$view){
-  id number name layout filter
+  id number name layout filter project{id}
   fields(first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{...ViewField}}
   groupByFields(first:10){nodes{...ViewField}}
   __VERTICAL__
