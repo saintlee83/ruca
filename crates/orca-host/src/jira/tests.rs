@@ -162,6 +162,7 @@ fn grant(listener: &TcpListener) -> Result<Grant> {
         site: SITE.into(),
         cloud: None,
         issues: BTreeMap::from([(KEY.to_owned(), issue)]),
+        comments: BTreeMap::new(),
         client,
         capacity: Arc::new(Semaphore::new(4)),
     })
@@ -174,6 +175,13 @@ async fn encrypted_scoped_jira_reads_preserve_chunk_order_and_host_credentials()
     let (link, invite, serving) =
         host(&temp.path().join("allowed"), Some(grant(&service)?)).await?;
     let mut peer = Peer::open(&link, "runtime").await?;
+    peer.send(
+        "read-only",
+        "jira.addIssueComment",
+        json!({"key":KEY,"siteId":SITE,"body":"test"}),
+    )
+    .await?;
+    assert_eq!(peer.recv().await?["error"]["code"], "permission_denied");
     let mobile = MobileProfile::prepare(&invite)?.finish().await?;
     let code = serde_json::to_value(mobile)?;
     let mut mobile = Peer::open(code["code"].as_str().unwrap(), "mobile").await?;
