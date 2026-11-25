@@ -1,5 +1,6 @@
 use crate::document::Document;
 use cap_std::fs::Dir;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,11 +13,27 @@ pub struct Entry {
     pub can_open: bool,
 }
 
+/// The entries of one listed folder.
+pub struct Folder {
+    pub entries: Vec<Entry>,
+    /// The folder holds more entries than are listed.
+    pub truncated: bool,
+}
+
+/// One line of the file tree as it is shown.
+pub struct Row<'a> {
+    /// The path in the workspace.
+    pub path: PathBuf,
+    pub entry: &'a Entry,
+    pub depth: usize,
+    pub expanded: bool,
+}
+
 pub struct Explorer {
     root: Dir,
-    pub directory: PathBuf,
-    pub entries: Vec<Entry>,
-    pub truncated: bool,
+    /// The folders that are open in the tree, by path in the workspace. The workspace root
+    /// is the empty path and is always open.
+    folders: BTreeMap<PathBuf, Folder>,
     pub documents: Vec<Document>,
     pub active: usize,
 }
@@ -25,21 +42,20 @@ impl Explorer {
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut explorer = Self {
             root: Dir::open_ambient_dir(path, cap_std::ambient_authority())?,
-            directory: PathBuf::new(),
-            entries: Vec::new(),
-            truncated: false,
+            folders: BTreeMap::new(),
             documents: vec![],
             active: 0,
         };
-        explorer.list(PathBuf::new())?;
+        let root = explorer.read(Path::new(""))?;
+        explorer.folders.insert(PathBuf::new(), root);
         Ok(explorer)
     }
 
-    pub fn list(&mut self, directory: PathBuf) -> io::Result<()> {
+    fn read(&self, directory: &Path) -> io::Result<Folder> {
         let mut items = if directory.as_os_str().is_empty() {
             self.root.entries()?
         } else {
-            self.root.read_dir(&directory)?
+            self.root.read_dir(directory)?
         };
         let mut entries = Vec::new();
         for item in items.by_ref().take(MAX_ENTRIES) {
@@ -53,10 +69,67 @@ impl Explorer {
         }
         let truncated = items.next().transpose()?.is_some();
         entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
-        self.directory = directory;
-        self.entries = entries;
-        self.truncated = truncated;
+        Ok(Folder { entries, truncated })
+    }
+
+    /// Opens a folder in the tree, or closes it together with the folders open inside it.
+    pub fn toggle(&mut self, directory: PathBuf) -> io::Result<()> {
+        if directory.as_os_str().is_empty() {
+            return Ok(());
+        }
+        if self.folders.contains_key(&directory) {
+            self.folders.retain(|open, _| !open.starts_with(&directory));
+        } else {
+            let folder = self.read(&directory)?;
+            self.folders.insert(directory, folder);
+        }
         Ok(())
+    }
+
+    /// Reads every open folder again. A folder that is gone closes.
+    pub fn refresh(&mut self) -> io::Result<()> {
+        let open: Vec<PathBuf> = self.folders.keys().cloned().collect();
+        for directory in open {
+            match self.read(&directory) {
+                Ok(folder) => drop(self.folders.insert(directory, folder)),
+                Err(_) if !directory.as_os_str().is_empty() => {
+                    self.folders.remove(&directory);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// The tree as shown: each open folder's entries under it, folders first.
+    pub fn rows(&self) -> Vec<Row<'_>> {
+        let mut rows = Vec::new();
+        self.push_rows(Path::new(""), 0, &mut rows);
+        rows
+    }
+
+    fn push_rows<'a>(&'a self, directory: &Path, depth: usize, rows: &mut Vec<Row<'a>>) {
+        let Some(folder) = self.folders.get(directory) else {
+            return;
+        };
+        for entry in &folder.entries {
+            let path = directory.join(&entry.name);
+            let expanded = entry.is_dir && self.folders.contains_key(&path);
+            rows.push(Row {
+                path: path.clone(),
+                entry,
+                depth,
+                expanded,
+            });
+            if expanded {
+                self.push_rows(&path, depth + 1, rows);
+            }
+        }
+    }
+
+    /// Whether any open folder lists only part of its entries.
+    pub fn truncated(&self) -> bool {
+        self.folders.values().any(|folder| folder.truncated)
     }
 
     pub fn preview(&mut self, path: PathBuf) -> io::Result<()> {
@@ -129,11 +202,11 @@ mod tests {
         explorer.preview("readme".into())?;
         assert_eq!(explorer.documents[explorer.active].text, "Hi\n");
         assert!(explorer.preview("../outside".into()).is_err());
-        assert!(explorer.list("..".into()).is_err());
+        assert!(explorer.toggle("..".into()).is_err());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(base.path(), root.join("outside-link"))?;
-            assert!(explorer.list("outside-link".into()).is_err());
+            assert!(explorer.toggle("outside-link".into()).is_err());
             assert!(explorer.preview("outside-link/outside".into()).is_err());
         }
         Ok(())
@@ -147,7 +220,17 @@ mod tests {
         let mut e = Explorer::open(root.path())?;
         e.preview("one".into())?;
         e.documents[e.active].text.push('!');
-        e.list("sub".into())?;
+        e.toggle("sub".into())?;
+        let tree: Vec<(String, usize)> = e
+            .rows()
+            .iter()
+            .map(|row| (row.path.display().to_string(), row.depth))
+            .collect();
+        // Folders come first, and an open folder's entries sit one level under it.
+        assert_eq!(
+            tree,
+            [("sub".into(), 0), ("sub/two".into(), 1), ("one".into(), 0)]
+        );
         e.preview("sub/two".into())?;
         e.documents[e.active].text.push('?');
         e.preview("one".into())?;
@@ -157,6 +240,16 @@ mod tests {
         e.close_active();
         assert_eq!(e.documents[e.active].text, "second?");
         assert_eq!(fs::read_to_string(root.path().join("sub/two"))?, "second");
+        // A new file shows after a refresh, and closing a folder closes what is inside it.
+        fs::create_dir(root.path().join("sub/deep"))?;
+        e.refresh()?;
+        e.toggle("sub/deep".into())?;
+        assert_eq!(e.rows().len(), 4);
+        e.toggle("sub".into())?;
+        assert_eq!(e.rows().len(), 2);
+        fs::remove_dir_all(root.path().join("sub"))?;
+        e.refresh()?;
+        assert_eq!(e.rows().len(), 1);
         Ok(())
     }
 }

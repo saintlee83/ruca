@@ -11,6 +11,7 @@ use eframe::egui::{
     self, Align, Frame, Layout, Margin, Rect, Response, Sense, Ui, WidgetInfo, WidgetType, pos2,
     vec2,
 };
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum Activity {
@@ -126,44 +127,37 @@ impl Desktop {
 
     fn explorer_panel(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
-        let Some(explorer) = &self.explorer else {
+        let Some(explorer) = &mut self.explorer else {
             return;
         };
         let mut directory = None;
         let mut file = None;
-        let location = if explorer.directory.as_os_str().is_empty() {
-            self.workspace
-                .as_ref()
-                .and_then(|w| w.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| ".".into())
-        } else {
-            explorer.directory.display().to_string()
-        };
-        controls::bar(ui, 28.0, 8.0, p.sidebar, |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let parent = explorer.directory.parent();
-            let up = ui
-                .add_enabled_ui(parent.is_some(), |ui| {
-                    controls::small_icon_button(ui, Icon::ArrowUp, "Parent folder")
-                })
-                .inner;
-            if up.clicked() {
-                directory = parent.map(ToOwned::to_owned);
-            }
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(location)
-                        .font(theme::mono(12.0))
-                        .color(p.muted_foreground),
-                )
-                .selectable(false)
-                .truncate(),
-            );
+        let location = self
+            .workspace
+            .as_ref()
+            .and_then(|w| w.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| ".".into());
+        let refresh = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
+            controls::category(ui, &location);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                controls::small_icon_button(ui, Icon::Refresh, "Refresh files").clicked()
+            })
+            .inner
         });
-        let current = match self.front_tab() {
-            Some(Tab::File(path)) => Some(path.as_path()),
-            _ => None,
+        if refresh && let Err(e) = explorer.refresh() {
+            self.error = Some(e.to_string());
+        }
+        let explorer = &*explorer;
+        let current = match self
+            .benches
+            .get(self.workspace.as_ref().unwrap_or(&PathBuf::new()))
+        {
+            Some(tabs) => match tabs.front() {
+                Some(Tab::File(path)) => Some(path.as_path()),
+                _ => None,
+            },
+            None => None,
         };
         let fill = RowFill {
             hover: p.hover(p.sidebar),
@@ -177,16 +171,17 @@ impl Desktop {
                     .inner_margin(Margin::symmetric(8, 6))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        if explorer.entries.is_empty() {
+                        let rows = explorer.rows();
+                        if rows.is_empty() {
                             controls::empty_state(ui, "Empty directory");
                         }
-                        for entry in &explorer.entries {
+                        for row in &rows {
+                            let entry = row.entry;
                             let name = entry.name.to_string_lossy();
-                            let path = explorer.directory.join(&entry.name);
                             let (rect, response) = controls::row(
                                 ui,
                                 24.0,
-                                current == Some(path.as_path()),
+                                current == Some(row.path.as_path()),
                                 entry.can_open,
                                 fill,
                                 &name,
@@ -194,12 +189,25 @@ impl Desktop {
                             let middle = rect.center().y;
                             // Entries that cannot be opened stay listed, dimmed.
                             let fade = if entry.can_open { 1.0 } else { 0.45 };
+                            let left = rect.left() + 8.0 + row.depth as f32 * 14.0;
+                            if entry.is_dir {
+                                icons::paint(
+                                    ui.painter(),
+                                    Rect::from_center_size(
+                                        pos2(left + 5.0, middle),
+                                        vec2(10.0, 10.0),
+                                    ),
+                                    if row.expanded {
+                                        Icon::ChevronDown
+                                    } else {
+                                        Icon::ChevronRight
+                                    },
+                                    p.muted_foreground,
+                                );
+                            }
                             icons::paint(
                                 ui.painter(),
-                                Rect::from_center_size(
-                                    pos2(rect.left() + 15.0, middle),
-                                    vec2(14.0, 14.0),
-                                ),
+                                Rect::from_center_size(pos2(left + 21.0, middle), vec2(14.0, 14.0)),
                                 if entry.is_dir {
                                     Icon::Folder
                                 } else {
@@ -209,24 +217,24 @@ impl Desktop {
                             );
                             controls::text(
                                 ui,
-                                pos2(rect.left() + 30.0, middle),
-                                rect.width() - 38.0,
+                                pos2(left + 34.0, middle),
+                                rect.right() - left - 42.0,
                                 &name,
                                 theme::sans(13.0),
                                 p.foreground.gamma_multiply(fade),
                             );
                             if response.clicked() {
                                 if entry.is_dir {
-                                    directory = Some(path);
+                                    directory = Some(row.path.clone());
                                 } else {
-                                    file = Some(path);
+                                    file = Some(row.path.clone());
                                 }
                             }
                         }
-                        if explorer.truncated {
+                        if explorer.truncated() {
                             ui.add_space(6.0);
                             ui.label(
-                                egui::RichText::new("Showing the first 512 entries.")
+                                egui::RichText::new("A folder lists only its first 512 entries.")
                                     .size(12.0)
                                     .weak(),
                             );
