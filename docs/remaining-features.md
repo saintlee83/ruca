@@ -2,7 +2,7 @@
 
 **앱 없이 수행하는 사용자 작업 90종을 조사했습니다.** 이 가운데 0종은 전용 진입점을 찾지 못했고, 75종은 추가 구현이 필요하며, 15종은 아래에 정의한 범위로 사용할 수 있습니다. 0종은 근거가 더 필요합니다. 미제공과 일부 제공을 합치면 비앱 작업 75종에 확인된 잔여 기능이 있습니다. 공용 작업에는 CLI로 실행하는 브라우저 자동화, 원격 터미널의 모바일 스트림, 푸시 등 호스트와 클라이언트가 함께 필요한 기능을 담았습니다.
 
-원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 252개, 동일 이름의 분기가 없는 것은 907개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
+원본 Orca의 고정 커밋은 `5340578cddee`입니다. 원본 런타임의 73개 네임스페이스에 RPC 이름 1,159개가 있습니다. Rust 페어링 호스트의 분기에서 확인한 원본 이름은 253개, 동일 이름의 분기가 없는 것은 906개입니다. 예를 들어 원본 Git 변경 RPC를 받지 않는 호스트에서도 소유자는 로컬 Git CLI로 브랜치를 바꾸거나 병합할 수 있습니다. [고정 RPC 목록](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust 호스트](../crates/orca-host/README.md)
 
 ## 계산 기준
 
@@ -116,7 +116,7 @@
 | 조직 내 봇 채택·외부 기본 봇과 계정 권한 관리 | 비앱 | 일부 | GitHub 조직·설치·저장소와 Linear 조직·팀에 등록된 봇 및 트리거를 연결해 서명된 이벤트를 받는다. 재전송을 중복 처리하지 않고 연결을 철회하면 해당 범위의 대기 작업을 취소한다. Slack 앱 이양·공급자 OAuth·멤버 초대는 남아 있다. | [원본 RPC 24](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1233) · `crates/orca-sessions/tests/slack_linear_webhooks.rs` · [orca-sessions](../crates/orca-sessions/README.md) |
 | Google Workspace에서 메일·일정·문서·시트·Drive 관리 | 비앱 | 일부 | 환경에 지정한 액세스 토큰으로 Gmail·Calendar·Drive·Docs·Sheets·연락처를 다루는 CLI가 있다. 원본의 전체 작업·대화형 OAuth·계정 갱신과 실제 테넌트 검증이 남아 있다. | [원본 RPC 48](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1281) · `crates/orca-workspace/src/google/tests.rs` · `crates/orca-cli/src/main.rs` · [사용 가이드](../crates/orca-cli/README.md) |
 | 외부 커넥터로 회신·반응·Slack 미러 전송 | 비앱 | 일부 | 로컬 소유자는 등록된 Slack 트리거의 내부 스레드에 답글을 보내거나 반응을 추가한다. Slack 미러, 다른 커넥터 발신과 실제 테넌트 검증이 남아 있다. | [원본 RPC 6](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1515) · `crates/orca-connector-wake/tests/protocol.rs` · `crates/orca-sessions/tests/slack_linear_webhooks.rs` · [사용 가이드](../crates/orca-connector-wake/README.md) |
-| 웹훅 수신과 트리거 운영 | 비앱 | 일부 | 소유자가 사용자 웹훅을 저장된 봇 작업에 연결하고 서명 키를 발급·교체하며 호출 기록을 조회한다. 서명을 검사한 뒤 같은 호출을 한 번만 등록하고 중지 시 대기 작업을 취소한다. 직접 페어링·SSH에서 지정한 등록의 목록·카드·호출 이력을 조회하고 별도 권한으로 일시중단·재개한다. 소유자가 보존 기간을 지정한 훅은 별도 키로 암호화한 본문을 최대 24시간 보관한다. 승인된 데스크톱은 본문을 조회하고 최근 호출 50건에 필터를 적용해 일치·불일치·확인 불가 건수를 확인한다. 클라우드 수신 주소와 샘플 실행이 남아 있다. | [원본 RPC 11](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2202) · `crates/orca-sessions/tests/slack_linear_webhooks.rs` · `crates/orca-sessions/tests/events.rs` · `crates/orca-sessions/src/chat/webhooks.rs` · `crates/orca-host/tests/paired/user_webhooks.rs` · `crates/orca-sessions/src/chat/webhooks/inspection.rs` · [사용 가이드](../crates/orca-sessions/README.md) |
+| 웹훅 수신과 트리거 운영 | 비앱 | 일부 | 소유자가 사용자 웹훅을 저장된 봇 작업에 연결하고 서명 키를 발급·교체하며 호출 기록을 조회한다. 서명을 검사한 뒤 같은 호출을 한 번만 등록하고 중지 시 대기 작업을 취소한다. 직접 페어링·SSH에서 지정한 등록의 목록·카드·호출 이력을 조회하고 별도 권한으로 일시중단·재개한다. 소유자가 보존 기간을 지정한 훅은 별도 키로 암호화한 본문을 최대 24시간 보관한다. 승인된 데스크톱은 본문을 조회하고 최근 호출 50건에 필터를 적용해 일치·불일치·확인 불가 건수를 확인한다. 별도의 실행 권한으로 저장한 작업을 샘플 호출하며 같은 작업 ID는 한 번만 실행한다. 클라우드 수신 주소와 분 단위 거부 집계가 남아 있다. | [원본 RPC 11](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2202) · `crates/orca-sessions/tests/slack_linear_webhooks.rs` · `crates/orca-sessions/tests/events.rs` · `crates/orca-sessions/src/chat/webhooks.rs` · `crates/orca-host/tests/paired/user_webhooks.rs` · `crates/orca-sessions/src/chat/webhooks/inspection.rs` · [사용 가이드](../crates/orca-sessions/README.md) |
 | 오케스트레이션 런·태스크와 구조화된 워커 수명 관리 | 비앱 | 일부 | 프로젝트별 런과 종속 태스크를 저장·전환하고 준비된 워커를 한 번 실행해 상태·대화·결과를 조회하거나 중단한다. 원격 임대·보유·해제 및 피어 제어는 남아 있다. | [원본 RPC 20](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1936) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/tests/groups.rs` |
 | 공유 워커 도크·승인 스트림과 참여자 공간 | 공용 | 미제공 | 로컬 PTY 입력 외에 도크·참여자·승인 구독을 다루는 원본 흐름이 없다. | [원본 RPC 12](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1908) · `crates/orca-sessions/tests/delegation.rs` · `crates/orca-desktop/src/main.rs` · [사용 가이드](../crates/orca-sessions/README.md) |
 | 봇 설정 가져오기·추천·주변 탐색·정리·자동 제안 | 비앱 | 일부 | ruca 봇 프로필과 선택한 태스크를 내보내고, 해시를 확인한 미리보기에서 새 봇으로 가져온다. 외부 형식·추천·주변 탐색과 자동 정리 정책이 남아 있다. | [원본 RPC 13](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1295) · [orca-sessions](../crates/orca-sessions/README.md) · `crates/orca-sessions/src/chat/config.rs` |
@@ -276,11 +276,11 @@
 | `ui` | 8 | 0 | 8 | 8 |
 | `updater` | 4 | 0 | 4 | 0 |
 | `usage` | 1 | 0 | 1 | 0 |
-| `webhooks` | 11 | 6 | 5 | 0 |
+| `webhooks` | 11 | 7 | 4 | 0 |
 | `workspaceCleanup` | 7 | 3 | 4 | 0 |
 | `workspacePorts` | 5 | 5 | 0 | 0 |
 | `worktree` | 24 | 14 | 10 | 0 |
-| 합계 | 1159 | 252 | 907 | 76 |
+| 합계 | 1159 | 253 | 906 | 76 |
 
 ## 재현
 
