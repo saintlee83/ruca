@@ -507,6 +507,9 @@ struct Args {
     /// Approve moving one captured directory to this unused worktree-relative path.
     #[arg(long, num_args=3, value_names=["WORKTREE","FROM","TO"], action=clap::ArgAction::Append)]
     allow_rename_directory: Vec<String>,
+    /// Allow permanent recursive deletion of this one captured worktree directory.
+    #[arg(long,num_args=2,value_names=["WORKTREE","RELATIVE_DIRECTORY"],action=clap::ArgAction::Append)]
+    allow_delete_directory: Vec<String>,
     /// Allow permanent deletion of this one currently registered regular file, preserving an identity and bytes check.
     #[arg(long, num_args = 2, value_names = ["WORKTREE","RELATIVE_FILE"], action = clap::ArgAction::Append)]
     allow_delete_file: Vec<String>,
@@ -778,6 +781,7 @@ struct Host {
     resumable_uploads: files::resume::Service,
     directory_copies: files::copy_directory::Grants,
     directory_moves: files::copy_directory::Grants,
+    directory_deletions: files::delete_directory::Grants,
     exact_deletions: files::delete::Grants,
     transfers: shares::Shares,
     transfer_protected: Vec<same_file::Handle>,
@@ -2495,6 +2499,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.directory_moves.apply(&worker.store, &params);
                 }
+                if method == "ruca.files.deleteDirectory"
+                    || method == "files.delete" && worker.directory_deletions.matches(&params)
+                {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.directory_deletions.apply(&worker.store, &params);
+                }
                 if method == "files.delete" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3041,6 +3053,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!(orca_transport::catalog::CHAT_ATTACHMENT_READ));
                     }
+                    if worker.directory_deletions.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::DELETE_DIRECTORY));
+                    }
                     if worker.directory_moves.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -3469,6 +3487,7 @@ async fn serve_host(
         .allow_copy_directory
         .chunks_exact(3)
         .chain(args.allow_rename_directory.chunks_exact(3))
+        .chain(args.allow_delete_directory.chunks_exact(2))
         .map(|p| PathBuf::from(&p[0]))
         .collect();
     let agent_updates = agent_updates::Service::open(
@@ -3810,6 +3829,8 @@ async fn serve_host(
         credentials,
         files::copy_directory::Operation::Rename,
     )?;
+    let directory_deletions =
+        files::delete_directory::Grants::open(&store, &args.allow_delete_directory, credentials)?;
     let exact_deletions =
         files::delete::Grants::open(&store, &args.allow_delete_file, credentials)?;
     let transfer_protected = files::validate_edits(&transfers.0, &store, credentials)?;
@@ -4032,6 +4053,7 @@ async fn serve_host(
         transfers,
         directory_copies,
         directory_moves,
+        directory_deletions,
         exact_deletions,
         transfer_protected,
         create_protected,

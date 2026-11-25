@@ -3,6 +3,9 @@ use super::{Bounds, Problem, id, name_ok, present, stage, tree};
 use cap_std::fs::{Dir, Metadata};
 use std::{collections::BTreeSet, fs::File, io, path::Path};
 
+mod removal;
+pub use removal::Removal;
+
 pub enum Publication {
     Verified,
     PathsChanged,

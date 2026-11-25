@@ -1,0 +1,284 @@
+//! Keep the original worktree names away from unlink. Existing writers can hold directory handles
+//! across a rename, so move even the individual entries into owner-private slots before disposal.
+use super::{ApprovedDirectory, Publication, changed, failed};
+use crate::file_import::{Bounds, child_dir, id, present, publish, stage, tree};
+use cap_fs_ext::DirExt;
+use cap_std::fs::{Dir, DirBuilder, OpenOptions};
+use serde_json::json;
+use std::{
+    fs::File,
+    io::{self, Write},
+    path::Path,
+};
+
+pub enum Removal {
+    Deleted,
+    RecoveryRequired,
+}
+
+#[cfg(unix)]
+fn sync_directory(dir: &Dir) -> io::Result<()> {
+    dir.open(".")?.sync_all()
+}
+#[cfg(not(unix))]
+fn sync_directory(_: &Dir) -> io::Result<()> {
+    Ok(())
+}
+
+impl ApprovedDirectory {
+    /// `private` is the owner-private directory chosen at approval, on the source volume.
+    /// Before any unlink there is a durable origin record and a complete manifest linking
+    /// every numbered recovery slot to its original relative path.
+    pub fn remove<'a>(
+        &self,
+        locations: (&Dir, &Dir),
+        origin: (&Path, &str),
+        protected: impl Iterator<Item = &'a File>,
+        check_parents: impl Fn() -> io::Result<()>,
+        release_source: impl FnOnce(),
+    ) -> io::Result<Removal> {
+        let (parent, private) = locations;
+        let (worktree, relative) = origin;
+        if self.parents != (id(&parent.dir_metadata()?), id(&private.dir_metadata()?)) {
+            return Err(changed());
+        }
+        let record_name = format!("{}.journal", self.destination);
+        let mode = DirBuilder::new();
+        #[cfg(unix)]
+        let mode = {
+            use cap_std::fs::DirBuilderExt;
+            let mut mode = mode;
+            mode.mode(0o700);
+            mode
+        };
+        private.create_dir_with(&record_name, &mode)?;
+        let journal = private.open_dir_nofollow(&record_name)?;
+        let record = || -> io::Result<()> {
+            let entries = self.source.iter().rev().enumerate().map(|(slot,(path,stamp))| {
+                json!({"slot":slot,"relativePath":path,"directory":stamp.directory})
+            }).collect::<Vec<_>>();
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            let mut origin = journal.open_with("origin.json", &options)?;
+            serde_json::to_writer(
+                &mut origin,
+                &json!({"worktree":worktree,"relativePath":relative,"tree":self.destination,"entries":entries}),
+            )?;
+            origin.flush()?;
+            origin.sync_all()?;
+            sync_directory(&journal)?;
+            sync_directory(private)
+        };
+        let clear = |journal: Dir| {
+            let _ = journal.remove_file("origin.json");
+            drop(journal);
+            let _ = private.remove_dir(&record_name);
+            let _ = sync_directory(private);
+        };
+        if let Err(error) = record() {
+            clear(journal);
+            return Err(error);
+        }
+        let protected: Vec<_> = protected.collect();
+        match self.rename(parent, private, protected.iter().copied(), &check_parents) {
+            Ok(Publication::Verified) => release_source(),
+            Ok(Publication::PathsChanged) => return Ok(Removal::RecoveryRequired),
+            Err(error) => {
+                clear(journal);
+                return Err(error);
+            }
+        }
+        // From here on a crash or failure preserves the journal. No automatic recursive cleanup.
+        let finish = || -> io::Result<()> {
+            sync_directory(parent)?;
+            sync_directory(private)?;
+            check_parents()?;
+            let bounds = super::bounds(protected.into_iter())?;
+            for (slot, (path, stamp)) in self.source.iter().rev().enumerate() {
+                let (from, name) = self.quarantined_parent(private, path)?;
+                let handle = stage::rename_source(&from, name, stamp.id)?;
+                let slot = slot.to_string();
+                publish::move_new(&handle, &from, name, &journal, &slot)?;
+                stage::published(&journal, &slot, stamp.directory, stamp.id)?;
+                drop(handle);
+                self.verify_removal_slot(&journal, &slot, stamp, &bounds)?;
+            }
+            sync_directory(&journal)?;
+            sync_directory(private)?;
+            check_parents()?;
+            if present(parent, &self.name)? {
+                return Err(changed());
+            }
+            // Validate the entire isolated set before destroying its first entry.
+            for (slot, stamp) in self.source.values().rev().enumerate() {
+                self.verify_removal_slot(&journal, &slot.to_string(), stamp, &bounds)?;
+            }
+            for (slot, stamp) in self.source.values().rev().enumerate() {
+                let slot = slot.to_string();
+                self.verify_removal_slot(&journal, &slot, stamp, &bounds)?;
+                if stamp.directory {
+                    journal.remove_dir(&slot)?;
+                } else {
+                    journal.remove_file(&slot)?;
+                }
+            }
+            sync_directory(&journal)
+        };
+        if finish().is_err() {
+            return Ok(Removal::RecoveryRequired);
+        }
+        clear(journal);
+        Ok(Removal::Deleted)
+    }
+
+    fn quarantined_parent<'a>(
+        &'a self,
+        private: &Dir,
+        path: &'a Path,
+    ) -> io::Result<(Dir, &'a str)> {
+        let Some(leaf) = path.file_name() else {
+            return Ok((private.try_clone()?, &self.destination));
+        };
+        let mut dir = child_dir(private, self.destination.as_ref())?;
+        let mut walked = std::path::PathBuf::new();
+        if id(&dir.dir_metadata()?) != self.source[Path::new("")].id {
+            return Err(changed());
+        }
+        for part in path.parent().unwrap_or(Path::new("")) {
+            walked.push(part);
+            dir = child_dir(&dir, part)?;
+            if self.source.get(&walked).is_none_or(|stamp| {
+                !stamp.directory || Some(stamp.id) != dir.dir_metadata().ok().map(|m| id(&m))
+            }) {
+                return Err(changed());
+            }
+        }
+        Ok((dir, leaf.to_str().ok_or_else(changed)?))
+    }
+
+    fn verify_removal_slot(
+        &self,
+        journal: &Dir,
+        name: &str,
+        stamp: &tree::Stamp,
+        bounds: &Bounds,
+    ) -> io::Result<()> {
+        let _pin = stage::published(journal, name, stamp.directory, stamp.id)?;
+        if stamp.directory {
+            let dir = child_dir(journal, name.as_ref())?;
+            if id(&dir.dir_metadata()?) != stamp.id || dir.entries()?.next().transpose()?.is_some()
+            {
+                return Err(changed());
+            }
+        } else {
+            let seen = tree::scan_for(
+                journal,
+                name.as_ref(),
+                bounds,
+                None,
+                Some(self.allowed),
+                None,
+            )
+            .map_err(failed)?;
+            if seen.get(Path::new("")) != Some(stamp) {
+                return Err(changed());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn scratch() -> io::Result<(tempfile::TempDir, Dir, Dir)> {
+        let tmp = tempfile::tempdir()?;
+        let d = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
+        d.create_dir("profile")?;
+        d.create_dir_all("src/deep/empty")?;
+        d.write("src/deep/value", [255, 0, 1])?;
+        let private = d.open_dir("profile")?;
+        Ok((tmp, d, private))
+    }
+    fn approve(d: &Dir, private: &Dir) -> io::Result<ApprovedDirectory> {
+        ApprovedDirectory::approve((d, "src"), (private, "ticket"), std::iter::empty(), |_| {
+            true
+        })
+    }
+    #[test]
+    fn removes_the_verified_original_contents_and_clears_private_records() -> io::Result<()> {
+        let (tmp, d, private) = scratch()?;
+        let plan = approve(&d, &private)?;
+        assert!(matches!(
+            plan.remove(
+                (&d, &private),
+                (tmp.path(), "src"),
+                std::iter::empty(),
+                || Ok(()),
+                || {}
+            )?,
+            Removal::Deleted
+        ));
+        assert!(!d.exists("src"));
+        assert!(private.entries()?.next().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_unapproved_children_and_the_complete_manifest_without_unlinking() -> io::Result<()>
+    {
+        let (tmp, d, private) = scratch()?;
+        let plan = approve(&d, &private)?;
+        let outcome = plan.remove(
+            (&d, &private),
+            (tmp.path(), "src"),
+            std::iter::empty(),
+            || Ok(()),
+            || {
+                private
+                    .write("ticket/deep/foreign", b"local addition")
+                    .unwrap();
+            },
+        )?;
+        assert!(matches!(outcome, Removal::RecoveryRequired));
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&private.read("ticket.journal/origin.json")?)?;
+        let entries = manifest["entries"].as_array().unwrap();
+        let slot = |path: &str| {
+            entries.iter().find(|r| r["relativePath"] == path).unwrap()["slot"]
+                .as_u64()
+                .unwrap()
+        };
+        assert_eq!(
+            private.read(format!("ticket.journal/{}", slot("deep/value")))?,
+            [255, 0, 1]
+        );
+        assert_eq!(
+            private.read(format!("ticket.journal/{}/foreign", slot("deep")))?,
+            b"local addition"
+        );
+        assert!(private.is_dir(format!("ticket.journal/{}", slot("deep/empty"))));
+        assert!(!d.exists("src"));
+        Ok(())
+    }
+
+    #[test]
+    fn changed_contents_before_request_preserve_the_source_and_use_no_journal() -> io::Result<()> {
+        let (tmp, d, private) = scratch()?;
+        let plan = approve(&d, &private)?;
+        d.write("src/deep/value", b"changed")?;
+        assert!(
+            plan.remove(
+                (&d, &private),
+                (tmp.path(), "src"),
+                std::iter::empty(),
+                || Ok(()),
+                || {}
+            )
+            .is_err()
+        );
+        assert_eq!(d.read("src/deep/value")?, b"changed");
+        assert!(private.entries()?.next().is_none());
+        Ok(())
+    }
+}

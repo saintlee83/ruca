@@ -18,6 +18,7 @@ use std::{
 };
 pub(crate) mod copy_directory;
 pub(crate) mod delete;
+pub(crate) mod delete_directory;
 pub(crate) mod format;
 mod preview;
 pub(crate) use preview::is_preview;

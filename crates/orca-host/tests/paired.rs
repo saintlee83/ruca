@@ -2157,6 +2157,8 @@ mod agent_teams;
 #[cfg(unix)]
 #[path = "paired/file_copy_directory.rs"]
 mod file_copy_directory;
+#[path = "paired/file_delete_directory.rs"]
+mod file_delete_directory;
 #[path = "paired/file_move_directory.rs"]
 mod file_move_directory;
 

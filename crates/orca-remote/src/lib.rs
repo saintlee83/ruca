@@ -1343,6 +1343,7 @@ pub enum FileOperation {
     CreateFile,
     CreateDir,
     CreateDirNoClobber,
+    DeleteDirectory,
     RenameDirectory {
         destination: String,
     },
@@ -1420,7 +1421,8 @@ impl RuntimeRequest {
             self,
             Self::File {
                 operation: FileOperation::CopyDirectory { .. }
-                    | FileOperation::RenameDirectory { .. },
+                    | FileOperation::RenameDirectory { .. }
+                    | FileOperation::DeleteDirectory,
                 ..
             } | Self::LinearViews(_)
                 | Self::LinearTeams(..)
@@ -2558,6 +2560,10 @@ impl RuntimeRequest {
                     FileOperation::Format { content } => {
                         params["content"] = content.into();
                         "files.formatText"
+                    }
+                    FileOperation::DeleteDirectory => {
+                        params["recursive"] = true.into();
+                        "ruca.files.deleteDirectory"
                     }
                     FileOperation::RenameDirectory { destination } => {
                         params = serde_json::json!({"worktree":worktree,"oldRelativePath":relative_path,"newRelativePath":destination});

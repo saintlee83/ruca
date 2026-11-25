@@ -52,7 +52,7 @@ struct Entry {
     protected: Vec<Handle>,
 }
 
-fn parent<'a>(scope: &Scope<'_>, path: &'a str) -> Result<(Dir, &'a str), Fault> {
+pub(super) fn parent<'a>(scope: &Scope<'_>, path: &'a str) -> Result<(Dir, &'a str), Fault> {
     let names = parts(path)?;
     let (leaf, parents) = names.split_last().ok_or(INVALID)?;
     Ok((scope.directory(parents)?.ok_or(DENIED)?, leaf))

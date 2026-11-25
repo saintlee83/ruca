@@ -962,6 +962,21 @@ The host verifies the registered worktree, both parents, every approved entry an
 
 An occupied destination can be retried after its owner frees that name. A successful move consumes its approval. Retries return `rename_already_applied` and preserve later edits or new occupants. Simultaneous callers may receive `busy`. If another local process changes a path or the contents during the kernel rename, the host reports `rename_identity_changed` after publication and preserves both paths for inspection. Unix looks up the source name during the syscall. Windows uses the captured source handle. If the host or connection stops without a reply, inspect both names before granting a fresh move. Mobile links cannot move directories.
 
+### Permanently delete an approved directory
+
+The owner selects one existing directory in a registered worktree. A desktop runtime or saved SSH client confirms recursive deletion. The host accepts up to four exact approvals and applies the directory-copy limits and exclusions to each tree.
+
+```sh
+ruca-host --pairing-file /private/runtime.link --allow-delete-directory /projects/demo scratch/old-run
+ruca-remote --pairing-file /private/runtime.link delete-directory --worktree /projects/demo --path scratch/old-run --recursive
+```
+
+The original `files.delete` method accepts `worktree`, `relativePath`, `recursive: true` and optional `expectedExecutionHostId: "local"`. The CLI uses the directory-specific `ruca.files.deleteDirectory` method. Both return `{"ok":true}` after deleting the approved tree. A repeat while the name is absent succeeds. Reusing the name for a different directory requires a fresh owner approval. A changed tree returns `disk_conflict` or a permission denial. Mobile links cannot use this operation. [Orca runtime deletion contract](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/files/file-mutations.ts)
+
+The host records each original relative path before moving the tree into `RUCA_HOME/directory-delete-recovery` on the same volume. It verifies the directory identities and SHA-256 contents again after the move. An exact snapshot of the approved entries is moved one item at a time to private numbered slots. The host verifies all slots before the first unlink and checks each again immediately before removing it. Directories must be empty when removed. A file that another program already has open is subject to the local filesystem's open-file rules.
+
+After a crash or a `delete_recovery_required` response, inspect the owner's recovery directory. `<ticket>.journal/origin.json` identifies the original worktree and directory and maps numbered slots to their original relative paths. Entries still in `<ticket>/` keep their original relative names. Entries in slots retain their recorded names in the manifest. During the final removal phase, slots already deleted have no recoverable contents in this journal. Recover remaining entries into a fresh unused directory so that subsequent worktree edits are preserved. The host keeps an interrupted operation for inspection across restarts.
+
 ### Keep an approved SSH runtime connected
 
 On the host, register the remote ruca runtime with its pairing file and known SSH host key. Approve that saved name at startup. From a runtime client paired to the host, open or inspect that destination.

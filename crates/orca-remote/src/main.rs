@@ -1702,6 +1702,16 @@ enum Action {
     CopyDirectory(DirectoryTransfer),
     /// Move one owner-approved directory to its exact unused name in a shared worktree.
     RenameDirectory(DirectoryTransfer),
+    /// Permanently delete the explicitly approved directory and its captured contents.
+    DeleteDirectory {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        path: String,
+        /// Confirm that files and subdirectories are to be permanently removed.
+        #[arg(long, required = true)]
+        recursive: bool,
+    },
     /// Permanently remove one regular file explicitly approved at host startup.
     DeleteFile {
         #[arg(long)]
@@ -3583,6 +3593,15 @@ async fn run(cli: Cli) -> Result<bool> {
             },
             worktree,
             relative_path: path,
+        },
+        Action::DeleteDirectory {
+            worktree,
+            path,
+            recursive: _,
+        } => RuntimeRequest::File {
+            worktree,
+            relative_path: path,
+            operation: FileOperation::DeleteDirectory,
         },
         Action::DeleteFile {
             worktree,
