@@ -291,6 +291,22 @@ impl Desktop {
 
     fn sidebar_body(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
+        // A folder dropped on the sidebar is added as a project.
+        let over = ui
+            .ctx()
+            .pointer_latest_pos()
+            .is_some_and(|pos| ui.max_rect().contains(pos));
+        if over
+            && let Some(folder) = ui.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|file| file.path.clone())
+                    .find(|path| path.is_dir())
+            })
+        {
+            self.next = Some(Navigation::AddProject(folder));
+        }
         let fill = RowFill {
             hover: p.hover(p.worktree_sidebar),
             current: p.worktree_sidebar_accent,
@@ -348,6 +364,8 @@ impl Desktop {
                         branch: String::new(),
                         path: String::new(),
                         agent: None,
+                        base: String::new(),
+                        prompt: String::new(),
                     });
                 }
                 if controls::icon_button(ui, Icon::FolderPlus, "Add project").clicked() {

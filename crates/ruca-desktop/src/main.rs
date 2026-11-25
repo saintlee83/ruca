@@ -124,6 +124,10 @@ enum Form {
         path: String,
         /// The agent the first terminal runs; `None` is a shell.
         agent: Option<&'static str>,
+        /// The ref the branch starts from; empty is the project's default.
+        base: String,
+        /// What the agent is asked first; empty starts it idle.
+        prompt: String,
     },
 }
 
@@ -486,6 +490,7 @@ impl Desktop {
         ctx: &egui::Context,
         branch: String,
         path: Option<PathBuf>,
+        base: Option<String>,
         argv: Vec<std::ffi::OsString>,
     ) {
         let Some(project) = self.project.clone() else {
@@ -497,7 +502,7 @@ impl Desktop {
             project,
             argv,
             result: job::Job::start(ctx, move || {
-                store.create_worktree(&target, &branch, path.as_deref())
+                store.create_worktree_with(&target, &branch, path.as_deref(), base.as_deref(), None)
             }),
         });
         self.error = None;
@@ -598,6 +603,8 @@ impl Desktop {
                         branch,
                         path,
                         agent,
+                        base,
+                        prompt,
                     } => {
                         ui.heading("New worktree");
                         ui.add_space(4.0);
@@ -625,9 +632,33 @@ impl Desktop {
                             })
                             .response
                             .labelled_by(label.id);
+                        // Only an agent that takes its prompt as an argument can be given one.
+                        let prompted = self
+                            .agents
+                            .iter()
+                            .any(|a| Some(a.id) == *agent && a.accepts_prompt_argument);
+                        if prompted {
+                            ui.add_space(4.0);
+                            let label = field_label(ui, "First prompt (optional)");
+                            ui.add(
+                                egui::TextEdit::multiline(prompt)
+                                    .desired_rows(3)
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .labelled_by(label.id);
+                        }
+                        ui.add_space(4.0);
+                        let label = field_label(ui, "Start from (optional)");
+                        let start = ui
+                            .add(
+                                egui::TextEdit::singleline(base)
+                                    .hint_text("the project's base branch")
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .labelled_by(label.id);
                         (
                             !branch.is_empty(),
-                            field.lost_focus() || destination.lost_focus(),
+                            field.lost_focus() || destination.lost_focus() || start.lost_focus(),
                         )
                     }
                 };
@@ -657,12 +688,29 @@ impl Desktop {
                                     branch,
                                     path,
                                     agent,
+                                    base,
+                                    prompt,
                                 } => {
-                                    create = Some((
-                                        branch.clone(),
-                                        (!path.is_empty()).then(|| PathBuf::from(path.as_str())),
-                                        *agent,
-                                    ))
+                                    // The first terminal's command, refused here while the
+                                    // dialog can still say why.
+                                    let argv =
+                                        match self.agents.iter().find(|a| Some(a.id) == *agent) {
+                                            Some(agent) => agent.argv(Some(prompt.as_str())),
+                                            None => Ok(vec![]),
+                                        };
+                                    match argv {
+                                        Ok(argv) => {
+                                            create = Some((
+                                                branch.clone(),
+                                                (!path.is_empty())
+                                                    .then(|| PathBuf::from(path.as_str())),
+                                                (!base.trim().is_empty())
+                                                    .then(|| base.trim().to_owned()),
+                                                argv,
+                                            ))
+                                        }
+                                        Err(e) => self.error = Some(e.to_string()),
+                                    }
                                 }
                             }
                         }
@@ -680,14 +728,8 @@ impl Desktop {
             self.form = None;
             self.next = Some(Navigation::AddProject(path));
         }
-        if let Some((branch, path, agent)) = create {
-            let argv = self
-                .agents
-                .iter()
-                .find(|a| Some(a.id) == agent)
-                .map(Agent::command)
-                .unwrap_or_default();
-            self.start_creation(ctx, branch, path, argv);
+        if let Some((branch, path, base, argv)) = create {
+            self.start_creation(ctx, branch, path, base, argv);
         }
     }
 
