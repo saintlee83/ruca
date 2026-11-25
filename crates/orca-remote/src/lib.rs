@@ -340,6 +340,11 @@ pub enum WebhookCommand {
     },
 }
 
+pub enum GitlabCommentTarget {
+    Issue(u64),
+    MergeRequest(u64),
+}
+
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
     JiraConnection(JiraConnection),
@@ -711,6 +716,12 @@ pub enum RuntimeRequest {
         page: Option<u32>,
         per_page: Option<u32>,
         query: Option<String>,
+    },
+    GitlabAddComment {
+        repo: String,
+        target: GitlabCommentTarget,
+        reference: Option<Value>,
+        body: String,
     },
     GitlabListLabels(String),
     GitlabListAssignableUsers(String),
@@ -1291,6 +1302,7 @@ impl RuntimeRequest {
                 | Self::GitlabListIssues { .. }
                 | Self::GitlabListMrs { .. }
                 | Self::GitlabListWorkItems { .. }
+                | Self::GitlabAddComment { .. }
                 | Self::GitlabListLabels(..)
                 | Self::GitlabListAssignableUsers(..)
                 | Self::RepoGithubLogin { .. }
@@ -1977,6 +1989,20 @@ impl RuntimeRequest {
                     serde_json::json!({ "repo":repo,"state":state,"page":page,"perPage":per_page,"query":query }),
                 )),
             ),
+            Self::GitlabAddComment {
+                repo,
+                target,
+                reference,
+                body,
+            } => {
+                let (method, field, iid) = match target {
+                    GitlabCommentTarget::Issue(n) => ("gitlab.addIssueComment", "number", n),
+                    GitlabCommentTarget::MergeRequest(n) => ("gitlab.addMRComment", "iid", n),
+                };
+                let mut p = serde_json::json!({"repo":repo,"projectRef":reference,"body":body});
+                p[field] = iid.into();
+                (method, Some(p))
+            }
             Self::GitlabListLabels(repo) => {
                 ("gitlab.listLabels", Some(serde_json::json!({"repo":repo})))
             }

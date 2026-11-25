@@ -1,4 +1,6 @@
 //! Project-bound GitLab work item cards and details.
+mod comments;
+pub use comments::validate_comment;
 mod details;
 mod lists;
 pub use lists::{ListKind, ListQuery};

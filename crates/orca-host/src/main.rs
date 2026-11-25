@@ -316,6 +316,12 @@ struct Args {
     /// Share the combined work item list for this registered GitLab project.
     #[arg(long, value_name = "PROJECT")]
     share_gitlab_work_item_list: Vec<PathBuf>,
+    /// Allow desktop peers to post text comments on GitLab issues in this project.
+    #[arg(long, value_name = "PROJECT")]
+    comment_gitlab_issues: Vec<PathBuf>,
+    /// Allow desktop peers to post text comments on GitLab merge requests in this project.
+    #[arg(long, value_name = "PROJECT")]
+    comment_gitlab_mrs: Vec<PathBuf>,
     /// Share the label names of a selected GitLab project.
     #[arg(long, value_name = "PROJECT")]
     share_gitlab_labels: Vec<PathBuf>,
@@ -618,6 +624,8 @@ struct Host {
     gitlab_issue_list: repo_settings::gitlab_items::Projects,
     gitlab_mr_list: repo_settings::gitlab_items::Projects,
     gitlab_work_item_list: repo_settings::gitlab_items::Projects,
+    gitlab_issue_notes: repo_settings::gitlab_items::Projects,
+    gitlab_mr_notes: repo_settings::gitlab_items::Projects,
     gitlab_labels: repo_settings::gitlab_items::Projects,
     gitlab_assignable_users: repo_settings::gitlab_items::Projects,
     github_checks: repo_settings::github::CheckGrants,
@@ -762,6 +770,30 @@ impl Host {
 type Socket = orca_relay_client::Socket;
 
 impl Host {
+    // Use the same grants for the initial WebSocket limit and the authenticated method check.
+    fn scoped_edit_frame(&self, method: Option<&str>) -> bool {
+        [
+            ("worktree.set", self.worktree_annotations.enabled()),
+            ("worktree.persistSortOrder", self.worktree_order.enabled()),
+            (
+                "linear.addIssueComment",
+                self.linear_views.can_post_comments(),
+            ),
+            (
+                "linear.issueAddComment",
+                self.linear_views.can_post_comments(),
+            ),
+            ("linear.commentEdit", self.linear_views.can_edit_comments()),
+            (
+                "jira.addIssueComment",
+                self.jira.as_ref().is_some_and(|grant| grant.can_comment()),
+            ),
+            ("gitlab.addIssueComment", self.gitlab_issue_notes.enabled()),
+            ("gitlab.addMRComment", self.gitlab_mr_notes.enabled()),
+        ]
+        .into_iter()
+        .any(|(name, granted)| granted && method.is_none_or(|requested| requested == name))
+    }
     fn accepts_large_requests(&self) -> bool {
         self.formatters.enabled()
             || self.artifact_publishers.enabled()
@@ -890,11 +922,7 @@ async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
         && !host.issue_edits.is_enabled()
         && host.receive_chat_attachments.is_empty()
         && !host.folders.can_edit()
-        && !host.worktree_annotations.enabled()
-        && !host.worktree_order.enabled()
-        && !host.jira.as_ref().is_some_and(|j| j.can_comment())
-        && !host.linear_views.can_post_comments()
-        && !host.linear_views.can_edit_comments()
+        && !host.scoped_edit_frame(None)
     {
         SMALL_FRAME
     } else {
@@ -931,13 +959,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     };
     let limit = if device.is_none() && host.accepts_large_requests() {
         LARGE_RPC_FRAME
-    } else if device.is_none()
-        && (host.worktree_annotations.enabled()
-            || host.worktree_order.enabled()
-            || host.jira.as_ref().is_some_and(|j| j.can_comment())
-            || host.linear_views.can_post_comments()
-            || host.linear_views.can_edit_comments())
-    {
+    } else if device.is_none() && host.scoped_edit_frame(None) {
         ordinary_limit.max(EDIT_FRAME)
     } else {
         ordinary_limit
@@ -1032,17 +1054,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             frame.len() <= ordinary_limit
                 || (device.is_none()
                     && frame.len() <= EDIT_FRAME
-                    && ((matches!(
-                        method.as_str(),
-                        "linear.addIssueComment" | "linear.issueAddComment"
-                    ) && host.linear_views.can_post_comments())
-                        || (method == "linear.commentEdit"
-                            && host.linear_views.can_edit_comments())
-                        || (method == "jira.addIssueComment"
-                            && host.jira.as_ref().is_some_and(|j| j.can_comment()))
-                        || (method == "worktree.set" && host.worktree_annotations.enabled())
-                        || (method == "worktree.persistSortOrder"
-                            && host.worktree_order.enabled())))
+                    && host.scoped_edit_frame(Some(&method)))
                 || (method == "aiVault.prepareSessionHandoffPrompt"
                     && !host.prepare_session_handoff.is_empty())
                 || (method == "aiVault.listSessions" && !host.share_session_history.is_empty())
@@ -1605,6 +1617,21 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return grant.list(&worker.store, &params, kind);
+                }
+                if matches!(
+                    method.as_str(),
+                    "gitlab.addIssueComment" | "gitlab.addMRComment"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    use orca_workspace::gitlab::Resource;
+                    let (grant, resource) = if method == "gitlab.addIssueComment" {
+                        (&worker.gitlab_issue_notes, Resource::Issue)
+                    } else {
+                        (&worker.gitlab_mr_notes, Resource::MergeRequest)
+                    };
+                    return grant.comment(&worker.store, &params, resource);
                 }
                 if method == "gitlab.updateMRReviewers" {
                     if caller.is_some() {
@@ -2628,6 +2655,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             (&worker.gitlab_issue_list, "gitlab.listIssues.v1"),
                             (&worker.gitlab_mr_list, "gitlab.listMRs.v1"),
                             (&worker.gitlab_work_item_list, "gitlab.listWorkItems.v1"),
+                            (&worker.gitlab_issue_notes, "gitlab.addIssueComment.v1"),
+                            (&worker.gitlab_mr_notes, "gitlab.addMRComment.v1"),
                             (&worker.gitlab_labels, "gitlab.listLabels.v1"),
                             (&worker.gitlab_reviewers, "gitlab.updateMRReviewers.v1"),
                             (
@@ -3314,6 +3343,20 @@ async fn serve_host(
         4,
     )
     .await?;
+    let gitlab_issue_notes = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.comment_gitlab_issues,
+        credentials,
+        1,
+    )
+    .await?;
+    let gitlab_mr_notes = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.comment_gitlab_mrs,
+        credentials,
+        1,
+    )
+    .await?;
     let gitlab_labels = repo_settings::gitlab_items::Projects::open(
         &store,
         &args.share_gitlab_labels,
@@ -3562,6 +3605,8 @@ async fn serve_host(
         gitlab_issue_list,
         gitlab_mr_list,
         gitlab_work_item_list,
+        gitlab_issue_notes,
+        gitlab_mr_notes,
         gitlab_labels,
         gitlab_assignable_users,
         github_field_options,

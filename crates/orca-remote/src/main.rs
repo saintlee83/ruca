@@ -1070,6 +1070,10 @@ enum Action {
         #[arg(long)]
         query: Option<String>,
     },
+    /// Post a text note to one approved GitLab issue.
+    GitlabAddIssueComment(GitlabComment),
+    /// Post a text note to one approved GitLab merge request.
+    GitlabAddMrComment(GitlabComment),
     /// List the names of labels in an approved GitLab project.
     GitlabListLabels {
         #[arg(long)]
@@ -2719,6 +2723,8 @@ async fn run(cli: Cli) -> Result<bool> {
             per_page,
             query,
         },
+        Action::GitlabAddIssueComment(c) => c.request(true, pairing_stdin)?,
+        Action::GitlabAddMrComment(c) => c.request(false, pairing_stdin)?,
         Action::GitlabListLabels { repo } => RuntimeRequest::GitlabListLabels(repo),
         Action::GitlabListAssignableUsers { repo } => {
             RuntimeRequest::GitlabListAssignableUsers(repo)
@@ -3211,6 +3217,48 @@ async fn run(cli: Cli) -> Result<bool> {
         && (!git_commit || reply["result"]["success"] == true))
 }
 
+#[derive(clap::Args)]
+struct GitlabComment {
+    #[arg(long)]
+    repo: String,
+    #[arg(long,visible_alias="number",value_parser=clap::value_parser!(u64).range(1..=9_007_199_254_740_991))]
+    iid: u64,
+    #[arg(long, requires = "path")]
+    host: Option<String>,
+    #[arg(long, requires = "host")]
+    path: Option<String>,
+    #[arg(
+        long,
+        conflicts_with = "body_file",
+        required_unless_present = "body_file"
+    )]
+    body: Option<String>,
+    #[arg(long)]
+    body_file: Option<PathBuf>,
+}
+impl GitlabComment {
+    fn request(self, issue: bool, pairing_stdin: bool) -> Result<RuntimeRequest> {
+        let body = match self.body_file {
+            Some(p) => read_text_input(&p, pairing_stdin, 65536)?,
+            None => self.body.unwrap_or_default(),
+        };
+        let reference = self
+            .host
+            .zip(self.path)
+            .map(|(host, path)| serde_json::json!({"host":host,"path":path}));
+        let target = if issue {
+            orca_remote::GitlabCommentTarget::Issue(self.iid)
+        } else {
+            orca_remote::GitlabCommentTarget::MergeRequest(self.iid)
+        };
+        Ok(RuntimeRequest::GitlabAddComment {
+            repo: self.repo,
+            target,
+            reference,
+            body,
+        })
+    }
+}
 fn read_edit_text(path: &std::path::Path, pairing_stdin: bool, max: u64) -> Result<String> {
     let content = read_text_input(path, pairing_stdin, max)?;
     anyhow::ensure!(

@@ -257,6 +257,9 @@ enum Issue {
         text: Body,
     },
     Comment {
+        /// Verify the posted note, its parent and author, and return a runtime receipt.
+        #[arg(long)]
+        receipt: bool,
         iid: String,
         #[command(flatten)]
         text: Body,
@@ -297,6 +300,9 @@ enum Mr {
         iid: String,
     },
     Comment {
+        /// Verify the posted note, its parent and author, and return a runtime receipt.
+        #[arg(long)]
+        receipt: bool,
         iid: String,
         #[command(flatten)]
         text: Body,
@@ -567,8 +573,16 @@ impl Gitlab {
             Action::Issue(Issue::Create { title, text }) => {
                 ("issue", api.create_issue(&title, &text.read()?)?)
             }
-            Action::Issue(Issue::Comment { iid, text }) => {
-                ("comment", api.comment(issue, &iid, &text.read()?)?)
+            Action::Issue(Issue::Comment { iid, text, receipt }) => {
+                let body = text.read()?;
+                (
+                    "comment",
+                    if receipt {
+                        api.owner_add_note(issue, &iid, &body)?
+                    } else {
+                        api.comment(issue, &iid, &body)?
+                    },
+                )
             }
             Action::Issue(Issue::Discussions { iid, page }) => {
                 ("discussions", api.discussions(issue, &iid, page.into())?)
@@ -578,8 +592,16 @@ impl Gitlab {
             }
             Action::Mr(Mr::List(q)) => ("mergeRequests", q.fetch(&api, mr)?),
             Action::Mr(Mr::Show { iid }) => ("mergeRequest", api.show(mr, &iid)?),
-            Action::Mr(Mr::Comment { iid, text }) => {
-                ("comment", api.comment(mr, &iid, &text.read()?)?)
+            Action::Mr(Mr::Comment { iid, text, receipt }) => {
+                let body = text.read()?;
+                (
+                    "comment",
+                    if receipt {
+                        api.owner_add_note(mr, &iid, &body)?
+                    } else {
+                        api.comment(mr, &iid, &body)?
+                    },
+                )
             }
             Action::Mr(Mr::Discussions { iid, page }) => {
                 ("discussions", api.discussions(mr, &iid, page.into())?)

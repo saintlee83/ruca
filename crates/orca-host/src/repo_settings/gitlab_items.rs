@@ -28,6 +28,16 @@ fn local(g: &Grant, s: &Store) -> Result<Binding, Fault> {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Comment {
+    repo: String,
+    number: Option<u64>,
+    iid: Option<u64>,
+    body: String,
+    #[serde(rename = "projectRef")]
+    project_ref: Option<ProjectRef>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ByPath {
     repo: String,
     host: String,
@@ -156,6 +166,47 @@ impl Projects {
         }
         // Both original pickers return [] on an inaccessible or incomplete provider result.
         Ok(result.unwrap_or_else(|_| Value::Array(vec![])))
+    }
+    pub fn comment(&self, store: &Store, params: &Value, r: Resource) -> Result<Value, Fault> {
+        let grant = self.projects.select(store, params)?;
+        let q: Comment = serde_json::from_value(params.clone()).map_err(|_| INVALID)?;
+        let iid = match (r, q.number, q.iid) {
+            (Resource::Issue, Some(n), None) if params.get("iid").is_none() => n,
+            (Resource::MergeRequest, None, Some(n)) if params.get("number").is_none() => n,
+            _ => return Err(INVALID),
+        };
+        if q.repo.is_empty()
+            || !(1..=9_007_199_254_740_991).contains(&iid)
+            || orca_workspace::gitlab::selected_item::validate_comment(&q.body).is_err()
+        {
+            return Err(INVALID);
+        }
+        let (bound, id, slot) = self.bindings.get(&grant.project.path).ok_or(DENIED)?;
+        if q.project_ref
+            .as_ref()
+            .is_some_and(|p| !bound.matches(&p.host, &p.path))
+        {
+            return Err(DENIED);
+        }
+        let guard = || {
+            if bound.same(&local(grant, store)?) {
+                Ok(())
+            } else {
+                Err(DENIED)
+            }
+        };
+        guard()?;
+        let _permit = slot.try_acquire().map_err(|_| {
+            (
+                "gitlab_busy",
+                "This project's GitLab comment request is in progress",
+            )
+        })?;
+        let result = bound.add_note(*id, r, iid, &q.body, || {
+            guard().map_err(|_| std::io::Error::other("GitLab sharing changed"))
+        });
+        guard()?;
+        Ok(result.unwrap_or_else(|_|serde_json::json!({"ok":false,"error":"The GitLab comment could not be confirmed. Refresh the discussion before retrying."})))
     }
     pub fn update_reviewers(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
         if !self.enabled() {
