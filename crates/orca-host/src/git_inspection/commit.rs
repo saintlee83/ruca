@@ -21,7 +21,7 @@ use std::{
 
 const LOCAL: Fault = (
     "git_commit_local_required",
-    "Use local Git for this hook, signing policy, identity, index, ref format or in-progress operation.",
+    "Use local Git for this hook, signing policy, identity, index, repository sharing mode, ref format or in-progress operation.",
 );
 const STALE: Fault = (
     "git_commit_changed",

@@ -22,7 +22,7 @@ const HOOKS: &[&str] = &[
     "reference-transaction",
     "pre-auto-gc",
 ];
-const KEYS: &str = r"^(user\.(name|email)|author\.(name|email)|committer\.(name|email)|core\.(hookspath|logallrefupdates)|hook\..*\.event|commit\.(gpgsign|cleanup)|i18n\.commitencoding|extensions\.refstorage)$";
+const KEYS: &str = r"^(user\.(name|email)|author\.(name|email)|committer\.(name|email)|core\.(hookspath|logallrefupdates|sharedrepository)|hook\..*\.event|commit\.(gpgsign|cleanup)|i18n\.commitencoding|extensions\.refstorage)$";
 pub(super) struct Git {
     path: PathBuf,
     pin: Handle,
@@ -155,6 +155,8 @@ impl Git {
                 "core.logallrefupdates" => {
                     p.log = value.eq_ignore_ascii_case("always") || on(value).ok_or(LOCAL)?
                 }
+                // A shared repository needs Git's configured group/explicit permissions for new refs and logs.
+                "core.sharedrepository" if matches!(value, "0" | "false" | "umask") => (),
                 "commit.cleanup" if matches!(value, "default" | "whitespace") => (),
                 "i18n.commitencoding"
                     if value.eq_ignore_ascii_case("UTF-8")

@@ -132,6 +132,12 @@ async fn commits_only_the_approved_staged_tree_and_replays_one_result() -> Resul
             false
         );
         git(&repo, &["config", "--unset", "commit.gpgsign"])?;
+        git(&repo, &["config", "core.sharedRepository", "group"])?;
+        assert_eq!(
+            send(&link, &repo, "second").await?["result"]["success"],
+            false
+        );
+        git(&repo, &["config", "--unset", "core.sharedRepository"])?;
         let hook = repo.join(".git/hooks/commit-msg");
         fs::write(&hook, "#!/bin/sh\nexit 2\n")?;
         assert_eq!(
