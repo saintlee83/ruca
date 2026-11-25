@@ -158,7 +158,7 @@ query IssueDiscussion($id: String!) {
 }
 
 fragment ApprovedIssueComment on Comment {
-  id body url user { id } issue { id } parent { id }
+  id body url user { id } issue { id } parent { id issue { id } parent { id } }
 }
 query CommentWriteTarget($id: String!, $filter: CommentFilter!) {
   viewer { ...Workspace }

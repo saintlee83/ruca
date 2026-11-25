@@ -157,10 +157,12 @@ impl Issues {
                         json!({"issueId":issue_id,"body":body}),
                     )
                 } else {
-                    let mut p = json!({"input":issue_id,"body":body});
-                    if let Some(id) = write_id {
-                        p["writeId"] = id.to_string().into();
-                    }
+                    let id = write_id.unwrap_or_else(|| {
+                        let id = uuid::Uuid::new_v4();
+                        eprintln!("Linear comment write ID for retry: {id}");
+                        id
+                    });
+                    let mut p = json!({"input":issue_id,"body":body,"writeId":id});
                     if let Some(id) = reply_to {
                         p["replyTo"] = id.to_string().into();
                     }
