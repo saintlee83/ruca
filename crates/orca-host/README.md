@@ -1842,3 +1842,25 @@ ruca-remote --environment lab status
 ```
 
 The client authenticates the SSH login, reads the owner's private link and verifies the running host through a separate encrypted connection before registering it. The host continues running when the client exits. If the supervisor starts the same host with a fresh credential at the same address, run `ruca-remote ssh-attach lab --pairing-out "$HOME/.ruca/lab-next.link"` to renew the registration. This preserves the previous file and invalidates approvals tied to the previous local registration.
+
+### Running a Linux host after SSH logout
+
+Run these commands **on the Linux guest as the account that will own the service**. Choose an unused, fixed loopback port. The unit runs the absolute `ruca-host` executable used at installation, so keep that executable installed at this path. This starts a baseline paired runtime with its usual default permissions. Worktree and mutation grants from a separate foreground process do not carry over.
+
+```sh
+ruca-host service install --listen 127.0.0.1:8793
+ruca-host service start
+ruca-host service status
+ruca-host service restart
+```
+
+Install writes `ruca-host.service` in the user's systemd unit directory, plus a `0600` pairing file at `$HOME/.ruca-host/runtime.link` and a private installation journal. `start` enables the service for the user manager. A successful start or restart waits for the host to bind its loopback port. The identity and credential are stable across service restarts, so a client with the private pairing can reconnect over its pinned SSH connection. Keep the guest's `.ruca-host` directory at `0700`. A pre-existing valid `.ruca-host/host.db` supplies the host key. Conflicting files and locally modified units are reported.
+
+For operation after the last login session ends, check `loginctl show-user "$USER" -p Linger`. On systems configured to stop the user's manager at logout, the administrator can explicitly enable lingering for that account with `loginctl enable-linger USERNAME`. `journalctl --user -u ruca-host.service` shows startup errors such as an occupied port. [systemd login manager documentation](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html)
+
+```sh
+ruca-host service stop
+ruca-host service uninstall
+```
+
+Stop disables autostart and keeps the pairing for the next start. Uninstall removes the managed pairing, journal and unit and retains `host.db`. A subsequent install issues a fresh credential, so the previous pairing cannot reconnect. If a managed file was replaced, restore the original or move the conflicting file aside before retrying. A previously published file that went missing must be restored from the original inode or the original installation can be uninstalled. The service unit uses the owner's normal systemd configuration under `$HOME` (including `XDG_CONFIG_HOME` inside that home). SSH foreground enrollment continues to terminate with its control channel, and `--pairing-file` continues to require an unused output path.

@@ -34,6 +34,8 @@ mod shells;
 mod ssh_targets;
 mod terminal_stream;
 mod terminals;
+#[cfg(target_os = "linux")]
+mod user_service;
 mod user_webhooks;
 mod worktree_edits;
 mod worktree_lineage;
@@ -579,6 +581,12 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Manage the local Linux systemd user service for a fixed loopback runtime.
+    #[cfg(target_os = "linux")]
+    Service {
+        #[command(subcommand)]
+        command: user_service::Action,
+    },
     /// Sample live terminal and structured agent usage in the selected registered worktrees.
     Memory {
         #[arg(long = "worktree", required = true, value_name = "WORKTREE")]
@@ -800,6 +808,30 @@ struct Host {
     devices: Mutex<Devices>,
 }
 
+fn encode_offer(
+    addr: SocketAddr,
+    public_key: &[u8],
+    runtime_token: &str,
+    mobile: Option<(&str, &str)>,
+    relay: Option<Value>,
+) -> String {
+    let (scope, token) = mobile
+        .map(|(_, token)| ("mobile", token))
+        .unwrap_or(("runtime", runtime_token));
+    let mut offer = json!({"v":2,"scope":scope,"endpoint":format!("ws://{addr}"),
+            "publicKeyB64":STANDARD.encode(public_key),"deviceToken":token});
+    if let Some((id, _)) = mobile {
+        offer["pairedDeviceId"] = json!(id);
+    }
+    if let Some(relay) = relay {
+        offer["relay"] = relay;
+    }
+    format!(
+        "ruca://pair?code={}",
+        URL_SAFE_NO_PAD.encode(offer.to_string())
+    )
+}
+
 impl Host {
     fn encoded_offer(
         &self,
@@ -807,20 +839,12 @@ impl Host {
         mobile: Option<(&str, &str)>,
         relay: Option<Value>,
     ) -> String {
-        let (scope, token) = mobile
-            .map(|(_, token)| ("mobile", token))
-            .unwrap_or(("runtime", self.token.as_str()));
-        let mut offer = json!({"v":2,"scope":scope,"endpoint":format!("ws://{addr}"),
-            "publicKeyB64":STANDARD.encode(self.key.public_key.as_bytes()),"deviceToken":token});
-        if let Some((id, _)) = mobile {
-            offer["pairedDeviceId"] = json!(id);
-        }
-        if let Some(relay) = relay {
-            offer["relay"] = relay;
-        }
-        format!(
-            "ruca://pair?code={}",
-            URL_SAFE_NO_PAD.encode(offer.to_string())
+        encode_offer(
+            addr,
+            self.key.public_key.as_bytes(),
+            &self.token,
+            mobile,
+            relay,
         )
     }
 
@@ -3327,6 +3351,11 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let args = Args::parse();
+    #[cfg(target_os = "linux")]
+    if let Some(Action::Service { command }) = args.action {
+        libsodium_rs::ensure_init()?;
+        return user_service::execute(command).await;
+    }
     ensure!(
         !args.listen.ip().is_unspecified(),
         "Choose the specific IP address that clients should connect to"
@@ -3368,6 +3397,8 @@ async fn main() -> Result<()> {
     };
     if let Some(action) = args.action {
         match action {
+            #[cfg(target_os = "linux")]
+            Action::Service { .. } => unreachable!("handled before opening host credentials"),
             Action::Memory { .. } | Action::Cleanup { .. } => {
                 unreachable!("owner inspection completed before opening host credentials")
             }
@@ -3435,7 +3466,7 @@ async fn main() -> Result<()> {
     } else {
         None
     };
-    let server = serve_host(args, devices, Store::open_default()?, jira);
+    let server = serve_host(args, devices, Store::open_default()?, jira, None);
     if foreground {
         let (closed, channel) = tokio::sync::oneshot::channel();
         // SSH pipe EOF also arrives when the controlling client exits abruptly.
@@ -3455,6 +3486,7 @@ async fn serve_host(
     devices: Devices,
     store: Store,
     jira: Option<jira::Grant>,
+    service_token: Option<String>,
 ) -> Result<()> {
     ensure!(
         args.pairing_file.is_some()
@@ -3466,6 +3498,8 @@ async fn serve_host(
         args.mobile_pairing_file.is_none() || args.mobile_pairing_file != args.pairing_file,
         "Choose different paths for the two access links"
     );
+    #[cfg(target_os = "linux")]
+    let notify_manager = service_token.is_some();
     let listener = TcpListener::bind(args.listen).await?;
     let addr = listener.local_addr()?;
     let (id, key) = devices.identity()?;
@@ -4060,7 +4094,7 @@ async fn serve_host(
         sparse_edits,
         base_edits,
         key,
-        token: random_token(),
+        token: service_token.unwrap_or_else(random_token),
         id,
         store,
         files,
@@ -4186,6 +4220,10 @@ async fn serve_host(
             return Err(err);
         }
         eprintln!("Mobile invite saved to {}.", path.display());
+    }
+    #[cfg(target_os = "linux")]
+    if notify_manager {
+        user_service::ready()?;
     }
     eprintln!("Listening on {addr}.");
     let capacity = Arc::new(Semaphore::new(32));

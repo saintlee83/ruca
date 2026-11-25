@@ -103,6 +103,15 @@ impl Devices {
         Ok(devices)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn existing_public_key(path: &Path) -> Result<[u8; 32]> {
+        let db = Self(Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?);
+        Ok(*db.identity()?.1.public_key.as_bytes())
+    }
+
     pub fn identity(&self) -> Result<(String, KeyPair)> {
         let (id, seed): (String, Vec<u8>) =
             self.0
