@@ -154,6 +154,11 @@ pub(crate) fn fetch_base(
     git::check_branch(path, branch)?;
     let reference = format!("refs/remotes/{remote}/{branch}");
     let refspec = format!("refs/heads/{branch}:{reference}");
+    fetch_one(profile, path, remote, &refspec)?;
+    Ok(reference)
+}
+
+fn fetch_one(profile: &Path, path: &Path, remote: &str, refspec: &str) -> io::Result<()> {
     let _mutation = super::activity::begin_in(profile, path)?;
     run(
         path,
@@ -165,10 +170,42 @@ pub(crate) fn fetch_base(
             "--refmap=",
             "--",
             remote,
-            &refspec,
+            refspec,
         ],
+    )
+}
+
+/// Fetch one advertised pull/merge request head and return its exact commit.
+pub fn review_head(
+    profile: &Path,
+    path: &Path,
+    remote: &str,
+    kind: &str,
+    number: std::num::NonZeroU32,
+) -> io::Result<(String, String)> {
+    use sha2::{Digest, Sha256};
+    let collection = match kind {
+        "pr" => "pull",
+        "mr" => "merge-requests",
+        _ => return Err(invalid("Choose pr or mr as the review kind")),
+    };
+    checkout(path)?;
+    validate_remote(path, remote, false)?;
+    let url = || lines(path, &["remote", "get-url", "--", remote]);
+    let origin = url()?;
+    let identity = Sha256::digest(format!("{remote}\0{origin}").as_bytes());
+    let reference = format!("refs/ruca/reviews/{identity:x}/{collection}/{number}");
+    let refspec = format!("+refs/{collection}/{number}/head:{reference}");
+    fetch_one(profile, path, remote, &refspec)?;
+    if url()? != origin {
+        return Err(invalid("The review remote changed during the fetch"));
+    }
+    let commit = lines(
+        path,
+        &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
     )?;
-    Ok(reference)
+    check_oid(&commit)?;
+    Ok((reference, commit))
 }
 
 /// Refresh only the remote-tracking branch selected as a creation base.

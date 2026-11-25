@@ -585,6 +585,9 @@ GitHub.com은 같은 저장소의 인접 PR을 네이티브 스택에 등록합�
 
 Use `ruca worktree prepare-base --repo PATH --base origin/main --refresh` to update the selected tracking branch before creating a checkout. It reports `fetched`, `cached` if the update failed but the tracking commit is available locally, or `local` for a local base. With no explicit base, the command checks the saved base, `origin/HEAD`, then `HEAD`. A missing unqualified branch is looked up on `origin`. Pass `--refresh-base` to `ruca worktree create` to create the linked checkout directly at the resolved commit. If the remote is unavailable and the ref is cached, the CLI reports the cached commit on stderr.
 
+To create a checkout for a GitHub pull request or GitLab merge request, run `ruca review --worktree PATH prepare-base pr 17` or `ruca review --worktree PATH prepare-base mr 17 --remote upstream`. The command fetches the review head published by the chosen Git remote and prints its commit. Use that commit with `ruca worktree create --repo PATH --name review-17 --base COMMIT`. A missing review or unavailable remote returns an error. JSON output includes the local ref that retains the fetched commit.
+
+
 
 ### Composio 도구 검색과 사용자별 연결
 

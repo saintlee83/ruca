@@ -16,6 +16,14 @@ pub struct Options {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Fetch a GitHub pull request or GitLab merge request head for a new worktree.
+    PrepareBase {
+        #[arg(value_parser = ["pr", "mr"])]
+        kind: String,
+        number: std::num::NonZeroU32,
+        #[arg(long, default_value = "origin")]
+        remote: String,
+    },
     /// Compare a stack in base-to-tip order using local refs and origin tracking data.
     Plan {
         #[arg(long)]
@@ -100,6 +108,22 @@ impl Options {
             }
             Action::Eligibility { base, linked } => {
                 return ordinary(base.as_deref(), owner::Action::Eligibility { linked });
+            }
+            Action::PrepareBase {
+                kind,
+                number,
+                remote,
+            } => {
+                registered()?;
+                let (reference, commit) = orca_workspace::index::remote::review_head(
+                    store.profile_dir(),
+                    &ws.path,
+                    &remote,
+                    &kind,
+                    number,
+                )?;
+                let result = serde_json::json!({"reference":reference,"commit":commit});
+                print(json, "base", &result, [commit])
             }
             Action::Plan { base, branches } => {
                 let result = stack::plan(&ws.path, &base, &branches)?;

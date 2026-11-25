@@ -29,6 +29,126 @@ fn ok(root: &Path, args: &[&str]) -> Value {
     );
     serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
 }
+fn git(cwd: &Path, args: &[&str]) -> String {
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args([
+            "-c",
+            "user.name=ruca",
+            "-c",
+            "user.email=user@example.invalid",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8(o.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn a_numbered_review_fetches_only_its_head_before_creating_a_checkout() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    ok(root, &["repo", "create", "--path", "upstream"]);
+    ok(
+        root,
+        &["repo", "clone", "--url", "upstream", "--path", "checkout"],
+    );
+    let source = root.join("upstream");
+    let checkout = root.join("checkout");
+    let original = git(&checkout, &["rev-parse", "HEAD"]);
+    git(&source, &["commit", "--allow-empty", "-m", "review one"]);
+    let pull = git(&source, &["rev-parse", "HEAD"]);
+    git(&source, &["update-ref", "refs/pull/7/head", &pull]);
+    git(&source, &["commit", "--allow-empty", "-m", "review two"]);
+    let merge = git(&source, &["rev-parse", "HEAD"]);
+    git(
+        &source,
+        &["update-ref", "refs/merge-requests/7/head", &merge],
+    );
+    git(&source, &["tag", "unrelated"]);
+    let prepare = |kind| {
+        ok(
+            root,
+            &[
+                "review",
+                "--worktree",
+                "checkout",
+                "prepare-base",
+                kind,
+                "7",
+            ],
+        )["base"]
+            .clone()
+    };
+    let pr = prepare("pr");
+    let mr = prepare("mr");
+    assert_eq!(pr["commit"], pull);
+    assert_eq!(mr["commit"], merge);
+    assert_ne!(pr["reference"], mr["reference"]);
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), original);
+    assert_eq!(git(&checkout, &["tag", "--list", "unrelated"]), "");
+    assert!(!checkout.join(".git/FETCH_HEAD").exists());
+    let created = ok(
+        root,
+        &[
+            "worktree",
+            "create",
+            "--repo",
+            "checkout",
+            "--name",
+            "review-seven",
+            "--path",
+            "review-seven",
+            "--base",
+            &pull,
+        ],
+    );
+    assert_eq!(created["worktree"]["head"], pull);
+    git(&source, &["update-ref", "refs/pull/7/head", &original]);
+    assert_eq!(prepare("pr")["commit"], original);
+    git(&source, &["update-ref", "-d", "refs/pull/7/head"]);
+    assert!(
+        !run(
+            root,
+            &[
+                "review",
+                "--worktree",
+                "checkout",
+                "prepare-base",
+                "pr",
+                "7"
+            ]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(
+        git(&checkout, &["rev-parse", mr["reference"].as_str().unwrap()]),
+        merge
+    );
+    assert!(
+        !run(
+            root,
+            &[
+                "review",
+                "--worktree",
+                "checkout",
+                "prepare-base",
+                "mr",
+                "0"
+            ]
+        )
+        .status
+        .success()
+    );
+}
+
 #[test]
 fn refreshing_a_creation_base_updates_only_the_requested_ref_and_keeps_an_offline_tip() {
     let temp = tempfile::tempdir().unwrap();
@@ -40,26 +160,6 @@ fn refreshing_a_creation_base_updates_only_the_requested_ref_and_keeps_an_offlin
     );
     let publish = root.join("publisher");
     let checkout = root.join("checkout");
-    let git = |cwd: &Path, args: &[&str]| {
-        let o = Command::new("git")
-            .arg("-C")
-            .arg(cwd)
-            .args([
-                "-c",
-                "user.name=ruca",
-                "-c",
-                "user.email=user@example.invalid",
-            ])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            o.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&o.stderr)
-        );
-        String::from_utf8(o.stdout).unwrap().trim().to_owned()
-    };
     git(&publish, &["checkout", "-b", "ready"]);
     git(&publish, &["commit", "--allow-empty", "-m", "next"]);
     let tip = git(&publish, &["rev-parse", "HEAD"]);
