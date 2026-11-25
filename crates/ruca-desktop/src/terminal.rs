@@ -11,6 +11,8 @@ pub struct Terminal {
     session: Attachment,
     /// The program the session was started with.
     pub title: String,
+    /// Where the session runs: relative paths it prints resolve against this.
+    cwd: std::path::PathBuf,
     /// As of the last frame it was shown.
     pub ended: bool,
     pub focused: bool,
@@ -30,6 +32,7 @@ impl Terminal {
     }
     pub(super) fn attach(session: ruca_sessions::Session) -> io::Result<Self> {
         Ok(Self {
+            cwd: session.info()?.cwd,
             title: session.info()?.title,
             session: Attachment::new(session)?,
             ended: false,
@@ -51,7 +54,8 @@ impl Terminal {
         self.session.session.id()
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
+    /// Paints the terminal and handles its input. Returns the link the user opened, if any.
+    pub fn show(&mut self, ui: &mut Ui) -> Option<Link> {
         let running = match self.session.status() {
             Ok(Some(exit)) => {
                 ui.label(format!("Shell ended · {exit}"));
@@ -238,6 +242,34 @@ impl Terminal {
                 ui.output_mut(|o| o.ime = Some(egui::output::IMEOutput { rect, cursor_rect }));
             }
         });
+        // `terminal.links`: with the command key held, a URL or a path of this workspace under
+        // the pointer is a link.
+        let mut opened = None;
+        if ui.input(|i| i.modifiers.command)
+            && let Some(pos) = response.hover_pos()
+            && area.contains(pos)
+        {
+            let row = (((pos.y - area.top()) / cell.y) as u16).min(rows - 1);
+            let column = ((pos.x - area.left()) / cell.x) as usize;
+            let line = self
+                .session
+                .with_screen(|s| s.contents_between(row, 0, row, cols));
+            if let Some((start, word)) = word_at(&line, column)
+                && let Some(link) = resolve(word, &self.cwd)
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                let y = area.top() + f32::from(row + 1) * cell.y - 1.0;
+                let left = area.left() + start as f32 * cell.x;
+                painter.hline(
+                    left..=left + word.chars().count() as f32 * cell.x,
+                    y,
+                    (1.0, colors.foreground),
+                );
+                if response.clicked() {
+                    opened = Some(link);
+                }
+            }
+        }
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Terminal"));
         ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -248,7 +280,63 @@ impl Terminal {
         if running {
             ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
+        opened
     }
+}
+
+/// Something a terminal printed that the workbench can open.
+#[derive(Debug, PartialEq)]
+pub enum Link {
+    Url(String),
+    /// A file of the workspace, relative to its root.
+    File(std::path::PathBuf),
+}
+
+/// The word at `column` of a screen line and the column it starts at. Brackets and quotes end
+/// a word, so `(src/main.rs:3)` and `"https://example.org"` yield what is inside.
+// shortcut: one character per column, so a line with wide characters before the word misses; map cells when that matters.
+fn word_at(line: &str, column: usize) -> Option<(usize, &str)> {
+    let ends = |c: char| c.is_whitespace() || "\"'`<>()[]{}".contains(c);
+    let chars: Vec<(usize, char)> = line.char_indices().collect();
+    if ends(chars.get(column)?.1) {
+        return None;
+    }
+    let start = chars[..column]
+        .iter()
+        .rposition(|(_, c)| ends(*c))
+        .map_or(0, |i| i + 1);
+    let end = chars[column..]
+        .iter()
+        .position(|(_, c)| ends(*c))
+        .map_or(chars.len(), |i| column + i);
+    let bytes = chars[start].0..chars.get(end).map_or(line.len(), |(byte, _)| *byte);
+    let word = line[bytes].trim_end_matches(['.', ',', ';', ':']);
+    (!word.is_empty()).then_some((start, word))
+}
+
+/// A web address, or a file under `cwd`, optionally followed by `:line` or `:line:column` as
+/// compilers print it.
+fn resolve(word: &str, cwd: &Path) -> Option<Link> {
+    if word.starts_with("http://") || word.starts_with("https://") {
+        return Some(Link::Url(word.to_owned()));
+    }
+    let mut path = word;
+    for _ in 0..2 {
+        if let Some((head, tail)) = path.rsplit_once(':')
+            && !tail.is_empty()
+            && tail.bytes().all(|b| b.is_ascii_digit())
+        {
+            path = head;
+        }
+    }
+    let path = Path::new(path);
+    let relative = if path.is_absolute() {
+        path.strip_prefix(cwd).ok()?
+    } else {
+        path
+    };
+    (!relative.as_os_str().is_empty() && cwd.join(relative).is_file())
+        .then(|| Link::File(relative.to_owned()))
 }
 
 fn paste(text: &str, bracketed: bool) -> Vec<u8> {
@@ -435,6 +523,40 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn printed_paths_and_addresses_resolve_to_links() -> io::Result<()> {
+        let line = "error at (src/한 a.rs) src/lib.rs:12:5, see \"https://example.org/x\".";
+        // Columns count characters: the wide character before the path must not shift it.
+        let word = |text: &str| {
+            let column = line[..line.find(text).unwrap()].chars().count();
+            word_at(line, column).map(|(_, word)| word)
+        };
+        assert_eq!(word("src/lib.rs"), Some("src/lib.rs:12:5"));
+        assert_eq!(word("https://"), Some("https://example.org/x"));
+        assert_eq!(word("see"), Some("see"));
+        assert_eq!(word_at(line, 5), None);
+        assert_eq!(word_at(line, 500), None);
+
+        let root = tempfile::tempdir()?;
+        let cwd = root.path().canonicalize()?;
+        std::fs::create_dir(cwd.join("src"))?;
+        std::fs::write(cwd.join("src/lib.rs"), "")?;
+        let file = Some(Link::File("src/lib.rs".into()));
+        assert_eq!(resolve("src/lib.rs:12:5", &cwd), file);
+        assert_eq!(
+            resolve(&format!("{}:7", cwd.join("src/lib.rs").display()), &cwd),
+            file
+        );
+        assert_eq!(resolve("src/missing.rs", &cwd), None);
+        assert_eq!(resolve("src", &cwd), None);
+        assert_eq!(resolve("/etc/hosts", &cwd), None);
+        assert_eq!(
+            resolve("https://example.org/x", &cwd),
+            Some(Link::Url("https://example.org/x".into()))
+        );
+        Ok(())
+    }
+
     #[test]
     #[cfg(unix)]
     fn dropped_paths_are_quoted_for_the_shell() {

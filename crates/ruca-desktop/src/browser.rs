@@ -63,6 +63,11 @@ impl Browser {
         });
         Ok(())
     }
+    /// Opens a browser window on an address that came from elsewhere, such as a terminal link.
+    pub fn open(&mut self, url: &str, ctx: &egui::Context) -> io::Result<()> {
+        self.launch(address(url)?, ctx.clone())
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.windows.retain(|rx| match rx.try_recv() {
             Ok(Err(e)) => {

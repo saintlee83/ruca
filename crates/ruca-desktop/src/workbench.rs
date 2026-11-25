@@ -8,7 +8,7 @@ use crate::right_sidebar::Activity;
 use crate::shortcuts::{self, Command};
 use crate::split::Action;
 use crate::tabs::Tab;
-use crate::terminal::Terminal;
+use crate::terminal::{Link, Terminal};
 use crate::theme::{self, HEADER_HEIGHT};
 use crate::{Desktop, Launch};
 use eframe::egui::{
@@ -565,6 +565,14 @@ impl Desktop {
                     self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
                 }
                 Some((pane, Action::Stop)) => self.close_pane(&path, pane),
+                Some((_, Action::Open(Link::File(file)))) => {
+                    self.next = Some(Navigation::File(file));
+                }
+                Some((_, Action::Open(Link::Url(url)))) => {
+                    if let Err(e) = self.browser.open(&url, ui.ctx()) {
+                        self.error = Some(e.to_string());
+                    }
+                }
                 None => {}
             },
             Some(Tab::Chat) => {

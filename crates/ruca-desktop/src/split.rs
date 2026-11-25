@@ -2,7 +2,7 @@
 
 use crate::controls;
 use crate::icons::Icon;
-use crate::terminal::Terminal;
+use crate::terminal::{Link, Terminal};
 use crate::theme;
 use eframe::egui::{self, Align, Frame, Label, Layout, RichText, Ui};
 use ruca_sessions::Uuid;
@@ -148,6 +148,8 @@ pub enum Action {
     },
     /// Ends the session, or only drops the pane when the session already ended.
     Stop,
+    /// Opens a link the pane's program printed.
+    Open(Link),
 }
 
 impl Split<Terminal> {
@@ -251,7 +253,9 @@ fn pane(ui: &mut Ui, terminal: &mut Terminal) -> Option<(Uuid, Action)> {
             });
         });
     });
-    terminal.show(ui);
+    if let Some(link) = terminal.show(ui) {
+        action = Some(Action::Open(link));
+    }
     action.map(|action| (terminal.id(), action))
 }
 
