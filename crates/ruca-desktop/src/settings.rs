@@ -22,6 +22,17 @@ impl Desktop {
                     controls::column(ui, 720.0, |ui| {
                         ui.heading("Settings");
                         self.appearance_settings(ui);
+                        section(ui, "Terminal");
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Font size").size(14.0));
+                            ui.add(
+                                egui::Slider::new(
+                                    &mut self.settings.terminal_font_size,
+                                    9.0..=24.0,
+                                )
+                                .step_by(1.0),
+                            );
+                        });
                         if Updates::configured() {
                             section(ui, "Updates");
                             if ui.button("Check for updates…").clicked() {

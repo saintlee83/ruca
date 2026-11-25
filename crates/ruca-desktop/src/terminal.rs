@@ -1,4 +1,5 @@
 use crate::terminal_session::Attachment;
+use crate::theme;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use ruca_terminal::{Color, Screen};
 use std::io;
@@ -66,12 +67,19 @@ impl Terminal {
         if let Some(err) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, err);
         }
-        let font = FontId::monospace(14.0);
+        let font = theme::terminal_font(ui.ctx());
+        // Default colors follow the app theme; colors a program sets explicitly are its own.
+        let p = theme::palette(ui.ctx());
+        let colors = Colors {
+            background: p.background,
+            foreground: p.foreground,
+            selection: ui.visuals().selection.bg_fill,
+        };
         let cell = ui.fonts(|f| egui::vec2(f.glyph_width(&font, 'M'), f.row_height(&font)));
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0, BACKGROUND);
+        painter.rect_filled(rect, 0, colors.background);
         let area = rect.shrink(4.0);
         let rows = ((area.height() / cell.y) as u16).clamp(1, 200);
         let cols = ((area.width() / cell.x) as u16).clamp(1, 400);
@@ -108,6 +116,26 @@ impl Terminal {
         }
         let focused = response.has_focus();
         self.focused = focused;
+        let dropped = ui.input(|i| i.raw.dropped_files.clone());
+        // The pointer stands still during a drop from another app, so the last known place decides.
+        let here = ui
+            .ctx()
+            .pointer_latest_pos()
+            .map_or(focused, |pos| rect.contains(pos));
+        if running && here && !dropped.is_empty() {
+            let words: Vec<String> = dropped
+                .iter()
+                .filter_map(|file| file.path.as_deref())
+                .map(shell_word)
+                .collect();
+            let bracketed = self.session.with_screen(|s| s.bracketed_paste());
+            if let Err(err) = self
+                .session
+                .send(&paste(&(words.join(" ") + " "), bracketed))
+            {
+                self.error = Some(err.to_string());
+            }
+        }
         if focused {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
@@ -158,6 +186,17 @@ impl Terminal {
                         response.surrender_focus();
                         continue;
                     }
+                    // `terminal.selectAll`: Cmd+A on macOS, Ctrl+Shift+A elsewhere, where
+                    // plain Ctrl+A belongs to the shell.
+                    Event::Key {
+                        key: Key::A,
+                        modifiers,
+                        pressed: true,
+                        ..
+                    } if modifiers.mac_cmd || (modifiers.ctrl && modifiers.shift) => {
+                        self.selection = Some(((0, 0), (rows - 1, cols - 1)));
+                        continue;
+                    }
                     Event::Key {
                         key,
                         modifiers,
@@ -179,13 +218,13 @@ impl Terminal {
             }
         }
         self.session.with_screen(|s| {
-            paint(&painter, area.min, cell, &font, s, self.selection);
+            paint(&painter, area.min, cell, &font, s, self.selection, &colors);
             let (r, c) = s.cursor_position();
             let cursor = area.min + egui::vec2(f32::from(c) * cell.x, f32::from(r) * cell.y);
             if focused && running && s.scrollback() == 0 {
                 let cursor_rect = Rect::from_min_size(cursor, egui::vec2(2.0, cell.y));
                 if !s.hide_cursor() {
-                    painter.rect_filled(cursor_rect, 0, Color32::WHITE);
+                    painter.rect_filled(cursor_rect, 0, colors.foreground);
                 }
                 if !self.preedit.is_empty() {
                     painter.text(
@@ -193,7 +232,7 @@ impl Terminal {
                         egui::Align2::LEFT_TOP,
                         &self.preedit,
                         font.clone(),
-                        Color32::WHITE,
+                        colors.foreground,
                     );
                 }
                 ui.output_mut(|o| o.ime = Some(egui::output::IMEOutput { rect, cursor_rect }));
@@ -296,7 +335,27 @@ fn key_input(key: Key, m: Modifiers, application_cursor: bool) -> Vec<u8> {
     }
 }
 
-const BACKGROUND: Color32 = Color32::from_rgb(0x28, 0x2c, 0x34);
+/// The colors a cell falls back to when the program set none.
+struct Colors {
+    background: Color32,
+    foreground: Color32,
+    selection: Color32,
+}
+
+/// A path as a shell would need it typed: quoted when it holds anything a shell reads.
+fn shell_word(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:@%+=,".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        text.into_owned()
+    } else if cfg!(windows) {
+        format!("\"{text}\"")
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+// shortcut: the 16 named colors are tuned for a dark background, add a light set when a light theme needs readable "white".
 const ANSI: [u32; 16] = [
     0x1d1f21, 0xcc6666, 0xb5bd68, 0xf0c674, 0x81a2be, 0xb294bb, 0x8abeb7, 0xc5c8c6, 0x666666,
     0xd54e53, 0xb9ca4a, 0xe7c547, 0x7aa6da, 0xc397d8, 0x70c0b1, 0xeaeaea,
@@ -326,6 +385,7 @@ fn paint(
     font: &FontId,
     screen: &Screen,
     selection: Option<(CellPos, CellPos)>,
+    colors: &Colors,
 ) {
     let (rows, cols) = screen.size();
     for r in 0..rows.get() {
@@ -336,8 +396,8 @@ fn paint(
             if cell.is_wide_continuation() {
                 continue;
             }
-            let mut fg = color(cell.fgcolor(), Color32::WHITE);
-            let mut bg = color(cell.bgcolor(), BACKGROUND);
+            let mut fg = color(cell.fgcolor(), colors.foreground);
+            let mut bg = color(cell.bgcolor(), colors.background);
             if cell.inverse() {
                 std::mem::swap(&mut fg, &mut bg);
             }
@@ -345,15 +405,15 @@ fn paint(
                 fg = fg.gamma_multiply(0.65);
             }
             if selection.is_some_and(|(a, b)| a <= (r, c) && (r, c) <= b) {
-                bg = Color32::from_rgb(0x5a, 0x78, 0x98);
-                fg = Color32::WHITE;
+                bg = colors.selection;
+                fg = colors.foreground;
             }
             let pos = origin + egui::vec2(f32::from(c) * size.x, f32::from(r) * size.y);
             let rect = Rect::from_min_size(
                 pos,
                 egui::vec2(if cell.is_wide() { size.x * 2.0 } else { size.x }, size.y),
             );
-            if bg != BACKGROUND {
+            if bg != colors.background {
                 painter.rect_filled(rect, 0, bg);
             }
             if cell.has_contents() {
@@ -375,6 +435,18 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(unix)]
+    fn dropped_paths_are_quoted_for_the_shell() {
+        assert_eq!(shell_word(Path::new("/tmp/a-b_c.rs")), "/tmp/a-b_c.rs");
+        assert_eq!(
+            shell_word(Path::new("/tmp/my file.rs")),
+            "'/tmp/my file.rs'"
+        );
+        assert_eq!(shell_word(Path::new("it's $HOME")), "'it'\\''s $HOME'");
+        assert_eq!(shell_word(Path::new("한글/경로")), "'한글/경로'");
+    }
+
     #[test]
     fn paste_frames_remain_intact_with_control_bytes_and_unicode() {
         assert_eq!(

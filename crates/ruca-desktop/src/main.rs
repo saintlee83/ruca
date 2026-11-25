@@ -170,6 +170,9 @@ struct Desktop {
     /// The window state as last read from or written to the profile.
     saved: state::Saved,
     saved_at: std::time::Instant,
+    settings: state::Settings,
+    /// The saved zoom still has to be applied: that takes a frame.
+    zoom_pending: bool,
     activity: right_sidebar::Activity,
     review: review::Review,
     browser: browser::Browser,
@@ -208,6 +211,8 @@ impl Desktop {
             } else {
                 right_sidebar::Activity::Explorer
             },
+            settings: saved.settings.clone(),
+            zoom_pending: true,
             saved,
             saved_at: std::time::Instant::now(),
             review: review::Review::default(),
@@ -423,6 +428,8 @@ impl Desktop {
             source_control: self.activity == right_sidebar::Activity::SourceControl,
             sidebar_width: width("project-navigation").or(self.saved.sidebar_width),
             right_sidebar_width: width("right-sidebar").or(self.saved.right_sidebar_width),
+            zoom: Some(ctx.zoom_factor()),
+            settings: self.settings.clone(),
             workspaces,
         }
     }
@@ -660,6 +667,12 @@ impl Desktop {
     fn show(&mut self, ctx: &egui::Context) {
         self.finish_creation(ctx);
         self.load_appearance(ctx);
+        if std::mem::take(&mut self.zoom_pending)
+            && let Some(zoom) = self.saved.zoom
+        {
+            ctx.set_zoom_factor(zoom);
+        }
+        theme::set_terminal_font_size(ctx, self.settings.terminal_font_size);
         // Outermost first: the status bar spans the window, the sidebars span the height above
         // it, and the tab strip belongs to the workbench column between them.
         self.status_bar(ctx);

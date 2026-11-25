@@ -18,9 +18,27 @@ pub struct Saved {
     pub source_control: bool,
     pub sidebar_width: Option<f32>,
     pub right_sidebar_width: Option<f32>,
+    /// The whole window's scale, as set with the zoom shortcuts.
+    pub zoom: Option<f32>,
+    pub settings: Settings,
     /// Tab strips by workspace path.
     // shortcut: strips of removed workspaces stay in the file, prune once every project's worktrees are loaded.
     pub workspaces: BTreeMap<String, SavedTabs>,
+}
+
+/// What the settings tab edits.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub terminal_font_size: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            terminal_font_size: 14.0,
+        }
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -225,6 +225,22 @@ impl Palette {
     }
 }
 
+fn terminal_font_id() -> egui::Id {
+    egui::Id::new("ruca-terminal-font")
+}
+
+/// The terminal font, at the size chosen in settings.
+pub fn terminal_font(ctx: &egui::Context) -> FontId {
+    mono(
+        ctx.data(|data| data.get_temp(terminal_font_id()))
+            .unwrap_or(14.0),
+    )
+}
+
+pub fn set_terminal_font_size(ctx: &egui::Context, size: f32) {
+    ctx.data_mut(|data| data.insert_temp(terminal_font_id(), size));
+}
+
 fn palettes_id() -> egui::Id {
     egui::Id::new("ruca-palettes")
 }
