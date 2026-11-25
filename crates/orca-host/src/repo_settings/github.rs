@@ -20,7 +20,7 @@ pub(crate) struct CheckGrants {
     cadence: Cadence,
     type_edits: BTreeMap<PathBuf, orca_workspace::github::projects::issue_types::Authority>,
 }
-fn binding(grant: &Grant, store: &Store) -> Result<RuntimeBinding, Fault> {
+pub(super) fn binding(grant: &Grant, store: &Store) -> Result<RuntimeBinding, Fault> {
     let (State::Ready(Some(repo)), Root::Git(pin)) = (grant.active(store)?, &grant.root) else {
         return Err(DENIED);
     };

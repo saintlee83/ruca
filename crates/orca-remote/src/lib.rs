@@ -137,6 +137,27 @@ pub struct AgentScope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_host_id: Option<String>,
 }
+/// Read the ordered summaries of one user or organization project.
+#[derive(clap::Args, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubProjectViews {
+    #[arg(long)]
+    pub owner: String,
+    #[arg(long,value_parser=["organization","user"])]
+    pub owner_type: String,
+    #[arg(long,value_parser=clap::value_parser!(u32).range(1..=i32::MAX as i64))]
+    pub project_number: u32,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+}
+#[derive(clap::Args, serde::Serialize)]
+pub struct GithubProjectReference {
+    pub input: String,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+}
 /// Read one local branch's hosted review. Results are bare by default for existing clients.
 #[derive(clap::Args, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -711,6 +732,8 @@ pub enum RuntimeRequest {
         host: String,
         user: String,
     },
+    GithubProjectViews(GithubProjectViews),
+    GithubProjectResolveRef(GithubProjectReference),
     GithubUpdateIssueType {
         owner: String,
         repo: String,
@@ -1407,6 +1430,8 @@ impl RuntimeRequest {
                 | Self::RepoGithubLogin { .. }
                 | Self::GitlabUpdateMr { .. }
                 | Self::GitlabCreateIssue { .. }
+                | Self::GithubProjectViews(_)
+                | Self::GithubProjectResolveRef(_)
                 | Self::GithubUpdateIssueType { .. }
                 | Self::GitlabUpdateIssue { .. }
                 | Self::GitlabMergeMr { .. }
@@ -2021,6 +2046,14 @@ impl RuntimeRequest {
             Self::GithubValidateAccount { repo, host, user } => (
                 "github.validateAccountBinding",
                 Some(serde_json::json!({"repo":repo,"host":host,"user":user})),
+            ),
+            Self::GithubProjectViews(p) => (
+                "github.project.listViews",
+                Some(serde_json::to_value(p).expect("serializable view list request")),
+            ),
+            Self::GithubProjectResolveRef(p) => (
+                "github.project.resolveRef",
+                Some(serde_json::to_value(p).expect("serializable reference request")),
             ),
             Self::GithubUpdateIssueType {
                 owner,

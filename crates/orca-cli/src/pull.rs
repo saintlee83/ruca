@@ -268,6 +268,16 @@ enum ProjectCommand {
     Show {
         number: u32,
     },
+    /// Return every view summary for the selected user or organization project.
+    ListViews {
+        #[arg(long,value_parser=["organization","user"])]
+        owner_type: String,
+        number: u32,
+    },
+    /// Resolve an owner/number reference or a GitHub project URL (optionally including /views/NUMBER).
+    ResolveRef {
+        input: String,
+    },
     Views {
         number: u32,
     },
@@ -316,6 +326,21 @@ impl ProjectOptions {
             .run(path)
         };
         let selection = match &self.command {
+            ProjectCommand::ListViews { owner_type, number } => {
+                return projects::views::run(path, |host, default| {
+                    projects::views::Request::list(
+                        self.owner.as_deref().unwrap_or(default),
+                        owner_type,
+                        *number,
+                        Some(host),
+                    )
+                });
+            }
+            ProjectCommand::ResolveRef { input } => {
+                return projects::views::run(path, |host, _| {
+                    projects::views::Request::resolve(input, Some(host))
+                });
+            }
             ProjectCommand::Labels => {
                 return github::lookup::field_options::FieldOptions::Labels
                     .run(path, self.owner.as_deref());

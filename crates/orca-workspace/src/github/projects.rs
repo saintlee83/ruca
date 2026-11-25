@@ -6,6 +6,7 @@ use std::{io, path::Path};
 const DOCUMENTS: &str = include_str!("projects.graphql");
 mod edit;
 pub mod issue_types;
+pub mod views;
 pub use edit::{FieldEdit, FieldValue};
 
 pub enum Select<'a> {

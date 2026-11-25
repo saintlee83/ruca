@@ -293,6 +293,9 @@ struct Args {
     /// Maximum age of a reused branch review (0 always rechecks, 60s found, up to 900s absent).
     #[arg(long, default_value_t=0, value_parser=clap::value_parser!(u64).range(0..=900))]
     hosted_review_branch_cache_seconds: u64,
+    /// Share the identity and view summaries of one GitHub Project v2 through this checkout and account.
+    #[arg(long, num_args=4, value_names=["CHECKOUT","OWNER_TYPE","OWNER","PROJECT_NUMBER"])]
+    share_github_project_views: Vec<PathBuf>,
     /// Allow runtime clients to list issue types for this registered repository and GitHub account.
     #[arg(long, value_name = "PROJECT")]
     share_github_issue_types: Vec<PathBuf>,
@@ -691,6 +694,7 @@ struct Host {
     github_checks: repo_settings::github::CheckGrants,
     github_issue_types: repo_settings::github::CheckGrants,
     github_type_edits: repo_settings::github::CheckGrants,
+    github_project_views: repo_settings::github_views::Projects,
     github_field_options: repo_settings::github::CheckGrants,
     github_merge_queue: repo_settings::github::CheckGrants,
     hosted_stacks: hosted_stacks::Grants,
@@ -1848,6 +1852,17 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 }
                 if matches!(
                     method.as_str(),
+                    "github.project.listViews" | "github.project.resolveRef"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .github_project_views
+                        .query(&worker.store, &method, params);
+                }
+                if matches!(
+                    method.as_str(),
                     "github.project.listIssueTypesBySlug"
                         | "github.project.updateIssueTypeBySlug"
                         | "github.project.listLabelsBySlug"
@@ -2953,6 +2968,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("gitlab.workItemByPath.v1"));
                     }
+                    if worker.github_project_views.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!("github.project.listViews.v1"),
+                            json!("github.project.resolveRef.v1"),
+                        ]);
+                    }
                     if worker.github_type_edits.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -3636,6 +3657,12 @@ async fn serve_host(
         &args.share_github_field_options,
         credentials,
     )?;
+    let github_project_views = repo_settings::github_views::Projects::open(
+        &store,
+        &args.share_github_project_views,
+        credentials,
+    )
+    .await?;
     let github_type_edits = repo_settings::github::CheckGrants::for_type_edits(
         &store,
         &args.edit_github_issue_types,
@@ -3993,6 +4020,7 @@ async fn serve_host(
         hosted_branch_ttl: args.hosted_review_branch_cache_seconds,
         github_issue_types,
         github_type_edits,
+        github_project_views,
         gitlab_items,
         gitlab_quota,
         gitlab_item_details,

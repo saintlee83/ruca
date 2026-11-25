@@ -579,6 +579,48 @@ impl RuntimeBinding {
             })
         })
     }
+    pub fn project_host(&self) -> &str {
+        self.target
+            .web
+            .strip_prefix("https://")
+            .expect("validated HTTPS origin")
+    }
+    pub fn project_view_identity(
+        &self,
+        request: &crate::github::projects::views::Request,
+    ) -> io::Result<crate::github::projects::views::Identity> {
+        self.with_api(None, |api| {
+            crate::github::projects::views::pin(api.base, api.token, request)
+        })
+    }
+    pub fn project_view_read(
+        &self,
+        request: &crate::github::projects::views::Request,
+        identity: &crate::github::projects::views::Identity,
+        active: impl Fn() -> bool,
+    ) -> io::Result<Value> {
+        self.with_api(None, |api| {
+            crate::github::projects::views::read_at(
+                api.base,
+                api.token,
+                request,
+                Some(identity),
+                || {
+                    if active()
+                        && instance::token(self.account.as_ref().map(|(_, key)| key))?.as_deref()
+                            == api.token
+                    {
+                        Ok(())
+                    } else {
+                        Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "GitHub account or project sharing changed",
+                        ))
+                    }
+                },
+            )
+        })
+    }
     pub fn issue_type_authority(
         &self,
     ) -> io::Result<crate::github::projects::issue_types::Authority> {

@@ -1046,6 +1046,10 @@ enum Action {
         host: String,
         user: String,
     },
+    /// List every view of an explicitly shared GitHub Project v2.
+    GithubProjectViews(orca_remote::GithubProjectViews),
+    /// Resolve a link or owner/number reference for an explicitly shared GitHub Project v2.
+    GithubProjectResolveRef(orca_remote::GithubProjectReference),
     /// Set or clear one issue's type in a separately approved GitHub repository.
     GithubUpdateIssueType {
         #[arg(long)]
@@ -2956,6 +2960,8 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::GithubValidateAccount { repo, host, user } => {
             RuntimeRequest::GithubValidateAccount { repo, host, user }
         }
+        Action::GithubProjectViews(p) => RuntimeRequest::GithubProjectViews(p),
+        Action::GithubProjectResolveRef(p) => RuntimeRequest::GithubProjectResolveRef(p),
         Action::GithubUpdateIssueType {
             owner,
             repo,

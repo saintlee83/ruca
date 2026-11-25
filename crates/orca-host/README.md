@@ -1233,6 +1233,23 @@ ruca-remote --environment build peer-desktops --client-instance-id laptop-02
 
 The declaration command prints an acknowledgement and stays connected until Ctrl-C. The query returns names and omits the supplied installation ID. Owners may set labels with `--peer-desktop-label ID LABEL`, which also enables presence. Other installations appear as `another ruca`.
 
+## Share GitHub Project views
+
+Use a registered primary checkout to select the GitHub account and instance, then name one Projects v2 owner and number. GitHub Projects can span repositories. Repeat the option to approve another individual project.
+
+```sh
+ruca-host --listen 127.0.0.1:8414 --pairing-file /private/host.link --share-github-project-views /projects/example organization Acme 7
+ruca-remote --pairing-file /private/host.link github-project-views --owner Acme --owner-type organization --project-number 7
+ruca-remote --environment build github-project-resolve-ref 'https://github.com/orgs/Acme/projects/7/views/2'
+ruca-remote --environment enterprise github-project-resolve-ref 'Acme/7' --host github.example:8443
+ruca --json pr --worktree /projects/example project list-views --owner Acme --owner-type organization 7
+ruca --json pr --worktree /projects/example project resolve-ref 'Acme/7'
+```
+
+`github.project.listViews` takes `{owner,ownerType,projectNumber,host?}` and returns `{ok:true,views:[{id,number,name,layout}]}` in provider order. `github.project.resolveRef` takes `{input,host?}`, accepts `owner/number` and project URLs under `/orgs/` or `/users/`, and includes `viewNumber` when present in the link. Supply the optional `host` on enterprise requests to the paired host. The owner CLI uses the checkout's selected instance. The existing `project views NUMBER` command provides cursor-based pages.
+
+The host records the viewer, owner and project node IDs at approval. Each page revalidates these IDs, the local checkout and the selected account. A failed page discards the accumulated summaries. Reads are bounded to 200 pages of 20 views and a 4 MiB paired response. This desktop grant shares the project title and view summaries. [GitHub Projects GraphQL reference](https://docs.github.com/en/graphql/reference/projects#projectv2view)
+
 ## Share GitHub issue types
 
 Start the paired host with `--share-github-issue-types /projects/example` for each registered primary Git checkout. The approved direct origin must match the GitHub instance selected for its account. Runtime credentials can use the repository slug to list up to 50 visible types through a direct or saved SSH environment.
