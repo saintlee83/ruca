@@ -433,6 +433,26 @@ mod tests {
         assert!(valid_home("/root"));
     }
 
+    #[tokio::test]
+    async fn concurrent_prepare_stops_before_invoking_a_guest() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let profile = dir.path().join("profile");
+        let id = Uuid::new_v4();
+        let distro = Distribution {
+            id,
+            name: "Fixture".into(),
+            version: None,
+        };
+        let _lock = prepare_lock(&profile, id)?;
+        let absent = dir.path().join("missing");
+        let error = install(&absent, &distro, &profile, &absent, &absent, false)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Another preparation"));
+        assert!(selection(&profile, id)?.is_none());
+        Ok(())
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     #[ignore = "requires a signed packaged Linux release and a native non-/tmp test parent"]
