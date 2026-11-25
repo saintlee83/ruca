@@ -15,19 +15,16 @@ struct Request {
 }
 
 impl Grants {
-    fn context_state_account(
+    pub(super) fn context_write_account(
         &self,
         store: &Store,
         link: &orca_workspace::references::CurrentLinearIssue,
         workspace: Option<&str>,
+        grants: &std::collections::BTreeSet<(String, String)>,
     ) -> Result<&Account, Fault> {
         let mut matched = None;
         for account in &self.accounts {
-            if !self
-                .state_writes
-                .iter()
-                .any(|(name, _)| name == &account.name)
-            {
+            if !grants.iter().any(|(name, _)| name == &account.name) {
                 continue;
             }
             let identity = match account.connection_status(store, false) {
@@ -77,10 +74,11 @@ impl Grants {
             }
             let params = request.context.as_ref().ok_or(INVALID)?;
             let selected = contexts.write_selection(store, params)?;
-            let account = self.context_state_account(
+            let account = self.context_write_account(
                 store,
                 &selected.issue,
                 request.workspace_id.as_deref(),
+                &self.state_writes,
             )?;
             let _permit = self
                 .slots

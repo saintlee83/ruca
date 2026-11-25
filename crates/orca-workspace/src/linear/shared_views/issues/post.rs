@@ -1,7 +1,8 @@
-use super::{Account, DOCUMENT, Store, Value, invalid, io, json};
+use super::{Account, DOCUMENT, IssueWriteTarget, Store, Value, invalid, io, json};
 use crate::linear::{Linear, check_body, comment_result};
 use uuid::Uuid;
 
+#[derive(Clone, Copy)]
 pub struct CommentWrite<'a> {
     pub issue: &'a str,
     pub body: &'a str,
@@ -11,6 +12,16 @@ pub struct CommentWrite<'a> {
 
 impl Account {
     pub fn post_comment(&self, store: &Store, write: CommentWrite<'_>) -> io::Result<Value> {
+        self.post_selected_comment(store, write, IssueWriteTarget::Id(write.issue), || Ok(None))
+    }
+
+    pub fn post_selected_comment(
+        &self,
+        store: &Store,
+        write: CommentWrite<'_>,
+        target: IssueWriteTarget<'_>,
+        hold: impl FnOnce() -> io::Result<Option<std::fs::File>>,
+    ) -> io::Result<Value> {
         check_body(write.body)?;
         let write_id = write.write_id.to_string();
         if write.write_id.get_version_num() != 4 || write.parent == Some(&write_id) {
@@ -19,7 +30,19 @@ impl Account {
         self.with_client(store, |client| {
             let mut ids = vec![write_id.as_str()];
             ids.extend(write.parent);
-            let state = self.comment_target(client, write.issue, &ids)?;
+            let first = self.read_comment_target(client, target.lookup(), &target, &ids)?;
+            let issue = first["id"].as_str().unwrap();
+            let fresh;
+            let state = if matches!(target, IssueWriteTarget::Current { .. }) {
+                fresh = self.read_comment_target(client, issue, &target, &ids)?;
+                if fresh["id"] != issue {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                &fresh
+            } else {
+                &first
+            };
+            let write = CommentWrite { issue, ..write };
             let comments = state["comments"]["nodes"].as_array().unwrap();
             let parent = write.parent.map(|id| thread_root(comments, write.issue, id)).transpose()?;
             if parent == Some(write_id.as_str()) {
@@ -27,6 +50,7 @@ impl Account {
             }
             let write = CommentWrite { parent, ..write };
             let existing = comments.iter().find(|v| v["id"] == write_id);
+            let _selection = hold()?;
             let (comment, deduplicated) = if let Some(record) = existing {
                 (write.confirm(record, &self.viewer)?, true)
             } else {
@@ -42,7 +66,10 @@ impl Account {
                     Ok(v) => (v, false),
                     Err(_) => {
                         // A dropped response may follow a committed comment. Re-read the same UUID.
-                        let after = self.comment_target(client, write.issue, &[&write_id])?;
+                        let after = self.read_comment_target(client, write.issue, &target, &[&write_id])?;
+                        if after["id"] != write.issue {
+                            return Err(io::ErrorKind::PermissionDenied.into());
+                        }
                         let record = after["comments"]["nodes"].get(0)
                             .ok_or_else(|| io::Error::other("Linear comment write could not be confirmed"))?;
                         (write.confirm(record, &self.viewer)?, true)
@@ -69,11 +96,24 @@ impl Account {
         issue: &str,
         ids: &[&str],
     ) -> io::Result<Value> {
-        let query = json!({"id":issue,"filter":{"id":{"in":ids}}});
+        self.read_comment_target(client, issue, &IssueWriteTarget::Id(issue), ids)
+    }
+
+    fn read_comment_target(
+        &self,
+        client: &Linear,
+        selector: &str,
+        target: &IssueWriteTarget<'_>,
+        ids: &[&str],
+    ) -> io::Result<Value> {
+        let query = json!({"id":selector,"filter":{"id":{"in":ids}}});
         let data = client.request(DOCUMENT, "CommentWriteTarget", query)?;
-        self.organization(&data)?;
+        let org = self.organization(&data)?;
         let row = &data["issue"];
-        if row["id"] != issue || !row["identifier"].is_string() || !row["url"].is_string() {
+        if !target.permits(&self.name, org, row)
+            || !row["identifier"].is_string()
+            || !row["url"].is_string()
+        {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let mut found = std::collections::BTreeSet::new();
@@ -83,7 +123,7 @@ impl Account {
         if row["comments"]["pageInfo"]["hasNextPage"] != false
             || nodes.len() > ids.len()
             || nodes.iter().any(|v| {
-                v["issue"]["id"] != issue
+                v["issue"]["id"] != row["id"]
                     || v["id"]
                         .as_str()
                         .is_none_or(|id| !ids.contains(&id) || !found.insert(id))

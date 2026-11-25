@@ -55,7 +55,13 @@ pub enum Issues {
     },
     /// Post to the approved issue UUID. Reuse the write ID when retrying the same comment.
     AddComment {
-        issue_id: String,
+        #[arg(required_unless_present = "current", conflicts_with = "current")]
+        issue_id: Option<String>,
+        /// Post to the selected issue in a separately approved host worktree.
+        #[arg(long, conflicts_with = "legacy")]
+        current: bool,
+        #[command(flatten)]
+        context: CurrentIssue,
         #[arg(long)]
         workspace: String,
         #[arg(long)]
@@ -65,7 +71,7 @@ pub enum Issues {
         #[arg(long)]
         reply_to: Option<uuid::Uuid>,
         /// Use the simple issue comment RPC.
-        #[arg(long, conflicts_with_all=["write_id","reply_to"])]
+        #[arg(long, conflicts_with_all=["write_id","reply_to","cwd","worktree_id","terminal_handle","remote"])]
         legacy: bool,
     },
     /// Read the latest 50 comments on an issue, oldest first.
@@ -234,6 +240,8 @@ impl Issues {
             ),
             Self::AddComment {
                 issue_id,
+                current,
+                context,
                 workspace,
                 body,
                 write_id,
@@ -252,7 +260,21 @@ impl Issues {
                         eprintln!("Linear comment write ID for retry: {id}");
                         id
                     });
-                    let mut p = json!({"input":issue_id,"body":body,"writeId":id});
+                    let mut p = json!({"body":body,"writeId":id});
+                    if let Some(id) = issue_id {
+                        p["input"] = id.into();
+                    }
+                    if current {
+                        p["current"] = true.into();
+                    }
+                    if current
+                        || context.cwd.is_some()
+                        || context.worktree_id.is_some()
+                        || context.terminal_handle.is_some()
+                        || context.remote
+                    {
+                        p["context"] = json!(context);
+                    }
                     if let Some(id) = reply_to {
                         p["replyTo"] = id.to_string().into();
                     }
@@ -569,6 +591,42 @@ mod current_issue_arguments {
         );
         assert!(parse(&[]).is_err());
         assert!(parse(&[id, "--current"]).is_err());
+    }
+
+    #[test]
+    fn current_comment_keeps_the_retry_id_and_rejects_ambiguous_targets() {
+        let id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let parse = |extra: &[&str]| {
+            LinearIssues::try_parse_from(
+                [
+                    "linear-issues",
+                    "add-comment",
+                    "--body",
+                    "hello",
+                    "--workspace",
+                    "org",
+                    "--write-id",
+                    id,
+                ]
+                .into_iter()
+                .chain(extra.iter().copied()),
+            )
+        };
+        let p = parse(&["--current", "--cwd", "/work"])
+            .unwrap()
+            .command
+            .rpc();
+        assert_eq!(
+            p,
+            (
+                "linear.issueAddComment",
+                Some(
+                    json!({"current":true,"context":{"cwd":"/work","remote":false},"body":"hello","workspaceId":"org","writeId":id})
+                )
+            )
+        );
+        assert!(parse(&[id, "--current"]).is_err());
+        assert!(parse(&[]).is_err());
     }
 
     #[test]

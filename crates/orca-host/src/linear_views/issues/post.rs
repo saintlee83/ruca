@@ -1,5 +1,6 @@
 use super::{DENIED, Fault, Grants, INVALID, Store, Value, bounded, io, json};
-use orca_workspace::linear::shared_views::CommentWrite;
+use crate::linear_context;
+use orca_workspace::linear::shared_views::{CommentWrite, IssueWriteTarget};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -22,6 +23,7 @@ impl Grants {
     pub(crate) fn post_comment(
         &self,
         store: &Store,
+        contexts: &linear_context::Grants,
         method: &str,
         params: Value,
     ) -> Result<Value, Fault> {
@@ -31,15 +33,15 @@ impl Grants {
         let p: Request = serde_json::from_value(params).map_err(|_| INVALID)?;
         let simple = method == "linear.addIssueComment";
         if p.caller_session_id.is_some()
-            || p.current == Some(true)
-            || p.context
-                .as_ref()
-                .is_some_and(|v| !v.as_object().is_some_and(|o| o.is_empty()))
+            || p.current != Some(true)
+                && p.context
+                    .as_ref()
+                    .is_some_and(|v| !v.as_object().is_some_and(|o| o.is_empty()))
         {
             return Err(DENIED);
         }
         if simple != p.issue_id.is_some()
-            || simple == p.input.is_some()
+            || p.input.is_some() != (!simple && p.current != Some(true))
             || simple
                 && (p.write_id.is_some()
                     || p.reply_to.is_some()
@@ -56,14 +58,6 @@ impl Grants {
         {
             return Err(INVALID);
         }
-        let issue = p.issue_id.or(p.input).ok_or(INVALID)?.to_string();
-        let names: BTreeSet<_> = self
-            .comment_writes
-            .iter()
-            .filter(|(_, id)| id == &issue)
-            .map(|(name, _)| name.clone())
-            .collect();
-        let account = self.account(store, &names, p.workspace_id.as_deref())?;
         let write_id = p.write_id.unwrap_or_else(Uuid::new_v4);
         if write_id.get_version_num() != 4 || p.reply_to == Some(write_id) {
             return Err(INVALID);
@@ -73,15 +67,42 @@ impl Grants {
             .slots
             .try_acquire()
             .map_err(|_| ("busy", "Linear requests are currently busy"))?;
-        match account.post_comment(
-            store,
-            CommentWrite {
-                issue: &issue,
-                body,
-                parent: parent.as_deref(),
-                write_id,
-            },
-        ) {
+        let write = |issue| CommentWrite {
+            issue,
+            body,
+            parent: parent.as_deref(),
+            write_id,
+        };
+        let result = if p.current == Some(true) {
+            let params = p.context.as_ref().ok_or(INVALID)?;
+            let selected = contexts.write_selection(store, params)?;
+            let account = self.context_write_account(
+                store,
+                &selected.issue,
+                p.workspace_id.as_deref(),
+                &self.comment_writes,
+            )?;
+            account.post_selected_comment(
+                store,
+                write(&selected.issue.identifier),
+                IssueWriteTarget::Current {
+                    link: &selected.issue,
+                    approved: &self.comment_writes,
+                },
+                || contexts.hold_selection(store, params, &selected).map(Some),
+            )
+        } else {
+            let issue = p.issue_id.or(p.input).ok_or(INVALID)?.to_string();
+            let names: BTreeSet<_> = self
+                .comment_writes
+                .iter()
+                .filter(|(_, id)| id == &issue)
+                .map(|(name, _)| name.clone())
+                .collect();
+            self.account(store, &names, p.workspace_id.as_deref())?
+                .post_comment(store, write(&issue))
+        };
+        match result {
             Ok(info) if simple => bounded(
                 json!({"ok":true,"id":info["comment"]["id"],"url":info["comment"]["url"],"parentId":null}),
             ),

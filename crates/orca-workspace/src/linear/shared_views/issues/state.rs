@@ -1,72 +1,10 @@
-use super::{Account, DOCUMENT, Store, Value, fields, invalid, io, json, uuid};
-use crate::{
-    linear::shared_views::TeamRead,
-    references::{CurrentLinearIssue, Reference},
-};
+use super::{Account, DOCUMENT, IssueWriteTarget, Store, Value, fields, invalid, io, json, uuid};
+use crate::{linear::shared_views::TeamRead, references::CurrentLinearIssue};
 use std::{
     collections::BTreeSet,
     fs::File,
     time::{Duration, Instant},
 };
-
-enum StateTarget<'a> {
-    Id(&'a str),
-    Current {
-        link: &'a CurrentLinearIssue,
-        approved: &'a BTreeSet<(String, String)>,
-    },
-}
-
-impl StateTarget<'_> {
-    fn lookup(&self) -> &str {
-        match self {
-            Self::Id(id) => id,
-            Self::Current { link, .. } => &link.identifier,
-        }
-    }
-
-    fn permits(&self, account: &str, org: &Value, row: &Value) -> bool {
-        let Some(id) = row["id"].as_str().filter(|id| uuid(id)) else {
-            return false;
-        };
-        match self {
-            Self::Id(expected) => id == *expected,
-            Self::Current { link, approved } => {
-                if !approved.contains(&(account.to_owned(), id.to_owned()))
-                    || !org["urlKey"]
-                        .as_str()
-                        .is_some_and(|s| s.eq_ignore_ascii_case(&link.organization_url_key))
-                    || !row["identifier"]
-                        .as_str()
-                        .is_some_and(|s| s.eq_ignore_ascii_case(&link.identifier))
-                {
-                    return false;
-                }
-                let Some(url) = row["url"]
-                    .as_str()
-                    .and_then(|s| reqwest::Url::parse(s).ok())
-                else {
-                    return false;
-                };
-                if url.scheme() != "https"
-                    || url.host_str() != Some("linear.app")
-                    || url.port().is_some()
-                {
-                    return false;
-                }
-                let Some(parsed) = Reference::parse(url.as_str()).ok() else {
-                    return false;
-                };
-                parsed.provider == "linear"
-                    && parsed.identifier.as_ref() == Some(&link.identifier)
-                    && url
-                        .path_segments()
-                        .and_then(|mut p| p.next())
-                        .is_some_and(|s| s.eq_ignore_ascii_case(&link.organization_url_key))
-            }
-        }
-    }
-}
 
 fn resolve<'a>(states: &'a [Value], to: &str) -> io::Result<&'a Value> {
     let to = to.to_lowercase();
@@ -80,7 +18,7 @@ fn resolve<'a>(states: &'a [Value], to: &str) -> io::Result<&'a Value> {
 
 impl Account {
     pub fn set_issue_state(&self, store: &Store, issue: &str, to: &str) -> io::Result<Value> {
-        self.change_state(store, StateTarget::Id(issue), to, || Ok(None))
+        self.change_state(store, IssueWriteTarget::Id(issue), to, || Ok(None))
     }
 
     pub fn set_linked_issue_state(
@@ -91,15 +29,18 @@ impl Account {
         to: &str,
         hold: impl FnOnce() -> io::Result<File>,
     ) -> io::Result<Value> {
-        self.change_state(store, StateTarget::Current { link, approved }, to, || {
-            hold().map(Some)
-        })
+        self.change_state(
+            store,
+            IssueWriteTarget::Current { link, approved },
+            to,
+            || hold().map(Some),
+        )
     }
 
     fn change_state(
         &self,
         store: &Store,
-        target: StateTarget<'_>,
+        target: IssueWriteTarget<'_>,
         to: &str,
         hold: impl FnOnce() -> io::Result<Option<File>>,
     ) -> io::Result<Value> {
@@ -107,7 +48,7 @@ impl Account {
         self.with_client(store, |client| {
             let read = |selector: &str, expected: Option<&str>| {
                 let mut data =
-                    client.request(DOCUMENT, "IssueStateTarget", json!({"id":selector}))?;
+                    client.request(DOCUMENT, "IssueIssueWriteTarget", json!({"id":selector}))?;
                 let row = data["issue"].take();
                 let org = self.organization(&data)?;
                 if !target.permits(&self.name, org, &row)
@@ -190,7 +131,7 @@ mod tests {
             organization_url_key: "org".into(),
             workspace_id: None,
         };
-        let target = StateTarget::Current {
+        let target = IssueWriteTarget::Current {
             link: &link,
             approved: &approved,
         };

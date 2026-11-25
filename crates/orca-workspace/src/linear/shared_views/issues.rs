@@ -1,3 +1,4 @@
+use crate::references::{CurrentLinearIssue, Reference};
 mod change;
 mod comments;
 mod post;
@@ -10,6 +11,65 @@ pub use list::IssueList;
 pub use mcp::McpList;
 use serde_json::{Value, json};
 use std::{cmp::Reverse, collections::BTreeSet, io};
+
+pub enum IssueWriteTarget<'a> {
+    Id(&'a str),
+    Current {
+        link: &'a CurrentLinearIssue,
+        approved: &'a BTreeSet<(String, String)>,
+    },
+}
+
+impl IssueWriteTarget<'_> {
+    fn lookup(&self) -> &str {
+        match self {
+            Self::Id(id) => id,
+            Self::Current { link, .. } => &link.identifier,
+        }
+    }
+
+    fn permits(&self, account: &str, org: &Value, row: &Value) -> bool {
+        let Some(id) = row["id"].as_str().filter(|id| uuid(id)) else {
+            return false;
+        };
+        match self {
+            Self::Id(expected) => id == *expected,
+            Self::Current { link, approved } => {
+                if !approved.contains(&(account.to_owned(), id.to_owned()))
+                    || !org["urlKey"]
+                        .as_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(&link.organization_url_key))
+                    || !row["identifier"]
+                        .as_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(&link.identifier))
+                {
+                    return false;
+                }
+                let Some(url) = row["url"]
+                    .as_str()
+                    .and_then(|s| reqwest::Url::parse(s).ok())
+                else {
+                    return false;
+                };
+                if url.scheme() != "https"
+                    || url.host_str() != Some("linear.app")
+                    || url.port().is_some()
+                {
+                    return false;
+                }
+                let Some(parsed) = Reference::parse(url.as_str()).ok() else {
+                    return false;
+                };
+                parsed.provider == "linear"
+                    && parsed.identifier.as_ref() == Some(&link.identifier)
+                    && url
+                        .path_segments()
+                        .and_then(|mut p| p.next())
+                        .is_some_and(|s| s.eq_ignore_ascii_case(&link.organization_url_key))
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum IssueRead<'a> {
