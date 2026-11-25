@@ -172,6 +172,15 @@ fn with_locked_index(
     repo: &Repository,
     edit: impl FnOnce(&mut Index) -> Result<(), Fault>,
 ) -> Result<(), Fault> {
+    edit_and_publish(pin, repo, edit, |lock| lock.publish("index"))
+}
+
+pub(super) fn edit_and_publish(
+    pin: &Pinned,
+    repo: &Repository,
+    edit: impl FnOnce(&mut Index) -> Result<(), Fault>,
+    publish: impl FnOnce(&mut GitLock<'_>) -> Result<(), Fault>,
+) -> Result<(), Fault> {
     let admin =
         Dir::open_ambient_dir(repo.path(), cap_std::ambient_authority()).map_err(|_| DENIED)?;
     if Handle::from_file(admin.try_clone().map_err(|_| DENIED)?.into_std_file())
@@ -221,10 +230,10 @@ fn with_locked_index(
     if identity(repo.path())? != pin.admin {
         return Err(DENIED);
     }
-    lock.publish("index")
+    publish(&mut lock)
 }
 
-fn check_entries(index: &Index, name: &str) -> Result<(), Fault> {
+pub(super) fn check_entries(index: &Index, name: &str) -> Result<(), Fault> {
     let relative = Path::new(name);
     // Updating a file over a directory (or vice versa) can implicitly remove OTHER index entries.
     if relative
@@ -290,8 +299,17 @@ fn edit_path(
             Err(_) => return Err(BAD),
         }
     };
+    set_entry(index, name, tracked, value)
+}
+
+pub(super) fn set_entry(
+    index: &mut Index,
+    name: &str,
+    tracked: bool,
+    value: Option<(Oid, u32)>,
+) -> Result<(), Fault> {
     if tracked {
-        index.remove_path(relative).map_err(|_| BAD)?;
+        index.remove_path(Path::new(name)).map_err(|_| BAD)?;
     }
     if let Some((id, mode)) = value {
         index
@@ -340,25 +358,7 @@ fn stage_blob(
         return Err(UNSUPPORTED);
     }
     let meta = file.metadata().map_err(|_| BAD)?;
-    let mode = previous.map(|entry| entry.mode).unwrap_or(0o100644);
-    #[cfg(unix)]
-    let mode = {
-        use cap_std::fs::PermissionsExt;
-        if repo
-            .config()
-            .map_err(|_| BAD)?
-            .get_bool("core.filemode")
-            .unwrap_or(true)
-        {
-            if meta.permissions().mode() & 0o100 != 0 {
-                0o100755
-            } else {
-                0o100644
-            }
-        } else {
-            mode
-        }
-    };
+    let mode = file_mode(repo, &meta, previous.map_or(0o100644, |entry| entry.mode))?;
     let limit = (*remaining).min(4 * 1024 * 1024);
     if meta.len() > limit {
         return Err(UNSUPPORTED);
@@ -371,6 +371,33 @@ fn stage_blob(
     *remaining -= n;
     let oid = writer.commit().map_err(|_| BAD)?;
     Ok((oid, mode))
+}
+
+pub(super) fn file_mode(
+    _repo: &Repository,
+    _meta: &cap_std::fs::Metadata,
+    fallback: u32,
+) -> Result<u32, Fault> {
+    let mode = fallback;
+    #[cfg(unix)]
+    let mode = {
+        use cap_std::fs::PermissionsExt;
+        if _repo
+            .config()
+            .map_err(|_| BAD)?
+            .get_bool("core.filemode")
+            .unwrap_or(true)
+        {
+            if _meta.permissions().mode() & 0o100 != 0 {
+                0o100755
+            } else {
+                0o100644
+            }
+        } else {
+            mode
+        }
+    };
+    Ok(mode)
 }
 
 #[cfg(test)]

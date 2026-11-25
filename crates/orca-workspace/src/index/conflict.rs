@@ -13,6 +13,28 @@ pub enum Resolution {
     KeepDeletion,
 }
 
+impl Resolution {
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "mark_resolved" => Some(Self::MarkResolved),
+            "keep_file" => Some(Self::KeepFile),
+            "keep_deletion" => Some(Self::KeepDeletion),
+            _ => None,
+        }
+    }
+    pub fn allowed_for(self, xy: &str, present: bool) -> bool {
+        match xy {
+            "DD" => self == Resolution::KeepDeletion,
+            "DU" | "UD" => {
+                self == Resolution::KeepDeletion || present && self == Resolution::KeepFile
+            }
+            "AU" | "UA" if !present => self == Resolution::KeepDeletion,
+            "UU" | "AA" | "AU" | "UA" => present && self == Resolution::MarkResolved,
+            _ => false,
+        }
+    }
+}
+
 fn stale() -> io::Error {
     invalid("The selected path or conflict changed. Refresh its status before resolving it.")
 }
@@ -77,15 +99,7 @@ fn permitted(record: &[u8], path: &Path, resolution: Resolution, present: bool) 
     {
         return Err(stale());
     }
-    let allowed = match fields[1] {
-        "DD" => resolution == Resolution::KeepDeletion,
-        "DU" | "UD" => {
-            resolution == Resolution::KeepDeletion || present && resolution == Resolution::KeepFile
-        }
-        "AU" | "UA" if !present => resolution == Resolution::KeepDeletion,
-        "UU" | "AA" | "AU" | "UA" => present && resolution == Resolution::MarkResolved,
-        _ => false,
-    };
+    let allowed = resolution.allowed_for(fields[1], present);
     if allowed { Ok(()) } else { Err(stale()) }
 }
 

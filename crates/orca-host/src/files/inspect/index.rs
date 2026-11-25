@@ -40,6 +40,10 @@ impl<'a> IndexFiles<'a> {
         Ok(file)
     }
 
+    pub(crate) fn parent(&self, path: &str) -> Result<Dir, Fault> {
+        let names = parts(path)?;
+        self.0.directory(&names[..names.len() - 1])?.ok_or(DENIED)
+    }
     pub(crate) fn untracked(
         &self,
         repo: &Repository,

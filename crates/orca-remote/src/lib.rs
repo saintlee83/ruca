@@ -773,6 +773,10 @@ pub enum RuntimeRequest {
 }
 
 pub enum GitOperation {
+    ResolveConflict {
+        path: String,
+        resolution: String,
+    },
     RemoteFileUrl {
         path: String,
         line: u32,
@@ -912,6 +916,11 @@ impl GitOperation {
                 p["name"] = name.into();
                 p["startPoint"] = start.into();
                 "git.createBranch"
+            }
+            Self::ResolveConflict { path, resolution } => {
+                p["filePath"] = path.into();
+                p["resolution"] = resolution.into();
+                "git.resolveConflict"
             }
             Self::StageScope { scope } => {
                 p["filePaths"] = serde_json::json!([]);

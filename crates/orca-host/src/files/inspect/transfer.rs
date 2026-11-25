@@ -14,7 +14,7 @@ const RENAMED_CHANGED: Fault = (
 );
 pub(super) const CHANGED: Fault = ("disk_conflict", "The source file changed");
 
-pub(super) struct Snapshot {
+pub(crate) struct Snapshot {
     digest: [u8; 32],
     text_signature: Option<String>,
 }
@@ -31,14 +31,14 @@ impl Snapshot {
             self.text_signature.as_deref() == Some(expected)
         }
     }
-    pub(super) fn same_bytes(&self, other: &Self) -> bool {
+    pub(crate) fn same_bytes(&self, other: &Self) -> bool {
         self.digest == other.digest
     }
 }
 fn snapshot(source: &std::fs::File, output: impl Write, text: bool) -> io::Result<Snapshot> {
     snapshot_limit(source, output, text, u64::MAX)
 }
-pub(super) fn snapshot_limit(
+pub(crate) fn snapshot_limit(
     source: &std::fs::File,
     mut output: impl Write,
     text: bool,
@@ -78,7 +78,7 @@ pub(super) fn snapshot_limit(
     })
 }
 
-pub(super) fn source_handle(dir: &Dir, name: &str, rename: bool) -> Result<Handle, Fault> {
+pub(crate) fn source_handle(dir: &Dir, name: &str, rename: bool) -> Result<Handle, Fault> {
     let file = single_file(dir, name)?;
     #[cfg(windows)]
     let file = {

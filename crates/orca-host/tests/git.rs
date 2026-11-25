@@ -875,6 +875,8 @@ mod branch_create;
 
 #[path = "git/index_edit.rs"]
 mod index_edit;
+#[path = "git/resolve_conflict.rs"]
+mod resolve_conflict;
 
 #[path = "git/repo_settings.rs"]
 mod repo_settings;

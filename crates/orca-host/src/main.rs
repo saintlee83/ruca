@@ -421,6 +421,9 @@ struct Args {
     /// Allow a runtime credential to stage or unstage named files in this registered Git worktree.
     #[arg(long, value_name = "WORKTREE")]
     edit_git_index: Vec<PathBuf>,
+    /// Approve one current conflict version and resolution for a runtime client.
+    #[arg(long, num_args=3, value_names=["WORKTREE","FILE","RESOLUTION"], action=clap::ArgAction::Append)]
+    resolve_git_conflict: Vec<String>,
     /// Permit reading and guarded replacement of existing project text files. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     edit_files: Vec<PathBuf>,
@@ -664,6 +667,7 @@ struct Host {
     git: git_inspection::Grants,
     git_links: git_inspection::Grants,
     git_index: git_inspection::Grants,
+    conflicts: git_inspection::conflict::Grants,
     branch_creates: git_inspection::BranchWrites,
     branch_switches: git_inspection::BranchWrites,
     git_index_protected: Vec<same_file::Handle>,
@@ -1853,6 +1857,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .git_links
                         .source_link(&worker.store, &method, &params);
                 }
+                if method == "git.resolveConflict" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.conflicts.apply(&worker.store, &params);
+                }
                 if method == "git.switchBranch" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -2990,6 +3000,11 @@ async fn serve_host(
     let uploads = shares::Shares::open(&store, &args.upload_files)?;
     let transfers = shares::Shares::open(&store, &args.transfer_files)?;
     let creates = shares::Shares::open(&store, &args.create_files)?;
+    let conflict_roots = args
+        .resolve_git_conflict
+        .chunks_exact(3)
+        .map(|v| PathBuf::from(&v[0]))
+        .collect();
     let agent_updates = agent_updates::Service::open(
         &args.share_agent_cli,
         &args.allow_agent_cli_update,
@@ -3003,6 +3018,7 @@ async fn serve_host(
             &args.replace_upload_files,
             &args.switch_git_branches,
             &args.edit_git_index,
+            &conflict_roots,
         ],
     )?;
     let binary_files = shares::Shares::open(&store, &args.share_binary_files)?;
@@ -3206,6 +3222,8 @@ async fn serve_host(
         git_inspection::BranchWrites::open(&store, &args.create_git_branches, credentials)?;
     let branch_switches =
         git_inspection::BranchWrites::open(&store, &args.switch_git_branches, credentials)?;
+    let conflicts =
+        git_inspection::conflict::Grants::open(&store, &args.resolve_git_conflict, credentials)?;
     let index_shares = shares::Shares::open(&store, &args.edit_git_index)?;
     let git_index_protected = files::validate_edits(&index_shares.0, &store, credentials)?;
     let git_index = git_inspection::Grants::from_shares(&store, index_shares)?;
@@ -3397,6 +3415,7 @@ async fn serve_host(
         git,
         git_links,
         git_index,
+        conflicts,
         branch_creates,
         branch_switches,
         git_index_protected,

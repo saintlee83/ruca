@@ -9,6 +9,7 @@ pub(crate) mod retire_worktree;
 pub(crate) use branch_create::{BRANCH_EXISTS, BranchWrites};
 pub(crate) mod cleanup;
 mod compare;
+pub(crate) mod conflict;
 mod history;
 mod index_edit;
 mod local;

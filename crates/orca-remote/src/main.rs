@@ -661,6 +661,15 @@ enum Action {
         #[arg(long, value_name = "FULL_OBJECT_ID")]
         start: String,
     },
+    /// Apply the owner's approved resolution to one conflicted path.
+    GitResolveConflict {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long, allow_hyphen_values = true)]
+        path: String,
+        #[arg(long,value_parser=["mark_resolved","keep_file","keep_deletion"])]
+        resolution: String,
+    },
     /// Stage one or more exact worktree-relative files.
     GitStage {
         #[arg(long)]
@@ -1899,6 +1908,14 @@ async fn run(cli: Cli) -> Result<bool> {
         } => RuntimeRequest::Git {
             worktree,
             operation: GitOperation::CreateBranch { name, start },
+        },
+        Action::GitResolveConflict {
+            worktree,
+            path,
+            resolution,
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::ResolveConflict { path, resolution },
         },
         Action::GitStage {
             worktree,

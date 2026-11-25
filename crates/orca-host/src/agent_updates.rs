@@ -86,11 +86,11 @@ pub(super) struct Service {
     operations: tokio::sync::RwLock<()>,
 }
 impl Service {
-    pub(super) fn open(
+    pub(super) fn open<const N: usize>(
         read: &[String],
         write: &[String],
         profile: &Path,
-        writes: [&Vec<PathBuf>; 8],
+        writes: [&Vec<PathBuf>; N],
     ) -> Result<Option<Arc<Self>>> {
         if read.is_empty() && write.is_empty() {
             return Ok(None);

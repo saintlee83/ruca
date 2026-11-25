@@ -25,6 +25,7 @@ pub(crate) use index::IndexFiles;
 pub(crate) mod resume;
 mod search;
 mod transfer;
+pub(crate) use transfer::{Snapshot, snapshot_limit, source_handle};
 pub(crate) mod upload;
 mod walk;
 pub(crate) mod watch;
