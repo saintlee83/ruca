@@ -95,7 +95,8 @@ while True:
             .await?;
         Ok::<_, anyhow::Error>(())
     });
-    let mut connection = connect_registered(&wsl, &[registration()], "ubuntu & dev", link).await?;
+    let mut connection =
+        connect_registered(&wsl, &[registration()], "ubuntu & dev", link, temp.path()).await?;
     let reply = connection
         .request(RuntimeRequest::File {
             worktree: repository.into(),
@@ -140,7 +141,7 @@ async fn unregistered_ambiguous_internal_and_non_loopback_hosts_are_refused_befo
     let local = "127.0.0.1:47329".parse().unwrap();
     for distro in ["-d", "docker-desktop-data", "ubuntu", "../../Ubuntu"] {
         assert!(
-            connect_registered(never, &[registration()], distro, offer(local, &key))
+            connect_registered(never, &[registration()], distro, offer(local, &key), never)
                 .await
                 .is_err()
         );
@@ -150,6 +151,7 @@ async fn unregistered_ambiguous_internal_and_non_loopback_hosts_are_refused_befo
         &[registration(), registration()],
         "Ubuntu & Dev",
         offer(local, &key),
+        never,
     )
     .await;
     assert!(duplicate.err().unwrap().to_string().contains("Ambiguous"));
@@ -159,6 +161,7 @@ async fn unregistered_ambiguous_internal_and_non_loopback_hosts_are_refused_befo
         &[registration()],
         "Ubuntu & Dev",
         offer(external, &key),
+        never,
     )
     .await;
     assert!(invalid.err().unwrap().to_string().contains("loopback link"));

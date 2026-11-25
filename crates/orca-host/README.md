@@ -694,7 +694,15 @@ Initial connection errors, authentication and permission failures, malformed rep
 
 On Windows, `ruca-remote wsl-list` reads the current user's WSL registrations from `HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss`. It prints each user distribution's name, registration UUID, and WSL version if recorded. Listing starts no distribution. An explicit `--wsl <name>` query can start the selected distribution. Docker Desktop's internal distributions are excluded.
 
-Install the matching Linux `ruca-remote` binary at `/usr/local/bin/ruca-remote` inside the distribution. Register projects and start the paired host there. For instance, from the guest shell:
+To prepare a registered guest from Windows, obtain its signed Linux backend manifest, its sibling package, and the publisher's public key through a trusted channel. The guest must support GUID selection in the Microsoft Store version of WSL, GNU core utilities, and the Linux package's architecture and libc. This owner command can start the selected distribution.
+
+```powershell
+ruca-remote.exe wsl-prepare --distro Ubuntu --feed C:\ruca-release\release.json --public-key C:\ruca-keys\publisher.pub
+```
+
+The command checks the archive signature, size, checksum, package entries and Linux architecture on Windows. The guest verifies the signed release again and installs all ten binaries in its default user's `~/.ruca-wsl-runtime/versions/<slot>`. The returned JSON identifies the installed bridge. To install a newer signed release, run the command again with its manifest and `--update`. Repeating the same installation is safe. Subsequent `--wsl Ubuntu` queries check the registration UUID, guest user, home, and bridge digest. The command uses the current user's permissions, a short-lived private Linux `/tmp` directory and direct executable arguments. Starting a host and creating a pairing remain explicit guest operations.
+
+Distributions with a manually installed `/usr/local/bin/ruca-remote` can also be used. Register projects and start the paired host in the guest, for example:
 
 ```sh
 sudo install -m 0755 ./ruca-remote /usr/local/bin/ruca-remote
@@ -715,9 +723,9 @@ ruca-remote.exe --wsl Ubuntu --pairing-file $link status
 ruca-remote.exe --wsl Ubuntu --pairing-file $link read-file --worktree '/home/alex/projects/demo' --path 'docs/design notes.md'
 ```
 
-A redirected stdin stream is also accepted. Interactive terminal input is refused for this route. The Windows client launches the system `wsl.exe` with `--distribution <registered name> --exec /usr/local/bin/ruca-remote wsl-stdio <loopback socket>`. The Windows client authenticates the host's pinned key before sending its credential through the encrypted connection. The executable arguments contain only the distribution, fixed guest command, and loopback socket. Use Linux catalog paths for worktrees and project files. A local `write-file --input` path is read by the Windows client. Direct runtime scopes, per-worktree grants, conflict checks and terminal permissions apply inside the guest.
+A redirected stdin stream is also accepted. Interactive terminal input is refused for this route. The Windows client uses the system `wsl.exe` to launch the selected bridge with `wsl-stdio <loopback socket>`. It addresses prepared guests by their registered UUID. Manually installed bridges use the registered distribution name and the fixed `/usr/local/bin/ruca-remote` path. The Windows client authenticates the host's pinned key before sending its credential through the encrypted connection. The executable arguments contain only the distribution, fixed guest command, and loopback socket. Use Linux catalog paths for worktrees and project files. A local `write-file --input` path is read by the Windows client. Direct runtime scopes, per-worktree grants, conflict checks and terminal permissions apply inside the guest.
 
-After the access link is read, a one-shot query has a 20-second deadline. The guest bridge handles one loopback connection, with a one-hour lifetime and a 512 MiB limit per direction. This CLI path requires an owner-installed guest client and an active host listener. Upstream WSL agent provisioning, daemon supervision, account routing, UNC project migration and distribution lifecycle management remain separate features. The Linux guest bridge was tested over real binary pipes. Paired protocol tests used a substitute for `wsl.exe`. The Windows x64 binary under Wine also read an isolated Lxss registry and invoked a System32 test executable with the expected six arguments. A native Windows installation with WSL was unavailable for an end-to-end test.
+After the access link is read, a one-shot query has a 20-second deadline. The guest bridge handles one loopback connection, with a one-hour lifetime and a 512 MiB limit per direction. The query requires a prepared or manually installed guest client and an active host listener. Upstream unattended first-connect provisioning, daemon supervision, account routing, UNC project migration and distribution lifecycle management remain separate features. The Linux guest bridge was tested over real binary pipes. Paired protocol tests used a substitute for `wsl.exe`. The Windows x64 binary under Wine also read an isolated Lxss registry and invoked a System32 test executable with the expected six arguments. A native Windows installation with WSL was unavailable for an end-to-end test.
 
 ## Create project files and directories
 

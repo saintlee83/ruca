@@ -318,6 +318,19 @@ enum Action {
     /// List the current Windows account's registered WSL distributions.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     WslList,
+    /// Prepare the selected registered WSL distribution from an owner-trusted local signed Linux package.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    WslPrepare {
+        #[arg(long)]
+        distro: String,
+        #[arg(long)]
+        feed: PathBuf,
+        #[arg(long)]
+        public_key: PathBuf,
+        /// Advance the installed runtime to a newer release from its original publisher.
+        #[arg(long)]
+        update: bool,
+    },
     /// Internal guest-side stdio bridge for the Windows WSL client.
     #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
     #[command(hide = true)]
@@ -1615,15 +1628,26 @@ async fn run(cli: Cli) -> Result<bool> {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let mut cli = cli;
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    if let Action::WslList = cli.query {
+    if matches!(cli.query, Action::WslList | Action::WslPrepare { .. }) {
         anyhow::ensure!(
             cli.ssh.is_none()
                 && cli.wsl.is_none()
                 && !cli.relay_mobile
-                && cli.environment.is_none(),
-            "wsl-list reads local Windows registrations"
+                && cli.environment.is_none()
+                && (matches!(cli.query, Action::WslList)
+                    || cli.pairing_file == std::path::Path::new("-")),
+            "WSL management uses the local Windows account"
         );
-        serde_json::to_writer_pretty(io::stdout().lock(), &orca_remote::wsl::distributions()?)?;
+        let result = match &cli.query {
+            Action::WslPrepare {
+                distro,
+                feed,
+                public_key,
+                update,
+            } => orca_remote::wsl::prepare_guest(distro, feed, public_key, *update).await?,
+            _ => serde_json::to_value(orca_remote::wsl::distributions()?)?,
+        };
+        serde_json::to_writer_pretty(io::stdout().lock(), &result)?;
         println!();
         return Ok(true);
     }
@@ -1918,7 +1942,7 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::Artifact(options) => options.request(pairing_stdin)?,
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        Action::WslList => unreachable!(),
+        Action::WslList | Action::WslPrepare { .. } => unreachable!(),
         #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
         Action::WslStdio { .. } => unreachable!(),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]

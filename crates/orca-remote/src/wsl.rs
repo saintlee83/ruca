@@ -8,6 +8,8 @@ use serde_json::Value;
 #[cfg(any(windows, test))]
 use {super::stdio_tunnel, std::path::Path, tokio::process::Command};
 
+#[cfg(any(windows, test))]
+mod prepare;
 #[cfg(windows)]
 mod windows;
 
@@ -134,12 +136,7 @@ pub(crate) fn valid_name(name: &str) -> bool {
 }
 
 #[cfg(any(windows, test))]
-async fn connect_registered(
-    wsl: &Path,
-    registrations: &[Distribution],
-    distro: &str,
-    offer: Offer,
-) -> Result<Connection<Tunnel>> {
+fn select<'a>(registrations: &'a [Distribution], distro: &str) -> Result<&'a Distribution> {
     ensure!(
         valid_name(distro),
         "Expected a registered WSL distribution name"
@@ -149,20 +146,62 @@ async fn connect_registered(
         .filter(|row| row.name.eq_ignore_ascii_case(distro));
     let selected = matches.next().context("Unknown WSL distribution")?;
     ensure!(matches.next().is_none(), "Ambiguous WSL distribution name");
+    Ok(selected)
+}
+
+pub async fn prepare_guest(
+    distro: &str,
+    feed: &std::path::Path,
+    key: &std::path::Path,
+    update: bool,
+) -> Result<Value> {
+    #[cfg(windows)]
+    {
+        let rows = distributions()?;
+        let selected = select(&rows, distro)?;
+        prepare::install(
+            &windows::executable()?,
+            selected,
+            &orca_workspace::default_profile_dir()?,
+            feed,
+            key,
+            update,
+        )
+        .await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (distro, feed, key, update);
+        bail!("Local WSL access requires Windows")
+    }
+}
+
+#[cfg(any(windows, test))]
+async fn connect_registered(
+    wsl: &Path,
+    registrations: &[Distribution],
+    distro: &str,
+    offer: Offer,
+    profile: &Path,
+) -> Result<Connection<Tunnel>> {
+    let selected = select(registrations, distro)?;
     let target = stdio_tunnel::loopback_target(&offer)?;
-    let mut command = Command::new(wsl);
-    // Only wsl.exe's registered name and a checked numeric/localhost socket reach argv.
-    // No login shell, guest PATH lookup, repository selector, or access link is involved.
-    command
-        .current_dir(wsl.parent().context("Invalid WSL executable location")?)
-        .args([
-            "--distribution",
-            &selected.name,
-            "--exec",
-            "/usr/local/bin/ruca-remote",
-            "wsl-stdio",
-            &target,
-        ]);
+    let mut command = match prepare::bridge(wsl, selected, profile).await? {
+        Some(verified) => verified,
+        None => {
+            let mut command = Command::new(wsl);
+            command
+                .current_dir(wsl.parent().context("Invalid WSL executable location")?)
+                .args([
+                    "--distribution",
+                    &selected.name,
+                    "--exec",
+                    "/usr/local/bin/ruca-remote",
+                ]);
+            command
+        }
+    };
+    command.args(["wsl-stdio", &target]);
     stdio_tunnel::open(
         command,
         offer,
@@ -176,7 +215,14 @@ async fn connect_registered(
 pub(crate) async fn connect(distro: &str, offer: Offer) -> Result<Connection<Tunnel>> {
     #[cfg(windows)]
     {
-        connect_registered(&windows::executable()?, &distributions()?, distro, offer).await
+        connect_registered(
+            &windows::executable()?,
+            &distributions()?,
+            distro,
+            offer,
+            &orca_workspace::default_profile_dir()?,
+        )
+        .await
     }
     #[cfg(not(windows))]
     {

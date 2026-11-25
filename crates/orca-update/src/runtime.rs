@@ -1,5 +1,6 @@
 //! Side-by-side installation of the native backend bundle. A single state file selects a complete version.
 mod archive;
+pub mod guest;
 use crate::{Update, bounded, copy_hash};
 use anyhow::{Context, Result, bail, ensure};
 use semver::Version;
@@ -35,24 +36,30 @@ fn expected_names(windows: bool) -> BTreeSet<String> {
         .collect()
 }
 fn package_base(version: &Version) -> Result<String> {
-    let arch = match std::env::consts::ARCH {
-        "x86_64" => "x64",
-        "aarch64" => "arm64",
-        _ => bail!("Unsupported backend architecture"),
+    platform_base(version, &crate::target())
+}
+fn platform_base(version: &Version, platform: &str) -> Result<String> {
+    let suffix = match platform {
+        "linux-aarch64" => "linux-arm64",
+        "linux-x86_64" => "linux-x64",
+        "macos-aarch64" => "macos-arm64",
+        "macos-x86_64" => "macos-x64",
+        "windows-x86_64" => "windows-x64",
+        _ => bail!("Unsupported backend platform"),
     };
-    let os = std::env::consts::OS;
-    ensure!(
-        matches!((os, arch), ("linux" | "macos", _) | ("windows", "x64")),
-        "Unsupported backend platform"
-    );
-    Ok(format!("ruca-backend-{version}-{os}-{arch}"))
+    Ok(format!("ruca-backend-{version}-{suffix}"))
+}
+pub(super) fn platform_filename(version: &Version, platform: &str) -> Result<String> {
+    let base = platform_base(version, platform)?;
+    let suffix = if platform == "windows-x86_64" {
+        ".zip"
+    } else {
+        ".tar.gz"
+    };
+    Ok(format!("{base}{suffix}"))
 }
 pub(super) fn filename(version: &Version) -> Result<String> {
-    Ok(format!(
-        "{}{}",
-        package_base(version)?,
-        if cfg!(windows) { ".zip" } else { ".tar.gz" }
-    ))
+    platform_filename(version, &crate::target())
 }
 
 #[derive(Serialize, Deserialize, Clone)]

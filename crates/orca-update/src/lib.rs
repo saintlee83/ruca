@@ -139,13 +139,12 @@ impl Update {
         &self.artifact
     }
     pub fn check(feed: &str, key: &Path) -> Result<Self> {
-        Self::verified(feed, key, false)
+        Self::verified(Source::parse(feed)?, key, false, &target())
     }
     pub fn check_runtime(feed: &str, key: &Path) -> Result<Self> {
-        Self::verified(feed, key, true)
+        Self::verified(Source::parse(feed)?, key, true, &target())
     }
-    fn verified(feed: &str, key: &Path, runtime: bool) -> Result<Self> {
-        let source = Source::parse(feed)?;
+    fn verified(source: Source, key: &Path, runtime: bool, platform: &str) -> Result<Self> {
         let raw = bounded(File::open(key)?, 1024)?;
         let public = STANDARD.decode(std::str::from_utf8(&raw)?.trim())?;
         let signed: Signed = serde_json::from_slice(&bounded(source.reader(None)?, MAX_MANIFEST)?)?;
@@ -156,11 +155,11 @@ impl Update {
         let mut release: Release = serde_json::from_slice(&payload)?;
         let artifact = release
             .artifacts
-            .remove(&target())
+            .remove(platform)
             .context("No installer for this operating system and architecture")?;
         ensure!(
             (if runtime {
-                artifact.file == runtime::filename(&release.version)?
+                artifact.file == runtime::platform_filename(&release.version, platform)?
             } else {
                 valid_name(&artifact.file)
             }) && artifact.sha256.len() == 64
