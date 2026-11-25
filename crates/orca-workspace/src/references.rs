@@ -30,7 +30,7 @@ pub struct Reference {
     pub origins: Vec<Origin>,
 }
 /// The selected local link, without conversation origins or account credentials.
-#[derive(Serialize)]
+#[derive(Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CurrentLinearIssue {
     pub identifier: String,

@@ -64,6 +64,16 @@ impl Grant {
         Ok((grants, protected))
     }
 
+    pub fn hold_registration(&self, store: &Store) -> std::io::Result<std::fs::File> {
+        let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        store
+            .hold_repo_settings_grant(
+                &self.project,
+                self.generation.as_deref().ok_or_else(denied)?,
+            )?
+            .ok_or_else(denied)
+    }
+
     pub fn active(&self, store: &Store) -> Result<Workspace, Fault> {
         crate::files::check_root(&self.share)?;
         let (w, _) = self.share.active(store)?;

@@ -1973,7 +1973,11 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if caller.is_some() {
                         return Err(shares::DENIED);
                     }
-                    return worker.linear_views.set_issue_state(&worker.store, params);
+                    return worker.linear_views.set_issue_state(
+                        &worker.store,
+                        &worker.linear_context,
+                        params,
+                    );
                 }
                 if method == "linear.issueComments" {
                     if caller.is_some() {

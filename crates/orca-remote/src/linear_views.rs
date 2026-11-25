@@ -27,7 +27,13 @@ pub enum Issues {
     },
     /// Set an approved issue's workflow state by ID, name, or lifecycle type.
     SetState {
-        issue_id: uuid::Uuid,
+        #[arg(required_unless_present = "current", conflicts_with = "current")]
+        issue_id: Option<uuid::Uuid>,
+        /// Change the selected issue in a separately shared host worktree.
+        #[arg(long)]
+        current: bool,
+        #[command(flatten)]
+        context: CurrentIssue,
         #[arg(long)]
         workspace: String,
         #[arg(long)]
@@ -187,13 +193,28 @@ impl Issues {
             }
             Self::SetState {
                 issue_id,
+                current,
+                context,
                 workspace,
                 to,
-            } => (
-                "linear.issueSetState",
-                Some(workspace),
-                json!({"input":issue_id,"to":to}),
-            ),
+            } => {
+                let mut p = json!({"to":to});
+                if let Some(id) = issue_id {
+                    p["input"] = json!(id);
+                }
+                if current {
+                    p["current"] = true.into();
+                }
+                if current
+                    || context.remote
+                    || context.cwd.is_some()
+                    || context.worktree_id.is_some()
+                    || context.terminal_handle.is_some()
+                {
+                    p["context"] = json!(context);
+                }
+                ("linear.issueSetState", Some(workspace), p)
+            }
             Self::EditComment {
                 comment_id,
                 workspace,
@@ -514,6 +535,40 @@ mod current_issue_arguments {
     struct LinearIssues {
         #[command(subcommand)]
         command: Issues,
+    }
+
+    #[test]
+    fn set_state_sources_are_exclusive_and_preserve_the_explicit_request() {
+        let id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let parse = |args: &[&str]| {
+            LinearIssues::try_parse_from(
+                [
+                    "linear-issues",
+                    "set-state",
+                    "--workspace",
+                    "org",
+                    "--to",
+                    "Done",
+                ]
+                .into_iter()
+                .chain(args.iter().copied()),
+            )
+        };
+        assert_eq!(
+            parse(&[id]).unwrap().command.rpc().1.unwrap(),
+            json!({"input":id,"to":"Done","workspaceId":"org"})
+        );
+        assert_eq!(
+            parse(&["--current", "--cwd", "/approved"])
+                .unwrap()
+                .command
+                .rpc()
+                .1
+                .unwrap(),
+            json!({"current":true,"context":{"cwd":"/approved","remote":false},"to":"Done","workspaceId":"org"})
+        );
+        assert!(parse(&[]).is_err());
+        assert!(parse(&[id, "--current"]).is_err());
     }
 
     #[test]

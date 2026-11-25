@@ -107,6 +107,27 @@ async fn selected_issue_is_limited_to_live_registered_roots() -> Result<()> {
             .unwrap()
             .contains(&json!("linear.resolveCurrentIssue.v1"))
     );
+    let mobile = serde_json::to_value(&phone)?;
+    let mut mobile_peer = Peer::authenticate(
+        orca_transport::offer::ParsedOffer::read_for(
+            mobile["code"].as_str().unwrap().as_bytes(),
+            "mobile",
+        )?,
+        false,
+    )
+    .await?;
+    for (method, params) in [
+        (METHOD, json!({"cwd":repo})),
+        (
+            "linear.issueSetState",
+            json!({"current":true,"context":{"cwd":repo},"to":"Done"}),
+        ),
+    ] {
+        assert_eq!(
+            mobile_peer.call(method, params).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
     assert_eq!(
         peer.call(METHOD, json!({"cwd":sub})).await?["error"]["code"],
         "linear_no_linked_issue"

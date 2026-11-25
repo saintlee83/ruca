@@ -4,7 +4,7 @@ use crate::{
     shares::{DENIED, Fault, INVALID},
     worktree_ps::Grant,
 };
-use orca_workspace::Store;
+use orca_workspace::{Store, references::CurrentLinearIssue};
 use same_file::Handle;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,6 +31,12 @@ struct Context {
     worktree_id: Option<String>,
     terminal_handle: Option<String>,
     remote: bool,
+}
+
+pub(super) struct Selection<'a> {
+    pub issue: CurrentLinearIssue,
+    grant: &'a Grant,
+    worktree_id: String,
 }
 
 pub(super) struct Grants {
@@ -144,7 +150,7 @@ impl Grants {
         Ok((grant, worktree_id))
     }
 
-    pub fn resolve(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+    pub fn selection(&self, store: &Store, params: &Value) -> Result<Selection<'_>, Fault> {
         if !self.enabled() {
             return Err(DENIED);
         }
@@ -164,9 +170,37 @@ impl Grants {
         if !std::ptr::eq(grant, current) || id != worktree_id {
             return Err(REQUIRED);
         }
-        let mut result = json!(selected.map_err(|_| REQUIRED)?.ok_or(NO_LINK)?);
-        result["worktreeId"] = json!(worktree_id);
-        result["worktreePath"] = json!(grant.share.path);
+        Ok(Selection {
+            issue: selected.map_err(|_| REQUIRED)?.ok_or(NO_LINK)?,
+            grant,
+            worktree_id,
+        })
+    }
+
+    pub fn resolve(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+        let selected = self.selection(store, params)?;
+        let mut result = json!(selected.issue);
+        result["worktreeId"] = json!(selected.worktree_id);
+        result["worktreePath"] = json!(selected.grant.share.path);
         Ok(result)
+    }
+
+    /// Hold the owner's catalog selection through an already-authorized provider write.
+    pub fn hold_selection(
+        &self,
+        store: &Store,
+        params: &Value,
+        selected: &Selection<'_>,
+    ) -> std::io::Result<std::fs::File> {
+        let guard = selected.grant.hold_registration(store)?;
+        let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let current = self.selection(store, params).map_err(|_| denied())?;
+        if !std::ptr::eq(selected.grant, current.grant)
+            || current.worktree_id != selected.worktree_id
+            || current.issue != selected.issue
+        {
+            return Err(denied());
+        }
+        Ok(guard)
     }
 }
