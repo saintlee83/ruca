@@ -22,7 +22,9 @@ pub struct IssueUpdate {
 impl IssueUpdate {
     pub fn validate(&self) -> io::Result<()> {
         if self.title.as_ref().is_some_and(|s| {
-            s.trim().is_empty() || s.chars().count() > 255 || s.chars().any(char::is_control)
+            (!s.is_empty() && s.trim().is_empty())
+                || s.chars().count() > 255
+                || s.chars().any(char::is_control)
         }) {
             return Err(invalid(
                 "Use a nonempty single-line issue title of up to 255 characters",
@@ -48,6 +50,7 @@ impl IssueUpdate {
     fn pending(&self, row: &Value) -> io::Result<Value> {
         let mut payload = json!({});
         if let Some(title) = &self.title
+            && !title.is_empty()
             && row["title"] != title.trim()
         {
             payload["title"] = title.trim().into();
@@ -282,6 +285,12 @@ mod tests {
             ..Default::default()
         };
         fields.validate().unwrap();
+        let no_title = IssueUpdate {
+            title: Some(String::new()),
+            ..Default::default()
+        };
+        no_title.validate().unwrap();
+        assert_eq!(no_title.pending(&row).unwrap(), json!({}));
         assert_eq!(
             fields.pending(&row).unwrap(),
             json!({"state_event":"close","add_labels":"new","remove_labels":"old"})
