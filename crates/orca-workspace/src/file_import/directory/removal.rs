@@ -1,7 +1,7 @@
 //! Keep the original worktree names away from unlink. Existing writers can hold directory handles
 //! across a rename, so move even the individual entries into owner-private slots before disposal.
 use super::{ApprovedDirectory, Publication, changed, failed};
-use crate::file_import::{Bounds, child_dir, id, present, publish, stage, tree};
+use crate::file_import::{Bounds, Id, child_dir, id, present, publish, stage, tree};
 use cap_fs_ext::DirExt;
 use cap_std::fs::{Dir, DirBuilder, OpenOptions};
 use serde_json::json;
@@ -25,6 +25,90 @@ fn sync_directory(_: &Dir) -> io::Result<()> {
     Ok(())
 }
 
+struct Journal<'a> {
+    parent: &'a Dir,
+    name: String,
+    dir: Dir,
+    id: Id,
+    marker: Option<Id>,
+}
+impl<'a> Journal<'a> {
+    fn prepare(
+        parent: &'a Dir,
+        ticket: &str,
+        write: impl FnOnce(&mut cap_std::fs::File) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        let mode = DirBuilder::new();
+        #[cfg(unix)]
+        let mode = {
+            use cap_std::fs::DirBuilderExt;
+            let mut mode = mode;
+            mode.mode(0o700);
+            mode
+        };
+        let mut name = format!("{ticket}.journal");
+        if let Err(error) = parent.create_dir_with(&name, &mode) {
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+            // A previous attempt may have left an unidentifiable record. Never reuse it.
+            name = format!("{ticket}.{}.journal", uuid::Uuid::new_v4());
+            parent.create_dir_with(&name, &mode)?;
+        }
+        let dir = parent.open_dir_nofollow(&name)?;
+        let mut journal = Self {
+            parent,
+            name,
+            id: id(&dir.dir_metadata()?),
+            dir,
+            marker: None,
+        };
+        let prepare = || -> io::Result<()> {
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            let mut file = journal.dir.open_with("origin.json", &opts)?;
+            journal.marker = Some(id(&file.metadata()?));
+            write(&mut file)?;
+            file.flush()?;
+            file.sync_all()?;
+            sync_directory(&journal.dir)?;
+            sync_directory(journal.parent)?;
+            journal.bound()?;
+            Ok(())
+        };
+        if let Err(error) = prepare() {
+            let _ = journal.clear();
+            return Err(error);
+        }
+        Ok(journal)
+    }
+    fn bound(&self) -> io::Result<File> {
+        stage::published(self.parent, &self.name, true, self.id)
+    }
+    // The caller owns the namespace. Only remove the known marker when the journal is otherwise empty.
+    fn clear(self) -> io::Result<()> {
+        let witness = self.bound()?;
+        if let Some(marker) = self.marker {
+            let file = stage::published(&self.dir, "origin.json", false, marker)?;
+            if self.dir.entries()?.count() != 1 {
+                return Err(changed());
+            }
+            self.dir.remove_file("origin.json")?;
+            drop(file);
+        }
+        drop(self.dir);
+        #[cfg(windows)]
+        stage::remove_empty_if_same(self.parent, &self.name, &witness)?;
+        #[cfg(not(windows))]
+        {
+            stage::published(self.parent, &self.name, true, self.id)?;
+            self.parent.remove_dir(&self.name)?;
+        }
+        drop(witness);
+        sync_directory(self.parent)
+    }
+}
+
 impl ApprovedDirectory {
     /// `private` is the owner-private directory chosen at approval, on the source volume.
     /// Before any unlink there is a durable origin record and a complete manifest linking
@@ -42,63 +126,22 @@ impl ApprovedDirectory {
         if self.parents != (id(&parent.dir_metadata()?), id(&private.dir_metadata()?)) {
             return Err(changed());
         }
-        let record_name = format!("{}.journal", self.destination);
-        let mode = DirBuilder::new();
-        #[cfg(unix)]
-        let mode = {
-            use cap_std::fs::DirBuilderExt;
-            let mut mode = mode;
-            mode.mode(0o700);
-            mode
-        };
-        private.create_dir_with(&record_name, &mode)?;
-        let journal = private.open_dir_nofollow(&record_name)?;
-        let journal_id = id(&journal.dir_metadata()?);
-        let bound = || stage::published(private, &record_name, true, journal_id);
-        let record = || -> io::Result<crate::file_import::Id> {
+        let journal = Journal::prepare(private, &self.destination, |origin| {
             let entries = self.source.iter().rev().enumerate().map(|(slot,(path,stamp))| {
                 json!({"slot":slot,"relativePath":path,"directory":stamp.directory})
             }).collect::<Vec<_>>();
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            let mut origin = journal.open_with("origin.json", &options)?;
             serde_json::to_writer(
-                &mut origin,
+                origin,
                 &json!({"worktree":worktree,"relativePath":relative,"tree":self.destination,"entries":entries}),
             )?;
-            origin.flush()?;
-            origin.sync_all()?;
-            sync_directory(&journal)?;
-            sync_directory(private)?;
-            Ok(id(&origin.metadata()?))
-        };
-        let marker = record()?;
-        let clear = |journal: Dir| -> io::Result<()> {
-            let witness = bound()?;
-            let entry = stage::published(&journal, "origin.json", false, marker)?;
-            if journal.entries()?.count() != 1 {
-                return Err(changed());
-            }
-            journal.remove_file("origin.json")?;
-            drop(entry);
-            drop(journal);
-            #[cfg(windows)]
-            stage::remove_empty_if_same(private, &record_name, &witness)?;
-            #[cfg(not(windows))]
-            {
-                stage::published(private, &record_name, true, journal_id)?;
-                private.remove_dir(&record_name)?;
-            }
-            drop(witness);
-            sync_directory(private)
-        };
-
+            Ok(())
+        })?;
         let protected: Vec<_> = protected.collect();
         match self.rename(parent, private, protected.iter().copied(), &check_parents) {
             Ok(Publication::Verified) => release_source(),
             Ok(Publication::PathsChanged) => return Ok(Removal::RecoveryRequired),
             Err(error) => {
-                let _ = clear(journal);
+                let _ = journal.clear();
                 return Err(error);
             }
         }
@@ -109,16 +152,16 @@ impl ApprovedDirectory {
             check_parents()?;
             let bounds = super::bounds(protected.into_iter())?;
             for (slot, (path, stamp)) in self.source.iter().rev().enumerate() {
-                bound()?;
+                journal.bound()?;
                 let (from, name) = self.quarantined_parent(private, path)?;
                 let handle = stage::rename_source(&from, name, stamp.id)?;
                 let slot = slot.to_string();
-                publish::move_new(&handle, &from, name, &journal, &slot)?;
-                stage::published(&journal, &slot, stamp.directory, stamp.id)?;
+                publish::move_new(&handle, &from, name, &journal.dir, &slot)?;
+                stage::published(&journal.dir, &slot, stamp.directory, stamp.id)?;
                 drop(handle);
-                self.verify_removal_slot(&journal, &slot, stamp, &bounds)?;
+                self.verify_removal_slot(&journal.dir, &slot, stamp, &bounds)?;
             }
-            sync_directory(&journal)?;
+            sync_directory(&journal.dir)?;
             sync_directory(private)?;
             check_parents()?;
             if present(parent, &self.name)? {
@@ -126,25 +169,25 @@ impl ApprovedDirectory {
             }
             // Validate the entire isolated set before destroying its first entry.
             for (slot, stamp) in self.source.values().rev().enumerate() {
-                self.verify_removal_slot(&journal, &slot.to_string(), stamp, &bounds)?;
+                self.verify_removal_slot(&journal.dir, &slot.to_string(), stamp, &bounds)?;
             }
             for (slot, stamp) in self.source.values().rev().enumerate() {
-                bound()?;
+                journal.bound()?;
                 let slot = slot.to_string();
-                self.verify_removal_slot(&journal, &slot, stamp, &bounds)?;
+                self.verify_removal_slot(&journal.dir, &slot, stamp, &bounds)?;
                 if stamp.directory {
-                    journal.remove_dir(&slot)?;
+                    journal.dir.remove_dir(&slot)?;
                 } else {
-                    journal.remove_file(&slot)?;
+                    journal.dir.remove_file(&slot)?;
                 }
             }
-            sync_directory(&journal)
+            sync_directory(&journal.dir)
         };
         if finish().is_err() {
             return Ok(Removal::RecoveryRequired);
         }
         // Erasure has committed even if the underlying filesystem retains an empty record.
-        let _ = clear(journal);
+        let _ = journal.clear();
         Ok(Removal::Deleted)
     }
 
@@ -312,6 +355,66 @@ mod tests {
         assert_eq!(private.read("ticket/deep/value")?, b"replacement tree");
         assert_eq!(private.read("retained-by-editor/value")?, [255, 0, 1]);
         assert!(private.is_file("ticket.journal/origin.json"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_partial_origin_write_can_retry_with_the_same_approval() -> io::Result<()> {
+        let (tmp, d, private) = scratch()?;
+        let plan = approve(&d, &private)?;
+        assert!(
+            Journal::prepare(&private, "ticket", |file| {
+                file.write_all(b"partial origin")?;
+                Err(io::Error::other(
+                    "injected storage failure before quarantine",
+                ))
+            })
+            .is_err()
+        );
+        assert!(private.entries()?.next().is_none());
+        assert_eq!(d.read("src/deep/value")?, [255, 0, 1]);
+        assert!(matches!(
+            plan.remove(
+                (&d, &private),
+                (tmp.path(), "src"),
+                std::iter::empty(),
+                || Ok(()),
+                || {}
+            )?,
+            Removal::Deleted
+        ));
+        assert!(private.entries()?.next().is_none());
+        Ok(())
+    }
+    #[test]
+    fn an_unexpected_journal_occupant_is_preserved_on_failure_and_retry() -> io::Result<()> {
+        let (tmp, d, private) = scratch()?;
+        let plan = approve(&d, &private)?;
+        assert!(
+            Journal::prepare(&private, "ticket", |file| {
+                file.write_all(b"partial origin")?;
+                private.write("ticket.journal/local", b"unrelated")?;
+                Err(io::Error::other("injected storage failure"))
+            })
+            .is_err()
+        );
+        assert_eq!(private.read("ticket.journal/local")?, b"unrelated");
+        assert!(matches!(
+            plan.remove(
+                (&d, &private),
+                (tmp.path(), "src"),
+                std::iter::empty(),
+                || Ok(()),
+                || {}
+            )?,
+            Removal::Deleted
+        ));
+        assert_eq!(private.read("ticket.journal/local")?, b"unrelated");
+        assert_eq!(
+            private.read("ticket.journal/origin.json")?,
+            b"partial origin"
+        );
+        assert_eq!(private.entries()?.count(), 1);
         Ok(())
     }
 

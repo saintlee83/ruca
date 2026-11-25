@@ -229,7 +229,7 @@ impl Grants {
             Ok(Removal::RecoveryRequired) => {
                 *state = State::Recover;
                 eprintln!(
-                    "Directory delete preserved a journal at directory-delete-recovery/{}.journal.",
+                    "Directory delete preserved a journal for ticket {} under directory-delete-recovery.",
                     e.ticket
                 );
                 Err(RECOVER)
