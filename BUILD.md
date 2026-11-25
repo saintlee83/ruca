@@ -89,6 +89,8 @@ python3 packaging/smoke-backend.py target/backend/dist
 
 비앱 배포본 `25b1080`은 macOS ARM64·x64, Linux ARM64·x64, Windows x64의 실행 파일 10개씩과 같은 커밋의 Git 번들을 제공합니다. macOS ARM64에서 서로 다른 Rust 테스트 613개, Linux ARM64에서 614개가 통과했습니다. 실제 OpenSSH로 서명된 Linux 게스트를 설치·기동하고 새 연결에서 65,555바이트를 검증했습니다. Jira·GitLab 변경과 웹훅 삭제는 격리된 서비스에서 시험했습니다. Windows는 Wine에서, WSL 게스트 설치는 Linux 모사 환경에서 실행했습니다. [패키지 다운로드와 검증 결과](target/ruca/checkpoints/25b1080/README.md)
 
+비앱 배포본 `164167a`에는 5개 플랫폼의 실행 파일 총 50개와 독립 Git 번들이 있습니다. macOS ARM64에서 서로 다른 테스트 642개, Linux ARM64에서 643개가 통과했습니다. 실제 SSH로 Linux에 서명된 패키지를 설치하고 환경 이름으로 재접속해 자격을 갱신했습니다. Windows x64는 Wine에서 검증했습니다. 새 프로필에 동시에 대화를 가져올 때 첫 실행에서 SQLite 잠금이 한 번 발생했고 같은 ZIP 재시도는 통과했습니다. 이후 `40252b6`에서 초기화를 직렬화했고, 수정한 Windows 실행 파일로 새 프로필과 기존 프로필의 동시 요청 30건을 확인했습니다. [배포 파일·소스·검증 기록](target/ruca/checkpoints/164167a/README.md) · [수정 후 동시 실행](target/ruca/checkpoints/827f8b5/verification/windows-overlap.json)
+
 `main`에서 빌드하면 이 배포본 이후 추가된 현재 Linear 이슈에 댓글·답글 달기, 이슈 추정치·마감일 편집, 활성 터미널 조회, GitLab 이슈 생성·포크 MR 병합, Jira 생성 화면의 표준 필드 입력, 승인한 폴더 이동·재귀 삭제를 사용할 수 있습니다. 페어링한 클라이언트에서는 GitHub 이슈 유형과 Linear 태스크 속성을 수정하고, 승인된 GitHub Projects v2 뷰와 Git 브랜치별 체크아웃 경로를 조회할 수 있습니다. SSH 대상 검색·로그인 확인과 최초 설치·등록, 재시작 후 같은 환경 이름으로 재접속하는 기능도 포함합니다. [기능별 지원 범위](docs/remaining-features.md)
 
 위 예시는 비앱 실행 파일 10개를 담은 압축 파일과 가이드를 `target/backend/dist/`에 저장합니다. 패키지 검사 도구는 여러 플랫폼의 아카이브가 함께 있어도 이 컴퓨터에 맞는 파일을 골라 실행합니다. 압축을 푼 바이너리로 플러그인의 설정 저장·복원과 페어링한 워크트리의 노트북 생성·충돌 거부·파일 저장을 검사합니다. 특정 아키텍처나 버전을 검사하려면 아카이브 경로를 직접 전달하세요. [헤드리스 명령](crates/orca-cli/README.md) · [호스트 권한](crates/orca-host/README.md) · [비앱 릴리스 CI](.github/workflows/backend.yml)
