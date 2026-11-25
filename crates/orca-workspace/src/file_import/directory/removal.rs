@@ -147,9 +147,12 @@ impl ApprovedDirectory {
         for part in path.parent().unwrap_or(Path::new("")) {
             walked.push(part);
             dir = child_dir(&dir, part)?;
-            if self.source.get(&walked).is_none_or(|stamp| {
-                !stamp.directory || Some(stamp.id) != dir.dir_metadata().ok().map(|m| id(&m))
-            }) {
+            let actual = id(&dir.dir_metadata()?);
+            if self
+                .source
+                .get(&walked)
+                .is_none_or(|stamp| !stamp.directory || stamp.id != actual)
+            {
                 return Err(changed());
             }
         }
@@ -259,6 +262,32 @@ mod tests {
         );
         assert!(private.is_dir(format!("ticket.journal/{}", slot("deep/empty"))));
         assert!(!d.exists("src"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_substituted_directory_in_quarantine_is_never_purged() -> io::Result<()> {
+        let (tmp, d, private) = scratch()?;
+        let plan = approve(&d, &private)?;
+        let outcome = plan.remove(
+            (&d, &private),
+            (tmp.path(), "src"),
+            std::iter::empty(),
+            || Ok(()),
+            || {
+                private
+                    .rename("ticket/deep", &private, "retained-by-editor")
+                    .unwrap();
+                private.create_dir_all("ticket/deep/empty").unwrap();
+                private
+                    .write("ticket/deep/value", b"replacement tree")
+                    .unwrap();
+            },
+        )?;
+        assert!(matches!(outcome, Removal::RecoveryRequired));
+        assert_eq!(private.read("ticket/deep/value")?, b"replacement tree");
+        assert_eq!(private.read("retained-by-editor/value")?, [255, 0, 1]);
+        assert!(private.is_file("ticket.journal/origin.json"));
         Ok(())
     }
 
