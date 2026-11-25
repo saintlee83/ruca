@@ -5,7 +5,6 @@ use orca_sessions::chat::{
     Chats,
     webhooks::{SharedAction, WebhookRegistration},
 };
-use same_file::Handle;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -22,9 +21,32 @@ struct Selected {
 
 pub(super) struct Grants {
     path: PathBuf,
-    identity: Handle,
+    identity: DatabaseId,
     chats: Mutex<Chats>,
     selected: BTreeMap<String, Selected>,
+}
+
+// Opening and closing a second descriptor for a live SQLite inode releases the process's POSIX
+// record locks. The long-lived SQLite connection pins the inode; use stat alone for comparison.
+#[cfg(unix)]
+type DatabaseId = (u64, u64);
+#[cfg(not(unix))]
+type DatabaseId = same_file::Handle;
+
+fn database_id(path: &Path) -> std::io::Result<DatabaseId> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::other(
+            "Choose an existing regular chat database",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    same_file::Handle::from_path(path)
 }
 
 const UNAVAILABLE: Fault = (
@@ -55,12 +77,9 @@ impl Grants {
             "Select at most 64 webhook grants"
         );
         let path = profile.join("sessions/chats.sqlite3");
-        let identity = Handle::from_path(&path).context("Choose a registered local webhook")?;
+        let identity = database_id(&path).context("Choose a registered local webhook")?;
         let chats = orca_sessions::Store::at(profile)?.chats()?;
-        ensure!(
-            identity == Handle::from_path(&path)?,
-            "The chat database changed"
-        );
+        ensure!(identity == database_id(&path)?, "The chat database changed");
         let mut selected = BTreeMap::new();
         for hook in read.iter().chain(pause) {
             ensure!(valid_hook(hook), "Choose a registered wh_ identifier");
@@ -101,7 +120,7 @@ impl Grants {
     pub(super) fn query(&self, method: &str, params: &Value) -> Result<Value, Fault> {
         let fields = params.as_object().ok_or(INVALID)?;
         let chats = self.chats.lock().map_err(|_| UNAVAILABLE)?;
-        if self.identity != Handle::from_path(&self.path).map_err(|_| DENIED)? {
+        if self.identity != database_id(&self.path).map_err(|_| DENIED)? {
             return Err(DENIED);
         }
         if method == "webhooks.list" {
@@ -157,5 +176,55 @@ impl Grants {
         chats
             .shared_webhook(&grant.registration, action)
             .map_err(store_error)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use rusqlite::{Connection, ErrorCode};
+    use std::{env, process::Command, time::Duration};
+
+    #[test]
+    fn inspecting_the_file_keeps_another_connection_in_this_process_locked() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let file = tmp.path().join("lock.sqlite");
+        let db = Connection::open(&file)?;
+        db.execute_batch(
+            "CREATE TABLE value(n INTEGER); BEGIN IMMEDIATE; INSERT INTO value VALUES(1)",
+        )?;
+        let first = database_id(&file)?;
+        assert_eq!(first, database_id(&file)?);
+        let child = Command::new(env::current_exe()?)
+            .args([
+                "--exact",
+                "user_webhooks::tests::external_writer",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("RUCA_TEST_WEBHOOK_DB_LOCK", &file)
+            .output()?;
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        db.execute_batch("COMMIT")?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "subprocess for the disposable SQLite lock fixture"]
+    fn external_writer() -> Result<()> {
+        let file = env::var_os("RUCA_TEST_WEBHOOK_DB_LOCK").context("fixture path required")?;
+        let db = Connection::open(file)?;
+        db.busy_timeout(Duration::ZERO)?;
+        assert_eq!(
+            db.execute_batch("BEGIN IMMEDIATE")
+                .unwrap_err()
+                .sqlite_error_code(),
+            Some(ErrorCode::DatabaseBusy)
+        );
+        Ok(())
     }
 }
