@@ -76,6 +76,12 @@ async fn terminal_links_require_the_printed_file_live_incarnation_peer_and_uncha
         false,
     )
     .await?;
+    assert!(
+        peer.call(Query::Status.method(), json!({})).await?["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(orca_transport::catalog::APPROVED_TERMINAL_LINKS))
+    );
     let resolve = "files.resolveTerminalPath";
     let request = |pty, path: &Path| json!({"worktree":root,"terminal":pty,"pathText":path});
     let file = |response: &Value, path: &Path| json!({"worktree":root,"grantId":response["result"]["openTarget"]["grantId"],"absolutePath":path});

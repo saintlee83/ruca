@@ -3000,6 +3000,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 orca_transport::catalog::APPROVED_REPO_CREATE,
                 "Destination did not advertise operator-approved project creation",
             )),
+            RuntimeRequest::TerminalFile { .. } => Some((
+                orca_transport::catalog::APPROVED_TERMINAL_LINKS,
+                "The destination has no owner-approved terminal file links",
+            )),
             RuntimeRequest::RepoAdd { .. } => Some((
                 orca_transport::catalog::APPROVED_REPO_ADD,
                 "Destination did not advertise operator-approved project registration",

@@ -3188,10 +3188,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         ]);
                     }
                     if worker.terminal_files.enabled() && result["deviceScope"] == "runtime" {
-                        result["capabilities"]
-                            .as_array_mut()
-                            .unwrap()
-                            .extend(files::terminal_links::METHODS.iter().map(|m| json!(m)));
+                        let caps = result["capabilities"].as_array_mut().unwrap();
+                        caps.push(json!(orca_transport::catalog::APPROVED_TERMINAL_LINKS));
+                        caps.extend(files::terminal_links::METHODS.iter().map(|m| json!(m)));
                     }
                     if !worker.git_links.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
