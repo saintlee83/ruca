@@ -210,7 +210,7 @@ impl Grants {
             .iter()
             .find(|g| g.share.matches(selector))
             .ok_or(DENIED)?;
-        let (selected, nested) = pin.share.active(store)?;
+        let (_, nested) = pin.share.active(store)?;
         let repo = pin.repository()?;
         let result = match method {
             "git.atRiskLocalFiles" => local::risk(store, pin, &repo, p, file_grants, search),
@@ -293,15 +293,12 @@ impl Grants {
                     if let Ok((row, _)) = other.share.active(store)
                         && let Some(branch) = row.branch
                         && let Ok(other_repo) = other.repository()
-                        && current(&other_repo)?.as_ref() == Some(&branch)
+                        && current(&other_repo).ok().flatten().as_ref() == Some(&branch)
                     {
                         occupied.insert(branch, json!(other.share.path));
                     }
                 }
-                if let Some(branch) = &selected.branch {
-                    occupied.insert(branch.clone(), json!(pin.share.path));
-                }
-                branches(&repo, occupied)
+                branches(&repo, &pin.share.path, occupied)
             }
             "git.refs" => history::refs(&repo, p),
             "git.branchCompare" => {
@@ -380,12 +377,14 @@ fn current(repo: &Repository) -> Result<Option<String>, Fault> {
 fn head_id(repo: &Repository) -> Result<Option<Oid>, Fault> {
     orca_workspace::index::status::head_id(repo).map_err(|_| BAD)
 }
-fn branches(repo: &Repository, occupied: Map<String, Value>) -> Answer {
-    let current = if head_id(repo)?.is_some() {
-        current(repo)?
-    } else {
-        None
-    };
+fn branches(repo: &Repository, path: &Path, mut occupied: Map<String, Value>) -> Answer {
+    let mut current = current(repo)?;
+    if let Some(branch) = &current {
+        occupied.insert(branch.clone(), json!(path));
+        if head_id(repo)?.is_none() {
+            current = None;
+        }
+    }
     let mut names = BTreeSet::new();
     let mut times = Map::new();
     for branch in repo.branches(Some(BranchType::Local)).map_err(|_| BAD)? {
