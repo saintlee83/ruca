@@ -6,6 +6,7 @@ use rusqlite::Transaction;
 use serde_json::{Value, json};
 pub mod inspection;
 mod key;
+pub(super) mod minutes;
 mod receive;
 mod sharing;
 pub use receive::{Admission, valid_operation};
@@ -120,16 +121,7 @@ impl Chats {
             return Err(invalid("Choose a limit between 1 and 100"));
         }
         self.webhook_card(hook)?;
-        let mut q=self.db.prepare("SELECT h.call_id,h.received,h.state,h.chat,h.duplicates,c.event_key LIKE 'sample/%'
-            FROM user_webhook_history h JOIN user_webhook_calls c ON c.call_id=h.call_id
-            WHERE h.hook=? ORDER BY h.received DESC,h.serial DESC LIMIT ?").map_err(db_err)?;
-        let calls=q.query_map(params![hook,limit],|r|{
-            let mut row=json!({"kind":"call","callId":r.get::<_,String>(0)?,"receivedAt":r.get::<_,u64>(1)?,
-                "state":r.get::<_,String>(2)?,"localChatId":r.get::<_,String>(3)?,"duplicates":r.get::<_,u64>(4)?});
-            if r.get::<_,bool>(5)? {row["sample"]=true.into();}
-            Ok(row)
-        }).map_err(db_err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?;
-        Ok(json!({"calls":calls}))
+        minutes::calls(&self.db, hook, limit)
     }
     pub fn pause_webhook(&self, hook: &str, paused: bool) -> io::Result<Value> {
         let tx = transaction(&self.db)?;
@@ -285,6 +277,23 @@ mod tests {
             .map_err(db_err)?;
         assert!(matches!(admit("first")?,Admission::Accepted{state,..} if state=="queued"));
         assert!(matches!(admit("first")?,Admission::Accepted{state,..} if state=="duplicate"));
+        assert!(matches!(
+            chats.unsigned_webhook(&hook)?,
+            Admission::InvalidSignature
+        ));
+        assert!(matches!(
+            chats.unsigned_webhook("unknown")?,
+            Admission::InvalidSignature
+        ));
+        let shared =
+            chats.shared_webhook(&chats.webhook_registration(&hook)?, SharedAction::Calls)?;
+        let rows = shared["calls"].as_array().unwrap();
+        for kind in ["refused", "duplicate"] {
+            let row = rows.iter().find(|row| row["kind"] == kind).unwrap();
+            assert_eq!(row["count"], 1);
+            assert_eq!(row["minute"].as_u64().unwrap() % 60_000, 0);
+            assert_eq!(row.as_object().unwrap().len(), 3);
+        }
         // Seed only this synthetic hook's admission history to test the rolling-hour cap cheaply.
         chats
             .db
@@ -307,6 +316,46 @@ mod tests {
             io::ErrorKind::WouldBlock
         );
         assert!(matches!(admit("first")?,Admission::Accepted{state,..} if state=="duplicate"));
+        let number = |kind: &str| -> io::Result<u64> {
+            chats
+                .db
+                .query_row(
+                    "SELECT COALESCE(SUM(count),0) FROM webhook_minutes WHERE hook=? AND kind=?",
+                    params![hook, kind],
+                    |r| r.get(0),
+                )
+                .map_err(db_err)
+        };
+        assert_eq!(number("duplicate")?, 2);
+        assert_eq!(number("over_budget")?, 1);
+        assert_eq!(number("refused")?, 1);
+        let phantom: u64 = chats
+            .db
+            .query_row(
+                "SELECT count(*) FROM webhook_minutes WHERE hook='unknown'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        assert_eq!(phantom, 0);
+        let next = (now() / 60_000 + 1) * 60_000;
+        for i in 0..103 {
+            minutes::count(&chats.db, &hook, "refused", next + i * 60_000)?;
+        }
+        let recent = chats.webhook_calls(&hook, 100)?;
+        let recent = recent["calls"].as_array().unwrap();
+        assert_eq!(recent.len(), 100);
+        assert_eq!(recent[0]["minute"], next + 102 * 60_000);
+        assert_eq!(recent[99]["minute"], next + 3 * 60_000);
+        let kept: u64 = chats
+            .db
+            .query_row(
+                "SELECT count(*) FROM webhook_minutes WHERE hook=?",
+                [&hook],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        assert_eq!(kept, 100);
         assert_eq!(
             chats.webhook_calls(&hook, 3)?["calls"]
                 .as_array()

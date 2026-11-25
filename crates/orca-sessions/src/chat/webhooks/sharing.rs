@@ -81,7 +81,13 @@ impl Chats {
                     row.as_object_mut().unwrap().retain(|k, _| {
                         matches!(
                             k.as_str(),
-                            "kind" | "callId" | "receivedAt" | "state" | "sample"
+                            "kind"
+                                | "callId"
+                                | "receivedAt"
+                                | "state"
+                                | "sample"
+                                | "minute"
+                                | "count"
                         )
                     });
                 }

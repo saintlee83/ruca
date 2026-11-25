@@ -170,12 +170,19 @@ pub fn run(store: Store, action: Action) -> io::Result<()> {
                 format!("/webhooks/{hook}"),
                 65536,
                 move |headers, body| {
-                    let id = one(headers, "webhook-id").ok_or(UNSIGNED)?;
-                    let ts = one(headers, "webhook-timestamp").ok_or(UNSIGNED)?;
-                    let signature = one(headers, "webhook-signature").ok_or(UNSIGNED)?;
+                    let signature = (
+                        one(headers, "webhook-id"),
+                        one(headers, "webhook-timestamp"),
+                        one(headers, "webhook-signature"),
+                    );
                     match store
                         .chats()
-                        .and_then(|c| c.receive_webhook(&hook, id, ts, signature, body))
+                        .and_then(|c| match signature {
+                            (Some(id), Some(ts), Some(sig)) => {
+                                c.receive_webhook(&hook, id, ts, sig, body)
+                            }
+                            _ => c.unsigned_webhook(&hook),
+                        })
                         .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "webhook_unavailable"))?
                     {
                         Admission::Accepted { call, state } => {
