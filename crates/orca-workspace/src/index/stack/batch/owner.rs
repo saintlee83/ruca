@@ -161,8 +161,9 @@ pub fn review(
     registered()?;
     let (origin, state) = snapshot(p, w, base)?;
     let write = matches!(action, Action::Create(_));
-    let scope = Grant::for_reviews(store, p, &origin, write)?;
+    let mut scope = Grant::for_reviews(store, p, &origin, write)?;
     let id = scope.repository_id()?;
+    scope.pin_numeric(id);
     let deadline = Instant::now() + Duration::from_secs(90);
     let guard = || -> io::Result<()> {
         registered()?;
