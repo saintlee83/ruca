@@ -1553,3 +1553,13 @@ On the host, repeat `--allow-order-worktree WORKTREE_PATH` for each active Git w
 The original `worktree.persistSortOrder` accepts `orderedIds` and optionally a parallel `hostIds` array. Ruca serves the current local host. Foreign host IDs, unshared or archived rows, replaced checkouts and obsolete registrations are skipped. IDs are considered only on first occurrence. A mismatched host array length uses the local registration, as in Orca's unique-owner fallback. Requests and grants are limited to 256 entries. The response is `{"updated": N}`, counting changed rows. Replaying an unchanged order returns zero.
 
 One catalog commit saves the approved ranks together, including when the list spans local Git projects. Larger runtime ranks appear first. Existing compatible ranks remain fixed where possible. A tight gap triggers new integral ranks. Owner numeric `worktree metadata --order` continues to sort smaller manual numbers first. A first bulk save gives each selected row a runtime rank; setting an explicit numeric order on a row returns it to manual ordering. The local profile stores the result across restarts. Cross-machine duplicate registrations, WSL project moves and Electron change notifications are outside this headless contract. [Original worktree order RPC](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/runtime/workspaces/workspace-metadata.ts)
+
+데스크톱에서 프로젝트의 기본 GitHub 로그인을 바꾸도록 허용하려면 `--edit-github-login PROJECT ACCOUNT_PROFILE`을 승인할 계정마다 반복합니다. 각 프로필은 소유자가 해당 프로젝트의 GitHub 호스트와 설치된 `gh`로 미리 등록한 로그인이어야 합니다.
+
+```sh
+ruca-host --edit-github-login /work/project alice --edit-github-login /work/project builder
+ruca-remote --environment my-ssh repo-github-login --repo /work/project --host github.com --user Builder
+ruca-remote --environment my-ssh repo-github-login --repo /work/project --clear
+```
+
+이 권한은 원본 `repo.update`의 `updates.ghAccount`만 허용합니다. 해제하면 프로젝트의 명시적 로그인이 사라지고 소유자의 기본 자격 설정을 상속합니다. 다른 프로젝트, 모바일, 환경 변수 자격 또는 승인 목록 밖의 프로젝트별 계정은 이 권한으로 바꿀 수 없습니다. 유효성 확인 중 소유자가 선택이나 프로필을 바꾸면 요청을 거절합니다. 새 로그인으로 GitHub 데이터를 공유하려면 그 계정으로 데이터 권한을 다시 열어야 합니다.

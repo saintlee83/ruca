@@ -267,6 +267,9 @@ struct Args {
     /// Share GitHub CLI account metadata for this registered project's origin host.
     #[arg(long,num_args=3,value_names=["PROJECT","HOST","GH_EXECUTABLE"])]
     share_github_accounts: Vec<String>,
+    /// Allow runtime peers to choose a preconfigured GitHub CLI account for this primary project (repeat per profile).
+    #[arg(long,num_args=2,value_names=["PROJECT","ACCOUNT_PROFILE"])]
+    edit_github_login: Vec<String>,
     /// Permit desktop runtime credentials to list checks, commit statuses and approval blockers for this GitHub project.
     #[arg(long, value_name = "PROJECT")]
     share_github_checks: Vec<PathBuf>,
@@ -585,6 +588,7 @@ struct Host {
     repo_refs: repo_settings::Grants,
     github_check_details: repo_settings::github::CheckGrants,
     github_accounts: repo_settings::github_accounts::Accounts,
+    github_login: repo_settings::github_login::Projects,
     gitlab_items: repo_settings::gitlab_items::Projects,
     gitlab_item_details: repo_settings::gitlab_items::Projects,
     gitlab_discussions: repo_settings::gitlab_items::Projects,
@@ -1767,6 +1771,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.linear_views.teams(&worker.store, &method, &params);
                 }
+                if method == "repo.update" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.github_login.update(&worker.store, &params);
+                }
                 if matches!(
                     method.as_str(),
                     "github.listBindableAccounts" | "github.validateAccountBinding"
@@ -2509,6 +2519,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             }
                         }
                     }
+                    if worker.github_login.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("repo.update.ghAccount.v1"));
+                    }
                     if worker.gitlab_discussions.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -3184,6 +3200,8 @@ async fn serve_host(
         4,
     )
     .await?;
+    let github_login =
+        repo_settings::github_login::Projects::open(&store, &args.edit_github_login, credentials)?;
     let github_accounts = repo_settings::github_accounts::Accounts::open(
         &store,
         &args.share_github_accounts,
@@ -3382,6 +3400,7 @@ async fn serve_host(
         github_field_options,
         github_checks,
         github_accounts,
+        github_login,
         issue_commands,
         issue_edits,
         require_server_introductions: args.require_server_introductions,

@@ -1,7 +1,9 @@
 //! Named references to environment variables. Credential values stay in the calling process.
 mod gh_login;
+mod gh_selection;
 use crate::{Project, ProjectKind, Store, git, invalid, project_index, workspaces};
 pub use gh_login::GhLogin;
+pub use gh_selection::GhLoginChoices;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -41,7 +43,7 @@ impl FromStr for Service {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct References {
     /// Exact HTTPS authority for GitHub checks. An absent host selects GitHub.com.

@@ -904,6 +904,22 @@ enum Action {
         #[arg(long = "seed-login")]
         seed_logins: Vec<String>,
     },
+    /// Select an owner-approved GitHub CLI login for a project, or clear its binding.
+    RepoGithubLogin {
+        #[arg(long)]
+        repo: String,
+        #[arg(
+            long,
+            requires = "user",
+            required_unless_present = "clear",
+            conflicts_with = "clear"
+        )]
+        host: Option<String>,
+        #[arg(long, requires = "host", conflicts_with = "clear")]
+        user: Option<String>,
+        #[arg(long)]
+        clear: bool,
+    },
     /// List GitHub CLI logins on the registered repository's host.
     GithubBindableAccounts {
         #[arg(allow_hyphen_values = true)]
@@ -2498,6 +2514,14 @@ async fn run(cli: Cli) -> Result<bool> {
             workspace,
             agent,
         } => RuntimeRequest::LinearTeams(action, workspace, agent),
+        Action::RepoGithubLogin {
+            repo, host, user, ..
+        } => RuntimeRequest::RepoGithubLogin {
+            repo,
+            binding: host
+                .zip(user)
+                .map(|(host, user)| serde_json::json!({"host":host,"user":user})),
+        },
         Action::GithubBindableAccounts {
             repo,
             refresh_capability,

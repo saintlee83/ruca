@@ -614,6 +614,10 @@ pub enum RuntimeRequest {
         /// None selects labels. Some selects assignees with optional current logins.
         seed_logins: Option<Vec<String>>,
     },
+    RepoGithubLogin {
+        repo: String,
+        binding: Option<Value>,
+    },
     GithubBindableAccounts {
         repo: String,
         refresh_capability: bool,
@@ -1219,6 +1223,7 @@ impl RuntimeRequest {
                 | Self::HostedReviewCreate { .. }
                 | Self::GitlabListLabels(..)
                 | Self::GitlabListAssignableUsers(..)
+                | Self::RepoGithubLogin { .. }
                 | Self::GitlabUpdateMrReviewers { .. }
                 | Self::GitlabResolveMrDiscussion { .. }
                 | Self::GitlabWorkItemDetails { .. }
@@ -1752,6 +1757,10 @@ impl RuntimeRequest {
                 };
                 (method, Some(p))
             }
+            Self::RepoGithubLogin { repo, binding } => (
+                "repo.update",
+                Some(serde_json::json!({"repo":repo,"updates":{"ghAccount":binding}})),
+            ),
             Self::GithubBindableAccounts {
                 repo,
                 refresh_capability,
