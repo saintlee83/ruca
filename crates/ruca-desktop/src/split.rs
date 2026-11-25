@@ -30,6 +30,17 @@ impl<T> Split<T> {
         }
     }
 
+    pub fn leaves_mut(&mut self) -> Vec<&mut T> {
+        match self {
+            Self::Leaf(leaf) => vec![leaf],
+            Self::Branch { first, second, .. } => {
+                let mut leaves = first.leaves_mut();
+                leaves.extend(second.leaves_mut());
+                leaves
+            }
+        }
+    }
+
     /// The same tree over another kind of leaf.
     pub fn map<U>(&self, leaf: &impl Fn(&T) -> U) -> Split<U> {
         match self {
@@ -152,6 +163,14 @@ impl Split<Terminal> {
     pub fn focused(&self) -> Uuid {
         let leaves = self.leaves();
         leaves.iter().find(|t| t.focused).unwrap_or(&leaves[0]).id()
+    }
+
+    /// Moves the keyboard to the next or the previous pane, wrapping at the ends.
+    pub fn focus_step(&mut self, forward: bool) {
+        let mut panes = self.leaves_mut();
+        let count = panes.len();
+        let current = panes.iter().position(|t| t.focused).unwrap_or(0);
+        panes[(current + if forward { 1 } else { count - 1 }) % count].grab_focus();
     }
 
     pub fn show(&mut self, ui: &mut Ui) -> Option<(Uuid, Action)> {

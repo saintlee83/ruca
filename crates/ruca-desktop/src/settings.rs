@@ -1,0 +1,94 @@
+//! The settings tab.
+
+use crate::Desktop;
+use crate::controls;
+use crate::theme;
+use crate::updates::Updates;
+use eframe::egui::{self, Frame, RichText, Ui};
+
+fn section(ui: &mut Ui, title: &str) {
+    ui.add_space(16.0);
+    ui.label(RichText::new(title).size(15.0));
+    ui.add_space(2.0);
+}
+
+impl Desktop {
+    pub(crate) fn settings_page(&mut self, ui: &mut Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("settings")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                Frame::new().inner_margin(24).show(ui, |ui| {
+                    controls::column(ui, 720.0, |ui| {
+                        ui.heading("Settings");
+                        self.appearance_settings(ui);
+                        if Updates::configured() {
+                            section(ui, "Updates");
+                            if ui.button("Check for updates…").clicked() {
+                                self.updates.open(ui.ctx());
+                            }
+                        }
+                    });
+                });
+            });
+    }
+
+    fn appearance_settings(&mut self, ui: &mut Ui) {
+        section(ui, "Appearance");
+        let selected = self.appearance.as_ref().and_then(|a| a.selected.clone());
+        let themes: Vec<(String, String)> = self
+            .appearance
+            .iter()
+            .flat_map(|a| &a.packs)
+            .flat_map(|(pack, data)| {
+                data.themes
+                    .iter()
+                    .map(move |(id, theme)| (format!("{pack}/{id}"), theme.title.clone()))
+            })
+            .collect();
+        let current = themes
+            .iter()
+            .find(|(key, _)| Some(key) == selected.as_ref())
+            .map_or("System default", |(_, title)| title.as_str());
+        let mut selection = None;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Theme").size(14.0));
+            egui::ComboBox::from_id_salt("theme")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(selected.is_none(), "System default")
+                        .clicked()
+                    {
+                        selection = Some(None);
+                    }
+                    for (key, title) in &themes {
+                        if ui
+                            .selectable_label(selected.as_ref() == Some(key), title)
+                            .clicked()
+                        {
+                            selection = Some(Some(key.clone()));
+                        }
+                    }
+                });
+        });
+        if let Some(choice) = selection {
+            match self.store.select_theme(choice.as_deref()) {
+                Ok(data) => {
+                    theme::apply(ui.ctx(), data.selected_theme());
+                    self.appearance = Some(data);
+                }
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        if ui.button("Install theme pack…").clicked()
+            && let Some(dir) = rfd::FileDialog::new().pick_folder()
+        {
+            match self.store.install_theme_pack(&dir) {
+                // Cleared so the next frame reads the catalog with the new pack.
+                Ok(_) => self.appearance = None,
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+    }
+}

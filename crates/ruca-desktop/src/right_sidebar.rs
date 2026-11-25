@@ -113,7 +113,7 @@ impl Desktop {
                                     .benches
                                     .entry(path.clone())
                                     .or_default()
-                                    .show(|t| matches!(t, Tab::Changes), Tab::Changes),
+                                    .reveal(Tab::Changes),
                                 Some(Activation::File(file)) => {
                                     self.next = Some(Navigation::File(file));
                                 }

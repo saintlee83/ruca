@@ -37,6 +37,7 @@ pub enum SavedTab {
     Chat,
     Browser,
     Changes,
+    Settings,
     File(String),
 }
 

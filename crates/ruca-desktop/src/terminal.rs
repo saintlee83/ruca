@@ -42,6 +42,10 @@ impl Terminal {
     pub(super) fn stop(&self) -> io::Result<()> {
         self.session.session.stop()
     }
+    /// Takes the keyboard the next time the terminal is shown.
+    pub fn grab_focus(&mut self) {
+        self.focus = true;
+    }
     pub fn id(&self) -> ruca_sessions::Uuid {
         self.session.session.id()
     }

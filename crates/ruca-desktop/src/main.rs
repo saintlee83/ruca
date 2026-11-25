@@ -14,6 +14,7 @@ mod pulls;
 mod remote;
 mod review;
 mod right_sidebar;
+mod settings;
 mod shortcuts;
 mod sidebar;
 mod split;
@@ -363,6 +364,7 @@ impl Desktop {
                 SavedTab::Chat => list.push(Tab::Chat),
                 SavedTab::Browser => list.push(Tab::Browser),
                 SavedTab::Changes => list.push(Tab::Changes),
+                SavedTab::Settings => list.push(Tab::Settings),
             }
         }
         for id in running {
@@ -370,21 +372,20 @@ impl Desktop {
                 self.sessions.open(id)?,
             )?)));
         }
-        if first_visit && list.is_empty() {
-            list.push(Tab::NewSession);
+        // A workspace seen for the first time opens with the page that starts a session and
+        // its tools; after that the strip is whatever the user left.
+        if first_visit {
+            if list.is_empty() {
+                list.push(Tab::NewSession);
+            }
+            list.extend([Tab::Chat, Tab::Browser]);
+            if self.is_git() {
+                list.push(Tab::Changes);
+            }
         }
-        if !list.iter().any(|t| matches!(t, Tab::Chat)) {
-            list.push(Tab::Chat);
-        }
-        if !list.iter().any(|t| matches!(t, Tab::Browser)) {
-            list.push(Tab::Browser);
-        }
-        if self.is_git() && !list.iter().any(|t| matches!(t, Tab::Changes)) {
-            list.push(Tab::Changes);
-        }
-        let front = front.min(list.len() - 1);
+        let front = front.min(list.len().saturating_sub(1));
         self.benches
-            .insert(workspace.to_owned(), tabs::Tabs { list, front });
+            .insert(workspace.to_owned(), tabs::Tabs::new(list, front));
         Ok(())
     }
 
@@ -410,6 +411,7 @@ impl Desktop {
                     Tab::Chat => Some(SavedTab::Chat),
                     Tab::Browser => Some(SavedTab::Browser),
                     Tab::Changes => Some(SavedTab::Changes),
+                    Tab::Settings => Some(SavedTab::Settings),
                     Tab::File(path) => path.to_str().map(|p| SavedTab::File(p.to_owned())),
                 });
             }
@@ -713,6 +715,34 @@ mod tests {
         let mut harness = window(root.path())?;
         assert!(matches!(harness.state().front_tab(), Some(Tab::NewSession)));
 
+        // Dragging a tab onto another moves it there and leaves the front tab in front.
+        let (from, to) = (
+            harness.get_by_label("Chat").rect().center(),
+            harness.get_by_label("Browser").rect().center(),
+        );
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for event in [
+            egui::Event::PointerMoved(from),
+            button(from, true),
+            egui::Event::PointerMoved(to),
+            button(to, false),
+        ] {
+            harness.input_mut().events.push(event);
+            harness.run_steps(2);
+        }
+        let app = harness.state();
+        let tabs = &app.benches[app.workspace.as_ref().unwrap()];
+        assert!(matches!(
+            tabs.list[..],
+            [Tab::NewSession, Tab::Browser, Tab::Chat]
+        ));
+        assert!(matches!(app.front_tab(), Some(Tab::NewSession)));
+
         harness.get_by_label("notes").click();
         harness.run_steps(3);
         let app = harness.state();
@@ -723,8 +753,32 @@ mod tests {
         harness.run_steps(3);
         let app = harness.state();
         assert!(app.explorer.as_ref().unwrap().documents.is_empty());
-        // The last tab of the strip closes onto its left neighbor.
-        assert!(matches!(app.front_tab(), Some(Tab::Browser)));
+        // A closed tab returns to the tab used before it, and comes back on request.
+        assert!(matches!(app.front_tab(), Some(Tab::NewSession)));
+        harness.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::T,
+        );
+        harness.run_steps(3);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::File(_))));
+        harness.get_by_label("Close notes").click();
+        harness.run_steps(3);
+
+        // The plus menu opens a workspace tool; the tab menu closes everything else.
+        harness.get_by_label("Close Chat").click();
+        harness.run_steps(2);
+        harness.get_by_label("New tab").click();
+        harness.run_steps(2);
+        harness.get_by_label("Chat").click();
+        harness.run_steps(2);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Chat)));
+        harness.get_by_label("Chat").click_secondary();
+        harness.run_steps(2);
+        harness.get_by_label("Close others").click();
+        harness.run_steps(2);
+        let app = harness.state();
+        let tabs = &app.benches[app.workspace.as_ref().unwrap()];
+        assert!(matches!(tabs.list[..], [Tab::Chat]));
 
         // A second window on the same profile opens with the strip the first one left.
         harness.get_by_label("notes").click();

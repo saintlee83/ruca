@@ -16,6 +16,7 @@ pub enum Tab {
     Chat,
     Browser,
     Changes,
+    Settings,
     /// A document of the explorer, by its path in the workspace.
     File(PathBuf),
 }
@@ -24,33 +25,77 @@ impl Tab {
     pub fn has_session(&self, id: Uuid) -> bool {
         matches!(self, Tab::Terminal(split) if split.leaves().iter().any(|t| t.id() == id))
     }
+
+    /// The same tab for the strip's purposes: the same file, or the same one-of-a-kind tab.
+    /// Terminal tabs are never the same.
+    fn same(&self, other: &Tab) -> bool {
+        match (self, other) {
+            (Tab::Terminal(_), _) => false,
+            (Tab::File(a), Tab::File(b)) => a == b,
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Tabs {
     pub list: Vec<Tab>,
     pub front: usize,
+    /// The tab that was in front before this one: the way back.
+    previous: Option<usize>,
+    /// Closed tabs that can come back, the latest last. A terminal tab cannot: its sessions ended.
+    pub closed: Vec<Tab>,
 }
 
 impl Tabs {
+    pub fn new(list: Vec<Tab>, front: usize) -> Self {
+        Self {
+            list,
+            front,
+            ..Default::default()
+        }
+    }
+
     pub fn front(&self) -> Option<&Tab> {
         self.list.get(self.front)
     }
 
-    /// Brings the first tab `is` matches to the front, adding `new` at the end when none does.
-    pub fn show(&mut self, is: impl Fn(&Tab) -> bool, new: Tab) {
-        self.front = self.list.iter().position(is).unwrap_or_else(|| {
-            self.list.push(new);
-            self.list.len() - 1
-        });
+    /// Brings a tab to the front and remembers the one it replaces.
+    pub fn focus(&mut self, index: usize) {
+        if index != self.front && index < self.list.len() {
+            self.previous = Some(self.front);
+            self.front = index;
+        }
     }
 
-    /// Removes a tab. The tab in front stays in front; when it is the one removed, its right
-    /// neighbor takes over, or the left one at the end of the strip.
+    /// Brings the tab that is the same as `tab` to the front, adding `tab` at the end when
+    /// there is none.
+    pub fn reveal(&mut self, tab: Tab) {
+        let index = self
+            .list
+            .iter()
+            .position(|open| open.same(&tab))
+            .unwrap_or_else(|| {
+                self.list.push(tab);
+                self.list.len() - 1
+            });
+        self.focus(index);
+    }
+
+    /// Removes a tab. A tab behind the front leaves the front alone. Closing the front tab
+    /// returns to the tab used before it, or else to its right neighbor, or the left one at
+    /// the end of the strip.
     pub fn close(&mut self, index: usize) -> Tab {
         let closed = self.list.remove(index);
-        if index < self.front || self.front == self.list.len() {
-            self.front = self.front.saturating_sub(1);
+        let shift = |i: usize| if i > index { i - 1 } else { i };
+        let previous = self.previous.take().filter(|p| *p != index).map(shift);
+        if index == self.front {
+            self.front = previous
+                .unwrap_or(index)
+                .min(self.list.len().saturating_sub(1));
+        } else {
+            self.front = shift(self.front);
+            self.previous = previous;
         }
         closed
     }
@@ -64,19 +109,54 @@ impl Tabs {
         }
     }
 
+    /// Moves to the next or the previous tab, wrapping at the ends.
+    pub fn step(&mut self, forward: bool) {
+        let count = self.list.len();
+        if count > 1 {
+            self.focus((self.front + if forward { 1 } else { count - 1 }) % count);
+        }
+    }
+
+    /// Returns to the tab used before this one; twice in a row comes back.
+    pub fn recent(&mut self) {
+        if let Some(previous) = self.previous {
+            self.focus(previous);
+        }
+    }
+
+    /// Moves the tab at `from` to position `to`; the front tab stays the front tab.
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.list.len() || to >= self.list.len() {
+            return;
+        }
+        let tab = self.list.remove(from);
+        self.list.insert(to, tab);
+        // Where the tab that was at `index` sits after the move.
+        let moved = |index: usize| match index {
+            i if i == from => to,
+            i if from < i && i <= to => i - 1,
+            i if to <= i && i < from => i + 1,
+            i => i,
+        };
+        let front = moved(self.front);
+        self.previous = self.previous.map(moved);
+        self.front = front;
+    }
+
     /// Adds a terminal tab in front. It takes the place of the new session page when one is open.
     pub fn open_terminal(&mut self, terminal: Terminal) {
         let tab = Tab::Terminal(Split::Leaf(terminal));
-        match self.list.iter().position(|t| matches!(t, Tab::NewSession)) {
+        let index = match self.list.iter().position(|t| matches!(t, Tab::NewSession)) {
             Some(page) => {
                 self.list[page] = tab;
-                self.front = page;
+                page
             }
             None => {
                 self.list.push(tab);
-                self.front = self.list.len() - 1;
+                self.list.len() - 1
             }
-        }
+        };
+        self.focus(index);
     }
 
     pub fn terminals(&self) -> impl Iterator<Item = &Split<Terminal>> {
@@ -91,67 +171,78 @@ impl Tabs {
 mod tests {
     use super::*;
 
-    fn names(tabs: &Tabs) -> (Vec<String>, usize) {
-        let names = tabs
+    fn strip(tabs: &Tabs) -> String {
+        let names: Vec<String> = tabs
             .list
             .iter()
-            .map(|tab| match tab {
-                Tab::File(path) => path.display().to_string(),
-                Tab::Chat => "chat".into(),
-                Tab::Browser => "browser".into(),
-                _ => "other".into(),
+            .enumerate()
+            .map(|(i, tab)| {
+                let name = match tab {
+                    Tab::File(path) => path.display().to_string(),
+                    Tab::Chat => "chat".into(),
+                    Tab::Browser => "browser".into(),
+                    _ => "other".into(),
+                };
+                if i == tabs.front {
+                    format!("[{name}]")
+                } else {
+                    name
+                }
             })
             .collect();
-        (names, tabs.front)
+        names.join(" ")
+    }
+
+    fn file(name: &str) -> Tab {
+        Tab::File(name.into())
     }
 
     #[test]
     fn closing_tabs_keeps_the_front_tab_or_moves_to_a_neighbor() {
-        let file = |name: &str| Tab::File(name.into());
-        let mut tabs = Tabs {
-            list: vec![Tab::Chat, file("a"), file("b"), Tab::Browser],
-            front: 2,
-        };
-        // Showing an open tab moves the front; showing a missing one appends it.
-        tabs.show(
-            |t| matches!(t, Tab::File(p) if p.as_os_str() == "a"),
-            file("a"),
-        );
-        assert_eq!(names(&tabs).1, 1);
-        tabs.show(
-            |t| matches!(t, Tab::File(p) if p.as_os_str() == "c"),
-            file("c"),
-        );
-        assert_eq!(
-            names(&tabs),
-            (
-                ["chat", "a", "b", "browser", "c"]
-                    .map(String::from)
-                    .to_vec(),
-                4
-            )
-        );
+        let mut tabs = Tabs::new(vec![Tab::Chat, file("a"), file("b"), Tab::Browser], 2);
+        // Revealing an open tab moves the front; revealing a missing one appends it.
+        tabs.reveal(file("a"));
+        assert_eq!(strip(&tabs), "chat [a] b browser");
+        tabs.reveal(file("c"));
+        assert_eq!(strip(&tabs), "chat a b browser [c]");
 
-        // The last tab closes onto its left neighbor.
+        // The front tab closes onto the tab used before it.
         tabs.close(4);
-        assert_eq!(names(&tabs).1, 3);
+        assert_eq!(strip(&tabs), "chat [a] b browser");
+        // With no tab used before, the last tab closes onto its left neighbor.
+        tabs.focus(3);
+        tabs.close(1);
+        assert_eq!(strip(&tabs), "chat b [browser]");
+        tabs.close(2);
+        assert_eq!(strip(&tabs), "chat [b]");
         // A tab left of the front closes without changing which tab is in front.
         tabs.close(0);
-        assert_eq!(
-            names(&tabs),
-            (["a", "b", "browser"].map(String::from).to_vec(), 2)
-        );
-        // The front tab in the middle hands over to its right neighbor.
-        tabs.front = 1;
-        tabs.close(1);
-        assert_eq!(
-            names(&tabs),
-            (["a", "browser"].map(String::from).to_vec(), 1)
-        );
-
+        assert_eq!(strip(&tabs), "[b]");
         tabs.retain(|t| !matches!(t, Tab::File(_)));
-        assert_eq!(names(&tabs), (["browser"].map(String::from).to_vec(), 0));
-        tabs.close(0);
-        assert_eq!(names(&tabs), (vec![], 0));
+        assert_eq!((strip(&tabs), tabs.front), (String::new(), 0));
+    }
+
+    #[test]
+    fn the_strip_steps_goes_back_and_reorders_around_the_front_tab() {
+        let mut tabs = Tabs::new(vec![file("a"), file("b"), file("c"), file("d")], 0);
+        tabs.step(false);
+        assert_eq!(strip(&tabs), "a b c [d]");
+        tabs.step(true);
+        assert_eq!(strip(&tabs), "[a] b c d");
+        // Going back twice returns to where it started.
+        tabs.recent();
+        assert_eq!(strip(&tabs), "a b c [d]");
+        tabs.recent();
+        assert_eq!(strip(&tabs), "[a] b c d");
+
+        // Moving a tab keeps the front tab in front, and the way back still leads to "d".
+        tabs.move_tab(0, 2);
+        assert_eq!(strip(&tabs), "b c [a] d");
+        tabs.move_tab(3, 0);
+        assert_eq!(strip(&tabs), "d b c [a]");
+        tabs.recent();
+        assert_eq!(strip(&tabs), "[d] b c a");
+        tabs.move_tab(1, 9);
+        assert_eq!(strip(&tabs), "[d] b c a");
     }
 }

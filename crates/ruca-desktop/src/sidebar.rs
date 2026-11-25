@@ -3,8 +3,8 @@
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::navigation::Navigation;
+use crate::tabs::Tab;
 use crate::theme::{self, HEADER_HEIGHT, Palette};
-use crate::updates::Updates;
 use crate::{Desktop, Form};
 use eframe::egui::{
     self, Align, Frame, Label, Layout, Margin, Rect, Response, RichText, Sense, Ui, WidgetInfo,
@@ -167,68 +167,15 @@ impl Desktop {
     fn sidebar_toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
             ui.add_space(8.0);
-            let settings = controls::icon_button(ui, Icon::Settings, "Settings");
-            egui::Popup::menu(&settings).show(|ui| self.settings_menu(ui));
-        });
-    }
-
-    fn settings_menu(&mut self, ui: &mut Ui) {
-        ui.set_min_width(200.0);
-        let selected = self.appearance.as_ref().and_then(|a| a.selected.clone());
-        let themes: Vec<(String, String)> = self
-            .appearance
-            .iter()
-            .flat_map(|a| &a.packs)
-            .flat_map(|(pack, data)| {
-                data.themes
-                    .iter()
-                    .map(move |(id, theme)| (format!("{pack}/{id}"), theme.title.clone()))
-            })
-            .collect();
-        let mut selection = None;
-        ui.menu_button("Theme", |ui| {
-            if ui
-                .selectable_label(selected.is_none(), "System default")
-                .clicked()
+            if controls::icon_button(ui, Icon::Settings, "Settings").clicked()
+                && let Some(workspace) = &self.workspace
             {
-                selection = Some(None);
-            }
-            for (key, title) in &themes {
-                if ui
-                    .selectable_label(selected.as_ref() == Some(key), title)
-                    .clicked()
-                {
-                    selection = Some(Some(key.clone()));
-                }
+                self.benches
+                    .entry(workspace.clone())
+                    .or_default()
+                    .reveal(Tab::Settings);
             }
         });
-        if let Some(choice) = selection {
-            match self.store.select_theme(choice.as_deref()) {
-                Ok(data) => {
-                    theme::apply(ui.ctx(), data.selected_theme());
-                    self.appearance = Some(data);
-                }
-                Err(e) => self.error = Some(e.to_string()),
-            }
-            ui.close();
-        }
-        if ui.button("Install theme pack…").clicked() {
-            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                match self.store.install_theme_pack(&dir) {
-                    // Cleared so the next frame reads the catalog with the new pack.
-                    Ok(_) => self.appearance = None,
-                    Err(e) => self.error = Some(e.to_string()),
-                }
-            }
-            ui.close();
-        }
-        if Updates::configured() {
-            ui.separator();
-            if ui.button("Software updates…").clicked() {
-                self.updates.open(ui.ctx());
-                ui.close();
-            }
-        }
     }
 
     fn sidebar_body(&mut self, ui: &mut Ui) {

@@ -1,4 +1,4 @@
-use super::{Desktop, Project, controls, egui};
+use super::{Desktop, Project, Tab, controls, egui};
 use std::path::PathBuf;
 
 pub enum Navigation {
@@ -114,7 +114,13 @@ impl Desktop {
             }
             Navigation::CloseTab => {
                 if let Some(e) = &mut self.explorer {
+                    let closed = e.documents.get(e.active).map(|d| d.path.clone());
                     e.close_active();
+                    if let (Some(path), Some(workspace)) = (closed, &self.workspace)
+                        && let Some(tabs) = self.benches.get_mut(workspace)
+                    {
+                        tabs.closed.push(Tab::File(path));
+                    }
                 }
             }
             Navigation::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),

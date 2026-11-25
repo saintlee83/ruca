@@ -6,20 +6,46 @@ use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 pub enum Command {
     /// `tab.newTerminal`
     NewTerminal,
+    /// `tab.newBrowser`
+    NewBrowser,
     /// `tab.close`, which closes the pane in focus first
     CloseTab,
+    /// `tab.closeAll`
+    CloseAllTabs,
+    /// `tab.reopenClosed`
+    ReopenClosedTab,
+    /// `tab.nextAllTypes`
+    NextTab,
+    /// `tab.previousAllTypes`
+    PreviousTab,
+    /// `tab.previousRecent`
+    RecentTab,
+    /// `tab.selectByIndex`, counted from one
+    SelectTab(usize),
     /// `terminal.splitRight`
     SplitRight,
     /// `terminal.splitDown`
     SplitDown,
+    /// `terminal.focusNextPane`
+    NextPane,
+    /// `terminal.focusPreviousPane`
+    PreviousPane,
+    /// `sidebar.left.toggle`
+    ToggleSidebar,
+    /// `sidebar.right.toggle`
+    ToggleRightSidebar,
+    /// `sidebar.explorer.toggle`
+    Explorer,
+    /// `sidebar.sourceControl.toggle`
+    SourceControl,
 }
 
 /// The binding of each command on this platform. A pattern without Shift or Alt also matches
 /// when they are held, so a binding must come before any broader one on the same key.
-fn bindings() -> [(Command, Modifiers, Key); 4] {
+fn bindings() -> Vec<(Command, Modifiers, Key)> {
     let mac = cfg!(target_os = "macos");
     let (command, shift, alt) = (Modifiers::COMMAND, Modifiers::SHIFT, Modifiers::ALT);
-    [
+    let mut bindings = vec![
         // Ctrl+D is end-of-input in a shell, so the other platforms add Shift.
         (
             Command::SplitDown,
@@ -31,9 +57,37 @@ fn bindings() -> [(Command, Modifiers, Key); 4] {
             if mac { command } else { command | shift },
             Key::D,
         ),
+        (Command::ReopenClosedTab, command | shift, Key::T),
         (Command::NewTerminal, command, Key::T),
+        (Command::CloseAllTabs, command | alt, Key::W),
         (Command::CloseTab, command, Key::W),
-    ]
+        (Command::NextTab, command | shift, Key::CloseBracket),
+        (Command::PreviousTab, command | shift, Key::OpenBracket),
+        (Command::NextPane, command, Key::CloseBracket),
+        (Command::PreviousPane, command, Key::OpenBracket),
+        (Command::RecentTab, Modifiers::CTRL, Key::Tab),
+        (Command::NewBrowser, command | shift, Key::B),
+        (Command::ToggleSidebar, command, Key::B),
+        (Command::ToggleRightSidebar, command, Key::L),
+        (Command::Explorer, command | shift, Key::E),
+        (Command::SourceControl, command | shift, Key::G),
+    ];
+    let digits = [
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+        Key::Num9,
+    ];
+    for (index, key) in digits.into_iter().enumerate() {
+        let modifiers = if mac { Modifiers::CTRL } else { alt };
+        bindings.push((Command::SelectTab(index + 1), modifiers, key));
+    }
+    bindings
 }
 
 /// The command whose keys were pressed this frame. The key press is consumed, so the widget

@@ -82,6 +82,22 @@ impl Explorer {
         }
     }
 
+    /// Closes the document at `path` unless it has unsaved edits. Reports whether it closed.
+    pub fn close_saved(&mut self, path: &Path) -> bool {
+        let Some(index) = self
+            .documents
+            .iter()
+            .position(|d| d.path == path && !d.dirty())
+        else {
+            return false;
+        };
+        self.documents.remove(index);
+        if index < self.active || self.active == self.documents.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        true
+    }
+
     pub fn reload(&mut self) -> io::Result<()> {
         if let Some(doc) = self.documents.get_mut(self.active) {
             *doc = Document::open(&self.root, doc.path.clone())?;
