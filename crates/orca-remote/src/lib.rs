@@ -880,6 +880,10 @@ pub enum RuntimeRequest {
         limit: Option<u16>,
         preview: bool,
     },
+    TerminalResolveActive {
+        worktree: Option<String>,
+        require_unambiguous: bool,
+    },
     TerminalRestore {
         worktree: String,
         source: uuid::Uuid,
@@ -2372,6 +2376,19 @@ impl RuntimeRequest {
                     p["limit"] = n.into()
                 }
                 ("terminal.list", Some(p))
+            }
+            Self::TerminalResolveActive {
+                worktree,
+                require_unambiguous,
+            } => {
+                let mut p = serde_json::json!({});
+                if let Some(w) = worktree {
+                    p["worktree"] = w.into();
+                }
+                if require_unambiguous {
+                    p["requireUnambiguous"] = true.into();
+                }
+                ("terminal.resolveActive", Some(p))
             }
             Self::TerminalRestore { worktree, source } => (
                 "terminal.create",

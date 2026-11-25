@@ -1,0 +1,135 @@
+use super::{peer::Peer, *};
+use orca_sessions::{Session, Store as Sessions};
+use serde_json::json;
+
+struct Running(Session);
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.stop();
+    }
+}
+#[tokio::test]
+async fn active_terminal_selects_only_live_registered_interactive_sessions() -> Result<()> {
+    let temp = tempdir()?;
+    let root = temp.path().join("selected");
+    let hidden = temp.path().join("private");
+    let home = temp.path().join("profile");
+    for path in [&root, &hidden, &home] {
+        fs::create_dir(path)?;
+    }
+    let catalog = Store::new(home.clone());
+    for path in [&root, &hidden] {
+        catalog.add_as(path, ProjectKind::Folder)?;
+    }
+    let sessions = Sessions::at(&home)?;
+    let worker = std::env::current_exe()?;
+    let start_pty = |cwd: &Path| -> Result<Running> {
+        Ok(Running(sessions.start(
+            cwd,
+            &[
+                "/bin/sh".into(),
+                "-c".into(),
+                "test -t 0 && exec sleep 90".into(),
+            ],
+            &worker,
+        )?))
+    };
+    let link = home.join("link");
+    let invite = home.join("mobile");
+    let host = start(
+        &home,
+        "127.0.0.1:0",
+        &link,
+        Some(&invite),
+        false,
+        &[("--share-terminals", &root), ("--control-terminals", &root)],
+    )?;
+    let mut peer = Peer::open(&link).await?;
+    let strict = json!({"worktree":root,"requireUnambiguous":true});
+    let method = "terminal.resolveActive";
+    let _private = start_pty(&hidden)?;
+    assert_eq!(
+        peer.call(method, json!({})).await?["error"]["code"],
+        "no_active_terminal"
+    );
+    assert_eq!(
+        peer.call(method, json!({"worktree":hidden})).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(method, json!({"requireUnambiguous":"true"}))
+            .await?["error"]["code"],
+        "invalid_params"
+    );
+    let mobile_offer =
+        orca_transport::offer::ParsedOffer::read_for(fs::File::open(invite)?, "mobile")?;
+    let mut mobile = Peer::authenticate(mobile_offer, false).await?;
+    assert_eq!(
+        mobile.call(method, strict.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let first = start_pty(&root)?;
+    assert_eq!(
+        peer.call(method, strict.clone()).await?["result"],
+        json!({"handle":first.0.id()})
+    );
+    let second = start_pty(&root)?;
+    assert_eq!(
+        peer.call(method, json!({})).await?["result"],
+        json!({"handle":second.0.id()})
+    );
+    assert_eq!(
+        peer.call(method, strict.clone()).await?["error"]["code"],
+        "no_active_terminal"
+    );
+    // An older live folder worker has a physical ID but cannot attest its registration.
+    let db = rusqlite::Connection::open(
+        home.join("sessions")
+            .join(second.0.id().to_string())
+            .join("session.sqlite3"),
+    )?;
+    db.execute_batch("DROP TABLE terminal_registration")?;
+    assert_eq!(
+        peer.call(method, json!({})).await?["result"],
+        json!({"handle":first.0.id()})
+    );
+    assert_eq!(
+        peer.call(method, strict.clone()).await?["error"]["code"],
+        "no_active_terminal"
+    );
+    second.0.stop()?;
+    second
+        .0
+        .wait_stopped(Instant::now() + Duration::from_secs(5))?;
+    assert_eq!(
+        peer.call(method, strict.clone()).await?["result"],
+        json!({"handle":first.0.id()})
+    );
+    catalog.remove(&root)?;
+    catalog.add_as(&root, ProjectKind::Folder)?;
+    assert_eq!(
+        peer.call(method, strict.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    drop(host);
+    fs::remove_file(&link)?;
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &link,
+        None,
+        false,
+        &[("--share-terminals", &root)],
+    )?;
+    let mut peer = Peer::open(&link).await?;
+    assert_eq!(
+        peer.call(method, strict.clone()).await?["error"]["code"],
+        "no_active_terminal"
+    );
+    let fresh = start_pty(&root)?;
+    assert_eq!(
+        peer.call(method, strict).await?["result"],
+        json!({"handle":fresh.0.id()})
+    );
+    Ok(())
+}

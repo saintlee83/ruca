@@ -36,7 +36,7 @@ impl Session {
         }
         Ok(())
     }
-    fn activity_binding(&self, dir: &File) -> io::Result<Option<(bool, Option<u64>)>> {
+    pub(super) fn activity_binding(&self, dir: &File) -> io::Result<Option<(bool, Option<u64>)>> {
         let present: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_activity')", [], |r|r.get(0)).map_err(db_err)?;
         if !present {
             return Ok((self.launch_directory_matches(dir)? == Some(true)).then_some((true, None)));

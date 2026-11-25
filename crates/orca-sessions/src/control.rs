@@ -94,17 +94,14 @@ pub fn caller_terminal_parent<'a>(
         return None;
     }
     let parent = store.published_caller_parent(path).ok()??;
-    let matches: bool = session.db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM caller_parent WHERE installation=? AND workspace=? AND instance=?)",
-        params![parent.installation_id,parent.workspace_key,parent.instance_id],
-        |row| row.get(0)
-    ).ok()?;
+    let matches = session.caller_parent_matches(&parent).ok()??;
     matches.then(|| (path.to_owned(), parent))
 }
 
 impl Session {
     pub(super) fn bind_control_workspace(&self, profile: &Path) -> io::Result<()> {
         self.db.execute_batch("CREATE TABLE control_workspace(id BLOB NOT NULL);
+            CREATE TABLE terminal_registration(generation TEXT PRIMARY KEY NOT NULL);
             CREATE TABLE control_pending(input_id INTEGER PRIMARY KEY,request TEXT NOT NULL UNIQUE,rows INTEGER,cols INTEGER);
             CREATE TABLE control_receipts(request TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result TEXT NOT NULL);
             CREATE TABLE control_fit(id INTEGER PRIMARY KEY CHECK(id=1),client TEXT NOT NULL,rows INTEGER NOT NULL,cols INTEGER NOT NULL);").map_err(db_err)?;
@@ -123,12 +120,18 @@ impl Session {
         // Ordinary terminals can launch outside registrations. A caller handle can attest
         // only an identity already published at launch and still belonging to this actual cwd.
         let store = orca_workspace::Store::new(profile.to_owned());
-        if let Ok(cwd) = orca_workspace::canonical_path(Path::new("."))
-            && let Ok(Some(parent)) = store.published_caller_parent(&cwd)
-            && open_directory(&cwd)
-                .and_then(|f| file_id(&f))
-                .is_ok_and(|current| current == id)
-        {
+        let Ok(cwd) = orca_workspace::canonical_path(Path::new(".")) else {
+            return Ok(());
+        };
+        if open_directory(&cwd).and_then(|f| file_id(&f)).ok().as_ref() != Some(&id) {
+            return Ok(());
+        }
+        if let Ok(Some(epoch)) = store.terminal_registration(&cwd) {
+            self.db
+                .execute("INSERT INTO terminal_registration VALUES(?)", [epoch])
+                .map_err(db_err)?;
+        }
+        if let Ok(Some(parent)) = store.published_caller_parent(&cwd) {
             self.db
                 .execute_batch(
                     "CREATE TABLE caller_parent(installation TEXT, workspace TEXT, instance TEXT)",
@@ -147,6 +150,67 @@ impl Session {
         }
         Ok(())
     }
+    fn caller_parent_matches(
+        &self,
+        parent: &orca_workspace::lineage::CallerParent,
+    ) -> io::Result<Option<bool>> {
+        let stamped: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='caller_parent')",[],|r|r.get(0)).map_err(db_err)?;
+        if !stamped {
+            return Ok(None);
+        }
+        self.db
+            .query_row(
+                "SELECT installation=? AND workspace=? AND instance=? FROM caller_parent",
+                params![
+                    parent.installation_id,
+                    parent.workspace_key,
+                    parent.instance_id
+                ],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)
+    }
+
+    /// None denotes a live worker without enough historical evidence to identify it.
+    pub fn active_terminal_matches(
+        &self,
+        store: &orca_workspace::Store,
+        cwd: &Path,
+        directory: &File,
+        epoch: &str,
+    ) -> io::Result<Option<bool>> {
+        if self
+            .activity_binding(directory)?
+            .is_some_and(|(interactive, _)| !interactive)
+        {
+            return Ok(Some(false));
+        }
+        match self.launch_directory_matches(directory)? {
+            Some(true) => {}
+            other => return Ok(other),
+        }
+        let has_epoch: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='terminal_registration')",[],|r|r.get(0)).map_err(db_err)?;
+        if has_epoch
+            && let Some(matches) = self
+                .db
+                .query_row(
+                    "SELECT generation=? FROM terminal_registration",
+                    [epoch],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(db_err)?
+        {
+            return Ok(Some(matches));
+        }
+        // Older Git terminals may already have attested their exact checkout incarnation.
+        match store.published_caller_parent(cwd)? {
+            Some(parent) => self.caller_parent_matches(&parent),
+            None => Ok(None),
+        }
+    }
+
     pub fn launch_directory_matches(&self, directory: &File) -> io::Result<Option<bool>> {
         let bound:bool=self.db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='control_workspace' AND type='table')",[],|r|r.get(0)).map_err(db_err)?;
         if !bound {

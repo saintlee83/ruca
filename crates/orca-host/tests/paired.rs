@@ -1433,6 +1433,10 @@ mod user_webhooks;
 mod worktree_metadata;
 
 #[cfg(unix)]
+#[path = "paired/active_terminal.rs"]
+mod active_terminal;
+
+#[cfg(unix)]
 #[path = "paired/approved_terminal.rs"]
 mod approved_terminal;
 #[cfg(unix)]

@@ -768,6 +768,7 @@ struct Host {
     transfer_protected: Vec<same_file::Handle>,
     create_protected: Vec<same_file::Handle>,
     terminals: shares::Shares,
+    active_terminals: terminals::active::Grants,
     worktree_ps: worktree_ps::Grants,
     terminal_controls: shares::Shares,
     terminal_stops: shares::Shares,
@@ -2568,6 +2569,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .ok_or(shares::DENIED)?
                         .create(&worker.store, &worker.id, &params);
                 }
+                if method == "terminal.resolveActive" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.active_terminals.resolve(
+                        &worker.store,
+                        [&worker.terminals, &worker.terminal_controls],
+                        &params,
+                    );
+                }
                 if method == "terminal.stopExact" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3743,6 +3754,8 @@ async fn serve_host(
     let worktree_ps = worktree_ps::Grants::open(&store, &args.share_worktree_ps, credentials)?;
     let terminals = shares::Shares::open(&store, &args.share_terminals)?;
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
+    let active_terminals =
+        terminals::active::Grants::open(&store, [&terminals, &terminal_controls])?;
     let terminal_start = terminals::launch::Grant::open(
         &store,
         args.start_terminal,
@@ -3943,6 +3956,7 @@ async fn serve_host(
         transfer_protected,
         create_protected,
         terminals,
+        active_terminals,
         worktree_ps,
         terminal_controls,
         terminal_stops,

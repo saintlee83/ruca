@@ -1373,6 +1373,14 @@ enum Action {
         #[arg(long, value_parser = clap::value_parser!(u64).range(..=i64::MAX as u64))]
         after_byte: Option<u64>,
     },
+    /// Return the first live interactive PTY among the selected terminal shares.
+    TerminalResolveActive {
+        #[arg(long)]
+        worktree: Option<String>,
+        /// Require exactly one identifiable live interactive terminal.
+        #[arg(long)]
+        require_unambiguous: bool,
+    },
     /// Retry the operator-selected, previously approved provider resume terminal.
     TerminalRestore {
         worktree: String,
@@ -3161,6 +3169,13 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             limit,
             preview,
+        },
+        Action::TerminalResolveActive {
+            worktree,
+            require_unambiguous,
+        } => RuntimeRequest::TerminalResolveActive {
+            worktree,
+            require_unambiguous,
         },
         Action::TerminalRestore { worktree, source } => {
             RuntimeRequest::TerminalRestore { worktree, source }

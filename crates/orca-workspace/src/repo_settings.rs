@@ -219,6 +219,40 @@ impl Store {
             .unwrap_or_default())
     }
 
+    /// Stamp a locally launched interactive terminal only at an exact, active registered root.
+    pub fn terminal_registration(&self, cwd: &Path) -> io::Result<Option<String>> {
+        let projects = self.list()?;
+        if projects.is_empty() {
+            return Ok(None);
+        }
+        let root = if projects.iter().any(|p| p.path == cwd) {
+            cwd.to_owned()
+        } else if projects.iter().any(|p| p.kind == ProjectKind::Git)
+            && cwd
+                .join(".git")
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file())
+        {
+            git::primary_root(cwd.to_owned())?
+        } else {
+            return Ok(None);
+        };
+        let Some(project) = projects.iter().find(|p| p.path == root) else {
+            return Ok(None);
+        };
+        if !self
+            .workspaces(project, false)?
+            .iter()
+            .any(|w| w.path == cwd)
+        {
+            return Ok(None);
+        }
+        if let Some(id) = self.repo_settings_registration(project)? {
+            return Ok(Some(id));
+        }
+        self.grant_repo_settings(project).map(Some)
+    }
+
     /// Bind a host grant to this registration; removing the project also removes this marker.
     pub fn grant_repo_settings(&self, project: &Project) -> io::Result<String> {
         self.change_catalog(|c| {
