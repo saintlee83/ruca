@@ -1079,7 +1079,7 @@ enum Action {
         #[command(flatten)]
         cell: orca_remote::GithubProjectCell,
         /// Typed field value, e.g. '{"kind":"text","text":"Ready"}'.
-        #[arg(long)]
+        #[arg(long, value_parser=|s: &str| serde_json::from_str::<serde_json::Value>(s))]
         value: serde_json::Value,
     },
     /// Clear one existing item field in a separately approved GitHub Project.
@@ -3959,6 +3959,31 @@ fn read_text_input(path: &std::path::Path, pairing_stdin: bool, max: u64) -> Res
 #[cfg(test)]
 mod port_arguments {
     use super::*;
+    #[test]
+    fn project_field_json_is_a_typed_object_on_the_wire() {
+        let args = [
+            "ruca-remote",
+            "github-project-update-item-field",
+            "--project-id",
+            "P",
+            "--item-id",
+            "I",
+            "--field-id",
+            "F",
+            "--value",
+        ];
+        let cli = Cli::try_parse_from(
+            args.into_iter()
+                .chain([r#"{"kind":"number","number":2.5}"#]),
+        )
+        .unwrap();
+        let Action::GithubProjectUpdateItemField { value, .. } = cli.query else {
+            panic!("expected project field edit")
+        };
+        assert_eq!(value, serde_json::json!({"kind":"number","number":2.5}));
+        assert!(Cli::try_parse_from(args.into_iter().chain(["{broken"])).is_err());
+    }
+
     #[test]
     fn workspace_ports_accepts_a_catalog_id_starting_with_a_dash() {
         let cli =
