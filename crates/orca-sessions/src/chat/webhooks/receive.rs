@@ -11,6 +11,16 @@ pub enum Admission {
     OverBudget,
 }
 
+struct CallInput<'a> {
+    hook: &'a str,
+    event_key: String,
+    body: &'a [u8],
+    signing_key: Option<&'a [u8]>,
+}
+pub fn valid_operation(id: &str) -> bool {
+    !id.trim().is_empty() && id.encode_utf16().count() <= 128 && !id.chars().any(char::is_control)
+}
+
 impl Chats {
     pub fn receive_webhook(
         &self,
@@ -100,15 +110,87 @@ impl Chats {
                 state: "duplicate".into(),
             });
         }
+        let result = self.new_call(
+            &tx,
+            &binding,
+            CallInput {
+                hook,
+                event_key,
+                body,
+                signing_key: Some(secret.as_ref()),
+            },
+        )?;
+        tx.commit().map_err(db_err)?;
+        Ok(result)
+    }
+
+    pub(super) fn sample_webhook(
+        &self,
+        tx: &Transaction<'_>,
+        grant: &WebhookRegistration,
+        operation: &str,
+    ) -> io::Result<Value> {
+        if !valid_operation(operation) {
+            return Err(invalid(
+                "Choose a nonempty single-line sample operation ID of up to 128 characters",
+            ));
+        }
+        let event_key = format!(
+            "sample/{}/{}",
+            grant.hook,
+            fingerprint(operation.as_bytes())
+        );
+        let prior: Option<String> = tx
+            .query_row(
+                "SELECT call_id FROM user_webhook_calls WHERE hook=? AND event_key=?",
+                params![grant.hook, event_key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        if let Some(call) = prior {
+            return Ok(json!({"callId":call}));
+        }
+        let binding = self.event_trigger(grant.automation)?.ok_or_else(missing)?;
+        if !binding.enabled {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "Resume the webhook before starting a sample",
+            ));
+        }
+        match self.new_call(
+            tx,
+            &binding,
+            CallInput {
+                hook: &grant.hook,
+                event_key,
+                body: br#"{"sample":true}"#,
+                signing_key: None,
+            },
+        )? {
+            Admission::Accepted { call, .. } => Ok(json!({"callId":call})),
+            Admission::OverBudget => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Webhook hourly run limit reached",
+            )),
+            _ => Err(invalid("The sample could not be admitted")),
+        }
+    }
+    fn new_call(
+        &self,
+        tx: &Transaction<'_>,
+        binding: &Trigger,
+        input: CallInput<'_>,
+    ) -> io::Result<Admission> {
         let received = now();
-        let (own,total):(u64,u64)=tx.query_row("SELECT COUNT(CASE WHEN hook=?1 THEN 1 END),COUNT(*) FROM user_webhook_calls WHERE received>?2",params![hook,received.saturating_sub(3_600_000)],|r|Ok((r.get(0)?,r.get(1)?))).map_err(db_err)?;
+        let (own,total):(u64,u64)=tx.query_row("SELECT COUNT(CASE WHEN hook=?1 THEN 1 END),COUNT(*) FROM user_webhook_calls WHERE received>?2",params![input.hook,received.saturating_sub(3_600_000)],|r|Ok((r.get(0)?,r.get(1)?))).map_err(db_err)?;
         if own >= 200 || total >= 300 {
             return Ok(Admission::OverBudget);
         }
         let receipt = self.queue_event(
-            &tx,
-            &binding,
-            &event_key,
+            tx,
+            binding,
+            &input.event_key,
             binding.subject.as_deref(),
             None,
             None,
@@ -117,9 +199,15 @@ impl Chats {
             return Ok(Admission::DuplicateConflict);
         }
         let call = public_id("call_", 20);
-        tx.execute("INSERT INTO user_webhook_calls(call_id,hook,event_key,body_hash,received,state,chat) VALUES(?,?,?,?,?,?,?)",params![call,hook,event_key,body_hash,received,receipt.status,receipt.chat]).map_err(db_err)?;
-        self.retain_accepted_call(&tx, hook, &call, received, body, secret.as_ref())?;
-        tx.commit().map_err(db_err)?;
+        tx.execute("INSERT INTO user_webhook_calls(call_id,hook,event_key,body_hash,received,state,chat) VALUES(?,?,?,?,?,?,?)",params![call,input.hook,input.event_key,fingerprint(input.body),received,receipt.status,receipt.chat]).map_err(db_err)?;
+        self.retain_accepted_call(
+            tx,
+            input.hook,
+            &call,
+            received,
+            input.body,
+            input.signing_key,
+        )?;
         Ok(Admission::Accepted {
             call,
             state: receipt.status.into(),

@@ -8,7 +8,7 @@ pub mod inspection;
 mod key;
 mod receive;
 mod sharing;
-pub use receive::Admission;
+pub use receive::{Admission, valid_operation};
 pub use sharing::{SharedAction, WebhookRegistration};
 
 pub(super) fn schema(db: &Transaction<'_>) -> io::Result<()> {
@@ -83,13 +83,15 @@ impl Chats {
                 (SELECT received FROM user_webhook_history WHERE hook=h.id ORDER BY received DESC,serial DESC LIMIT 1),
                 (SELECT state FROM user_webhook_history WHERE hook=h.id ORDER BY received DESC,serial DESC LIMIT 1),
                 (SELECT COUNT(*) FROM bot_event_queue q WHERE q.trigger_id=t.id AND EXISTS
-                    (SELECT 1 FROM user_webhook_calls c WHERE c.hook=h.id AND c.chat=q.chat))
+                    (SELECT 1 FROM user_webhook_calls c WHERE c.hook=h.id AND c.chat=q.chat)),
+                (SELECT event_key NOT LIKE 'sample/%' FROM user_webhook_calls WHERE hook=h.id ORDER BY received DESC,rowid DESC LIMIT 1)
              FROM user_webhooks h JOIN bot_event_triggers t ON t.id=h.trigger_id WHERE h.id=?",
             [hook],
             |r| {
                 let id: String = r.get(0)?;
                 let last: Option<u64> = r.get(6)?;
                 let state: Option<String> = r.get(7)?;
+                let signed: Option<bool> = r.get(9)?;
                 let path = format!("/webhooks/{id}");
                 Ok(json!({
                     "hookId":id, "botId":r.get::<_,String>(1)?, "automationId":r.get::<_,String>(2)?,
@@ -97,7 +99,7 @@ impl Chats {
                     "adapter":"standard", "url":path, "path":path, "host":"online", "filters":{},
                     "resultsTo":"chat", "pendingCalls":r.get::<_,u64>(8)?, "previousKeyExpiresAt":null,
                     "keyGeneration":r.get::<_,u64>(5)?,
-                    "lastCall":last.map(|at| json!({"at":at,"state":state,"signatureValid":true}))
+                    "lastCall":last.map(|at| json!({"at":at,"state":state,"signatureValid":signed}))
                 }))
             },
         ).optional().map_err(db_err)?.ok_or_else(missing)
@@ -118,8 +120,15 @@ impl Chats {
             return Err(invalid("Choose a limit between 1 and 100"));
         }
         self.webhook_card(hook)?;
-        let mut q=self.db.prepare("SELECT call_id,received,state,chat,duplicates FROM user_webhook_history WHERE hook=? ORDER BY received DESC,serial DESC LIMIT ?").map_err(db_err)?;
-        let calls=q.query_map(params![hook,limit],|r|Ok(json!({"kind":"call","callId":r.get::<_,String>(0)?,"receivedAt":r.get::<_,u64>(1)?,"state":r.get::<_,String>(2)?,"localChatId":r.get::<_,String>(3)?,"duplicates":r.get::<_,u64>(4)?}))).map_err(db_err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?;
+        let mut q=self.db.prepare("SELECT h.call_id,h.received,h.state,h.chat,h.duplicates,c.event_key LIKE 'sample/%'
+            FROM user_webhook_history h JOIN user_webhook_calls c ON c.call_id=h.call_id
+            WHERE h.hook=? ORDER BY h.received DESC,h.serial DESC LIMIT ?").map_err(db_err)?;
+        let calls=q.query_map(params![hook,limit],|r|{
+            let mut row=json!({"kind":"call","callId":r.get::<_,String>(0)?,"receivedAt":r.get::<_,u64>(1)?,
+                "state":r.get::<_,String>(2)?,"localChatId":r.get::<_,String>(3)?,"duplicates":r.get::<_,u64>(4)?});
+            if r.get::<_,bool>(5)? {row["sample"]=true.into();}
+            Ok(row)
+        }).map_err(db_err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?;
         Ok(json!({"calls":calls}))
     }
     pub fn pause_webhook(&self, hook: &str, paused: bool) -> io::Result<Value> {
@@ -287,6 +296,16 @@ mod tests {
             )
             .map_err(db_err)?;
         assert!(matches!(admit("next")?, Admission::OverBudget));
+        assert_eq!(
+            chats
+                .shared_webhook(
+                    &chats.webhook_registration(&hook)?,
+                    SharedAction::Sample("sample-at-limit".into())
+                )
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
         assert!(matches!(admit("first")?,Admission::Accepted{state,..} if state=="duplicate"));
         assert_eq!(
             chats.webhook_calls(&hook, 3)?["calls"]

@@ -8,6 +8,13 @@ use std::{io, net::SocketAddr};
 
 #[derive(Subcommand)]
 pub enum Action {
+    /// Start one real saved task for a live hook. Reuse the operation ID when retrying.
+    Sample {
+        #[arg(long)]
+        hook: String,
+        #[arg(long)]
+        operation_id: String,
+    },
     /// Generate a private Standard Webhooks signing key and show its file location.
     Keygen,
     /// Bind a generated key to one previously saved webhook.call trigger.
@@ -92,6 +99,13 @@ pub enum Action {
 pub fn run(store: Store, action: Action) -> io::Result<()> {
     use Action::*;
     let result = match action {
+        Sample { hook, operation_id } => {
+            let chats = store.chats()?;
+            chats.shared_webhook(
+                &chats.webhook_registration(&hook)?,
+                SharedAction::Sample(operation_id),
+            )?
+        }
         Retain {
             hook,
             seconds,

@@ -37,6 +37,7 @@ async fn exact_hook_reads_and_pause_rights_are_independent_and_rebinding_invalid
     let (write, w_trigger) = hook()?;
     let (private, _) = hook()?;
     let (inspect, _) = hook()?;
+    let (sample, _) = hook()?;
     chats.configure_webhook_retention(&inspect, Some((300, 1024)))?;
     let runtime = profile.join("runtime.link");
     let mobile = profile.join("mobile.link");
@@ -50,9 +51,47 @@ async fn exact_hook_reads_and_pause_rights_are_independent_and_rebinding_invalid
             ("--share-webhook", Path::new(&read)),
             ("--allow-pause-webhook", Path::new(&write)),
             ("--inspect-webhook-bodies", Path::new(&inspect)),
+            ("--allow-sample-webhook", Path::new(&sample)),
         ],
     )?;
     let mut peer = peer::Peer::open(&runtime).await?;
+    let op = "same-operation";
+    let req = json!({"hookId":sample,"operationId":op});
+    assert_eq!(
+        peer.call("webhooks.sample", json!({"hookId":write,"operationId":op}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(
+            "webhooks.sample",
+            json!({"hookId":sample,"operationId":op,"body":{"prompt":"unused"}})
+        )
+        .await?["error"]["code"],
+        "invalid_params"
+    );
+    let submitted = peer.call("webhooks.sample", req.clone()).await?["result"].clone();
+    assert!(submitted["callId"].is_string());
+    let rows = chats.webhook_calls(&sample, 100)?;
+    assert_eq!(rows["calls"].as_array().unwrap().len(), 1);
+    assert_eq!(rows["calls"][0]["sample"], true);
+    assert_eq!(
+        chats.webhook_card(&sample)?["lastCall"]["signatureValid"],
+        false
+    );
+    chats.pause_webhook(&sample, true)?;
+    assert_eq!(
+        peer.call("webhooks.sample", req).await?["result"],
+        submitted
+    );
+    assert_eq!(
+        peer.call(
+            "webhooks.sample",
+            json!({"hookId":sample,"operationId":"new"})
+        )
+        .await?["error"]["code"],
+        "webhook_paused"
+    );
     let empty = json!({"matched":0,"unmatched":0,"unknown":0,"ignored":0});
     assert_eq!(
         peer.call("webhooks.check", json!({"hookId":inspect}))
@@ -133,6 +172,15 @@ async fn exact_hook_reads_and_pause_rights_are_independent_and_rebinding_invalid
     let mobile_offer =
         orca_transport::offer::ParsedOffer::read_for(std::fs::File::open(mobile)?, "mobile")?;
     let mut mobile_peer = peer::Peer::authenticate(mobile_offer, false).await?;
+    assert_eq!(
+        mobile_peer
+            .call(
+                "webhooks.sample",
+                json!({"hookId":sample,"operationId":"mobile"})
+            )
+            .await?["error"]["code"],
+        "permission_denied"
+    );
     assert_eq!(
         mobile_peer
             .call("webhooks.pause", json!({"hookId":write,"paused":false}))

@@ -137,7 +137,7 @@ impl Chats {
         call: &str,
         at: u64,
         raw: &[u8],
-        signing_key: &[u8],
+        signing_key: Option<&[u8]>,
     ) -> io::Result<()> {
         let Some(p) = policy(tx, hook)? else {
             return Ok(());
@@ -149,7 +149,7 @@ impl Chats {
         let body: Value = serde_json::from_slice(raw)?;
         // Drop the whole envelope when it contains a signing key or credential field.
         // The sender's HTTP headers, delivery identifier and signature are never captured.
-        if sensitive(&body, signing_key) {
+        if signing_key.is_some_and(|key| sensitive(&body, key)) {
             return Ok(());
         }
         let mut bytes = serde_json::to_vec(&body)?;
@@ -342,7 +342,7 @@ mod tests {
             let call = format!("call_{id:020}");
             let tx = transaction(&chats.db)?;
             tx.execute("INSERT INTO user_webhook_calls(call_id,hook,event_key,body_hash,received,state,chat) VALUES(?1,?2,?1,'test',?3,'queued','unused')",params![call,hook,at]).map_err(db_err)?;
-            chats.retain_accepted_call(&tx, &hook, &call, at, raw, key.as_ref())?;
+            chats.retain_accepted_call(&tx, &hook, &call, at, raw, Some(key.as_ref()))?;
             tx.commit().map_err(db_err)?;
             Ok(call)
         };

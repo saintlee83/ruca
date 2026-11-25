@@ -5,13 +5,14 @@ use super::*;
 pub struct WebhookRegistration {
     pub hook: String,
     pub bot: Uuid,
-    automation: Uuid,
+    pub(super) automation: Uuid,
 }
 
 pub enum SharedAction {
     Card,
     Calls,
     Pause(bool),
+    Sample(String),
     Call {
         epoch: String,
         call: String,
@@ -42,7 +43,7 @@ impl Chats {
         action: SharedAction,
     ) -> io::Result<Value> {
         let mode = match action {
-            SharedAction::Pause(_) => TransactionBehavior::Immediate,
+            SharedAction::Pause(_) | SharedAction::Sample(_) => TransactionBehavior::Immediate,
             _ => TransactionBehavior::Deferred,
         };
         let tx = Transaction::new_unchecked(&self.db, mode).map_err(db_err)?;
@@ -78,7 +79,10 @@ impl Chats {
                 let mut result = self.webhook_calls(&grant.hook, 100)?;
                 for row in result["calls"].as_array_mut().unwrap() {
                     row.as_object_mut().unwrap().retain(|k, _| {
-                        matches!(k.as_str(), "kind" | "callId" | "receivedAt" | "state")
+                        matches!(
+                            k.as_str(),
+                            "kind" | "callId" | "receivedAt" | "state" | "sample"
+                        )
                     });
                 }
                 result
@@ -91,6 +95,7 @@ impl Chats {
                 self.verify_webhook_epoch(&grant.hook, &epoch)?;
                 self.check_calls(&grant.hook, &epoch, &filters)?
             }
+            SharedAction::Sample(operation) => self.sample_webhook(&tx, grant, &operation)?,
             SharedAction::Pause(paused) => {
                 self.apply_webhook_pause(&tx, &grant.hook, paused)?;
                 json!({"paused":paused,"pending":false})
