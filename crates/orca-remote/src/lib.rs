@@ -382,6 +382,11 @@ pub enum RuntimeRequest {
     JiraSite(JiraSiteRead, String),
     JiraProject(JiraProjectRead, String, String),
     JiraIssue(JiraIssueRead, String, String),
+    JiraFields {
+        site: String,
+        key: String,
+        updates: Value,
+    },
     JiraComment {
         site: String,
         key: String,
@@ -1363,6 +1368,7 @@ impl RuntimeRequest {
                 | Self::JiraSite(..)
                 | Self::JiraIssue(..)
                 | Self::JiraComment { .. }
+                | Self::JiraFields { .. }
                 | Self::LinearIssues(_)
                 | Self::LinearTestConnection(_)
         ) {
@@ -1403,6 +1409,10 @@ impl RuntimeRequest {
             },
             Self::JiraProject(command, site, project) => command.rpc(site, project),
             Self::JiraSite(command, site) => command.rpc(site),
+            Self::JiraFields { site, key, updates } => (
+                "jira.updateIssue",
+                Some(serde_json::json!({"siteId":site,"key":key,"updates":updates})),
+            ),
             Self::JiraComment { site, key, body } => (
                 "jira.addIssueComment",
                 Some(serde_json::json!({"key":key,"body":body,"siteId":site})),

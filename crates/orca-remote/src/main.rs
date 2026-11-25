@@ -281,6 +281,15 @@ enum Action {
         #[command(subcommand)]
         command: orca_remote::JiraSiteRead,
     },
+    /// Apply title, label or priority updates to one approved Jira issue.
+    JiraUpdateIssue {
+        #[arg(long)]
+        site: String,
+        #[arg(long)]
+        key: String,
+        #[arg(long, value_parser=serde_json::from_str::<serde_json::Value>)]
+        updates: serde_json::Value,
+    },
     /// Post one comment to an explicitly approved Jira issue.
     JiraAddComment {
         #[arg(long)]
@@ -2660,6 +2669,9 @@ async fn run(cli: Cli) -> Result<bool> {
             project,
         } => RuntimeRequest::JiraProject(command, site, project),
         Action::JiraSite { command, site } => RuntimeRequest::JiraSite(command, site),
+        Action::JiraUpdateIssue { site, key, updates } => {
+            RuntimeRequest::JiraFields { site, key, updates }
+        }
         Action::JiraAddComment { site, key, body } => {
             RuntimeRequest::JiraComment { site, key, body }
         }

@@ -23,6 +23,9 @@ pub(crate) struct SiteReads {
     /// Allow posting a comment as this Jira account to the exact issue key and numeric ID.
     #[arg(long, requires="share_jira_site", num_args=2, value_names=["ACCOUNT_ID", "ISSUE_KEY=ID"], action=clap::ArgAction::Append)]
     pub(super) allow_jira_comment: Vec<String>,
+    /// Permit editing the title, labels and priority of exactly this issue.
+    #[arg(long, requires="share_jira_site", num_args=2, value_names=["ACCOUNT_ID","ISSUE_KEY=ID"], action=clap::ArgAction::Append)]
+    pub(super) edit_jira_fields: Vec<String>,
 }
 impl SiteReads {
     pub(super) fn enabled(&self) -> bool {
@@ -32,6 +35,7 @@ impl SiteReads {
             || self.share_jira_connection.is_some()
             || !self.share_jira_project_metadata.is_empty()
             || !self.allow_jira_comment.is_empty()
+            || !self.edit_jira_fields.is_empty()
     }
 }
 

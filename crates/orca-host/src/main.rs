@@ -1389,9 +1389,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             }
         } else if matches!(
             method.as_str(),
-            "jira.lookupIssueSummary" | "jira.listTransitions" | "jira.addIssueComment"
+            "jira.lookupIssueSummary"
+                | "jira.listTransitions"
+                | "jira.addIssueComment"
+                | "jira.updateIssue"
         ) {
             match &host.jira {
+                Some(grant) if device.is_none() && method == "jira.updateIssue" => {
+                    grant.write_fields(params).await
+                }
                 Some(grant) if device.is_none() && method == "jira.addIssueComment" => {
                     grant.post_comment(params).await
                 }

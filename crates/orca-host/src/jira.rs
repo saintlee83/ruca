@@ -15,6 +15,7 @@ use tokio::{
 mod comment;
 mod connection;
 mod directory;
+mod field_write;
 mod issue_reads;
 mod project;
 pub(super) use directory::SiteReads;
@@ -33,6 +34,7 @@ pub(super) struct Grant {
     cloud: Option<String>,
     issues: BTreeMap<String, Request>,
     comments: BTreeMap<String, comment::Destination>,
+    field_writes: BTreeMap<String, comment::Destination>,
     client: Client,
     capacity: Arc<Semaphore>,
     reads: SiteReads,
@@ -63,6 +65,7 @@ impl Grant {
             .timeout(Duration::from_secs(30))
             .build()?;
         let site_request = api.paired_site_request(&client)?;
+        let field_writes = comment::destinations(&api, &client, &reads.edit_jira_fields)?;
         let comments = comment::destinations(&api, &client, &reads.allow_jira_comment)?;
         let mut issues = BTreeMap::new();
         for key in keys {
@@ -78,6 +81,7 @@ impl Grant {
             client,
             issues,
             comments,
+            field_writes,
             reads,
             site_request,
             viewer: Default::default(),
@@ -114,13 +118,14 @@ fn pin_resource(request: &mut Request, issue: &Value, subresource: &str) -> Resu
         .filter(|s| !s.is_empty() && s.len() <= 40 && s.bytes().all(|c| c.is_ascii_digit()))
         .ok_or(UNAVAILABLE)?;
     // Jira may redirect a historical key to a moved issue. Follow up by verified numeric identity.
-    request
+    let mut path = request
         .url_mut()
         .path_segments_mut()
-        .map_err(|_| UNAVAILABLE)?
-        .pop()
-        .push(id)
-        .push(subresource);
+        .map_err(|_| UNAVAILABLE)?;
+    path.pop().push(id);
+    if !subresource.is_empty() {
+        path.push(subresource);
+    }
     Ok(())
 }
 

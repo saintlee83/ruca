@@ -16,7 +16,7 @@ use tokio::time::{Duration, Instant};
 pub(super) struct Destination {
     viewer: String,
     issue: String,
-    request: Request,
+    pub(super) request: Request,
 }
 
 pub(super) fn destinations(
@@ -26,7 +26,7 @@ pub(super) fn destinations(
 ) -> Result<BTreeMap<String, Destination>> {
     ensure!(
         args.len() <= 256 && args.len().is_multiple_of(2),
-        "Approve at most 128 Jira comment destinations"
+        "Approve at most 128 Jira issue destinations per permission"
     );
     let mut seen = BTreeSet::new();
     let mut destinations = BTreeMap::new();
@@ -52,7 +52,7 @@ pub(super) fn destinations(
                         }
                     )
                     .is_none(),
-            "Duplicate Jira comment approval"
+            "Duplicate Jira issue approval"
         );
     }
     Ok(destinations)
@@ -67,7 +67,7 @@ struct Comment {
 }
 
 impl Grant {
-    async fn current_comment_payload(&self, text: Option<String>) -> Result<Value, Fault> {
+    pub(super) async fn current_write_payload(&self, text: Option<String>) -> Result<Value, Fault> {
         let site = self.site.clone();
         let captured = self.site_request.try_clone().ok_or(UNAVAILABLE)?;
         tokio::task::spawn_blocking(move || {
@@ -78,6 +78,33 @@ impl Grant {
         .await
         .map_err(|_| UNAVAILABLE)?
         .map_err(|_| DENIED)
+    }
+
+    pub(super) async fn write_target(
+        &self,
+        destination: &Destination,
+        key: &str,
+        fields: &str,
+        deadline: Instant,
+    ) -> Result<Value, Fault> {
+        self.current_write_payload(None).await?;
+        let viewer = self.directory_page("myself", &[], true, deadline).await?;
+        if viewer["active"] != true
+            || directory::user(&viewer, self.is_server())
+                .is_none_or(|row| row["accountId"] != destination.viewer)
+        {
+            return Err(DENIED);
+        }
+        let mut lookup = destination.request.try_clone().ok_or(UNAVAILABLE)?;
+        lookup
+            .url_mut()
+            .query_pairs_mut()
+            .append_pair("fields", fields);
+        let issue = get(&self.client, lookup).await?;
+        if issue["key"] != key || issue["id"] != destination.issue {
+            return Err(DENIED);
+        }
+        Ok(issue)
     }
 
     pub(crate) fn can_comment(&self) -> bool {
@@ -103,24 +130,10 @@ impl Grant {
         }
         let _permit = self.capacity.try_acquire().map_err(|_| BUSY)?;
         let deadline = Instant::now() + Duration::from_secs(55);
-        self.current_comment_payload(None).await?;
-        let viewer = self.directory_page("myself", &[], true, deadline).await?;
-        if viewer["active"] != true
-            || directory::user(&viewer, self.is_server())
-                .is_none_or(|row| row["accountId"] != destination.viewer)
-        {
-            return Err(DENIED);
-        }
-        let mut lookup = destination.request.try_clone().ok_or(UNAVAILABLE)?;
-        lookup
-            .url_mut()
-            .query_pairs_mut()
-            .append_pair("fields", "key");
-        let issue = get(&self.client, lookup).await?;
-        if issue["key"] != key || issue["id"] != destination.issue {
-            return Err(DENIED);
-        }
-        let payload = self.current_comment_payload(Some(body.to_owned())).await?;
+        let issue = self
+            .write_target(destination, &key, "key", deadline)
+            .await?;
+        let payload = self.current_write_payload(Some(body.to_owned())).await?;
         if Instant::now() >= deadline {
             return Err(UNAVAILABLE);
         }
