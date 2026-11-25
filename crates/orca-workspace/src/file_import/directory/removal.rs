@@ -419,6 +419,23 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_never_unlinks_a_replaced_origin_record() -> io::Result<()> {
+        let (_tmp, _source, private) = scratch()?;
+        let journal = Journal::prepare(&private, "ticket", |file| file.write_all(b"ours"))?;
+        journal
+            .dir
+            .rename("origin.json", &private, "original-record")?;
+        journal.dir.write("origin.json", b"other owner record")?;
+        assert!(journal.clear().is_err());
+        assert_eq!(
+            private.read("ticket.journal/origin.json")?,
+            b"other owner record"
+        );
+        assert_eq!(private.read("original-record")?, b"ours");
+        Ok(())
+    }
+
+    #[test]
     fn changed_contents_before_request_preserve_the_source_and_use_no_journal() -> io::Result<()> {
         let (tmp, d, private) = scratch()?;
         let plan = approve(&d, &private)?;
