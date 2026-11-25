@@ -106,6 +106,8 @@ struct Catalog {
     github_check_policy: Option<github::checks::refresh::Policy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cleanup_rules: Option<cleanup_policy::Rules>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_create_parent: Option<PathBuf>,
     version: u32,
     projects: Vec<Project>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

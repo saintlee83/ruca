@@ -26,6 +26,50 @@ fn json(output: Output) -> Value {
 }
 
 #[test]
+fn default_project_parent_is_persisted_and_named_creation_never_clobbers() {
+    let tmp = tempdir().unwrap();
+    let run = |args: &[&str]| orca(tmp.path(), tmp.path(), args);
+    let parent = tmp.path().join("new projects");
+    let path = parent.to_str().unwrap();
+    let get = ["repo", "default-create-parent", "--json"];
+    let default = json(run(&get))["result"]["parentPath"].clone();
+    assert!(Path::new(default.as_str().unwrap()).ends_with("ruca/projects"));
+    json(run(&[
+        "repo",
+        "default-create-parent",
+        "--set",
+        path,
+        "--json",
+    ]));
+    assert_eq!(json(run(&get))["result"]["parentPath"], path);
+    assert!(
+        !run(&["repo", "default-create-parent", "--set", "."])
+            .status
+            .success()
+    );
+    for name in ["", "..", ".git", "outside/child", r"..\escape"] {
+        assert!(
+            !run(&["repo", "create", "--name", name, "--kind", "folder"])
+                .status
+                .success()
+        );
+    }
+    assert!(!parent.exists());
+    let create = [
+        "repo", "create", "--name", " demo ", "--kind", "folder", "--json",
+    ];
+    json(run(&create));
+    let marker = parent.join("demo/marker");
+    fs::write(&marker, b"keep").unwrap();
+    assert!(!run(&create).status.success());
+    assert_eq!(fs::read(marker).unwrap(), b"keep");
+    assert_eq!(
+        json(run(&["repo", "default-create-parent", "--reset", "--json"]))["result"]["parentPath"],
+        default
+    );
+}
+
+#[test]
 fn ruca_home_takes_precedence_and_previous_profile_remains_readable() {
     let tmp = tempdir().unwrap();
     let old = tmp.path().join("old");

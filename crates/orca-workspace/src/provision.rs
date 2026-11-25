@@ -5,6 +5,45 @@ use std::{
 };
 
 impl Store {
+    /// The host's suggested directory for new projects. Reading it never creates a folder.
+    pub fn default_create_parent(&self) -> io::Result<PathBuf> {
+        if let Some(path) = self.catalog()?.default_create_parent {
+            if !path.is_absolute() {
+                return Err(invalid("Saved project parent must be absolute"));
+            }
+            return Ok(path);
+        }
+        let home = dirs::home_dir()
+            .filter(|p| p.is_absolute())
+            .ok_or_else(|| invalid("Set an absolute default project parent"))?;
+        Ok(home.join("ruca").join("projects"))
+    }
+
+    pub fn set_default_create_parent(&self, parent: Option<PathBuf>) -> io::Result<()> {
+        if parent.as_ref().is_some_and(|p| !p.is_absolute()) {
+            return Err(invalid("Choose an absolute project parent"));
+        }
+        self.change_catalog_if(|catalog| {
+            let changed = catalog.default_create_parent != parent;
+            catalog.default_create_parent = parent;
+            Ok(((), changed))
+        })
+    }
+
+    pub fn create_named_project(&self, name: &str, kind: ProjectKind) -> io::Result<Project> {
+        let name = name.trim();
+        if Path::new(name).file_name() != Some(std::ffi::OsStr::new(name))
+            || name.contains(['/', '\\'])
+            || name.chars().any(char::is_control)
+            || name.eq_ignore_ascii_case(".git")
+        {
+            return Err(invalid("Choose a single project directory name"));
+        }
+        let parent = self.default_create_parent()?;
+        fs::create_dir_all(&parent)?;
+        self.provision(&parent.join(name), kind, None)
+    }
+
     /// Resolve the parent only. A dangling symlink at the destination still owns that name.
     pub fn new_project_target(&self, path: &Path) -> io::Result<PathBuf> {
         let absolute = std::path::absolute(path)?;

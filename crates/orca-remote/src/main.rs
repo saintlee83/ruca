@@ -732,6 +732,8 @@ enum Action {
     SshTargetSummaries,
     /// Read the last displayed labels for removed SSH destinations.
     SshRemovedTargetLabels,
+    /// Read this host's suggested parent for new projects.
+    DefaultCreateParent,
     GitAvailable,
     References {
         #[arg(long)]
@@ -2798,6 +2800,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::SshTargets => RuntimeRequest::SshTargets,
         Action::SshTargetSummaries => RuntimeRequest::SshTargetSummaries,
         Action::SshRemovedTargetLabels => RuntimeRequest::SshRemovedTargetLabels,
+        Action::DefaultCreateParent => RuntimeRequest::DefaultCreateParent,
         Action::GitAvailable => RuntimeRequest::GitAvailable,
         Action::RepoSetupScriptImports { repo } => {
             RuntimeRequest::RepoSetupScriptImports { selector: repo }

@@ -129,6 +129,13 @@ async fn pair_read_restart_revoke() -> Result<()> {
         query(RuntimeRequest::GitAvailable).await?["result"]["available"],
         true
     );
+    let parent = home.join("new-projects");
+    Store::new(home.into()).set_default_create_parent(Some(parent.clone()))?;
+    assert_eq!(
+        query(RuntimeRequest::DefaultCreateParent).await?["result"],
+        serde_json::json!({"parentPath":parent})
+    );
+    assert!(!parent.exists());
     let invite = fs::read_to_string(mobile)?;
     let pending = MobileProfile::prepare(&invite)?;
     let paired = pending.finish().await?;

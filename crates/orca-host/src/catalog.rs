@@ -376,6 +376,13 @@ pub(super) fn query(
             }
             Ok(result)
         }
+        "repo.defaultCreateParent" => {
+            if !p.is_empty() {
+                return Err(INVALID);
+            }
+            let path = store.default_create_parent().map_err(|_| IO)?;
+            Ok(json!({"parentPath":path}))
+        }
         "repo.gitAvailable" => {
             let available = std::process::Command::new("git")
                 .arg("--version")

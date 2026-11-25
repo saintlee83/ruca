@@ -377,10 +377,21 @@ enum Repo {
     },
     /// Create and register a new Git repository (with an initial commit) or an ordinary folder.
     Create {
-        #[arg(long)]
-        path: PathBuf,
+        /// Exact destination, including the new directory name.
+        #[arg(long, required_unless_present = "name", conflicts_with = "name")]
+        path: Option<PathBuf>,
+        /// Create this directory below the saved project parent.
+        #[arg(long, required_unless_present = "path")]
+        name: Option<String>,
         #[arg(long, value_enum, default_value = "git")]
         kind: Kind,
+    },
+    /// Read, set, or reset the host's suggested parent for new projects.
+    DefaultCreateParent {
+        #[arg(long, conflicts_with = "reset")]
+        set: Option<PathBuf>,
+        #[arg(long)]
+        reset: bool,
     },
     /// Clone a local, HTTPS or SSH repository into a new directory and register it.
     Clone {
@@ -1280,6 +1291,18 @@ fn run(cli: Cli) -> io::Result<i32> {
                 rows.iter().map(|p| p.path.display()),
             )?;
         }
+        Command::Repo(Repo::DefaultCreateParent { set, reset }) => {
+            if set.is_some() || reset {
+                store.set_default_create_parent(set)?;
+            }
+            let path = store.default_create_parent()?;
+            print(
+                cli.json,
+                "parent",
+                &serde_json::json!({"parentPath":path}),
+                [path.display()],
+            )?;
+        }
         Command::Repo(Repo::CheckTarget { path }) => {
             let path = store.new_project_target(&path)?;
             print(cli.json, "available", &path, [path.display()])?;
@@ -1287,12 +1310,19 @@ fn run(cli: Cli) -> io::Result<i32> {
         Command::Repo(action) => {
             let project = match action {
                 Repo::Add { path, kind } => store.add_as(&path, kind.into())?,
-                Repo::Create { path, kind } => store.provision(&path, kind.into(), None)?,
+                Repo::Create { path, name, kind } => match (path, name) {
+                    (Some(path), None) => store.provision(&path, kind.into(), None)?,
+                    (None, Some(name)) => store.create_named_project(&name, kind.into())?,
+                    _ => unreachable!("clap requires one destination"),
+                },
                 Repo::Clone { url, path } => {
                     store.provision(&path, ProjectKind::Git, Some(&url))?
                 }
                 Repo::Rename { repo, name } => store.rename_project(&repo, &name)?,
-                Repo::CheckTarget { .. } | Repo::Settings(_) | Repo::Reorder { .. } => {
+                Repo::DefaultCreateParent { .. }
+                | Repo::CheckTarget { .. }
+                | Repo::Settings(_)
+                | Repo::Reorder { .. } => {
                     unreachable!()
                 }
                 Repo::Show { repo } => repo_at(&store, &repo)?,

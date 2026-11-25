@@ -650,6 +650,8 @@ pub enum RuntimeRequest {
     SshTargetSummaries,
     /// Read the last displayed labels for removed SSH destinations.
     SshRemovedTargetLabels,
+    /// Read this host's suggested parent for new projects.
+    DefaultCreateParent,
     GitAvailable,
     References {
         worktree: String,
@@ -1776,6 +1778,7 @@ impl RuntimeRequest {
             Self::SshTargets => ("ssh.listEditableTargets", None),
             Self::SshRemovedTargetLabels => ("ssh.listRemovedTargetLabels", None),
             Self::SshTargetSummaries => ("ssh.listTargetSummaries", None),
+            Self::DefaultCreateParent => ("repo.defaultCreateParent", None),
             Self::GitAvailable => ("repo.gitAvailable", None),
             Self::RepoSetupScriptImports { selector } => (
                 "repo.setupScriptImports",
