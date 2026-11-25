@@ -67,6 +67,7 @@ EVIDENCE = {
     "jira-comment": "crates/orca-host/src/jira/comment.rs",
     "jira-fields": "crates/orca-host/src/jira/field_write.rs",
     "ssh-prepare": "crates/orca-remote/src/ssh/prepare.rs",
+    "gitlab-issue-edit": "crates/orca-workspace/src/gitlab/selected_item/issue_edit.rs",
     "gitlab-mr-state": "crates/orca-workspace/src/gitlab/selected_item/state.rs",
     "wsl-prepare": "crates/orca-remote/src/wsl/prepare.rs",
     "linear-post": "crates/orca-workspace/src/linear/shared_views/issues/post.rs",
@@ -158,7 +159,7 @@ HY|Git 일괄 스테이징과 작업 중 상태 조회|git:bulkStage,bulkUnstage
 HY|커밋·파일의 호스팅 서비스 URL 만들기|git:remoteCommitUrl,remoteFileUrl|git-remote,git,paired-source-links|원본이 지원하는 공개 GitHub·GitLab·Bitbucket에서 고정 커밋과 파일·줄 범위 링크를 만든다. HTTPS·SSH 별칭·SCP·단축 이름·Git 주소의 15개 입력에서 커밋·파일 결과 30개가 기준 구현과 일치했다. 별도 승인한 페어링 호스트도 해당 체크아웃의 로컬 fetch ref와 직접 등록한 주소로 커밋·파일의 원본 RPC를 제공한다. 체크아웃을 벗어난 경로는 거부한다.
 HP|GitHub 보조 조회와 첨부 업로드|github:listAssignableUsers,listLabels,prFileContents,prForBranch,rateLimit,uploadAttachment|github,gh-attachment|담당자·라벨·할당량, 브랜치별 PR과 원격 파일을 조회한다. 선택한 GitHub.com 저장소에 최대 10 MiB의 이미지 파일을 올리는 소유자 CLI가 있다. 실제 계정 업로드와 기업 전용 도메인·모바일 청크 연동은 미검증이다.
 HP|호스팅 서비스 통합 작업 항목 목록과 리포지터리 식별|github:countWorkItems,listWorkItems,repoSlug,repoUpstream,workItem,workItemByOwnerRepo,workItemDetails gitlab:listWorkItems|github,gitlab,gitlab-pages|선택한 GitHub 저장소·GitLab 프로젝트의 이슈와 리뷰를 함께 검색·집계하고 유형별로 조회한다. 승인한 GitLab 프로젝트에서는 직접 페어링·SSH로 이슈와 MR을 함께 조회하고 원본 카드 형식으로 페이지를 받는다. 서비스 간 집계, 전체 원본 쿼리 문법과 자동 upstream 대체가 남아 있다.
-HP|GitLab 이슈·MR 필드 수정과 담당자·라벨·할당량 조회|gitlab:listAssignableUsers,listLabels,rateLimit,updateIssue,updateMR,updateMRState|gitlab,gl-manage,gitlab-mr-state|이슈·MR 제목·본문·상태·라벨·담당자와 멤버·할당량을 처리한다. 숫자 ID 집합을 지정하거나 사용자명으로 담당자를 추가·제거하며, MR 초안과 리뷰 준비 상태를 바꾼다. 페어링과 SSH에서 허용한 프로젝트의 MR을 닫거나 다시 열고 새 상태를 확인한다. 이미 같은 상태면 쓰지 않고 응답을 잃으면 다시 조회한다. 실제 계정에서의 변경은 미검증이다.
+HP|GitLab 이슈·MR 필드 수정과 담당자·라벨·할당량 조회|gitlab:listAssignableUsers,listLabels,rateLimit,updateIssue,updateMR,updateMRState|gitlab,gl-manage,gitlab-mr-state,gitlab-issue-edit|이슈·MR 제목·본문·상태·라벨·담당자와 멤버·할당량을 처리한다. 숫자 ID 집합을 지정하거나 사용자명으로 담당자를 추가·제거하며, MR 초안과 리뷰 준비 상태를 바꾼다. 페어링과 SSH에서 허용한 프로젝트의 MR을 닫거나 다시 열고 새 상태를 확인한다. 이미 같은 상태면 쓰지 않고 응답을 잃으면 다시 조회한다. 별도 권한으로 이슈 제목·본문·상태·라벨을 수정한다. 다중 담당자를 지원하는 이슈는 지정한 멤버만 추가·제거해 다른 사람의 배정을 유지한다. 실서비스 검증과 페어링 MR 필드 수정이 남아 있다.
 HP|Jira 사용자·상태·요약 조회와 Linear 이슈 문맥·속성|jira:getProjectStatusOrder,lookupIssueSummary,readStatus,searchUsers,status linear:getProject,issueContext,issueUpdateTask,listProjectIssues,mcpListIssues,resolveCurrentIssue,saveIssue,status,updateIssue|jira,linear,linear-projects,linear-query,linear-context|승인한 Jira Cloud 사이트의 사용자 검색과 이슈 요약을 직접·SSH로 제공한다. 소유자와 페어링 호출자가 승인된 Jira 프로젝트의 단일 보드에서 상태를 열 순서로 조회하며, Linear 프로젝트·이슈 조회와 속성 변경을 지원한다. 페어링·SSH에서 조직별 커서로 이슈 검색을 이어가고 팀·프로젝트·릴리스·담당자·날짜로 필터링한다. 승인한 워크트리·폴더 또는 실행 중인 터미널에서 선택된 Linear 이슈 하나를 직접·SSH로 확인한다. 여러 이슈가 선택됐거나 경로·터미널 소유자가 바뀌면 거부한다. 공급자 조회가 필요한 문맥과 전체 에이전트 속성은 남아 있다.
 # 에이전트·터미널·봇
 HP|설치된 에이전트 찾기·실행과 로컬 세션 상태 조회|agent:* preflight:detectAgents,installedAgents,refreshAgents|ag,pty|로컬 바이너리를 탐색·실행하고 PTY 기록을 읽는다. 연결된 SSH 대상과 중계 호스트가 모두 진단을 허용하면 대상의 실제 실행 경로에서 설치된 에이전트 ID를 읽는다. 호스트 프로필에 기본 에이전트와 비활성 목록을 저장한다. 로컬 CLI는 설치 여부와 설정을 적용해 자동 선택하고, 페어링 클라이언트는 호스트 전체 또는 승인한 로컬 작업공간의 설치 ID와 선택 설정을 조회한다. 관리형 게스트의 명령 재정의와 재생 옵션이 남아 있다.
