@@ -830,7 +830,6 @@ impl Host {
                 "jira.addIssueComment",
                 self.jira.as_ref().is_some_and(|grant| grant.can_comment()),
             ),
-            ("gitlab.mergeMR", self.gitlab_merges.enabled()),
             ("gitlab.updateMR", self.gitlab_mr_updates.enabled()),
             ("gitlab.updateIssue", self.gitlab_issue_updates.enabled()),
             ("gitlab.addIssueComment", self.gitlab_issue_notes.enabled()),
