@@ -177,3 +177,8 @@ mutation CreatePinnedIssueComment($input: CommentCreateInput!) {
 mutation EditPinnedIssueComment($id: String!, $input: CommentUpdateInput!) {
   commentUpdate(id: $id, input: $input) { success comment { ...ApprovedIssueComment } }
 }
+
+query IssueStateTarget($id: String!) {
+  viewer { ...Workspace }
+  issue(id: $id) { id identifier url team { id } state { id name } }
+}

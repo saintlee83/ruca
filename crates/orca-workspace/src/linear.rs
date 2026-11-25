@@ -246,6 +246,10 @@ impl Linear {
             .as_str()
             .filter(|s| uuid(s))
             .ok_or_else(|| invalid("Invalid Linear workflow state ID"))?;
+        self.update_state_id(issue, state_id)
+    }
+
+    fn update_state_id(&self, issue: &str, state_id: &str) -> io::Result<Value> {
         let updated = self.query(
             "Status",
             json!({"id":issue,"input":{"stateId":state_id}}),

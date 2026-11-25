@@ -2108,6 +2108,7 @@ async fn linear_status_and_view_contents_require_explicit_runtime_grants() -> Re
             "github.listBindableAccounts",
             "github.validateAccountBinding",
             "linear.issueComments",
+            "linear.issueSetState",
             "linear.getIssue",
             "linear.searchIssues",
             "linear.listIssues",

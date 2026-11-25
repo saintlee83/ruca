@@ -34,6 +34,9 @@ pub(super) struct Options {
     /// Allow a desktop to post comments to only this immutable issue of the named Linear account.
     #[arg(long,num_args=2,value_names=["ACCOUNT","ISSUE_UUID"],action=clap::ArgAction::Append)]
     allow_linear_comment: Vec<String>,
+    /// Allow changes to the workflow state of this one issue in the named account.
+    #[arg(long, num_args=2, value_names=["ACCOUNT","ISSUE_UUID"], action=clap::ArgAction::Append)]
+    allow_linear_state: Vec<String>,
     /// Permit editing exactly this comment from the named account and issue.
     #[arg(long, num_args=3, value_names=["ACCOUNT","ISSUE_UUID","COMMENT_UUID"], action=clap::ArgAction::Append)]
     edit_linear_comment: Vec<String>,
@@ -56,6 +59,7 @@ pub(super) struct Grants {
     issue_names: BTreeSet<String>,
     comment_names: BTreeSet<String>,
     comment_writes: BTreeSet<(String, String)>,
+    state_writes: BTreeSet<(String, String)>,
     comment_edits: BTreeMap<(String, String), String>,
     comment_deletions: BTreeMap<(String, String), String>,
     status_names: BTreeSet<String>,
@@ -82,18 +86,23 @@ impl Grants {
         let project_names: BTreeSet<_> = args.share_linear_projects.iter().cloned().collect();
         let issue_names: BTreeSet<_> = args.share_linear_issues.iter().cloned().collect();
         let comment_names: BTreeSet<_> = args.share_linear_comments.iter().cloned().collect();
-        ensure!(
-            args.allow_linear_comment.len() <= 256,
-            "Approve at most 128 Linear comment destinations"
-        );
-        let mut comment_writes = BTreeSet::new();
-        for pair in args.allow_linear_comment.chunks_exact(2) {
-            let id = uuid::Uuid::parse_str(&pair[1])?.to_string();
+        let issue_grants = |values: &[String]| -> Result<BTreeSet<(String, String)>> {
             ensure!(
-                comment_writes.insert((pair[0].clone(), id)),
-                "Duplicate Linear comment approval"
+                values.len() <= 256,
+                "Approve at most 128 issues per permission"
             );
-        }
+            let mut rows = BTreeSet::new();
+            for pair in values.chunks_exact(2) {
+                let issue = uuid::Uuid::parse_str(&pair[1])?.to_string();
+                ensure!(
+                    rows.insert((pair[0].clone(), issue)),
+                    "Duplicate Linear issue approval"
+                );
+            }
+            Ok(rows)
+        };
+        let comment_writes = issue_grants(&args.allow_linear_comment)?;
+        let state_writes = issue_grants(&args.allow_linear_state)?;
         let parse_changes = |values: &[String]| -> Result<BTreeMap<(String, String), String>> {
             ensure!(
                 values.len() <= 384,
@@ -119,7 +128,12 @@ impl Grants {
             .chain(&project_names)
             .chain(&issue_names)
             .chain(&comment_names)
-            .chain(comment_writes.iter().map(|(name, _)| name))
+            .chain(
+                comment_writes
+                    .iter()
+                    .chain(&state_writes)
+                    .map(|(name, _)| name),
+            )
             .chain(
                 comment_edits
                     .keys()
@@ -148,6 +162,7 @@ impl Grants {
             issue_names,
             comment_names,
             comment_writes,
+            state_writes,
             comment_edits,
             comment_deletions,
             status_names,

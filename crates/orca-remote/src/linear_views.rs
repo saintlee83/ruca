@@ -23,6 +23,14 @@ pub enum Issues {
         #[arg(long, value_parser=|s: &str| serde_json::from_str::<Value>(s))]
         attribute_filter: Option<Value>,
     },
+    /// Set an approved issue's workflow state by ID, name, or lifecycle type.
+    SetState {
+        issue_id: uuid::Uuid,
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        to: String,
+    },
     /// Replace the body of the individually approved comment.
     EditComment {
         comment_id: uuid::Uuid,
@@ -156,6 +164,15 @@ impl Issues {
                     p,
                 )
             }
+            Self::SetState {
+                issue_id,
+                workspace,
+                to,
+            } => (
+                "linear.issueSetState",
+                Some(workspace),
+                json!({"input":issue_id,"to":to}),
+            ),
             Self::EditComment {
                 comment_id,
                 workspace,
