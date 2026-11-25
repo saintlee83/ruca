@@ -255,37 +255,7 @@ mod tests {
         };
         let head = "c".repeat(40);
         let paths = std::thread::scope(|scope| {
-            let worker=scope.spawn(|| {
-                let mut records=Vec::new();
-                // First resolve the registered path; each read after that rechecks the numeric project.
-                let requests=if conflict {6} else {10};
-                for _ in 0..requests {
-                    let (mut socket,_)=listener.accept().unwrap();
-                    let mut reader=BufReader::new(&mut socket);
-                    let mut start=String::new();reader.read_line(&mut start).unwrap();
-                    let words:Vec<_>=start.split_whitespace().take(2).collect();
-                    let mut length=0;
-                    loop {let mut header=String::new();reader.read_line(&mut header).unwrap(); if header=="\r\n" {break;} if let Some((k,v))=header.split_once(':') && k.eq_ignore_ascii_case("content-length") {length=v.trim().parse().unwrap();}}
-                    let mut body=vec![0;length]; reader.read_exact(&mut body).unwrap();
-                    let mut row=json!({"id":200,"iid":7,"project_id":19,"source_project_id":19,"target_project_id":19,"source_branch":"feature","target_branch":"main","sha":head,"title":"Review","web_url":"https://gitlab.com/team/repo/-/merge_requests/7","state":"opened"});
-                    let mut status="200 OK";
-                    if words[0]=="PUT" {
-                        assert_eq!(words[1],"/api/v4/projects/19/merge_requests/7/merge");
-                        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(),json!({"sha":head,"squash":true}));
-                        if conflict {status="409 Conflict";}
-                    } else if words[1].ends_with("merge_requests/7") {
-                        assert_eq!(words[1],"/api/v4/projects/19/merge_requests/7");
-                        if records.len()==9 {row["state"]="merged".into();row["squash_commit_sha"]="b".repeat(40).into();}
-                    } else {
-                        assert!(words[1]=="/api/v4/projects/19" || records.is_empty() && words[1]=="/api/v4/projects/team%2Frepo");
-                        row=json!({"id":19,"path_with_namespace":"team/repo"});
-                    }
-                    records.push(words[0].to_owned());
-                    let json=row.to_string();
-                    write!(socket,"HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",json.len()).unwrap();
-                }
-                records
-            });
+            let worker = scope.spawn(|| serve(listener, &head, until, conflict));
             let result = api.merge("!7", &head, true);
             if conflict {
                 assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
@@ -295,5 +265,79 @@ mod tests {
             worker.join().unwrap()
         });
         assert_eq!(paths.iter().filter(|m| *m == "PUT").count(), 1);
+    }
+
+    fn serve(listener: TcpListener, head: &str, until: Instant, conflict: bool) -> Vec<String> {
+        let mut records = Vec::new();
+        // Resolve the project, preflight twice, submit once and then poll the queued job.
+        let requests = if conflict { 6 } else { 10 };
+        for step in 0..requests {
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < until => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("Missing request at step {step}: {e}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut start = String::new();
+            reader.read_line(&mut start).unwrap();
+            let words: Vec<_> = start.split_whitespace().take(2).collect();
+            let mut length = 0;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                if header == "\r\n" {
+                    break;
+                }
+                if let Some((k, v)) = header.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    length = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let mut row = json!({
+                "id":200, "iid":7, "project_id":19, "source_project_id":19, "target_project_id":19,
+                "source_branch":"feature", "target_branch":"main", "sha":head, "title":"Review",
+                "web_url":"https://gitlab.com/team/repo/-/merge_requests/7", "state":"opened"
+            });
+            let mut status = "200 OK";
+            if words[0] == "PUT" {
+                assert_eq!(words[1], "/api/v4/projects/19/merge_requests/7/merge");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({"sha":head, "squash":true})
+                );
+                if conflict {
+                    status = "409 Conflict";
+                }
+            } else if words[1].ends_with("merge_requests/7") {
+                assert_eq!(words[1], "/api/v4/projects/19/merge_requests/7");
+                if step == 9 {
+                    row["state"] = "merged".into();
+                    row["squash_commit_sha"] = "b".repeat(40).into();
+                }
+            } else {
+                assert!(
+                    words[1] == "/api/v4/projects/19"
+                        || step == 0 && words[1] == "/api/v4/projects/team%2Frepo"
+                );
+                row = json!({"id":19,"path_with_namespace":"team/repo"});
+            }
+            records.push(words[0].to_owned());
+            let json = row.to_string();
+            write!(
+                socket,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                json.len()
+            )
+            .unwrap();
+        }
+        records
     }
 }
