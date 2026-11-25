@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 
+mod foreground;
+pub use foreground::Running;
+
 const BOOTSTRAP: &str = include_str!("prepare/bootstrap.sh");
 
 struct Registration<'a> {
@@ -64,14 +67,19 @@ async fn line<R: AsyncRead + Unpin>(reader: &mut BufReader<R>) -> Result<String>
     String::from_utf8(bytes).context("Invalid guest response")
 }
 
-pub async fn install(
-    store: &Store,
-    name: &str,
+pub async fn install<'a>(
+    store: &'a Store,
+    name: &'a str,
     feed: &Path,
     key: &Path,
     update: bool,
-) -> Result<Value> {
+    pairing_out: Option<&Path>,
+) -> Result<(Value, Option<Running<'a>>)> {
+    let output_file = pairing_out.map(foreground::Output::open).transpose()?;
     let registration = Registration::open(store, name)?;
+    if output_file.is_some() {
+        foreground::address(&registration.offer)?;
+    }
     let addr = registration
         .binding
         .1
@@ -129,7 +137,12 @@ pub async fn install(
         let arch = arch.clone();
         tokio::task::spawn_blocking(move || GuestPackage::verify(&feed, &key, &arch)).await??
     };
-    let operation = if update { "update" } else { "install" };
+    let operation = match (update, output_file.is_some()) {
+        (false, false) => "install",
+        (true, false) => "update",
+        (false, true) => "install-run",
+        (true, true) => "update-run",
+    };
     let file = package
         .archive
         .file_name()
@@ -168,8 +181,7 @@ pub async fn install(
         );
         registration.check()?;
         stdin.write_all(b"APPLY\n").await?;
-        stdin.shutdown().await?;
-        drop(stdin);
+        stdin.flush().await?;
         let reply = line(&mut output).await?;
         ensure!(
             reply != "RUCA-SSH-PUBLISHER-MISMATCH",
@@ -177,10 +189,6 @@ pub async fn install(
         );
         let result: Value =
             serde_json::from_str(&reply).context("Invalid guest installer reply")?;
-        ensure!(
-            child.wait().await?.success(),
-            "SSH guest installation failed"
-        );
         ensure!(
             result["healthy"] == true
                 && result["active"] == package.version
@@ -202,11 +210,41 @@ pub async fn install(
                 && uuid::Uuid::parse_str(slot).is_ok_and(|id| id.to_string() == slot),
             "Invalid SSH runtime slot"
         );
-        Ok(json!({
+        let mut status = json!({
             "environment": name, "architecture": arch, "version": package.version,
             "archiveSha256": package.archive_sha256, "directory": dir,
             "host": format!("{dir}/ruca-host"), "client": format!("{dir}/ruca-remote")
-        }))
+        });
+        let running = if let Some(file) = output_file {
+            let addr = foreground::address(&registration.offer)?;
+            registration.check()?;
+            let request = format!(
+                "RUN {slot} {} {} {addr}\n",
+                package.host_sha256,
+                registration.offer.pinned_host_key()
+            );
+            stdin.write_all(request.as_bytes()).await?;
+            stdin.flush().await?;
+            let ready = line(&mut output)
+                .await
+                .context("The signed guest host did not start with its enrolled identity")?;
+            let link = ready
+                .strip_prefix("RUCA-SSH-HOST/1 ")
+                .context("The guest host did not confirm startup")?;
+            registration.check()?;
+            let path = file.publish(link, &registration.offer, addr)?;
+            status["pairingFile"] = json!(path);
+            status["listen"] = json!(addr);
+            Some(Running::new(registration, child, stdin))
+        } else {
+            stdin.shutdown().await?;
+            ensure!(
+                child.wait().await?.success(),
+                "SSH guest installation failed"
+            );
+            None
+        };
+        Ok((status, running))
     };
     tokio::time::timeout(Duration::from_secs(240), transfer)
         .await

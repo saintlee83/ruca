@@ -337,6 +337,12 @@ enum Action {
         /// Advance the installed runtime from its original publisher.
         #[arg(long)]
         update: bool,
+        /// Run the enrolled loopback host in the foreground until this SSH session ends.
+        #[arg(long, requires = "pairing_out")]
+        start: bool,
+        /// Save the fresh access link to a new file inside a private local directory.
+        #[arg(long, requires = "start")]
+        pairing_out: Option<PathBuf>,
     },
     /// Prepare the selected registered WSL distribution from an owner-trusted local signed Linux package.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -1709,6 +1715,8 @@ async fn run(cli: Cli) -> Result<bool> {
         feed,
         public_key,
         update,
+        pairing_out,
+        ..
     } = &cli.query
     {
         let name = cli
@@ -1716,10 +1724,21 @@ async fn run(cli: Cli) -> Result<bool> {
             .as_deref()
             .ok_or_else(|| anyhow::anyhow!("Select a saved SSH login with --environment NAME"))?;
         let store = orca_workspace::Store::open_default()?;
-        let result =
-            orca_remote::ssh::prepare::install(&store, name, feed, public_key, *update).await?;
+        let (result, running) = orca_remote::ssh::prepare::install(
+            &store,
+            name,
+            feed,
+            public_key,
+            *update,
+            pairing_out.as_deref(),
+        )
+        .await?;
         serde_json::to_writer_pretty(io::stdout().lock(), &result)?;
         println!();
+        if let Some(session) = running {
+            std::io::Write::flush(&mut io::stdout())?;
+            session.wait().await?;
+        }
         return Ok(true);
     }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]

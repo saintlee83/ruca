@@ -33,8 +33,13 @@ pub fn random_token() -> String {
 
 impl Devices {
     pub fn open(path: Option<&Path>) -> Result<Self> {
-        let mut conn = if let Some(path) = path {
-            if !path.try_exists()? {
+        Self::open_with_key(path, None)
+    }
+
+    /// Open the enrolled identity without creating or modifying an unrelated database.
+    pub fn open_with_key(path: Option<&Path>, expected: Option<&str>) -> Result<Self> {
+        let conn = if let Some(path) = path {
+            if expected.is_none() && !path.try_exists()? {
                 let dir = path
                     .parent()
                     .filter(|p| !p.as_os_str().is_empty())
@@ -68,7 +73,17 @@ impl Devices {
         } else {
             Connection::open_in_memory()?
         };
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut devices = Self(conn);
+        if let Some(expected) = expected {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            ensure!(
+                STANDARD.encode(devices.identity()?.1.public_key.as_bytes()) == expected,
+                "Guest identity does not match the registered host"
+            );
+        }
+        let tx = devices
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS identity (id INTEGER PRIMARY KEY CHECK(id=1), seed BLOB NOT NULL CHECK(length(seed)=32), runtime TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, credential BLOB UNIQUE NOT NULL, proposal BLOB UNIQUE, ticket INTEGER NOT NULL, first_seen INTEGER);")?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS desktop_account_claims(installation TEXT PRIMARY KEY,account TEXT NOT NULL,name TEXT NOT NULL,computer TEXT,declared_at INTEGER NOT NULL)")?;
@@ -85,7 +100,7 @@ impl Devices {
             params![&seed[..], Uuid::new_v4().to_string()],
         )?;
         tx.commit()?;
-        Ok(Self(conn))
+        Ok(devices)
     }
 
     pub fn identity(&self) -> Result<(String, KeyPair)> {

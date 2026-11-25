@@ -528,6 +528,9 @@ struct Args {
     /// Private SQLite file for a stable host key and mobile devices across restarts.
     #[arg(long, global = true)]
     identity_file: Option<PathBuf>,
+    /// Run the enrolled loopback host for the lifetime of its SSH control channel.
+    #[arg(long, hide = true, requires = "identity_file", conflicts_with_all = ["pairing_file", "mobile_pairing_file", "relay_director"])]
+    ssh_foreground_owner_key: Option<String>,
     /// Public HTTPS origin of the ruca relay director.
     #[arg(long, requires = "relay_token_file")]
     relay_director: Option<String>,
@@ -755,13 +758,12 @@ struct Host {
 }
 
 impl Host {
-    fn write_offer(
+    fn encoded_offer(
         &self,
         addr: SocketAddr,
-        path: &Path,
         mobile: Option<(&str, &str)>,
         relay: Option<Value>,
-    ) -> Result<()> {
+    ) -> String {
         let (scope, token) = mobile
             .map(|(_, token)| ("mobile", token))
             .unwrap_or(("runtime", self.token.as_str()));
@@ -773,16 +775,25 @@ impl Host {
         if let Some(relay) = relay {
             offer["relay"] = relay;
         }
+        format!(
+            "ruca://pair?code={}",
+            URL_SAFE_NO_PAD.encode(offer.to_string())
+        )
+    }
+
+    fn write_offer(
+        &self,
+        addr: SocketAddr,
+        path: &Path,
+        mobile: Option<(&str, &str)>,
+        relay: Option<Value>,
+    ) -> Result<()> {
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         let mut tmp = NamedTempFile::new_in(parent)?;
-        writeln!(
-            tmp,
-            "ruca://pair?code={}",
-            URL_SAFE_NO_PAD.encode(offer.to_string())
-        )?;
+        writeln!(tmp, "{}", self.encoded_offer(addr, mobile, relay))?;
         tmp.as_file().sync_all()?;
         tmp.persist_noclobber(path)
             .context("Choose a new path for the access link")?;
@@ -3132,7 +3143,19 @@ async fn main() -> Result<()> {
     if let Some(Action::Memory { worktrees }) = args.action {
         return memory::owner(&worktrees);
     }
-    let devices = Devices::open(args.identity_file.as_deref())?;
+    let foreground = args.ssh_foreground_owner_key.is_some();
+    let devices = if foreground {
+        ensure!(
+            args.action.is_none() && args.listen.ip().is_loopback() && args.listen.port() != 0,
+            "SSH foreground mode requires a fixed loopback listener"
+        );
+        Devices::open_with_key(
+            args.identity_file.as_deref(),
+            args.ssh_foreground_owner_key.as_deref(),
+        )?
+    } else {
+        Devices::open(args.identity_file.as_deref())?
+    };
     if let Some(action) = args.action {
         match action {
             Action::Memory { .. } | Action::Cleanup { .. } => {
@@ -3202,7 +3225,19 @@ async fn main() -> Result<()> {
     } else {
         None
     };
-    serve_host(args, devices, Store::open_default()?, jira).await
+    let server = serve_host(args, devices, Store::open_default()?, jira);
+    if foreground {
+        let (closed, channel) = tokio::sync::oneshot::channel();
+        // SSH pipe EOF also arrives when the controlling client exits abruptly.
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let _ = std::io::stdin().lock().read(&mut [0; 1]);
+            let _ = closed.send(());
+        });
+        tokio::select! { result = server => result, _ = channel => Ok(()) }
+    } else {
+        server.await
+    }
 }
 
 async fn serve_host(
@@ -3835,6 +3870,15 @@ async fn serve_host(
                 host.resumable_uploads.expire();
             }
         });
+    }
+    if args.ssh_foreground_owner_key.is_some() {
+        let mut channel = std::io::stdout().lock();
+        writeln!(
+            channel,
+            "RUCA-SSH-HOST/1 {}",
+            host.encoded_offer(addr, None, None)
+        )?;
+        channel.flush()?;
     }
     if let Some(path) = args.pairing_file {
         host.write_offer(addr, &path, None, None)?;

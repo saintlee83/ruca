@@ -15,7 +15,12 @@ safe_tmp() {
 if ! safe_tmp; then printf 'RUCA-SSH-UNSAFE-STAGING\n'; exit 1; fi
 printf 'RUCA-SSH-PREPARE/1 %s\n' "$(uname -m)"
 IFS=' ' read -r mode name manifest_len key_len updater_len archive_len updater_sha publisher rest
-case $mode in install|update) ;; *) exit 1 ;; esac
+start=no
+case $mode in
+    install|update) ;;
+    install-run|update-run) start=yes; mode=${mode%-run} ;;
+    *) exit 1 ;;
+esac
 case $name in ruca-backend-*-linux-arm64.tar.gz|ruca-backend-*-linux-x64.tar.gz) ;; *) exit 1 ;; esac
 case $name in *[!A-Za-z0-9._+-]*) exit 1 ;; esac
 [ "${#name}" -le 200 ] && [ -z "$rest" ] || exit 1
@@ -90,3 +95,26 @@ else
 fi
 chmod 700 -- "$stage/ruca-update"
 "$stage/ruca-update" runtime --root "$root" "$mode" --feed "$stage/release.json" --public-key "$stage/publisher.pub"
+
+if [ "$start" = yes ]; then
+    IFS=' ' read -r run slot host_sha key addr rest
+    [ "$run" = RUN ] && [ -z "$rest" ] && [ "${#slot}" = 36 ] && [ "${#host_sha}" = 64 ] && [ "${#key}" = 44 ] || exit 1
+    case $slot in *[!a-f0-9-]*) exit 1 ;; esac
+    case $host_sha in *[!a-f0-9]*) exit 1 ;; esac
+    case $key in *[!A-Za-z0-9/+=]*) exit 1 ;; esac
+    case $addr in 127.*:*|'[::1]:'*) ;; *) exit 1 ;; esac
+    host=$("$stage/ruca-update" runtime --root "$root" path ruca-host)
+    [ "$host" = "$root/versions/$slot/ruca-host" ]
+    got=$(sha256sum -- "$host")
+    [ "${got%% *}" = "$host_sha" ]
+    identity_dir=$home/.ruca-host
+    identity=$identity_dir/host.db
+    [ ! -L "$identity_dir" ] && [ -d "$identity_dir" ] && [ "$(stat -c %u:%a -- "$identity_dir")" = "$uid:700" ] || exit 1
+    [ ! -L "$identity" ] && [ -f "$identity" ] && [ "$(stat -c %u:%h -- "$identity")" = "$uid:1" ] || exit 1
+    bits=$(stat -c %a -- "$identity")
+    [ "$((0$bits & 077))" -eq 0 ]
+    cleanup
+    trap - EXIT HUP INT TERM
+    exec 9<&-
+    exec "$host" --identity-file "$identity" --listen "$addr" --ssh-foreground-owner-key "$key"
+fi

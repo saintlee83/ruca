@@ -847,6 +847,17 @@ The command verifies the appropriate x86-64 or ARM64 package and its ten executa
 
 The login's owner-private `~/.ruca-ssh-runtime` pins the first approved publisher before running its updater. Repeating the same release is safe. Use `--update` for a later version from that publisher. The result includes the version directory and the exact host and client executable paths. Use the reported host binary to start the guest's paired listener when needed.
 
+To start that release immediately, the saved login needs an existing private `~/.ruca-host/host.db` with the host identity pinned at enrollment. Its parent directory must have mode 0700. Use a signed release that supports foreground startup and choose an unused local pairing filename.
+
+```sh
+mkdir -m 700 ./lab-links
+ruca-remote --environment lab ssh-prepare --feed ./release.json --public-key ./publisher.pub --start --pairing-out ./lab-links/current.link
+# In another terminal, use the OpenSSH login saved for lab.
+ruca-remote --ssh lab-login --pairing-file ./lab-links/current.link status
+```
+
+The first command stays in the foreground after printing its selected address and pairing filename. The guest binds only the registered loopback address, starts with default host permissions and issues a fresh runtime link. Ctrl+C, closing the controlling SSH connection, or removing or replacing the saved registration stops this host. The local pairing file remains for the owner to remove after the session. The saved enrollment credential continues to identify the selected host for future starts. A listener already using the port stays in place.
+
 ### Read the paired host's registered targets
 
 Start `ruca-host --pairing-file /private/path/runtime.link --share-host-targets` on the host, then use a runtime pairing link with the read-only queries below.
