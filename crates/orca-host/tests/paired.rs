@@ -2109,6 +2109,7 @@ async fn linear_status_and_view_contents_require_explicit_runtime_grants() -> Re
             "linear.searchIssues",
             "linear.listIssues",
             "linear.agentIssueList",
+            "linear.mcpListIssues",
             "linear.agentSearchIssues",
             "linear.listProjects",
             "linear.agentProjectList",

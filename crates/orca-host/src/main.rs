@@ -1597,10 +1597,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 }
                 if matches!(
                     method.as_str(),
-                    "linear.listIssues" | "linear.agentIssueList"
+                    "linear.listIssues" | "linear.agentIssueList" | "linear.mcpListIssues"
                 ) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
+                    }
+                    if method == "linear.mcpListIssues"
+                        || (method == "linear.listIssues"
+                            && orca_workspace::linear::shared_views::McpList::requested_by(&params))
+                    {
+                        return worker.linear_views.mcp_issues(&worker.store, &params);
                     }
                     return worker.linear_views.issue_list(
                         &worker.store,

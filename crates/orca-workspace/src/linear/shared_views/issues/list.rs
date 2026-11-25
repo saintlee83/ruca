@@ -29,8 +29,10 @@ fn facet_id(id: &str) -> io::Result<&str> {
 }
 
 pub struct IssueList {
-    op: &'static str,
-    filter: Value,
+    pub(super) op: &'static str,
+    pub(super) filter: Value,
+    pub(super) mcp: Option<super::mcp::Page>,
+    pub(super) deadline: Instant,
     pub scoped: bool,
 }
 impl IssueList {
@@ -98,7 +100,13 @@ impl IssueList {
                 scoped = true;
             }
         }
-        Ok(Self { op, filter, scoped })
+        Ok(Self {
+            op,
+            filter,
+            scoped,
+            mcp: None,
+            deadline: Instant::now() + Duration::from_secs(100),
+        })
     }
 }
 
@@ -122,24 +130,30 @@ impl Account {
         if limit == 0 {
             return Err(invalid("Expected positive issue list limit"));
         }
-        let started = Instant::now();
+        let mcp = query.mcp.as_ref();
+        let mut pages = 0;
         let mut rows = Vec::new();
         let mut bytes = 0;
-        let mut after = Value::Null;
+        let mut after = json!(mcp.and_then(|m| m.cursor.as_deref()));
         let mut cursors = BTreeSet::new();
         let mut ids = BTreeSet::new();
         loop {
-            if started.elapsed() >= Duration::from_secs(100) {
+            if Instant::now() >= query.deadline || pages >= 200 {
+                if mcp.is_some() && !rows.is_empty() {
+                    return Ok(json!({"items":rows,"hasMore":true,"next":after}));
+                }
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            let first = (limit - rows.len()).min(50);
-            let data = client.request(
-                DOCUMENT,
-                query.op,
-                json!({"filter":query.filter,"first":first,"after":after}),
-            )?;
+            pages += 1;
+            let first = (limit - rows.len()).min(if mcp.is_some() { 250 } else { 50 });
+            let mut vars = json!({"filter":query.filter,"first":first,"after":after});
+            if let Some(m) = mcp {
+                vars["order"] = m.order.into();
+                vars["archived"] = m.archived.into();
+            }
+            let data = client.request(DOCUMENT, query.op, vars)?;
             let org = self.organization(&data)?;
-            let page = if query.op == "IssueDirectory" {
+            let page = if query.op == "IssueDirectory" || mcp.is_some() {
                 &data["rows"]
             } else {
                 &data["viewer"]["rows"]
@@ -149,7 +163,11 @@ impl Account {
                 .filter(|n| n.len() <= first)
                 .ok_or_else(|| invalid("Invalid Linear issue list page"))?;
             for node in nodes {
-                let row = issue_row(node, org)?;
+                let row = if mcp.is_some() {
+                    super::mcp::mcp_issue(node, org)?
+                } else {
+                    issue_row(node, org)?
+                };
                 if !ids.insert(node["id"].as_str().unwrap().to_owned()) {
                     return Err(invalid("Repeated Linear issue"));
                 }
@@ -163,7 +181,7 @@ impl Account {
             let more = page["pageInfo"]["hasNextPage"]
                 .as_bool()
                 .ok_or_else(|| invalid("Missing Linear pagination"))?;
-            if !more || rows.len() == limit {
+            if !more || (mcp.is_none() && rows.len() == limit) {
                 return Ok(json!({"items":rows,"hasMore":more}));
             }
             let cursor = page["pageInfo"]["endCursor"]
@@ -174,6 +192,9 @@ impl Account {
                 return Err(invalid("Linear issue list did not advance"));
             }
             after = cursor.into();
+            if rows.len() == limit {
+                return Ok(json!({"items":rows,"hasMore":true,"next":after}));
+            }
         }
     }
 }

@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 
 #[derive(Subcommand)]
 pub enum Issues {
+    /// Query issues by team, project, cycle, release, date, or assignee, and resume a returned cursor.
+    Query(Box<TrackerQuery>),
     /// List issues in the shared organizations using workflow filters or agent summaries.
     List {
         #[arg(long)]
@@ -18,7 +20,7 @@ pub enum Issues {
         #[arg(long, requires = "agent")]
         team: Option<String>,
         /// Original Linear facet JSON (stateIds, priorities, assignee, labelIds).
-        #[arg(long)]
+        #[arg(long, value_parser=|s: &str| serde_json::from_str::<Value>(s))]
         attribute_filter: Option<Value>,
     },
     /// Show one issue by UUID or identifier, including its child issue summaries.
@@ -38,9 +40,56 @@ pub enum Issues {
         agent: bool,
     },
 }
+#[derive(clap::Args, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackerQuery {
+    #[arg(long)]
+    team: Option<String>,
+    #[arg(long)]
+    cycle: Option<String>,
+    #[arg(long)]
+    label: Option<String>,
+    #[arg(long)]
+    query: Option<String>,
+    #[arg(long)]
+    state: Option<String>,
+    #[arg(long)]
+    cursor: Option<String>,
+    #[arg(long)]
+    project: Option<String>,
+    #[arg(long)]
+    release: Option<String>,
+    #[arg(long)]
+    assignee: Option<String>,
+    #[arg(long)]
+    delegate: Option<String>,
+    #[arg(long)]
+    parent_id: Option<String>,
+    #[arg(long)]
+    created_at: Option<String>,
+    #[arg(long)]
+    updated_at: Option<String>,
+    #[arg(long, value_name = "ORG", visible_alias = "workspace")]
+    workspace_id: Option<String>,
+    #[arg(long,value_parser=clap::value_parser!(u16).range(1..=250))]
+    limit: Option<u16>,
+    #[arg(long,value_parser=clap::value_parser!(u8).range(0..=4))]
+    priority: Option<u8>,
+    #[arg(long,value_parser=["createdAt","updatedAt"])]
+    order_by: Option<String>,
+    #[arg(long)]
+    include_archived: bool,
+}
+
 impl Issues {
     pub(super) fn rpc(self) -> (&'static str, Option<Value>) {
         let (method, workspace, mut p) = match self {
+            Self::Query(q) => {
+                let mut p = json!(q);
+                p.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+                return ("linear.mcpListIssues", Some(p));
+            }
+
             Self::List {
                 workspace,
                 filter,
@@ -286,5 +335,47 @@ impl Views {
             ),
         };
         (method, Some(params))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    #[derive(Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        issue: Issues,
+    }
+    #[test]
+    fn facet_cli_sends_an_object_and_rejects_invalid_json() {
+        let parse = |s: &str| Cli::try_parse_from(["issues", "list", "--attribute-filter", s]);
+        let (_, p) = parse(r#"{"stateIds":[],"priorities":[3],"labelIds":[],"assignee":null}"#)
+            .unwrap()
+            .issue
+            .rpc();
+        assert_eq!(p.unwrap()["attributeFilter"]["priorities"], json!([3]));
+        assert!(parse("invalid").is_err());
+        let q = Cli::try_parse_from([
+            "issues",
+            "query",
+            "--workspace",
+            "example",
+            "--include-archived",
+            "--label",
+            "qa",
+            "--priority",
+            "1",
+        ])
+        .unwrap();
+        assert_eq!(
+            q.issue.rpc(),
+            (
+                "linear.mcpListIssues",
+                Some(
+                    json!({"workspaceId":"example","includeArchived":true,"label":"qa","priority":1})
+                )
+            )
+        );
     }
 }

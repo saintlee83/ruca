@@ -138,3 +138,13 @@ query AssignedIssueDirectory($first: Int!, $after: String, $filter: IssueFilter)
 query CreatedIssueDirectory($first: Int!, $after: String, $filter: IssueFilter) {
   viewer { ...Workspace rows: createdIssues(first: $first, after: $after, filter: $filter, orderBy: updatedAt) { nodes { ...IssueDetailRow } pageInfo { ...PageCursor } } }
 }
+query McpIssueDirectory($first: Int!, $after: String, $filter: IssueFilter, $order: PaginationOrderBy!, $archived: Boolean!) {
+  viewer { ...Workspace }
+  rows: issues(first: $first, after: $after, filter: $filter, orderBy: $order, includeArchived: $archived) {
+    nodes {
+      ...IssueDetailRow createdAt state { id } team { color } cycle { id name }
+      labels(first: 50) { nodes { id name color } }
+    }
+    pageInfo { ...PageCursor }
+  }
+}

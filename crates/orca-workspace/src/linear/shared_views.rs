@@ -6,7 +6,7 @@ use crate::{
     Store,
     accounts::{self, Service},
 };
-pub use issues::{IssueList, IssueRead, newest_issues_first};
+pub use issues::{IssueList, IssueRead, McpList, newest_issues_first};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -606,6 +606,40 @@ mod tests {
         let mut swapped = second;
         swapped["team"]["id"] = ITEM.into();
         assert!(responses(vec![first, swapped], read).0.is_err());
+    }
+    #[test]
+    fn mcp_issues_bind_cursor_to_workspace_and_send_only_typed_provider_filters() {
+        let cursor = McpList::encode_cursor(ORG, "opaque").unwrap();
+        assert!(McpList::parse(&json!({"cursor":cursor,"workspaceId":ITEM})).is_err());
+        assert!(McpList::parse(&json!({"cursor":"raw"})).is_err());
+        assert!(McpList::parse(&json!({"cursor":"bad","workspaceId":"all"})).is_err());
+        assert!(
+            McpList::parse(&json!({"cursor":"orca.linear.v1.not-json","workspaceId":ORG})).is_err()
+        );
+        assert!(McpList::parse(&json!({"priority":6})).is_err());
+        let q=McpList::parse(&json!({"cursor":cursor,"team":"OPS","assignee":"me","project":"null","label":"api","state":"open","priority":2,
+            "orderBy":"createdAt","includeArchived":true,"limit":1})).unwrap();
+        assert_eq!(q.workspace.as_deref(), Some(ORG));
+        let node = json!({"id":ITEM,"title":"QA","identifier":"OPS-2","url":"https://linear.test/a","priority":2,"updatedAt":"2026-03-01T12:00:00Z",
+             "createdAt":"2026-01-01T12:00:00Z","description":"text","labels":{"nodes":[{"id":VIEW,"color":"blue","name":"API","secret":"private"}]},"cycle":{"id":VIEW,"name":"Q1"}});
+        let page = json!({"viewer":viewer(),"rows":{"nodes":[node],"pageInfo":{"hasNextPage":true,"endCursor":"more"}}});
+        let (result, req) = responses(vec![page], |a, c| a.fetch_issue_list(c, &q.query, 1, false));
+        let vars = &req[0].payload["variables"];
+        assert_eq!(
+            vars["filter"]["team"],
+            json!({"or":[{"name":{"eqIgnoreCase":"OPS"}},{"key":{"eqIgnoreCase":"OPS"}}]})
+        );
+        assert_eq!(vars["filter"]["assignee"], json!({"isMe":{"eq":true}}));
+        assert_eq!(vars["filter"]["project"], json!({"null":true}));
+        assert_eq!(vars["after"], "opaque");
+        assert_eq!(vars["order"], "createdAt");
+        assert_eq!(vars["archived"], true);
+        let result = result.unwrap();
+        assert_eq!(result["next"], "more");
+        assert_eq!(result["items"][0]["priorityLabel"], "high");
+        assert_eq!(result["items"][0]["cycle"]["name"], "Q1");
+        assert_eq!(result["items"][0]["labels"][0]["color"], "blue");
+        assert!(!result.to_string().contains("private"));
     }
     #[test]
     fn issue_list_filters_apply_before_paging_and_each_page_keeps_the_same_viewer() {

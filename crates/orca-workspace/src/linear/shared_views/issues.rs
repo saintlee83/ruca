@@ -1,6 +1,8 @@
 mod list;
+mod mcp;
 use super::{Account, DOCUMENT, Linear, Store, fields, invalid, map_issue, nested, uuid};
 pub use list::IssueList;
+pub use mcp::McpList;
 use serde_json::{Value, json};
 use std::{cmp::Reverse, collections::BTreeSet, io};
 
@@ -97,6 +99,15 @@ fn issue_row(node: &Value, org: &Value) -> io::Result<Value> {
     Ok(row)
 }
 
+fn priority_label(value: &Value) -> &'static str {
+    match value.as_u64() {
+        Some(1) => "urgent",
+        Some(2) => "high",
+        Some(3) => "medium",
+        Some(4) => "low",
+        _ => "none",
+    }
+}
 fn agent_issue(mut row: Value, org: &Value) -> Value {
     let fields = row.as_object_mut().expect("normalized Linear issue");
     fields.retain(|key, _| {
@@ -115,19 +126,12 @@ fn agent_issue(mut row: Value, org: &Value) -> Value {
                 | "updatedAt"
         )
     });
-    let priority = match row["priority"].as_u64() {
-        Some(1) => "urgent",
-        Some(2) => "high",
-        Some(3) => "medium",
-        Some(4) => "low",
-        _ => "none",
-    };
     for field in ["project", "assignee"] {
         if row.get(field).is_none() {
             row[field] = Value::Null;
         }
     }
-    row["priorityLabel"] = priority.into();
+    row["priorityLabel"] = priority_label(&row["priority"]).into();
     row["workspace"] = json!({"id":org["id"],"name":org["name"]});
     row
 }
