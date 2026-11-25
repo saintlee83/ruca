@@ -40,6 +40,12 @@ pub enum Command {
     Explorer,
     /// `sidebar.sourceControl.toggle`
     SourceControl,
+    /// `worktree.navigateUp`
+    PreviousWorkspace,
+    /// `worktree.navigateDown`
+    NextWorkspace,
+    /// `worktree.palette`
+    JumpPalette,
 }
 
 /// The binding of each command on this platform. A pattern without Shift or Alt also matches
@@ -74,6 +80,9 @@ fn bindings() -> Vec<(Command, Modifiers, Key)> {
         (Command::ToggleRightSidebar, command, Key::L),
         (Command::Explorer, command | shift, Key::E),
         (Command::SourceControl, command | shift, Key::G),
+        (Command::PreviousWorkspace, command | shift, Key::ArrowUp),
+        (Command::NextWorkspace, command | shift, Key::ArrowDown),
+        (Command::JumpPalette, command, Key::K),
     ];
     let digits = [
         Key::Num1,

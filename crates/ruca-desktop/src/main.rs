@@ -185,6 +185,17 @@ struct Desktop {
     agents: Vec<Agent>,
     form: Option<Form>,
     prompt: Option<sidebar::Prompt>,
+    /// The worktrees of every project, by project path, as last read in the background.
+    listings: HashMap<PathBuf, sidebar::Listing>,
+    listings_job: Option<job::Job<HashMap<PathBuf, sidebar::Listing>>>,
+    listings_stale: bool,
+    /// Projects folded in the sidebar.
+    collapsed: std::collections::BTreeSet<PathBuf>,
+    filter: String,
+    /// The workspaces the sidebar listed last frame, in order.
+    card_order: Vec<(Project, PathBuf)>,
+    /// The jump palette's text while it is open.
+    palette: Option<String>,
     creation: Option<Creation>,
     error: Option<String>,
 }
@@ -192,6 +203,7 @@ struct Desktop {
 impl Desktop {
     fn new(store: Store) -> io::Result<Self> {
         let saved = state::Saved::load(store.profile_dir());
+        let collapsed = saved.collapsed.iter().map(PathBuf::from).collect();
         let mut app = Self {
             sessions: ruca_sessions::Store::at(store.profile_dir())?,
             store,
@@ -227,6 +239,13 @@ impl Desktop {
             agents: installed(),
             form: None,
             prompt: None,
+            listings: HashMap::new(),
+            listings_job: None,
+            listings_stale: true,
+            collapsed,
+            filter: String::new(),
+            card_order: vec![],
+            palette: None,
             creation: None,
             error: None,
         };
@@ -254,6 +273,7 @@ impl Desktop {
             .or_else(|| projects.first())
             .cloned();
         self.projects = projects;
+        self.listings_stale = true;
         self.select_project(project, self.workspace.clone());
     }
 
@@ -431,6 +451,11 @@ impl Desktop {
             sidebar_width: width("project-navigation").or(self.saved.sidebar_width),
             right_sidebar_width: width("right-sidebar").or(self.saved.right_sidebar_width),
             zoom: Some(ctx.zoom_factor()),
+            collapsed: self
+                .collapsed
+                .iter()
+                .filter_map(|path| path.to_str().map(str::to_owned))
+                .collect(),
             settings: self.settings.clone(),
             workspaces,
         }
@@ -689,6 +714,7 @@ impl Desktop {
         self.updates.show(ctx);
         self.dialog(ctx);
         self.prompt_dialog(ctx);
+        self.jump_palette(ctx);
         self.finish_navigation(ctx);
         // At most once a second: a sidebar drag changes the state on every frame.
         if self.saved_at.elapsed() >= std::time::Duration::from_secs(1) {
@@ -805,6 +831,79 @@ mod tests {
             .filter_map(|w| w.branch.as_deref())
             .collect();
         assert_eq!(left, ["main", "feature/changed"]);
+        Ok(())
+    }
+
+    #[test]
+    fn every_project_lists_its_workspaces_and_any_of_them_opens() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::new(root.path().join("state"));
+        for name in ["alpha", "beta"] {
+            std::fs::create_dir(root.path().join(name))?;
+            store.add(&root.path().join(name))?;
+        }
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        let open = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness.state().project.as_ref().map(|p| p.name.clone())
+        };
+        // The other project's worktrees are read off the UI thread.
+        for _ in 0..50 {
+            harness.run_steps(2);
+            if harness.state().listings.len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        harness.run_steps(2);
+        assert_eq!(open(&harness).as_deref(), Some("alpha"));
+
+        // Each project shows a row and its workspace card; the card is the lower of the two.
+        let card = harness
+            .get_all_by_label("beta")
+            .map(|node| node.rect())
+            .filter(|rect| rect.right() < 500.0)
+            .max_by(|a, b| a.top().total_cmp(&b.top()))
+            .unwrap()
+            .center();
+        for pressed in [true, false] {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(card));
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: card,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(2);
+        }
+        harness.run_steps(2);
+        assert_eq!(open(&harness).as_deref(), Some("beta"));
+
+        // The palette finds a workspace of any project by part of its name.
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+        harness.run_steps(3);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("alp".into()));
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(4);
+        assert_eq!(open(&harness).as_deref(), Some("alpha"));
+        assert!(harness.state().palette.is_none());
+
+        // Stepping walks the sidebar's order and wraps.
+        harness.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::ArrowDown,
+        );
+        harness.run_steps(4);
+        assert_eq!(open(&harness).as_deref(), Some("beta"));
         Ok(())
     }
 

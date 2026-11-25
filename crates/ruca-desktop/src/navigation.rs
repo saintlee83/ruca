@@ -4,8 +4,9 @@ use std::path::PathBuf;
 pub enum Navigation {
     Refresh,
     AddProject(PathBuf),
-    Project(Project),
     Workspace(PathBuf),
+    /// A workspace of any project.
+    Open(Project, PathBuf),
     Directory(PathBuf),
     File(PathBuf),
     Reload,
@@ -92,8 +93,8 @@ impl Desktop {
         match self.next.take().unwrap() {
             Navigation::AddProject(path) => self.add_project(&path),
             Navigation::Refresh => self.refresh(None),
-            Navigation::Project(project) => self.select_project(Some(project), None),
             Navigation::Workspace(path) => self.select_workspace(path),
+            Navigation::Open(project, path) => self.select_project(Some(project), Some(path)),
             Navigation::Directory(path) => {
                 if let Some(e) = &mut self.explorer {
                     self.error = e.list(path).err().map(|e| e.to_string());

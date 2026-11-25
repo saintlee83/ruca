@@ -742,7 +742,7 @@ impl Desktop {
 
     /// Runs the keyboard command pressed this frame.
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.form.is_some() {
+        if self.form.is_some() || self.prompt.is_some() || self.palette.is_some() {
             return;
         }
         let Some(command) = shortcuts::pressed(ctx) else {
@@ -754,6 +754,9 @@ impl Desktop {
             Command::ToggleRightSidebar => self.right_sidebar_open = !self.right_sidebar_open,
             Command::Explorer => self.toggle_activity(Activity::Explorer),
             Command::SourceControl if git => self.toggle_activity(Activity::SourceControl),
+            Command::PreviousWorkspace => self.step_workspace(false),
+            Command::NextWorkspace => self.step_workspace(true),
+            Command::JumpPalette => self.palette = Some(String::new()),
             _ => {}
         }
         let Some(workspace) = self.workspace.clone() else {

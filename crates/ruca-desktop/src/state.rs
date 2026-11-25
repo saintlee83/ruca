@@ -20,6 +20,8 @@ pub struct Saved {
     pub right_sidebar_width: Option<f32>,
     /// The whole window's scale, as set with the zoom shortcuts.
     pub zoom: Option<f32>,
+    /// Projects folded in the sidebar.
+    pub collapsed: Vec<String>,
     pub settings: Settings,
     /// Tab strips by workspace path.
     // shortcut: strips of removed workspaces stay in the file, prune once every project's worktrees are loaded.

@@ -2,6 +2,7 @@
 
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
+use crate::job::Job;
 use crate::navigation::Navigation;
 use crate::tabs::Tab;
 use crate::theme::{self, HEADER_HEIGHT, Palette};
@@ -11,8 +12,10 @@ use eframe::egui::{
     WidgetType, pos2, vec2,
 };
 use ruca_workspace::lineage::Removal;
+use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::workspace_meta::Patch;
 use ruca_workspace::{Project, ProjectKind, Workspace};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -68,6 +71,24 @@ fn location_menu(ui: &mut Ui, path: &Path) {
     }
 }
 
+/// The worktrees of a project other than the open one, read in the background.
+pub(crate) struct Listing {
+    workspaces: Vec<Workspace>,
+    metadata: BTreeMap<PathBuf, Metadata>,
+}
+
+static NO_METADATA: BTreeMap<PathBuf, Metadata> = BTreeMap::new();
+
+/// Whether a card belongs in a list narrowed to `filter`.
+fn matches(filter: &str, project: &Project, card: &Card) -> bool {
+    let filter = filter.trim().to_lowercase();
+    filter.is_empty()
+        || [Some(project.name.as_str()), Some(card.title), card.detail]
+            .into_iter()
+            .flatten()
+            .any(|text| text.to_lowercase().contains(&filter))
+}
+
 struct Card<'a> {
     title: &'a str,
     /// The branch under a custom name, or the directory the checkout lives in.
@@ -79,6 +100,41 @@ struct Card<'a> {
     /// A terminal session of this window is attached.
     live: bool,
     current: bool,
+}
+
+impl<'a> Card<'a> {
+    /// What the card says about a workspace; `live` and `current` are the caller's to set.
+    fn of(w: &'a Workspace, meta: Option<&'a Metadata>, git: bool) -> Self {
+        let directory = w.path.file_name().and_then(|n| n.to_str());
+        let custom = meta.and_then(|m| m.name.as_deref());
+        let title = custom
+            .or(w.branch.as_deref())
+            .or(directory)
+            .unwrap_or("Workspace");
+        let detail = match (custom, w.branch.as_deref()) {
+            (Some(_), Some(branch)) => Some(branch),
+            _ => directory.filter(|d| *d != title),
+        };
+        let note = meta.and_then(|m| {
+            let comment = m.comment.lines().next().unwrap_or_default().trim();
+            match (m.status.as_deref(), comment.is_empty()) {
+                (Some(status), true) => Some(status.to_owned()),
+                (Some(status), false) => Some(format!("{status} · {comment}")),
+                (None, false) => Some(comment.to_owned()),
+                (None, true) => None,
+            }
+        });
+        Self {
+            title,
+            detail,
+            note,
+            main: w.is_main && git,
+            pinned: meta.is_some_and(|m| m.pinned),
+            unread: meta.is_some_and(|m| m.unread),
+            live: false,
+            current: false,
+        }
+    }
 }
 
 fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> Response {
@@ -249,6 +305,12 @@ impl Desktop {
                 bottom: 4,
             })
             .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .hint_text("Filter workspaces")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(4.0);
                 let (rect, response) = controls::row(ui, 30.0, false, true, fill, "Remote runtime");
                 let middle = rect.center().y;
                 icons::paint(
@@ -333,7 +395,41 @@ impl Desktop {
         });
     }
 
+    /// Reads every project's worktrees off the UI thread, so the list can show them all.
+    fn load_listings(&mut self, ctx: &egui::Context) {
+        if let Some(job) = &self.listings_job
+            && let Some(result) = job.poll()
+        {
+            self.listings_job = None;
+            match result {
+                Ok(listings) => self.listings = listings,
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        if std::mem::take(&mut self.listings_stale) {
+            let (store, projects) = (self.store.clone(), self.projects.clone());
+            self.listings_job = Some(Job::start(ctx, move || {
+                Ok(projects
+                    .into_iter()
+                    .filter_map(|project| {
+                        // A project that cannot be read right now simply lists nothing.
+                        let (workspaces, _) = store.partition_workspaces(&project).ok()?;
+                        let metadata = store.project_metadata(&project).unwrap_or_default();
+                        Some((
+                            project.path,
+                            Listing {
+                                workspaces,
+                                metadata,
+                            },
+                        ))
+                    })
+                    .collect())
+            }));
+        }
+    }
+
     fn project_list(&mut self, ui: &mut Ui, p: &Palette, fill: RowFill) {
+        self.load_listings(ui.ctx());
         if self.projects.is_empty() {
             controls::empty_state(ui, "No projects yet.");
             ui.add_space(10.0);
@@ -344,20 +440,38 @@ impl Desktop {
             });
             return;
         }
-        let mut open_project = None;
+        let mut open = None;
+        let mut toggle = None;
+        let mut order = Vec::new();
         let mut open_workspace = None;
         let mut archive_change = None;
         let mut meta_change = None;
         let mut request = None;
         for project in &self.projects {
             let current = self.project.as_ref() == Some(project);
+            let git = project.kind == ProjectKind::Git;
+            // The open project's list is the live one; the others come from the last read.
+            let (workspaces, metadata) = match self.listings.get(&project.path) {
+                _ if current => (&self.workspaces[..], &self.metadata),
+                Some(listing) => (&listing.workspaces[..], &listing.metadata),
+                None => (&[][..], &NO_METADATA),
+            };
+            let cards: Vec<(&Workspace, Card)> = workspaces
+                .iter()
+                .map(|w| (w, Card::of(w, metadata.get(&w.path), git)))
+                .filter(|(_, card)| matches(&self.filter, project, card))
+                .collect();
+            if cards.is_empty() && !self.filter.trim().is_empty() {
+                continue;
+            }
+            let expanded = !self.collapsed.contains(&project.path);
             let (rect, response) = controls::row(ui, 30.0, false, true, fill, &project.name);
             let middle = rect.center().y;
             // The fold arrow leads the title, so every arrow sits in one column.
             icons::paint(
                 ui.painter(),
                 Rect::from_center_size(pos2(rect.left() + 12.0, middle), vec2(12.0, 12.0)),
-                if current {
+                if expanded {
                     Icon::ChevronDown
                 } else {
                     Icon::ChevronRight
@@ -387,8 +501,8 @@ impl Desktop {
                 },
             );
             let response = response.on_hover_text(project.path.display().to_string());
-            if response.clicked() && !current {
-                open_project = Some(project.clone());
+            if response.clicked() {
+                toggle = Some(project.path.clone());
             }
             response.context_menu(|ui| {
                 location_menu(ui, &project.path);
@@ -398,47 +512,17 @@ impl Desktop {
                     ui.close();
                 }
             });
-            if !current {
+            if !expanded {
                 continue;
             }
 
-            for w in &self.workspaces {
-                let meta = self.metadata.get(&w.path);
-                let directory = w.path.file_name().and_then(|n| n.to_str());
-                let custom = meta.and_then(|m| m.name.as_deref());
-                let title = custom
-                    .or(w.branch.as_deref())
-                    .or(directory)
-                    .unwrap_or("Workspace");
-                let detail = match (custom, w.branch.as_deref()) {
-                    (Some(_), Some(branch)) => Some(branch),
-                    _ => directory.filter(|d| *d != title),
-                };
-                let note = meta.and_then(|m| {
-                    let comment = m.comment.lines().next().unwrap_or_default().trim();
-                    match (m.status.as_deref(), comment.is_empty()) {
-                        (Some(status), true) => Some(status.to_owned()),
-                        (Some(status), false) => Some(format!("{status} · {comment}")),
-                        (None, false) => Some(comment.to_owned()),
-                        (None, true) => None,
-                    }
-                });
+            for (w, mut card) in cards {
+                let meta = metadata.get(&w.path);
+                order.push((project.clone(), w.path.clone()));
                 let selected = self.workspace.as_ref() == Some(&w.path);
-                let card = worktree_card(
-                    ui,
-                    p,
-                    &Card {
-                        title,
-                        detail,
-                        note,
-                        main: w.is_main && project.kind == ProjectKind::Git,
-                        pinned: meta.is_some_and(|m| m.pinned),
-                        unread: meta.is_some_and(|m| m.unread),
-                        live: self.has_sessions(&w.path),
-                        current: selected,
-                    },
-                )
-                .on_hover_ui(|ui| {
+                card.live = self.has_sessions(&w.path);
+                card.current = selected;
+                let card = worktree_card(ui, p, &card).on_hover_ui(|ui| {
                     ui.label(w.path.display().to_string());
                     if let Some(m) = meta {
                         if m.pinned {
@@ -454,7 +538,16 @@ impl Desktop {
                 });
                 // Reopening the current workspace would drop its open editor tabs.
                 if card.clicked() && !selected {
-                    open_workspace = Some(w.path.clone());
+                    if current {
+                        open_workspace = Some(w.path.clone());
+                    } else {
+                        open = Some((project.clone(), w.path.clone()));
+                    }
+                }
+                if !current {
+                    // The other actions go through the open project.
+                    card.context_menu(|ui| location_menu(ui, &w.path));
+                    continue;
                 }
                 let (pinned, unread) = meta.map_or((false, false), |m| (m.pinned, m.unread));
                 card.context_menu(|ui| {
@@ -519,7 +612,7 @@ impl Desktop {
                     );
                 });
             }
-            if !self.archived.is_empty() {
+            if current && !self.archived.is_empty() {
                 let label = format!("Archived, {} worktrees", self.archived.len());
                 let (rect, response) = controls::row(ui, 28.0, false, true, fill, &label);
                 let middle = rect.center().y;
@@ -602,11 +695,119 @@ impl Desktop {
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
-        if let Some(project) = open_project {
-            self.next = Some(Navigation::Project(project));
+        if let Some(path) = toggle
+            && !self.collapsed.remove(&path)
+        {
+            self.collapsed.insert(path);
+        }
+        if let Some((project, path)) = open {
+            self.next = Some(Navigation::Open(project, path));
         }
         if let Some(path) = open_workspace {
             self.next = Some(Navigation::Workspace(path));
+        }
+        self.card_order = order;
+    }
+
+    /// Opens the workspace before or after the open one, in the order the sidebar lists them.
+    pub(crate) fn step_workspace(&mut self, forward: bool) {
+        let count = self.card_order.len();
+        let Some(at) = self
+            .card_order
+            .iter()
+            .position(|(_, path)| Some(path) == self.workspace.as_ref())
+        else {
+            return;
+        };
+        if count > 1 {
+            let (project, path) =
+                self.card_order[(at + if forward { 1 } else { count - 1 }) % count].clone();
+            self.next = Some(Navigation::Open(project, path));
+        }
+    }
+
+    /// `worktree.palette`: type part of a name, pick a workspace of any project.
+    pub(crate) fn jump_palette(&mut self, ctx: &egui::Context) {
+        let Some(query) = &mut self.palette else {
+            return;
+        };
+        let p = theme::palette(ctx);
+        let mut chosen = None;
+        let modal = egui::Modal::new("jump-palette".into())
+            .frame(controls::dialog_frame(ctx).inner_margin(12))
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+                let field = ui.add(
+                    egui::TextEdit::singleline(query)
+                        .hint_text("Jump to a workspace")
+                        .desired_width(f32::INFINITY),
+                );
+                if ui.memory(|m| m.focused().is_none()) {
+                    field.request_focus();
+                }
+                let git = |project: &Project| project.kind == ProjectKind::Git;
+                // Every project's worktrees: the open project's are live, the rest as last read.
+                let entries: Vec<(&Project, &Workspace, Card)> = self
+                    .projects
+                    .iter()
+                    .flat_map(|project| {
+                        let (workspaces, metadata) = match self.listings.get(&project.path) {
+                            _ if self.project.as_ref() == Some(project) => {
+                                (&self.workspaces[..], &self.metadata)
+                            }
+                            Some(listing) => (&listing.workspaces[..], &listing.metadata),
+                            None => (&[][..], &NO_METADATA),
+                        };
+                        workspaces.iter().map(move |w| {
+                            (project, w, Card::of(w, metadata.get(&w.path), git(project)))
+                        })
+                    })
+                    .filter(|(project, _, card)| matches(query, project, card))
+                    .take(12)
+                    .collect();
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let fill = RowFill {
+                    hover: p.hover(p.popover),
+                    current: p.accent,
+                };
+                ui.add_space(4.0);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                for (index, (project, w, card)) in entries.iter().enumerate() {
+                    // Enter takes the first match, so it is marked as the current row.
+                    let (rect, response) =
+                        controls::row(ui, 30.0, index == 0, true, fill, card.title);
+                    let middle = rect.center().y;
+                    let used = controls::text(
+                        ui,
+                        pos2(rect.left() + 10.0, middle),
+                        rect.width() * 0.6,
+                        card.title,
+                        theme::sans(13.5),
+                        p.foreground,
+                    );
+                    controls::text(
+                        ui,
+                        pos2(rect.left() + 22.0 + used, middle),
+                        rect.width() - used - 32.0,
+                        &project.name,
+                        theme::sans(12.0),
+                        p.muted_foreground,
+                    );
+                    if response.clicked() || (enter && index == 0) {
+                        chosen = Some(((*project).clone(), w.path.clone()));
+                    }
+                }
+                if entries.is_empty() {
+                    controls::empty_state(ui, "No workspace matches.");
+                }
+            });
+        if let Some((project, path)) = chosen {
+            self.palette = None;
+            if self.workspace.as_ref() != Some(&path) {
+                self.next = Some(Navigation::Open(project, path));
+            }
+        } else if modal.should_close() {
+            self.palette = None;
         }
     }
 
