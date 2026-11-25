@@ -3429,21 +3429,6 @@ fn read_text_input(path: &std::path::Path, pairing_stdin: bool, max: u64) -> Res
 mod port_arguments {
     use super::*;
     #[test]
-    fn current_issue_accepts_a_worktree_id_starting_with_a_dash() {
-        let cli = Cli::try_parse_from([
-            "ruca-remote",
-            "linear-issues",
-            "current",
-            "--worktree-id",
-            "-example::/checkout",
-        ])
-        .unwrap();
-        assert!(
-            matches!(cli.query, Action::LinearIssues(orca_remote::linear_views::Issues::Current(q)) if q.worktree_id.as_deref() == Some("-example::/checkout"))
-        );
-    }
-
-    #[test]
     fn workspace_ports_accepts_a_catalog_id_starting_with_a_dash() {
         let cli =
             Cli::try_parse_from(["ruca-remote", "workspace-ports", "--repo", "-zExample"]).unwrap();

@@ -504,3 +504,33 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod current_issue_arguments {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct LinearIssues {
+        #[command(subcommand)]
+        command: Issues,
+    }
+
+    #[test]
+    fn current_issue_accepts_a_worktree_id_starting_with_a_dash() {
+        let parsed = LinearIssues::try_parse_from([
+            "linear-issues",
+            "current",
+            "--worktree-id",
+            "-example::/checkout",
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed.command.rpc(),
+            (
+                "linear.resolveCurrentIssue",
+                Some(json!({"worktreeId":"-example::/checkout","remote":false}))
+            )
+        );
+    }
+}
