@@ -318,6 +318,17 @@ enum Action {
     /// List the current Windows account's registered WSL distributions.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     WslList,
+    /// Install a signed Linux backend for the saved OpenSSH login.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    SshPrepare {
+        #[arg(long)]
+        feed: PathBuf,
+        #[arg(long)]
+        public_key: PathBuf,
+        /// Advance the installed runtime from its original publisher.
+        #[arg(long)]
+        update: bool,
+    },
     /// Prepare the selected registered WSL distribution from an owner-trusted local signed Linux package.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     WslPrepare {
@@ -1658,6 +1669,24 @@ async fn run(cli: Cli) -> Result<bool> {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let mut cli = cli;
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if let Action::SshPrepare {
+        feed,
+        public_key,
+        update,
+    } = &cli.query
+    {
+        let name = cli
+            .environment
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("Select a saved SSH login with --environment NAME"))?;
+        let store = orca_workspace::Store::open_default()?;
+        let result =
+            orca_remote::ssh::prepare::install(&store, name, feed, public_key, *update).await?;
+        serde_json::to_writer_pretty(io::stdout().lock(), &result)?;
+        println!();
+        return Ok(true);
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if matches!(cli.query, Action::WslList | Action::WslPrepare { .. }) {
         anyhow::ensure!(
             cli.ssh.is_none()
@@ -1972,7 +2001,7 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::Artifact(options) => options.request(pairing_stdin)?,
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        Action::WslList | Action::WslPrepare { .. } => unreachable!(),
+        Action::WslList | Action::WslPrepare { .. } | Action::SshPrepare { .. } => unreachable!(),
         #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
         Action::WslStdio { .. } => unreachable!(),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]

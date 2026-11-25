@@ -834,6 +834,19 @@ Pass `--share-artifacts WORKTREE` for each active registered worktree whose publ
 
 To select a port directly, use `--ssh ssh://user@hostname:2222` or save the same destination in `ruca environment add` or `edit`. Bracket IPv6 literals, for example `ssh://user@[::1]:2222`. OpenSSH loads the configured identity and requires a trusted host key for that host and port.
 
+### Prepare the saved SSH login's Linux tools
+
+```sh
+ruca-remote --environment lab ssh-prepare --feed ./release.json --public-key ./publisher.pub
+ruca-remote --environment lab ssh-prepare --feed ./next/release.json --public-key ./publisher.pub --update
+```
+
+Select an existing SSH environment whose runtime pairing file still matches its registered host key. Obtain the publisher's key separately and put the signed Linux backend tarball next to its local release manifest. The owner command uses the saved OpenSSH address, the login's configured authentication and strict known-host checking. It also works before the runtime listener is started. The pairing credential stays local.
+
+The command verifies the appropriate x86-64 or ARM64 package and its ten executables. One SSH connection carries the architecture probe, four bounded files and a final installation confirmation. Changing the registration or its pairing credential before that confirmation cancels the installation. GNU/Linux core utilities, `getent`, `flock`, executable private staging in `/tmp` and a shell-compatible OpenSSH login are required. The SSH server receives a fixed bootstrap program. Release files, local paths and remote replies remain separate from its command text.
+
+The login's owner-private `~/.ruca-ssh-runtime` pins the first approved publisher before running its updater. Repeating the same release is safe. Use `--update` for a later version from that publisher. The result includes the version directory and the exact host and client executable paths. Use the reported host binary to start the guest's paired listener when needed.
+
 ### Read the paired host's registered targets
 
 Start `ruca-host --pairing-file /private/path/runtime.link --share-host-targets` on the host, then use a runtime pairing link with the read-only queries below.

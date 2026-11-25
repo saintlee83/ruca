@@ -2,6 +2,7 @@
 pub(crate) mod auth;
 pub use auth::AuthenticationFailed;
 pub mod browse;
+pub mod prepare;
 use super::{
     Connection, Offer, RuntimeRequest,
     stdio_tunnel::{self, Tunnel},
@@ -108,16 +109,20 @@ fn command(input: &str) -> Result<(Command, String)> {
 }
 
 fn fixed_command(alias: &str) -> Result<Command> {
-    let (mut ssh, destination) = command(alias)?;
+    let (ssh, destination) = command(alias)?;
+    Ok(fixed_destination(ssh, &destination))
+}
+
+fn fixed_destination(mut ssh: Command, destination: &str) -> Command {
     ssh.args([
         "-o",
         "ClearAllForwardings=yes",
         "-o",
         "RemoteCommand=none",
         "--",
-        &destination,
+        destination,
     ]);
-    Ok(ssh)
+    ssh
 }
 
 async fn capture(mut ssh: Command, input: &[u8], budget: Duration) -> Result<Vec<u8>> {

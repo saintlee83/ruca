@@ -1,0 +1,86 @@
+# Fixed GNU/Linux bootstrap for a login that does not yet have a Ruca tool.
+# OpenSSH supplies one authenticated stdin/stdout channel through the user's shell.
+set -eu
+PATH=/usr/bin:/bin
+LC_ALL=C
+export PATH LC_ALL
+unset CDPATH
+umask 077
+[ "$(uname -s)" = Linux ]
+printf 'RUCA-SSH-PREPARE/1 %s\n' "$(uname -m)"
+IFS=' ' read -r mode name manifest_len key_len updater_len archive_len updater_sha publisher rest
+case $mode in install|update) ;; *) exit 1 ;; esac
+case $name in ruca-backend-*-linux-arm64.tar.gz|ruca-backend-*-linux-x64.tar.gz) ;; *) exit 1 ;; esac
+case $name in *[!A-Za-z0-9._+-]*) exit 1 ;; esac
+[ "${#name}" -le 200 ] && [ -z "$rest" ] || exit 1
+for h in "$updater_sha" "$publisher"; do
+    case $h in *[!a-f0-9]*) exit 1 ;; esac
+    [ "${#h}" -eq 64 ]
+done
+size_ok() {
+    case $1 in ''|*[!0-9]*) return 1 ;; esac
+    [ "${#1}" -le 10 ] && [ "$1" -gt 0 ] && [ "$1" -le "$2" ]
+}
+size_ok "$manifest_len" 131072 && size_ok "$key_len" 1024 && size_ok "$updater_len" 268435456 && size_ok "$archive_len" 2147483648 || exit 1
+stage=$(mktemp -d /tmp/ruca-ssh-guest.XXXXXXXXXX)
+pin_tmp=
+cleanup() {
+    if [ -n "$pin_tmp" ]; then rm -f -- "$pin_tmp"; fi
+    rm -f -- "$stage/release.json" "$stage/publisher.pub" "$stage/ruca-update" "$stage/$name"
+    rmdir -- "$stage"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+receive() {
+    head -c "$1" > "$stage/$2"
+    [ "$(stat -c %s -- "$stage/$2")" = "$1" ]
+}
+receive "$manifest_len" release.json
+receive "$key_len" publisher.pub
+receive "$updater_len" ruca-update
+receive "$archive_len" "$name"
+got=$(sha256sum -- "$stage/ruca-update")
+[ "${got%% *}" = "$updater_sha" ]
+printf 'RUCA-SSH-READY/1\n'
+IFS= read -r commit
+[ "$commit" = APPLY ]
+uid=$(id -u)
+account_home=$(getent passwd "$uid" | cut -d: -f6)
+case $account_home in /*) ;; *) exit 1 ;; esac
+cd -P -- "$account_home"
+home=$(pwd -P)
+[ "$home" = "$account_home" ]
+case $home in *[[:cntrl:]]*|/|/mnt|/mnt/*|/proc|/proc/*|/dev|/dev/*|/sys|/sys/*|/run|/run/*|/tmp|/tmp/*) exit 1 ;; esac
+[ "$(stat -c %u -- .)" = "$uid" ]
+parent=$home
+while :; do
+    owner=$(stat -c %u -- "$parent")
+    [ "$owner" = 0 ] || [ "$owner" = "$uid" ]
+    mode_bits=$(stat -c %a -- "$parent")
+    [ "$((0$mode_bits & 022))" -eq 0 ]
+    [ "$parent" != / ] || break
+    parent=$(dirname -- "$parent")
+done
+root=$home/.ruca-ssh-runtime
+if ! mkdir -m 700 -- "$root" 2>/dev/null; then
+    [ ! -L "$root" ] && [ -d "$root" ] && [ "$(stat -c %u:%a -- "$root")" = "$uid:700" ] || exit 1
+fi
+# The directory handle serializes preparations without following a lock-file link.
+exec 9<"$root"
+flock -x -w 15 9
+pin=$root/ssh-publisher.sha256
+if [ -e "$pin" ] || [ -L "$pin" ]; then
+    [ ! -L "$pin" ] && [ -f "$pin" ] && [ "$(stat -c %s -- "$pin")" = 65 ] || exit 1
+    IFS= read -r pinned < "$pin"
+    [ "$pinned" = "$publisher" ] || { printf 'RUCA-SSH-PUBLISHER-MISMATCH\n'; exit 1; }
+else
+    # An existing independent installation needs an explicit owner migration.
+    [ "$mode" = install ] && [ ! -e "$root/runtime.json" ] || exit 1
+    pin_tmp=$(mktemp "$root/.ssh-publisher.XXXXXXXXXX")
+    printf '%s\n' "$publisher" > "$pin_tmp"
+    ln -- "$pin_tmp" "$pin"
+    rm -f -- "$pin_tmp"
+    pin_tmp=
+fi
+chmod 700 -- "$stage/ruca-update"
+"$stage/ruca-update" runtime --root "$root" "$mode" --feed "$stage/release.json" --public-key "$stage/publisher.pub"
