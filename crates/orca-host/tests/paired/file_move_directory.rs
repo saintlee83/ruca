@@ -1,7 +1,15 @@
 use super::{peer::Peer, *};
+use cap_fs_ext::MetadataExt;
+use cap_std::fs::Dir;
 use orca_transport::offer::ParsedOffer;
 use serde_json::json;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
+fn directory_id(path: &Path) -> std::io::Result<(u64, u64)> {
+    let metadata = Dir::open_ambient_dir(path, cap_std::ambient_authority())?.dir_metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
+}
 
 #[tokio::test]
 async fn original_directory_rename_consumes_the_exact_approval_and_preserves_conflicts()
@@ -11,13 +19,14 @@ async fn original_directory_rename_consumes_the_exact_approval_and_preserves_con
     let home = base.join("profile");
     let root = base.join("worktree");
     fs::create_dir(&home)?;
+    #[cfg(unix)]
     fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
     for p in ["source/한글", "changed", "empty", "revoked", "out"] {
         fs::create_dir_all(root.join(p))?;
     }
     fs::write(root.join("source/한글/bytes"), [255, 0, 127])?;
     fs::write(root.join("changed/file"), "before")?;
-    let original = fs::metadata(root.join("source"))?.ino();
+    let original = directory_id(&root.join("source"))?;
     let store = Store::new(home.clone());
     store.add_as(&root, ProjectKind::Folder)?;
     let (link, mobile, broad) = (
@@ -97,7 +106,7 @@ async fn original_directory_rename_consumes_the_exact_approval_and_preserves_con
         "{replies:?}"
     );
     assert!(replies.iter().any(|r|r["error"]["code"]=="busy" || r["error"]["code"]=="rename_already_applied"));
-    assert_eq!(fs::metadata(root.join("out/source"))?.ino(), original);
+    assert_eq!(directory_id(&root.join("out/source"))?, original);
     assert_eq!(fs::read(root.join("out/source/한글/bytes"))?, [255, 0, 127]);
     fs::write(root.join("source"), "replacement")?;
     fs::write(root.join("out/source/한글/bytes"), "local edit")?;
