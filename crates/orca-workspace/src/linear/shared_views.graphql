@@ -182,3 +182,14 @@ query IssueStateTarget($id: String!) {
   viewer { ...Workspace }
   issue(id: $id) { id identifier url team { id } state { id name } }
 }
+
+query IssueTaskTarget($id: String!) {
+  viewer { ...Workspace }
+  issue(id: $id) {
+    id identifier url team { id } assignee { ...Member } priority estimate dueDate
+    labels(first: 100) { nodes { id name color } pageInfo { hasNextPage } }
+  }
+}
+mutation UpdatePinnedIssueTask($id: String!, $input: IssueUpdateInput!) {
+  issueUpdate(id: $id, input: $input) { success issue { id } }
+}

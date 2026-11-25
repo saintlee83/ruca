@@ -119,6 +119,10 @@ async fn selected_issue_is_limited_to_live_registered_roots() -> Result<()> {
     for (method, params) in [
         (METHOD, json!({"cwd":repo})),
         (
+            "linear.issueUpdateTask",
+            json!({"current":true,"context":{"cwd":repo},"operation":"dueDate","dueDate":null}),
+        ),
+        (
             "linear.issueSetState",
             json!({"current":true,"context":{"cwd":repo},"to":"Done"}),
         ),
@@ -182,6 +186,14 @@ async fn selected_issue_is_limited_to_live_registered_roots() -> Result<()> {
     assert_eq!(
         peer.call(METHOD, json!({"cwd":repo,"save":true})).await?["error"]["code"],
         "invalid_params"
+    );
+    assert_eq!(
+        peer.call(
+            "linear.issueUpdateTask",
+            json!({"current":true,"context":{"cwd":repo},"operation":"priority","priority":4})
+        )
+        .await?["error"]["code"],
+        "permission_denied"
     );
     assert_eq!(
         peer.call("linear.issueSetState", json!({})).await?["error"]["code"],

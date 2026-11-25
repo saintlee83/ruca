@@ -14,6 +14,7 @@ pub mod history_usage;
 mod hook_source;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod jira_stream;
+mod linear_task;
 pub mod linear_views;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod peer_desktops;

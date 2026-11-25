@@ -1800,3 +1800,17 @@ ruca-remote --environment lab ssh-prepare --start --activate --feed release.json
 ```
 
 Activation preserves the SSH address and host key, and invalidates approvals bound to the previous registration. The previous file is kept for the owner.
+
+To change an issue's task fields from a paired desktop, start the host with `--allow-linear-task ACCOUNT ISSUE_UUID`. The same CLI works over direct pairing and SSH.
+
+```
+ruca-remote linear-issues update-task ISSUE_UUID --workspace ORG_UUID assignee --me
+ruca-remote linear-issues update-task ISSUE_UUID --workspace ORG_UUID priority 2
+ruca-remote linear-issues update-task ISSUE_UUID --workspace ORG_UUID estimate --value 3
+ruca-remote linear-issues update-task ISSUE_UUID --workspace ORG_UUID due-date --value 2028-02-29
+ruca-remote linear-issues update-task ISSUE_UUID --workspace ORG_UUID labels add "Needs review"
+```
+
+Assignee also takes `--to-id USER_UUID`. Assignee, estimate and due date take `--clear`. Label modes are `add`, `remove` and `set`. Each takes one to 100 team label UUIDs or exact, case-insensitive names. Use a UUID when names collide. Add and remove preserve other labels changed at the same time. Set replaces the label collection. The host requires a complete list of up to 100 issue labels to report the previous and current task fields.
+
+To target the selected issue, grant `--share-linear-context WORKTREE` alongside the exact issue's task permission, then replace `ISSUE_UUID` in the examples with `--current --cwd /absolute/host/checkout`. A remote directory needs `--remote --terminal-handle UUID` instead. The host checks the organization, viewer, issue and team again immediately before sending a change. An existing match skips the mutation. After sending once it reads the same issue to confirm the result, including when the acknowledgement was lost. If confirmation fails, inspect the issue before retrying.

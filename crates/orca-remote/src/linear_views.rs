@@ -39,6 +39,19 @@ pub enum Issues {
         #[arg(long)]
         to: String,
     },
+    /// Update one task field of an approved issue or the current selection in a shared worktree.
+    UpdateTask {
+        #[arg(required_unless_present = "current", conflicts_with = "current")]
+        issue_id: Option<uuid::Uuid>,
+        #[arg(long)]
+        current: bool,
+        #[command(flatten)]
+        context: CurrentIssue,
+        #[arg(long)]
+        workspace: String,
+        #[command(subcommand)]
+        operation: crate::linear_task::Operation,
+    },
     /// Replace the body of the individually approved comment.
     EditComment {
         comment_id: uuid::Uuid,
@@ -113,6 +126,25 @@ pub struct CurrentIssue {
     /// The caller's directory belongs to another machine. Require a verified host terminal.
     #[arg(long)]
     pub remote: bool,
+}
+
+impl CurrentIssue {
+    fn apply(self, p: &mut Value, issue_id: Option<uuid::Uuid>, current: bool) {
+        if let Some(id) = issue_id {
+            p["input"] = json!(id);
+        }
+        if current {
+            p["current"] = true.into();
+        }
+        if current
+            || self.remote
+            || self.cwd.is_some()
+            || self.worktree_id.is_some()
+            || self.terminal_handle.is_some()
+        {
+            p["context"] = json!(self);
+        }
+    }
 }
 
 #[derive(clap::Args, Serialize)]
@@ -205,21 +237,19 @@ impl Issues {
                 to,
             } => {
                 let mut p = json!({"to":to});
-                if let Some(id) = issue_id {
-                    p["input"] = json!(id);
-                }
-                if current {
-                    p["current"] = true.into();
-                }
-                if current
-                    || context.remote
-                    || context.cwd.is_some()
-                    || context.worktree_id.is_some()
-                    || context.terminal_handle.is_some()
-                {
-                    p["context"] = json!(context);
-                }
+                context.apply(&mut p, issue_id, current);
                 ("linear.issueSetState", Some(workspace), p)
+            }
+            Self::UpdateTask {
+                issue_id,
+                current,
+                context,
+                workspace,
+                operation,
+            } => {
+                let mut p = operation.params();
+                context.apply(&mut p, issue_id, current);
+                ("linear.issueUpdateTask", Some(workspace), p)
             }
             Self::EditComment {
                 comment_id,

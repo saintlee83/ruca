@@ -7,7 +7,7 @@ use crate::{
     accounts::{self, Service},
 };
 pub use issues::{
-    CommentWrite, IssueList, IssueRead, IssueWriteTarget, McpList, newest_issues_first,
+    CommentWrite, IssueList, IssueRead, IssueWriteTarget, McpList, TaskUpdate, newest_issues_first,
 };
 use serde_json::{Value, json};
 use std::{

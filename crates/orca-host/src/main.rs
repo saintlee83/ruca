@@ -2067,6 +2067,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         params,
                     );
                 }
+                if method == "linear.issueUpdateTask" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.update_task(
+                        &worker.store,
+                        &worker.linear_context,
+                        params,
+                    );
+                }
                 if method == "linear.issueSetState" {
                     if caller.is_some() {
                         return Err(shares::DENIED);

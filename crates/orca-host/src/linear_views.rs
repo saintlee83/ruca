@@ -37,6 +37,9 @@ pub(super) struct Options {
     /// Allow changes to the workflow state of this one issue in the named account.
     #[arg(long, num_args=2, value_names=["ACCOUNT","ISSUE_UUID"], action=clap::ArgAction::Append)]
     allow_linear_state: Vec<String>,
+    /// Allow a desktop to change task fields of this issue in the named Linear account.
+    #[arg(long, num_args=2, value_names=["ACCOUNT","ISSUE_UUID"], action=clap::ArgAction::Append)]
+    allow_linear_task: Vec<String>,
     /// Permit editing exactly this comment from the named account and issue.
     #[arg(long, num_args=3, value_names=["ACCOUNT","ISSUE_UUID","COMMENT_UUID"], action=clap::ArgAction::Append)]
     edit_linear_comment: Vec<String>,
@@ -60,6 +63,7 @@ pub(super) struct Grants {
     comment_names: BTreeSet<String>,
     comment_writes: BTreeSet<(String, String)>,
     state_writes: BTreeSet<(String, String)>,
+    task_writes: BTreeSet<(String, String)>,
     comment_edits: BTreeMap<(String, String), String>,
     comment_deletions: BTreeMap<(String, String), String>,
     status_names: BTreeSet<String>,
@@ -102,6 +106,7 @@ impl Grants {
             Ok(rows)
         };
         let comment_writes = issue_grants(&args.allow_linear_comment)?;
+        let task_writes = issue_grants(&args.allow_linear_task)?;
         let state_writes = issue_grants(&args.allow_linear_state)?;
         let parse_changes = |values: &[String]| -> Result<BTreeMap<(String, String), String>> {
             ensure!(
@@ -132,6 +137,7 @@ impl Grants {
                 comment_writes
                     .iter()
                     .chain(&state_writes)
+                    .chain(&task_writes)
                     .map(|(name, _)| name),
             )
             .chain(
@@ -163,6 +169,7 @@ impl Grants {
             comment_names,
             comment_writes,
             state_writes,
+            task_writes,
             comment_edits,
             comment_deletions,
             status_names,

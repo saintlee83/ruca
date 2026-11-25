@@ -37,7 +37,7 @@ impl Account {
         )
     }
 
-    fn change_state(
+    pub fn change_state(
         &self,
         store: &Store,
         target: IssueWriteTarget<'_>,

@@ -1,15 +1,15 @@
 use super::{DENIED, Fault, Grants, INVALID, Store, Value, bounded, io};
 use crate::linear_context;
-use orca_workspace::linear::shared_views::Account;
+use orca_workspace::linear::shared_views::{Account, IssueWriteTarget};
 use serde::Deserialize;
+use std::{collections::BTreeSet, fs::File};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Request {
+pub(super) struct WriteTarget {
     input: Option<Uuid>,
     workspace_id: Option<String>,
-    to: String,
     current: Option<bool>,
     context: Option<Value>,
 }
@@ -53,22 +53,23 @@ impl Grants {
         Ok(account)
     }
 
-    pub(crate) fn set_issue_state(
+    pub(super) fn with_write_target(
         &self,
         store: &Store,
         contexts: &linear_context::Grants,
-        params: Value,
-    ) -> Result<Value, Fault> {
-        if self.state_writes.is_empty() {
-            return Err(DENIED);
-        }
-        let request: Request = serde_json::from_value(params).map_err(|_| INVALID)?;
-        let to = request.to.trim();
-        if to.is_empty() || to.len() > 255 || to.chars().any(char::is_control) {
-            return Err(INVALID);
-        }
-
-        let result = if request.current == Some(true) {
+        request: WriteTarget,
+        grants: &BTreeSet<(String, String)>,
+        action: impl FnOnce(
+            &Account,
+            IssueWriteTarget<'_>,
+            &dyn Fn() -> io::Result<Option<File>>,
+        ) -> io::Result<Value>,
+    ) -> Result<io::Result<Value>, Fault> {
+        let _permit = self
+            .slots
+            .try_acquire()
+            .map_err(|_| ("busy", "Linear requests are currently busy"))?;
+        Ok(if request.current == Some(true) {
             if request.input.is_some() {
                 return Err(INVALID);
             }
@@ -78,15 +79,16 @@ impl Grants {
                 store,
                 &selected.issue,
                 request.workspace_id.as_deref(),
-                &self.state_writes,
+                grants,
             )?;
-            let _permit = self
-                .slots
-                .try_acquire()
-                .map_err(|_| ("busy", "Linear requests are currently busy"))?;
-            account.set_linked_issue_state(store, &selected.issue, &self.state_writes, to, || {
-                contexts.hold_selection(store, params, &selected)
-            })
+            action(
+                account,
+                IssueWriteTarget::Current {
+                    link: &selected.issue,
+                    approved: grants,
+                },
+                &|| contexts.hold_selection(store, params, &selected).map(Some),
+            )
         } else {
             if request
                 .context
@@ -95,19 +97,41 @@ impl Grants {
                 return Err(DENIED);
             }
             let issue = request.input.ok_or(INVALID)?.to_string();
-            let names = self
-                .state_writes
+            let names = grants
                 .iter()
                 .filter(|(_, id)| *id == issue)
                 .map(|(name, _)| name.clone())
                 .collect();
             let account = self.account(store, &names, request.workspace_id.as_deref())?;
-            let _permit = self
-                .slots
-                .try_acquire()
-                .map_err(|_| ("busy", "Linear requests are currently busy"))?;
-            account.set_issue_state(store, &issue, to)
-        };
+            action(account, IssueWriteTarget::Id(&issue), &|| Ok(None))
+        })
+    }
+    pub(crate) fn set_issue_state(
+        &self,
+        store: &Store,
+        contexts: &linear_context::Grants,
+        mut params: Value,
+    ) -> Result<Value, Fault> {
+        if self.state_writes.is_empty() {
+            return Err(DENIED);
+        }
+        let to = params
+            .as_object_mut()
+            .and_then(|o| o.remove("to"))
+            .ok_or(INVALID)?;
+        let to = to.as_str().ok_or(INVALID)?.trim();
+        if to.is_empty() || to.len() > 255 || to.chars().any(char::is_control) {
+            return Err(INVALID);
+        }
+
+        let request = serde_json::from_value(params).map_err(|_| INVALID)?;
+        let result = self.with_write_target(
+            store,
+            contexts,
+            request,
+            &self.state_writes,
+            |account, target, hold| account.change_state(store, target, to, hold),
+        )?;
         match result {
             Ok(result) => bounded(result),
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(DENIED),

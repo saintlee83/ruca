@@ -46,7 +46,7 @@ pub struct IssueFields {
     pub project: Option<Option<String>>,
 }
 impl IssueFields {
-    fn input(&self) -> io::Result<Value> {
+    pub(super) fn input(&self) -> io::Result<Value> {
         let mut v = json!({});
         if let Some(s) = &self.title {
             title(s)?;
