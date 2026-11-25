@@ -17,6 +17,7 @@ mod right_sidebar;
 mod sidebar;
 mod split;
 mod status_bar;
+mod tabs;
 mod terminal;
 mod terminal_session;
 mod theme;
@@ -32,6 +33,7 @@ use ruca_workspace::{Project, ProjectKind, Store, Workspace};
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
+use tabs::Tab;
 use terminal::Terminal;
 
 fn main() -> eframe::Result {
@@ -110,17 +112,6 @@ fn configure_style(ctx: &egui::Context) {
     theme::apply(ctx, None);
 }
 
-/// The workbench tab in front. `File` shows the explorer's active document.
-#[derive(Clone, Copy, Default, PartialEq)]
-enum Pane {
-    Browser,
-    Chat,
-    File,
-    #[default]
-    Terminal,
-    Changes,
-}
-
 enum Form {
     Project {
         path: String,
@@ -147,13 +138,6 @@ fn running_in(mut sessions: Vec<ruca_sessions::Info>, cwd: &Path) -> Vec<ruca_se
     sessions.iter().map(|s| s.id).collect()
 }
 
-/// The terminal tabs of one workspace. `front == tabs.len()` is the page that starts a session.
-#[derive(Default)]
-struct Terminals {
-    tabs: Vec<split::Split<Terminal>>,
-    front: usize,
-}
-
 /// A session being started on a worker thread.
 struct Launch {
     workspace: PathBuf,
@@ -174,11 +158,12 @@ struct Desktop {
     archived: Vec<Workspace>,
     workspace: Option<PathBuf>,
     explorer: Option<Explorer>,
-    pane: Pane,
+    /// The tab strip of each workspace opened in this window.
+    benches: HashMap<PathBuf, tabs::Tabs>,
     sidebar_open: bool,
     right_sidebar_open: bool,
-    /// The tab the strip last showed in front, to scroll to it when it changes.
-    front_tab: Option<(Pane, usize)>,
+    /// The front tab the strip last showed, to scroll to it when it changes.
+    revealed: Option<(PathBuf, usize)>,
     activity: right_sidebar::Activity,
     review: review::Review,
     browser: browser::Browser,
@@ -186,7 +171,6 @@ struct Desktop {
     remote: remote::Remote,
     next: Option<Navigation>,
     chat_panes: HashMap<PathBuf, chat::Chat>,
-    terminals: HashMap<PathBuf, Terminals>,
     history: terminal_session::History,
     session_start: Option<Launch>,
     agents: Vec<Agent>,
@@ -208,17 +192,16 @@ impl Desktop {
             archived: vec![],
             workspace: None,
             explorer: None,
-            pane: Pane::default(),
+            benches: HashMap::new(),
             sidebar_open: true,
             right_sidebar_open: true,
-            front_tab: None,
+            revealed: None,
             activity: Default::default(),
             review: review::Review::default(),
             remote: remote::Remote::default(),
             browser: browser::Browser::default(),
             updates: Default::default(),
             next: None,
-            terminals: HashMap::new(),
             chat_panes: HashMap::new(),
             history: terminal_session::History::default(),
             session_start: None,
@@ -319,19 +302,27 @@ impl Desktop {
         self.workspace = Some(path);
     }
 
-    /// Attaches the workspace's running sessions as tabs, the first time it is opened.
+    /// Builds the workspace's tab strip the first time it is opened: its running sessions,
+    /// or the page that starts one, followed by the workspace tools.
     fn restore_sessions(&mut self, workspace: &Path) -> io::Result<()> {
-        if self.terminals.contains_key(workspace) {
+        if self.benches.contains_key(workspace) {
             return Ok(());
         }
-        let mut tabs = Vec::new();
+        let mut list = Vec::new();
         for id in running_in(self.sessions.list()?, &workspace.canonicalize()?) {
-            tabs.push(split::Split::Leaf(Terminal::attach(
+            list.push(Tab::Terminal(split::Split::Leaf(Terminal::attach(
                 self.sessions.open(id)?,
-            )?));
+            )?)));
         }
-        self.terminals
-            .insert(workspace.to_owned(), Terminals { tabs, front: 0 });
+        if list.is_empty() {
+            list.push(Tab::NewSession);
+        }
+        list.extend([Tab::Chat, Tab::Browser]);
+        if self.is_git() {
+            list.push(Tab::Changes);
+        }
+        self.benches
+            .insert(workspace.to_owned(), tabs::Tabs { list, front: 0 });
         Ok(())
     }
 
@@ -383,7 +374,6 @@ impl Desktop {
                                 // A new worktree opens on its first terminal.
                                 let argv = job.argv.clone();
                                 self.select_workspace(workspace.path.clone());
-                                self.pane = Pane::Terminal;
                                 self.start_session(ctx, workspace.path, argv, None);
                             }
                         }
@@ -415,9 +405,14 @@ impl Desktop {
 
     /// A terminal tab of this window shows a session of the workspace.
     fn has_sessions(&self, workspace: &Path) -> bool {
-        self.terminals
+        self.benches
             .get(workspace)
-            .is_some_and(|t| !t.tabs.is_empty())
+            .is_some_and(|tabs| tabs.terminals().next().is_some())
+    }
+
+    /// The tab in front in the open workspace.
+    fn front_tab(&self) -> Option<&Tab> {
+        self.benches.get(self.workspace.as_ref()?)?.front()
     }
 
     fn is_git(&self) -> bool {
@@ -599,22 +594,23 @@ mod tests {
     }
 
     #[test]
-    fn a_file_opens_in_a_tab_and_closing_it_returns_to_the_terminal() -> io::Result<()> {
+    fn a_file_opens_in_a_tab_in_front_and_closes_onto_its_neighbor() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
-        assert!(harness.state().pane == Pane::Terminal);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::NewSession)));
 
         harness.get_by_label("notes").click();
         harness.run_steps(3);
         let app = harness.state();
-        assert!(app.pane == Pane::File);
+        assert!(matches!(app.front_tab(), Some(Tab::File(_))));
         assert_eq!(app.explorer.as_ref().unwrap().documents.len(), 1);
 
-        harness.get_by_label("Close tab").click();
+        harness.get_by_label("Close notes").click();
         harness.run_steps(3);
         let app = harness.state();
         assert!(app.explorer.as_ref().unwrap().documents.is_empty());
-        assert!(app.pane == Pane::Terminal);
+        // The last tab of the strip closes onto its left neighbor.
+        assert!(matches!(app.front_tab(), Some(Tab::Browser)));
         Ok(())
     }
 
@@ -650,7 +646,6 @@ mod tests {
         store.add(&folder)?;
         let mut app = Desktop::new(store)?;
         app.explorer.as_mut().unwrap().preview("notes".into())?;
-        app.pane = Pane::File;
         let ctx = egui::Context::default();
         configure_style(&ctx);
         let output = ctx.run(egui::RawInput::default(), |ctx| app.show(ctx));

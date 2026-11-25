@@ -4,10 +4,11 @@ use crate::controls;
 use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::navigation::Navigation;
-use crate::split::{Action, Split};
+use crate::split::Action;
+use crate::tabs::Tab;
 use crate::terminal::Terminal;
 use crate::theme::{self, HEADER_HEIGHT};
-use crate::{Desktop, Launch, Pane};
+use crate::{Desktop, Launch};
 use eframe::egui::{
     self, Align, Color32, Frame, Label, Layout, Margin, Rect, RichText, Sense, Ui, WidgetInfo,
     WidgetType, pos2, vec2,
@@ -17,7 +18,7 @@ use ruca_terminal::agents::installed;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-struct Tab<'a> {
+struct TabButton<'a> {
     icon: Icon,
     title: &'a str,
     tooltip: Option<String>,
@@ -36,7 +37,7 @@ enum TabEvent {
     Close,
 }
 
-fn tab(ui: &mut Ui, tab: &Tab) -> TabEvent {
+fn tab_button(ui: &mut Ui, tab: &TabButton) -> TabEvent {
     let p = theme::palette(ui.ctx());
     // Placeholder ink: the state color is chosen after the hit test.
     let title = controls::truncated(
@@ -113,7 +114,10 @@ fn tab(ui: &mut Ui, tab: &Tab) -> TabEvent {
         }
     }
     let closed = close.is_some_and(|c| {
-        c.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Close tab"));
+        // Named after its tab: several close buttons sit in one strip.
+        c.widget_info(|| {
+            WidgetInfo::labeled(WidgetType::Button, true, format!("Close {}", tab.title))
+        });
         c.clicked()
     }) || (tab.close.is_some() && response.middle_clicked());
     let selected = response.clicked();
@@ -133,16 +137,83 @@ fn tab(ui: &mut Ui, tab: &Tab) -> TabEvent {
 }
 
 impl Desktop {
-    /// Falls back to the terminal when the pane in front has nothing left to show.
-    fn settle_pane(&mut self) {
-        let no_documents = self
-            .explorer
-            .as_ref()
-            .is_none_or(|e| e.documents.is_empty());
-        if (self.pane == Pane::File && no_documents)
-            || (self.pane == Pane::Changes && !self.is_git())
+    /// Keeps the tab list true to what is open: every document has a tab, tabs whose content is
+    /// gone leave, and the editor follows the file tab in front.
+    fn settle_tabs(&mut self) {
+        let Some(workspace) = &self.workspace else {
+            return;
+        };
+        let git = self.is_git();
+        let tabs = self.benches.entry(workspace.clone()).or_default();
+        let documents = self.explorer.as_ref().map_or(&[][..], |e| &e.documents);
+        tabs.retain(|tab| match tab {
+            Tab::File(path) => documents.iter().any(|d| &d.path == path),
+            Tab::Changes => git,
+            _ => true,
+        });
+        for document in documents {
+            if !tabs
+                .list
+                .iter()
+                .any(|t| matches!(t, Tab::File(p) if p == &document.path))
+            {
+                tabs.list.push(Tab::File(document.path.clone()));
+            }
+        }
+        if let Some(Tab::File(path)) = tabs.front()
+            && let Some(explorer) = &mut self.explorer
+            && let Some(active) = explorer.documents.iter().position(|d| &d.path == path)
         {
-            self.pane = Pane::Terminal;
+            explorer.active = active;
+        }
+    }
+
+    /// Brings the tab of the explorer's active document to the front.
+    pub(crate) fn front_active_document(&mut self) {
+        let (Some(workspace), Some(explorer)) = (&self.workspace, &self.explorer) else {
+            return;
+        };
+        let Some(document) = explorer.documents.get(explorer.active) else {
+            return;
+        };
+        let path = document.path.clone();
+        self.benches.entry(workspace.clone()).or_default().show(
+            |t| matches!(t, Tab::File(p) if *p == path),
+            Tab::File(path.clone()),
+        );
+    }
+
+    /// Closes a tab the way its kind requires: sessions stop, files pass the unsaved prompt.
+    fn close_tab(&mut self, workspace: &Path, index: usize) {
+        let Some(tabs) = self.benches.get_mut(workspace) else {
+            return;
+        };
+        match tabs.list.get(index) {
+            Some(Tab::File(path)) => {
+                // Navigation closes the explorer's active document, so point it at this one.
+                if let Some(explorer) = &mut self.explorer
+                    && let Some(active) = explorer.documents.iter().position(|d| &d.path == path)
+                {
+                    explorer.active = active;
+                }
+                tabs.front = index;
+                self.next = Some(Navigation::CloseTab);
+            }
+            Some(Tab::Terminal(_)) => {
+                if let Tab::Terminal(split) = tabs.close(index) {
+                    for terminal in split.leaves() {
+                        if !terminal.ended
+                            && let Err(e) = terminal.stop()
+                        {
+                            self.error = Some(e.to_string());
+                        }
+                    }
+                }
+                self.history.refresh();
+            }
+            Some(Tab::NewSession) => drop(tabs.close(index)),
+            // The tools of a workspace stay.
+            _ => {}
         }
     }
 
@@ -150,7 +221,7 @@ impl Desktop {
         let p = theme::palette(ctx);
         self.finish_session_start();
         self.shortcuts(ctx);
-        self.settle_pane();
+        self.settle_tabs();
         egui::TopBottomPanel::top("tab-strip")
             .frame(controls::surface(p.card))
             .exact_height(HEADER_HEIGHT)
@@ -175,8 +246,8 @@ impl Desktop {
                     });
                 });
         }
-        let fill = match self.pane {
-            Pane::File | Pane::Changes if self.workspace.is_some() => p.editor_surface,
+        let fill = match self.front_tab() {
+            Some(Tab::File(_) | Tab::Changes) => p.editor_surface,
             _ => p.background,
         };
         egui::CentralPanel::default()
@@ -217,43 +288,63 @@ impl Desktop {
                         ui.allocate_ui_with_layout(
                             vec2(ui.available_width(), HEADER_HEIGHT),
                             Layout::left_to_right(Align::Min),
-                            |ui| self.tabs(ui),
+                            |ui| self.tab_buttons(ui),
                         );
                     });
             });
         });
     }
 
-    fn tabs(&mut self, ui: &mut Ui) {
+    fn tab_buttons(&mut self, ui: &mut Ui) {
         let Some(workspace) = self.workspace.clone() else {
             return;
         };
-        let terminals = self.terminals.entry(workspace).or_default();
-        let front = (
-            self.pane,
-            match self.pane {
-                Pane::Terminal => terminals.front,
-                _ => self.explorer.as_ref().map_or(0, |e| e.active),
-            },
-        );
+        let Some(tabs) = self.benches.get(&workspace) else {
+            return;
+        };
         // A file opened from a sidebar may land on a tab scrolled out of the strip.
-        let reveal = self.front_tab != Some(front);
-        self.front_tab = Some(front);
-
-        let in_front = |index: usize| self.pane == Pane::Terminal && terminals.front == index;
+        let shown = (workspace.clone(), tabs.front);
+        let reveal = self.revealed.as_ref() != Some(&shown);
         let mut select = None;
         let mut close = None;
-        for (i, split) in terminals.tabs.iter().enumerate() {
-            let event = tab(
+        for (i, tab) in tabs.list.iter().enumerate() {
+            let (icon, title, close_hint) = match tab {
+                Tab::Terminal(split) => (
+                    Icon::Terminal,
+                    split.title(),
+                    Some("Close tab and stop its sessions"),
+                ),
+                Tab::NewSession => (Icon::Plus, "New session".to_owned(), Some("Close tab")),
+                Tab::Chat => (Icon::Chat, "Chat".to_owned(), None),
+                Tab::Browser => (Icon::Globe, "Browser".to_owned(), None),
+                Tab::Changes => (Icon::Diff, "Changes".to_owned(), None),
+                Tab::File(path) => (
+                    Icon::File,
+                    path.file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned(),
+                    Some("Close tab"),
+                ),
+            };
+            let file = match tab {
+                Tab::File(path) => Some(path),
+                _ => None,
+            };
+            let event = tab_button(
                 ui,
-                &Tab {
-                    icon: Icon::Terminal,
-                    title: &split.title(),
-                    tooltip: None,
-                    active: in_front(i),
-                    close: Some("Close tab and stop its sessions"),
-                    dirty: false,
-                    reveal: reveal && in_front(i),
+                &TabButton {
+                    icon,
+                    title: &title,
+                    tooltip: file.map(|path| path.display().to_string()),
+                    active: i == tabs.front,
+                    close: close_hint,
+                    dirty: file.is_some_and(|path| {
+                        self.explorer.as_ref().is_some_and(|e| {
+                            e.documents.iter().any(|d| &d.path == path && d.dirty())
+                        })
+                    }),
+                    reveal: reveal && i == tabs.front,
                 },
             );
             match event {
@@ -262,117 +353,26 @@ impl Desktop {
                 TabEvent::None => {}
             }
         }
-        // The page that starts a session is a tab while it is in front, and a button otherwise.
-        let page = terminals.tabs.len();
-        if terminals.tabs.is_empty() || in_front(page) {
-            let event = tab(
-                ui,
-                &Tab {
-                    icon: Icon::Plus,
-                    title: "New session",
-                    tooltip: None,
-                    active: in_front(page),
-                    close: None,
-                    dirty: false,
-                    reveal: reveal && in_front(page),
-                },
-            );
-            if event == TabEvent::Select {
-                select = Some(page);
-            }
-        } else {
-            let (rect, _) = ui.allocate_exact_size(vec2(36.0, HEADER_HEIGHT), Sense::hover());
-            let mut button = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(rect)
-                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
-            );
-            if controls::icon_button(&mut button, Icon::Plus, "New session").clicked() {
-                select = Some(page);
-            }
-            let p = theme::palette(ui.ctx());
-            ui.painter()
-                .vline(rect.right() - 0.5, rect.y_range(), p.hairline());
-        }
-        if let Some(i) = close {
-            for terminal in terminals.tabs.remove(i).leaves() {
-                if !terminal.ended
-                    && let Err(e) = terminal.stop()
-                {
-                    self.error = Some(e.to_string());
-                }
-            }
-            if terminals.front > i || terminals.front == terminals.tabs.len() {
-                terminals.front = terminals.front.saturating_sub(1);
-            }
-            self.history.refresh();
-        }
-        if let Some(i) = select {
-            terminals.front = i;
-            self.pane = Pane::Terminal;
-        }
+        let (rect, _) = ui.allocate_exact_size(vec2(36.0, HEADER_HEIGHT), Sense::hover());
+        let mut button = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+        );
+        let new_session = controls::icon_button(&mut button, Icon::Plus, "New session").clicked();
+        self.revealed = Some(shown);
 
-        let mut tools = vec![
-            (Pane::Chat, Icon::Chat, "Chat"),
-            (Pane::Browser, Icon::Globe, "Browser"),
-        ];
-        if self.is_git() {
-            tools.push((Pane::Changes, Icon::Diff, "Changes"));
+        if let Some(index) = close {
+            self.close_tab(&workspace, index);
         }
-        for (pane, icon, title) in tools {
-            let event = tab(
-                ui,
-                &Tab {
-                    icon,
-                    title,
-                    tooltip: None,
-                    active: self.pane == pane,
-                    close: None,
-                    dirty: false,
-                    reveal: reveal && self.pane == pane,
-                },
-            );
-            if event == TabEvent::Select {
-                self.pane = pane;
-            }
-        }
-        let Some(explorer) = &mut self.explorer else {
+        let Some(tabs) = self.benches.get_mut(&workspace) else {
             return;
         };
-        let mut close = None;
-        for (i, document) in explorer.documents.iter().enumerate() {
-            let name = document
-                .path
-                .file_name()
-                .unwrap_or(document.path.as_os_str())
-                .to_string_lossy();
-            let active = self.pane == Pane::File && explorer.active == i;
-            let event = tab(
-                ui,
-                &Tab {
-                    icon: Icon::File,
-                    title: &name,
-                    tooltip: Some(document.path.display().to_string()),
-                    active,
-                    close: Some("Close tab"),
-                    dirty: document.dirty(),
-                    reveal: reveal && active,
-                },
-            );
-            match event {
-                TabEvent::Select => {
-                    explorer.active = i;
-                    self.pane = Pane::File;
-                }
-                TabEvent::Close => close = Some(i),
-                TabEvent::None => {}
-            }
+        if let Some(index) = select {
+            tabs.front = index;
         }
-        if let Some(i) = close {
-            // Closing goes through navigation so unsaved edits are offered first.
-            explorer.active = i;
-            self.pane = Pane::File;
-            self.next = Some(Navigation::CloseTab);
+        if new_session {
+            tabs.show(|t| matches!(t, Tab::NewSession), Tab::NewSession);
         }
     }
 
@@ -392,17 +392,29 @@ impl Desktop {
             });
             return;
         };
-        match self.pane {
-            Pane::Chat => {
+        let front = self.benches.get_mut(&path).and_then(|tabs| {
+            let front = tabs.front;
+            tabs.list.get_mut(front)
+        });
+        match front {
+            Some(Tab::Terminal(split)) => match split.show(ui) {
+                Some((pane, Action::Split { down })) => {
+                    self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
+                }
+                Some((pane, Action::Stop)) => self.close_pane(&path, pane),
+                None => {}
+            },
+            Some(Tab::Chat) => {
                 self.chat_panes
                     .entry(path.clone())
                     .or_default()
                     .show(ui, &self.sessions, &path)
             }
-            Pane::File => self.editor(ui),
-            Pane::Browser => self.browser.show(ui),
-            Pane::Changes => self.review.show(ui, &path),
-            Pane::Terminal => self.terminal_pane(ui, path),
+            Some(Tab::Browser) => self.browser.show(ui),
+            Some(Tab::Changes) => self.review.show(ui, &path),
+            Some(Tab::File(_)) => self.editor(ui),
+            // A workspace with no tab left offers the same page.
+            Some(Tab::NewSession) | None => self.session_page(ui, path),
         }
     }
 
@@ -485,7 +497,7 @@ impl Desktop {
         });
     }
 
-    /// Places a started session beside the pane it was split from, or in a new tab.
+    /// Places a started session beside the pane it was split from, or in a tab of its own.
     fn finish_session_start(&mut self) {
         let Some(launch) = &self.session_start else {
             return;
@@ -501,45 +513,42 @@ impl Desktop {
                 return;
             }
         };
-        let terminals = self.terminals.entry(launch.workspace).or_default();
+        let tabs = self.benches.entry(launch.workspace).or_default();
         if let Some((pane, down)) = launch.beside
-            && let Some(i) = terminals
-                .tabs
-                .iter()
-                .position(|tab| tab.leaves().iter().any(|t| t.id() == pane))
+            && let Some(tab) = tabs.list.iter_mut().find(|tab| tab.has_session(pane))
+            && let Tab::Terminal(split) = std::mem::replace(tab, Tab::NewSession)
         {
-            let (tab, rest) = terminals.tabs.remove(i).insert(
+            let (split, rest) = split.insert(
                 &|t: &Terminal| t.id() == pane,
                 down,
                 terminal.take().unwrap(),
             );
-            terminals.tabs.insert(i, tab);
+            *tab = Tab::Terminal(split);
             terminal = rest;
         }
         // No pane to split, or it closed while the session started: the session gets a tab.
         if let Some(terminal) = terminal {
-            terminals.tabs.push(Split::Leaf(terminal));
-            terminals.front = terminals.tabs.len() - 1;
+            tabs.open_terminal(terminal);
         }
         self.error = None;
         self.history.refresh();
     }
 
-    /// Stops one pane of the terminal tab in front; the tab goes with its last pane.
+    /// Stops one terminal pane; its tab goes with the last pane.
     fn close_pane(&mut self, workspace: &Path, pane: Uuid) {
-        let Some(terminals) = self.terminals.get_mut(workspace) else {
+        let Some(tabs) = self.benches.get_mut(workspace) else {
             return;
         };
-        if terminals.front >= terminals.tabs.len() {
+        let Some(index) = tabs.list.iter().position(|tab| tab.has_session(pane)) else {
             return;
-        }
-        let (rest, removed) = terminals
-            .tabs
-            .remove(terminals.front)
-            .remove(&|t: &Terminal| t.id() == pane);
+        };
+        let Tab::Terminal(split) = std::mem::replace(&mut tabs.list[index], Tab::NewSession) else {
+            return;
+        };
+        let (rest, removed) = split.remove(&|t: &Terminal| t.id() == pane);
         match rest {
-            Some(rest) => terminals.tabs.insert(terminals.front, rest),
-            None => terminals.front = terminals.front.min(terminals.tabs.len().saturating_sub(1)),
+            Some(rest) => tabs.list[index] = Tab::Terminal(rest),
+            None => drop(tabs.close(index)),
         }
         if let Some(terminal) = removed
             && !terminal.ended
@@ -577,20 +586,19 @@ impl Desktop {
                 i.consume_key(Modifiers::COMMAND, Key::W),
             )
         });
-        let terminals = self.terminals.entry(workspace.clone()).or_default();
-        let pane = (self.pane == Pane::Terminal)
-            .then(|| terminals.tabs.get(terminals.front))
-            .flatten()
-            .map(Split::focused);
+        let tabs = self.benches.entry(workspace.clone()).or_default();
+        let front = tabs.front;
+        let pane = match tabs.front() {
+            Some(Tab::Terminal(split)) => Some(split.focused()),
+            _ => None,
+        };
         if new {
-            terminals.front = terminals.tabs.len();
-            self.pane = Pane::Terminal;
+            tabs.show(|t| matches!(t, Tab::NewSession), Tab::NewSession);
         }
         if close {
             match pane {
                 Some(pane) => self.close_pane(&workspace, pane),
-                None if self.pane == Pane::File => self.next = Some(Navigation::CloseTab),
-                None => {}
+                None => self.close_tab(&workspace, front),
             }
         } else if let Some(pane) = pane
             && (down || right)
@@ -599,18 +607,8 @@ impl Desktop {
         }
     }
 
-    fn terminal_pane(&mut self, ui: &mut Ui, path: PathBuf) {
-        let terminals = self.terminals.entry(path.clone()).or_default();
-        if let Some(split) = terminals.tabs.get_mut(terminals.front) {
-            match split.show(ui) {
-                Some((pane, Action::Split { down })) => {
-                    self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
-                }
-                Some((pane, Action::Stop)) => self.close_pane(&path, pane),
-                None => {}
-            }
-            return;
-        }
+    /// The page that starts a session and lists the workspace's sessions.
+    fn session_page(&mut self, ui: &mut Ui, path: PathBuf) {
         egui::ScrollArea::vertical()
             .id_salt("sessions")
             .auto_shrink([false, false])
@@ -643,20 +641,14 @@ impl Desktop {
 
     /// Brings the tab that shows the session to the front, or attaches it in a new tab.
     fn attach_session(&mut self, workspace: PathBuf, id: Uuid) {
-        let terminals = self.terminals.entry(workspace).or_default();
-        let open = terminals
-            .tabs
-            .iter()
-            .position(|tab| tab.leaves().iter().any(|t| t.id() == id));
-        if let Some(i) = open {
-            terminals.front = i;
+        let tabs = self.benches.entry(workspace).or_default();
+        if let Some(open) = tabs.list.iter().position(|tab| tab.has_session(id)) {
+            tabs.front = open;
             return;
         }
-        let attached = self.sessions.open(id).and_then(Terminal::attach);
-        match attached {
+        match self.sessions.open(id).and_then(Terminal::attach) {
             Ok(terminal) => {
-                terminals.tabs.push(Split::Leaf(terminal));
-                terminals.front = terminals.tabs.len() - 1;
+                tabs.open_terminal(terminal);
                 self.error = None;
             }
             Err(e) => self.error = Some(e.to_string()),

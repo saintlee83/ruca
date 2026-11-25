@@ -1,4 +1,4 @@
-use super::{Desktop, Pane, Project, controls, egui};
+use super::{Desktop, Project, controls, egui};
 use std::path::PathBuf;
 
 pub enum Navigation {
@@ -53,7 +53,7 @@ impl Desktop {
         if let Some(i) = discard_index {
             self.explorer.as_mut().unwrap().active = i;
             // The document in question comes to the front behind the prompt.
-            self.pane = Pane::File;
+            self.front_active_document();
             let modal = egui::Modal::new("unsaved-changes".into())
                 .frame(controls::dialog_frame(ctx))
                 .show(ctx, |ui| {
@@ -103,7 +103,7 @@ impl Desktop {
                 if let Some(e) = &mut self.explorer {
                     self.error = e.preview(path).err().map(|e| e.to_string());
                     if self.error.is_none() {
-                        self.pane = Pane::File;
+                        self.front_active_document();
                     }
                 }
             }

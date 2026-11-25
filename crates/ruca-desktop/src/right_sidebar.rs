@@ -1,11 +1,12 @@
 //! The right sidebar: an activity bar over the explorer or the source control panel.
 
+use crate::Desktop;
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::navigation::Navigation;
 use crate::review::Activation;
+use crate::tabs::Tab;
 use crate::theme::{self, HEADER_HEIGHT};
-use crate::{Desktop, Pane};
 use eframe::egui::{
     self, Align, Frame, Layout, Margin, Rect, Response, Sense, Ui, WidgetInfo, WidgetType, pos2,
     vec2,
@@ -108,7 +109,11 @@ impl Desktop {
                         match self.activity {
                             Activity::Explorer => self.explorer_panel(ui),
                             Activity::SourceControl => match self.review.panel(ui, &path) {
-                                Some(Activation::Changes) => self.pane = Pane::Changes,
+                                Some(Activation::Changes) => self
+                                    .benches
+                                    .entry(path.clone())
+                                    .or_default()
+                                    .show(|t| matches!(t, Tab::Changes), Tab::Changes),
                                 Some(Activation::File(file)) => {
                                     self.next = Some(Navigation::File(file));
                                 }
@@ -156,10 +161,10 @@ impl Desktop {
                 .truncate(),
             );
         });
-        let current = (self.pane == Pane::File)
-            .then(|| explorer.documents.get(explorer.active))
-            .flatten()
-            .map(|doc| doc.path.as_path());
+        let current = match self.front_tab() {
+            Some(Tab::File(path)) => Some(path.as_path()),
+            _ => None,
+        };
         let fill = RowFill {
             hover: p.hover(p.sidebar),
             current: p.sidebar_accent,
