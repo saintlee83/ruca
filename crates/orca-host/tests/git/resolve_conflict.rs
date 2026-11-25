@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Write;
 
 // Use real Git merges and a second Git client to inspect every stage, independent of libgit2.
 #[tokio::test]
@@ -131,7 +132,26 @@ async fn resolve_only_the_approved_conflict_version_and_choice() -> Result<()> {
     fs::write(repo.join("stale"), "different bytes\n")?;
     fs::rename(repo.join("replaced"), repo.join("original"))?;
     fs::copy(repo.join("original"), repo.join("replaced"))?;
-    git(&repo, &["add", "stages"])?;
+    // Replace only the second stage. The path remains conflicted with the same worktree bytes.
+    let stages_before = git(&repo, &["ls-files", "-u", "--", "stages"])?;
+    let theirs = stages_before
+        .lines()
+        .find(|line| line.contains(" 3\tstages"))
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap();
+    let mut update = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["update-index", "--index-info"])
+        .stdin(Stdio::piped())
+        .spawn()?;
+    writeln!(update.stdin.take().unwrap(), "100644 {theirs} 2\tstages")?;
+    assert!(update.wait()?.success());
+    let stages_after = git(&repo, &["ls-files", "-u", "--", "stages"])?;
+    assert_eq!(stages_after.lines().count(), 3);
+    assert_ne!(stages_before, stages_after);
     for n in ["stale", "replaced", "stages"] {
         assert_eq!(
             call(&link, &repo, n, "mark_resolved").await?["error"]["code"],
