@@ -102,10 +102,11 @@ impl<'a> Stage<'a> {
             .created
             .first()
             .ok_or_else(|| invalid("Missing import payload"))?;
+        let pin = rename_source(self.directory(), PAYLOAD, source.id)?;
         if !self.is_ours()? {
             return Err(invalid("Import staging directory changed"));
         }
-        rename_source(self.directory(), PAYLOAD, source.id)
+        Ok(pin)
     }
     pub fn commit(&mut self, source: &std::fs::File, dest: &Dir, name: &str) -> io::Result<()> {
         publish::move_new(source, self.directory(), PAYLOAD, dest, name)?;
