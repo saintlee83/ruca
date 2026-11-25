@@ -635,3 +635,5 @@ The local importer accepts up to 256 explicitly selected paths, with at most 4,0
 This is the owner CLI equivalent of the original desktop `fs:importExternalPaths` operation. The original paired `files.copy` remains the exclusive regular-file copy. The original renderer orchestrates a remote folder drop using directory creation and upload operations; this command handles local imports.
 
 GitLab의 원본 형식 카드와 상세는 `ruca gitlab --worktree /checkout work-item by-path --host gitlab.com --path group/project --kind issue 7` 및 `ruca gitlab --worktree /checkout work-item details --kind mr 12`로 확인합니다. 카드는 제목·상태·작성자·라벨과 프로젝트 정보를 반환하고, 상세에는 본문과 대화가 추가됩니다. MR 상세는 diff 및 승인 규칙과 같은 프로젝트의 파이프라인 작업을 포함합니다. `--skip-review-details`와 `--mark-viewer-comments false`로 선택 조회를 줄일 수 있습니다. [GitLab discussions API](https://docs.gitlab.com/api/discussions/)
+
+GitHub Enterprise Server 또는 자체 호스팅 GitLab을 선택한 저장소에서도 현재 체크아웃의 `ruca review create`를 사용할 수 있습니다. 등록된 계정의 호스트와 origin이 일치해야 하며 양쪽의 게시된 Git 커밋을 확인합니다. 공개 GitHub.com·GitLab.com의 기존 소유자 생성 명령은 기존 JSON 형식을 유지합니다.

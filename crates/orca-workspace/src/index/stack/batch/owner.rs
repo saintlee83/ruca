@@ -33,8 +33,16 @@ fn origin(r: &Repository) -> io::Result<String> {
         .map(str::to_owned)
         .map_err(|_| invalid("The checkout has no direct origin URL"))
 }
-pub fn ordinary_provider(store: &Store, p: &Project, w: &Workspace) -> io::Result<&'static str> {
-    Ok(Grant::for_reviews(store, p, &origin(&repo(&w.path)?)?, false)?.provider())
+/// Public GitHub and GitLab retain their existing owner command response shape.
+pub fn uses_registered_creation(store: &Store, p: &Project, w: &Workspace) -> io::Result<bool> {
+    let raw = origin(&repo(&w.path)?)?;
+    if crate::index::hosted::parse(&raw)
+        .is_some_and(|(host, _)| matches!(host, "github.com" | "gitlab.com"))
+    {
+        return Ok(false);
+    }
+    Grant::for_reviews(store, p, &raw, false)?;
+    Ok(true)
 }
 fn name(raw: &str) -> io::Result<&str> {
     if raw.is_empty()

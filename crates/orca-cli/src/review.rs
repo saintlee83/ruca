@@ -176,9 +176,7 @@ impl Options {
                 draft,
                 text,
             } => {
-                if owner::ordinary_provider(store, &project, &ws)
-                    .is_ok_and(|p| matches!(p, "bitbucket" | "gitea" | "azure-devops"))
-                {
+                if owner::uses_registered_creation(store, &project, &ws)? {
                     return ordinary(
                         Some(&base),
                         owner::Action::Create(stack::batch::Layer {
