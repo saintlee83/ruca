@@ -756,6 +756,12 @@ pub enum RuntimeRequest {
     },
     GitlabListLabels(String),
     GitlabListAssignableUsers(String),
+    GitlabUpdateMrState {
+        repo: String,
+        reference: Option<Value>,
+        iid: u64,
+        closed: bool,
+    },
     GitlabUpdateMrReviewers {
         repo: String,
         reference: Option<Value>,
@@ -1337,6 +1343,7 @@ impl RuntimeRequest {
                 | Self::GitlabListLabels(..)
                 | Self::GitlabListAssignableUsers(..)
                 | Self::RepoGithubLogin { .. }
+                | Self::GitlabUpdateMrState { .. }
                 | Self::GitlabUpdateMrReviewers { .. }
                 | Self::GitlabResolveMrDiscussion { .. }
                 | Self::GitlabWorkItemDetails { .. }
@@ -2074,6 +2081,17 @@ impl RuntimeRequest {
             Self::GitlabListAssignableUsers(repo) => (
                 "gitlab.listAssignableUsers",
                 Some(serde_json::json!({"repo":repo})),
+            ),
+            Self::GitlabUpdateMrState {
+                repo,
+                reference,
+                iid,
+                closed,
+            } => (
+                "gitlab.updateMRState",
+                Some(
+                    serde_json::json!({"repo":repo,"projectRef":reference,"iid":iid,"state":if *closed {"closed"} else {"opened"}}),
+                ),
             ),
             Self::GitlabUpdateMrReviewers {
                 repo,

@@ -304,6 +304,9 @@ struct Args {
     /// Allow runtime clients to resolve and reopen merge request discussions on this GitLab project.
     #[arg(long, value_name = "PROJECT")]
     resolve_gitlab_discussions: Vec<PathBuf>,
+    /// Allow desktop peers to close or reopen merge requests in this registered project.
+    #[arg(long, value_name = "PROJECT")]
+    update_gitlab_mr_state: Vec<PathBuf>,
     /// Allow desktop peers to replace or clear the reviewers of merge requests in this project.
     #[arg(long, value_name = "PROJECT")]
     update_gitlab_mr_reviewers: Vec<PathBuf>,
@@ -629,6 +632,7 @@ struct Host {
     gitlab_items: repo_settings::gitlab_items::Projects,
     gitlab_item_details: repo_settings::gitlab_items::Projects,
     gitlab_discussions: repo_settings::gitlab_items::Projects,
+    gitlab_mr_state: repo_settings::gitlab_items::Projects,
     gitlab_reviewers: repo_settings::gitlab_items::Projects,
     gitlab_issue_list: repo_settings::gitlab_items::Projects,
     gitlab_mr_list: repo_settings::gitlab_items::Projects,
@@ -1660,6 +1664,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     return worker
                         .gitlab_inline_notes
                         .inline_comment(&worker.store, &params);
+                }
+                if method == "gitlab.updateMRState" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .gitlab_mr_state
+                        .update_state(&worker.store, &params, || {
+                            worker.hosted_branches.invalidate_project(&params)
+                        });
                 }
                 if method == "gitlab.updateMRReviewers" {
                     if caller.is_some() {
@@ -2693,6 +2707,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             (&worker.gitlab_mr_notes, "gitlab.addMRComment.v1"),
                             (&worker.gitlab_inline_notes, "gitlab.addMRInlineComment.v1"),
                             (&worker.gitlab_labels, "gitlab.listLabels.v1"),
+                            (&worker.gitlab_mr_state, "gitlab.updateMRState.v1"),
                             (&worker.gitlab_reviewers, "gitlab.updateMRReviewers.v1"),
                             (
                                 &worker.gitlab_assignable_users,
@@ -3413,6 +3428,13 @@ async fn serve_host(
         4,
     )
     .await?;
+    let gitlab_mr_state = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.update_gitlab_mr_state,
+        credentials,
+        1,
+    )
+    .await?;
     let gitlab_reviewers = repo_settings::gitlab_items::Projects::open(
         &store,
         &args.update_gitlab_mr_reviewers,
@@ -3645,6 +3667,7 @@ async fn serve_host(
         gitlab_items,
         gitlab_item_details,
         gitlab_discussions,
+        gitlab_mr_state,
         gitlab_reviewers,
         gitlab_issue_list,
         gitlab_mr_list,

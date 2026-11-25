@@ -6,9 +6,11 @@ mod lists;
 pub use lists::{ListKind, ListQuery};
 mod resolution;
 mod reviewers;
+mod state;
 use super::{GitLab, Method, Resource, ReviewStackApi, Value, json};
 use crate::{Project, Store, invalid};
 pub use details::Options;
+pub use state::MrState;
 use std::io;
 
 #[derive(Clone, Copy)]

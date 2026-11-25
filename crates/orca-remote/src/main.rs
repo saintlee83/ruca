@@ -1114,6 +1114,19 @@ enum Action {
         #[arg(long)]
         repo: String,
     },
+    /// Close or reopen a merge request in an approved GitLab project.
+    GitlabUpdateMrState {
+        #[arg(long)]
+        repo: String,
+        #[arg(long, requires = "path")]
+        host: Option<String>,
+        #[arg(long, requires = "host")]
+        path: Option<String>,
+        #[arg(long,value_parser=clap::value_parser!(u64).range(1..=9_007_199_254_740_991))]
+        iid: u64,
+        #[arg(long, value_parser=["opened","closed"])]
+        state: String,
+    },
     /// Replace or clear one approved merge request's reviewers.
     GitlabUpdateMrReviewers {
         #[arg(long)]
@@ -2799,6 +2812,20 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::GitlabListAssignableUsers { repo } => {
             RuntimeRequest::GitlabListAssignableUsers(repo)
         }
+        Action::GitlabUpdateMrState {
+            repo,
+            host,
+            path,
+            iid,
+            state,
+        } => RuntimeRequest::GitlabUpdateMrState {
+            repo,
+            reference: host
+                .zip(path)
+                .map(|(host, path)| serde_json::json!({"host":host,"path":path})),
+            iid,
+            closed: state == "closed",
+        },
         Action::GitlabUpdateMrReviewers {
             repo,
             host,

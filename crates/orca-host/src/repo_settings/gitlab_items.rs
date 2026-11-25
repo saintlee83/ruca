@@ -14,6 +14,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const COMMENT_UNCONFIRMED: &str =
+    "The GitLab comment could not be confirmed. Refresh the discussion before retrying.";
+
 pub(crate) struct Projects {
     projects: Grants,
     bindings: BTreeMap<PathBuf, (Binding, u64, tokio::sync::Semaphore)>,
@@ -71,6 +74,14 @@ struct ByPath {
 struct ProjectRef {
     host: String,
     path: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct MrStateChange {
+    repo: String,
+    iid: u64,
+    state: orca_workspace::gitlab::selected_item::MrState,
+    project_ref: Option<ProjectRef>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -201,9 +212,13 @@ impl Projects {
         {
             return Err(INVALID);
         }
-        self.publish_note(grant, store, q.project_ref.as_ref(), |bound, id, guard| {
-            bound.add_note(id, r, iid, &q.body, guard)
-        })
+        self.write(
+            grant,
+            store,
+            q.project_ref.as_ref(),
+            |bound, id, guard| bound.add_note(id, r, iid, &q.body, guard),
+            COMMENT_UNCONFIRMED,
+        )
     }
     pub fn inline_comment(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
         let grant = self.projects.select(store, params)?;
@@ -222,16 +237,47 @@ impl Projects {
             start_sha: q.input.start_sha,
             head_sha: q.input.head_sha,
         };
-        self.publish_note(grant, store, q.project_ref.as_ref(), |bound, id, guard| {
-            bound.add_inline_note(id, q.iid, &q.input.body, at, guard)
-        })
+        self.write(
+            grant,
+            store,
+            q.project_ref.as_ref(),
+            |bound, id, guard| bound.add_inline_note(id, q.iid, &q.input.body, at, guard),
+            COMMENT_UNCONFIRMED,
+        )
     }
-    fn publish_note(
+    pub fn update_state(
+        &self,
+        store: &Store,
+        params: &Value,
+        invalidate: impl FnOnce(),
+    ) -> Result<Value, Fault> {
+        let grant = self.projects.select(store, params)?;
+        let q: MrStateChange = serde_json::from_value(params.clone()).map_err(|_| INVALID)?;
+        if q.repo.is_empty() || !(1..=9_007_199_254_740_991).contains(&q.iid) {
+            return Err(INVALID);
+        }
+        self.write(
+            grant,
+            store,
+            q.project_ref.as_ref(),
+            |bound, id, guard| {
+                bound.update_mr_state(id, q.iid, q.state, guard, invalidate)?;
+                Ok(serde_json::json!({"ok":true}))
+            },
+            "Could not confirm the selected merge request's state. Refresh before retrying.",
+        )
+    }
+    fn write(
         &self,
         grant: &Grant,
         store: &Store,
         reference: Option<&ProjectRef>,
-        post: impl FnOnce(&Binding, u64, &dyn Fn() -> std::io::Result<()>) -> std::io::Result<Value>,
+        operation: impl FnOnce(
+            &Binding,
+            u64,
+            &dyn Fn() -> std::io::Result<()>,
+        ) -> std::io::Result<Value>,
+        failure_message: &str,
     ) -> Result<Value, Fault> {
         let (bound, id, slot) = self.bindings.get(&grant.project.path).ok_or(DENIED)?;
         if reference.is_some_and(|p| !bound.matches(&p.host, &p.path)) {
@@ -245,17 +291,14 @@ impl Projects {
             }
         };
         guard()?;
-        let _permit = slot.try_acquire().map_err(|_| {
-            (
-                "gitlab_busy",
-                "This project's GitLab comment request is in progress",
-            )
-        })?;
-        let result = post(bound, *id, &|| {
+        let _permit = slot
+            .try_acquire()
+            .map_err(|_| ("gitlab_busy", "This project's GitLab write is in progress"))?;
+        let result = operation(bound, *id, &|| {
             guard().map_err(|_| std::io::Error::other("GitLab sharing changed"))
         });
         guard()?;
-        Ok(result.unwrap_or_else(|_|serde_json::json!({"ok":false,"error":"The GitLab comment could not be confirmed. Refresh the discussion before retrying."})))
+        Ok(result.unwrap_or_else(|_| serde_json::json!({"ok":false,"error":failure_message})))
     }
     pub fn update_reviewers(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
         if !self.enabled() {

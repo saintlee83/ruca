@@ -563,7 +563,19 @@ impl Gitlab {
             }) => {
                 let (iid, mut edit) = fields.into_edit()?;
                 edit.ready_for_review = ready_for_review;
-                ("mergeRequest", api.edit(mr, &iid, &edit)?)
+                let result = if let Some(close) = edit.close
+                    && edit.title.is_none()
+                    && edit.description.is_none()
+                    && edit.add_labels.is_empty()
+                    && edit.remove_labels.is_empty()
+                    && edit.assignees.is_none()
+                    && !ready_for_review
+                {
+                    api.owner_update_mr_state(&iid, close)?
+                } else {
+                    api.edit(mr, &iid, &edit)?
+                };
+                ("mergeRequest", result)
             }
             Action::Mr(Mr::Reviewers { iid, reviewer, .. }) => {
                 ("mergeRequest", api.owner_update_reviewers(&iid, &reviewer)?)

@@ -102,26 +102,29 @@ impl Grants {
             || answer.get("existingReview").is_some()
             || answer["code"] == "unknown_completion"
         {
-            let Some(selector) = params["repo"].as_str() else {
-                return;
-            };
-            let mut changed = self.0.iter().filter(|t| repo_matches(&t.project, selector));
-            let Some(project) = changed.next() else {
-                return;
-            };
-            if changed.next().is_some() {
-                return;
-            }
-            for t in &self.0 {
-                if std::ptr::eq(t, project)
-                    || t.auth.same_named_account(&project.auth)
-                        && t.branch_cache
-                            .entries
-                            .lock()
-                            .is_ok_and(|map| map.keys().any(|k| k.target_id == project.remote_id))
-                {
-                    t.branch_cache.clear();
-                }
+            self.invalidate_project(params);
+        }
+    }
+    pub(crate) fn invalidate_project(&self, params: &Value) {
+        let Some(selector) = params["repo"].as_str() else {
+            return;
+        };
+        let mut changed = self.0.iter().filter(|t| repo_matches(&t.project, selector));
+        let Some(project) = changed.next() else {
+            return;
+        };
+        if changed.next().is_some() {
+            return;
+        }
+        for t in &self.0 {
+            if std::ptr::eq(t, project)
+                || t.auth.same_named_account(&project.auth)
+                    && t.branch_cache
+                        .entries
+                        .lock()
+                        .is_ok_and(|map| map.keys().any(|k| k.target_id == project.remote_id))
+            {
+                t.branch_cache.clear();
             }
         }
     }
