@@ -866,6 +866,8 @@ async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
         && !host.issue_edits.is_enabled()
         && host.receive_chat_attachments.is_empty()
         && !host.folders.can_edit()
+        && !host.worktree_annotations.enabled()
+        && !host.worktree_order.enabled()
     {
         SMALL_FRAME
     } else {
@@ -902,6 +904,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     };
     let limit = if device.is_none() && host.accepts_large_requests() {
         LARGE_RPC_FRAME
+    } else if device.is_none()
+        && (host.worktree_annotations.enabled() || host.worktree_order.enabled())
+    {
+        ordinary_limit.max(EDIT_FRAME)
     } else {
         ordinary_limit
     };
@@ -993,6 +999,11 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             .to_owned();
         ensure!(
             frame.len() <= ordinary_limit
+                || (device.is_none()
+                    && frame.len() <= EDIT_FRAME
+                    && ((method == "worktree.set" && host.worktree_annotations.enabled())
+                        || (method == "worktree.persistSortOrder"
+                            && host.worktree_order.enabled())))
                 || (method == "aiVault.prepareSessionHandoffPrompt"
                     && !host.prepare_session_handoff.is_empty())
                 || (method == "aiVault.listSessions" && !host.share_session_history.is_empty())

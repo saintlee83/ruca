@@ -914,6 +914,28 @@ async fn paired_worktree_set_merges_requested_annotations_without_exposing_other
     assert_eq!(initial["result"]["worktree"]["comment"], "line one\n한글");
     assert!(initial["result"]["worktree"]["parentWorktreeId"].is_null());
     assert!(!initial.to_string().contains("private-parent"));
+    // JSON escapes and encrypted transport framing are larger than the plaintext annotation.
+    let full = "\u{0007}".repeat(65536);
+    let maximum = peer
+        .call(method, json!({"worktree":id,"comment":full}))
+        .await?;
+    assert_eq!(
+        maximum["result"]["worktree"]["comment"]
+            .as_str()
+            .map(str::len),
+        Some(65536)
+    );
+    let mut wide = vec!["x".repeat(400); 255];
+    wide.push(format!("{}::{}", p.runtime_id(), private.path.display()));
+    assert_eq!(
+        peer.call("worktree.persistSortOrder", json!({"orderedIds":wide}))
+            .await?["result"]["updated"],
+        1
+    );
+    assert_eq!(
+        peer.call(method, all.clone()).await?["result"],
+        initial["result"]
+    );
     let saved = fs::read(home.join("projects.json"))?;
     assert_eq!(peer.call(method, all).await?["result"], initial["result"]);
     assert_eq!(saved, fs::read(home.join("projects.json"))?);

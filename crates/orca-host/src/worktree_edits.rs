@@ -25,6 +25,9 @@ struct Request {
 }
 
 impl Grants {
+    pub fn enabled(&self) -> bool {
+        !self.0.is_empty()
+    }
     pub fn open(store: &Store, paths: &[PathBuf], credentials: &[Option<&Path>]) -> Result<Self> {
         ensure!(
             paths.len() <= MAX_ROWS,
