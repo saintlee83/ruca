@@ -697,3 +697,6 @@ GitLab 이슈·MR의 `comment` 명령에 `--receipt`를 붙이면 게시 전 프
 `ruca --json gitlab --worktree /checkout issue edit '#7' --receipt --body-file issue.md --add-label triage --add-assignee kim`은 프로젝트와 이슈 번호를 확인하고, 선택한 필드와 담당자가 반영됐는지 조회하여 이슈 객체를 반환합니다. `--state closed|opened`, `--title`, `--remove-label`, `--remove-assignee`도 조합할 수 있습니다. 응답이 끊긴 쓰기는 자동 재전송하지 않습니다. [GitLab 이슈 API](https://docs.gitlab.com/api/issues/#edit-an-issue)
 
 `ruca --json gitlab --worktree /checkout mr edit '!12' --receipt --ready-for-review --body-file review.md --add-label reviewed`는 로컬 소유자로 MR의 프로젝트·전역 ID·HEAD와 변경된 필드를 확인하고 성공 영수증을 반환합니다. 초안 해제와 제목 편집은 별도 요청으로 보냅니다. [GitLab MR API](https://docs.gitlab.com/api/merge_requests/#update-merge-request)
+
+
+`ruca gitlab --worktree PROJECT issue create --title TITLE --body-file BODY`는 생성된 GitLab 이슈 전체를 반환합니다. `--receipt`를 추가하면 등록된 프로젝트, 생성자와 이슈를 확인한 뒤 원본 형식인 `{ok,number,url}`을 반환합니다. 페어링으로 생성할 때는 `ruca-remote gitlab-create-issue`가 표준 오류에 표시한 UUID를 기록하세요. 같은 요청을 다시 보낼 때만 `--request-id UUID`를 사용합니다.

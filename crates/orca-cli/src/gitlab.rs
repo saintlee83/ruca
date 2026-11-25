@@ -654,7 +654,8 @@ impl Gitlab {
                                 title: &title,
                                 body: &text,
                             },
-                        )?
+                        )
+                        .unwrap_or_else(orca_workspace::gitlab::selected_item::creation_failure)
                     }
                 } else {
                     api.create_issue(&title, &text)?

@@ -237,7 +237,10 @@ impl Projects {
                 Attempt::Confirmed {id, iid} => (id, iid),
                 Attempt::New(claim) => {
                     check()?;
-                    let (id, iid) = bound.submit_issue(project, actor, &issue)?;
+                    let (id, iid) = match bound.submit_issue(project, actor, &issue) {
+                        Ok(ids) => ids,
+                        Err(e) => return Ok(orca_workspace::gitlab::selected_item::creation_failure(e)),
+                    };
                     claim.confirm(id, iid)?;
                     (id, iid)
                 }

@@ -3,7 +3,7 @@ mod comments;
 pub use comments::validate_comment;
 mod details;
 mod issue_create;
-pub use issue_create::NewIssue;
+pub use issue_create::{NewIssue, creation_failure};
 mod issue_edit;
 pub use issue_edit::IssueUpdate;
 mod lists;

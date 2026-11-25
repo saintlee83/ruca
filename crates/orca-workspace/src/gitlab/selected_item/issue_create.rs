@@ -1,5 +1,12 @@
 //! Create one issue in the already pinned numeric project, verifying the authenticated author.
 use super::{Binding, GitLab, Method, Resource, Value, invalid, io, json};
+pub fn creation_failure(e: io::Error) -> Value {
+    if e.kind() == io::ErrorKind::InvalidData {
+        json!({"ok":false,"error":"Unexpected response from GitLab","errorCode":"gitlab.unexpectedResponse"})
+    } else {
+        json!({"ok":false,"error":"Could not confirm the GitLab creation. Check existing issues before starting a new request."})
+    }
+}
 pub struct NewIssue<'a> {
     pub title: &'a str,
     pub body: &'a str,
@@ -104,16 +111,18 @@ impl GitLab {
         let id = row["id"]
             .as_u64()
             .filter(|n| *n > 0)
-            .ok_or_else(|| invalid("Missing created issue ID"))?;
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
         let iid = row["iid"]
             .as_u64()
             .filter(|n| (1..=9_007_199_254_740_991).contains(n))
-            .ok_or_else(|| invalid("Missing created issue IID"))?;
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
         self.issue_receipt(&row, project, actor, id, iid)?;
-        if row["title"] != q.title.trim()
-            || !matches!(row.get("description"),Some(Value::String(v)) if v==q.body)
-                && !(q.body.is_empty() && row.get("description") == Some(&Value::Null))
-        {
+        let description_matches = match row.get("description") {
+            Some(Value::String(text)) => text == q.body,
+            Some(Value::Null) => q.body.is_empty(),
+            _ => false,
+        };
+        if row["title"] != q.title.trim() || !description_matches {
             return Err(invalid("GitLab returned different issue contents"));
         }
         Ok((id, iid))
