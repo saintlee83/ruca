@@ -287,7 +287,7 @@ enum Action {
         site: String,
         #[arg(long)]
         key: String,
-        #[arg(long, value_parser=serde_json::from_str::<serde_json::Value>)]
+        #[arg(long, value_parser=|s: &str| serde_json::from_str::<serde_json::Value>(s))]
         updates: serde_json::Value,
     },
     /// Post one comment to an explicitly approved Jira issue.
