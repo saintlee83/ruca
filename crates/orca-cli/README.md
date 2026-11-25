@@ -724,4 +724,6 @@ GitLab 이슈·MR의 `comment` 명령에 `--receipt`를 붙이면 게시 전 프
 ruca --json environment ssh-config --query build
 ```
 
-이 목록은 설정에 명시된 값을 보여줍니다. 접속 시점의 와일드카드 기본값, Match 조건, 프록시와 인증 설정은 OpenSSH가 적용합니다. 상대 Include는 주 설정 파일의 디렉터리를 기준으로 찾습니다. 파일명 패턴과 홈 경로는 지원하며, 접속 대상에 따라 바뀌는 Include 경로는 대상 선택 이후 OpenSSH가 처리합니다.
+`ruca environment ssh-config --alias build-07`은 하나의 접속 이름에 적용되는 `Host` 패턴을 설정 순서로 읽어 명시된 HostName·User·Port를 표시합니다. `*`, `?`, `!` 예외와 활성 블록의 Include를 적용하며 먼저 지정한 값이 우선합니다. HostName의 토큰은 설정에 적힌 형태로 표시하며, 연결 시 OpenSSH가 확장합니다. `Match all`을 제외한 Match 조건은 연결 시점의 OpenSSH에 맡깁니다. [OpenSSH 설정 규칙](https://man.openbsd.org/ssh_config#Host)
+
+이름을 지정하지 않은 목록은 선언된 별칭과 그 블록에 명시된 값을 보여줍니다. 접속 시점의 와일드카드 기본값, Match 조건, 프록시와 인증 설정은 OpenSSH가 적용합니다. 상대 Include는 주 설정 파일의 디렉터리를 기준으로 찾습니다. 파일명 패턴과 홈 경로는 지원하며, 접속 대상에 따라 바뀌는 Include 경로는 대상 선택 이후 OpenSSH가 처리합니다.

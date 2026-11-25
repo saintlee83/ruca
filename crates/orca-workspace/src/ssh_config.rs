@@ -114,7 +114,45 @@ fn include_paths(root: &Path, home: &Path, value: &str) -> io::Result<Vec<PathBu
     Ok(paths)
 }
 
+fn concrete(alias: &str) -> bool {
+    !alias.is_empty()
+        && alias.len() <= 255
+        && !alias.starts_with('-')
+        && alias
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
+
+fn matches_host(patterns: &[String], alias: &str) -> bool {
+    let mut positive = false;
+    for term in patterns {
+        let pattern = term.strip_prefix('!').unwrap_or(term);
+        // OpenSSH Host recognizes only * and ?. Other punctuation cannot match a concrete alias.
+        if !pattern
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-*?".contains(&c))
+        {
+            continue;
+        }
+        let matches = if pattern.contains(['*', '?']) {
+            GlobBuilder::new(pattern)
+                .build()
+                .is_ok_and(|g| g.compile_matcher().is_match(alias))
+        } else {
+            pattern == alias
+        };
+        if matches {
+            if term.starts_with('!') {
+                return false;
+            }
+            positive = true;
+        }
+    }
+    positive
+}
+
 struct Config<'a> {
+    selected: Option<&'a str>,
     root: &'a Path,
     home: &'a Path,
     stack: BTreeSet<PathBuf>,
@@ -176,23 +214,29 @@ impl Config<'_> {
                 .unwrap_or(tail.trim_start())
                 .trim_start();
             match key.to_ascii_lowercase().as_str() {
-                "include" => {
+                "include" if self.selected.is_none() || !self.active.is_empty() => {
                     for pattern in words(value) {
                         for child in include_paths(self.root, self.home, &pattern)? {
                             self.parse(&child)?;
+                            if self.selected.is_some() {
+                                // Each Include returns to its caller's active block.
+                                self.active.clear();
+                                self.active.push(0);
+                            }
                         }
                     }
                 }
                 "host" => {
                     self.active.clear();
-                    for alias in words(value) {
-                        if alias.is_empty()
-                            || alias.len() > 255
-                            || alias.starts_with(['!', '-'])
-                            || !alias
-                                .bytes()
-                                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-                        {
+                    let patterns = words(value);
+                    if let Some(alias) = self.selected {
+                        if matches_host(&patterns, alias) {
+                            self.active.push(0)
+                        }
+                        continue;
+                    }
+                    for alias in patterns {
+                        if !concrete(&alias) {
                             continue;
                         }
                         let idx = *self
@@ -208,7 +252,14 @@ impl Config<'_> {
                         self.active.push(idx);
                     }
                 }
-                "match" => self.active.clear(),
+                "match" => {
+                    self.active.clear();
+                    if self.selected.is_some()
+                        && matches!(words(value).as_slice(), [token] if token.eq_ignore_ascii_case("all"))
+                    {
+                        self.active.push(0);
+                    }
+                }
                 key @ ("hostname" | "user" | "port") if !self.active.is_empty() => {
                     let tokens = words(value);
                     let [param] = tokens.as_slice() else { continue };
@@ -238,11 +289,20 @@ impl Config<'_> {
 }
 
 pub fn hosts(path: &Path, home: &Path) -> io::Result<Vec<Host>> {
+    select(path, home, None)
+}
+
+/// With a chosen alias, include settings from matching Host patterns and their active Include files.
+pub fn select(path: &Path, home: &Path, selected: Option<&str>) -> io::Result<Vec<Host>> {
+    if selected.is_some_and(|alias| !concrete(alias)) {
+        return Err(invalid("Choose a concrete OpenSSH host alias"));
+    }
     let absolute = std::path::absolute(path)?;
     let root = absolute
         .parent()
         .ok_or_else(|| invalid("Choose an SSH config file"))?;
     let mut cfg = Config {
+        selected,
         root,
         home,
         stack: BTreeSet::new(),
@@ -251,6 +311,13 @@ pub fn hosts(path: &Path, home: &Path) -> io::Result<Vec<Host>> {
         active: Vec::new(),
         hosts: Vec::new(),
     };
+    if let Some(alias) = selected {
+        cfg.hosts.push(Host {
+            alias: alias.to_owned(),
+            ..Host::default()
+        });
+        cfg.active.push(0);
+    }
     cfg.parse(&absolute)?;
     Ok(cfg.hosts)
 }
@@ -258,6 +325,36 @@ pub fn hosts(path: &Path, home: &Path) -> io::Result<Vec<Host>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_alias_inherits_only_active_host_defaults_in_order() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::write(
+            root.join("config"),
+            "Host *.lab !prod.lab\n Include nodes.conf\n User outer\nHost dev?.lab\n Port 3333\nMatch exec false\n HostName never\nMatch all # fallback\n User global\nHost *\n Port 22\n",
+        )?;
+        fs::write(
+            root.join("nodes.conf"),
+            "User from-include\nHost dev?.lab\n HostName %h.internal\nHost ignored\n Port 1\n",
+        )?;
+        let lookup = |alias| -> io::Result<Host> {
+            Ok(select(&root.join("config"), root, Some(alias))?.remove(0))
+        };
+        let dev = lookup("dev7.lab")?;
+        assert_eq!(dev.hostname.as_deref(), Some("%h.internal"));
+        assert_eq!(dev.user.as_deref(), Some("from-include"));
+        assert_eq!(dev.port, Some(3333));
+        let prod = lookup("prod.lab")?;
+        assert_eq!(prod.hostname, None);
+        assert_eq!(prod.user.as_deref(), Some("global"));
+        assert_eq!(prod.port, Some(22));
+        let other = lookup("DEV7.LAB")?;
+        assert_eq!(other.hostname, None);
+        assert_eq!(other.port, Some(22));
+        assert!(lookup("-oProxyCommand").is_err());
+        Ok(())
+    }
 
     #[test]
     fn nested_includes_find_concrete_aliases_and_do_not_execute_match() -> io::Result<()> {

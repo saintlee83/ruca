@@ -192,6 +192,9 @@ enum EnvironmentAction {
     SshConfig {
         #[arg(long)]
         config: Option<PathBuf>,
+        /// Inspect static Host patterns, defaults and conditional Include files for this alias.
+        #[arg(long, conflicts_with = "query")]
+        alias: Option<String>,
         #[arg(long, default_value = "")]
         query: String,
     },
@@ -937,7 +940,11 @@ fn run(cli: Cli) -> io::Result<i32> {
                 store.edit_environment(&name, &original, to, entry)?;
                 print(cli.json, "updated", &to, [to])?;
             }
-            EnvironmentAction::SshConfig { config, query } => {
+            EnvironmentAction::SshConfig {
+                config,
+                query,
+                alias,
+            } => {
                 let home = dirs::home_dir()
                     .ok_or_else(|| io::Error::other("Could not locate the home directory"))?;
                 if let Some(path) = &config
@@ -949,7 +956,7 @@ fn run(cli: Cli) -> io::Result<i32> {
                     ));
                 }
                 let path = config.unwrap_or_else(|| home.join(".ssh").join("config"));
-                let aliases = orca_workspace::ssh_config::hosts(&path, &home)?;
+                let aliases = orca_workspace::ssh_config::select(&path, &home, alias.as_deref())?;
                 let targets = store.ssh_targets()?;
                 let query = query.trim().to_ascii_lowercase();
                 let mut results = Vec::new();
@@ -962,7 +969,19 @@ fn run(cli: Cli) -> io::Result<i32> {
                             route.eq_ignore_ascii_case(&host.alias).then_some(name)
                         })
                         .collect();
-                    names.push(&host.alias);
+                    let mut label = host.alias.clone();
+                    if alias.is_some() {
+                        for (key, value) in [
+                            ("HostName", host.hostname.clone()),
+                            ("User", host.user.clone()),
+                            ("Port", host.port.map(|p| p.to_string())),
+                        ] {
+                            if let Some(v) = value {
+                                label.push_str(&format!("  {key}={}", v.escape_default()));
+                            }
+                        }
+                    }
+                    names.push(label);
                     results.push(json!({"alias":host.alias,"hostname":host.hostname,"user":host.user,"port":host.port,"environments":registered}));
                 }
                 print(cli.json, "hosts", &results, names)?;
