@@ -1475,6 +1475,8 @@ mod peer;
 mod project_groups;
 #[path = "paired/repo_add.rs"]
 mod repo_add;
+#[path = "paired/repo_create.rs"]
+mod repo_create;
 
 #[tokio::test]
 async fn local_branch_switch_keeps_device_and_other_target_kinds_outside_the_grant() -> Result<()> {

@@ -708,6 +708,11 @@ pub enum RuntimeRequest {
         worktree: String,
         operation: GitOperation,
     },
+    RepoCreate {
+        parent_path: String,
+        name: String,
+        folder: bool,
+    },
     RepoAdd {
         path: String,
         folder: bool,
@@ -1840,6 +1845,16 @@ impl RuntimeRequest {
             Self::SshTargetSummaries => ("ssh.listTargetSummaries", None),
             Self::DefaultCreateParent => ("repo.defaultCreateParent", None),
             Self::GitAvailable => ("repo.gitAvailable", None),
+            Self::RepoCreate {
+                parent_path,
+                name,
+                folder,
+            } => (
+                "repo.create",
+                Some(
+                    serde_json::json!({"parentPath":parent_path,"name":name,"kind":if folder {"folder"}else{"git"}}),
+                ),
+            ),
             Self::RepoAdd {
                 path,
                 folder,
@@ -2906,6 +2921,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             }
         }
         let approval = match &request {
+            RuntimeRequest::RepoCreate { .. } => Some((
+                orca_transport::catalog::APPROVED_REPO_CREATE,
+                "Destination did not advertise operator-approved project creation",
+            )),
             RuntimeRequest::RepoAdd { .. } => Some((
                 orca_transport::catalog::APPROVED_REPO_ADD,
                 "Destination did not advertise operator-approved project registration",

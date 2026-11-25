@@ -69,11 +69,25 @@ impl Registration {
         })
     }
 
+    pub fn is_registered(&self) -> io::Result<bool> {
+        Ok(self.generation.lock().map_err(|_| denied())?.is_some())
+    }
+
     pub fn register(
         &self,
         store: &Store,
         name: Option<&str>,
         verify_directory: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<Project> {
+        self.register_with(store, name, |_| verify_directory())
+    }
+
+    /// Run the destination action only after confirming the current registration under the catalog lock.
+    pub fn register_with(
+        &self,
+        store: &Store,
+        name: Option<&str>,
+        verify_or_create: impl FnOnce(bool) -> io::Result<()>,
     ) -> io::Result<Project> {
         let name = name.map(str::trim).filter(|s| !s.is_empty());
         if name.is_some_and(|s| s.chars().count() > 128 || s.chars().any(char::is_control)) {
@@ -83,7 +97,6 @@ impl Registration {
         }
         let mut generation = self.generation.lock().map_err(|_| denied())?;
         let (row, id) = store.change_catalog_if(|c| {
-            verify_directory()?;
             match (current(c, &self.path, self.kind)?, generation.as_ref()) {
                 (Some(existing), Some(id))
                     if c.repo_settings
@@ -91,9 +104,11 @@ impl Registration {
                         .and_then(|s| s.sharing_registration.as_ref())
                         == Some(id) =>
                 {
+                    verify_or_create(true)?;
                     Ok(((existing, id.clone()), false))
                 }
                 (None, None) => {
+                    verify_or_create(false)?;
                     let mut project = Project::local(self.path.clone(), self.kind)?;
                     if let Some(name) = name {
                         project.name = name.to_owned();

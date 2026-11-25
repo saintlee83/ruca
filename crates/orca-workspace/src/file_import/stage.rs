@@ -233,6 +233,24 @@ pub fn publish_new_directory(
     published(parent, name, true, expected)
 }
 
+/// The caller owns the source in a private staging directory. Return a pin for the published object.
+pub(crate) fn publish_prepared_directory(
+    from: &Dir,
+    source: &str,
+    dest: &Dir,
+    name: &str,
+) -> io::Result<std::fs::File> {
+    let metadata = from.symlink_metadata(source)?;
+    if !metadata.is_dir() || redirected(&metadata) {
+        return Err(invalid("Prepared project directory changed"));
+    }
+    let expected = id(&metadata);
+    let pin = rename_source(from, source, expected)?;
+    publish::move_new(&pin, from, source, dest, name)?;
+    drop(pin);
+    published(dest, name, true, expected)
+}
+
 pub(super) fn rename_source(parent: &Dir, name: &str, expected: Id) -> io::Result<std::fs::File> {
     let mut opts = OpenOptions::new();
     opts.read(true).follow(FollowSymlinks::No);

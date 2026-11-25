@@ -26,6 +26,21 @@ A saved SSH environment authenticates the SSH server and paired runtime before s
 
 The upstream compatibility call `repo.addRemote` on an intermediate server returns `runtime_error` with guidance to connect to the target. The active registration call accepts a canonical absolute primary checkout or plain directory, up to eight exact destinations, an optional display name of up to 128 characters, and defaults to Git. Linked checkouts, symlink paths, overlapping registered projects, mobile credentials, the host profile and directories enclosing pairing credentials are outside this approval.
 
+### Create a project on its destination
+
+Approve one existing canonical parent, one directory name, and a kind on the destination. The host accepts up to eight approvals. Git is the default kind in the request.
+
+```sh
+ruca-host --identity-file host.db --pairing-file runtime.link \
+  --allow-create-repo git /srv/projects tools --allow-create-repo folder /srv/projects notes
+ruca-remote --environment buildbox repo-create /srv/projects tools
+ruca-remote --pairing-file runtime.link repo-create /srv/projects notes --kind folder
+```
+
+Git uses the destination author's configured name and email to create an empty initial commit. An existing empty directory retains its inode and permissions; Git receives only a new `.git` entry. Project preparation keeps templates, hooks, signing programs and filesystem monitors disabled for the paired operation. New files and links from other writers retain their names. A collision or missing author identity returns an upstream-style `errorCode` in the JSON result and a nonzero exit from `ruca-remote`.
+
+Replaying a completed request returns the registered project. Removing or replacing it invalidates the current approval. If the host stops after publication and before its catalog commit, inspect the preserved target on the destination and register a complete project with the owner's `ruca repo add --path PATH --kind git|folder`. A private staging directory in the destination's ruca profile must be on the same filesystem as the approved parent for exclusive publication. The parent must already exist. The supported names are single public directory components.
+
 Add `--share-folder /registered/plain/folder` for each local folder whose saved name, notes, group, ordering, flags and current directory status a paired desktop credential may read. Archived or missing folders keep their saved catalog rows. This grant follows the registered pathname. Dereferencing links and reading folder contents require separate operations. The owner can inspect the same rows with `ruca folder list --json`.
 
 To let runtime pairings change a folder's saved metadata, start the host with `--edit-folder /registered/plain/folder` for that folder. This grant also permits its catalog and path-status reads. A folder shared with `--share-folder` by itself remains read-only. Use the saved ID from `ruca-remote folder-workspaces`.

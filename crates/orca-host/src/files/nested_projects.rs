@@ -1,4 +1,5 @@
 //! Scan and register checkout names only below owner-selected, live directory handles.
+pub(crate) mod creation;
 mod discovery;
 pub(crate) mod registration;
 use super::{browse, pin_directory};

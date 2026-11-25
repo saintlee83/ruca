@@ -135,6 +135,9 @@ struct Args {
     /// Permit runtime pairings to forget this exact plain-folder registration. May be repeated.
     #[arg(long, value_name = "PATH")]
     allow_remove_folder: Vec<PathBuf>,
+    /// Permit a desktop to create this exact Git project or plain folder under an existing parent.
+    #[arg(long,num_args=3,value_names=["KIND","EXISTING_PARENT","NAME"],action=clap::ArgAction::Append)]
+    allow_create_repo: Vec<String>,
     /// Allow a runtime desktop to register this existing primary checkout or plain folder on this host.
     #[arg(long, num_args=2, value_names=["KIND","ABSOLUTE_PATH"], action=clap::ArgAction::Append)]
     allow_add_repo: Vec<String>,
@@ -682,6 +685,7 @@ struct Host {
     ssh_additions: ssh_targets::add::Additions,
     ssh_moves: ssh_targets::move_address::Moves,
     project_groups: project_groups::Groups,
+    repo_create: files::nested_projects::creation::Creations,
     repo_add: files::nested_projects::registration::Destinations,
     nested_projects: files::nested_projects::Grants,
     repo_settings: repo_settings::Grants,
@@ -2764,6 +2768,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 {
                     return Err(shares::DENIED);
                 }
+                if method == "repo.create" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.repo_create.create(&worker.store, params);
+                }
                 if matches!(method.as_str(), "repo.add" | "repo.addRemote") {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3267,6 +3277,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("files.watch.v1"));
                     }
+                    if worker.repo_create.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::APPROVED_REPO_CREATE));
+                    }
                     if worker.repo_add.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -3655,6 +3671,11 @@ async fn serve_with_token(
     let credentials = credentials.as_slice();
     let cleanup =
         git_inspection::cleanup::Grants::open(&store, &args.share_cleanup_worktree, credentials)?;
+    let repo_create = files::nested_projects::creation::Creations::open(
+        &store,
+        &args.allow_create_repo,
+        credentials,
+    )?;
     let repo_add = files::nested_projects::registration::Destinations::open(
         &store,
         &args.allow_add_repo,
@@ -4133,6 +4154,7 @@ async fn serve_with_token(
         folders,
         repo_settings,
         project_groups,
+        repo_create,
         repo_add,
         nested_projects,
         repo_hooks,

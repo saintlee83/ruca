@@ -4,6 +4,7 @@ pub mod manifest;
 pub mod publish;
 mod stage;
 pub use stage::publish_new_directory;
+pub(crate) use stage::publish_prepared_directory;
 mod tree;
 use crate::{Project, Store, canonical_path, invalid};
 use cap_fs_ext::{DirExt, MetadataExt};

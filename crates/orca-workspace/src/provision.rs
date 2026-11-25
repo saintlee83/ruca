@@ -1,4 +1,6 @@
 mod clone_target;
+mod prepared;
+pub use prepared::PreparedProject;
 mod saved_clone;
 use crate::{Project, ProjectKind, Store, canonical_path, directory, git, invalid, project_index};
 pub use clone_target::CloneTargetCheck;
@@ -113,12 +115,7 @@ impl Store {
                     .output()?,
             )?;
         } else if kind == ProjectKind::Git {
-            git::checked(git::git(temp.path()).arg("init").output()?)?;
-            git::checked(
-                git::git(temp.path())
-                    .args(["commit", "--allow-empty", "-m", "Initial commit"])
-                    .output()?,
-            )?;
+            initialize_git(temp.path(), false)?;
         }
         // Publish a complete checkout without replacing a destination created by a racing process.
         let mut published = false;
@@ -152,6 +149,43 @@ impl Store {
             Ok(projects[i].clone())
         })
     }
+}
+
+fn initialize_git(path: &Path, paired: bool) -> io::Result<()> {
+    let command = || {
+        let mut git = git::git(path);
+        if paired {
+            // Registering a paired project must not launch host Git hooks, signing agents or filesystem monitors.
+            let hooks = if cfg!(windows) {
+                "core.hooksPath=NUL"
+            } else {
+                "core.hooksPath=/dev/null"
+            };
+            git.args([
+                "-c",
+                hooks,
+                "-c",
+                "commit.gpgSign=false",
+                "-c",
+                "core.fsmonitor=false",
+            ]);
+        }
+        git
+    };
+    let mut init = command();
+    init.arg("init");
+    if paired {
+        init.arg("--template=");
+    }
+    init.output()
+        .and_then(git::checked)
+        .map_err(|e| prepared::failure(e, paired, false))?;
+    command()
+        .args(["commit", "--allow-empty", "-m", "Initial commit"])
+        .output()
+        .and_then(git::checked)
+        .map_err(|e| prepared::failure(e, paired, true))?;
+    Ok(())
 }
 
 enum Occupancy<'a> {

@@ -975,6 +975,13 @@ enum Action {
         #[arg(long)]
         known_head: Option<String>,
     },
+    /// Create and register this exact approved project on the destination runtime.
+    RepoCreate {
+        parent: String,
+        name: String,
+        #[arg(long, default_value="git",value_parser=["git","folder"])]
+        kind: String,
+    },
     /// Register the exact existing project approved on the destination runtime.
     RepoAdd {
         path: String,
@@ -2865,6 +2872,11 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::SshRemovedTargetLabels => RuntimeRequest::SshRemovedTargetLabels,
         Action::DefaultCreateParent => RuntimeRequest::DefaultCreateParent,
         Action::GitAvailable => RuntimeRequest::GitAvailable,
+        Action::RepoCreate { parent, name, kind } => RuntimeRequest::RepoCreate {
+            parent_path: parent,
+            name,
+            folder: kind == "folder",
+        },
         Action::RepoAdd {
             path,
             kind,
@@ -3782,6 +3794,7 @@ async fn run(cli: Cli) -> Result<bool> {
             relative_path: path,
         },
     };
+    let repo_create = matches!(&request, RuntimeRequest::RepoCreate { .. });
     let reply = if cli.relay_mobile {
         let RuntimeRequest::Catalog(query) = request else {
             anyhow::bail!("This inspection requires a runtime access link")
@@ -3813,6 +3826,7 @@ async fn run(cli: Cli) -> Result<bool> {
     println!();
     Ok(reply["ok"] == true
         && reply["result"]["ok"] != false
+        && (!repo_create || reply["result"]["repo"].is_object())
         && (!git_commit || reply["result"]["success"] == true))
 }
 
