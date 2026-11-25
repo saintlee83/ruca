@@ -448,3 +448,42 @@ impl GitLab {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn discussions_preserve_viewer_marks_threads_and_in_hunk_diff_counts() {
+        let rows = [
+            json!({"id":"t","notes":[{"id":1,"system":true},{"id":2,"author":{"username":"Ada"},"created_at":"2","resolvable":true,"resolved":true,"position":{"new_path":"old.rs","new_line":7}},{"id":3,"created_at":"1"}]}),
+        ];
+        let n = notes(&rows, Some("ada")).unwrap();
+        assert_eq!(n.len(), 2);
+        assert_eq!(n[0]["id"], 3);
+        assert!(n[0].get("viewerDidAuthor").is_none());
+        assert_eq!(n[1]["viewerDidAuthor"], true);
+        assert_eq!(n[1]["isResolved"], true);
+        assert_eq!(n[1]["threadId"], "t");
+        assert_eq!(n[1]["line"], 7);
+        let f=file(&json!({"old_path":"a","new_path":"b","renamed_file":true,"diff":"--- a\n+++ b\n@@ -1 +1 @@\n---content\n+++new\n"})).unwrap();
+        assert_eq!(f["oldPath"], "a");
+        assert_eq!(f["additions"], 1);
+        assert_eq!(f["deletions"], 1);
+    }
+    #[test]
+    fn issue_card_binds_global_and_local_ids_and_only_projects_selected_fields() {
+        let url = crate::api::https_authority("git.example:443").unwrap();
+        let api =
+            GitLab::from_origin(url, None, "git@git.example:group/nested/project.git").unwrap();
+        let mut r = json!({"id":400,"iid":7,"project_id":8,"web_url":"https://git.example/group/nested/project/-/issues/7","state":"opened","title":"sample","private_email":"never","labels":["a",{"name":"b"}]});
+        let v = api.card(&r, 8, Resource::Issue, 7).unwrap();
+        assert_eq!(v["id"], "gitlab-issue-400");
+        assert_eq!(v["labels"], json!(["a", "b"]));
+        assert!(v.get("private_email").is_none());
+        r["project_id"] = 9.into();
+        assert!(api.card(&r, 8, Resource::Issue, 7).is_err());
+        r["project_id"] = 8.into();
+        r["web_url"] = "https://git.example/another/project/-/issues/7".into();
+        assert!(api.card(&r, 8, Resource::Issue, 7).is_err());
+    }
+}
