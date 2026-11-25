@@ -2,6 +2,15 @@ use std::{fs, io, path::Path};
 
 /// Acquire a private profile lock without following a link or waiting on another publisher.
 pub(crate) fn try_lock(path: &Path, create: bool) -> io::Result<Option<fs::File>> {
+    let file = ownership_file(path, create)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+pub(crate) fn ownership_file(path: &Path, create: bool) -> io::Result<fs::File> {
     let mut options = fs::File::options();
     options.read(true).write(true).create(create);
     #[cfg(unix)]
@@ -47,11 +56,7 @@ pub(crate) fn try_lock(path: &Path, create: bool) -> io::Result<Option<fs::File>
             ));
         }
     }
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(fs::TryLockError::WouldBlock) => Ok(None),
-        Err(fs::TryLockError::Error(e)) => Err(e),
-    }
+    Ok(file)
 }
 
 #[cfg(unix)]

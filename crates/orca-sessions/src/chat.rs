@@ -124,22 +124,14 @@ pub struct Chats {
 impl Store {
     pub fn chats(&self) -> io::Result<Chats> {
         let mut db = connect(&self.root.join("chats.sqlite3"), true)?;
-        // Two first-time openers may both hold a read lock while trying to switch to WAL.
-        // SQLite can return BUSY immediately during that upgrade, bypassing busy_timeout.
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            match db.execute_batch("PRAGMA journal_mode=WAL;") {
-                Ok(()) => break,
-                Err(e)
-                    if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
-                        && Instant::now() < deadline =>
-                {
-                    thread::sleep(Duration::from_millis(20))
-                }
-                Err(e) => return Err(db_err(e)),
+        if !current_wal_schema(&db)? {
+            // A second first-time opener must wait outside SQLite while the first migrates.
+            let gate = private::ownership_file(&self.root.join("chat-schema.lock"), true)?;
+            gate.lock()?;
+            if !current_wal_schema(&db)? {
+                prepare_chat_database(&mut db)?;
             }
         }
-        initialize_schema(&mut db)?;
         Ok(Chats {
             db,
             store: self.clone(),
@@ -148,6 +140,44 @@ impl Store {
         })
     }
 }
+fn current_wal_schema(db: &Connection) -> io::Result<bool> {
+    let ready = || -> rusqlite::Result<bool> {
+        let version = db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
+        if version != CHAT_SCHEMA_VERSION {
+            return Ok(false);
+        }
+        db.pragma_query_value(
+            None,
+            "journal_mode",
+            |r| Ok(r.get::<_, String>(0)? == "wal"),
+        )
+    };
+    match ready() {
+        Ok(ready) => Ok(ready),
+        Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => Ok(false),
+        Err(e) => Err(db_err(e)),
+    }
+}
+
+fn prepare_chat_database(db: &mut Connection) -> io::Result<()> {
+    // Older clients may still hold a read lock while trying to switch to WAL.
+    // SQLite can return BUSY immediately during that upgrade, bypassing busy_timeout.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match db.execute_batch("PRAGMA journal_mode=WAL;") {
+            Ok(()) => break,
+            Err(e)
+                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                    && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(20))
+            }
+            Err(e) => return Err(db_err(e)),
+        }
+    }
+    initialize_schema(db)
+}
+
 // Earlier releases created chat tables without setting user_version.
 const CHAT_SCHEMA_VERSION: i64 = 7;
 fn initialize_schema(db: &mut Connection) -> io::Result<()> {
@@ -1018,6 +1048,40 @@ impl Chats {
 #[cfg(test)]
 mod schema_tests {
     use super::*;
+
+    #[test]
+    fn concurrent_chat_bootstrap_waits_outside_sqlite_and_warm_opens_skip_the_gate() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::at(temp.path()).unwrap();
+        let path = store.root.join("chat-schema.lock");
+        for cold in [true, false] {
+            let gate = private::ownership_file(&path, true).unwrap();
+            gate.lock().unwrap();
+            thread::scope(|scope| {
+                let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+                let (tx, rx) = std::sync::mpsc::channel();
+                let other = &store;
+                scope.spawn(move || {
+                    entered_tx.send(()).unwrap();
+                    tx.send(other.chats().map(drop)).unwrap();
+                });
+                entered_rx.recv().unwrap();
+                if cold {
+                    let first = rx.recv_timeout(Duration::from_millis(150));
+                    drop(gate);
+                    assert!(matches!(
+                        first,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    ));
+                    rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+                } else {
+                    let result = rx.recv_timeout(Duration::from_secs(5));
+                    drop(gate);
+                    result.unwrap().unwrap();
+                }
+            });
+        }
+    }
 
     #[test]
     fn incomplete_schema_upgrades_roll_back_and_newer_databases_stay_intact() -> io::Result<()> {
