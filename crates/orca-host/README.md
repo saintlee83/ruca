@@ -930,6 +930,21 @@ If the kernel rename succeeds and the final destination identity has changed, th
 
 A macOS paired-host test covers concurrent creators, stale signatures, nested roots, symlinks, hard links and credential scope. A synchronized Unix race test verifies both surviving file contents after `rename_identity_changed`. The Win64 host and CLI also copied UTF-8 and binary data, renamed across directories and rejected an occupied destination and a stale SHA-256 under Wine. Native Windows filesystem behavior remains a separate check.
 
+### Copy an approved directory within a shared worktree
+
+The host owner selects an existing source directory and an unused destination under the same active registered worktree. Both parent directories must exist. Start the host and then use its desktop runtime link or saved SSH environment.
+
+```sh
+ruca-host --pairing-file /private/runtime.link --allow-copy-directory /projects/demo templates docs/starter
+ruca-remote --pairing-file /private/runtime.link copy-directory --worktree /projects/demo --from templates --to docs/starter
+```
+
+The Ruca RPC is `ruca.files.copyDirectory`. It accepts `worktree`, `sourceRelativePath` and `destinationRelativePath` and returns `{"ok":true}` on publication. Orca's `files.copy` uses exclusive regular-file copying in its local provider. Its local folder-drop workflow chooses sibling names for collisions. This command uses the exact destination chosen at host startup. [Orca local provider](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/providers/filesystem/local-provider.ts) · [Orca directory imports](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/ipc/filesystem/imports/filesystem-import-local-tree-copy.ts)
+
+The host records directory identities, relative names, file lengths, modification times and SHA-256 digests at startup. It copies the complete tree, including empty directories and ordinary dotfiles, to owner-private staging and rechecks the source and registration before exclusive publication. Symlinks, reparse points, multiply linked files, special entries, protected directories, nested registrations and Git administration cause the operation to fail. Limits are four grants, 4,096 entries per tree including its root, 64 nested levels and 512 MiB of file content. Unix copies have private permissions and retain each file's owner-executable bit. Windows copies inherit the private profile staging permissions and require that staging and destination share a volume. Directory timestamps, extended attributes and original ACLs are outside this content-copy operation.
+
+A changed source reports `disk_conflict` or a permission denial. An occupied destination reports `already_exists` and stays intact. A concurrent request can report `busy`. Once the host publishes a copy it consumes the approval, including when a reply is lost. A retry on this host reports `copy_already_published` and leaves later local edits alone. If a local process moves a selected path after publication, the host reports `copy_published_paths_changed` and leaves both paths for inspection. Removing and re-registering a project requires a new approval. Mobile links cannot use this operation.
+
 ### Keep an approved SSH runtime connected
 
 On the host, register the remote ruca runtime with its pairing file and known SSH host key. Approve that saved name at startup. From a runtime client paired to the host, open or inspect that destination.

@@ -16,6 +16,7 @@ use std::{
     io::{ErrorKind, Read, Seek, SeekFrom},
     path::Path,
 };
+pub(crate) mod copy_directory;
 pub(crate) mod delete;
 pub(crate) mod format;
 mod preview;
@@ -76,6 +77,22 @@ impl SearchGrants {
         }
         grants
     }
+}
+
+fn private_directory_stage(_profile: &Path) -> Result<Option<Dir>, Fault> {
+    #[cfg(windows)]
+    {
+        let target = _profile.join("folder-upload-staging");
+        let path = orca_sessions::owner_directory(&target).map_err(|_| DENIED)?;
+        let dir = Dir::open_ambient_dir(&path, cap_std::ambient_authority()).map_err(|_| DENIED)?;
+        let checked = orca_sessions::owner_directory(&target).map_err(|_| DENIED)?;
+        if path != checked || Handle::from_path(&checked).map_err(|_| DENIED)? != dir_id(&dir)? {
+            return Err(DENIED);
+        }
+        Ok(Some(dir))
+    }
+    #[cfg(not(windows))]
+    Ok(None)
 }
 
 struct Scope<'a> {

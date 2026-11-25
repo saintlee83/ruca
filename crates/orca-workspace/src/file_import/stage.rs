@@ -60,18 +60,19 @@ impl<'a> Stage<'a> {
             Path::new(PAYLOAD).join(path)
         }
     }
-    pub fn folder(&mut self, path: &Path) -> io::Result<()> {
+    pub fn folder(&mut self, path: &Path) -> io::Result<Dir> {
         let path = Self::stored(path);
         let parent = self.inside(path.parent().unwrap())?;
         let name = path.file_name().unwrap();
         parent.create_dir(name)?;
-        let key = id(&child_dir(&parent, name)?.dir_metadata()?);
+        let folder = child_dir(&parent, name)?;
+        let key = id(&folder.dir_metadata()?);
         self.created.push(Created {
             path,
             id: key,
             dir: true,
         });
-        Ok(())
+        Ok(folder)
     }
     pub fn file(&mut self, path: &Path) -> io::Result<File> {
         let path = Self::stored(path);

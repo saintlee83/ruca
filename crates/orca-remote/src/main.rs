@@ -1631,6 +1631,15 @@ enum Action {
     },
     /// Copy a regular file into an absent destination in the same shared worktree.
     CopyFile(TransferFile),
+    /// Publish one owner-approved directory tree to its exact unused path in a shared worktree.
+    CopyDirectory {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+    },
     /// Permanently remove one regular file explicitly approved at host startup.
     DeleteFile {
         #[arg(long)]
@@ -3398,6 +3407,11 @@ async fn run(cli: Cli) -> Result<bool> {
             operation: FileOperation::Delete { expected_signature },
             worktree,
             relative_path: path,
+        },
+        Action::CopyDirectory { worktree, from, to } => RuntimeRequest::File {
+            worktree,
+            relative_path: from,
+            operation: FileOperation::CopyDirectory { destination: to },
         },
         Action::CopyFile(input) => input.request(FileTransfer::Copy),
         Action::RenameFile(input) => input.request(FileTransfer::Rename),

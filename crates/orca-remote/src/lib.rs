@@ -1326,6 +1326,9 @@ pub enum FileOperation {
     CreateFile,
     CreateDir,
     CreateDirNoClobber,
+    CopyDirectory {
+        destination: String,
+    },
     ReadDir {
         limit: Option<u16>,
         after: Option<(String, bool)>,
@@ -1393,7 +1396,10 @@ impl RuntimeRequest {
         }
         if matches!(
             self,
-            Self::LinearViews(_)
+            Self::File {
+                operation: FileOperation::CopyDirectory { .. },
+                ..
+            } | Self::LinearViews(_)
                 | Self::LinearTeams(..)
                 | Self::LinearProjects(_)
                 | Self::JiraConnection(..)
@@ -2497,6 +2503,10 @@ impl RuntimeRequest {
                     FileOperation::Format { content } => {
                         params["content"] = content.into();
                         "files.formatText"
+                    }
+                    FileOperation::CopyDirectory { destination } => {
+                        params = serde_json::json!({"worktree":worktree,"sourceRelativePath":relative_path,"destinationRelativePath":destination});
+                        "ruca.files.copyDirectory"
                     }
                     FileOperation::CreateFile => "files.createFile",
                     FileOperation::CreateDir => "files.createDir",

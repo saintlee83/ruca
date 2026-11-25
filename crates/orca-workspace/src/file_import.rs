@@ -1,4 +1,5 @@
 //! Explicit local file-explorer imports. Each item is copied and verified before exclusive publication.
+pub mod directory;
 pub mod manifest;
 pub mod publish;
 mod stage;

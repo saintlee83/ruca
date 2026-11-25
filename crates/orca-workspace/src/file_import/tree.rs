@@ -19,6 +19,8 @@ pub(super) struct Stamp {
     pub directory: bool,
     pub(super) modified: SystemTime,
     pub(super) size: u64,
+    #[cfg(unix)]
+    owner_executable: bool,
     pub(super) bytes: [u8; 32],
 }
 pub(super) type Tree = BTreeMap<PathBuf, Stamp>;
@@ -28,7 +30,18 @@ pub(super) fn scan(
     bounds: &Bounds,
     stage: Option<&mut Stage<'_>>,
 ) -> CopyResult<Tree> {
+    scan_for(parent, name, bounds, stage, None)
+}
+
+pub(super) fn scan_for(
+    parent: &Dir,
+    name: &OsStr,
+    bounds: &Bounds,
+    stage: Option<&mut Stage<'_>>,
+    shared: Option<fn(&str) -> bool>,
+) -> CopyResult<Tree> {
     let mut walk = Walk {
+        shared,
         bounds,
         stage,
         tree: Tree::new(),
@@ -38,6 +51,7 @@ pub(super) fn scan(
     Ok(walk.tree)
 }
 struct Walk<'a, 'b> {
+    shared: Option<fn(&str) -> bool>,
     bounds: &'a Bounds,
     stage: Option<&'a mut Stage<'b>>,
     tree: Tree,
@@ -59,7 +73,11 @@ impl Walk<'_, '_> {
         if redirected(&original) {
             return Err(Problem::Skip("symlink"));
         }
-        if !name_ok(name) {
+        if !name_ok(name)
+            || self
+                .shared
+                .is_some_and(|accept| !name.to_str().is_some_and(accept))
+        {
             return Err(Problem::Skip("unsupported"));
         }
         if original.is_dir() {
@@ -76,12 +94,21 @@ impl Walk<'_, '_> {
                     id: key,
                     directory: true,
                     modified: m.modified()?.into_std(),
+                    #[cfg(unix)]
+                    owner_executable: false,
                     bytes: [0; 32],
                     size: 0,
                 },
             );
             if let Some(out) = self.stage.as_deref_mut() {
-                out.folder(path)?;
+                let folder = out.folder(path)?;
+                #[cfg(unix)]
+                if self.shared.is_some() {
+                    use cap_std::fs::{Permissions, PermissionsExt};
+                    folder.set_permissions(".", Permissions::from_mode(0o700))?;
+                }
+                #[cfg(not(unix))]
+                drop(folder);
             }
             let mut children = Vec::new();
             for e in dir.entries()? {
@@ -140,6 +167,12 @@ impl Walk<'_, '_> {
                 remaining -= n as u64;
             }
             if let Some(f) = dest {
+                #[cfg(unix)]
+                if self.shared.is_some() {
+                    use cap_std::fs::{Permissions, PermissionsExt};
+                    let mode = m.permissions().mode();
+                    f.set_permissions(Permissions::from_mode(0o600 | (mode & 0o100)))?;
+                }
                 f.sync_all()?;
             }
             let after = file.metadata()?;
@@ -152,6 +185,11 @@ impl Walk<'_, '_> {
                     id: id(&m),
                     directory: false,
                     modified: m.modified()?.into_std(),
+                    #[cfg(unix)]
+                    owner_executable: {
+                        use cap_std::fs::PermissionsExt;
+                        self.shared.is_some() && m.permissions().mode() & 0o100 != 0
+                    },
                     bytes: hash.finalize().into(),
                     size: m.len(),
                 },

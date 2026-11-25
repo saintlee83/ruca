@@ -140,22 +140,7 @@ impl Folders {
         };
         // The outside parent can be an existing user directory; a receipt must allow its rename.
         let parent_id = crate::files::pin_directory(&parent)?;
-        #[cfg(windows)]
-        let private = {
-            // Existing file-only clients can use their grants without creating a folder stage.
-            let target = _profile.join("folder-upload-staging");
-            let path = orca_sessions::owner_directory(&target).map_err(|_| DENIED)?;
-            let dir =
-                Dir::open_ambient_dir(&path, cap_std::ambient_authority()).map_err(|_| DENIED)?;
-            let checked = orca_sessions::owner_directory(&target).map_err(|_| DENIED)?;
-            if path != checked || Handle::from_path(&checked).map_err(|_| DENIED)? != dir_id(&dir)?
-            {
-                return Err(DENIED);
-            }
-            Some(dir)
-        };
-        #[cfg(not(windows))]
-        let private: Option<Dir> = None;
+        let private = super::super::private_directory_stage(_profile)?;
         let pin = orca_workspace::file_import::publish_new_directory(
             &parent,
             name,
