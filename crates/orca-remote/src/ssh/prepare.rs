@@ -106,6 +106,26 @@ pub async fn install<'a>(
         key,
         update,
         pairing_out,
+        false,
+    )
+    .await
+}
+
+pub async fn activate<'a>(
+    store: &'a Store,
+    name: &'a str,
+    feed: &Path,
+    key: &Path,
+    update: bool,
+    pairing_out: &Path,
+) -> Result<(Value, Option<Running<'a>>)> {
+    prepare(
+        Login::Saved(Box::new(Registration::open(store, name)?)),
+        feed,
+        key,
+        update,
+        Some(pairing_out),
+        true,
     )
     .await
 }
@@ -130,6 +150,7 @@ pub async fn enroll<'a>(
         key,
         false,
         Some(pairing_out),
+        false,
     )
     .await
 }
@@ -140,6 +161,7 @@ async fn prepare<'a>(
     key: &Path,
     update: bool,
     pairing_out: Option<&Path>,
+    activate: bool,
 ) -> Result<(Value, Option<Running<'a>>)> {
     login.check()?;
     let output_file = pairing_out.map(foreground::Output::open).transpose()?;
@@ -331,6 +353,20 @@ async fn prepare<'a>(
             };
             let (path, fresh) = file.publish(link, &expected_key, prior, addr)?;
             let registration = match login {
+                Login::Saved(mut r) if activate => {
+                    r.binding = r
+                        .store
+                        .renew_ssh_pairing(r.name, &r.binding, path.clone())
+                        .with_context(|| {
+                            format!(
+                                "Could not activate the new private access link at {}",
+                                path.display()
+                            )
+                        })?;
+                    r.offer = fresh;
+                    r.check()?;
+                    *r
+                }
                 Login::Saved(r) => *r,
                 Login::New {
                     store, name, ssh, ..
@@ -449,6 +485,20 @@ mod tests {
         store.remove_environment("lab")?;
         let new = store.add_pinned_ssh_environment("lab", env)?;
         assert_ne!(binding.0, new.0);
+        assert!(
+            store
+                .renew_ssh_pairing("lab", &binding, binding.1.pairing_file.clone())
+                .is_err()
+        );
+        let next_path = dir.path().join("next.link");
+        std::fs::copy(&binding.1.pairing_file, &next_path)?;
+        let renewed = store.renew_ssh_pairing("lab", &new, next_path.clone())?;
+        assert_ne!(new.0, renewed.0);
+        assert_eq!(
+            renewed.1.pairing_file,
+            orca_workspace::canonical_path(&next_path)?
+        );
+        assert_eq!(store.pin_ssh_environment("lab")?, renewed);
         assert!(r.check().is_err());
         Ok(())
     }

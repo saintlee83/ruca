@@ -364,6 +364,9 @@ enum Action {
         /// Advance the installed runtime from its original publisher.
         #[arg(long)]
         update: bool,
+        /// Register the fresh link as this environment's credential for subsequent connections.
+        #[arg(long, requires = "start")]
+        activate: bool,
         /// Run the enrolled loopback host in the foreground until this SSH session ends.
         #[arg(long, requires = "pairing_out")]
         start: bool,
@@ -1807,20 +1810,31 @@ async fn run(cli: Cli) -> Result<bool> {
                 public_key,
                 update,
                 pairing_out,
+                activate,
                 ..
             } => {
                 let name = cli.environment.as_deref().ok_or_else(|| {
                     anyhow::anyhow!("Select a saved SSH login with --environment NAME")
                 })?;
-                orca_remote::ssh::prepare::install(
-                    &store,
-                    name,
-                    feed,
-                    public_key,
-                    *update,
-                    pairing_out.as_deref(),
-                )
-                .await?
+                if *activate {
+                    let output = pairing_out
+                        .as_deref()
+                        .ok_or_else(|| anyhow::anyhow!("Choose a new pairing output file"))?;
+                    orca_remote::ssh::prepare::activate(
+                        &store, name, feed, public_key, *update, output,
+                    )
+                    .await?
+                } else {
+                    orca_remote::ssh::prepare::install(
+                        &store,
+                        name,
+                        feed,
+                        public_key,
+                        *update,
+                        pairing_out.as_deref(),
+                    )
+                    .await?
+                }
             }
             Action::SshEnroll {
                 name,

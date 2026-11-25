@@ -1770,4 +1770,10 @@ ruca-remote ssh-enroll lab user@lab --listen-port 4400 --feed release.json --pub
 ruca-remote --environment lab status
 ```
 
-Keep the pairing file in place while using that registration. After stopping the host, use `--environment lab ssh-prepare --start` with a new output file to issue the next credential.
+Keep the pairing file in place while using that registration. To restart the host and use the same name in another terminal, activate its next credential with a new output file.
+
+```sh
+ruca-remote --environment lab ssh-prepare --start --activate --feed release.json --public-key publisher.pub --pairing-out "$HOME/.ruca/lab-next.link"
+```
+
+Activation preserves the SSH address and host key, and invalidates approvals bound to the previous registration. The previous file is kept for the owner.

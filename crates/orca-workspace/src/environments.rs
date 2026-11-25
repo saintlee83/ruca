@@ -303,7 +303,7 @@ impl Store {
         name: &str,
         env: Environment,
     ) -> io::Result<()> {
-        self.store_environment(Some((old_name, expected)), name, env, None)
+        self.store_environment(Some((old_name, expected, None)), name, env, None)
             .map(drop)
     }
     pub fn check_new_environment(&self, name: &str) -> io::Result<()> {
@@ -329,9 +329,32 @@ impl Store {
         let stored = self.store_environment(None, name, env, Some(&id))?;
         Ok((id, stored))
     }
+    /// Rotate the credential only if this exact registration still owns the saved login.
+    pub fn renew_ssh_pairing(
+        &self,
+        name: &str,
+        expected: &(String, Environment),
+        path: PathBuf,
+    ) -> io::Result<(String, Environment)> {
+        if expected.1.ssh.is_none() {
+            return Err(invalid("Choose a saved SSH login"));
+        }
+        let env = Environment {
+            pairing_file: path,
+            ..expected.1.clone()
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        let saved = self.store_environment(
+            Some((name, &expected.1, Some(&expected.0))),
+            name,
+            env,
+            Some(&id),
+        )?;
+        Ok((id, saved))
+    }
     fn store_environment(
         &self,
-        old: Option<(&str, &Environment)>,
+        old: Option<(&str, &Environment, Option<&str>)>,
         name: &str,
         mut env: Environment,
         pin: Option<&str>,
@@ -342,20 +365,20 @@ impl Store {
             return Err(invalid("Expected a regular pairing file"));
         }
         self.change_catalog(|c| {
-            if let Some((key, expected)) = old {
+            if let Some((key, expected, generation)) = old {
                 let current = c.environments.get(key).ok_or_else(|| invalid("Unknown environment"))?;
-                if current != expected {
+                if current != expected || generation.is_some_and(|id| c.ssh_grant_ids.get(key).map(String::as_str) != Some(id)) {
                     return Err(invalid("Environment changed during edit; read it again"));
                 }
                 if current.host_key != env.host_key {
                     return Err(invalid("The pairing file identifies a different host. Add it as a new environment."));
                 }
             }
-            if Some(name) != old.map(|(key, _)| key) && c.environments.contains_key(name) {
+            if Some(name) != old.map(|(key, _, _)| key) && c.environments.contains_key(name) {
                 return Err(invalid("An environment with this name already exists"));
             }
-            let prior_label = old.and_then(|(key, previous)| previous.ssh.as_ref().and_then(|_| c.ssh_labels.get(key).cloned()));
-            if let Some((key, _)) = old && (key != name || env.ssh.is_none()) {
+            let prior_label = old.and_then(|(key, previous, _)| previous.ssh.as_ref().and_then(|_| c.ssh_labels.get(key).cloned()));
+            if let Some((key, _, _)) = old && (key != name || env.ssh.is_none()) {
                 c.forget_environment(key)?;
             }
             if env.ssh.is_some() {
