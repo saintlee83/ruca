@@ -558,6 +558,14 @@ pub enum RuntimeRequest {
         draft: bool,
         use_template: bool,
     },
+    GitlabWorkItemDetails {
+        repo: String,
+        reference: Option<Value>,
+        kind: String,
+        iid: u64,
+        include: bool,
+        viewer: Option<bool>,
+    },
     GitlabWorkItemByPath {
         repo: String,
         host: String,
@@ -1112,6 +1120,7 @@ impl RuntimeRequest {
                 Self::CleanupPreview { .. }
                     | Self::CleanupScan(_)
                     | Self::GithubPrCheckDetails { .. }
+                    | Self::GitlabWorkItemDetails { .. }
                     | Self::GitlabWorkItemByPath { .. }
                     | Self::GithubPrChecks { .. }
                     | Self::GithubPrMergeQueue { .. }
@@ -1664,6 +1673,20 @@ impl RuntimeRequest {
                 }
                 ("github.prMergeQueueStatus", Some(p))
             }
+            Self::GitlabWorkItemDetails {
+                repo,
+                reference,
+                kind,
+                iid,
+                include,
+                viewer,
+            } => {
+                let mut p = serde_json::json!({"repo":repo,"projectRef":reference,"type":kind,"iid":iid,"includeReviewDetails":include});
+                if let Some(v) = viewer {
+                    p["markViewerComments"] = v.into();
+                }
+                ("gitlab.workItemDetails", Some(p))
+            }
             Self::GitlabWorkItemByPath {
                 repo,
                 host,
@@ -1672,7 +1695,9 @@ impl RuntimeRequest {
                 iid,
             } => (
                 "gitlab.workItemByPath",
-                Some(json!({"repo":repo,"host":host,"path":path,"type":kind,"iid":iid})),
+                Some(
+                    serde_json::json!({"repo":repo,"host":host,"path":path,"type":kind,"iid":iid}),
+                ),
             ),
             Self::GithubPrChecks {
                 selector,

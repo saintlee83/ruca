@@ -293,6 +293,9 @@ struct Args {
     /// Read issue and MR cards for one selected GitLab project and account.
     #[arg(long, value_name = "PROJECT")]
     share_gitlab_work_items: Vec<PathBuf>,
+    /// Read item bodies, discussions, MR diffs, reviews and same-project CI for this GitLab project.
+    #[arg(long, value_name = "PROJECT")]
+    share_gitlab_work_item_details: Vec<PathBuf>,
     /// Share GitHub label and assignable-user suggestions for this registered project.
     #[arg(long, value_name = "PROJECT")]
     share_github_field_options: Vec<PathBuf>,
@@ -570,6 +573,7 @@ struct Host {
     github_check_details: repo_settings::github::CheckGrants,
     github_accounts: repo_settings::github_accounts::Accounts,
     gitlab_items: repo_settings::gitlab_items::Projects,
+    gitlab_item_details: repo_settings::gitlab_items::Projects,
     github_checks: repo_settings::github::CheckGrants,
     github_issue_types: repo_settings::github::CheckGrants,
     github_field_options: repo_settings::github::CheckGrants,
@@ -1433,11 +1437,20 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return scheduler_state(&worker, resume);
                 }
-                if method == "gitlab.workItemByPath" {
+                if matches!(
+                    method.as_str(),
+                    "gitlab.workItemByPath" | "gitlab.workItemDetails"
+                ) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
                     }
-                    return worker.gitlab_items.by_path(&worker.store, &params);
+                    let detail = method == "gitlab.workItemDetails";
+                    let grant = if detail {
+                        &worker.gitlab_item_details
+                    } else {
+                        &worker.gitlab_items
+                    };
+                    return grant.query(&worker.store, &params, detail);
                 }
                 if matches!(
                     method.as_str(),
@@ -2348,6 +2361,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!("github.project.listAssignableUsersBySlug.v1"),
                         ]);
                     }
+                    if worker.gitlab_item_details.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("gitlab.workItemDetails.v1"));
+                    }
                     if worker.gitlab_items.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -2938,6 +2957,12 @@ async fn serve_host(
         &args.share_github_issue_types,
         credentials,
     )?;
+    let gitlab_item_details = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.share_gitlab_work_item_details,
+        credentials,
+    )
+    .await?;
     let gitlab_items = repo_settings::gitlab_items::Projects::open(
         &store,
         &args.share_gitlab_work_items,
@@ -3140,6 +3165,7 @@ async fn serve_host(
         hosted_branch_ttl: args.hosted_review_branch_cache_seconds,
         github_issue_types,
         gitlab_items,
+        gitlab_item_details,
         github_field_options,
         github_checks,
         github_accounts,

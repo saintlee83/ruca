@@ -2,7 +2,10 @@ use super::{DENIED, Fault, Grant, Grants, INVALID, Root, State};
 use anyhow::{Result, ensure};
 use orca_workspace::{
     Store,
-    gitlab::{Resource, selected_item::Binding},
+    gitlab::{
+        Resource,
+        selected_item::{Binding, Options},
+    },
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -32,6 +35,23 @@ struct ByPath {
     iid: u64,
     #[serde(rename = "type")]
     kind: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectRef {
+    host: String,
+    path: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Detail {
+    repo: String,
+    iid: u64,
+    #[serde(rename = "type")]
+    kind: String,
+    project_ref: Option<ProjectRef>,
+    include_review_details: Option<bool>,
+    mark_viewer_comments: Option<bool>,
 }
 impl Projects {
     pub async fn open(
@@ -63,33 +83,63 @@ impl Projects {
     pub fn enabled(&self) -> bool {
         self.projects.is_enabled()
     }
-    pub fn by_path(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+    pub fn query(&self, store: &Store, params: &Value, details: bool) -> Result<Value, Fault> {
         if !self.enabled() {
             return Err(DENIED);
         }
-        let p: ByPath = serde_json::from_value(params.clone()).map_err(|_| INVALID)?;
-        if p.repo.is_empty()
-            || p.host.len() > 260
-            || p.path.len() > 1024
-            || p.iid == 0
-            || p.iid > 9_007_199_254_740_991
+        let (repo, iid, kind, project, options) = if details {
+            let d: Detail = serde_json::from_value(params.clone()).map_err(|_| INVALID)?;
+            let include = d.include_review_details.unwrap_or(true);
+            let options = Options {
+                include_review_details: include,
+                mark_viewer_comments: d
+                    .mark_viewer_comments
+                    .unwrap_or(d.kind == "issue" || include),
+            };
+            (d.repo, d.iid, d.kind, d.project_ref, Some(options))
+        } else {
+            let d: ByPath = serde_json::from_value(params.clone()).map_err(|_| INVALID)?;
+            (
+                d.repo,
+                d.iid,
+                d.kind,
+                Some(ProjectRef {
+                    host: d.host,
+                    path: d.path,
+                }),
+                None,
+            )
+        };
+        if repo.is_empty()
+            || iid == 0
+            || iid > 9_007_199_254_740_991
+            || project
+                .as_ref()
+                .is_some_and(|p| p.host.len() > 260 || p.path.len() > 1024)
         {
             return Err(INVALID);
         }
-        let r = match p.kind.as_str() {
+        let r = match kind.as_str() {
             "issue" => Resource::Issue,
             "mr" => Resource::MergeRequest,
             _ => return Err(INVALID),
         };
         let g = self.projects.select(store, params)?;
         let (bound, id, slots) = self.bindings.get(&g.project.path).ok_or(DENIED)?;
-        if !bound.matches(&p.host, &p.path) || !bound.same(&local(g, store)?) {
+        if project
+            .as_ref()
+            .is_some_and(|p| !bound.matches(&p.host, &p.path))
+            || !bound.same(&local(g, store)?)
+        {
             return Err(DENIED);
         }
         let _slot = slots
             .try_acquire()
             .map_err(|_| ("gitlab_busy", "This project's GitLab reads are busy"))?;
-        let value = bound.query(*id, r, p.iid);
+        let value = match options {
+            Some(o) => bound.details(*id, r, iid, o),
+            None => bound.query(*id, r, iid),
+        };
         if !bound.same(&local(g, store)?) {
             return Err(DENIED);
         }
