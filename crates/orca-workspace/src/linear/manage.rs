@@ -39,6 +39,8 @@ pub struct IssueFields {
     pub title: Option<String>,
     pub description: Option<String>,
     pub priority: Option<u8>,
+    pub estimate: Option<Option<i32>>,
+    pub due_date: Option<Option<String>>,
     /// None retains the current assignee. Some(None) clears it.
     pub assignee: Option<Option<String>>,
     pub project: Option<Option<String>>,
@@ -60,6 +62,25 @@ impl IssueFields {
             }
             v["priority"] = n.into();
         }
+        if let Some(n) = self.estimate {
+            if n.is_some_and(|v| v < 0) {
+                return Err(invalid("Linear estimate must be a nonnegative integer"));
+            }
+            v["estimate"] = n.into();
+        }
+        if let Some(date) = &self.due_date {
+            if let Some(s) = date
+                && (s.len() != 10
+                    || !s
+                        .parse::<jiff::civil::Date>()
+                        .is_ok_and(|d| d.to_string() == *s))
+            {
+                return Err(invalid(
+                    "Linear due date must be a calendar date in YYYY-MM-DD format",
+                ));
+            }
+            v["dueDate"] = json!(date);
+        }
         for (key, selected) in [("assigneeId", &self.assignee), ("projectId", &self.project)] {
             if let Some(id) = selected {
                 v[key] = id.as_deref().map(valid_id).transpose()?.into();
@@ -77,6 +98,14 @@ impl IssueFields {
                     || s.is_empty() && v.get("description") == Some(&Value::Null)
             })
             && self.priority.is_none_or(|n| v["priority"] == n)
+            && self.estimate.is_none_or(|expected| match expected {
+                Some(n) => v["estimate"].as_f64() == Some(f64::from(n)),
+                None => v.get("estimate") == Some(&Value::Null),
+            })
+            && self
+                .due_date
+                .as_ref()
+                .is_none_or(|date| v.get("dueDate") == Some(&json!(date)))
             && [("project", &self.project), ("assignee", &self.assignee)]
                 .into_iter()
                 .all(|(field, expected)| match expected {

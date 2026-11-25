@@ -68,6 +68,71 @@ fn issue_write_ids_reconcile_requested_fields_and_never_overwrite_a_collision() 
     );
 }
 #[test]
+fn estimates_and_dates_require_the_requested_value_in_the_write_reply() {
+    let set = IssueFields {
+        title: Some("Plan".into()),
+        estimate: Some(Some(0)),
+        due_date: Some(Some("2028-02-29".into())),
+        ..Default::default()
+    };
+    let row =
+        json!({"id":WRITE,"team":{"id":TEAM},"title":"Plan","estimate":0.0,"dueDate":"2028-02-29"});
+    let (r, requests) = local(
+        vec![json!({"data":{"issueCreate":{"success":true,"issue":row}}})],
+        |client| client.create_issue(TEAM, &set, Some(WRITE)),
+    );
+    assert!(r.is_ok());
+    assert_eq!(
+        requests[0].payload["variables"]["input"],
+        json!({"title":"Plan","estimate":0,"dueDate":"2028-02-29","teamId":TEAM,"id":WRITE})
+    );
+    let clear = IssueFields {
+        estimate: Some(None),
+        due_date: Some(None),
+        ..Default::default()
+    };
+    for (reply, confirmed) in [
+        (json!({"id":A,"estimate":null,"dueDate":null}), true),
+        (json!({"id":A,"estimate":null}), false),
+        (json!({"id":A,"dueDate":null}), false),
+        (json!({"id":A,"estimate":0,"dueDate":null}), false),
+    ] {
+        let (r, req) = local(
+            vec![
+                selected(A, "QA-1"),
+                json!({"data":{"issueUpdate":{"success":true,"issue":reply}}}),
+            ],
+            |client| client.update_issue("QA-1", &clear),
+        );
+        assert_eq!(r.is_ok(), confirmed);
+        assert_eq!(
+            req[1].payload["variables"]["input"],
+            json!({"dueDate":null,"estimate":null})
+        );
+    }
+    for date in [
+        "2027-02-29",
+        "2028-2-29",
+        "2028-02-29T00:00:00Z",
+        "2028-01-01 ",
+    ] {
+        let fields = IssueFields {
+            due_date: Some(Some(date.into())),
+            ..Default::default()
+        };
+        assert!(fields.input().is_err());
+    }
+    assert!(
+        IssueFields {
+            estimate: Some(Some(-1)),
+            ..Default::default()
+        }
+        .input()
+        .is_err()
+    );
+}
+
+#[test]
 fn relations_are_directional_and_deletions_are_scoped() {
     let relation = json!({"id":WRITE,"type":"blocks","issue":{"id":B},"relatedIssue":{"id":A}});
     let (result, req) = local(

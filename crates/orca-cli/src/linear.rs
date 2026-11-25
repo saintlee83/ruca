@@ -88,6 +88,16 @@ pub struct Fields {
     body: Body,
     #[arg(long,value_parser=clap::value_parser!(u8).range(0..=4))]
     priority: Option<u8>,
+    /// Estimate points for the issue.
+    #[arg(long, value_parser = clap::value_parser!(i32).range(0..), conflicts_with = "clear_estimate")]
+    estimate: Option<i32>,
+    #[arg(long)]
+    clear_estimate: bool,
+    /// Issue due date in YYYY-MM-DD format.
+    #[arg(long, conflicts_with = "clear_due_date")]
+    due_date: Option<String>,
+    #[arg(long)]
+    clear_due_date: bool,
     #[arg(long, conflicts_with = "unassign")]
     assignee: Option<String>,
     #[arg(long)]
@@ -103,6 +113,16 @@ impl Fields {
             title,
             description: self.body.read_optional()?,
             priority: self.priority,
+            estimate: if self.clear_estimate {
+                Some(None)
+            } else {
+                self.estimate.map(Some)
+            },
+            due_date: if self.clear_due_date {
+                Some(None)
+            } else {
+                self.due_date.map(Some)
+            },
             assignee: if self.unassign {
                 Some(None)
             } else {

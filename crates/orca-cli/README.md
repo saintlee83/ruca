@@ -288,6 +288,8 @@ ruca linear comment edit "$COMMENT_UUID" --body-file revised.md
 ruca linear test-connection
 ruca linear create --team "$TEAM_UUID" --title '빌드 수정' --priority 2 --write-id "$WRITE_UUID"
 ruca linear update ENG-7 --title '릴리스 빌드 수정' --unassign
+ruca linear update ENG-7 --estimate 3 --due-date 2028-02-29
+ruca linear update ENG-7 --clear-estimate --clear-due-date
 ruca linear project create --name '릴리스' --team "$TEAM_UUID"
 ruca linear project show "$PROJECT_UUID"
 ruca linear project issues "$PROJECT_UUID"

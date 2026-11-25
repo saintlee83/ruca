@@ -1,5 +1,5 @@
 fragment IssueSummary on Issue {
-  id identifier title url priority updatedAt
+  id identifier title url priority updatedAt estimate dueDate
   team { id key name }
   state { id name type }
   assignee { id name }
