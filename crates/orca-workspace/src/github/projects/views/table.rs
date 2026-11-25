@@ -367,6 +367,7 @@ impl<F: Fn() -> io::Result<()>> Read<'_, F> {
             .or(view["filter"].as_str())
             .unwrap_or_default();
         super::super::bounded_query(Some(q))?;
+        let q = if q.trim().is_empty() { "" } else { q };
         if !matches!(
             view["layout"].as_str(),
             Some("TABLE_LAYOUT" | "BOARD_LAYOUT" | "ROADMAP_LAYOUT")

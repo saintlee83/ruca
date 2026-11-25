@@ -2071,10 +2071,16 @@ impl RuntimeRequest {
                 "github.validateAccountBinding",
                 Some(serde_json::json!({"repo":repo,"host":host,"user":user})),
             ),
-            Self::GithubProjectTable(p) => (
-                "github.project.viewTable",
-                Some(serde_json::to_value(p).expect("serializable project table")),
-            ),
+            Self::GithubProjectTable(mut p) => {
+                // Older hosts ignore empty optional strings. A single space explicitly requests a filter with no terms.
+                if p.query_override.as_deref() == Some("") {
+                    p.query_override = Some(" ".into());
+                }
+                (
+                    "github.project.viewTable",
+                    Some(serde_json::to_value(p).expect("serializable project table")),
+                )
+            }
             Self::GithubProjectViews(p) => (
                 "github.project.listViews",
                 Some(serde_json::to_value(p).expect("serializable view list request")),

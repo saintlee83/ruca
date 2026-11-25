@@ -99,17 +99,7 @@ impl Projects {
         }
         let mut params = params;
         let selector = if method == "github.project.viewTable" {
-            let map = params.as_object_mut().ok_or(INVALID)?;
-            let mut selection = serde_json::Map::new();
-            for k in ["viewId", "viewNumber", "viewName", "queryOverride"] {
-                if let Some(v) = map.remove(k) {
-                    if v.is_null() {
-                        return Err(INVALID);
-                    }
-                    selection.insert(k.to_owned(), v);
-                }
-            }
-            Some(serde_json::from_value(Value::Object(selection)).map_err(|_| INVALID)?)
+            Some(table_selector(&mut params)?)
         } else {
             None
         };
@@ -149,5 +139,47 @@ impl Projects {
             return Err(DENIED);
         }
         Ok(result.unwrap_or_else(views::failure))
+    }
+}
+
+fn table_selector(params: &mut Value) -> Result<views::table::Selector, Fault> {
+    let map = params.as_object_mut().ok_or(INVALID)?;
+    let mut options = serde_json::Map::new();
+    for k in ["viewId", "viewName", "queryOverride"] {
+        // OptionalString in the original RPC drops empty strings and non-string values.
+        if let Some(Value::String(s)) = map.remove(k)
+            && !s.is_empty()
+        {
+            options.insert(k.to_owned(), s.into());
+        }
+    }
+    if let Some(number) = map.remove("viewNumber") {
+        if number.is_null() {
+            return Err(INVALID);
+        }
+        options.insert("viewNumber".into(), number);
+    }
+    serde_json::from_value(Value::Object(options)).map_err(|_| INVALID)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn legacy_empty_query_keeps_saved_view_filter_but_explicit_whitespace_clears_it() {
+        let mut original = json!({"owner":"Acme","projectNumber":7,"viewId":"","viewName":null,"queryOverride":""});
+        let opts = table_selector(&mut original).unwrap();
+        assert!(
+            opts.view_id.is_none() && opts.view_name.is_none() && opts.query_override.is_none()
+        );
+        assert_eq!(original, json!({"owner":"Acme","projectNumber":7}));
+        assert_eq!(
+            table_selector(&mut json!({"queryOverride":" "}))
+                .unwrap()
+                .query_override
+                .as_deref(),
+            Some(" ")
+        );
+        assert!(table_selector(&mut json!({"viewNumber":null})).is_err());
     }
 }
