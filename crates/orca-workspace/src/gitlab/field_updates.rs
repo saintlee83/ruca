@@ -45,7 +45,7 @@ impl GitLab {
             json!({"projectPath":self.project,"iid":iid.to_string(),"draft":false}),
         )
     }
-    fn field_mutation(&self, r: Resource, iid: u64, query: &str, input: Value) -> io::Result<()> {
+    pub(super) fn field_graphql(&self, query: &str, variables: Value) -> io::Result<Value> {
         let token = self.token.as_ref().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -64,7 +64,7 @@ impl GitLab {
             .header(ACCEPT, "application/json")
             .header(CONTENT_TYPE, "application/json")
             .body(serde_json::to_vec(
-                &json!({"query":query,"variables":{"input":input}}),
+                &json!({"query":query,"variables":variables}),
             )?)
             .send()
             .map_err(io::Error::other)?;
@@ -74,7 +74,10 @@ impl GitLab {
                 response.status().as_u16()
             )));
         }
-        let reply: Value = api::read_json(response)?;
+        api::read_json(response)
+    }
+    fn field_mutation(&self, r: Resource, iid: u64, query: &str, input: Value) -> io::Result<()> {
+        let reply = self.field_graphql(query, json!({"input":input}))?;
         let update = &reply["data"]["update"];
         let item = &update["item"];
         if reply

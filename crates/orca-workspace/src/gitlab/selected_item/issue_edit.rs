@@ -177,6 +177,8 @@ impl GitLab {
         if payload == json!({}) && assignments.satisfied(&before)? {
             return Ok(before);
         }
+        guard()?;
+        assignments.check_mode(self, &before)?;
         let now = read()?;
         if now["id"] != before["id"]
             || now["updated_at"]
@@ -241,6 +243,7 @@ mod tests {
             add_assignees: vec!["@Kim".into()],
             ..Default::default()
         };
+        let mode=json!({"data":{"workItem":{"id":"gid://gitlab/WorkItem/99","iid":"4","webUrl":"https://gitlab.com/group/repo/-/work_items/4","workItemType":{"widgetDefinitions":[{"__typename":"WorkItemWidgetDefinitionAssignees","allowsMultipleAssignees":true}]}}}}).to_string();
         let (answer, requests) = serve(
             vec![
                 (200, project.clone()),
@@ -249,8 +252,10 @@ mod tests {
                     200,
                     json!([{"id":7,"username":"kim","state":"active"}]).to_string(),
                 ),
+                (200, mode.clone()),
                 (200, project.clone()),
                 (200, initial.to_string()),
+                (200, mode),
                 (202, "{}".into()),
                 (200, project),
                 (200, after.to_string()),
@@ -267,7 +272,10 @@ mod tests {
             },
         );
         assert_eq!(answer.unwrap(), after);
-        let writes: Vec<_> = requests.iter().filter(|r| r.method != "GET").collect();
+        let writes: Vec<_> = requests
+            .iter()
+            .filter(|r| r.method != "GET" && r.target != "/api/graphql")
+            .collect();
         assert_eq!(writes.len(), 1);
         assert_eq!(writes[0].target, "/api/v4/projects/41/issues/4/notes");
         assert_eq!(writes[0].payload, json!({"body":"/assign @kim"}));

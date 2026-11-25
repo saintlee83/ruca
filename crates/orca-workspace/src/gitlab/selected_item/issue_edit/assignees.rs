@@ -66,6 +66,57 @@ fn active_member(api: &GitLab, name: &str, guard: &impl Fn() -> io::Result<()>) 
         "Cannot verify an active member of the selected GitLab project",
     ))
 }
+// In single-assignee mode GitLab implements /assign as replacement and /unassign as clear.
+// Bind the capability to this work item's global ID, project URL and original IID.
+fn require_deltas(api: &GitLab, issue: &Value) -> io::Result<()> {
+    const CAPABILITY: &str = "query RucaIssueAssignmentMode($id: WorkItemID!) { workItem(id:$id) { id iid webUrl workItemType { widgetDefinitions { __typename ... on WorkItemWidgetDefinitionAssignees { allowsMultipleAssignees } } } } }";
+    let id = format!(
+        "gid://gitlab/WorkItem/{}",
+        issue["id"]
+            .as_u64()
+            .ok_or_else(|| invalid("Missing GitLab issue ID"))?
+    );
+    let iid = issue["iid"]
+        .as_u64()
+        .ok_or_else(|| invalid("Missing GitLab issue IID"))?;
+    let reply = api.field_graphql(CAPABILITY, json!({"id":id}))?;
+    let item = &reply["data"]["workItem"];
+    let root = format!(
+        "{}/{}/-/",
+        api.instance.as_str().trim_end_matches('/'),
+        api.project
+    );
+    let verified_url = item["webUrl"].as_str().is_some_and(|v| {
+        ["work_items", "issues"].iter().any(|kind| {
+            v.trim_end_matches('/')
+                .eq_ignore_ascii_case(&format!("{root}{kind}/{iid}"))
+        })
+    });
+    let widgets = item["workItemType"]["widgetDefinitions"]
+        .as_array()
+        .ok_or_else(|| {
+            invalid("Cannot verify multiple-assignee support on the selected GitLab issue")
+        })?;
+    let mut found = widgets
+        .iter()
+        .filter(|w| w["__typename"] == "WorkItemWidgetDefinitionAssignees");
+    if reply
+        .get("errors")
+        .is_some_and(|v| v.as_array().is_none_or(|rows| !rows.is_empty()))
+        || item["id"] != id
+        || (item["iid"] != iid && item["iid"] != iid.to_string())
+        || !verified_url
+        || !found
+            .next()
+            .is_some_and(|w| w["allowsMultipleAssignees"] == true)
+        || found.next().is_some()
+    {
+        return Err(invalid(
+            "This issue does not confirm support for individual assignee changes",
+        ));
+    }
+    Ok(())
+}
 pub(super) struct Assignments {
     add: Users,
     remove: Users,
@@ -116,6 +167,12 @@ impl Assignments {
     }
     fn is_empty(&self) -> bool {
         self.add.is_empty() && self.absent.is_empty()
+    }
+    pub fn check_mode(&self, api: &GitLab, issue: &Value) -> io::Result<()> {
+        if !self.satisfied(issue)? {
+            require_deltas(api, issue)?;
+        }
+        Ok(())
     }
     pub fn satisfied(&self, issue: &Value) -> io::Result<bool> {
         if self.is_empty() {
@@ -168,6 +225,8 @@ impl Assignments {
             if change.is_empty() {
                 continue;
             }
+            guard()?;
+            require_deltas(api, &row)?;
             guard()?;
             let verb = if add { "assign" } else { "unassign" };
             let text = format!("/{verb} {}", change.join(" "));
