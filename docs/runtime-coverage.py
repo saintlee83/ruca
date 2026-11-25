@@ -255,8 +255,11 @@ def dispatch_names():
         src = (ROOT / filename).read_text(encoding="utf-8").split("#[cfg(test)]", 1)[0]
         cases = re.findall(rf'matches!\(\s*method(?:\.as_str\(\))?\s*,\s*({alternatives})\s*\)', src)
         cases += re.findall(rf'\bmethod\s*==\s*({quoted})', src)
-        if filename.endswith(("/catalog.rs","/artifacts.rs")):
-            cases += re.findall(rf'^\s*({alternatives})\s*=>', src.split('match method {', 1)[1], re.M)
+        # Rustfmt aligns a match's closing brace and indents its top-level arms one level.
+        blocks = re.finditer(r'^([ \t]*)[^{}\n]*\bmatch method(?:\.as_str\(\))? \{\n(.*?)^\1\}', src, re.M | re.S)
+        for block in blocks:
+            arm = rf'^{block[1]}    ({alternatives})(?:[ \t]+if [^\n]+?)?\s*=>'
+            cases.extend(re.findall(arm, block[2], re.M))
         for case in cases:
             names.update(re.findall(r'"([\w]+\.[\w.]+)"', case))
     if not names:
