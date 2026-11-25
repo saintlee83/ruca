@@ -96,7 +96,7 @@ impl Folders {
         &self,
         scope: impl Fn() -> Result<Scope<'a>, Fault>,
         p: &Value,
-        private: Option<&Dir>,
+        _profile: &std::path::Path,
     ) -> Result<Value, Fault> {
         let binding = Binding::read(p)?.ok_or(INVALID)?;
         let verify = p
@@ -139,8 +139,27 @@ impl Folders {
             all[&key].directory(&s, &binding, parents)?
         };
         let parent_id = dir_id(&parent)?;
-        let pin =
-            orca_workspace::file_import::publish_new_directory(&parent, name, private, || {
+        #[cfg(windows)]
+        let private = {
+            // Existing file-only clients can use their grants without creating a folder stage.
+            let target = _profile.join("folder-upload-staging");
+            let path = orca_sessions::owner_directory(&target).map_err(|_| DENIED)?;
+            let dir =
+                Dir::open_ambient_dir(&path, cap_std::ambient_authority()).map_err(|_| DENIED)?;
+            let checked = orca_sessions::owner_directory(&target).map_err(|_| DENIED)?;
+            if path != checked || Handle::from_path(&checked).map_err(|_| DENIED)? != dir_id(&dir)?
+            {
+                return Err(DENIED);
+            }
+            Some(dir)
+        };
+        #[cfg(not(windows))]
+        let private: Option<Dir> = None;
+        let pin = orca_workspace::file_import::publish_new_directory(
+            &parent,
+            name,
+            private.as_ref(),
+            || {
                 let checked = (|| {
                     let current = scope()?;
                     let held = if names == root {
@@ -156,8 +175,9 @@ impl Folders {
                 checked.map_err(|(_, message)| {
                     io::Error::new(io::ErrorKind::PermissionDenied, message)
                 })
-            })
-            .map_err(super::create::creation_fault)?;
+            },
+        )
+        .map_err(super::create::creation_fault)?;
         let plan = all.entry(key).or_insert_with(|| Plan {
             proof: binding.proof,
             outer: parent_id,

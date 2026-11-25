@@ -64,7 +64,6 @@ pub(crate) struct Service {
     replace: HashSet<String>,
     folders: folders::Folders,
     folder_roots: HashSet<String>,
-    private_stage: Option<Dir>,
     stages: Mutex<HashMap<(String, String), Stage>>,
 }
 pub(crate) fn is_method(m: &str) -> bool {
@@ -138,17 +137,6 @@ impl Service {
                 folder_roots.insert(share.id.clone());
             }
         }
-        #[cfg(windows)]
-        let private_stage = if folder_roots.is_empty() {
-            None
-        } else {
-            Some(Dir::open_ambient_dir(
-                orca_sessions::owner_directory(&store.profile_dir().join("folder-upload-staging"))?,
-                cap_std::ambient_authority(),
-            )?)
-        };
-        #[cfg(not(windows))]
-        let private_stage = None;
         let replace = replacements
             .0
             .iter()
@@ -176,7 +164,6 @@ impl Service {
             permissions,
             folders: Default::default(),
             folder_roots,
-            private_stage,
             stages: Mutex::new(HashMap::new()),
         })
     }
@@ -244,11 +231,9 @@ impl Service {
                 .find(|s| p["worktree"].as_str().is_some_and(|id| s.matches(id)))
                 .filter(|s| self.folder_roots.contains(&s.id))
                 .ok_or(DENIED)?;
-            return self.folders.create(
-                || self.scope(store, share),
-                p,
-                self.private_stage.as_ref(),
-            );
+            return self
+                .folders
+                .create(|| self.scope(store, share), p, store.profile_dir());
         }
         let allowed = |k: &str| match k {
             "worktree"
