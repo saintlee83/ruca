@@ -1140,32 +1140,27 @@ enum Action {
         #[arg(long)]
         repo: String,
     },
-    /// Change the title, description, state or labels of an approved GitLab issue.
+    /// Change the title, description, state, labels or individual assignees of an approved issue.
     GitlabUpdateIssue {
-        #[arg(long)]
-        repo: String,
-        #[arg(long, requires = "path")]
-        host: Option<String>,
-        #[arg(long, requires = "host")]
-        path: Option<String>,
+        #[command(flatten)]
+        fields: GitlabEditFields,
         #[arg(long,value_parser=clap::value_parser!(u64).range(1..=9_007_199_254_740_991))]
         number: u64,
-        #[arg(long)]
-        title: Option<String>,
-        #[arg(long, conflicts_with = "body_file")]
-        body: Option<String>,
-        #[arg(long)]
-        body_file: Option<PathBuf>,
         #[arg(long,value_parser=["opened","closed"])]
         state: Option<String>,
-        #[arg(long)]
-        add_label: Vec<String>,
-        #[arg(long)]
-        remove_label: Vec<String>,
         #[arg(long)]
         add_assignee: Vec<String>,
         #[arg(long)]
         remove_assignee: Vec<String>,
+    },
+    /// Change merge request metadata or mark it ready in an approved GitLab project.
+    GitlabUpdateMr {
+        #[command(flatten)]
+        fields: GitlabEditFields,
+        #[arg(long,value_parser=clap::value_parser!(u64).range(1..=9_007_199_254_740_991))]
+        iid: u64,
+        #[arg(long)]
+        ready_for_review: bool,
     },
     /// Close or reopen a merge request in an approved GitLab project.
     GitlabUpdateMrState {
@@ -2900,31 +2895,38 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::GitlabListAssignableUsers(repo)
         }
         Action::GitlabUpdateIssue {
-            repo,
-            host,
-            path,
+            fields,
             number,
-            title,
-            body,
-            body_file,
             state,
-            add_label,
-            remove_label,
             add_assignee,
             remove_assignee,
         } => {
-            let body = match body_file {
-                Some(p) => Some(read_edit_text(&p, pairing_stdin, 64 * 1024)?),
-                None => body,
-            };
-            let mut updates = serde_json::json!({"title":title,"body":body,"state":state,"addLabels":add_label,"removeLabels":remove_label,"addAssignees":add_assignee,"removeAssignees":remove_assignee});
-            updates.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+            let (repo, reference, mut updates) = fields.request(pairing_stdin)?;
+            if let Some(state) = state {
+                updates["state"] = state.into();
+            }
+            updates["addAssignees"] = serde_json::json!(add_assignee);
+            updates["removeAssignees"] = serde_json::json!(remove_assignee);
             RuntimeRequest::GitlabUpdateIssue {
                 repo,
-                reference: host
-                    .zip(path)
-                    .map(|(host, path)| serde_json::json!({"host":host,"path":path})),
+                reference,
                 number,
+                updates,
+            }
+        }
+        Action::GitlabUpdateMr {
+            fields,
+            iid,
+            ready_for_review,
+        } => {
+            let (repo, reference, mut updates) = fields.request(pairing_stdin)?;
+            if ready_for_review {
+                updates["readyForReview"] = true.into();
+            }
+            RuntimeRequest::GitlabUpdateMr {
+                repo,
+                reference,
+                iid,
                 updates,
             }
         }
@@ -3430,6 +3432,45 @@ async fn run(cli: Cli) -> Result<bool> {
         && (!git_commit || reply["result"]["success"] == true))
 }
 
+#[derive(clap::Args)]
+struct GitlabEditFields {
+    #[arg(long)]
+    repo: String,
+    #[arg(long, requires = "path")]
+    host: Option<String>,
+    #[arg(long, requires = "host")]
+    path: Option<String>,
+    #[arg(long)]
+    title: Option<String>,
+    #[arg(long, conflicts_with = "body_file")]
+    body: Option<String>,
+    #[arg(long)]
+    body_file: Option<PathBuf>,
+    #[arg(long)]
+    add_label: Vec<String>,
+    #[arg(long)]
+    remove_label: Vec<String>,
+}
+impl GitlabEditFields {
+    fn request(
+        self,
+        pairing_stdin: bool,
+    ) -> Result<(String, Option<serde_json::Value>, serde_json::Value)> {
+        let body = match self.body_file {
+            Some(p) => Some(read_edit_text(&p, pairing_stdin, 64 * 1024)?),
+            None => self.body,
+        };
+        let mut updates = serde_json::json!({"title":self.title,"body":body,"addLabels":self.add_label,"removeLabels":self.remove_label});
+        updates.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        Ok((
+            self.repo,
+            self.host
+                .zip(self.path)
+                .map(|(host, path)| serde_json::json!({"host":host,"path":path})),
+            updates,
+        ))
+    }
+}
 #[derive(clap::Args)]
 struct GitlabComment {
     #[arg(long)]

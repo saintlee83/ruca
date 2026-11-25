@@ -694,3 +694,5 @@ GitLab 이슈·MR의 `comment` 명령에 `--receipt`를 붙이면 게시 전 프
 `ruca --json gitlab --worktree /checkout mr edit '!37' --state closed`는 프로젝트와 MR의 숫자 ID 및 HEAD를 확인한 뒤 닫고 현재 MR 객체를 반환합니다. 다시 열 때는 `--state opened`를 사용합니다. 상태가 이미 일치하면 쓰지 않으며, 쓰기 응답이 끊기면 현재 상태를 조회합니다. 다른 호스트의 브랜치 리뷰 캐시를 사용하는 클라이언트에서는 수동 새로고침으로 변경을 바로 조회할 수 있습니다. [GitLab MR API](https://docs.gitlab.com/api/merge_requests/#update-merge-request)
 
 `ruca --json gitlab --worktree /checkout issue edit '#7' --receipt --body-file issue.md --add-label triage --add-assignee kim`은 프로젝트와 이슈 번호를 확인하고, 선택한 필드와 담당자가 반영됐는지 조회하여 이슈 객체를 반환합니다. `--state closed|opened`, `--title`, `--remove-label`, `--remove-assignee`도 조합할 수 있습니다. 응답이 끊긴 쓰기는 자동 재전송하지 않습니다. [GitLab 이슈 API](https://docs.gitlab.com/api/issues/#edit-an-issue)
+
+`ruca --json gitlab --worktree /checkout mr edit '!12' --receipt --ready-for-review --body-file review.md --add-label reviewed`는 로컬 소유자로 MR의 프로젝트·전역 ID·HEAD와 변경된 필드를 확인하고 성공 영수증을 반환합니다. 초안 해제와 제목 편집은 별도 요청으로 보냅니다. [GitLab MR API](https://docs.gitlab.com/api/merge_requests/#update-merge-request)

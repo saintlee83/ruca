@@ -278,6 +278,9 @@ enum Mr {
     Edit {
         #[command(flatten)]
         fields: Fields,
+        /// Verify the project, revision, readiness and requested metadata and emit a runtime receipt.
+        #[arg(long,conflicts_with_all=["state","close","reopen","assignee","clear_assignees"])]
+        receipt: bool,
         /// Mark a draft merge request ready for review.
         #[arg(long)]
         ready_for_review: bool,
@@ -582,10 +585,22 @@ impl Gitlab {
             Action::Mr(Mr::Edit {
                 fields,
                 ready_for_review,
+                receipt,
             }) => {
                 let (iid, mut edit) = fields.into_edit()?;
                 edit.ready_for_review = ready_for_review;
-                let result = if let Some(close) = edit.close
+                let result = if receipt {
+                    api.owner_update_mr(
+                        &iid,
+                        orca_workspace::gitlab::selected_item::MrUpdate {
+                            title: edit.title,
+                            body: edit.description,
+                            add_labels: edit.add_labels,
+                            remove_labels: edit.remove_labels,
+                            ready_for_review: ready_for_review.then_some(true),
+                        },
+                    )?
+                } else if let Some(close) = edit.close
                     && edit.title.is_none()
                     && edit.description.is_none()
                     && edit.add_labels.is_empty()

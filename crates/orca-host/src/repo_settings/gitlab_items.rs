@@ -77,6 +77,14 @@ struct ProjectRef {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct MrEdit {
+    repo: String,
+    iid: u64,
+    updates: orca_workspace::gitlab::selected_item::MrUpdate,
+    project_ref: Option<ProjectRef>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct IssueEdit {
     repo: String,
     number: u64,
@@ -251,6 +259,30 @@ impl Projects {
             q.project_ref.as_ref(),
             |bound, id, guard| bound.add_inline_note(id, q.iid, &q.input.body, at, guard),
             COMMENT_UNCONFIRMED,
+        )
+    }
+    pub fn update_mr(
+        &self,
+        store: &Store,
+        params: &Value,
+        invalidate: impl Fn(),
+    ) -> Result<Value, Fault> {
+        let grant = self.projects.select(store, params)?;
+        let q: MrEdit = serde_json::from_value(params.clone()).map_err(|_| INVALID)?;
+        if q.repo.is_empty()
+            || !(1..=9_007_199_254_740_991).contains(&q.iid)
+            || params["updates"]
+                .get("readyForReview")
+                .is_some_and(|v| v != true)
+        {
+            return Err(INVALID);
+        }
+        self.write(
+            grant,
+            store,
+            q.project_ref.as_ref(),
+            |bound, id, guard| bound.update_mr(id, q.iid, q.updates, guard, invalidate),
+            "Could not confirm the selected merge request changes. Refresh before retrying.",
         )
     }
     pub fn update_issue(&self, store: &Store, params: &Value) -> Result<Value, Fault> {

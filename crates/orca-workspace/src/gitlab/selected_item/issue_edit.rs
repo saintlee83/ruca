@@ -47,7 +47,7 @@ impl IssueUpdate {
         }
         Assignments::validate(self)
     }
-    fn pending(&self, row: &Value) -> io::Result<Value> {
+    pub(super) fn pending(&self, row: &Value) -> io::Result<Value> {
         let mut payload = json!({});
         if let Some(title) = &self.title
             && !title.is_empty()

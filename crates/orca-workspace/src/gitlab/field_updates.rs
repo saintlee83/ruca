@@ -45,7 +45,11 @@ impl GitLab {
             json!({"projectPath":self.project,"iid":iid.to_string(),"draft":false}),
         )
     }
-    pub(super) fn field_graphql(&self, query: &str, variables: Value) -> io::Result<Value> {
+    pub(super) fn field_graphql_request(
+        &self,
+        query: &str,
+        variables: Value,
+    ) -> io::Result<Response> {
         let token = self.token.as_ref().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -68,6 +72,10 @@ impl GitLab {
             )?)
             .send()
             .map_err(io::Error::other)?;
+        Ok(response)
+    }
+    pub(super) fn field_graphql(&self, query: &str, variables: Value) -> io::Result<Value> {
+        let response = self.field_graphql_request(query, variables)?;
         if !response.status().is_success() {
             return Err(io::Error::other(format!(
                 "GitLab GraphQL returned HTTP {}",
