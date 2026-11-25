@@ -405,6 +405,7 @@ impl<F: Fn() -> io::Result<()>> Read<'_, F> {
         let mut seen = BTreeSet::new();
         let mut ids = BTreeSet::new();
         let mut count = None;
+        let mut item_slots = 0;
         let mut rows = Vec::new();
         let mut bytes = serde_json::to_vec(&view)?.len() + serde_json::to_vec(&project)?.len();
         if bytes > RESPONSE_BYTES {
@@ -438,7 +439,12 @@ impl<F: Fn() -> io::Result<()>> Read<'_, F> {
             if count.replace(n).is_some_and(|old| old != n) {
                 return Err(invalid("GitHub item count changed during pagination"));
             }
-            for item in nodes(c, 100)?.iter().filter(|v| !v.is_null()) {
+            let page = nodes(c, 100)?;
+            item_slots += page.len() as u64;
+            if item_slots > n {
+                return Err(drift("GitHub returned more items than its total count"));
+            }
+            for item in page.iter().filter(|v| !v.is_null()) {
                 if item["project"]["id"] != self.pin.project {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
@@ -461,6 +467,11 @@ impl<F: Fn() -> io::Result<()>> Read<'_, F> {
             }
             after = next(c, &mut seen)?;
             if after.is_none() {
+                if item_slots != n {
+                    return Err(drift(
+                        "GitHub ended pagination before the item count was reached",
+                    ));
+                }
                 return Ok(
                     json!({"ok":true,"data":{"project":project,"selectedView":view,"rows":rows,"totalCount":n,"parentFieldDropped":self.omit.contains("parent")}}),
                 );
