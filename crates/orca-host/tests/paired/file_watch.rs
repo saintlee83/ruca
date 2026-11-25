@@ -273,7 +273,7 @@ async fn native_watch_reports_transient_changes_and_omits_unverified_names() -> 
     let changed = tokio::time::timeout(Duration::from_secs(6), client.recv()).await??;
     assert_eq!(
         changed["result"],
-        json!({"type":"changed","worktree":root,"events":[{"kind":"update","absolutePath":root.join("src/stable.txt"),"isDirectory":false}]})
+        json!({"type":"changed","worktree":root,"events":[{"kind":"update","absolutePath":root.join("src").join("stable.txt"),"isDirectory":false}]})
     );
     client
         .send("cancel", "files.unwatch", json!({"subscriptionId":key}))
