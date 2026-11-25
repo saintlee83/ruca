@@ -149,7 +149,7 @@ impl Store {
     }
 }
 // Earlier releases created chat tables without setting user_version.
-const CHAT_SCHEMA_VERSION: i64 = 5;
+const CHAT_SCHEMA_VERSION: i64 = 6;
 fn initialize_schema(db: &mut Connection) -> io::Result<()> {
     let version = |db: &Connection| {
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
@@ -163,6 +163,7 @@ fn initialize_schema(db: &mut Connection) -> io::Result<()> {
         .map_err(db_err)?;
     match version(&schema)? {
         CHAT_SCHEMA_VERSION => return Ok(()),
+        5 => return finish_retention_schema(schema),
         4 => return finish_webhook_schema(schema),
         3 => return finish_pressure_schema(schema),
         2 => return finish_scheduler_schema(schema),
@@ -256,6 +257,10 @@ fn finish_pressure_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
 }
 fn finish_webhook_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
     webhooks::schema(&schema)?;
+    finish_retention_schema(schema)
+}
+fn finish_retention_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
+    webhooks::inspection::schema(&schema)?;
     schema
         .pragma_update(None, "user_version", CHAT_SCHEMA_VERSION)
         .map_err(db_err)?;

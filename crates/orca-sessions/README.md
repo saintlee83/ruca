@@ -455,4 +455,22 @@ ruca-session webhook rotate --hook "$HOOK_ID" --key "$NEW_KEY_ID" --expect-gener
 
 일시정지는 연결된 트리거를 비활성화하고 아직 시작하지 않은 대기 작업을 취소합니다. 키 교체는 실행 중인 수신기에도 즉시 적용되며 기존에 접수된 작업은 계속됩니다. 이전 세대 키를 다시 등록할 수 없습니다. 같은 세대와 새 키로 교체를 재시도하면 기존 결과를 반환합니다. 프로필을 백업할 때 SQLite 데이터와 별도 `sessions/webhook-keys` 디렉터리를 함께 보관하세요.
 
-현재 지원 범위는 로컬 소유자 명령, 표준 서명, 승인·중복 이력과 실제 로컬 실행 상태입니다. 원본의 클라우드 URL·키 중첩 기간·샘플 실행·본문 검색과 필터·페어링 관리 RPC 및 다른 공급자 어댑터는 이 경로에 포함되지 않습니다. 서명 오류와 승인되지 않은 입력은 호출 이력을 만들지 않습니다. [Orca 관리 계약](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/webhooks-params.ts)
+현재 지원 범위는 로컬 소유자 명령, 표준 서명, 승인·중복 이력과 실제 로컬 실행 상태입니다. 페어링 조회와 일시정지는 호스트에서 훅 ID별로 허용합니다. 원본의 클라우드 URL·키 중첩 기간·샘플 실행·다른 공급자 어댑터는 별도 영역입니다. 서명 오류와 승인되지 않은 입력은 호출 이력을 만들지 않습니다. [Orca 관리 계약](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/webhooks-params.ts)
+
+#### 호출 본문 보존과 최근 호출 검사
+
+기본 등록은 서명을 확인한 본문의 해시와 호출 이력을 남깁니다. 향후 접수할 호출의 JSON을 검사하려면 개별 훅에서 보존을 켭니다.
+
+```sh
+ruca-session webhook retain --hook "$HOOK_ID" --seconds 600 --max-bytes 4096
+ruca-session webhook call --hook "$HOOK_ID" --call "$CALL_ID"
+ruca-session webhook check --hook "$HOOK_ID" --text-contains urgent
+ruca-session webhook check --hook "$HOOK_ID" --filters '{"where":[{"path":"body.labels[0]","op":"=","values":["review"]}]}'
+ruca-session webhook forget-bodies --hook "$HOOK_ID"
+```
+
+보존 기간은 호출별 1초~24시간이며 허용 크기는 1~4096바이트입니다. 훅별 최근 50개, 프로필 전체 최근 256개 본문을 암호화해 보존합니다. HTTP 헤더는 수집하지 않습니다. 제한을 초과하거나 인식 가능한 서명 키·자격 관련 필드가 들어간 호출은 본문 없이 접수합니다. 업무 데이터에 포함된 개인 정보의 열람 권한은 소유자가 판단합니다. 본문을 읽어도 실행 작업에는 기존 저장 프롬프트만 전달됩니다.
+
+기간이 끝나면 읽기가 즉시 만료됩니다. 실행 중인 수신기는 1분마다 만료된 암호문을 정리합니다. 꺼진 호스트와 별도로 보관한 백업에는 암호문이 남을 수 있습니다. 복원할 때는 소유자 전용 `sessions/webhook-inspection/encryption.key`를 별도로 관리하세요. `forget-bodies` 또는 한도 변경은 기존 본문과 페어링 본문 권한을 폐기합니다. 같은 설정을 반복하면 현재 권한을 유지합니다. 보존을 켜기 전 접수된 호출과 중복 재전송은 본문을 다시 만들지 않습니다.
+
+`check`는 최근 호출 최대 50개에서 일치·불일치·확인 불가 건수를 계산합니다. 원본 `where`(=, !=, in, contains, exists, !exists), `textContains`, `subjectFrom` 및 `subject`를 읽습니다. `pick`은 결과 일치 여부에 영향을 주지 않습니다. 텍스트 비교에는 로컬에서 파싱한 JSON 객체의 직렬화 순서를 사용합니다. 미보존·만료된 호출은 `unknown`에 포함합니다. `call`은 실제 요청의 서명·헤더를 제외한 JSON envelope를 인용 구분자로 감싸 반환합니다.

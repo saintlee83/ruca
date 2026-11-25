@@ -9,30 +9,49 @@ use std::{
 use zeroize::Zeroizing;
 
 impl Store {
-    fn webhook_keys(&self) -> io::Result<PathBuf> {
-        let dir = self.root.join("webhook-keys");
+    fn webhook_keys(&self, name: &str) -> io::Result<PathBuf> {
+        let dir = self.root.join(name);
         crate::private::directory(&dir)?;
         Ok(dir)
     }
     pub fn generate_webhook_key(&self) -> io::Result<Value> {
-        let dir = self.webhook_keys()?;
         let id = Uuid::new_v4();
+        let path = self.webhook_keys("webhook-keys")?.join(format!("{id}.key"));
+        Self::write_owner_key(&path, "whsec_")?;
+        Ok(json!({"keyId":id,"secretFile":path}))
+    }
+    pub(super) fn body_key(&self, create: bool) -> io::Result<Zeroizing<[u8; 32]>> {
+        let path = self
+            .webhook_keys("webhook-inspection")?
+            .join("encryption.key");
+        match Self::read_owner_key(&path, "local_") {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && create => {
+                Self::write_owner_key(&path, "local_")?;
+                Self::read_owner_key(&path, "local_")
+            }
+            result => result,
+        }
+    }
+    fn write_owner_key(path: &Path, prefix: &str) -> io::Result<()> {
+        let dir = path.parent().unwrap();
         let mut bytes = Zeroizing::new([0u8; 32]);
         SystemRandom::new()
             .fill(bytes.as_mut())
             .map_err(|_| io::Error::other("Secure randomness unavailable"))?;
         let text = Zeroizing::new(STANDARD.encode(bytes.as_ref()));
-        let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
-        writeln!(temp, "whsec_{}", text.as_str())?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        writeln!(temp, "{prefix}{}", text.as_str())?;
         temp.as_file().sync_all()?;
-        let path = dir.join(format!("{id}.key"));
-        temp.persist_noclobber(&path)?;
+        temp.persist_noclobber(path)?;
         #[cfg(unix)]
-        std::fs::File::open(&dir)?.sync_all()?;
-        Ok(json!({"keyId":id,"secretFile":path}))
+        std::fs::File::open(dir)?.sync_all()?;
+        Ok(())
     }
     pub(super) fn webhook_secret(&self, id: Uuid) -> io::Result<Zeroizing<[u8; 32]>> {
-        let path = self.webhook_keys()?.join(format!("{id}.key"));
+        let path = self.webhook_keys("webhook-keys")?.join(format!("{id}.key"));
+        Self::read_owner_key(&path, "whsec_")
+    }
+    fn read_owner_key(path: &Path, prefix: &str) -> io::Result<Zeroizing<[u8; 32]>> {
         let mut options = OpenOptions::new();
         options.read(true);
         #[cfg(unix)]
@@ -74,7 +93,7 @@ impl Store {
         let encoded = text
             .strip_suffix('\n')
             .unwrap_or(&text)
-            .strip_prefix("whsec_")
+            .strip_prefix(prefix)
             .ok_or_else(|| invalid("Invalid Standard Webhooks key"))?;
         let raw = Zeroizing::new(
             STANDARD

@@ -118,6 +118,7 @@ impl Chats {
         }
         let call = public_id("call_", 20);
         tx.execute("INSERT INTO user_webhook_calls(call_id,hook,event_key,body_hash,received,state,chat) VALUES(?,?,?,?,?,?,?)",params![call,hook,event_key,body_hash,received,receipt.status,receipt.chat]).map_err(db_err)?;
+        self.retain_accepted_call(&tx, hook, &call, received, body, secret.as_ref())?;
         tx.commit().map_err(db_err)?;
         Ok(Admission::Accepted {
             call,

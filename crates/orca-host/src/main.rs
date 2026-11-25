@@ -383,6 +383,9 @@ struct Args {
     /// Share the card and recent call states of this exact registered local webhook.
     #[arg(long, value_name = "HOOK_ID")]
     share_webhook: Vec<String>,
+    /// Permit reading retained call envelopes and previewing filters on this exact retention generation.
+    #[arg(long, value_name = "HOOK_ID")]
+    inspect_webhook_bodies: Vec<String>,
     /// Allow runtime clients to pause and resume this exact webhook’s existing saved automation.
     #[arg(long, value_name = "HOOK_ID")]
     allow_pause_webhook: Vec<String>,
@@ -1558,7 +1561,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 }
                 if matches!(
                     method.as_str(),
-                    "webhooks.list" | "webhooks.card" | "webhooks.calls" | "webhooks.pause"
+                    "webhooks.list"
+                        | "webhooks.card"
+                        | "webhooks.calls"
+                        | "webhooks.pause"
+                        | "webhooks.call"
+                        | "webhooks.check"
                 ) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3569,6 +3577,7 @@ async fn serve_host(
         store.profile_dir(),
         &args.share_webhook,
         &args.allow_pause_webhook,
+        &args.inspect_webhook_bodies,
     )?;
     let host = Arc::new(Host {
         webhooks,

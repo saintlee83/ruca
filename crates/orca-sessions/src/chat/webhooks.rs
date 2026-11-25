@@ -4,6 +4,7 @@ use crate::chat::events::Trigger;
 use ring::digest::{SHA256, digest};
 use rusqlite::Transaction;
 use serde_json::{Value, json};
+pub mod inspection;
 mod key;
 mod receive;
 mod sharing;
@@ -234,7 +235,7 @@ mod tests {
                 .db
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .map_err(db_err)?,
-            5
+            CHAT_SCHEMA_VERSION
         );
         let key: Uuid = serde_json::from_value(store.generate_webhook_key()?["keyId"].clone())?;
         let hook = chats.register_webhook(trig, key)?["hookId"]

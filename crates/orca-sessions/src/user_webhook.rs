@@ -1,6 +1,7 @@
 use crate::webhook::{self, BAD, UNSIGNED, one};
 use clap::Subcommand;
 use hyper::StatusCode;
+use orca_sessions::chat::webhooks::SharedAction;
 use orca_sessions::{Store, Uuid, chat::webhooks::Admission};
 use serde_json::json;
 use std::{io, net::SocketAddr};
@@ -15,6 +16,37 @@ pub enum Action {
         trigger: Uuid,
         #[arg(long)]
         key: Uuid,
+    },
+    /// Preserve future signed JSON envelopes within these limits on this one local hook.
+    Retain {
+        #[arg(long)]
+        hook: String,
+        #[arg(long)]
+        seconds: u64,
+        #[arg(long)]
+        max_bytes: usize,
+    },
+    /// Stop preservation and discard the active collection.
+    ForgetBodies {
+        #[arg(long)]
+        hook: String,
+    },
+    /// Show one retained envelope as quoted caller data.
+    Call {
+        #[arg(long)]
+        hook: String,
+        #[arg(long)]
+        call: String,
+    },
+    /// Preview the supplied filter over the latest fifty admissions.
+    Check {
+        #[arg(long)]
+        hook: String,
+        #[arg(long)]
+        text_contains: Option<String>,
+        /// Original filter object, including where clauses and subject selection.
+        #[arg(long, conflicts_with = "text_contains")]
+        filters: Option<serde_json::Value>,
     },
     List {
         #[arg(long)]
@@ -60,6 +92,40 @@ pub enum Action {
 pub fn run(store: Store, action: Action) -> io::Result<()> {
     use Action::*;
     let result = match action {
+        Retain {
+            hook,
+            seconds,
+            max_bytes,
+        } => store
+            .chats()?
+            .configure_webhook_retention(&hook, Some((seconds, max_bytes)))?,
+        ForgetBodies { hook } => store.chats()?.configure_webhook_retention(&hook, None)?,
+        Call { hook, call } => {
+            let chats = store.chats()?;
+            let epoch = chats.webhook_retention_epoch(&hook)?;
+            chats.shared_webhook(
+                &chats.webhook_registration(&hook)?,
+                SharedAction::Call { epoch, call },
+            )?
+        }
+        Check {
+            hook,
+            text_contains,
+            filters,
+        } => {
+            let chats = store.chats()?;
+            let epoch = chats.webhook_retention_epoch(&hook)?;
+            chats.shared_webhook(
+                &chats.webhook_registration(&hook)?,
+                SharedAction::Check {
+                    epoch,
+                    filters: orca_sessions::chat::webhooks::inspection::Check::from_cli(
+                        text_contains,
+                        filters,
+                    )?,
+                },
+            )?
+        }
         Keygen => store.generate_webhook_key()?,
         Register { trigger, key } => store.chats()?.register_webhook(trigger, key)?,
         List { bot } => store.chats()?.webhook_list(bot)?,
@@ -76,6 +142,15 @@ pub fn run(store: Store, action: Action) -> io::Result<()> {
             .rotate_webhook(&hook, key, expect_generation)?,
         Serve { hook, listen } => {
             store.chats()?.webhook_card(&hook)?;
+            let maintenance = store.clone();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    let _ = maintenance
+                        .chats()
+                        .and_then(|c| c.purge_expired_webhook_bodies());
+                }
+            });
             return webhook::serve_local(
                 listen,
                 format!("/webhooks/{hook}"),

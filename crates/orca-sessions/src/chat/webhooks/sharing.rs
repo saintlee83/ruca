@@ -12,6 +12,14 @@ pub enum SharedAction {
     Card,
     Calls,
     Pause(bool),
+    Call {
+        epoch: String,
+        call: String,
+    },
+    Check {
+        epoch: String,
+        filters: inspection::Check,
+    },
 }
 
 impl Chats {
@@ -74,6 +82,14 @@ impl Chats {
                     });
                 }
                 result
+            }
+            SharedAction::Call { epoch, call } => {
+                self.verify_webhook_epoch(&grant.hook, &epoch)?;
+                self.inspect_call(&grant.hook, &epoch, &call)?
+            }
+            SharedAction::Check { epoch, filters } => {
+                self.verify_webhook_epoch(&grant.hook, &epoch)?;
+                self.check_calls(&grant.hook, &epoch, &filters)?
             }
             SharedAction::Pause(paused) => {
                 self.apply_webhook_pause(&tx, &grant.hook, paused)?;

@@ -36,6 +36,8 @@ async fn exact_hook_reads_and_pause_rights_are_independent_and_rebinding_invalid
     let (read, _) = hook()?;
     let (write, w_trigger) = hook()?;
     let (private, _) = hook()?;
+    let (inspect, _) = hook()?;
+    chats.configure_webhook_retention(&inspect, Some((300, 1024)))?;
     let runtime = profile.join("runtime.link");
     let mobile = profile.join("mobile.link");
     let _host = start(
@@ -47,9 +49,48 @@ async fn exact_hook_reads_and_pause_rights_are_independent_and_rebinding_invalid
         &[
             ("--share-webhook", Path::new(&read)),
             ("--allow-pause-webhook", Path::new(&write)),
+            ("--inspect-webhook-bodies", Path::new(&inspect)),
         ],
     )?;
     let mut peer = peer::Peer::open(&runtime).await?;
+    let empty = json!({"matched":0,"unmatched":0,"unknown":0,"ignored":0});
+    assert_eq!(
+        peer.call("webhooks.check", json!({"hookId":inspect}))
+            .await?["result"],
+        empty
+    );
+    assert_eq!(
+        peer.call("webhooks.check", json!({"hookId":read})).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call("webhooks.card", json!({"hookId":inspect}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(
+            "webhooks.call",
+            json!({"hookId":inspect,"callId":"call_00000000000000000000"})
+        )
+        .await?["error"]["code"],
+        "webhook_not_found"
+    );
+    assert_eq!(
+        peer.call(
+            "webhooks.check",
+            json!({"hookId":inspect,"filters":{"textContains":null}})
+        )
+        .await?["error"]["code"],
+        "invalid_params"
+    );
+    chats.configure_webhook_retention(&inspect, None)?;
+    chats.configure_webhook_retention(&inspect, Some((300, 1024)))?;
+    assert_eq!(
+        peer.call("webhooks.check", json!({"hookId":inspect}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
     let list = peer.call("webhooks.list", json!({"botId":bot})).await?;
     let rows = list["result"]["hooks"].as_array().unwrap();
     assert_eq!(rows.len(), 1);

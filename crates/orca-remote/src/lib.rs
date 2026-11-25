@@ -318,6 +318,21 @@ impl JiraSiteRead {
 /// Manage a local hook explicitly selected by its runtime owner.
 #[derive(clap::Subcommand)]
 pub enum WebhookCommand {
+    Call {
+        #[arg(long)]
+        hook: String,
+        #[arg(long)]
+        call: String,
+    },
+    Check {
+        #[arg(long)]
+        hook: String,
+        #[arg(long)]
+        text_contains: Option<String>,
+        /// Original filter object, including where clauses and subject selection.
+        #[arg(long, conflicts_with = "text_contains")]
+        filters: Option<Value>,
+    },
     List {
         #[arg(long)]
         bot: uuid::Uuid,
@@ -1749,6 +1764,24 @@ impl RuntimeRequest {
                 Some(serde_json::json!({"orderedIds":ids,"hostIds":vec!["local";ids.len()]})),
             ),
             Self::Webhook(command) => match command {
+                WebhookCommand::Call { hook, call } => (
+                    "webhooks.call",
+                    Some(serde_json::json!({"hookId":hook,"callId":call})),
+                ),
+                WebhookCommand::Check {
+                    hook,
+                    text_contains,
+                    filters,
+                } => {
+                    let mut params = serde_json::json!({"hookId":hook});
+                    if let Some(v) = filters {
+                        params["filters"] = v;
+                    }
+                    if let Some(text) = text_contains {
+                        params["filters"] = serde_json::json!({"textContains":text});
+                    }
+                    ("webhooks.check", Some(params))
+                }
                 WebhookCommand::List { bot } => {
                     ("webhooks.list", Some(serde_json::json!({"botId":bot})))
                 }
