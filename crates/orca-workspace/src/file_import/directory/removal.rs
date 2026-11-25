@@ -71,6 +71,7 @@ impl<'a> Journal<'a> {
             write(&mut file)?;
             file.flush()?;
             file.sync_all()?;
+            drop(file);
             sync_directory(&journal.dir)?;
             sync_directory(journal.parent)?;
             journal.bound()?;
@@ -83,7 +84,11 @@ impl<'a> Journal<'a> {
         Ok(journal)
     }
     fn bound(&self) -> io::Result<File> {
-        stage::published(self.parent, &self.name, true, self.id)
+        let parent = stage::published(self.parent, &self.name, true, self.id)?;
+        if let Some(marker) = self.marker {
+            stage::published(&self.dir, "origin.json", false, marker)?;
+        }
+        Ok(parent)
     }
     // The caller owns the namespace. Only remove the known marker when the journal is otherwise empty.
     fn clear(self) -> io::Result<()> {
@@ -137,7 +142,11 @@ impl ApprovedDirectory {
             Ok(())
         })?;
         let protected: Vec<_> = protected.collect();
-        match self.rename(parent, private, protected.iter().copied(), &check_parents) {
+        match self.rename(parent, private, protected.iter().copied(), || {
+            check_parents()?;
+            journal.bound()?;
+            Ok(())
+        }) {
             Ok(Publication::Verified) => release_source(),
             Ok(Publication::PathsChanged) => return Ok(Removal::RecoveryRequired),
             Err(error) => {
@@ -426,6 +435,7 @@ mod tests {
             .dir
             .rename("origin.json", &private, "original-record")?;
         journal.dir.write("origin.json", b"other owner record")?;
+        assert!(journal.bound().is_err());
         assert!(journal.clear().is_err());
         assert_eq!(
             private.read("ticket.journal/origin.json")?,
