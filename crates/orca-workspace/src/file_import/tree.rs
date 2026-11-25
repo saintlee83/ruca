@@ -17,8 +17,9 @@ const MAX_BYTES: u64 = 512 * 1024 * 1024;
 pub(super) struct Stamp {
     pub id: Id,
     pub directory: bool,
-    modified: SystemTime,
-    bytes: [u8; 32],
+    pub(super) modified: SystemTime,
+    pub(super) size: u64,
+    pub(super) bytes: [u8; 32],
 }
 pub(super) type Tree = BTreeMap<PathBuf, Stamp>;
 pub(super) fn scan(
@@ -44,9 +45,13 @@ struct Walk<'a, 'b> {
 }
 impl Walk<'_, '_> {
     fn entry(&mut self, parent: &Dir, name: &OsStr, path: &Path, depth: usize) -> CopyResult<()> {
+        let max_entries = if self.bounds.upload { 120 } else { MAX_ENTRIES };
+        if self.bounds.upload && (depth > 30 || name.to_str().is_none_or(|s| s.starts_with('.'))) {
+            return Err(Problem::Skip("unsupported"));
+        }
         if depth > 64
             || path.as_os_str().as_encoded_bytes().len() > 4096
-            || self.tree.len() >= MAX_ENTRIES
+            || self.tree.len() >= max_entries
         {
             return Err(io::Error::other("Import exceeds the item, path or depth limit").into());
         }
@@ -72,6 +77,7 @@ impl Walk<'_, '_> {
                     directory: true,
                     modified: m.modified()?.into_std(),
                     bytes: [0; 32],
+                    size: 0,
                 },
             );
             if let Some(out) = self.stage.as_deref_mut() {
@@ -79,7 +85,7 @@ impl Walk<'_, '_> {
             }
             let mut children = Vec::new();
             for e in dir.entries()? {
-                if children.len() >= MAX_ENTRIES - self.tree.len() {
+                if children.len() >= max_entries - self.tree.len() {
                     return Err(io::Error::other("Directory exceeds the import entry limit").into());
                 }
                 children.push(e?.file_name());
@@ -105,6 +111,12 @@ impl Walk<'_, '_> {
             let m = file.metadata()?;
             if redirected(&m) || !m.is_file() || m.nlink() != 1 {
                 return Err(Problem::Skip("unsupported"));
+            }
+            if self.bounds.ids.contains(&id(&m)) {
+                return Err(Problem::Skip("permission-denied"));
+            }
+            if self.bounds.upload && m.len() > 50 * 1024 * 1024 {
+                return Err(io::Error::other("One upload file exceeds 50 MiB").into());
             }
             if m.len() > MAX_BYTES - self.bytes {
                 return Err(io::Error::other("An import source exceeds 512 MiB").into());
@@ -141,6 +153,7 @@ impl Walk<'_, '_> {
                     directory: false,
                     modified: m.modified()?.into_std(),
                     bytes: hash.finalize().into(),
+                    size: m.len(),
                 },
             );
         } else {

@@ -59,6 +59,56 @@ pub async fn submit(
     input: &Path,
     options: Options<'_>,
 ) -> Result<Value> {
+    let (stage, file) = prepare(&offer, worktree, path, File::open(input)?, options, None)?;
+    match route {
+        Route::Direct => {
+            stage
+                .send(
+                    &mut timeout(WAIT, Connection::open(offer, true)).await??,
+                    file,
+                    false,
+                )
+                .await
+        }
+        Route::Ssh(alias) => {
+            stage
+                .send(
+                    &mut timeout(WAIT, super::super::ssh::connect(alias, offer)).await??,
+                    file,
+                    false,
+                )
+                .await
+        }
+        Route::Wsl(distro) => {
+            stage
+                .send(
+                    &mut timeout(WAIT, super::super::wsl::connect(distro, offer)).await??,
+                    file,
+                    false,
+                )
+                .await
+        }
+    }
+}
+#[derive(Clone, Copy)]
+pub(super) struct Binding<'a> {
+    pub root: &'a str,
+    pub proof: &'a str,
+}
+impl Binding<'_> {
+    pub fn attach(&self, p: &mut Value) {
+        p["folderRoot"] = self.root.into();
+        p["folderProof"] = self.proof.into();
+    }
+}
+pub(super) fn prepare<'a>(
+    offer: &Offer,
+    worktree: &'a str,
+    path: &'a str,
+    mut file: File,
+    options: Options<'a>,
+    folder: Option<Binding<'a>>,
+) -> Result<(Transfer<'a>, File)> {
     let Options {
         expected,
         stage_bytes,
@@ -75,7 +125,6 @@ pub async fn submit(
         !allow_missing || replace_sha256.is_some(),
         "Restoring a missing destination requires its expected SHA-256"
     );
-    let mut file = File::open(input)?;
     let m = file.metadata()?;
     let size = m.len();
     ensure!(
@@ -117,6 +166,10 @@ pub async fn submit(
             &sha,
         ))?
     };
+    let context = match folder {
+        Some(b) => serde_json::to_vec(&("ruca-folder-file-v1", b.proof, &context))?,
+        None => context,
+    };
     let proof = hex(hmac::sign(&key, &context).as_ref());
     let nonce = hex(ring::digest::digest(&SHA256, proof.as_bytes()).as_ref());
     let (dir, leaf) = path
@@ -138,33 +191,12 @@ pub async fn submit(
         stop: stage_bytes,
         replace_sha256,
         allow_missing,
+        folder,
     };
     file.rewind()?;
-    match route {
-        Route::Direct => {
-            stage
-                .send(timeout(WAIT, Connection::open(offer, true)).await??, file)
-                .await
-        }
-        Route::Ssh(alias) => {
-            stage
-                .send(
-                    timeout(WAIT, super::super::ssh::connect(alias, offer)).await??,
-                    file,
-                )
-                .await
-        }
-        Route::Wsl(distro) => {
-            stage
-                .send(
-                    timeout(WAIT, super::super::wsl::connect(distro, offer)).await??,
-                    file,
-                )
-                .await
-        }
-    }
+    Ok((stage, file))
 }
-struct Transfer<'a> {
+pub(super) struct Transfer<'a> {
     worktree: &'a str,
     path: &'a str,
     temp: String,
@@ -172,31 +204,38 @@ struct Transfer<'a> {
     sha: String,
     proof: String,
     stop: Option<u64>,
+    folder: Option<Binding<'a>>,
     replace_sha256: Option<&'a str>,
     allow_missing: bool,
 }
 impl Transfer<'_> {
-    async fn send<S: AsyncRead + AsyncWrite + Unpin>(
+    pub(super) async fn send<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
-        mut conn: Connection<S>,
+        conn: &mut Connection<S>,
         mut file: File,
+        verify_only: bool,
     ) -> Result<Value> {
-        let status = accepted(timeout(WAIT, conn.request(Query::Status.into())).await??)?;
-        ensure!(
-            status["capabilities"]
-                .as_array()
-                .is_some_and(|v| v.iter().any(|v| v == RESUMABLE_UPLOAD)),
-            "Host did not grant resumable uploads"
-        );
-        if self.replace_sha256.is_some() {
+        if self.folder.is_none() {
+            let status = accepted(timeout(WAIT, conn.request(Query::Status.into())).await??)?;
             ensure!(
                 status["capabilities"]
                     .as_array()
-                    .is_some_and(|v| v.iter().any(|c| c == BINARY_REPLACE)),
-                "Host did not grant guarded binary replacement"
+                    .is_some_and(|v| v.iter().any(|v| v == RESUMABLE_UPLOAD)),
+                "Host did not grant resumable uploads"
             );
+            if self.replace_sha256.is_some() {
+                ensure!(
+                    status["capabilities"]
+                        .as_array()
+                        .is_some_and(|v| v.iter().any(|c| c == BINARY_REPLACE)),
+                    "Host did not grant guarded binary replacement"
+                );
+            }
         }
-        let params = json!({"worktree":self.worktree,"relativePath":self.temp,"resumeProof":self.proof,"totalBytes":self.size,"sha256":self.sha});
+        let mut params = json!({"worktree":self.worktree,"relativePath":self.temp,"resumeProof":self.proof,"totalBytes":self.size,"sha256":self.sha});
+        if let Some(b) = self.folder {
+            b.attach(&mut params);
+        }
         let progress = accepted(
             timeout(
                 WAIT,
@@ -223,10 +262,16 @@ impl Transfer<'_> {
                 start == self.size && progress["sha256"] == self.sha,
                 "Published receipt does not match input"
             );
-            return Ok(
-                json!({"ok":true,"result":{"state":"committed","bytesWritten":self.size,"sha256":self.sha,"resumedFrom":start}}),
-            );
+            let mut reply = json!({"ok":true,"result":{"state":"committed","bytesWritten":self.size,"sha256":self.sha,"resumedFrom":start}});
+            if self.folder.is_some() {
+                reply["result"]["alreadyCommitted"] = true.into();
+            }
+            return Ok(reply);
         }
+        ensure!(
+            !verify_only,
+            "A previously confirmed destination file is no longer published"
+        );
         let end = self.stop.unwrap_or(self.size);
         let mut offset = start;
         let mut first = state == "absent";

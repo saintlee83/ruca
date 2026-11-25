@@ -1202,7 +1202,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 chat_upload = state;
                 result
             }
-        } else if files::resume::is_method(&method) {
+        } else if files::resume::is_method(&method)
+            || method == "files.createDirNoClobber"
+                && (params.get("folderRoot").is_some() || params.get("folderProof").is_some())
+        {
             if caller.is_some() || !worker.resumable_uploads.enabled() {
                 Err(shares::DENIED)
             } else {
@@ -2467,6 +2470,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!(orca_transport::catalog::CHAT_UPLOAD));
                     }
+                    if worker.resumable_uploads.can_import_folder()
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::FOLDER_UPLOAD));
+                    }
                     if worker.resumable_uploads.can_replace() && result["deviceScope"] == "runtime"
                     {
                         result["capabilities"]
@@ -3006,6 +3017,7 @@ async fn serve_host(
         &store,
         shares::Shares::open(&store, &args.resumable_upload_files)?,
         shares::Shares::open(&store, &args.replace_upload_files)?,
+        &creates,
         credentials,
     )?;
     let exact_deletions =

@@ -163,3 +163,43 @@ impl Drop for Stage<'_> {
         }
     }
 }
+
+/// Create a new directory and return a live identity pin for the exact object published.
+/// On Windows the caller supplies an owner-private staging parent on the destination volume.
+pub fn publish_new_directory(
+    parent: &Dir,
+    name: &str,
+    private_stage: Option<&Dir>,
+    recheck: impl FnOnce() -> io::Result<()>,
+) -> io::Result<std::fs::File> {
+    if !super::name_ok(name.as_ref()) || cfg!(windows) && private_stage.is_none() {
+        return Err(invalid("Invalid directory name or private stage"));
+    }
+    let mut stage = Stage::new(private_stage.unwrap_or(parent))?;
+    stage.folder(Path::new(""))?;
+    let rename = stage.publish_source()?;
+    #[cfg(windows)]
+    let pin = {
+        use cap_std::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        };
+        let mut options = OpenOptions::new();
+        options
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .follow(FollowSymlinks::No)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        let file = stage.dir.open_with(PAYLOAD, &options)?;
+        if id(&file.metadata()?) != id(&cap_std::fs::Metadata::from_file(&rename)?) {
+            return Err(invalid("New directory changed before publication"));
+        }
+        file.into_std()
+    };
+    #[cfg(not(windows))]
+    let pin = rename.try_clone()?;
+    recheck()?;
+    stage.commit(&rename, parent, name)?;
+    Ok(pin)
+}

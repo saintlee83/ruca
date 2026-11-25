@@ -2147,3 +2147,6 @@ mod agent_teams;
 #[cfg(unix)]
 #[path = "paired/file_delete.rs"]
 mod file_delete;
+
+#[path = "paired/folder_upload.rs"]
+mod folder_upload;

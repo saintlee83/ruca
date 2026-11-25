@@ -1,4 +1,5 @@
 //! Submit every chunk and its final digest on the same authenticated runtime connection.
+pub mod folder;
 pub mod resume;
 use super::{Connection, Offer, Query, terminal_follow::Route};
 use anyhow::{Context as _, Result, ensure};

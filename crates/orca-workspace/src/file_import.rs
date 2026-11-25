@@ -1,6 +1,8 @@
 //! Explicit local file-explorer imports. Each item is copied and verified before exclusive publication.
+pub mod manifest;
 pub mod publish;
 mod stage;
+pub use stage::publish_new_directory;
 mod tree;
 use crate::{Project, Store, canonical_path, invalid};
 use cap_fs_ext::{DirExt, MetadataExt};
@@ -143,6 +145,7 @@ fn changed() -> Problem {
 }
 
 struct Bounds {
+    upload: bool,
     paths: Vec<PathBuf>,
     ids: BTreeSet<Id>,
 }
@@ -174,7 +177,11 @@ impl Bounds {
             .filter(|p| local(p))
             .filter_map(|p| root_dir(p).ok()?.dir_metadata().ok().map(|m| id(&m)))
             .collect();
-        Ok(Self { paths, ids })
+        Ok(Self {
+            paths,
+            ids,
+            upload: false,
+        })
     }
     fn path(&self, p: &Path, work: &Path) -> bool {
         !self

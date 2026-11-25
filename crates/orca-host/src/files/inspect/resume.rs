@@ -1,4 +1,5 @@
 //! Resumable imports and explicitly granted, SHA-guarded replacements. Temporary names are protocol identifiers, never filesystem paths.
+mod folders;
 use super::{Scope, nested, parts};
 use crate::files::edit::{bytes, staged::Input};
 use crate::{
@@ -61,6 +62,9 @@ pub(crate) struct Service {
     permissions: EditPermissions,
     create: HashSet<String>,
     replace: HashSet<String>,
+    folders: folders::Folders,
+    folder_roots: HashSet<String>,
+    private_stage: Option<Dir>,
     stages: Mutex<HashMap<(String, String), Stage>>,
 }
 pub(crate) fn is_method(m: &str) -> bool {
@@ -116,9 +120,35 @@ impl Service {
         store: &Store,
         mut roots: Shares,
         replacements: Shares,
+        directory_creates: &Shares,
         creds: &[Option<&Path>],
     ) -> anyhow::Result<Self> {
         let create = roots.0.iter().map(|s| s.id.clone()).collect::<HashSet<_>>();
+        let mut folder_roots = HashSet::new();
+        for share in &roots.0 {
+            if let Some(dir) = directory_creates.0.iter().find(|g| g.id == share.id) {
+                anyhow::ensure!(
+                    share.supplied_path == dir.supplied_path
+                        && dir_id(&share.root)
+                            .ok()
+                            .zip(dir_id(&dir.root).ok())
+                            .is_some_and(|(a, b)| a == b),
+                    "Folder grants must name the same checkout"
+                );
+                folder_roots.insert(share.id.clone());
+            }
+        }
+        #[cfg(windows)]
+        let private_stage = if folder_roots.is_empty() {
+            None
+        } else {
+            Some(Dir::open_ambient_dir(
+                orca_sessions::owner_directory(&store.profile_dir().join("folder-upload-staging"))?,
+                cap_std::ambient_authority(),
+            )?)
+        };
+        #[cfg(not(windows))]
+        let private_stage = None;
         let replace = replacements
             .0
             .iter()
@@ -144,8 +174,14 @@ impl Service {
             create,
             replace,
             permissions,
+            folders: Default::default(),
+            folder_roots,
+            private_stage,
             stages: Mutex::new(HashMap::new()),
         })
+    }
+    pub fn can_import_folder(&self) -> bool {
+        !self.folder_roots.is_empty()
     }
     pub fn can_replace(&self) -> bool {
         !self.replace.is_empty()
@@ -163,6 +199,7 @@ impl Service {
         })
     }
     pub fn expire(&self) {
+        self.folders.expire();
         if let Ok(mut stages) = self.stages.try_lock() {
             stages.retain(|_, s| s.last.elapsed() < TTL);
         }
@@ -189,11 +226,37 @@ impl Service {
         {
             return Err(INVALID);
         }
+        if method == "files.createDirNoClobber" {
+            if !p.as_object().is_some_and(|o| {
+                o.keys().all(|k| {
+                    matches!(
+                        k.as_str(),
+                        "worktree" | "relativePath" | "folderRoot" | "folderProof" | "verifyOnly"
+                    )
+                })
+            }) {
+                return Err(INVALID);
+            }
+            let share = self
+                .roots
+                .0
+                .iter()
+                .find(|s| p["worktree"].as_str().is_some_and(|id| s.matches(id)))
+                .filter(|s| self.folder_roots.contains(&s.id))
+                .ok_or(DENIED)?;
+            return self.folders.create(
+                || self.scope(store, share),
+                p,
+                self.private_stage.as_ref(),
+            );
+        }
         let allowed = |k: &str| match k {
             "worktree"
             | "expectedExecutionHostId"
             | "expectedSshTargetId"
             | "expectedSshConnectionGeneration"
+            | "folderRoot"
+            | "folderProof"
             | "resumeProof"
             | "sha256"
             | "totalBytes" => true,
@@ -266,10 +329,20 @@ impl Service {
         }
         let names = parts(&dest)?;
         let (name, parents) = names.split_last().ok_or(INVALID)?;
-        let parent = self
-            .scope(store, share)?
-            .directory(parents)?
-            .ok_or(UNREADABLE)?;
+        let binding = folders::Binding::read(p)?;
+        if binding.is_some()
+            && (save || !self.folder_roots.contains(&share.id) || p.get("resumeProof").is_none())
+        {
+            return Err(DENIED);
+        }
+        let checked_parent = || {
+            let scope = self.scope(store, share)?;
+            match &binding {
+                Some(b) => self.folders.directory(&scope, b, parents),
+                None => scope.directory(parents)?.ok_or(UNREADABLE),
+            }
+        };
+        let parent = checked_parent()?;
         let key = (share.id.clone(), temp.to_owned());
         let owner = match p.get("resumeProof") {
             None => Owner::Socket(socket),
@@ -378,7 +451,13 @@ impl Service {
             return Err(DENIED);
         }
         s.last = Instant::now();
-        let check = || self.scope(store, share)?.validate_dir(parents, &s.parent);
+        let check = || {
+            if dir_id(&checked_parent()?)? == dir_id(&s.parent)? {
+                Ok(())
+            } else {
+                Err(DENIED)
+            }
+        };
         check()?;
         if let Some(id) = &s.identity {
             if !status && !write && s.committed_as != intent {

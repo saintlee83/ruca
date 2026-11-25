@@ -195,6 +195,7 @@ pub const CHAT_UPLOAD: &str = "ruca.chatAttachmentUpload.v1";
 pub const CHAT_UPLOAD_CHUNK: usize = UPLOAD_CHUNK_BYTES;
 pub const CHAT_UPLOAD_MAX: u64 = UPLOAD_MAX_BYTES;
 pub const BINARY_REPLACE: &str = "files.replace-with-upload.v1";
+pub const FOLDER_UPLOAD: &str = "ruca.files.folderUpload.v1";
 pub const RESUMABLE_UPLOAD: &str = "ruca.files.resumableUpload.v1";
 pub const UPLOAD_NEW: &str = "files.upload.new.v1";
 pub const UPLOAD_CHUNK_BYTES: usize = 384 * 1024;

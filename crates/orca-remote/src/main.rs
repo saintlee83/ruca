@@ -1282,6 +1282,19 @@ enum Action {
         #[arg(long)]
         sha256: Option<String>,
     },
+    /// Upload one local directory into an absent remote folder, resuming a matching import.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    UploadFolder {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        input: PathBuf,
+        /// Pause after acknowledging this many manifest entries. Omit on the resume command.
+        #[arg(long)]
+        stop_after: Option<usize>,
+    },
     /// Send a local regular file as a new file in a worktree with an explicit upload grant.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     UploadFile {
@@ -1453,6 +1466,7 @@ async fn run(cli: Cli) -> Result<bool> {
             .ok_or_else(|| anyhow::anyhow!("Unknown environment"))?;
         let offer = Offer::read_environment(&env)?;
         cli.ssh = env.ssh;
+        cli.pairing_file = env.pairing_file;
         Some(offer)
     } else {
         None
@@ -1583,6 +1597,49 @@ async fn run(cli: Cli) -> Result<bool> {
             serde_json::to_writer_pretty(io::stdout().lock(), &reply)?;
             println!();
             return Ok(true);
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::UploadFolder {
+            worktree,
+            path,
+            input,
+            stop_after,
+        } => {
+            anyhow::ensure!(
+                !cli.relay_mobile,
+                "Folder uploads require a runtime pairing"
+            );
+            #[cfg(unix)]
+            let stdin_file = {
+                use std::os::fd::AsFd;
+                pairing_stdin
+                    .then(|| io::stdin().as_fd().try_clone_to_owned().map(File::from))
+                    .transpose()?
+            };
+            #[cfg(windows)]
+            let stdin_file = {
+                use std::os::windows::io::AsHandle;
+                pairing_stdin
+                    .then(|| io::stdin().as_handle().try_clone_to_owned().map(File::from))
+                    .transpose()?
+            };
+            let protected = (!pairing_stdin).then_some(cli.pairing_file.as_path());
+            let reply = orca_remote::upload::folder::run(
+                runtime_offer()?,
+                route(),
+                orca_remote::upload::folder::Selection {
+                    worktree,
+                    path,
+                    input,
+                    stop_after,
+                },
+                protected.as_slice(),
+                stdin_file.as_ref(),
+            )
+            .await?;
+            serde_json::to_writer_pretty(io::stdout().lock(), &reply)?;
+            println!();
+            return Ok(reply["ok"] == true);
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::UploadFile {

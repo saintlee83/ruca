@@ -1462,3 +1462,20 @@ Gitea 단일 PR의 세 권한과 직접·SSH 명령은 Bitbucket과 같습니다
 Azure DevOps의 단일 PR도 저장소·워크트리별 조회, 조건 조회, 생성 권한을 각각 승인합니다. 세 명령은 계정이 지정한 HTTPS 조직 또는 Server 컬렉션에서 서버가 반환한 프로젝트와 저장소 GUID를 고정합니다. 원본과 같이 브랜치 전체 상태에서 최근 10개 PR을 조회해 abandoned보다 다른 상태를 우선하고, 기본 브랜치의 종료된 PR은 연결 번호로 지정했을 때 보여 줍니다. `--linked-azure-devops-pr 42`를 사용할 수 있습니다. PR 상태가 비어 있으면 정확한 head 커밋의 상태를 조회합니다. 연속 토큰이 있거나 한쪽 조회가 실패하면 전체 검사 수를 생략합니다. 생성 POST를 재전송하지 않으므로 응답이 끊겼을 때 다음 요청은 먼저 기존 PR을 조회합니다. [Azure Git refs](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/refs/list?view=azure-devops-rest-7.1)
 
 GitLab의 이슈·MR 카드는 등록된 주 체크아웃 단위로 `--share-gitlab-work-items PROJECT`를 승인합니다. `ruca-remote --environment my-ssh gitlab-work-item-by-path --repo PROJECT --host gitlab.com --path group/project --kind issue --iid 7`은 특정 프로젝트의 카드만 반환합니다. 본문·댓글·diff·파이프라인 노출은 별도 권한 `--share-gitlab-work-item-details PROJECT`에 포함됩니다. `gitlab-work-item-details --repo PROJECT --kind mr --iid 12`로 읽고, `--skip-review-details`로 diff·리뷰어·승인 규칙 조회를 생략할 수 있습니다. `--mark-viewer-comments false`는 현재 사용자를 조회하지 않습니다. 명시한 호스트와 프로젝트 경로는 등록된 origin 및 계정과 일치해야 합니다. 서버가 반환한 고정 프로젝트 ID에서 요청하며 다른 프로젝트의 자식 파이프라인을 따라가지 않습니다. 성공한 조회는 실제 선택한 프로젝트의 PR/MR 및 이슈 웹 주소와 IID를 확인합니다.
+
+### Upload a local folder through a runtime pairing
+
+On the host, grant directory creation and resumable file uploads to the same registered worktree. On the client, select a local source folder and an exact new destination under an existing parent in that worktree.
+
+```sh
+ruca-host --pairing-file /private/runtime.link \
+  --create-files /projects/app --resumable-upload-files /projects/app
+ruca-remote --pairing-file /private/client.link upload-folder \
+  --worktree /projects/app --path assets/mockups --input /home/me/mockups
+```
+
+The same command accepts the usual global `--ssh` or saved `--environment` option. It uses an encrypted runtime connection for directory creation, chunk uploads and exclusive publication of each file. Local paths and pairing credentials stay on the client. Directory names, file names, lengths, digests and content of the selected folder go to the host. The capability is `ruca.files.folderUpload.v1`.
+
+If a connection drops, repeat the command with the same pairing, local source and destination. To split an import intentionally, add `--stop-after N` for the first invocation and omit it on retry. The client binds the operation to the source directory and its manifest. The host remembers the identity of each directory it actually created and compares the accepted prefix or the published file with the client digest. A pre-existing root, changed source, replaced directory or conflicting file stops the transfer. Output identifies acknowledged entries and the path at which a partial transfer stopped. A lost reply can leave one additional acknowledged-on-retry entry on disk. On a partial transfer the host keeps the files it published. There is no automatic recursive deletion.
+
+A final pass rechecks the local tree and every remote directory and file. Restarting the host or allowing its ten-minute receipts to expire ends the resume window. Choose a fresh destination or inspect previously published data. This command selects one exact destination without automatic sibling renaming. It accepts 120 entries including the root, up to 30 nested local levels and 32 levels at the destination, 50 MiB per file and 512 MiB total. Hidden files, links, special files, protected paths and multiple-link files are refused before uploading. On Windows the protected Ruca profile and the destination must be on the same volume. Mobile pairings cannot upload folders.
