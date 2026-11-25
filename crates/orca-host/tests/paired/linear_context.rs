@@ -47,7 +47,7 @@ async fn selected_issue_is_limited_to_live_registered_roots() -> Result<()> {
     let ws = store.workspaces(&git, false)?.pop().unwrap();
     let selected = "https://linear.app/team/issue/t-7/title";
     store.update_reference(&git, &ws, selected, Edit::Attach)?;
-    let folder_project = store.add_as(&folder, ProjectKind::Folder)?;
+    store.add_as(&folder, ProjectKind::Folder)?;
     let nested = repo.join("nested");
     fs::create_dir(&nested)?;
     store.add_as(&nested, ProjectKind::Folder)?;
@@ -175,8 +175,27 @@ async fn selected_issue_is_limited_to_live_registered_roots() -> Result<()> {
     let record = peer.call(METHOD, json!({"cwd":folder})).await?["result"].clone();
     assert_eq!(
         record,
-        json!({"identifier":"F-1","workspaceId":key,"organizationUrlKey":"other","worktreePath":folder,"worktreeId":format!("{}::{}",folder_project.runtime_id(),folder.display())})
+        json!({"identifier":"F-1","workspaceId":key,"organizationUrlKey":"other","worktreePath":folder,"worktreeId":format!("folder:{folder_id}")})
     );
+    assert_eq!(
+        peer.call(
+            METHOD,
+            json!({"cwd":folder,"worktreeId":format!("folder:{folder_id}")})
+        )
+        .await?["result"],
+        record
+    );
+    assert_eq!(
+        peer.call(METHOD, json!({"cwd":folder,"worktreeId":folder_id}))
+            .await?["result"],
+        record
+    );
+    let mut second = attachment.clone();
+    second["linearWorkspaceId"] = json!(uuid::Uuid::new_v4());
+    update(json!([attachment, second]))?;
+    let conflicted = peer.call(METHOD, json!({"cwd":folder})).await?;
+    assert_eq!(conflicted["result"]["identifier"], "F-1");
+    assert!(conflicted["result"].get("workspaceId").is_none());
     attachment["linearOrganizationUrlKey"] = json!("wrong-org");
     update(json!([attachment]))?;
     assert!(

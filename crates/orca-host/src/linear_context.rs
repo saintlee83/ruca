@@ -90,7 +90,7 @@ impl Grants {
         Ok(Some(grant))
     }
 
-    fn select(&self, store: &Store, context: &Context) -> Result<&Grant, Fault> {
+    fn select(&self, store: &Store, context: &Context) -> Result<(&Grant, String), Fault> {
         let mut found = None;
         if let Some(handle) = &context.terminal_handle {
             found = self.terminal(store, handle)?;
@@ -125,14 +125,23 @@ impl Grants {
             }
         }
         let grant = found.ok_or(REQUIRED)?;
+        let worktree_id = if grant.project.kind == orca_workspace::ProjectKind::Folder {
+            let folder = store
+                .folder_registration(&grant.share.path)
+                .map_err(|_| REQUIRED)?;
+            format!("folder:{}", folder.folder_workspace_id)
+        } else {
+            grant.share.id.clone()
+        };
+        // ruca terminal.show reports the raw runtime ID even for a registered folder.
         if context
             .worktree_id
             .as_ref()
-            .is_some_and(|id| id != &grant.share.id)
+            .is_some_and(|id| id != &grant.share.id && id != &worktree_id)
         {
             return Err(MISMATCH);
         }
-        Ok(grant)
+        Ok((grant, worktree_id))
     }
 
     pub fn resolve(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
@@ -148,18 +157,15 @@ impl Grants {
                 return Err(INVALID);
             }
         }
-        let grant = self.select(store, &context)?;
-        let mut result = json!(
-            store
-                .current_linear_issue(&grant.share.project, &grant.share.path)
-                .map_err(|_| REQUIRED)?
-                .ok_or(NO_LINK)?
-        );
-        // Recheck the registration and the supplied terminal/directory after reading the catalog.
-        if !std::ptr::eq(grant, self.select(store, &context)?) {
+        let (grant, worktree_id) = self.select(store, &context)?;
+        let selected = store.current_linear_issue(&grant.share.project, &grant.share.path);
+        // Recheck the registration and supplied terminal/directory before disclosing even an empty selection.
+        let (current, id) = self.select(store, &context)?;
+        if !std::ptr::eq(grant, current) || id != worktree_id {
             return Err(REQUIRED);
         }
-        result["worktreeId"] = json!(grant.share.id);
+        let mut result = json!(selected.map_err(|_| REQUIRED)?.ok_or(NO_LINK)?);
+        result["worktreeId"] = json!(worktree_id);
         result["worktreePath"] = json!(grant.share.path);
         Ok(result)
     }
