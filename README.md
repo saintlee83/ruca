@@ -62,7 +62,7 @@ ruca profile import --file /path/to/orca-data.json
 
 ## 원격 호스트와 모바일
 
-`ruca-host`는 상태·프로젝트·워크트리 조회와 모바일 초대 교환을 제공합니다. 호스트가 명시적으로 공유한 작업공간에서는 원격 CLI로 파일과 터미널 출력을 읽고, 편집 권한을 받은 UTF-8 파일은 읽을 때의 서명과 대조해 저장할 수 있습니다. 생성 권한이 있는 워크트리에서는 기존 항목을 보존하면서 파일과 폴더를 만들 수 있습니다. 직접 연결 시 CLI는 `ruca-remote status --pairing-file <링크 파일>`을 사용합니다. **Remote runtime**에서도 링크를 선택할 수 있습니다. OpenSSH 호스트는 해당 호스트에서 발급한 루프백 주소의 링크와 기존 SSH 별칭으로 접속합니다. 저장된 환경은 원래 호스트 키를 검증합니다. 등록한 Linux 게스트에는 서명된 헤드리스 도구를 설치하거나 업데이트할 수 있습니다. [호스트 설정·기기 권한 해제](crates/orca-host/README.md)
+`ruca-host`는 상태·프로젝트·워크트리 조회와 모바일 초대 교환을 제공합니다. 호스트가 명시적으로 공유한 작업공간에서는 원격 CLI로 파일과 터미널 출력을 읽고, 편집 권한을 받은 UTF-8 파일은 읽을 때의 서명과 대조해 저장할 수 있습니다. 생성 권한이 있는 워크트리에서는 기존 항목을 보존하면서 파일과 폴더를 만들 수 있습니다. 직접 연결 시 CLI는 `ruca-remote status --pairing-file <링크 파일>`을 사용합니다. **Remote runtime**에서도 링크를 선택할 수 있습니다. OpenSSH 호스트는 해당 호스트에서 발급한 루프백 주소의 링크와 기존 SSH 별칭으로 접속합니다. 저장된 환경은 원래 호스트 키를 검증합니다. 등록한 Linux 게스트에는 서명된 헤드리스 도구를 설치하거나 업데이트할 수 있습니다. `ssh-prepare`에 `--start --pairing-out ./private/new.link`를 더하면 검증된 호스트를 SSH 세션 동안 실행하고 새 페어링 링크를 받습니다. [호스트 설정·기기 권한 해제](crates/orca-host/README.md)
 
 ```sh
 ruca environment add work --pairing-file /private/work.link --ssh my-work-host

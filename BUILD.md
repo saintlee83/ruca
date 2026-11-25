@@ -86,6 +86,8 @@ python3 packaging/smoke-backend.py target/backend/dist
 
 후속 비앱 배포본 `d5f06c3`도 같은 다섯 플랫폼에 각각 실행 파일 10개를 제공합니다. 직접 연결과 실제 OpenSSH에서 macOS ARM64·Linux x64 배포본을 실행했고, PostgreSQL 17·tmux·메모리 압력 시험을 포함해 macOS ARM64에서 서로 다른 테스트 571개, Linux ARM64에서 570개가 통과했습니다. Linux 첫 실행의 시간 초과 두 건과 재실행 결과를 함께 보관했습니다. Windows x64는 Wine에서 시험했습니다. 기존 파일 교체는 원본을 보존하며 거부됐고, 신규 저장·업로드는 통과했습니다. [배포본과 검증 결과](target/ruca/checkpoints/d5f06c3/README.md)
 
+비앱 배포본 `08a265b`에는 다섯 플랫폼별 도구 10개와 같은 커밋의 독립 Git 번들이 있습니다. macOS ARM64에서 서로 다른 테스트 592개, Linux ARM64에서 593개가 통과했습니다. 실제 OpenSSH로 Linux 게스트에 서명된 도구를 설치하고 재접속해 바이너리 전송을 검증했습니다. Windows 실행 시험은 Wine, WSL 게스트 시험은 Linux 모사 환경에서 수행했습니다. 이 커밋 이후의 Jira·GitLab 이슈 편집과 SSH 전경 기동 기능은 소스에서 빌드해 사용할 수 있습니다. [패키지 다운로드와 검증 결과](target/ruca/checkpoints/08a265b/README.md)
+
 위 예시는 비앱 실행 파일 10개를 담은 압축 파일과 가이드를 `target/backend/dist/`에 저장합니다. 패키지 검사 도구는 여러 플랫폼의 아카이브가 함께 있어도 이 컴퓨터에 맞는 파일을 골라 실행합니다. 압축을 푼 바이너리로 플러그인의 설정 저장·복원과 페어링한 워크트리의 노트북 생성·충돌 거부·파일 저장을 검사합니다. 특정 아키텍처나 버전을 검사하려면 아카이브 경로를 직접 전달하세요. [헤드리스 명령](crates/orca-cli/README.md) · [호스트 권한](crates/orca-host/README.md) · [비앱 릴리스 CI](.github/workflows/backend.yml)
 
 릴레이 디렉터의 PostgreSQL 테스트 두 개는 별도 데이터베이스가 필요합니다. Docker가 실행 중일 때 `./packaging/test-director-postgres.sh`를 실행하면 루프백 임시 포트의 PostgreSQL 17에서 두 항목을 포함한 릴레이 테스트를 수행합니다. 이 스크립트는 테스트 전용 역할과 데이터베이스 컨테이너를 만들고 완료 후 제거합니다. 릴리스 모드에서는 `./packaging/test-director-postgres.sh --release`를 사용합니다. Ubuntu x64 백엔드 CI도 같은 스크립트를 실행합니다.
@@ -151,7 +153,7 @@ xcrun simctl list devices available
 
 | 원본 배포 대상 | Rust 포크의 현재 범위 |
 | --- | --- |
-| 데스크톱 설치 파일과 `orcad` 서버 배포본 | macOS·Linux·Windows 데스크톱 패키지와 헤드리스 호스트 도구. 원본 서버 템플릿, WSL 게스트 도구, 운영체제별 입력·알림 헬퍼의 호환 이식은 남아 있습니다. |
+| 데스크톱 설치 파일과 `orcad` 서버 배포본 | macOS·Linux·Windows 데스크톱 패키지와 헤드리스 호스트 도구. 서명된 Linux SSH·WSL 게스트 도구 설치를 제공하며, 실제 Windows WSL 서비스·원본 서버 템플릿·운영체제별 입력·알림 헬퍼 호환은 남아 있습니다. |
 | 브라우저 IDE, 모바일 웹 번들, 문서 사이트 | Rust WebAssembly 클라이언트는 런타임 상태·프로젝트·워크트리·활동을 조회합니다. 포크의 가이드는 rustdoc으로 HTML·ZIP을 생성합니다. 원본 브라우저 편집기·터미널, 별도 모바일 웹 및 원본 문서 전체 이식은 남아 있습니다. |
 | 클라우드 작업자·저장소 | 다중 셀 배정 디렉터, 셀, 인그레스, 푸시, 커넥터 깨우기와 자체 호스팅 펜스 브로커를 제공합니다. 관리형 인프라 자동화, 운영 중 세션 이전과 PostgreSQL 배포는 남아 있습니다. |
 | 공개 릴리스 채널 | 로컬 설치 파일과 업데이트 피드 서명 도구를 제공합니다. 원본 Homebrew 채널, 모바일 스토어 발행과 운영 클라우드 배포는 별도 운영 작업입니다. |
