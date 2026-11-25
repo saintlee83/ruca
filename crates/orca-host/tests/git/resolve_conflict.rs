@@ -77,9 +77,23 @@ async fn resolve_only_the_approved_conflict_version_and_choice() -> Result<()> {
             .args([name, choice]);
     }
     let _host = start_command(&profile, &link, &mobile, command)?;
+    let encoded = fs::read_to_string(&mobile)?;
+    let mut offer: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD.decode(encoded.trim().strip_prefix("ruca://pair?code=").unwrap())?,
+    )?;
+    offer["scope"] = "runtime".into();
+    let mobile_hint = format!(
+        "ruca://pair?code={}",
+        URL_SAFE_NO_PAD.encode(offer.to_string())
+    );
     let call = |credential: &Path, worktree: &Path, path: &str, resolution: &str| {
         inspect(
-            Offer::read_file(credential).unwrap(),
+            if credential == mobile {
+                Offer::read(mobile_hint.as_bytes())
+            } else {
+                Offer::read_file(credential)
+            }
+            .unwrap(),
             RuntimeRequest::Git {
                 worktree: worktree.to_str().unwrap().to_owned(),
                 operation: Op::ResolveConflict {
