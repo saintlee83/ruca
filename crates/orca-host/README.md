@@ -11,6 +11,19 @@ ruca-host --listen 127.0.0.1:47329 --identity-file host.db \
 
 Choose a specific reachable LAN IP instead of loopback to pair a phone. Copy the mobile invite into the app or give the runtime link to the desktop or `ruca-remote`. Access files are created exclusively. Use a directory accessible only to the host account. On Windows the files inherit directory ACLs.
 
+### Check a clone target on the destination host
+
+Grant one existing canonical parent on the computer that owns the files. Desktop runtime pairings can check public direct child names under that parent. A configured environment selects the destination via its saved pairing and SSH identity.
+
+```sh
+ruca-host --identity-file host.db --pairing-file runtime.link --share-clone-parent /srv/projects
+ruca-remote --environment buildbox repo-check-clone-target --destination /srv/projects --url https://git.example/group/tools.git
+```
+
+Use `--folder-name NAME` to check a different child. The `repo.checkCloneTarget` reply contains `target.folderName` and `target.status`. A missing or empty directory is `free`. A file, link or nonempty unregistered directory is `taken` with reason `not-empty`. A registered Git project needs a matching primary checkout with one origin and a resolved HEAD or a matching unborn tracking branch. An unverifiable or missing saved Git checkout returns `other-repository`. Suggestions try the URL owner suffix followed by numbers 2 through 21. Exhaustion returns `null`.
+
+The result describes the current directory. The check never contacts the Git URL, reserves a destination or changes a project. The local owner command `ruca repo clone` preserves existing directories, including empty ones. Destination checks accept HTTP(S), SSH, Git and SCP-style network URLs with no password, query or fragment. Local source paths, checkout links, configuration includes and alternate Git storage cannot establish a saved match. Nondefault network ports distinguish origins. The current catalog can confirm an origin only from a present checkout. Mobile credentials cannot perform these checks. [Pinned Orca clone target contract](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/main/git/repositories/cloning/clone-target-check.ts)
+
 ### Register a project on the destination host
 
 On the computer that owns the existing directory, grant the desktop credential one exact path and kind at host startup. A primary checkout uses `git`. A plain directory uses `folder`.

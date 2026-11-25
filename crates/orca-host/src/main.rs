@@ -135,6 +135,9 @@ struct Args {
     /// Permit runtime pairings to forget this exact plain-folder registration. May be repeated.
     #[arg(long, value_name = "PATH")]
     allow_remove_folder: Vec<PathBuf>,
+    /// Permit desktop clone-target checks on public direct children of this existing parent.
+    #[arg(long, value_name = "EXISTING_PARENT")]
+    share_clone_parent: Vec<PathBuf>,
     /// Permit a desktop to create this exact Git project or plain folder under an existing parent.
     #[arg(long,num_args=3,value_names=["KIND","EXISTING_PARENT","NAME"],action=clap::ArgAction::Append)]
     allow_create_repo: Vec<String>,
@@ -688,6 +691,7 @@ struct Host {
     ssh_additions: ssh_targets::add::Additions,
     ssh_moves: ssh_targets::move_address::Moves,
     project_groups: project_groups::Groups,
+    clone_parents: files::nested_projects::Grants,
     repo_create: files::nested_projects::creation::Creations,
     repo_add: files::nested_projects::registration::Destinations,
     nested_projects: files::nested_projects::Grants,
@@ -2783,6 +2787,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 {
                     return Err(shares::DENIED);
                 }
+                if method == "repo.checkCloneTarget" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .clone_parents
+                        .check_clone_target(&worker.store, &params);
+                }
                 if method == "repo.create" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3300,6 +3312,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("files.watch.v1"));
                     }
+                    if worker.clone_parents.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(orca_transport::catalog::APPROVED_CLONE_CHECK));
+                    }
                     if worker.repo_create.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -3694,6 +3712,11 @@ async fn serve_with_token(
     let credentials = credentials.as_slice();
     let cleanup =
         git_inspection::cleanup::Grants::open(&store, &args.share_cleanup_worktree, credentials)?;
+    if !args.share_clone_parent.is_empty() {
+        std::fs::create_dir_all(store.profile_dir())?;
+    }
+    let clone_parents =
+        files::nested_projects::Grants::open(&store, &args.share_clone_parent, &[], credentials)?;
     let repo_create = files::nested_projects::creation::Creations::open(
         &store,
         &args.allow_create_repo,
@@ -4183,6 +4206,7 @@ async fn serve_with_token(
         folders,
         repo_settings,
         project_groups,
+        clone_parents,
         repo_create,
         repo_add,
         nested_projects,

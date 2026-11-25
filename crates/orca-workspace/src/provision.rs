@@ -3,7 +3,7 @@ mod prepared;
 pub use prepared::PreparedProject;
 mod saved_clone;
 use crate::{Project, ProjectKind, Store, canonical_path, directory, git, invalid, project_index};
-pub use clone_target::CloneTargetCheck;
+pub use clone_target::{CloneTargetCheck, CloneTargetNames};
 use std::{
     ffi::{OsStr, OsString},
     fs, io,

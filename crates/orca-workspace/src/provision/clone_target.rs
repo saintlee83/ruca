@@ -1,5 +1,5 @@
 use super::{Occupancy, clone_source, occupancy, resolved_target, saved_clone};
-use crate::{ProjectKind, Store, invalid};
+use crate::{Project, ProjectKind, Store, invalid};
 use serde::Serialize;
 use std::{
     ffi::{OsStr, OsString},
@@ -31,9 +31,63 @@ fn valid_name(name: &str) -> bool {
         && crate::index::local_files::components(path).is_ok()
 }
 
+/// Shared folder derivation and candidate ordering for clone checks on the owner and destination.
+pub struct CloneTargetNames {
+    folder_name: String,
+    owner: Option<String>,
+}
+impl CloneTargetNames {
+    pub fn new(path: &Path, folder: Option<&str>) -> io::Result<Self> {
+        let leaf = path.file_name().and_then(OsStr::to_str).unwrap_or("");
+        let name = folder
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| leaf.strip_suffix(".git").unwrap_or(leaf));
+        if !valid_name(name) {
+            return Err(invalid("Choose a single clone folder name"));
+        }
+        let owner = path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(OsStr::to_str)
+            .filter(|s| valid_name(s))
+            .map(str::to_owned);
+        Ok(Self {
+            folder_name: name.to_owned(),
+            owner,
+        })
+    }
+    pub fn check<E>(
+        self,
+        mut reason: impl FnMut(&str) -> Result<Option<&'static str>, E>,
+    ) -> Result<CloneTargetCheck, E> {
+        let folder_name = self.folder_name;
+        let Some(conflict) = reason(&folder_name)? else {
+            return Ok(CloneTargetCheck::Free { folder_name });
+        };
+        let candidates = self
+            .owner
+            .iter()
+            .map(|owner| format!("{folder_name}-{owner}"))
+            .chain((2..=21).map(|n| format!("{folder_name}-{n}")));
+        let mut suggested_folder_name = None;
+        for candidate in candidates {
+            if reason(&candidate)?.is_none() {
+                suggested_folder_name = Some(candidate);
+                break;
+            }
+        }
+        Ok(CloneTargetCheck::Taken {
+            folder_name,
+            reason: conflict,
+            suggested_folder_name,
+        })
+    }
+}
+
 struct Destination {
     path: PathBuf,
-    owner: Option<String>,
+    names: CloneTargetNames,
     source: OsString,
 }
 
@@ -57,29 +111,25 @@ impl Destination {
             .ok_or_else(|| invalid("Expected a repository path in the Git URL"))?;
             Path::new(path)
         };
-        let leaf = path.file_name().and_then(OsStr::to_str).unwrap_or("");
-        let name = folder
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| leaf.strip_suffix(".git").unwrap_or(leaf));
-        if !valid_name(name) {
-            return Err(invalid("Choose a single clone folder name"));
-        }
-        let owner = path
-            .parent()
-            .and_then(Path::file_name)
-            .and_then(OsStr::to_str)
-            .filter(|s| valid_name(s))
-            .map(str::to_owned);
+        let names = CloneTargetNames::new(path, folder)?;
         Ok(Self {
-            path: resolved_target(&parent.join(name))?,
-            owner,
+            path: resolved_target(&parent.join(&names.folder_name))?,
+            names,
             source,
         })
     }
 }
 
 impl Store {
+    /// Keep local project membership stable across all candidate probes.
+    pub fn with_clone_catalog<T>(
+        &self,
+        inspect: impl FnOnce(&[Project]) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let lock = self.catalog_lock()?;
+        lock.lock_shared()?;
+        inspect(&self.list()?)
+    }
     pub fn clone_under(
         &self,
         url: &str,
@@ -101,46 +151,22 @@ impl Store {
         folder: Option<&str>,
     ) -> io::Result<CloneTargetCheck> {
         let destination = Destination::new(url, parent, folder)?;
-        let lock = self.catalog_lock()?;
-        lock.lock_shared()?;
-        let projects = self.list()?;
-        let reason = |target: &Path| -> io::Result<Option<&'static str>> {
-            Ok(match occupancy(target, &projects)? {
-                Occupancy::Missing => None,
-                Occupancy::Registered(saved)
-                    if saved_clone::verify(saved, Some(&destination.source)).is_ok() =>
-                {
-                    None
-                }
-                Occupancy::Registered(_) => Some("other-repository"),
-                Occupancy::Exists => Some("destination-exists"),
-            })
-        };
-        let folder_name = destination
-            .path
-            .file_name()
-            .and_then(OsStr::to_str)
-            .ok_or_else(|| invalid("Expected a clone folder name"))?
-            .to_owned();
-        let Some(conflict) = reason(&destination.path)? else {
-            return Ok(CloneTargetCheck::Free { folder_name });
-        };
-        let candidates = destination
-            .owner
-            .iter()
-            .map(|owner| format!("{folder_name}-{owner}"))
-            .chain((2..=21).map(|n| format!("{folder_name}-{n}")));
-        let mut suggested_folder_name = None;
-        for candidate in candidates {
-            if reason(&destination.path.with_file_name(&candidate))?.is_none() {
-                suggested_folder_name = Some(candidate);
-                break;
-            }
-        }
-        Ok(CloneTargetCheck::Taken {
-            folder_name,
-            reason: conflict,
-            suggested_folder_name,
+        self.with_clone_catalog(|projects| {
+            let reason = |target: &Path| -> io::Result<Option<&'static str>> {
+                Ok(match occupancy(target, projects)? {
+                    Occupancy::Missing => None,
+                    Occupancy::Registered(saved)
+                        if saved_clone::verify(saved, Some(&destination.source)).is_ok() =>
+                    {
+                        None
+                    }
+                    Occupancy::Registered(_) => Some("other-repository"),
+                    Occupancy::Exists => Some("destination-exists"),
+                })
+            };
+            destination
+                .names
+                .check(|leaf| reason(&destination.path.with_file_name(leaf)))
         })
     }
 }

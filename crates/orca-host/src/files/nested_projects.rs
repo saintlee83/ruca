@@ -1,4 +1,5 @@
 //! Scan and register checkout names only below owner-selected, live directory handles.
+mod clone_target;
 pub(crate) mod creation;
 mod discovery;
 pub(crate) mod registration;

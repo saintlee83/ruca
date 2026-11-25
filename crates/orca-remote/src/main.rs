@@ -975,6 +975,15 @@ enum Action {
         #[arg(long)]
         known_head: Option<String>,
     },
+    /// Check a Git URL's proposed clone folder in the selected destination host's approved parent.
+    RepoCheckCloneTarget {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        destination: String,
+        #[arg(long)]
+        folder_name: Option<String>,
+    },
     /// Create and register this exact approved project on the destination runtime.
     RepoCreate {
         parent: String,
@@ -2882,6 +2891,15 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::SshRemovedTargetLabels => RuntimeRequest::SshRemovedTargetLabels,
         Action::DefaultCreateParent => RuntimeRequest::DefaultCreateParent,
         Action::GitAvailable => RuntimeRequest::GitAvailable,
+        Action::RepoCheckCloneTarget {
+            url,
+            destination,
+            folder_name,
+        } => RuntimeRequest::RepoCheckCloneTarget {
+            url,
+            destination,
+            folder_name,
+        },
         Action::RepoCreate { parent, name, kind } => RuntimeRequest::RepoCreate {
             parent_path: parent,
             name,

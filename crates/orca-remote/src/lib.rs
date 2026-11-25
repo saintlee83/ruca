@@ -721,6 +721,11 @@ pub enum RuntimeRequest {
         worktree: String,
         operation: GitOperation,
     },
+    RepoCheckCloneTarget {
+        url: String,
+        destination: String,
+        folder_name: Option<String>,
+    },
     RepoCreate {
         parent_path: String,
         name: String,
@@ -1863,6 +1868,17 @@ impl RuntimeRequest {
             Self::SshTargetSummaries => ("ssh.listTargetSummaries", None),
             Self::DefaultCreateParent => ("repo.defaultCreateParent", None),
             Self::GitAvailable => ("repo.gitAvailable", None),
+            Self::RepoCheckCloneTarget {
+                url,
+                destination,
+                folder_name,
+            } => {
+                let mut params = serde_json::json!({"url":url,"destination":destination});
+                if let Some(name) = folder_name {
+                    params["folderName"] = serde_json::json!(name);
+                }
+                ("repo.checkCloneTarget", Some(params))
+            }
             Self::RepoCreate {
                 parent_path,
                 name,
@@ -2949,6 +2965,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             }
         }
         let approval = match &request {
+            RuntimeRequest::RepoCheckCloneTarget { .. } => Some((
+                orca_transport::catalog::APPROVED_CLONE_CHECK,
+                "Destination did not advertise operator-approved clone target checks",
+            )),
             RuntimeRequest::RepoCreate { .. } => Some((
                 orca_transport::catalog::APPROVED_REPO_CREATE,
                 "Destination did not advertise operator-approved project creation",

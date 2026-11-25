@@ -25,13 +25,13 @@ pub(super) struct Scan {
     timed: bool,
     millis: u64,
 }
-fn open_dir(d: &Dir, name: &str) -> Result<Dir, Fault> {
+pub(super) fn open_dir(d: &Dir, name: &str) -> Result<Dir, Fault> {
     let v = d.open_dir_nofollow(name).map_err(|_| DENIED)?;
     #[cfg(windows)]
     files::create::reject_reparse(&v)?;
     Ok(v)
 }
-fn safe(d: &Dir, private: &[Handle]) -> Result<(), Fault> {
+pub(super) fn safe(d: &Dir, private: &[Handle]) -> Result<(), Fault> {
     if private.contains(&dir_id(d)?) || private_stage(d)? {
         return Err(DENIED);
     }
@@ -56,7 +56,7 @@ fn walk(scope: &Scope, private: &[Handle], p: &Path) -> Result<Dir, Fault> {
     }
     Ok(d)
 }
-fn small(d: &Dir, n: &str, max: usize) -> Result<(String, Handle), Fault> {
+pub(super) fn small(d: &Dir, n: &str, max: usize) -> Result<(String, Handle), Fault> {
     let f = single_regular(d, n, false)?;
     let id = files::read_baseline::pin(d, n, &f)?;
     let f = f.into_std();

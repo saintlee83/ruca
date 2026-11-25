@@ -210,6 +210,7 @@ pub const APPROVED_SSH_CONNECT: &str = "ssh.connect.approved.v1";
 pub const APPROVED_SSH_BROWSE: &str = "ssh.browseDirectory.approved.v1";
 /// Forget only an owner-approved SSH registration generation.
 pub const APPROVED_SSH_REMOVE: &str = "ssh.remove.approved.v1";
+pub const APPROVED_CLONE_CHECK: &str = "repo.checkCloneTarget.approved.v1";
 pub const APPROVED_REPO_CREATE: &str = "repo.create.approved.v1";
 pub const APPROVED_REPO_ADD: &str = "repo.add.approved.v1";
 pub const APPROVED_SSH_MOVE: &str = "ssh.updateTarget.approvedAddress.v1";
