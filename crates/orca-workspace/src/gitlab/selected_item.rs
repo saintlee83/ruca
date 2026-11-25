@@ -179,3 +179,58 @@ impl GitLab {
         Ok(item)
     }
 }
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentProject {
+    host: String,
+    path: String,
+    last_opened_at: String,
+}
+impl Store {
+    pub fn recent_gitlab_projects(&self) -> io::Result<Vec<RecentProject>> {
+        Ok(self.catalog()?.gitlab_recent_projects)
+    }
+    /// This copy only changes visit history, so it does not invalidate account-bound check caches.
+    pub fn record_gitlab_project(
+        &self,
+        card: &Value,
+        grant: Option<(&Project, &str)>,
+    ) -> io::Result<()> {
+        if card.is_null() {
+            return Ok(());
+        }
+        let h = string(&card["projectRef"]["host"], 260)?;
+        let p = string(&card["projectRef"]["path"], 1024)?;
+        if crate::api::https_authority(h).is_err() || super::project_path(p).is_none() {
+            return Err(invalid("Invalid recent GitLab project"));
+        }
+        let lock = self.catalog_lock()?;
+        lock.lock()?;
+        let mut c = self.catalog()?;
+        if let Some((project, registration)) = grant
+            && (!c
+                .projects
+                .iter()
+                .any(|v| v.path == project.path && v.kind == project.kind)
+                || c.repo_settings
+                    .get(&project.path)
+                    .and_then(|v| v.sharing_registration.as_deref())
+                    != Some(registration))
+        {
+            return Err(invalid("GitLab project registration changed"));
+        }
+        c.gitlab_recent_projects
+            .retain(|v| v.host != h || v.path != p);
+        c.gitlab_recent_projects.insert(
+            0,
+            RecentProject {
+                host: h.to_owned(),
+                path: p.to_owned(),
+                last_opened_at: jiff::Timestamp::now().to_string(),
+            },
+        );
+        c.gitlab_recent_projects.truncate(10);
+        self.persist_catalog(&c)
+    }
+}

@@ -91,6 +91,8 @@ pub struct Store {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Catalog {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    gitlab_recent_projects: Vec<gitlab::selected_item::RecentProject>,
     #[serde(
         default,
         skip_serializing_if = "agent_preferences::Preferences::is_empty"
@@ -560,13 +562,17 @@ impl Store {
                 .checked_add(1)
                 .ok_or_else(|| invalid("GitHub check policy generation exhausted"))?;
         }
+        self.persist_catalog(&catalog)?;
+        Ok(result)
+    }
+    fn persist_catalog(&self, catalog: &Catalog) -> io::Result<()> {
         let mut temp = NamedTempFile::new_in(&self.directory)?;
-        serde_json::to_writer_pretty(&mut temp, &catalog)?;
+        serde_json::to_writer_pretty(&mut temp, catalog)?;
         temp.as_file().sync_all()?;
         temp.persist(self.directory.join("projects.json"))?;
         #[cfg(unix)]
         File::open(&self.directory)?.sync_all()?;
-        Ok(result)
+        Ok(())
     }
 }
 

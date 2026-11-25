@@ -21,6 +21,8 @@ pub struct Gitlab {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Show the ten most recently opened GitLab project cards in this owner profile.
+    RecentProjects,
     /// Combined GitLab issue and merge request queries for this project.
     #[command(subcommand)]
     WorkItem(WorkItem),
@@ -335,6 +337,15 @@ fn host_name(s: &str) -> Result<String, String> {
 }
 impl Gitlab {
     pub fn run(self, store: &Store, as_json: bool) -> io::Result<()> {
+        if matches!(self.action, Action::RecentProjects) {
+            let data = store.recent_gitlab_projects()?;
+            return super::print(
+                as_json,
+                "recent",
+                &data,
+                [serde_json::to_string_pretty(&data)?],
+            );
+        }
         if matches!(self.action, Action::RateLimit { .. }) {
             if self.project_ref.is_some() {
                 return Err(io::Error::new(
@@ -364,6 +375,9 @@ impl Gitlab {
         let issue = Resource::Issue;
         let mr = Resource::MergeRequest;
         let (name, data) = match self.action {
+            Action::RecentProjects => {
+                unreachable!("owner recents handled before checkout resolution")
+            }
             Action::Labels { page, names } => (
                 "labels",
                 if names {
@@ -408,9 +422,8 @@ impl Gitlab {
                 path,
                 kind,
                 iid,
-            }) => (
-                "workItem",
-                api.owner_card(
+            }) => {
+                let card = api.owner_card(
                     &host,
                     &path,
                     if kind == "issue" {
@@ -419,8 +432,10 @@ impl Gitlab {
                         Resource::MergeRequest
                     },
                     iid,
-                )?,
-            ),
+                )?;
+                store.record_gitlab_project(&card, None)?;
+                ("workItem", card)
+            }
             Action::WorkItem(WorkItem::Show { reference }) => {
                 ("workItem", api.work_item(&reference)?)
             }

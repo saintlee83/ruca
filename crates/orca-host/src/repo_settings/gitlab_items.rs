@@ -143,11 +143,20 @@ impl Projects {
         if !bound.same(&local(g, store)?) {
             return Err(DENIED);
         }
-        value.map_err(|_| {
+        let value = value.map_err(|_| {
             (
                 "gitlab_unavailable",
                 "Could not verify the selected GitLab item",
             )
-        })
+        })?;
+        if !details && !value.is_null() {
+            store
+                .record_gitlab_project(&value, Some((&g.project, &g.registration)))
+                .map_err(|_| DENIED)?;
+            if !bound.same(&local(g, store)?) {
+                return Err(DENIED);
+            }
+        }
+        Ok(value)
     }
 }
