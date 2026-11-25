@@ -41,7 +41,7 @@ The relay, push gateway, connector wake service, and terminal use `RUCA_RELAY_*`
 
 ## Projects and editor
 
-Open multiple UTF-8 files from **Explorer** and edit them in separate tabs. Buffers remain open when you switch folders or tabs. When you leave the workspace or close the app, you can save or discard each modified file. The editor supports up to 128 KiB per file and 512 entries per directory. It detects file replacement and external edits during save and preserves the buffer on conflict. A process that ignores the operating system lock can still write between the final check and replacement.
+Open multiple UTF-8 files from **Explorer** and edit them in separate tabs. Buffers remain open when you switch folders or tabs. When you leave the workspace or close the app, you can save or discard each modified file. The editor colors code by file type up to 64 KiB and supports up to 128 KiB per file and 512 entries per directory. It detects file replacement and external edits during save and preserves the buffer on conflict. A process that ignores the operating system lock can still write between the final check and replacement.
 
 **Changes** shows local diffs, open PRs from a GitHub.com origin, and PR diffs. Public repositories are available without signing in. Reading private repositories requires `GH_TOKEN` or `GITHUB_TOKEN` with read access. Open an HTTP(S) address in **Browser** to launch a separate native WebView window. Linux builds require the WebKitGTK 4.1 development packages. Windows requires the WebView2 Runtime.
 

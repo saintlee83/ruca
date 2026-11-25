@@ -27,6 +27,7 @@ cap-tempfile = "4"
 same-file = "1"
 eframe = { version = "0.32.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
 rfd = "0.15"
+egui_extras = { version = "0.32", default-features = false, features = ["syntect"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

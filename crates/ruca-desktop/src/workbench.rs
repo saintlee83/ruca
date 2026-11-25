@@ -20,6 +20,9 @@ use ruca_terminal::agents::installed;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+/// The largest file the editor colors.
+const HIGHLIGHT_LIMIT: usize = 64 * 1024;
+
 struct TabButton<'a> {
     icon: Icon,
     title: &'a str,
@@ -637,6 +640,33 @@ impl Desktop {
         });
         let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
         let rows = ((ui.available_height() - 20.0) / row_height).max(16.0) as usize;
+        // Colors follow the file's extension. Every edit highlights the whole text again.
+        // shortcut: larger files stay plain to keep typing responsive, highlight incrementally to lift the limit.
+        let language = doc
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|_| doc.text.len() <= HIGHLIGHT_LIMIT)
+            .map(str::to_owned);
+        let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+            let mut job = match &language {
+                Some(language) => egui_extras::syntax_highlighting::highlight(
+                    ui.ctx(),
+                    ui.style(),
+                    &egui_extras::syntax_highlighting::CodeTheme::from_style(ui.style()),
+                    text.as_str(),
+                    language,
+                ),
+                None => egui::text::LayoutJob::simple(
+                    text.as_str().to_owned(),
+                    egui::TextStyle::Monospace.resolve(ui.style()),
+                    ui.visuals().text_color(),
+                    wrap_width,
+                ),
+            };
+            job.wrap.max_width = wrap_width;
+            ui.fonts(|fonts| fonts.layout_job(job))
+        };
         egui::ScrollArea::both()
             .id_salt((&self.workspace, &doc.path))
             .auto_shrink([false, false])
@@ -648,7 +678,8 @@ impl Desktop {
                         .frame(false)
                         .margin(Margin::symmetric(12, 8))
                         .desired_width(f32::INFINITY)
-                        .desired_rows(rows),
+                        .desired_rows(rows)
+                        .layouter(&mut layouter),
                 )
                 .labelled_by(title);
             });
