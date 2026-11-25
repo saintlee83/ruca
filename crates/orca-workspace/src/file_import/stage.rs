@@ -178,28 +178,42 @@ pub fn publish_new_directory(
     let mut stage = Stage::new(private_stage.unwrap_or(parent))?;
     stage.folder(Path::new(""))?;
     let rename = stage.publish_source()?;
+    let expected = id(&cap_std::fs::Metadata::from_file(&rename)?);
+    recheck()?;
+    stage.commit(&rename, parent, name)?;
+    // Keep the original object live until the final name has yielded an independent pin.
+    published(parent, name, true, expected)
+}
+
+pub(super) fn published(
+    parent: &Dir,
+    name: &str,
+    directory: bool,
+    expected: Id,
+) -> io::Result<std::fs::File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_fs_ext::OpenOptionsSyncExt;
+        opts.nonblock(true);
+    }
     #[cfg(windows)]
-    let pin = {
+    {
         use cap_std::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{
             FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
             FILE_SHARE_WRITE,
         };
-        let mut options = OpenOptions::new();
-        options
-            .access_mode(FILE_READ_ATTRIBUTES)
-            .follow(FollowSymlinks::No)
+        // The source rename handle with DELETE access is still open.
+        opts.access_mode(FILE_READ_ATTRIBUTES)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
-        let file = stage.dir.open_with(PAYLOAD, &options)?;
-        if id(&file.metadata()?) != id(&cap_std::fs::Metadata::from_file(&rename)?) {
-            return Err(invalid("New directory changed before publication"));
-        }
-        file.into_std()
-    };
-    #[cfg(not(windows))]
-    let pin = rename.try_clone()?;
-    recheck()?;
-    stage.commit(&rename, parent, name)?;
-    Ok(pin)
+    }
+    let file = parent.open_with(name, &opts)?;
+    let m = file.metadata()?;
+    if redirected(&m) || m.is_dir() != directory || id(&m) != expected {
+        return Err(invalid("Published entry identity changed"));
+    }
+    Ok(file.into_std())
 }

@@ -513,31 +513,8 @@ impl Import<'_> {
                         if id(&dest.dir_metadata()?) != dest_id {
                             return Ok(false);
                         }
-                        use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
-                        let mut opts = cap_std::fs::OpenOptions::new();
-                        opts.read(true).follow(FollowSymlinks::No);
-                        #[cfg(unix)]
-                        {
-                            use cap_fs_ext::OpenOptionsSyncExt;
-                            opts.nonblock(true);
-                        }
-                        #[cfg(windows)]
-                        {
-                            use cap_std::fs::OpenOptionsExt;
-                            use windows_sys::Win32::Storage::FileSystem::{
-                                FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
-                                FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-                            };
-                            // The rename handle remains open with DELETE access. Read attributes
-                            // on both files and directories while sharing that existing handle.
-                            opts.access_mode(FILE_READ_ATTRIBUTES)
-                                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-                                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
-                        }
-                        let meta = dest.open_with(&name, &opts)?.metadata()?;
-                        Ok(!redirected(&meta)
-                            && meta.is_dir() == sm.is_dir()
-                            && id(&meta) == staged_id)
+                        stage::published(&dest, &name, sm.is_dir(), staged_id)?;
+                        Ok(true)
                     })();
                     if !result_matches.unwrap_or(false) {
                         return Err(io::Error::other(format!(
