@@ -346,3 +346,98 @@ async fn cancelling_or_dropping_a_paired_read_closes_the_pending_provider_reques
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn selected_issue_summary_and_transitions_keep_site_scope_and_follow_numeric_id() -> Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let service = TcpListener::bind("127.0.0.1:0").await?;
+    let (link, _, task) = host(&temp.path().join("issues"), Some(grant(&service)?)).await?;
+    let mut cli = Peer::open(&link, "runtime").await?;
+    let params = json!({"key":KEY,"siteId":SITE,"strict":true});
+    cli.send(
+        "other",
+        "jira.lookupIssueSummary",
+        json!({"key":KEY,"siteId":"foreign"}),
+    )
+    .await?;
+    assert_eq!(cli.recv().await?["error"]["code"], "permission_denied");
+    assert!(
+        timeout(Duration::from_millis(50), service.accept())
+            .await
+            .is_err()
+    );
+    cli.send("card", "jira.lookupIssueSummary", params.clone())
+        .await?;
+    let socket = provider(
+        &service,
+        "issue/ENG-7?fields=summary%2Cproject%2Cissuetype%2Cstatus%2Ccreated%2Cupdated",
+    )
+    .await?;
+    let value = json!({"id":"77","key":KEY,"fields":{"summary":"Short title","project":{"key":"ENG","name":"Engineering"},"created":"yesterday","updated":"today","status":{"id":"1","name":"Backlog","statusCategory":{"key":"new"}},"extra":"private"}});
+    reply(socket, &value).await?;
+    let card = cli.recv().await?["result"].clone();
+    assert_eq!(card["title"], "Short title");
+    assert_eq!(card["project"]["name"], "Engineering");
+    assert_eq!(card["status"]["categoryKey"], "new");
+    assert!(!card.to_string().contains("private"));
+
+    cli.send("actions", "jira.listTransitions", params.clone())
+        .await?;
+    reply(
+        provider(&service, "issue/ENG-7?fields=key").await?,
+        &json!({"id":"77","key":KEY}),
+    )
+    .await?;
+    let data = json!({"transitions":[{"id":"9","name":"Start","to":{"id":"10","name":"In progress"},"fields":{"resolution":{"required":true,"schema":{"type":"string","ignored":"private"},"allowedValues":[{"name":"Fixed","secret":"private"}]}}}]});
+    reply(
+        provider(&service, "issue/77/transitions?expand=transitions.fields").await?,
+        &data,
+    )
+    .await?;
+    let list = cli.recv().await?["result"].clone();
+    assert_eq!(
+        list[0]["fields"][0],
+        json!({"key":"resolution","name":"resolution","required":true,"schema":{"type":"string"},"allowedValues":[{"name":"Fixed"}]})
+    );
+    assert_eq!(list[0]["to"]["id"], "10");
+    assert!(!list.to_string().contains("private"));
+    cli.send("fallback", "jira.listTransitions", params.clone())
+        .await?;
+    reply(
+        provider(&service, "issue/ENG-7?fields=key").await?,
+        &json!({"id":"77","key":KEY}),
+    )
+    .await?;
+    provider(&service, "issue/77/transitions?expand=transitions.fields")
+        .await?
+        .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .await?;
+    reply(
+        provider(&service, "issue/77/transitions").await?,
+        &json!({"transitions":[]}),
+    )
+    .await?;
+    assert_eq!(cli.recv().await?["result"], json!([]));
+
+    cli.send("moved", "jira.listTransitions", params.clone())
+        .await?;
+    reply(
+        provider(&service, "issue/ENG-7?fields=key").await?,
+        &json!({"id":"77","key":"ELSE-1"}),
+    )
+    .await?;
+    assert_eq!(cli.recv().await?["error"]["code"], "permission_denied");
+    cli.send("missing", "jira.lookupIssueSummary", params)
+        .await?;
+    provider(
+        &service,
+        "issue/ENG-7?fields=summary%2Cproject%2Cissuetype%2Cstatus%2Ccreated%2Cupdated",
+    )
+    .await?
+    .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    .await?;
+    assert_eq!(cli.recv().await?["error"]["code"], "not-found");
+    task.abort();
+    Ok(())
+}

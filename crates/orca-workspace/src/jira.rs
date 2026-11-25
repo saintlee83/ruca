@@ -642,6 +642,7 @@ impl Jira {
 
 mod attachments;
 mod lookup;
+pub use lookup::ISSUE_SUMMARY_FIELDS;
 
 #[cfg(test)]
 mod tests;

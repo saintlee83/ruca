@@ -961,6 +961,8 @@ All runtime pairings for this host share this allowlist. The default grants no J
 
 Each encrypted reply has the original request ID and an ordered `chunk` or `end` event. The CLI writes the events as JSON lines, with the same REST issue object or comment page and UTF-16 boundaries as local `ruca jira --stream`. Treat the text as incomplete until `end` arrives. This interface returns the Ruca CLI payload. Upstream renderer-specific issue models and attachment media references require additional mapping.
 
+The same approved keys support `ruca-remote jira-issue summary --site https://example.atlassian.net --key ENG-123` and `jira-issue transitions` with the same arguments. Both accept a named SSH environment. A summary includes the issue title, project, type, status and timestamps. The site hostname is the display name when using environment credentials. Available transitions include the destination status, required fields and allowed values when supplied by Jira. The host verifies the current issue key before requesting transitions by numeric ID.
+
 Closing the connection, including stopping the remote CLI, cancels the active Jira fetch. A runtime using a persistent connection may send `ruca.jira.cancelStream` with its own active `requestId`. Its acknowledgement is `{"cancelled":true}` and it does not mark partial data complete. Each connection can have one Jira stream, with four concurrent across the host. Each provider response is bounded to 8 MiB.
 
 ### File change subscriptions

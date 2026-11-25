@@ -12,6 +12,8 @@ use tokio::{
     task::JoinHandle,
 };
 
+mod issue_reads;
+
 const UNAVAILABLE: Fault = (
     "jira_unavailable",
     "Could not read the approved Jira resource",
@@ -76,7 +78,38 @@ struct Selection {
     max_results: Option<u32>,
 }
 
+impl Grant {
+    fn issue(&self, key: &str, site: Option<&str>) -> Result<(String, &Request), Fault> {
+        if site.is_some_and(|s| s != self.site && Some(s) != self.cloud.as_deref()) {
+            return Err(DENIED);
+        }
+        let key = key.trim().to_ascii_uppercase();
+        let request = self.issues.get(&key).ok_or(DENIED)?;
+        Ok((key, request))
+    }
+}
+
+fn pin_resource(request: &mut Request, issue: &Value, subresource: &str) -> Result<(), Fault> {
+    let id = issue["id"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 40 && s.bytes().all(|c| c.is_ascii_digit()))
+        .ok_or(UNAVAILABLE)?;
+    // Jira may redirect a historical key to a moved issue. Follow up by verified numeric identity.
+    request
+        .url_mut()
+        .path_segments_mut()
+        .map_err(|_| UNAVAILABLE)?
+        .pop()
+        .push(id)
+        .push(subresource);
+    Ok(())
+}
+
 async fn get(client: &Client, request: Request) -> Result<Value, Fault> {
+    get_status(client, request).await?.map_err(|_| UNAVAILABLE)
+}
+
+async fn get_status(client: &Client, request: Request) -> Result<Result<Value, u16>, Fault> {
     const MAX: usize = 8 * 1024 * 1024;
     let authorization = request
         .headers()
@@ -93,9 +126,10 @@ async fn get(client: &Client, request: Request) -> Result<Value, Fault> {
         .filter(|s| !s.is_empty())
         .ok_or(UNAVAILABLE)?;
     let mut response = client.execute(request).await.map_err(|_| UNAVAILABLE)?;
-    if response.status().as_u16() != 200
-        || response.content_length().is_some_and(|n| n > MAX as u64)
-    {
+    if response.status().as_u16() != 200 {
+        return Ok(Err(response.status().as_u16()));
+    }
+    if response.content_length().is_some_and(|n| n > MAX as u64) {
         return Err(UNAVAILABLE);
     }
     let mut data = Vec::new();
@@ -110,7 +144,7 @@ async fn get(client: &Client, request: Request) -> Result<Value, Fault> {
     if contains_secret(&value, token, &authorization) {
         return Err(UNAVAILABLE);
     }
-    Ok(value)
+    Ok(Ok(value))
 }
 
 fn contains_secret(value: &Value, token: &str, encoded: &str) -> bool {
@@ -152,15 +186,7 @@ impl Stream {
         comments: bool,
     ) -> Result<(), Fault> {
         let p: Selection = serde_json::from_value(params).map_err(|_| INVALID)?;
-        // strict=false never authorizes fallback to another tenant.
-        if p.site_id
-            .as_ref()
-            .is_some_and(|s| s != &grant.site && Some(s) != grant.cloud.as_ref())
-        {
-            return Err(DENIED);
-        }
-        let key = p.key.to_ascii_uppercase();
-        let template = grant.issues.get(&key).ok_or(DENIED)?;
+        let (key, template) = grant.issue(&p.key, p.site_id.as_deref())?;
         let mut issue = template.try_clone().ok_or(UNAVAILABLE)?;
         if !comments && (p.start_at.is_some() || p.max_results.is_some())
             || p.max_results.is_some_and(|n| !(1..=100).contains(&n))
@@ -196,20 +222,7 @@ impl Stream {
                     return Err(DENIED);
                 }
                 if let Some(mut request) = page {
-                    let id = value["id"]
-                        .as_str()
-                        .filter(|s| {
-                            !s.is_empty() && s.len() <= 40 && s.bytes().all(|c| c.is_ascii_digit())
-                        })
-                        .ok_or(UNAVAILABLE)?;
-                    // A historical issue key can resolve to a moved issue. Pin comments to the verified numeric identity.
-                    request
-                        .url_mut()
-                        .path_segments_mut()
-                        .map_err(|_| UNAVAILABLE)?
-                        .pop()
-                        .push(id)
-                        .push("comment");
+                    pin_resource(&mut request, &value, "comment")?;
                     request
                         .url_mut()
                         .query_pairs_mut()

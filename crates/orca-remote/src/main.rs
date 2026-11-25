@@ -260,6 +260,15 @@ enum Action {
         #[arg(long, value_parser=clap::value_parser!(u16).range(1..))]
         batches: Option<u16>,
     },
+    /// Read the approved issue's summary, or available transitions and their required fields.
+    JiraIssue {
+        #[arg(value_enum)]
+        resource: orca_remote::JiraIssueRead,
+        #[arg(long)]
+        site: String,
+        #[arg(long)]
+        key: String,
+    },
     /// Stream one approved Jira issue or comment page as chunk/end JSON lines.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     JiraStream {
@@ -2393,6 +2402,11 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::LinearTestConnection(workspace)
         }
         Action::LinearViews(q) => RuntimeRequest::LinearViews(q),
+        Action::JiraIssue {
+            resource,
+            site,
+            key,
+        } => RuntimeRequest::JiraIssue(resource, site, key),
         Action::LinearIssues(q) => RuntimeRequest::LinearIssues(q),
         Action::LinearProjects(q) => RuntimeRequest::LinearProjects(q),
         Action::LinearTeams {

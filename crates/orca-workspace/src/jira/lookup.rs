@@ -1,6 +1,8 @@
 //! Single-tenant favourite JQL filters, directory search, issue summaries and Jira Software board columns.
 use super::{Jira, Value, id, invalid, io, json, key, project};
 use std::collections::HashSet;
+pub const ISSUE_SUMMARY_FIELDS: &str = "summary,project,issuetype,status,created,updated";
+
 impl Jira {
     pub fn test_connection(&self) -> io::Result<Value> {
         let v = self.get("myself", &[])?;
@@ -17,10 +19,7 @@ impl Jira {
         let key = key(issue)?;
         let result = self.get(
             &format!("issue/{key}"),
-            &[(
-                "fields",
-                "summary,project,issuetype,status,created,updated".into(),
-            )],
+            &[("fields", ISSUE_SUMMARY_FIELDS.into())],
         )?;
         if result["key"] != key || !result["fields"]["summary"].is_string() {
             return Err(invalid("Jira did not return the selected issue summary"));

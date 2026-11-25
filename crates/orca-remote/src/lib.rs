@@ -228,8 +228,15 @@ pub struct HostedReviewEligibility {
     )]
     pub linked_azure_devops_pr: Option<u64>,
 }
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum JiraIssueRead {
+    Summary,
+    Transitions,
+}
+
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
+    JiraIssue(JiraIssueRead, String, String),
     LinearStatus,
     LinearSelectWorkspace(String),
     LinearTestConnection(Option<String>),
@@ -1123,6 +1130,7 @@ impl RuntimeRequest {
             Self::LinearViews(_)
                 | Self::LinearTeams(..)
                 | Self::LinearProjects(_)
+                | Self::JiraIssue(..)
                 | Self::LinearIssues(_)
                 | Self::LinearTestConnection(_)
         ) {
@@ -1153,6 +1161,13 @@ impl RuntimeRequest {
             Self::LinearViews(q) => q.rpc(),
             Self::LinearTeams(q, workspace, agent) => q.rpc(workspace, agent),
             Self::LinearProjects(q) => q.rpc(),
+            Self::JiraIssue(resource, site, key) => (
+                match resource {
+                    JiraIssueRead::Summary => "jira.lookupIssueSummary",
+                    JiraIssueRead::Transitions => "jira.listTransitions",
+                },
+                Some(serde_json::json!({"key":key,"siteId":site,"strict":true})),
+            ),
             Self::LinearIssues(q) => q.rpc(),
             Self::LinearSelectWorkspace(id) => (
                 "linear.selectWorkspace",
