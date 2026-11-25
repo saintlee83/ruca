@@ -92,7 +92,7 @@ pub struct CurrentIssue {
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_id: Option<String>,
     #[arg(long)]
