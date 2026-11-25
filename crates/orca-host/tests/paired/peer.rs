@@ -1,4 +1,5 @@
 use super::*;
+use anyhow::Context;
 use futures_util::{SinkExt, StreamExt};
 use orca_transport::{
     offer::ParsedOffer,
@@ -35,11 +36,26 @@ impl Peer {
         })
     }
     pub(super) async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        let id = uuid::Uuid::new_v4().to_string();
-        self.send(&id, method, params).await?;
-        let reply = self.recv().await?;
-        assert_eq!(reply["id"], id);
-        Ok(reply)
+        // Durable file and checkout operations wait for disk synchronization before replying.
+        // Their ordinary one-shot CLI requests have a 15-second send-to-reply deadline.
+        let seconds = match method {
+            "files.delete" | "worktree.archive" | "worktree.restore" => 15,
+            _ => 4,
+        };
+        tokio::time::timeout(Duration::from_secs(seconds), async {
+            let id = uuid::Uuid::new_v4().to_string();
+            self.send(&id, method, params).await?;
+            loop {
+                let reply = self.next_frame().await?;
+                if reply["_keepalive"] == true {
+                    continue;
+                }
+                assert_eq!(reply["id"], id);
+                return Ok(reply);
+            }
+        })
+        .await
+        .with_context(|| format!("Timed out waiting for {method} after {seconds}s"))?
     }
     pub(super) async fn send(&mut self, id: &str, method: &str, params: Value) -> Result<()> {
         let p = orca_transport::catalog::rpc_request(id, method, &self.token, Some(params));
@@ -49,9 +65,14 @@ impl Peer {
         Ok(())
     }
     pub(super) async fn recv(&mut self) -> Result<Value> {
-        let frame = tokio::time::timeout(Duration::from_secs(4), self.socket.next())
-            .await?
-            .unwrap()?;
+        tokio::time::timeout(Duration::from_secs(4), self.next_frame()).await?
+    }
+    async fn next_frame(&mut self) -> Result<Value> {
+        let frame = self
+            .socket
+            .next()
+            .await
+            .context("Paired host closed the test connection")??;
         Ok(serde_json::from_str(
             &self.channel.open_text(frame.to_text()?)?,
         )?)
