@@ -1,6 +1,7 @@
 //! Project-bound GitLab work item cards and details.
 mod details;
 mod resolution;
+mod reviewers;
 use super::{GitLab, Method, Resource, ReviewStackApi, Value, json};
 use crate::{Project, Store, invalid};
 pub use details::Options;
@@ -54,6 +55,28 @@ fn string(v: &Value, max: usize) -> io::Result<&str> {
         .ok_or_else(|| invalid("Invalid GitLab work-item metadata"))
 }
 impl GitLab {
+    fn checked_mr(
+        &self,
+        project: u64,
+        iid: u64,
+        guard: &impl Fn() -> io::Result<()>,
+    ) -> io::Result<Value> {
+        guard()?;
+        if self.project_id()? != project {
+            return Err(invalid("Selected GitLab project changed"));
+        }
+        guard()?;
+        let mr = self.object(Method::GET, &["merge_requests", &iid.to_string()], None)?;
+        self.card(&mr, project, Resource::MergeRequest, iid)?;
+        let sha = mr["sha"]
+            .as_str()
+            .filter(|v| crate::github::checks::valid_check_head(v))
+            .ok_or_else(|| invalid("Cannot verify the GitLab merge request head"))?;
+        if !mr["diff_refs"]["head_sha"].is_null() && mr["diff_refs"]["head_sha"] != sha {
+            return Err(invalid("GitLab merge request head changed"));
+        }
+        Ok(mr)
+    }
     pub fn matches_item_project(&self, host: &str, path: &str) -> bool {
         crate::api::https_authority(host).is_ok_and(|v| v.origin() == self.instance.origin())
             && path.eq_ignore_ascii_case(&self.project)

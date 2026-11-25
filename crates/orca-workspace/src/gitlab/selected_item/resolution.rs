@@ -105,21 +105,11 @@ impl GitLab {
         let number = iid.to_string();
         let thread = ["merge_requests", &number, "discussions", discussion];
         let selected = || {
-            guard()?;
-            if self.project_id()? != project {
-                return Err(invalid("Selected GitLab project changed"));
-            }
-            guard()?;
-            let mr = self.object(Method::GET, &["merge_requests", &number], None)?;
-            self.card(&mr, project, Resource::MergeRequest, iid)?;
-            let sha = mr["sha"]
-                .as_str()
-                .filter(|s| crate::github::checks::valid_check_head(s))
-                .ok_or_else(|| invalid("Cannot verify the GitLab merge request head"))?;
-            if !mr["diff_refs"]["head_sha"].is_null() && mr["diff_refs"]["head_sha"] != sha {
-                return Err(invalid("GitLab merge request head changed"));
-            }
-            Ok((mr["id"].as_u64().unwrap(), sha.to_owned()))
+            let mr = self.checked_mr(project, iid, &guard)?;
+            Ok::<_, io::Error>((
+                mr["id"].as_u64().unwrap(),
+                mr["sha"].as_str().unwrap().to_owned(),
+            ))
         };
         let expected = selected()?;
         let read = || {

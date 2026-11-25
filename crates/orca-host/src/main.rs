@@ -285,6 +285,9 @@ struct Args {
     /// Allow runtime clients to resolve and reopen merge request discussions on this GitLab project.
     #[arg(long, value_name = "PROJECT")]
     resolve_gitlab_discussions: Vec<PathBuf>,
+    /// Allow desktop peers to replace or clear the reviewers of merge requests in this project.
+    #[arg(long, value_name = "PROJECT")]
+    update_gitlab_mr_reviewers: Vec<PathBuf>,
     /// Share the label names of a selected GitLab project.
     #[arg(long, value_name = "PROJECT")]
     share_gitlab_labels: Vec<PathBuf>,
@@ -570,6 +573,7 @@ struct Host {
     gitlab_items: repo_settings::gitlab_items::Projects,
     gitlab_item_details: repo_settings::gitlab_items::Projects,
     gitlab_discussions: repo_settings::gitlab_items::Projects,
+    gitlab_reviewers: repo_settings::gitlab_items::Projects,
     gitlab_labels: repo_settings::gitlab_items::Projects,
     gitlab_assignable_users: repo_settings::gitlab_items::Projects,
     github_checks: repo_settings::github::CheckGrants,
@@ -1475,6 +1479,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         )
                     };
                     return grant.options(&worker.store, &params, opts);
+                }
+                if method == "gitlab.updateMRReviewers" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .gitlab_reviewers
+                        .update_reviewers(&worker.store, &params);
                 }
                 if method == "gitlab.resolveMRDiscussion" {
                     if caller.is_some() {
@@ -2415,6 +2427,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if result["deviceScope"] == "runtime" {
                         for (g, name) in [
                             (&worker.gitlab_labels, "gitlab.listLabels.v1"),
+                            (&worker.gitlab_reviewers, "gitlab.updateMRReviewers.v1"),
                             (
                                 &worker.gitlab_assignable_users,
                                 "gitlab.listAssignableUsers.v1",
@@ -3053,6 +3066,13 @@ async fn serve_host(
         4,
     )
     .await?;
+    let gitlab_reviewers = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.update_gitlab_mr_reviewers,
+        credentials,
+        1,
+    )
+    .await?;
     let gitlab_discussions = repo_settings::gitlab_items::Projects::open(
         &store,
         &args.resolve_gitlab_discussions,
@@ -3264,6 +3284,7 @@ async fn serve_host(
         gitlab_items,
         gitlab_item_details,
         gitlab_discussions,
+        gitlab_reviewers,
         gitlab_labels,
         gitlab_assignable_users,
         github_field_options,

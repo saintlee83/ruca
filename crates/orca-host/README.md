@@ -1501,3 +1501,12 @@ GitLab 편집기의 선택 목록은 목적별로 승인합니다.
 | `--share-gitlab-assignable-users PROJECT` | `gitlab-list-assignable-users --repo PROJECT` | 직접·상속 멤버의 ID·사용자명·표시명·아바타·상태 |
 
 두 명령 모두 데스크톱 페어링과 SSH 환경에서 사용할 수 있습니다. 호스트는 동일한 계정·origin·프로젝트 ID를 확인하고, 페이지 전부를 확인한 결과만 반환합니다. 원본 RPC와 같이 공급자 조회 실패나 미완료 페이지의 결과는 빈 배열입니다. 한 조회에서 최대 1,000개와 원본 JSON 4 MiB를 처리합니다. 소유자는 `ruca gitlab --worktree PROJECT labels --picker` 및 `ruca gitlab --worktree PROJECT assignable-users --inherited`로 이 목록을 확인할 수 있습니다.
+
+GitLab MR의 리뷰어를 바꾸려면 호스트에서 `--update-gitlab-mr-reviewers PROJECT`를 승인합니다. 직접 연결과 SSH 환경에 같은 명령을 사용합니다.
+
+```sh
+ruca-remote --environment my-ssh gitlab-update-mr-reviewers --repo PROJECT --iid 12 --reviewer 31 --reviewer 44
+ruca-remote --environment my-ssh gitlab-update-mr-reviewers --repo PROJECT --iid 12 --clear
+```
+
+이 작업은 리뷰어 목록 전체를 교체합니다. 승인된 계정과 숫자 프로젝트 ID에서 MR의 HEAD와 현재 목록을 읽고, 새로 추가하는 ID가 해당 프로젝트의 직접·상속 멤버인지 확인합니다. 같은 목록은 다시 제출하지 않습니다. 쓰기 응답이 끊기면 변경이 반영됐는지 새로 읽습니다. 성공 응답에는 확인한 리뷰어의 표시 필드만 들어갑니다. 현재 리뷰어 및 MR 상태가 사전 확인 도중 달라지면 새 목록을 불러와야 합니다. GitLab의 리뷰어 지정 API에는 원자적인 HEAD·리뷰어 조건부 갱신이 없습니다. 소유자는 같은 확인 절차를 `ruca gitlab --worktree PROJECT mr reviewers 12 --reviewer 31` 또는 `--clear`로 사용할 수 있습니다. [GitLab merge requests API](https://docs.gitlab.com/api/merge_requests/#update-mr)

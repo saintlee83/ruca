@@ -962,6 +962,21 @@ enum Action {
         #[arg(long)]
         repo: String,
     },
+    /// Replace or clear one approved merge request's reviewers.
+    GitlabUpdateMrReviewers {
+        #[arg(long)]
+        repo: String,
+        #[arg(long, requires = "path")]
+        host: Option<String>,
+        #[arg(long, requires = "host")]
+        path: Option<String>,
+        #[arg(long,value_parser=clap::value_parser!(u64).range(1..=9_007_199_254_740_991))]
+        iid: u64,
+        #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
+        reviewer: Vec<u64>,
+        #[arg(long)]
+        clear: bool,
+    },
     /// Resolve or reopen a discussion on one approved GitLab merge request.
     GitlabResolveMrDiscussion {
         #[arg(long)]
@@ -2508,6 +2523,21 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::GitlabListAssignableUsers { repo } => {
             RuntimeRequest::GitlabListAssignableUsers(repo)
         }
+        Action::GitlabUpdateMrReviewers {
+            repo,
+            host,
+            path,
+            iid,
+            reviewer,
+            ..
+        } => RuntimeRequest::GitlabUpdateMrReviewers {
+            repo,
+            reference: host
+                .zip(path)
+                .map(|(host, path)| serde_json::json!({"host":host,"path":path})),
+            iid,
+            reviewer_ids: reviewer,
+        },
         Action::GitlabResolveMrDiscussion {
             repo,
             host,

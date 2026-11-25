@@ -44,6 +44,14 @@ struct ProjectRef {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Reviewers {
+    repo: String,
+    iid: u64,
+    reviewer_ids: Vec<u64>,
+    project_ref: Option<ProjectRef>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Resolution {
     repo: String,
     iid: u64,
@@ -122,6 +130,51 @@ impl Projects {
         }
         // Both original pickers return [] on an inaccessible or incomplete provider result.
         Ok(result.unwrap_or_else(|_| Value::Array(vec![])))
+    }
+    pub fn update_reviewers(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+        if !self.enabled() {
+            return Err(DENIED);
+        }
+        let p: Reviewers = serde_json::from_value(params.clone()).map_err(|_| INVALID)?;
+        if p.repo.is_empty()
+            || p.iid == 0
+            || p.iid > 9_007_199_254_740_991
+            || p.reviewer_ids.len() > 100
+        {
+            return Err(INVALID);
+        }
+        let g = self.projects.select(store, params)?;
+        let (bound, id, slots) = self.bindings.get(&g.project.path).ok_or(DENIED)?;
+        if p.project_ref
+            .as_ref()
+            .is_some_and(|v| !bound.matches(&v.host, &v.path))
+        {
+            return Err(DENIED);
+        }
+        let guard = || {
+            if bound.same(&local(g, store)?) {
+                Ok(())
+            } else {
+                Err(DENIED)
+            }
+        };
+        guard()?;
+        let _slot = slots.try_acquire().map_err(|_| {
+            (
+                "gitlab_busy",
+                "A GitLab reviewer update is in progress for this project",
+            )
+        })?;
+        let result = bound.update_reviewers(*id, p.iid, &p.reviewer_ids, || {
+            guard().map_err(|_| std::io::Error::other("GitLab sharing changed"))
+        });
+        guard()?;
+        Ok(match result {
+            Ok(users) => serde_json::json!({"ok":true,"reviewers":users}),
+            Err(_) => {
+                serde_json::json!({"ok":false,"error":"Could not confirm the selected merge request's reviewers. Refresh before retrying."})
+            }
+        })
     }
     pub fn resolve(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
         if !self.enabled() {

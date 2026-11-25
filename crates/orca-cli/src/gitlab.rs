@@ -496,17 +496,9 @@ impl Gitlab {
                 edit.ready_for_review = ready_for_review;
                 ("mergeRequest", api.edit(mr, &iid, &edit)?)
             }
-            Action::Mr(Mr::Reviewers { iid, reviewer, .. }) => (
-                "mergeRequest",
-                api.edit(
-                    mr,
-                    &iid,
-                    &Edit {
-                        reviewers: Some(reviewer),
-                        ..Default::default()
-                    },
-                )?,
-            ),
+            Action::Mr(Mr::Reviewers { iid, reviewer, .. }) => {
+                ("mergeRequest", api.owner_update_reviewers(&iid, &reviewer)?)
+            }
             Action::Issue(Issue::Attach { iid, file }) => {
                 ("attachment", api.attach_to_issue(&iid, &file)?)
             }

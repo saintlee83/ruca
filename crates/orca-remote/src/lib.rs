@@ -613,6 +613,12 @@ pub enum RuntimeRequest {
     },
     GitlabListLabels(String),
     GitlabListAssignableUsers(String),
+    GitlabUpdateMrReviewers {
+        repo: String,
+        reference: Option<Value>,
+        iid: u64,
+        reviewer_ids: Vec<u64>,
+    },
     GitlabResolveMrDiscussion {
         repo: String,
         reference: Option<Value>,
@@ -1163,6 +1169,7 @@ impl RuntimeRequest {
                 | Self::HostedReviewCreate { .. }
                 | Self::GitlabListLabels(..)
                 | Self::GitlabListAssignableUsers(..)
+                | Self::GitlabUpdateMrReviewers { .. }
                 | Self::GitlabResolveMrDiscussion { .. }
                 | Self::GitlabWorkItemDetails { .. }
                 | Self::GitlabWorkItemByPath { .. }
@@ -1754,6 +1761,17 @@ impl RuntimeRequest {
             Self::GitlabListAssignableUsers(repo) => (
                 "gitlab.listAssignableUsers",
                 Some(serde_json::json!({"repo":repo})),
+            ),
+            Self::GitlabUpdateMrReviewers {
+                repo,
+                reference,
+                iid,
+                reviewer_ids,
+            } => (
+                "gitlab.updateMRReviewers",
+                Some(
+                    serde_json::json!({"repo":repo,"projectRef":reference,"iid":iid,"reviewerIds":reviewer_ids}),
+                ),
             ),
             Self::GitlabResolveMrDiscussion {
                 repo,
