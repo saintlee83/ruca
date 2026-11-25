@@ -4,7 +4,7 @@
 
 ## 프로젝트와 워크트리
 
-`ruca repo create`는 새 디렉터리에 Git 저장소와 첫 커밋을 만듭니다. Git 작성자 이름과 이메일이 필요합니다. `--kind folder`는 일반 폴더를 만들며, `ruca repo clone`은 HTTPS·SSH URL 또는 로컬 체크아웃을 받아 새 프로젝트로 등록합니다. 기존 대상을 덮어쓰지 않습니다.
+`ruca repo create`는 새 디렉터리에 Git 저장소와 첫 커밋을 만듭니다. Git 작성자 이름과 이메일이 필요합니다. `--kind folder`는 일반 폴더를 만들며, `ruca repo clone`은 HTTPS·SSH URL 또는 로컬 체크아웃을 받아 새 프로젝트로 등록합니다. 같은 원본을 이미 등록한 복제 경로에 다시 지정하면 체크아웃·작업 파일·프로젝트 설정을 유지합니다. 로컬 원본은 절대 경로, 네트워크 원본은 저장한 URL과 대조합니다. 여러 origin 주소, 다른 저장소, 미등록 대상은 덮어쓰지 않습니다.
 
 `ruca repo default-create-parent`로 새 프로젝트의 상위 경로를 확인합니다. 기본값은 현재 호스트 사용자 홈의 `ruca/projects`입니다. `--set /absolute/path`로 프로필별 경로를 저장하고 `--reset`으로 기본값을 복원합니다. `ruca repo create --name demo`는 그 아래에 프로젝트를 생성합니다. 페어링하거나 SSH로 접속한 클라이언트는 `ruca-remote default-create-parent`로 호스트에 설정된 경로를 읽을 수 있습니다.
 

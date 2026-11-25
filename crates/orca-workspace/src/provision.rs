@@ -1,5 +1,7 @@
+mod saved_clone;
 use crate::{Project, ProjectKind, Store, canonical_path, directory, git, invalid, project_index};
 use std::{
+    ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -46,6 +48,14 @@ impl Store {
 
     /// Resolve the parent only. A dangling symlink at the destination still owns that name.
     pub fn new_project_target(&self, path: &Path) -> io::Result<PathBuf> {
+        self.plan_project_target(path, None).map(|(path, _)| path)
+    }
+
+    fn plan_project_target(
+        &self,
+        path: &Path,
+        source: Option<&OsStr>,
+    ) -> io::Result<(PathBuf, Option<Project>)> {
         let absolute = std::path::absolute(path)?;
         let parent = directory(
             absolute
@@ -60,16 +70,23 @@ impl Store {
         if target
             .components()
             .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
-            || self.list()?.iter().any(|p| p.path == target)
         {
-            return Err(invalid("Destination is reserved or already registered"));
+            return Err(invalid("Destination is reserved"));
+        }
+        // Hold registration steady while probing a previously completed clone. Do not hold it during network I/O.
+        let lock = source.map(|_| self.catalog_lock()).transpose()?;
+        if let Some(guard) = &lock {
+            guard.lock_shared()?;
+        }
+        if let Some(saved) = self.list()?.iter().find(|p| p.path == target) {
+            return Ok((target, Some(saved_clone::verify(saved, source)?)));
         }
         match fs::symlink_metadata(&target) {
             Ok(_) => Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "Destination already exists",
             )),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(target),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((target, None)),
             Err(e) => Err(e),
         }
     }
@@ -80,40 +97,16 @@ impl Store {
         kind: ProjectKind,
         source: Option<&str>,
     ) -> io::Result<Project> {
-        let target = self.new_project_target(target)?;
+        let source = source.map(|s| clone_source(s, kind)).transpose()?;
+        let (target, saved) = self.plan_project_target(target, source.as_deref())?;
+        if let Some(project) = saved {
+            return Ok(project);
+        }
         let parent = target.parent().expect("validated project parent");
         let temp = tempfile::Builder::new()
             .prefix(".ruca-project-")
             .tempdir_in(parent)?;
-        if let Some(source) = source {
-            if kind != ProjectKind::Git
-                || source.is_empty()
-                || source.starts_with('-')
-                || source.chars().any(char::is_control)
-            {
-                return Err(invalid("Expected a Git repository URL or checkout path"));
-            }
-            let local = Path::new(source);
-            let source = if local.exists() {
-                canonical_path(local)?.into_os_string()
-            } else if source.starts_with("https://")
-                || source.starts_with("ssh://")
-                || !source.contains("://")
-                    && source.split_once(':').is_some_and(|(host, path)| {
-                        !host.is_empty()
-                            && host
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b".@-_".contains(&b))
-                            && !path.is_empty()
-                            && !path.starts_with(':')
-                    })
-            {
-                source.into()
-            } else {
-                return Err(invalid(
-                    "Expected an existing local path or an HTTPS or SSH Git remote",
-                ));
-            };
+        if let Some(source) = &source {
             git::checked(
                 git::git(parent)
                     .env("GIT_ALLOW_PROTOCOL", "https:ssh:file")
@@ -133,16 +126,16 @@ impl Store {
         }
         // Publish a complete checkout without replacing a destination created by a racing process.
         let mut published = false;
-        self.change_catalog(|catalog| {
-            if catalog.projects.iter().any(|p| p.path == target) {
-                return Err(invalid("Destination is already registered"));
+        self.change_catalog_if(|catalog| {
+            if let Some(saved) = catalog.projects.iter().find(|p| p.path == target) {
+                return Ok((saved_clone::verify(saved, source.as_deref())?,false));
             }
             let project = Project::local(target.clone(), kind)?;
             publish(temp.path(), &target)?;
             let _ = temp.keep();
             published = true;
             catalog.register(project.clone())?;
-            Ok(project)
+            Ok((project,true))
         })
         .map_err(|e| {
             io::Error::new(
@@ -163,6 +156,37 @@ impl Store {
             Ok(projects[i].clone())
         })
     }
+}
+
+fn clone_source(source: &str, kind: ProjectKind) -> io::Result<OsString> {
+    if kind != ProjectKind::Git
+        || source.is_empty()
+        || source.starts_with('-')
+        || source.chars().any(char::is_control)
+    {
+        return Err(invalid("Expected a Git repository URL or checkout path"));
+    }
+    let local = Path::new(source);
+    Ok(if local.exists() {
+        canonical_path(local)?.into_os_string()
+    } else if source.starts_with("https://")
+        || source.starts_with("ssh://")
+        || !source.contains("://")
+            && source.split_once(':').is_some_and(|(host, path)| {
+                !host.is_empty()
+                    && host
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b".@-_".contains(&b))
+                    && !path.is_empty()
+                    && !path.starts_with(':')
+            })
+    {
+        source.into()
+    } else {
+        return Err(invalid(
+            "Expected an existing local path or an HTTPS or SSH Git remote",
+        ));
+    })
 }
 
 #[cfg(any(

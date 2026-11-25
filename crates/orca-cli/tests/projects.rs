@@ -30,6 +30,45 @@ fn ok(root: &Path, args: &[&str]) -> Value {
     serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
 }
 #[test]
+fn cloning_again_reuses_only_the_completed_registered_origin() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    let args = ["repo", "clone", "--url", "upstream", "--path", "local"];
+    ok(root, &["repo", "create", "--path", "upstream"]);
+    let first = ok(root, &args);
+    fs::write(root.join("local/unsaved"), [0, 255, 42]).unwrap();
+    assert_eq!(ok(root, &args), first);
+    let git = |path: &str, args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(root.join(path))
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    git(
+        "local",
+        &["config", "--add", "remote.origin.url", "second-origin"],
+    );
+    assert!(!run(root, &args).status.success());
+    assert_eq!(fs::read(root.join("local/unsaved")).unwrap(), [0, 255, 42]);
+    git(
+        "local",
+        &["config", "--replace-all", "remote.origin.url", "elsewhere"],
+    );
+    assert!(!run(root, &args).status.success());
+    fs::create_dir(root.join("empty")).unwrap();
+    git("empty", &["init", "-q", "-b", "trunk"]);
+    let empty = ["repo", "clone", "--url", "empty", "--path", "empty-copy"];
+    assert_eq!(ok(root, &empty), ok(root, &empty));
+    git("empty-copy", &["config", "--unset", "branch.trunk.merge"]);
+    assert!(!run(root, &empty).status.success());
+}
+
+#[test]
 fn create_clone_and_group_operations_use_the_shared_catalog() {
     let t = tempfile::tempdir().unwrap();
     let r = t.path();
