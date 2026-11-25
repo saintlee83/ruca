@@ -5,46 +5,49 @@ use orca_workspace::{
 };
 use std::{io, path::PathBuf};
 
+#[derive(clap::Args)]
+pub struct SetAccount {
+    service: Service,
+    name: String,
+    #[arg(
+        long,
+        required_unless_present = "github_login",
+        conflicts_with = "github_login"
+    )]
+    token_env: Option<String>,
+    /// Use this exact login from GitHub CLI's credential store for an explicit project.
+    #[arg(long, requires = "gh")]
+    github_login: Option<String>,
+    /// Absolute path of the installed GitHub CLI whose executable is approved.
+    #[arg(long, requires = "github_login")]
+    gh: Option<PathBuf>,
+    /// Bind GitHub checks to this HTTPS instance (host or host:port).
+    #[arg(long)]
+    github_host: Option<String>,
+    /// Exact HTTPS storage host allowed to serve signed Enterprise Actions logs.
+    #[arg(long)]
+    github_log_host: Option<String>,
+    /// Bind this GitLab token to an HTTPS host (optionally host:port).
+    #[arg(long)]
+    gitlab_host: Option<String>,
+    #[arg(long)]
+    site_env: Option<String>,
+    #[arg(long)]
+    email_env: Option<String>,
+    #[arg(long)]
+    cloud_id_env: Option<String>,
+    /// Jira Server/Data Center HTTPS base URL for this personal access token, including the context path.
+    #[arg(long)]
+    jira_server: Option<String>,
+    /// Use an Azure DevOps OAuth bearer token instead of a PAT.
+    #[arg(long)]
+    azure_bearer: bool,
+}
+
 #[derive(Subcommand)]
 pub enum Action {
     /// Save or replace the names of the variables holding this account's credentials.
-    Set {
-        service: Service,
-        name: String,
-        #[arg(
-            long,
-            required_unless_present = "github_login",
-            conflicts_with = "github_login"
-        )]
-        token_env: Option<String>,
-        /// Use this exact login from GitHub CLI's credential store for an explicit project.
-        #[arg(long, requires = "gh")]
-        github_login: Option<String>,
-        /// Absolute path of the installed GitHub CLI whose executable is approved.
-        #[arg(long, requires = "github_login")]
-        gh: Option<PathBuf>,
-        /// Bind GitHub checks to this HTTPS instance (host or host:port).
-        #[arg(long)]
-        github_host: Option<String>,
-        /// Exact HTTPS storage host allowed to serve signed Enterprise Actions logs.
-        #[arg(long)]
-        github_log_host: Option<String>,
-        /// Bind this GitLab token to an HTTPS host (optionally host:port).
-        #[arg(long)]
-        gitlab_host: Option<String>,
-        #[arg(long)]
-        site_env: Option<String>,
-        #[arg(long)]
-        email_env: Option<String>,
-        #[arg(long)]
-        cloud_id_env: Option<String>,
-        /// Jira Server/Data Center HTTPS base URL for this personal access token, including the context path.
-        #[arg(long)]
-        jira_server: Option<String>,
-        /// Use an Azure DevOps OAuth bearer token instead of a PAT.
-        #[arg(long)]
-        azure_bearer: bool,
-    },
+    Set(Box<SetAccount>),
     /// Show account names, selections and variable references.
     List { service: Option<Service> },
     /// Select an account for this provider or restore its standard environment.
@@ -66,21 +69,22 @@ pub enum Action {
 }
 pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
     match action {
-        Action::Set {
-            service,
-            name,
-            token_env,
-            github_login,
-            gh,
-            github_host,
-            github_log_host,
-            gitlab_host,
-            site_env,
-            email_env,
-            cloud_id_env,
-            azure_bearer,
-            jira_server,
-        } => {
+        Action::Set(options) => {
+            let SetAccount {
+                service,
+                name,
+                token_env,
+                github_login,
+                gh,
+                github_host,
+                github_log_host,
+                gitlab_host,
+                site_env,
+                email_env,
+                cloud_id_env,
+                azure_bearer,
+                jira_server,
+            } = *options;
             let github_login = github_login
                 .zip(gh)
                 .map(|(user, program)| {
