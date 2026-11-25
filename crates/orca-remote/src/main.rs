@@ -357,6 +357,14 @@ enum Action {
     /// Verify the SSH host key and noninteractive login without requiring a remote ruca installation.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     SshTest,
+    /// Attach to an independently running Linux host. Omit ADDRESS to refresh a saved login.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    SshAttach {
+        name: String,
+        address: Option<String>,
+        #[arg(long)]
+        pairing_out: PathBuf,
+    },
     /// Install a signed Linux backend for the saved OpenSSH login.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     SshPrepare {
@@ -1858,7 +1866,7 @@ async fn run(cli: Cli) -> Result<bool> {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if matches!(
         cli.query,
-        Action::SshPrepare { .. } | Action::SshEnroll { .. }
+        Action::SshPrepare { .. } | Action::SshEnroll { .. } | Action::SshAttach { .. }
     ) {
         let store = orca_workspace::Store::open_default()?;
         let (result, running) = match &cli.query {
@@ -1892,6 +1900,30 @@ async fn run(cli: Cli) -> Result<bool> {
                     )
                     .await?
                 }
+            }
+            Action::SshAttach {
+                name,
+                address,
+                pairing_out,
+            } => {
+                anyhow::ensure!(
+                    cli.environment.is_none()
+                        && cli.ssh.is_none()
+                        && cli.wsl.is_none()
+                        && !cli.relay_mobile
+                        && cli.pairing_file == std::path::Path::new("-"),
+                    "Choose the saved name or new SSH login in ssh-attach"
+                );
+                (
+                    orca_remote::ssh::prepare::attach(
+                        &store,
+                        name,
+                        address.as_deref(),
+                        pairing_out,
+                    )
+                    .await?,
+                    None,
+                )
             }
             Action::SshEnroll {
                 name,
@@ -2249,6 +2281,7 @@ async fn run(cli: Cli) -> Result<bool> {
         | Action::WslPrepare { .. }
         | Action::SshPrepare { .. }
         | Action::SshTest
+        | Action::SshAttach { .. }
         | Action::SshEnroll { .. } => unreachable!(),
         #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
         Action::WslStdio { .. } => unreachable!(),

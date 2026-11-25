@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 
+mod attach;
 mod foreground;
+pub use attach::attach;
 pub use foreground::Running;
 
 const BOOTSTRAP: &str = include_str!("prepare/bootstrap.sh");

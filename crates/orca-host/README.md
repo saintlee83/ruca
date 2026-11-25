@@ -1831,3 +1831,14 @@ ruca-remote linear-issues update-task ISSUE_UUID --workspace ORG_UUID labels add
 Assignee also takes `--to-id USER_UUID`. Assignee, estimate and due date take `--clear`. Label modes are `add`, `remove` and `set`. Each takes one to 100 team label UUIDs or exact, case-insensitive names. Use a UUID when names collide. Add and remove preserve other labels changed at the same time. Set replaces the label collection. The host checks the complete list of assigned label UUIDs. The previous and current task fields show up to 50 label cards, matching the original result.
 
 To target the selected issue, grant `--share-linear-context WORKTREE` alongside the exact issue's task permission, then replace `ISSUE_UUID` in the examples with `--current --cwd /absolute/host/checkout`. A remote directory needs `--remote --terminal-handle UUID` instead. The host checks the organization, viewer, issue and team again immediately before sending a change. An existing match skips the mutation. After sending once it reads the same issue to confirm the result, including when the acknowledgement was lost. If confirmation fails, inspect the issue before retrying.
+
+### Attach to an independently running Linux host
+
+An owner running `ruca-host` under their own supervisor can publish its desktop link at `$HOME/.ruca-host/runtime.link` with `--pairing-file`. Use a private directory (0700), an owner-only file, a stable identity, and a fixed loopback listener. On the client, use an unused private output file.
+
+```sh
+ruca-remote ssh-attach lab user@lab --pairing-out "$HOME/.ruca/lab.link"
+ruca-remote --environment lab status
+```
+
+The client authenticates the SSH login, reads the owner's private link and verifies the running host through a separate encrypted connection before registering it. The host continues running when the client exits. If the supervisor starts the same host with a fresh credential at the same address, run `ruca-remote ssh-attach lab --pairing-out "$HOME/.ruca/lab-next.link"` to renew the registration. This preserves the previous file and invalidates approvals tied to the previous local registration.
