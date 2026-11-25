@@ -13,7 +13,7 @@
 | GUI 없는 호스트 빌드 | `cargo headless-release` | `target/release/`의 CLI·호스트·원격 조회·세션 도구 4개 |
 | 데스크톱 배포 빌드 | `cargo desktop-release` | `target/release/`의 데스크톱 도구 6개 |
 | 클라우드 서비스 빌드 | `cargo cloud-release` | `target/release/`의 클라우드 실행 파일 5개 |
-| 브라우저 클라이언트 | Emscripten SDK를 활성화한 뒤 `crates/orca-web/build.sh` | `target/ruca-web/`에 HTML·JavaScript·WebAssembly, `target/dist/ruca-web-<버전>.zip` |
+| 브라우저 클라이언트 | Emscripten SDK를 활성화한 뒤 `crates/ruca-web/build.sh` | `target/ruca-web/`에 HTML·JavaScript·WebAssembly, `target/dist/ruca-web-<버전>.zip` |
 | 워크스페이스 전체 빌드 | `cargo build --locked --workspace` | 호스트 OS에서 지원하는 바이너리·라이브러리 |
 | Rust API 문서 | `cargo doc --locked --workspace --no-deps` | `target/doc/<크레이트>/index.html` |
 | 오프라인 사용·빌드 가이드 | `python3 docs/build.py` | `target/guide/index.html`, `target/dist/ruca-guide-<버전>.zip` |
@@ -22,19 +22,19 @@
 | iOS 기기용 릴리스 | `./packaging/mobile.sh ios-device` | `target/dist/ruca-mobile-<버전>-ios-device-arm64-unsigned.zip` |
 | iOS 시뮬레이터 | `./packaging/mobile.sh ios-simulator` | `target/ios-simulator/<아키텍처>/ruca.app`과 `target/dist/`의 ZIP |
 
-Windows 실행 파일에는 `.exe`가 붙습니다. 내부 Cargo 패키지는 기존 `orca-*` 이름을 사용하고, 설치할 실행 파일과 배포 아카이브에는 `ruca` 이름을 사용합니다. 각 빌드 명령이 선택하는 패키지는 저장소의 Cargo 별칭에 정의돼 있습니다. 특정 기능만 검사할 때는 `cargo test --locked -p orca-workspace`처럼 패키지를 선택하면 됩니다. [Cargo 별칭](.cargo/config.toml) · [워크스페이스 정의](Cargo.toml)
+Windows 실행 파일에는 `.exe`가 붙습니다. Cargo 패키지에는 `ruca-*` 이름을 사용합니다. Rust 코드에서 패키지를 가져올 때는 `ruca_workspace`처럼 밑줄을 사용합니다. 각 빌드 명령이 선택하는 패키지는 저장소의 Cargo 별칭에 정의돼 있습니다. 특정 기능만 검사할 때는 `cargo test --locked -p ruca-workspace`처럼 패키지를 선택하면 됩니다. [Cargo 별칭](.cargo/config.toml) · [워크스페이스 정의](Cargo.toml)
 
 | Cargo 패키지 | 산출물 또는 역할 |
 | --- | --- |
-| `orca-cli`, `orca-desktop` | `ruca`, `ruca-desktop` |
-| `orca-host`, `orca-remote` | `ruca-host`, `ruca-remote`와 클라이언트 라이브러리 |
-| `orca-sessions`, `orca-update` | `ruca-session`, `ruca-update`와 데스크톱이 공유하는 라이브러리 |
-| `orca-relay-ingress`, `orca-relay-edge`, `orca-push-gateway`, `orca-connector-wake` | 인그레스·셀·디렉터·푸시·커넥터 깨우기 서비스와 펜스 브로커 |
-| `orca-workspace`, `orca-terminal` | 프로젝트 저장소, Git, PTY와 TUI 에이전트 |
-| `orca-transport`, `orca-relay-client`, `orca-push-contract` | 코덱, 암호화 프레임, 릴레이 클라이언트, 푸시 계약 |
-| `orca-artifacts`, `ruca-env` | 아티팩트 문서·게시와 공통 런타임 환경 설정 |
-| `orca-mobile` | Android용 네이티브 공유 라이브러리, iOS용 정적 라이브러리 |
-| `orca-web` | 브라우저 탭 안에서 페어링·조회하는 Rust WebAssembly 라이브러리 |
+| `ruca-cli`, `ruca-desktop` | `ruca`, `ruca-desktop` |
+| `ruca-host`, `ruca-remote` | `ruca-host`, `ruca-remote`와 클라이언트 라이브러리 |
+| `ruca-sessions`, `ruca-update` | `ruca-session`, `ruca-update`와 데스크톱이 공유하는 라이브러리 |
+| `ruca-relay-ingress`, `ruca-relay-edge`, `ruca-push-gateway`, `ruca-connector-wake` | 인그레스·셀·디렉터·푸시·커넥터 깨우기 서비스와 펜스 브로커 |
+| `ruca-workspace`, `ruca-terminal` | 프로젝트 저장소, Git, PTY와 TUI 에이전트 |
+| `ruca-transport`, `ruca-relay-client`, `ruca-push-contract` | 코덱, 암호화 프레임, 릴레이 클라이언트, 푸시 계약 |
+| `ruca-artifacts`, `ruca-env` | 아티팩트 문서·게시와 공통 런타임 환경 설정 |
+| `ruca-mobile` | Android용 네이티브 공유 라이브러리, iOS용 정적 라이브러리 |
+| `ruca-web` | 브라우저 탭 안에서 페어링·조회하는 Rust WebAssembly 라이브러리 |
 
 ## 데스크톱 도구
 
@@ -53,7 +53,7 @@ Rustup의 `rustup target add`는 해당 타깃의 Rust 표준 라이브러리를
 
 백엔드 업그레이드 전 사용 중인 모든 ruca 호스트·세션을 중지하고 프로필을 백업하면 이전 버전으로 복구할 수 있습니다. 현재 채팅 SQLite 스키마는 v7입니다. 기존 프로필을 열면 이전 버전에서 순서대로 마이그레이션합니다. 구버전으로 되돌릴 때는 업그레이드 전 프로필 백업을 복원하세요. SSH 표시 이름과 연결 승인은 해당 카탈로그 필드를 지원하는 바이너리에서 읽습니다.
 
-헤드리스 서버에서는 Rust와 C/C++ 빌드 도구로 `cargo headless-release`를 실행합니다. Rust CLI는 원본 플러그인의 ES 모듈 실행에 QuickJS를, Rust 호스트는 원격 Git 조회에 네트워크 전송 기능을 끈 libgit2를 링크합니다. 아카이브를 푼 뒤 `ruca`로 프로젝트를 등록하고 `ruca-host`로 페어링 링크를 발급합니다. Git 작업에는 서버의 Git 실행 파일을 사용합니다. [호스트 구동 방법](crates/orca-host/README.md)
+헤드리스 서버에서는 Rust와 C/C++ 빌드 도구로 `cargo headless-release`를 실행합니다. Rust CLI는 원본 플러그인의 ES 모듈 실행에 QuickJS를, Rust 호스트는 원격 Git 조회에 네트워크 전송 기능을 끈 libgit2를 링크합니다. 아카이브를 푼 뒤 `ruca`로 프로젝트를 등록하고 `ruca-host`로 페어링 링크를 발급합니다. Git 작업에는 서버의 Git 실행 파일을 사용합니다. [호스트 구동 방법](crates/ruca-host/README.md)
 
 ## 검사
 
@@ -93,7 +93,7 @@ python3 packaging/smoke-backend.py target/backend/dist
 
 `main`에서 빌드하면 이 배포본 이후 추가된 현재 Linear 이슈에 댓글·답글 달기, 이슈 추정치·마감일 편집, 활성 터미널 조회, GitLab 이슈 생성·포크 MR 병합, Jira 생성 화면의 표준 필드 입력, 승인한 폴더 이동·재귀 삭제를 사용할 수 있습니다. 페어링한 클라이언트에서는 GitHub 이슈 유형과 Linear 태스크 속성을 수정하고, 승인된 GitHub Projects v2 뷰와 Git 브랜치별 체크아웃 경로를 조회할 수 있습니다. SSH 대상 검색·로그인 확인과 최초 설치·등록, 재시작 후 같은 환경 이름으로 재접속하는 기능도 포함합니다. [기능별 지원 범위](docs/remaining-features.md)
 
-위 예시는 비앱 실행 파일 10개를 담은 압축 파일과 가이드를 `target/backend/dist/`에 저장합니다. 패키지 검사 도구는 여러 플랫폼의 아카이브가 함께 있어도 이 컴퓨터에 맞는 파일을 골라 실행합니다. 압축을 푼 바이너리로 플러그인의 설정 저장·복원과 페어링한 워크트리의 노트북 생성·충돌 거부·파일 저장을 검사합니다. 특정 아키텍처나 버전을 검사하려면 아카이브 경로를 직접 전달하세요. [헤드리스 명령](crates/orca-cli/README.md) · [호스트 권한](crates/orca-host/README.md) · [비앱 릴리스 CI](.github/workflows/backend.yml)
+위 예시는 비앱 실행 파일 10개를 담은 압축 파일과 가이드를 `target/backend/dist/`에 저장합니다. 패키지 검사 도구는 여러 플랫폼의 아카이브가 함께 있어도 이 컴퓨터에 맞는 파일을 골라 실행합니다. 압축을 푼 바이너리로 플러그인의 설정 저장·복원과 페어링한 워크트리의 노트북 생성·충돌 거부·파일 저장을 검사합니다. 특정 아키텍처나 버전을 검사하려면 아카이브 경로를 직접 전달하세요. [헤드리스 명령](crates/ruca-cli/README.md) · [호스트 권한](crates/ruca-host/README.md) · [비앱 릴리스 CI](.github/workflows/backend.yml)
 
 릴레이 디렉터의 PostgreSQL 테스트 두 개는 별도 데이터베이스가 필요합니다. Docker가 실행 중일 때 `./packaging/test-director-postgres.sh`를 실행하면 루프백 임시 포트의 PostgreSQL 17에서 두 항목을 포함한 릴레이 테스트를 수행합니다. 이 스크립트는 테스트 전용 역할과 데이터베이스 컨테이너를 만들고 완료 후 제거합니다. 릴리스 모드에서는 `./packaging/test-director-postgres.sh --release`를 사용합니다. Ubuntu x64 백엔드 CI도 같은 스크립트를 실행합니다.
 
@@ -127,7 +127,7 @@ rustup target add x86_64-pc-windows-gnu
 ./packaging/nsis.sh target/x86_64-pc-windows-gnu/release
 ```
 
-공용 배포를 위한 Apple Developer ID·공증, Windows Authenticode 및 모바일 스토어 서명에는 배포자의 자격 증명이 필요합니다. 업데이트 피드 발행 절차는 별도 문서에 있습니다. [서명된 업데이트](crates/orca-update/README.md)
+공용 배포를 위한 Apple Developer ID·공증, Windows Authenticode 및 모바일 스토어 서명에는 배포자의 자격 증명이 필요합니다. 업데이트 피드 발행 절차는 별도 문서에 있습니다. [서명된 업데이트](crates/ruca-update/README.md)
 
 릴리스 파일을 모두 모은 뒤 macOS·Linux에서 `./packaging/checksums.sh`를 실행하면 같은 디렉터리에 `SHA256SUMS`가 생성됩니다. 받은 폴더에서 `shasum -a 256 -c SHA256SUMS` 또는 `sha256sum -c SHA256SUMS`로 전송된 파일의 바이트를 확인합니다.
 
@@ -135,11 +135,11 @@ Debian 패키징은 `dpkg-dev`의 `dpkg-shlibdeps`로 실행 파일 6개에 필�
 
 ## 웹·모바일·클라우드
 
-브라우저 클라이언트는 Emscripten 4.0.22, Rust `wasm32-unknown-emscripten` 타깃을 사용합니다. 빌드 디렉터리를 `python3 -m http.server --bind 127.0.0.1 --directory target/ruca-web 8787`로 열고 런타임 링크를 입력합니다. 호스트 인증과 암호화는 네이티브 클라이언트와 같은 Rust 코드를 사용합니다. [웹 빌드와 실행](crates/orca-web/README.md)
+브라우저 클라이언트는 Emscripten 4.0.22, Rust `wasm32-unknown-emscripten` 타깃을 사용합니다. 빌드 디렉터리를 `python3 -m http.server --bind 127.0.0.1 --directory target/ruca-web 8787`로 열고 런타임 링크를 입력합니다. 호스트 인증과 암호화는 네이티브 클라이언트와 같은 Rust 코드를 사용합니다. [웹 빌드와 실행](crates/ruca-web/README.md)
 
-Android 프로젝트는 Gradle Wrapper, JDK 17 또는 21, Android SDK 35, Build Tools 35.0.0, NDK 27.2.12479018, cargo-ndk 4.1.2로 `arm64-v8a`와 `x86_64`를 빌드합니다. iOS 프로젝트의 Xcode 빌드 단계는 대상 SDK에 맞는 Rust 라이브러리를 링크합니다. macOS에서 iOS SDK 선택 상태는 아래 명령으로 확인할 수 있습니다. 전체 앱 검증은 iOS 시뮬레이터나 기기에서 수행합니다. [모바일 도구와 명령](crates/orca-mobile/README.md) · [모바일 CI](.github/workflows/mobile.yml)
+Android 프로젝트는 Gradle Wrapper, JDK 17 또는 21, Android SDK 35, Build Tools 35.0.0, NDK 27.2.12479018, cargo-ndk 4.1.2로 `arm64-v8a`와 `x86_64`를 빌드합니다. iOS 프로젝트의 Xcode 빌드 단계는 대상 SDK에 맞는 Rust 라이브러리를 링크합니다. macOS에서 iOS SDK 선택 상태는 아래 명령으로 확인할 수 있습니다. 전체 앱 검증은 iOS 시뮬레이터나 기기에서 수행합니다. [모바일 도구와 명령](crates/ruca-mobile/README.md) · [모바일 CI](.github/workflows/mobile.yml)
 
-Gradle을 직접 실행할 때는 `crates/orca-mobile/android`에서 `./gradlew :app:assembleDebug`로 기기에 설치할 APK를 만들거나 `./gradlew :app:bundleRelease`로 최적화한 Rust 라이브러리가 들어 있는 AAB를 만듭니다. Gradle 출력은 각각 `app/build/outputs/apk/debug/app-debug.apk`와 `app/build/outputs/bundle/release/app-release.aab`입니다. 배포자 서명은 별도 단계입니다. 실제 iPhone에 설치하려면 Xcode에서 `crates/orca-mobile/ios/ruca.xcodeproj`를 열고 개발팀과 기기를 선택합니다.
+Gradle을 직접 실행할 때는 `crates/ruca-mobile/android`에서 `./gradlew :app:assembleDebug`로 기기에 설치할 APK를 만들거나 `./gradlew :app:bundleRelease`로 최적화한 Rust 라이브러리가 들어 있는 AAB를 만듭니다. Gradle 출력은 각각 `app/build/outputs/apk/debug/app-debug.apk`와 `app/build/outputs/bundle/release/app-release.aab`입니다. 배포자 서명은 별도 단계입니다. 실제 iPhone에 설치하려면 Xcode에서 `crates/ruca-mobile/ios/ruca.xcodeproj`를 열고 개발팀과 기기를 선택합니다.
 
 ```sh
 xcode-select -p
@@ -147,7 +147,7 @@ xcrun --sdk iphonesimulator --show-sdk-path
 xcrun simctl list devices available
 ```
 
-클라우드 이미지는 인그레스, 릴레이 셀·디렉터, 푸시, 커넥터 깨우기와 펜스 브로커를 담습니다. 서비스마다 같은 이미지에서 해당 명령을 실행합니다. CI는 Linux amd64와 arm64에서 이미지를 빌드하고 격리된 컨테이너로 검사합니다. `docker load -i ruca-cloud-<버전>-linux-<아키텍처>.tar.gz`로 읽으면 `ruca-cloud:<버전>-<아키텍처>` 태그가 복원됩니다. [릴레이 컨테이너와 설정](crates/orca-relay-edge/README.md) · [푸시 공급자 설정](crates/orca-push-gateway/README.md) · [클라우드 이미지 CI](.github/workflows/cloud.yml)
+클라우드 이미지는 인그레스, 릴레이 셀·디렉터, 푸시, 커넥터 깨우기와 펜스 브로커를 담습니다. 서비스마다 같은 이미지에서 해당 명령을 실행합니다. CI는 Linux amd64와 arm64에서 이미지를 빌드하고 격리된 컨테이너로 검사합니다. `docker load -i ruca-cloud-<버전>-linux-<아키텍처>.tar.gz`로 읽으면 `ruca-cloud:<버전>-<아키텍처>` 태그가 복원됩니다. [릴레이 컨테이너와 설정](crates/ruca-relay-edge/README.md) · [푸시 공급자 설정](crates/ruca-push-gateway/README.md) · [클라우드 이미지 CI](.github/workflows/cloud.yml)
 
 ```sh
 ./packaging/build-cloud.sh -t ruca-cloud:local

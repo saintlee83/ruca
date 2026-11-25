@@ -1,0 +1,1115 @@
+//! User-initiated local provider turns. A resumed turn uses the provider's own native thread ID.
+pub mod accounts;
+pub mod attachments;
+pub mod bots;
+pub mod config;
+pub mod delegation;
+pub mod events;
+pub mod external;
+pub mod gates;
+mod gemini_acp;
+pub mod groups;
+pub(crate) mod images;
+pub mod import;
+pub mod items;
+pub mod memory;
+mod opencode;
+pub mod options;
+pub mod queued;
+mod references;
+pub mod webhooks;
+pub use references::ReferenceWorkers;
+pub mod runs;
+pub mod schedule;
+pub mod vault;
+pub mod vault_titles;
+use super::*;
+use ruca_terminal::agents::installed;
+use std::io::{BufRead, BufReader, Write};
+
+const TURN_WORKER: &str = "__orca_chat_turn_v1";
+const PROMPT_LIMIT: usize = 128 * 1024;
+const RESULT_LIMIT: usize = 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    Codex,
+    Claude,
+    Gemini,
+    #[value(name = "opencode", alias = "opencode2")]
+    OpenCode,
+}
+impl Provider {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Gemini => "gemini",
+            Self::OpenCode => "opencode",
+        }
+    }
+    pub(super) fn parse(value: &str) -> io::Result<Self> {
+        match value {
+            "codex" => Ok(Self::Codex),
+            "claude" => Ok(Self::Claude),
+            "gemini" => Ok(Self::Gemini),
+            "opencode" | "opencode2" => Ok(Self::OpenCode),
+            _ => Err(invalid("unsupported chat provider")),
+        }
+    }
+    pub fn executable(self) -> io::Result<PathBuf> {
+        let agents = installed();
+        if self == Self::OpenCode
+            && let Some(cli) = agents.iter().find(|a| a.id == "opencode2")
+        {
+            return Ok(cli.executable.clone());
+        }
+        agents
+            .into_iter()
+            .find(|a| a.id == self.name())
+            .map(|a| a.executable)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("{} is unavailable on PATH", self.name()),
+                )
+            })
+    }
+    fn valid_session(self, id: &str) -> bool {
+        match self {
+            Self::OpenCode => opencode::session_id(id),
+            _ => id.parse::<Uuid>().is_ok(),
+        }
+    }
+}
+#[derive(Debug, Serialize, Clone)]
+pub struct Conversation {
+    pub id: Uuid,
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<accounts::Binding>,
+    pub provider: Provider,
+    #[serde(serialize_with = "crate::serialize_path")]
+    pub cwd: PathBuf,
+    pub created_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imported: Option<import::Source>,
+}
+#[derive(Debug, Serialize, Clone)]
+pub struct Turn {
+    pub number: u64,
+    pub session: Uuid,
+    pub state: String,
+    pub prompt: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub image_attachments: Vec<Uuid>,
+    pub answer: String,
+    pub error: Option<String>,
+    pub created_ms: u64,
+}
+enum Admission {
+    Queued(Uuid, u32),
+    Manual,
+    Schedule(Uuid),
+    Event,
+}
+pub struct Chats {
+    store: Store,
+    db: Connection,
+    observe_pressure: bool,
+    scheduler_run: std::cell::RefCell<Option<schedule::guard::Lease>>,
+}
+
+impl Store {
+    pub fn chats(&self) -> io::Result<Chats> {
+        let mut db = connect(&self.root.join("chats.sqlite3"), true)?;
+        if !current_wal_schema(&db)? {
+            // A second first-time opener must wait outside SQLite while the first migrates.
+            let gate = private::ownership_file(&self.root.join("chat-schema.lock"), true)?;
+            gate.lock()?;
+            if !current_wal_schema(&db)? {
+                prepare_chat_database(&mut db)?;
+            }
+        }
+        Ok(Chats {
+            db,
+            store: self.clone(),
+            scheduler_run: Default::default(),
+            observe_pressure: false,
+        })
+    }
+}
+fn current_wal_schema(db: &Connection) -> io::Result<bool> {
+    let ready = || -> rusqlite::Result<bool> {
+        let version = db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
+        if version != CHAT_SCHEMA_VERSION {
+            return Ok(false);
+        }
+        db.pragma_query_value(
+            None,
+            "journal_mode",
+            |r| Ok(r.get::<_, String>(0)? == "wal"),
+        )
+    };
+    match ready() {
+        Ok(ready) => Ok(ready),
+        Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => Ok(false),
+        Err(e) => Err(db_err(e)),
+    }
+}
+
+fn prepare_chat_database(db: &mut Connection) -> io::Result<()> {
+    // Older clients may still hold a read lock while trying to switch to WAL.
+    // SQLite can return BUSY immediately during that upgrade, bypassing busy_timeout.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match db.execute_batch("PRAGMA journal_mode=WAL;") {
+            Ok(()) => break,
+            Err(e)
+                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                    && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(20))
+            }
+            Err(e) => return Err(db_err(e)),
+        }
+    }
+    initialize_schema(db)
+}
+
+// Earlier releases created chat tables without setting user_version.
+const CHAT_SCHEMA_VERSION: i64 = 7;
+fn initialize_schema(db: &mut Connection) -> io::Result<()> {
+    let version = |db: &Connection| {
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .map_err(db_err)
+    };
+    if version(db)? == CHAT_SCHEMA_VERSION {
+        return Ok(());
+    }
+    let schema = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_err)?;
+    match version(&schema)? {
+        CHAT_SCHEMA_VERSION => return Ok(()),
+        6 => return finish_webhook_minutes(schema),
+        5 => return finish_retention_schema(schema),
+        4 => return finish_webhook_schema(schema),
+        3 => return finish_pressure_schema(schema),
+        2 => return finish_scheduler_schema(schema),
+        1 => return finish_image_schema(schema),
+        0 => (),
+        _ => {
+            return Err(invalid(
+                "This chat database was created by a different schema version",
+            ));
+        }
+    }
+    schema.execute_batch("
+          CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, cwd BLOB NOT NULL, provider TEXT NOT NULL, thread TEXT, created INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS turns(number INTEGER PRIMARY KEY, chat TEXT NOT NULL, session TEXT NOT NULL UNIQUE, prompt TEXT NOT NULL,
+          state TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', error TEXT, created INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS chat_imports(chat TEXT PRIMARY KEY,format TEXT NOT NULL,source_id TEXT NOT NULL,provider_id TEXT,title TEXT,
+              UNIQUE(format,source_id));
+          CREATE TABLE IF NOT EXISTS chat_import_lineage(chat TEXT PRIMARY KEY,lineage TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY, cwd BLOB NOT NULL, provider TEXT NOT NULL, role TEXT NOT NULL, created INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS bot_composio_tools(bot TEXT NOT NULL,user_id TEXT NOT NULL,tools TEXT NOT NULL,PRIMARY KEY(bot,user_id));
+          CREATE TABLE IF NOT EXISTS bot_prompts(bot TEXT NOT NULL,name TEXT NOT NULL,prompt TEXT NOT NULL,PRIMARY KEY(bot,name));
+          CREATE TABLE IF NOT EXISTS bot_work(chat TEXT PRIMARY KEY,bot TEXT NOT NULL,title TEXT NOT NULL,created INTEGER NOT NULL,error TEXT);
+          CREATE TABLE IF NOT EXISTS bot_handoff_grants(sender TEXT NOT NULL,target TEXT NOT NULL,generation TEXT NOT NULL,
+              PRIMARY KEY(sender,target),CHECK(sender!=target));
+          CREATE TABLE IF NOT EXISTS bot_handoffs(id TEXT PRIMARY KEY,sender TEXT NOT NULL,target TEXT NOT NULL,grant_generation TEXT NOT NULL,
+              parent TEXT NOT NULL,child TEXT NOT NULL UNIQUE,turn INTEGER NOT NULL UNIQUE,saved TEXT NOT NULL);
+          CREATE INDEX IF NOT EXISTS bot_handoffs_parent ON bot_handoffs(parent,turn);
+          CREATE TABLE IF NOT EXISTS scheduled_work(schedule TEXT NOT NULL,slot INTEGER NOT NULL,chat TEXT NOT NULL UNIQUE,PRIMARY KEY(schedule,slot));
+          CREATE TABLE IF NOT EXISTS bot_event_triggers(id TEXT PRIMARY KEY,bot TEXT NOT NULL,name TEXT NOT NULL,prompt TEXT NOT NULL,
+              source TEXT NOT NULL,event TEXT NOT NULL,subject TEXT,enabled INTEGER NOT NULL,created INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS bot_external_scopes(scope TEXT PRIMARY KEY,trigger_id TEXT);
+          CREATE TABLE IF NOT EXISTS bot_external_work(chat TEXT PRIMARY KEY,scope TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS bot_external_seen(scope TEXT NOT NULL,key TEXT NOT NULL,chat TEXT NOT NULL,
+              PRIMARY KEY(scope,key));
+          CREATE TABLE IF NOT EXISTS bot_events(trigger_id TEXT NOT NULL,key TEXT NOT NULL,subject TEXT,occurred INTEGER NOT NULL,
+              chat TEXT NOT NULL,PRIMARY KEY(trigger_id,key));
+          CREATE TABLE IF NOT EXISTS bot_event_queue(chat TEXT PRIMARY KEY,trigger_id TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS scheduler_pause(id INTEGER PRIMARY KEY CHECK(id=1),since_ms INTEGER NOT NULL);
+          CREATE TRIGGER IF NOT EXISTS dequeue_bot_event AFTER INSERT ON turns
+              BEGIN DELETE FROM bot_event_queue WHERE chat=NEW.chat; END;
+          CREATE INDEX IF NOT EXISTS bot_events_chat ON bot_events(chat);
+          CREATE INDEX IF NOT EXISTS bot_events_subject ON bot_events(trigger_id,subject,occurred);
+          CREATE INDEX IF NOT EXISTS bot_tasks ON bot_work(bot,created);
+          CREATE INDEX IF NOT EXISTS chat_turns ON turns(chat,number);
+          CREATE UNIQUE INDEX IF NOT EXISTS single_turn ON turns(chat) WHERE state IN ('queued','running');").map_err(db_err)?;
+    accounts::initialize(&schema).map_err(db_err)?;
+    schedule::initialize(&schema).map_err(db_err)?;
+    config::initialize(&schema).map_err(db_err)?;
+    groups::initialize(&schema).map_err(db_err)?;
+    gates::initialize(&schema).map_err(db_err)?;
+    runs::initialize(&schema).map_err(db_err)?;
+    items::initialize(&schema).map_err(db_err)?;
+    memory::initialize(&schema).map_err(db_err)?;
+    attachments::schema(&schema)?;
+    queued::schema(&schema)?;
+    options::schema(&schema)?;
+    finish_image_schema(schema)
+}
+fn finish_image_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
+    let present: bool = schema
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('turns') WHERE name='image_ids')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    if !present {
+        schema
+            .execute_batch("ALTER TABLE turns ADD COLUMN image_ids TEXT NOT NULL DEFAULT '[]'")
+            .map_err(db_err)?;
+    }
+    finish_scheduler_schema(schema)
+}
+fn finish_scheduler_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
+    let has_reason: bool = schema
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('scheduler_pause') WHERE name='reason')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    if !has_reason {
+        schema.execute_batch("ALTER TABLE scheduler_pause ADD COLUMN reason TEXT NOT NULL DEFAULT 'operator' CHECK(reason IN ('operator','unclean_host_death'))").map_err(db_err)?;
+    }
+    schema.execute_batch("CREATE TABLE IF NOT EXISTS scheduler_runs(slot INTEGER PRIMARY KEY CHECK(slot>=0),token TEXT NOT NULL,boot TEXT NOT NULL)").map_err(db_err)?;
+    finish_pressure_schema(schema)
+}
+fn finish_pressure_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
+    schedule::pressure::schema(&schema)?;
+    finish_webhook_schema(schema)
+}
+fn finish_webhook_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
+    webhooks::schema(&schema)?;
+    finish_retention_schema(schema)
+}
+fn finish_retention_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
+    webhooks::inspection::schema(&schema)?;
+    finish_webhook_minutes(schema)
+}
+fn finish_webhook_minutes(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
+    webhooks::minutes::schema(&schema)?;
+    schema
+        .pragma_update(None, "user_version", CHAT_SCHEMA_VERSION)
+        .map_err(db_err)?;
+    schema.commit().map_err(db_err)
+}
+impl Chats {
+    pub fn create(&self, cwd: &Path, provider: Provider) -> io::Result<Uuid> {
+        self.create_with_account(cwd, provider, None)
+    }
+    pub fn create_with_account(
+        &self,
+        cwd: &Path,
+        provider: Provider,
+        account: Option<&str>,
+    ) -> io::Result<Uuid> {
+        let cwd = cwd.canonicalize()?;
+        if !cwd.is_dir() {
+            return Err(invalid("chat workspace must be a directory"));
+        }
+        match account {
+            Some(name) => self.create_bound_chat(&cwd, provider, name),
+            None => self.insert_chat(&cwd, provider),
+        }
+    }
+    fn insert_chat(&self, cwd: &Path, provider: Provider) -> io::Result<Uuid> {
+        let id = Uuid::new_v4();
+        self.db
+            .execute(
+                "INSERT INTO chats(id,cwd,provider,created) VALUES(?,?,?,?)",
+                params![
+                    id.to_string(),
+                    serde_json::to_vec(cwd.as_os_str())?,
+                    provider.name(),
+                    now()
+                ],
+            )
+            .map_err(db_err)?;
+        Ok(id)
+    }
+    fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
+        let decode = |field: usize, e: Box<dyn std::error::Error + Send + Sync>| {
+            rusqlite::Error::FromSqlConversionFailure(field, rusqlite::types::Type::Text, e)
+        };
+        let id: String = r.get(0)?;
+        let cwd: Vec<u8> = r.get(1)?;
+        let provider: String = r.get(2)?;
+        Ok(Conversation {
+            id: id.parse().map_err(|e| decode(0, Box::new(e)))?,
+            cwd: PathBuf::from(
+                serde_json::from_slice::<OsString>(&cwd).map_err(|e| decode(1, Box::new(e)))?,
+            ),
+            provider: Provider::parse(&provider).map_err(|e| decode(2, Box::new(e)))?,
+            created_ms: r.get(3)?,
+            title: r.get(4)?,
+            account: match r.get(9)? {
+                Some(name) => Some(accounts::Binding {
+                    name,
+                    active: r.get(10)?,
+                }),
+                None => None,
+            },
+            imported: match r.get(5)? {
+                Some(format) => Some(import::Source {
+                    format,
+                    session_id: r.get(6)?,
+                    provider_session_id: r.get(7)?,
+                    lineage: r
+                        .get::<_, Option<String>>(8)?
+                        .map(|json| serde_json::from_str(&json))
+                        .transpose()
+                        .map_err(|e| decode(8, Box::new(e)))?
+                        .unwrap_or_default(),
+                }),
+                None => None,
+            },
+        })
+    }
+    pub fn list(&self) -> io::Result<Vec<Conversation>> {
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT id,cwd,chats.provider,created,coalesce(chat_imports.title,
+                (SELECT title FROM bot_work WHERE chat=chats.id),
+                (SELECT name FROM bot_threads WHERE chat=chats.id),
+                (SELECT substr(prompt,1,60) FROM turns WHERE chat=chats.id ORDER BY number LIMIT 1)),
+                format,source_id,provider_id,(SELECT lineage FROM chat_import_lineage WHERE chat=chats.id),
+                account.name,account.active FROM chats LEFT JOIN chat_imports ON chat_imports.chat=chats.id
+                LEFT JOIN chat_account_homes account ON account.chat=chats.id ORDER BY created DESC,id",
+            )
+            .map_err(db_err)?;
+        q.query_map([], Self::row)
+            .map_err(db_err)?
+            .map(|r| r.map_err(db_err))
+            .collect()
+    }
+    pub fn info(&self, id: Uuid) -> io::Result<Conversation> {
+        self.db
+            .query_row(
+                "SELECT id,cwd,chats.provider,created,title,format,source_id,provider_id,(SELECT lineage FROM chat_import_lineage WHERE chat=chats.id),
+                account.name,account.active FROM chats LEFT JOIN chat_imports ON chat_imports.chat=chats.id
+                LEFT JOIN chat_account_homes account ON account.chat=chats.id WHERE id=?",
+                [id.to_string()],
+                Self::row,
+            )
+            .map_err(db_err)
+    }
+    fn reconcile(&self, id: Uuid) -> io::Result<()> {
+        let active: Option<(String, u64)> = self
+            .db
+            .query_row(
+                "SELECT session,created FROM turns WHERE chat=? AND state IN ('queued','running')",
+                [id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        if let Some((sid, created)) = active {
+            let ended = match self.store.open(sid.parse().map_err(io::Error::other)?) {
+                Ok(s) => !matches!(s.info()?.state, State::Starting | State::Running),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    now().saturating_sub(created) > START_WAIT.as_millis() as u64
+                }
+                Err(e) => return Err(e),
+            };
+            if ended {
+                self.db.execute("UPDATE turns SET state='interrupted',error='Session ended before the provider completed' WHERE session=? AND state IN ('queued','running')",[&sid]).map_err(db_err)?;
+                let _ = images::cleanup(&self.store.root.join(sid));
+            }
+        }
+        Ok(())
+    }
+    pub fn history(&self, id: Uuid, before: Option<u64>, limit: u16) -> io::Result<Vec<Turn>> {
+        self.info(id)?;
+        self.reconcile(id)?;
+        let mut q=self.db.prepare("SELECT number,session,state,prompt,answer,error,created,image_ids FROM turns WHERE chat=? AND number<? ORDER BY number DESC LIMIT ?").map_err(db_err)?;
+        let mut rows = q
+            .query(params![
+                id.to_string(),
+                before.unwrap_or(i64::MAX as u64).min(i64::MAX as u64),
+                limit.clamp(1, 100)
+            ])
+            .map_err(db_err)?;
+        let mut turns = Vec::new();
+        while let Some(row) = rows.next().map_err(db_err)? {
+            turns.push(Turn {
+                number: row.get(0).map_err(db_err)?,
+                session: row
+                    .get::<_, String>(1)
+                    .map_err(db_err)?
+                    .parse()
+                    .map_err(io::Error::other)?,
+                state: row.get(2).map_err(db_err)?,
+                prompt: row.get(3).map_err(db_err)?,
+                image_attachments: serde_json::from_str(&row.get::<_, String>(7).map_err(db_err)?)?,
+                answer: row.get(4).map_err(db_err)?,
+                error: row.get(5).map_err(db_err)?,
+                created_ms: row.get(6).map_err(db_err)?,
+            });
+        }
+        turns.reverse();
+        Ok(turns)
+    }
+    fn stop_owned_turns(&self, turns: &[u64], reason: &str) -> io::Result<usize> {
+        let mut stopped = 0;
+        let mut sessions = Vec::new();
+        for turn in turns {
+            // If the worker has not claimed the turn, cancel admission before it can start.
+            let changed = self
+                .db
+                .execute(
+                    "UPDATE turns SET state='canceled',error=? WHERE number=? AND state='queued'",
+                    params![reason, turn],
+                )
+                .map_err(db_err)?;
+            if changed != 0 {
+                stopped += 1;
+                continue;
+            }
+            let sid: Option<String> = self
+                .db
+                .query_row(
+                    "SELECT session FROM turns WHERE number=? AND state='running'",
+                    [turn],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(db_err)?;
+            if let Some(sid) = sid {
+                let session = self.store.open(sid.parse().map_err(io::Error::other)?)?;
+                session.stop()?;
+                sessions.push(session);
+                stopped += 1;
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        for session in sessions {
+            session.wait_stopped(deadline)?
+        }
+        Ok(stopped)
+    }
+    pub fn cancel(&self, id: Uuid) -> io::Result<()> {
+        let turn = self
+            .history(id, None, 1)?
+            .into_iter()
+            .next()
+            .filter(|t| matches!(t.state.as_str(), "queued" | "running"))
+            .ok_or_else(|| invalid("no active chat turn"))?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match self.store.open(turn.session) {
+                Ok(session) => return session.stop(),
+                Err(e) if e.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(20))
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    fn check_manual(&self, id: Uuid) -> io::Result<()> {
+        let managed: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM bot_group_chats WHERE chat=?1 UNION ALL SELECT 1 FROM run_workers WHERE chat=?1)",
+            [id.to_string()],|r|r.get(0)).map_err(db_err)?;
+        if managed {
+            return Err(invalid(
+                "Use the owning group or run to start a worker turn",
+            ));
+        }
+        Ok(())
+    }
+    pub fn send(&self, id: Uuid, prompt: &str, worker_exe: &Path) -> io::Result<u64> {
+        self.send_with_images(id, prompt, worker_exe, &[])
+    }
+    pub fn send_with_images(
+        &self,
+        id: Uuid,
+        prompt: &str,
+        worker_exe: &Path,
+        images: &[Uuid],
+    ) -> io::Result<u64> {
+        self.check_manual(id)?;
+        self.admit_turn(id, prompt, worker_exe, Admission::Manual, images)
+    }
+    fn send_turn(
+        &self,
+        id: Uuid,
+        prompt: &str,
+        worker_exe: &Path,
+        admission: Admission,
+    ) -> io::Result<u64> {
+        self.admit_turn(id, prompt, worker_exe, admission, &[])
+    }
+    fn admit_turn(
+        &self,
+        id: Uuid,
+        prompt: &str,
+        worker_exe: &Path,
+        admission: Admission,
+        images: &[Uuid],
+    ) -> io::Result<u64> {
+        if prompt.trim().is_empty() || prompt.len() > PROMPT_LIMIT {
+            return Err(invalid("send a nonempty prompt up to 128 KiB"));
+        }
+        let info = self.info(id)?;
+        if info.imported.is_some() {
+            return Err(invalid("imported chat history is read-only"));
+        }
+        if info.account.as_ref().is_some_and(|a| !a.active) {
+            return Err(accounts::revoked());
+        }
+        images::validate(&self.db, id, images)?;
+        let image_ids = serde_json::to_string(images)?;
+        info.provider.executable()?;
+        self.reconcile(id)?;
+        let worker = worker_exe.canonicalize()?;
+        let (sid, revision) = match admission {
+            Admission::Queued(id, rev) => (id, Some(rev)),
+            _ => (Uuid::new_v4(), None),
+        };
+        let schedule = match admission {
+            Admission::Schedule(id) => Some(id.to_string()),
+            _ => None,
+        };
+        // A suspended scheduler must not submit a stale reservation after a later slot has started.
+        let automatic = matches!(admission, Admission::Schedule(_) | Admission::Event);
+        let tx = automatic
+            .then(|| rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate))
+            .transpose()
+            .map_err(db_err)?;
+        let db = tx.as_deref().unwrap_or(&self.db);
+        let changed=db.execute("INSERT INTO turns(chat,session,prompt,state,created,image_ids)
+            SELECT ?1,?2,?3,'queued',?4,?8 WHERE
+            NOT EXISTS(SELECT 1 FROM json_each(?8) i WHERE NOT EXISTS(
+                SELECT 1 FROM chat_attachments a WHERE a.id=i.value AND a.chat=?1 AND a.ready=1))
+            AND NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running'))
+            AND (?7 IS NULL OR EXISTS(SELECT 1 FROM chat_prompts WHERE id=?2 AND chat=?1 AND revision=?7 AND prompt=?3))
+            AND (?5 IS NULL OR EXISTS(SELECT 1 FROM scheduled_work sw JOIN bot_schedules s ON s.id=sw.schedule
+                 WHERE sw.chat=?1 AND s.id=?5 AND s.enabled=1 AND sw.slot=(SELECT max(slot) FROM scheduled_work WHERE schedule=?5)))
+            AND (NOT ?6 OR (NOT EXISTS(SELECT 1 FROM scheduler_blocked) AND NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1)
+                 AND EXISTS(SELECT 1 FROM bot_event_queue e JOIN bot_event_triggers t ON e.trigger_id=t.id
+                            JOIN bot_work w ON w.chat=e.chat WHERE e.chat=?1 AND t.enabled AND w.error IS NULL)))",
+            params![id.to_string(),sid.to_string(),prompt,now(),schedule,matches!(admission,Admission::Event),revision,image_ids]).map_err(db_err)?;
+        if changed == 0 {
+            for &image in images {
+                attachments::get(&self.db, id, image)?;
+            }
+            if revision.is_some()
+                && let Some(n) = self.queue_receipt(id, sid)?
+            {
+                return Ok(n);
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                if !matches!(admission, Admission::Manual) {
+                    "triggered work is no longer eligible"
+                } else {
+                    "conversation already has a running turn"
+                },
+            ));
+        }
+        let n = db.last_insert_rowid() as u64;
+        if let Some(tx) = tx {
+            let lease = self.prepare_scheduler_lease(&tx)?;
+            tx.commit().map_err(db_err)?;
+            if lease.is_some() {
+                *self.scheduler_run.borrow_mut() = lease;
+            }
+        }
+        let child = self.launch_provider_turn(sid, &info.cwd, info.provider, &worker)?;
+        if automatic
+            && let Some(lease) = self.scheduler_run.borrow_mut().as_mut()
+            && let Some(child) = child
+        {
+            lease.monitor.started(sid, child);
+        }
+        Ok(n)
+    }
+
+    fn start_provider_turn(
+        &self,
+        sid: Uuid,
+        cwd: &Path,
+        provider: Provider,
+        worker: &Path,
+    ) -> io::Result<()> {
+        self.launch_provider_turn(sid, cwd, provider, worker)
+            .map(|_| ())
+    }
+    fn launch_provider_turn(
+        &self,
+        sid: Uuid,
+        cwd: &Path,
+        provider: Provider,
+        worker: &Path,
+    ) -> io::Result<Option<crate::WorkerProcess>> {
+        let args = [
+            worker.as_os_str().to_owned(),
+            TURN_WORKER.into(),
+            sid.to_string().into(),
+        ];
+        match self
+            .store
+            .start_as(sid, cwd, &args, worker, Some(provider.name()), None)
+        {
+            Ok(session) => Ok(session.worker),
+            Err(err) => {
+                self.db.execute("UPDATE turns SET state='failed', error=? WHERE session=? AND state='queued'",params![err.to_string(),sid.to_string()]).map_err(db_err)?;
+                Err(err)
+            }
+        }
+    }
+}
+
+pub(super) fn run_turn_if_requested() -> bool {
+    let mut args = env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new(TURN_WORKER)) {
+        return false;
+    }
+    let result = (|| -> io::Result<()> {
+        let sid = args
+            .next()
+            .and_then(|s| s.to_str().and_then(|s| s.parse::<Uuid>().ok()))
+            .ok_or_else(|| invalid("missing turn id"))?;
+        let chats = Store::open_default()?.chats()?;
+        let changed = chats
+            .db
+            .execute(
+                "UPDATE turns SET state='running' WHERE session=? AND state='queued'",
+                [sid.to_string()],
+            )
+            .map_err(db_err)?;
+        if changed != 1 {
+            return Err(invalid("turn already started"));
+        }
+        let result = chats.run_provider(sid);
+        match &result {
+            Ok(()) => {
+                chats
+                    .db
+                    .execute(
+                        "UPDATE turns SET state='completed' WHERE session=?",
+                        [sid.to_string()],
+                    )
+                    .map_err(db_err)?;
+            }
+            Err(e) => {
+                chats
+                    .db
+                    .execute(
+                        "UPDATE turns SET state='failed',error=? WHERE session=?",
+                        params![e.to_string(), sid.to_string()],
+                    )
+                    .map_err(db_err)?;
+            }
+        }
+        result
+    })();
+    if let Err(e) = result {
+        eprintln!("ruca-chat: {e}");
+        std::process::exit(1)
+    }
+    true
+}
+
+impl Chats {
+    fn run_provider(&self, sid: Uuid) -> io::Result<()> {
+        let (id, prompt, previous, handoff, image_ids): (String, String, Option<String>, bool, String) = self.db.query_row(
+            "SELECT chat,prompt,thread,EXISTS(SELECT 1 FROM bot_handoffs WHERE turn=turns.number), turns.image_ids
+             FROM turns JOIN chats ON chats.id=turns.chat WHERE session=?",
+            [sid.to_string()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))
+        ).map_err(db_err)?;
+        let info = self.info(id.parse().map_err(io::Error::other)?)?;
+        let prompt = if previous.is_none() {
+            self.bot_context(&id, prompt)?
+        } else {
+            prompt
+        };
+        let options = self.stored_options(info.id)?;
+        let prompt = if let Some(goal) = options.goal {
+            format!("Conversation goal:\n{goal}\n\nMessage:\n{prompt}")
+        } else {
+            prompt
+        };
+        let provider = info.provider;
+        let exe = provider.executable()?;
+        let mut cmd = Command::new(&exe);
+        if handoff {
+            delegation::provider_environment(&mut cmd);
+        }
+        // The detached worker has already entered the approved launch directory.
+        cmd.current_dir(".")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if previous
+            .as_deref()
+            .is_some_and(|id| !provider.valid_session(id))
+        {
+            return Err(invalid("invalid saved provider session ID"));
+        }
+        let image_ids: Vec<Uuid> = serde_json::from_str(&image_ids)?;
+        let (prompt, files) = images::input(
+            &self.db,
+            info.id,
+            provider,
+            &image_ids,
+            prompt,
+            &self.store.root.join(sid.to_string()),
+        )?;
+        match provider {
+            Provider::OpenCode => {
+                opencode::command(&exe, &mut cmd, Path::new("."), previous.as_deref())?;
+                if let Some(files) = &files {
+                    files.add_args(&mut cmd, "--file");
+                }
+            }
+            Provider::Codex => {
+                cmd.arg("exec");
+                if previous.is_some() {
+                    cmd.arg("resume");
+                }
+                if let Some(files) = &files {
+                    files.add_args(&mut cmd, "--image");
+                }
+                cmd.args(["--json", "--skip-git-repo-check"]);
+                if let Some(model) = &options.model {
+                    cmd.arg("--model").arg(model);
+                }
+                if let Some(id) = &previous {
+                    cmd.arg(id);
+                }
+                cmd.arg("-");
+            }
+            Provider::Claude => {
+                cmd.arg("--print");
+                if image_ids.is_empty() {
+                    cmd.args(["--output-format", "json"]);
+                } else {
+                    cmd.args([
+                        "--input-format",
+                        "stream-json",
+                        "--output-format",
+                        "stream-json",
+                        "--verbose",
+                    ]);
+                }
+                if let Some(model) = &options.model {
+                    cmd.arg("--model").arg(model);
+                }
+                if let Some(id) = &previous {
+                    cmd.args(["--resume", id]);
+                }
+            }
+            Provider::Gemini => {
+                cmd.env("NO_BROWSER", "true");
+                if matches!(prompt, images::Message::Gemini(_)) {
+                    cmd.args(["--acp", "--approval-mode", "default"]);
+                } else {
+                    cmd.args([
+                        "--output-format",
+                        "stream-json",
+                        "--approval-mode",
+                        "default",
+                    ]);
+                    if let Some(id) = &previous {
+                        cmd.args(["--resume", id]);
+                    }
+                }
+            }
+        }
+        let mut child = if info.account.is_some() {
+            self.spawn_with_account(info.id, provider, &mut cmd)?
+        } else {
+            cmd.spawn()?
+        };
+        let mut input = child.stdin.take().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let diagnostics = thread::spawn(move || {
+            let mut tail = Vec::new();
+            let mut tmp = [0u8; 4096];
+            loop {
+                match stderr.read(&mut tmp) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        tail.extend_from_slice(&tmp[..n]);
+                        if tail.len() > 8192 {
+                            tail.drain(..tail.len() - 8192);
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            plain_transcript(&tail)
+        });
+        let mut events = BufReader::new(child.stdout.take().unwrap());
+        let prompt = match prompt {
+            images::Message::Stdin(text) => text,
+            images::Message::Gemini(blocks) => {
+                let result = self.gemini_image_turn(
+                    &info,
+                    sid,
+                    previous.as_deref(),
+                    blocks,
+                    input,
+                    &mut events,
+                );
+                if result.is_err() {
+                    let _ = child.kill();
+                }
+                let status = child.wait()?;
+                let stderr = diagnostics.join().unwrap_or_default();
+                if let Err(error) = result {
+                    return if stderr.trim().is_empty() {
+                        Err(error)
+                    } else {
+                        Err(io::Error::other(format!(
+                            "Gemini ACP: {error} ({})",
+                            stderr.trim()
+                        )))
+                    };
+                }
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(io::Error::other(format!(
+                        "Gemini ACP exited with {status}: {}",
+                        stderr.trim()
+                    )))
+                };
+            }
+        };
+        let writing = thread::spawn(move || input.write_all(prompt.as_bytes()));
+        let mut completed = false;
+        let mut thread_id = previous.clone();
+        let mut answer = String::new();
+        let mut last_update: Option<Instant> = None;
+        let mut answer_dirty = false;
+        let mut open_code = opencode::Parts::default();
+        let store_answer = |answer: &str| {
+            self.db
+                .execute(
+                    "UPDATE turns SET answer=? WHERE session=?",
+                    params![answer, sid.to_string()],
+                )
+                .map_err(db_err)
+        };
+        let parsed = (|| -> io::Result<()> {
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                events
+                    .by_ref()
+                    .take((4 * RESULT_LIMIT + 1) as u64)
+                    .read_until(b'\n', &mut line)?;
+                if line.is_empty() {
+                    break;
+                }
+                if line.len() > 4 * RESULT_LIMIT {
+                    return Err(invalid("provider event exceeds 4 MiB"));
+                }
+                if line.iter().all(|b| b.is_ascii_whitespace()) {
+                    continue;
+                }
+                let e: serde_json::Value = serde_json::from_slice(&line)?;
+                let ty = e["type"].as_str().unwrap_or("");
+                let (new_id, text) = match (provider, ty) {
+                    (Provider::OpenCode, _) => {
+                        let session = e["sessionID"].as_str().filter(|id| !id.is_empty());
+                        if ty != "error" && session.is_none() {
+                            return Err(invalid("OpenCode event has no session ID"));
+                        }
+                        if let Some(part_session) = e["part"]["sessionID"].as_str()
+                            && Some(part_session) != session
+                        {
+                            return Err(invalid("OpenCode event has a different session ID"));
+                        }
+                        (session, None)
+                    }
+                    (Provider::Codex, "thread.started") => (e["thread_id"].as_str(), None),
+                    (Provider::Codex, "item.completed") if e["item"]["type"] == "agent_message" => {
+                        (None, e["item"]["text"].as_str())
+                    }
+                    (Provider::Codex, "turn.completed") => {
+                        completed = true;
+                        (None, None)
+                    }
+                    (Provider::Codex, "turn.failed") => {
+                        return Err(io::Error::other(
+                            e["error"]["message"]
+                                .as_str()
+                                .unwrap_or("Codex turn failed"),
+                        ));
+                    }
+                    (Provider::Claude, "result") => {
+                        if e["is_error"] != false || e["subtype"] != "success" {
+                            return Err(io::Error::other(
+                                e["result"].as_str().unwrap_or("Claude turn failed"),
+                            ));
+                        }
+                        completed = true;
+                        (e["session_id"].as_str(), e["result"].as_str())
+                    }
+                    (Provider::Gemini, "init") => (e["session_id"].as_str(), None),
+                    (Provider::Gemini, "message") if e["role"] == "assistant" => {
+                        (None, e["content"].as_str())
+                    }
+                    (Provider::Gemini, "result") => {
+                        if e["status"] != "success" {
+                            return Err(io::Error::other(
+                                e["error"]["message"]
+                                    .as_str()
+                                    .unwrap_or("Gemini turn failed"),
+                            ));
+                        }
+                        completed = true;
+                        (None, None)
+                    }
+                    _ => (None, None),
+                };
+                if let Some(t) = new_id {
+                    if !provider.valid_session(t) {
+                        return Err(invalid("invalid provider session ID"));
+                    }
+                    if thread_id.as_deref().is_some_and(|s| s != t) {
+                        return Err(invalid("provider resumed a different conversation"));
+                    }
+                    if thread_id.is_none() {
+                        self.db
+                            .execute("UPDATE chats SET thread=? WHERE id=?", params![t, id])
+                            .map_err(db_err)?;
+                        thread_id = Some(t.into());
+                    }
+                }
+                if provider == Provider::OpenCode {
+                    answer_dirty |= open_code.update(&e, &mut answer, &mut completed)?;
+                }
+                if let Some(text) = text {
+                    let separator = if provider == Provider::Gemini || answer.is_empty() {
+                        ""
+                    } else {
+                        "\n\n"
+                    };
+                    if answer.len() + text.len() + separator.len() > RESULT_LIMIT {
+                        return Err(invalid("assistant response exceeds 1 MiB"));
+                    }
+                    answer.push_str(separator);
+                    answer.push_str(text);
+                    answer_dirty = true;
+                }
+                // Limit full-response writes while providers stream tokens or revise text parts.
+                if answer_dirty
+                    && (!matches!(provider, Provider::Gemini | Provider::OpenCode)
+                        || last_update.is_none_or(|at| at.elapsed() >= Duration::from_millis(200)))
+                {
+                    store_answer(&answer)?;
+                    answer_dirty = false;
+                    last_update = Some(Instant::now());
+                }
+            }
+            Ok(())
+        })();
+        if parsed.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        let stderr = diagnostics.join().unwrap_or_default();
+        let wrote = writing
+            .join()
+            .map_err(|_| io::Error::other("prompt sender ended"))?;
+        if answer_dirty {
+            store_answer(&answer)?;
+        }
+        parsed?;
+        if !status.success() {
+            return Err(io::Error::other(format!(
+                "{} exited with {status}: {}",
+                provider.name(),
+                stderr.trim()
+            )));
+        }
+        wrote?;
+        if !completed || thread_id.is_none() {
+            return Err(io::Error::other(
+                "provider ended before confirming the turn and session ID",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_chat_bootstrap_waits_outside_sqlite_and_warm_opens_skip_the_gate() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::at(temp.path()).unwrap();
+        let path = store.root.join("chat-schema.lock");
+        for cold in [true, false] {
+            let gate = private::ownership_file(&path, true).unwrap();
+            gate.lock().unwrap();
+            thread::scope(|scope| {
+                let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+                let (tx, rx) = std::sync::mpsc::channel();
+                let other = &store;
+                scope.spawn(move || {
+                    entered_tx.send(()).unwrap();
+                    tx.send(other.chats().map(drop)).unwrap();
+                });
+                entered_rx.recv().unwrap();
+                if cold {
+                    let first = rx.recv_timeout(Duration::from_millis(150));
+                    drop(gate);
+                    assert!(matches!(
+                        first,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    ));
+                    rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+                } else {
+                    let result = rx.recv_timeout(Duration::from_secs(5));
+                    drop(gate);
+                    result.unwrap().unwrap();
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn incomplete_schema_upgrades_roll_back_and_newer_databases_stay_intact() -> io::Result<()> {
+        let mut db = Connection::open_in_memory().map_err(db_err)?;
+        db.execute_batch("CREATE TABLE turns(unrelated TEXT);")
+            .map_err(db_err)?;
+        assert!(initialize_schema(&mut db).is_err());
+        let chats: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='chats')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        assert!(!chats);
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .map_err(db_err)?,
+            0
+        );
+        db.pragma_update(None, "user_version", CHAT_SCHEMA_VERSION + 1)
+            .map_err(db_err)?;
+        assert!(initialize_schema(&mut db).is_err());
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .map_err(db_err)?,
+            CHAT_SCHEMA_VERSION + 1
+        );
+        Ok(())
+    }
+}

@@ -4030,434 +4030,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "orca-artifacts"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "cap-fs-ext",
- "cap-std",
- "libc",
- "rusqlite",
- "same-file",
- "serde",
- "sha2 0.10.9",
- "tempfile",
- "url",
- "uuid",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "orca-cli"
-version = "0.1.0"
-dependencies = [
- "cap-fs-ext",
- "cap-std",
- "clap",
- "dirs 6.0.0",
- "http-body-util",
- "hyper",
- "hyper-util",
- "libc",
- "orca-artifacts",
- "orca-remote",
- "orca-sessions",
- "orca-terminal",
- "orca-workspace",
- "pulldown-cmark",
- "rquickjs",
- "rusqlite",
- "rustix 1.1.6",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "orca-connector-wake"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "futures-util",
- "http-body-util",
- "hyper",
- "hyper-util",
- "orca-relay-edge",
- "reqwest",
- "ring",
- "ruca-env",
- "rusqlite",
- "rustls",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "zeroize",
-]
-
-[[package]]
-name = "orca-desktop"
-version = "0.1.0"
-dependencies = [
- "cap-fs-ext",
- "cap-std",
- "cap-tempfile",
- "eframe",
- "libc",
- "orca-remote",
- "orca-sessions",
- "orca-terminal",
- "orca-update",
- "orca-workspace",
- "rfd",
- "same-file",
- "serde_json",
- "tao",
- "tempfile",
- "tokio",
- "url",
- "wry",
- "xattr",
-]
-
-[[package]]
-name = "orca-host"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "cap-fs-ext",
- "cap-std",
- "cap-tempfile",
- "clap",
- "dom_query",
- "form_urlencoded",
- "futures-util",
- "git2",
- "globset",
- "http-body-util",
- "hyper",
- "hyper-util",
- "icu_collator",
- "icu_locale_core",
- "ignore",
- "libsodium-rs",
- "notify",
- "orca-artifacts",
- "orca-relay-client",
- "orca-relay-edge",
- "orca-remote",
- "orca-sessions",
- "orca-terminal",
- "orca-transport",
- "orca-workspace",
- "regex-automata",
- "regex-syntax",
- "reqwest",
- "ring",
- "rusqlite",
- "rustix 1.1.6",
- "rustls",
- "same-file",
- "semver",
- "serde",
- "serde_json",
- "sysinfo",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "unicode-normalization",
- "url",
- "uuid",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "orca-mobile"
-version = "0.1.0"
-dependencies = [
- "jni 0.21.1",
- "orca-remote",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "orca-push-contract"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "libsodium-rs",
- "ring",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "orca-push-gateway"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "hex",
- "http-body-util",
- "hyper",
- "hyper-util",
- "libsodium-rs",
- "orca-push-contract",
- "reqwest",
- "ring",
- "ruca-env",
- "rusqlite",
- "rustls",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "url",
- "uuid",
- "zeroize",
-]
-
-[[package]]
-name = "orca-relay-client"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "futures-util",
- "ring",
- "ruca-env",
- "rustls",
- "serde_json",
- "tokio",
- "tokio-tungstenite",
- "url",
-]
-
-[[package]]
-name = "orca-relay-edge"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "futures-util",
- "http-body-util",
- "hyper",
- "hyper-util",
- "libsodium-rs",
- "orca-transport",
- "reqwest",
- "ring",
- "ruca-env",
- "rusqlite",
- "rustls",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-postgres",
- "tokio-rustls",
- "tokio-tungstenite",
- "url",
- "uuid",
- "zeroize",
-]
-
-[[package]]
-name = "orca-relay-ingress"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "futures-util",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
- "ring",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "socket2",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "url",
-]
-
-[[package]]
-name = "orca-remote"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "clap",
- "futures-util",
- "getrandom 0.4.3",
- "libc",
- "orca-relay-client",
- "orca-sessions",
- "orca-transport",
- "orca-update",
- "orca-workspace",
- "reqwest",
- "ring",
- "rustls",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
- "url",
- "uuid",
- "webpki-roots 1.0.11",
- "windows-sys 0.61.2",
- "winreg",
-]
-
-[[package]]
-name = "orca-sessions"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "clap",
- "crossterm",
- "dirs 6.0.0",
- "dunce",
- "hex",
- "http-body-util",
- "hyper",
- "hyper-util",
- "image",
- "indexmap",
- "jiff",
- "libc",
- "orca-terminal",
- "orca-workspace",
- "percent-encoding",
- "ring",
- "rusqlite",
- "serde",
- "serde_json",
- "signal-hook",
- "strip-ansi-escapes",
- "tempfile",
- "tokio",
- "url",
- "uuid",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "orca-terminal"
-version = "0.1.0"
-dependencies = [
- "libc",
- "portable-pty",
- "ruca-env",
- "serde",
- "tempfile",
- "vt100",
- "which",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "orca-transport"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "brotli-decompressor",
- "flate2",
- "hex",
- "libsodium-rs",
- "serde",
- "serde_json",
- "url",
- "zeroize",
-]
-
-[[package]]
-name = "orca-update"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "clap",
- "flate2",
- "hex",
- "orca-sessions",
- "reqwest",
- "ring",
- "rustls",
- "semver",
- "serde",
- "serde_json",
- "tar",
- "tempfile",
- "url",
- "uuid",
- "zip",
-]
-
-[[package]]
-name = "orca-web"
-version = "0.1.0"
-dependencies = [
- "orca-transport",
- "serde_json",
- "zeroize",
-]
-
-[[package]]
-name = "orca-workspace"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "cap-fs-ext",
- "cap-std",
- "dirs 6.0.0",
- "dunce",
- "git2",
- "globset",
- "ignore",
- "jiff",
- "libc",
- "percent-encoding",
- "regex-automata",
- "reqwest",
- "rusqlite",
- "rustix 1.1.6",
- "rustls",
- "ryu-js",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "sha2 0.10.9",
- "sysinfo",
- "tempfile",
- "tokio",
- "toml_edit 0.20.2",
- "uuid",
- "which",
- "windows-sys 0.61.2",
- "xattr",
-]
-
-[[package]]
 name = "ordered-stream"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5150,8 +4722,436 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruca-artifacts"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "cap-fs-ext",
+ "cap-std",
+ "libc",
+ "rusqlite",
+ "same-file",
+ "serde",
+ "sha2 0.10.9",
+ "tempfile",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ruca-cli"
+version = "0.1.0"
+dependencies = [
+ "cap-fs-ext",
+ "cap-std",
+ "clap",
+ "dirs 6.0.0",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "pulldown-cmark",
+ "rquickjs",
+ "ruca-artifacts",
+ "ruca-remote",
+ "ruca-sessions",
+ "ruca-terminal",
+ "ruca-workspace",
+ "rusqlite",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ruca-connector-wake"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reqwest",
+ "ring",
+ "ruca-env",
+ "ruca-relay-edge",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "zeroize",
+]
+
+[[package]]
+name = "ruca-desktop"
+version = "0.1.0"
+dependencies = [
+ "cap-fs-ext",
+ "cap-std",
+ "cap-tempfile",
+ "eframe",
+ "libc",
+ "rfd",
+ "ruca-remote",
+ "ruca-sessions",
+ "ruca-terminal",
+ "ruca-update",
+ "ruca-workspace",
+ "same-file",
+ "serde_json",
+ "tao",
+ "tempfile",
+ "tokio",
+ "url",
+ "wry",
+ "xattr",
+]
+
+[[package]]
 name = "ruca-env"
 version = "0.1.0"
+
+[[package]]
+name = "ruca-host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "cap-fs-ext",
+ "cap-std",
+ "cap-tempfile",
+ "clap",
+ "dom_query",
+ "form_urlencoded",
+ "futures-util",
+ "git2",
+ "globset",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "icu_collator",
+ "icu_locale_core",
+ "ignore",
+ "libsodium-rs",
+ "notify",
+ "regex-automata",
+ "regex-syntax",
+ "reqwest",
+ "ring",
+ "ruca-artifacts",
+ "ruca-relay-client",
+ "ruca-relay-edge",
+ "ruca-remote",
+ "ruca-sessions",
+ "ruca-terminal",
+ "ruca-transport",
+ "ruca-workspace",
+ "rusqlite",
+ "rustix 1.1.6",
+ "rustls",
+ "same-file",
+ "semver",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "unicode-normalization",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "ruca-mobile"
+version = "0.1.0"
+dependencies = [
+ "jni 0.21.1",
+ "ruca-remote",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "ruca-push-contract"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "libsodium-rs",
+ "ring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ruca-push-gateway"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libsodium-rs",
+ "reqwest",
+ "ring",
+ "ruca-env",
+ "ruca-push-contract",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "url",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "ruca-relay-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures-util",
+ "ring",
+ "ruca-env",
+ "rustls",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+]
+
+[[package]]
+name = "ruca-relay-edge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libsodium-rs",
+ "reqwest",
+ "ring",
+ "ruca-env",
+ "ruca-transport",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-postgres",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "url",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "ruca-relay-ingress"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "ring",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "socket2",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "url",
+]
+
+[[package]]
+name = "ruca-remote"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "futures-util",
+ "getrandom 0.4.3",
+ "libc",
+ "reqwest",
+ "ring",
+ "ruca-relay-client",
+ "ruca-sessions",
+ "ruca-transport",
+ "ruca-update",
+ "ruca-workspace",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+ "uuid",
+ "webpki-roots 1.0.11",
+ "windows-sys 0.61.2",
+ "winreg",
+]
+
+[[package]]
+name = "ruca-sessions"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "clap",
+ "crossterm",
+ "dirs 6.0.0",
+ "dunce",
+ "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "image",
+ "indexmap",
+ "jiff",
+ "libc",
+ "percent-encoding",
+ "ring",
+ "ruca-terminal",
+ "ruca-workspace",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "strip-ansi-escapes",
+ "tempfile",
+ "tokio",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "ruca-terminal"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "portable-pty",
+ "ruca-env",
+ "serde",
+ "tempfile",
+ "vt100",
+ "which",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ruca-transport"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "brotli-decompressor",
+ "flate2",
+ "hex",
+ "libsodium-rs",
+ "serde",
+ "serde_json",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "ruca-update"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "flate2",
+ "hex",
+ "reqwest",
+ "ring",
+ "ruca-sessions",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "url",
+ "uuid",
+ "zip",
+]
+
+[[package]]
+name = "ruca-web"
+version = "0.1.0"
+dependencies = [
+ "ruca-transport",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "ruca-workspace"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "cap-fs-ext",
+ "cap-std",
+ "dirs 6.0.0",
+ "dunce",
+ "git2",
+ "globset",
+ "ignore",
+ "jiff",
+ "libc",
+ "percent-encoding",
+ "regex-automata",
+ "reqwest",
+ "rusqlite",
+ "rustix 1.1.6",
+ "rustls",
+ "ryu-js",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.10.9",
+ "sysinfo",
+ "tempfile",
+ "tokio",
+ "toml_edit 0.20.2",
+ "uuid",
+ "which",
+ "windows-sys 0.61.2",
+ "xattr",
+]
 
 [[package]]
 name = "rusqlite"

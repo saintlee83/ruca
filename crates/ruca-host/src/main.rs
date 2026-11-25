@@ -1,0 +1,4441 @@
+mod activity;
+mod agent_path;
+#[cfg(unix)]
+mod agent_teams;
+mod agent_updates;
+mod artifacts;
+mod catalog;
+mod chat_upload;
+mod child_tree;
+mod devices;
+mod files;
+mod folders;
+mod git_inspection;
+mod history;
+mod hosted_account;
+mod hosted_stacks;
+mod introductions;
+mod jira;
+mod linear_context;
+mod linear_views;
+mod memory;
+mod nested_worktrees;
+mod peer_box;
+mod peer_desktops;
+mod peer_mail;
+mod ports;
+mod project_groups;
+mod relay;
+mod repo_settings;
+mod session_handoff;
+mod session_search;
+mod shares;
+mod shells;
+mod ssh_targets;
+mod terminal_stream;
+mod terminals;
+#[cfg(target_os = "linux")]
+mod user_service;
+mod user_webhooks;
+mod worktree_edits;
+mod worktree_lineage;
+mod worktree_ps;
+use devices::{Devices, random_token};
+
+use anyhow::{Context, Result, bail, ensure};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use clap::{Parser, Subcommand};
+use futures_util::{SinkExt, StreamExt};
+use libsodium_rs::utils;
+use ruca_transport::paired::{KeyPair, Session, Transport, accept_hello};
+use ruca_workspace::Store;
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tempfile::NamedTempFile;
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::Semaphore,
+    time::timeout,
+};
+use tokio_tungstenite::{
+    MaybeTlsStream, accept_async_with_config,
+    tungstenite::{Message, protocol::WebSocketConfig},
+};
+
+#[derive(Parser)]
+#[command(
+    name = env!("CARGO_BIN_NAME"),
+    version,
+    about = "Serve a local ruca project's catalog to directly paired v2 clients"
+)]
+struct Args {
+    /// Bind an isolated, already-running local tmux leader to this active registered worktree.
+    #[arg(long,requires_all=["agent_team_socket","agent_team_tmux","agent_team_leader"])]
+    share_agent_team: Option<PathBuf>,
+    /// Absolute private Unix socket of the dedicated tmux server.
+    #[arg(long, requires = "share_agent_team")]
+    agent_team_socket: Option<PathBuf>,
+    /// Owner-selected tmux executable.
+    #[arg(long, requires = "share_agent_team")]
+    agent_team_tmux: Option<PathBuf>,
+    /// Existing tmux pane ID that authorizes agentTeams.prepareLaunch, for example %0.
+    #[arg(long, requires = "share_agent_team")]
+    agent_team_leader: Option<String>,
+    /// Permit team-only pane split, selection, passive input, capture and cleanup.
+    #[arg(long, requires = "share_agent_team")]
+    allow_agent_team_panes: bool,
+    /// Also permit the owner's exact Claude executable with the fixed teammate-mode arguments.
+    #[arg(long, requires = "allow_agent_team_panes")]
+    agent_team_worker: Option<PathBuf>,
+    /// Permit release and version checks for one installed provider (AGENT=ABSOLUTE_EXECUTABLE).
+    #[arg(long, value_name = "AGENT=PATH")]
+    share_agent_cli: Vec<String>,
+    /// Also permit the provider's fixed update command on this installation.
+    #[arg(long, value_name = "AGENT=PATH")]
+    allow_agent_cli_update: Vec<String>,
+    /// Let runtime clients declare a control connection and read other connected desktop names.
+    #[arg(long)]
+    share_peer_desktops: bool,
+    /// Accept self-reported desktop account and computer labels for the host owner.
+    #[arg(long)]
+    record_desktop_accounts: bool,
+    /// Publish this name for the specified desktop installation ID.
+    #[arg(long, num_args=2,value_names=["CLIENT_INSTANCE_ID","LABEL"],action=clap::ArgAction::Append)]
+    peer_desktop_label: Vec<String>,
+    /// IP address and port to advertise. Choose a specific LAN IP for another device.
+    #[arg(long, default_value = "127.0.0.1:0")]
+    listen: SocketAddr,
+    /// Let runtime clients browse names and directory types under one local directory before registration.
+    #[arg(long, value_name = "DIRECTORY")]
+    share_browse_root: Option<PathBuf>,
+    /// Allow read-only cleanup scan and preview of this registered active or archived checkout.
+    #[arg(long)]
+    share_cleanup_worktree: Vec<PathBuf>,
+    /// Share only aggregate rollout file counts and disk usage in this one Codex home.
+    #[arg(long, value_name = "CODEX_HOME")]
+    share_codex_history_usage: Option<PathBuf>,
+    /// Share only catalog metadata and path status for this registered plain folder. May be repeated.
+    #[arg(long, value_name = "FOLDER")]
+    share_folder: Vec<PathBuf>,
+    /// Allow runtime pairings to update saved metadata of this registered plain folder. May be repeated.
+    #[arg(long, value_name = "FOLDER")]
+    edit_folder: Vec<PathBuf>,
+    /// Reconnect this exact missing folder ID to the owner-selected existing local directory.
+    #[arg(long, num_args = 2, value_names = ["FOLDER_ID","DESTINATION"], allow_hyphen_values=true, action = clap::ArgAction::Append)]
+    allow_relink_folder: Vec<String>,
+    /// Permit runtime pairings to forget this exact plain-folder registration. May be repeated.
+    #[arg(long, value_name = "PATH")]
+    allow_remove_folder: Vec<PathBuf>,
+    /// Permit desktop clone-target checks on public direct children of this existing parent.
+    #[arg(long, value_name = "EXISTING_PARENT")]
+    share_clone_parent: Vec<PathBuf>,
+    /// Permit a desktop to create this exact Git project or plain folder under an existing parent.
+    #[arg(long,num_args=3,value_names=["KIND","EXISTING_PARENT","NAME"],action=clap::ArgAction::Append)]
+    allow_create_repo: Vec<String>,
+    /// Allow a runtime desktop to register this existing primary checkout or plain folder on this host.
+    #[arg(long, num_args=2, value_names=["KIND","ABSOLUTE_PATH"], action=clap::ArgAction::Append)]
+    allow_add_repo: Vec<String>,
+    /// Permit runtime pairings to register this existing plain directory in this project group.
+    #[arg(long, num_args = 2, value_names = ["GROUP_ID","EXISTING_PATH"], allow_hyphen_values=true, action = clap::ArgAction::Append)]
+    allow_create_folder: Vec<String>,
+    /// Share terminal state and chat provider names in active registered workspaces.
+    #[arg(long)]
+    share_activity: bool,
+    #[command(flatten)]
+    linear: linear_views::Options,
+    /// Canonical HTTPS Jira site for the explicitly shared issue keys.
+    #[arg(long)]
+    share_jira_site: Option<String>,
+    /// Exact Jira issue key that a runtime client may read. May be repeated.
+    #[arg(long, requires = "share_jira_site")]
+    share_jira_issue: Vec<String>,
+    #[command(flatten)]
+    jira_site_reads: jira::SiteReads,
+    /// Allow runtime clients to query issue and review links attached to registered worktrees.
+    #[arg(long)]
+    share_references: bool,
+    /// Include observed chat IDs and provider names with shared workspace references.
+    #[arg(long, requires = "share_references")]
+    share_reference_origins: bool,
+    /// Allow runtime clients to connect this saved, pinned SSH environment. May be repeated.
+    #[arg(long, value_name = "NAME")]
+    connect_ssh_target: Vec<String>,
+    /// Permit directory browsing on this connected SSH target within its destination's shared root.
+    #[arg(long, value_name = "NAME")]
+    allow_browse_ssh_target: Vec<String>,
+    /// Allow runtime clients to remove only this exact saved SSH registration. May be repeated.
+    #[arg(long, value_name = "NAME")]
+    allow_remove_ssh_target: Vec<String>,
+    /// Allow a runtime pairing to register this exact ID and SSH address with the owner's existing runtime link.
+    #[arg(long,num_args=3,value_names=["ID","ADDRESS","PAIRING_FILE"],action=clap::ArgAction::Append)]
+    allow_add_ssh_target: Vec<std::ffi::OsString>,
+    /// Allow runtime clients to change this exact SSH registration's display label.
+    #[arg(long, value_name = "NAME")]
+    allow_label_ssh_target: Vec<String>,
+    /// Permit one existing SSH registration to move to this exact address, retaining its runtime credential.
+    #[arg(long,num_args=2,value_names=["ID","NEW_ADDRESS"],action=clap::ArgAction::Append)]
+    allow_move_ssh_target: Vec<String>,
+    /// Share the profile scheduler's pause state with paired runtime clients.
+    #[arg(long)]
+    share_automatic_work: bool,
+    /// Allow paired runtime clients to clear the operator pause on scheduled and event work.
+    #[arg(long)]
+    allow_resume_automatic_work: bool,
+    /// Allow runtime clients to list this host's registered SSH targets and WSL distributions.
+    #[arg(long)]
+    share_host_targets: bool,
+    /// Diagnose required tools and disk space for this registered worktree. May be repeated.
+    #[arg(long, value_name = "WORKTREE")]
+    diagnose_workspace: Vec<PathBuf>,
+    /// Share local agent IDs and Windows shell availability with paired runtime clients.
+    #[arg(long)]
+    share_host_diagnostics: bool,
+    /// Allow an explicitly chosen login shell to refresh the shared agent inventory PATH.
+    #[arg(long, requires = "share_host_diagnostics", value_name = "SHELL")]
+    agent_login_shell: Option<PathBuf>,
+    /// Share aggregate agent process lifetimes and confirmed review creation counts.
+    #[arg(long)]
+    share_activity_stats: bool,
+    /// Share physical memory, CPU load and this headless host's resident memory history.
+    #[arg(long)]
+    share_runtime_memory: bool,
+    /// Include terminal CPU and resident bytes from this registered worktree in paired host-memory.
+    #[arg(long, value_name = "WORKTREE")]
+    share_worktree_memory: Vec<PathBuf>,
+    /// Let runtime pairings scan active and archived local checkouts of this registered primary project.
+    #[arg(long, value_name = "PROJECT")]
+    share_detected_worktrees: Vec<PathBuf>,
+    /// Share generated managed worktree names already reserved in this project.
+    #[arg(long, value_name = "PROJECT")]
+    share_retired_worktree_names: Vec<PathBuf>,
+    /// Share verified parent-child links only when both active Git checkouts are selected.
+    #[arg(long, value_name = "WORKTREE")]
+    share_worktree_lineage: Vec<PathBuf>,
+    /// Let a paired desktop order this particular active local Git checkout.
+    #[arg(long, value_name = "WORKTREE")]
+    allow_order_worktree: Vec<PathBuf>,
+    /// Let a desktop edit the selected Git checkout's label, note, pinned and unread flags.
+    #[arg(long, value_name = "WORKTREE")]
+    edit_worktree_metadata: Vec<PathBuf>,
+    /// Publish this active Git checkout as a possible parent for paired runtime callers.
+    #[arg(long, value_name = "WORKTREE")]
+    resolve_worktree_parent: Vec<PathBuf>,
+    /// Permit a runtime pairing to create this one named local branch and managed checkout at the exact commit.
+    #[arg(long, num_args=3,value_names=["PRIMARY_GIT_PROJECT","NAME","FULL_BASE_COMMIT"])]
+    allow_create_worktree: Vec<String>,
+    /// Allow physical archive of this exact clean attached checkout at its reviewed commit.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[arg(long,num_args=4,value_names=["PROJECT","MANAGED_WORKTREE","ARCHIVE_HEAD","ORIGINAL_INSTANCE_UUID"])]
+    allow_archive_worktree: Vec<String>,
+    /// Allow the original archived checkout to return at this exact retained branch commit.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[arg(long,num_args=4,value_names=["PROJECT","MANAGED_WORKTREE","RESTORE_HEAD","ORIGINAL_INSTANCE_UUID"])]
+    allow_restore_worktree: Vec<String>,
+    /// Permit clean detachment of this exact managed Git checkout while retaining its branch and files for recovery.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[arg(long,num_args=3,value_names=["MANAGED_WORKTREE","FULL_HEAD","INSTANCE_UUID"])]
+    allow_remove_worktree: Vec<String>,
+    /// Permit listing the physically nested Git checkouts under this linked worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    share_worktree_removal_preview: Vec<PathBuf>,
+    /// Permit runtime credentials to inspect setup suggestions, default Git base and sparse presets for this registered primary project.
+    #[arg(long, value_name = "PROJECT")]
+    share_repo_settings: Vec<PathBuf>,
+    /// Share the selected group metadata and its folder hook preview with paired desktops.
+    #[arg(long, value_name = "GROUP_ID")]
+    share_project_group: Vec<String>,
+    /// Allow paired desktops to edit the selected group display and hook policy.
+    #[arg(long, value_name = "GROUP_ID")]
+    edit_project_group: Vec<String>,
+    /// Allow paired desktops to manage this project group's subtree and register child groups.
+    #[arg(long, value_name = "GROUP_ID")]
+    manage_project_group_tree: Vec<String>,
+    /// Allow paired desktops to move this registered project between editable groups and the root.
+    #[arg(long, value_name = "PROJECT")]
+    move_group_project: Vec<PathBuf>,
+    /// Share nested checkout names below this exact directory.
+    #[arg(long, value_name = "DIRECTORY")]
+    scan_project_root: Vec<PathBuf>,
+    /// Allow paired runtime clients to scan and register selected checkouts below this directory.
+    #[arg(long, value_name = "DIRECTORY")]
+    import_project_root: Vec<PathBuf>,
+    /// Allow runtime credentials to inspect only the shared setup/archive configuration in this primary checkout.
+    #[arg(long, value_name = "PROJECT")]
+    share_repo_hooks: Vec<PathBuf>,
+    /// Allow runtime clients to inspect setup/archive hooks at local commits in this registered Git project.
+    #[arg(long, value_name = "PROJECT")]
+    share_repo_hook_sources: Vec<PathBuf>,
+    /// Allow runtime clients to search this registered project’s local and remote-tracking branch names.
+    #[arg(long, value_name = "PROJECT")]
+    share_repo_refs: Vec<PathBuf>,
+    /// Permit desktop runtime credentials to read GitHub check details and job log excerpts for this project's selected origin and account.
+    #[arg(long, value_name = "PROJECT")]
+    share_github_check_details: Vec<PathBuf>,
+    /// Share GitHub CLI account metadata for this registered project's origin host.
+    #[arg(long,num_args=3,value_names=["PROJECT","HOST","GH_EXECUTABLE"])]
+    share_github_accounts: Vec<String>,
+    /// Allow runtime peers to choose a preconfigured GitHub CLI account for this primary project (repeat per profile).
+    #[arg(long,num_args=2,value_names=["PROJECT","ACCOUNT_PROFILE"])]
+    edit_github_login: Vec<String>,
+    /// Permit desktop runtime credentials to list checks, commit statuses and approval blockers for this GitHub project.
+    #[arg(long, value_name = "PROJECT")]
+    share_github_checks: Vec<PathBuf>,
+    /// Permit desktop clients to add a published child PR to an existing GitHub.com parent for this exact registered checkout and selected account.
+    #[arg(long, value_name = "WORKTREE")]
+    create_hosted_review_stacks: Vec<PathBuf>,
+    /// Permit a desktop runtime to create a pull or merge request for this registered checkout.
+    #[arg(long, value_name = "WORKTREE")]
+    create_hosted_reviews: Vec<PathBuf>,
+    /// Share review creation eligibility for this checkout with desktop runtime clients.
+    #[arg(long, value_name = "WORKTREE")]
+    share_hosted_review_eligibility: Vec<PathBuf>,
+    /// Share hosted branch review details for branches in this primary Git project.
+    #[arg(long, value_name = "PROJECT")]
+    share_hosted_review_branches: Vec<PathBuf>,
+    /// Maximum age of a reused branch review (0 always rechecks, 60s found, up to 900s absent).
+    #[arg(long, default_value_t=0, value_parser=clap::value_parser!(u64).range(0..=900))]
+    hosted_review_branch_cache_seconds: u64,
+    /// Share the selected named account's visible personal and organization GitHub project titles and links.
+    #[arg(long, value_name = "CHECKOUT")]
+    share_github_project_discovery: Vec<PathBuf>,
+    /// Allow desktop peers to change item fields in one named GitHub Project.
+    #[arg(long,num_args=4,value_names=["CHECKOUT","OWNER_TYPE","OWNER","PROJECT_NUMBER"])]
+    edit_github_project_fields: Vec<PathBuf>,
+    /// Read item rows and configuration from one named GitHub Project, including content across repositories.
+    #[arg(long, num_args=4, value_names=["CHECKOUT","OWNER_TYPE","OWNER","PROJECT_NUMBER"])]
+    share_github_project_table: Vec<PathBuf>,
+    /// Share the identity and view summaries of one GitHub Project v2 through this checkout and account.
+    #[arg(long, num_args=4, value_names=["CHECKOUT","OWNER_TYPE","OWNER","PROJECT_NUMBER"])]
+    share_github_project_views: Vec<PathBuf>,
+    /// Allow runtime clients to list issue types for this registered repository and GitHub account.
+    #[arg(long, value_name = "PROJECT")]
+    share_github_issue_types: Vec<PathBuf>,
+    /// Allow desktop peers to assign and clear issue types in this registered GitHub project.
+    #[arg(long, value_name = "PROJECT")]
+    edit_github_issue_types: Vec<PathBuf>,
+    /// Share only the account-wide REST quota of this selected GitLab profile account.
+    #[arg(long, value_name = "ACCOUNT")]
+    share_gitlab_rate_limit: Option<String>,
+    /// Read issue and MR cards for one selected GitLab project and account.
+    #[arg(long, value_name = "PROJECT")]
+    share_gitlab_work_items: Vec<PathBuf>,
+    /// Read item bodies, discussions, MR diffs, reviews and same-project CI for this GitLab project.
+    #[arg(long, value_name = "PROJECT")]
+    share_gitlab_work_item_details: Vec<PathBuf>,
+    /// Allow runtime clients to resolve and reopen merge request discussions on this GitLab project.
+    #[arg(long, value_name = "PROJECT")]
+    resolve_gitlab_discussions: Vec<PathBuf>,
+    /// Allow desktop peers to merge reviewed source revisions within this registered GitLab project.
+    #[arg(long, value_name = "PROJECT")]
+    merge_gitlab_mrs: Vec<PathBuf>,
+    /// Allow one registered source fork in a previously approved GitLab merge target. Repeat per pair.
+    #[arg(long, num_args = 2, value_names = ["TARGET", "SOURCE"])]
+    allow_gitlab_mr_fork: Vec<PathBuf>,
+    /// Allow desktop peers to edit merge request metadata and mark drafts ready in this project.
+    #[arg(long, value_name = "PROJECT")]
+    update_gitlab_mrs: Vec<PathBuf>,
+    /// Allow desktop peers to create issues as the selected GitLab user in this registered project.
+    #[arg(long, value_name = "PROJECT")]
+    create_gitlab_issues: Vec<PathBuf>,
+    /// Allow desktop peers to edit issue fields and apply label changes in this registered GitLab project.
+    #[arg(long, value_name = "PROJECT")]
+    update_gitlab_issues: Vec<PathBuf>,
+    /// Allow desktop peers to close or reopen merge requests in this registered project.
+    #[arg(long, value_name = "PROJECT")]
+    update_gitlab_mr_state: Vec<PathBuf>,
+    /// Allow desktop peers to replace or clear the reviewers of merge requests in this project.
+    #[arg(long, value_name = "PROJECT")]
+    update_gitlab_mr_reviewers: Vec<PathBuf>,
+    /// Share the issue list for this registered GitLab project.
+    #[arg(long, value_name = "PROJECT")]
+    share_gitlab_issue_list: Vec<PathBuf>,
+    /// Share the merge request list for this registered GitLab project.
+    #[arg(long, value_name = "PROJECT")]
+    share_gitlab_mr_list: Vec<PathBuf>,
+    /// Share the combined work item list for this registered GitLab project.
+    #[arg(long, value_name = "PROJECT")]
+    share_gitlab_work_item_list: Vec<PathBuf>,
+    /// Allow desktop peers to post text comments on GitLab issues in this project.
+    #[arg(long, value_name = "PROJECT")]
+    comment_gitlab_issues: Vec<PathBuf>,
+    /// Allow desktop peers to post text comments on GitLab merge requests in this project.
+    #[arg(long, value_name = "PROJECT")]
+    comment_gitlab_mrs: Vec<PathBuf>,
+    /// Permit desktop peers to create discussions on verified added lines of this project's MRs.
+    #[arg(long, value_name = "PROJECT")]
+    comment_gitlab_mr_diffs: Vec<PathBuf>,
+    /// Share the label names of a selected GitLab project.
+    #[arg(long, value_name = "PROJECT")]
+    share_gitlab_labels: Vec<PathBuf>,
+    /// Share a selected GitLab project's assignable users, including inherited members.
+    #[arg(long, value_name = "PROJECT")]
+    share_gitlab_assignable_users: Vec<PathBuf>,
+    /// Share GitHub label and assignable-user suggestions for this registered project.
+    #[arg(long, value_name = "PROJECT")]
+    share_github_field_options: Vec<PathBuf>,
+    /// Cadence for conditional validation of timer-driven PR checks on this host.
+    #[arg(
+        long,
+        default_value = "default",
+        value_name = "default|reduced|minimal|off"
+    )]
+    github_check_refresh: ruca_workspace::github::checks::refresh::Cadence,
+    /// Permit desktop credentials to read PR merge queue status for this GitHub project.
+    #[arg(long, value_name = "PROJECT")]
+    share_github_merge_queue: Vec<PathBuf>,
+    /// Share the private and shared issue command text for this registered primary project.
+    #[arg(long, value_name = "PROJECT")]
+    share_issue_command: Vec<PathBuf>,
+    /// Allow the paired runtime to save the private issue command text for this primary project.
+    #[arg(long, value_name = "PROJECT")]
+    edit_issue_command: Vec<PathBuf>,
+    /// Require a chat introduction or a previous server approval for new requests addressed to this local bot.
+    #[arg(long, value_name = "BOT_ID")]
+    require_server_introductions: Vec<uuid::Uuid>,
+    /// Share the list of allowed peer servers for this local bot.
+    #[arg(long, value_name = "BOT_ID")]
+    share_server_allowances: Vec<uuid::Uuid>,
+    /// Let a paired runtime preapprove or revoke this one peer for this one bot.
+    #[arg(long, num_args = 2, value_names = ["BOT_ID", "ENVIRONMENT"], action=clap::ArgAction::Append)]
+    edit_server_allowance: Vec<String>,
+    /// Share incoming requests waiting for a decision for this local bot.
+    #[arg(long, value_name = "BOT_ID")]
+    share_server_asks: Vec<uuid::Uuid>,
+    /// Let runtime clients decide pending requests for this bot, including future approval of the sending host.
+    #[arg(long, value_name = "BOT_ID")]
+    decide_server_asks: Vec<uuid::Uuid>,
+    /// Receive runtime attachment uploads into this local chat without starting a turn.
+    #[arg(long, value_name = "CHAT_ID")]
+    receive_chat_attachments: Vec<uuid::Uuid>,
+    /// Share full-text search across saved conversations and aggregate index status with paired runtimes.
+    #[arg(long)]
+    share_session_search: bool,
+    /// Allow paired runtimes to enable or disable indexing of the profile's stored history.
+    #[arg(long)]
+    manage_session_search: bool,
+    /// Let paired runtimes prepare a full local handoff snapshot and prompts for this saved chat.
+    #[arg(long, value_name = "CHAT_ID")]
+    prepare_session_handoff: Vec<uuid::Uuid>,
+    /// Share this saved chat's history row, including its workspace, title and recent messages.
+    #[arg(long, value_name = "CHAT_ID")]
+    share_session_history: Vec<uuid::Uuid>,
+    /// Share the title of one recorded Claude or Codex chat with paired runtime clients.
+    #[arg(long, value_name = "CHAT_ID")]
+    share_session_title: Vec<uuid::Uuid>,
+    /// Share the card and recent call states of this exact registered local webhook.
+    #[arg(long, value_name = "HOOK_ID")]
+    share_webhook: Vec<String>,
+    /// Permit reading retained call envelopes and previewing filters on this exact retention generation.
+    #[arg(long, value_name = "HOOK_ID")]
+    inspect_webhook_bodies: Vec<String>,
+    /// Allow runtime clients to pause and resume this exact webhook’s existing saved automation.
+    #[arg(long, value_name = "HOOK_ID")]
+    allow_pause_webhook: Vec<String>,
+    /// Allow one real saved-task sample per operation ID on this exact live local hook.
+    #[arg(long, value_name = "HOOK_ID")]
+    allow_sample_webhook: Vec<String>,
+    /// Allow a paired runtime to remove this exact local webhook and its event trigger.
+    #[arg(long, value_name = "HOOK_ID")]
+    allow_delete_webhook: Vec<String>,
+    /// Share committed attachment previews and byte ranges in this exact chat.
+    #[arg(long, value_name = "CHAT_ID")]
+    share_chat_attachments: Vec<uuid::Uuid>,
+    /// Permit paired runtime clients to save and remove sparse presets on this Git project.
+    #[arg(long, value_name = "PROJECT")]
+    edit_sparse_presets: Vec<PathBuf>,
+    /// Allow changing the configured Git base for future worktrees in this primary project.
+    #[arg(long, value_name = "PROJECT")]
+    edit_repo_base: Vec<PathBuf>,
+    /// Share locally published artifact snapshots in this active, registered worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    share_artifacts: Vec<PathBuf>,
+    /// Allow a desktop to publish the supplied source key at this owner-selected public origin.
+    #[arg(long, num_args=4, value_names=["WORKTREE","SOURCE_KEY","ORIGIN","TTL_SECONDS"], action=clap::ArgAction::Append)]
+    manage_artifact: Vec<String>,
+    /// Allow runtime clients to format unsaved text with this worktree's owner-selected formatter.
+    #[arg(long)]
+    format_files: Vec<PathBuf>,
+    /// Share files in this active worktree with runtime clients. May be repeated.
+    #[arg(long, value_name = "WORKTREE")]
+    share_files: Vec<PathBuf>,
+    /// Permit explicit read-only traversal of contained links in this file share.
+    #[arg(long, value_name = "WORKTREE")]
+    share_file_links: Vec<PathBuf>,
+    /// Watch visible file metadata under one worktree-relative directory (use . for the root).
+    #[arg(long, value_names = ["WORKTREE", "DIRECTORY"], num_args = 2)]
+    watch_files: Vec<PathBuf>,
+    /// Share the current user's TCP listeners in this exact registered worktree with runtime clients.
+    #[arg(long, value_name = "WORKTREE")]
+    share_ports: Vec<PathBuf>,
+    /// Allow stopping this exact running development listener in the specified registered worktree.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[arg(long,num_args=3,value_names=["WORKTREE","PID","PORT"])]
+    stop_worktree_port: Vec<String>,
+    /// Permit a page probe to this exact running local service. Repeat with another URL path to allow a redirect or icon.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[arg(long,num_args=3,value_names=["WORKTREE","PID","LOOPBACK_URL"])]
+    probe_port_page: Vec<String>,
+    /// Pin the SHA-256 DER leaf certificate of an authorized HTTPS listener.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[arg(long,num_args=3,value_names=["PID","PORT","SHA256"])]
+    probe_port_cert: Vec<String>,
+    /// Permit bounded byte-range reads in this registered worktree. May be repeated.
+    #[arg(long, value_name = "WORKTREE")]
+    share_binary_files: Vec<PathBuf>,
+    /// Share worktree status and this entire repository's Git history with runtime clients.
+    #[arg(long, value_name = "WORKTREE")]
+    share_git: Vec<PathBuf>,
+    /// Expose public forge commit and file links for this registered Git worktree to paired desktops.
+    #[arg(long, value_name = "WORKTREE")]
+    share_git_links: Vec<PathBuf>,
+    /// Allow status inspection of this exact initialized submodule under a --share-git parent.
+    #[arg(long)]
+    share_git_submodule: Vec<PathBuf>,
+    /// Allow authenticated desktops to create new local branches in this worktree's shared repository.
+    #[arg(long, value_name = "WORKTREE")]
+    create_git_branches: Vec<PathBuf>,
+    /// Permit switching to an existing local branch in this registered worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    switch_git_branches: Vec<PathBuf>,
+    /// Allow a runtime credential to stage or unstage named files in this registered Git worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    edit_git_index: Vec<PathBuf>,
+    /// Approve one current conflict version and resolution for a runtime client.
+    #[arg(long, num_args=3, value_names=["WORKTREE","FILE","RESOLUTION"], action=clap::ArgAction::Append)]
+    resolve_git_conflict: Vec<String>,
+    /// Approve one commit of this worktree's current staged tree, branch and parent.
+    #[arg(long, value_name = "WORKTREE")]
+    allow_git_commit: Vec<PathBuf>,
+    /// Permit reading and guarded replacement of existing project text files. May be repeated.
+    #[arg(long, value_name = "WORKTREE")]
+    edit_files: Vec<PathBuf>,
+    /// Permit exclusive file and directory creation in an active worktree. May be repeated.
+    #[arg(long, value_name = "WORKTREE")]
+    create_files: Vec<PathBuf>,
+    /// Allow runtime clients to copy or rename regular files within this active worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    transfer_files: Vec<PathBuf>,
+    /// Approve one immutable directory tree for publication under this unused relative path.
+    #[arg(long, num_args=3, value_names=["WORKTREE","FROM","TO"], action=clap::ArgAction::Append)]
+    allow_copy_directory: Vec<String>,
+    /// Approve moving one captured directory to this unused worktree-relative path.
+    #[arg(long, num_args=3, value_names=["WORKTREE","FROM","TO"], action=clap::ArgAction::Append)]
+    allow_rename_directory: Vec<String>,
+    /// Allow permanent recursive deletion of this one captured worktree directory.
+    #[arg(long,num_args=2,value_names=["WORKTREE","RELATIVE_DIRECTORY"],action=clap::ArgAction::Append)]
+    allow_delete_directory: Vec<String>,
+    /// Allow permanent deletion of this one currently registered regular file, preserving an identity and bytes check.
+    #[arg(long, num_args = 2, value_names = ["WORKTREE","RELATIVE_FILE"], action = clap::ArgAction::Append)]
+    allow_delete_file: Vec<String>,
+    /// Permit a paired runtime to upload new binary files into this registered worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    upload_files: Vec<PathBuf>,
+    /// Allow create-only chunked imports and verified resumption in this active worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    resumable_upload_files: Vec<PathBuf>,
+    /// Permit replacing regular binary files in this worktree only with their verified original SHA-256.
+    #[arg(long, value_name = "WORKTREE")]
+    replace_upload_files: Vec<PathBuf>,
+    /// Share read-only terminal output for this active worktree. May be repeated.
+    #[arg(long, value_name = "WORKTREE")]
+    share_terminals: Vec<PathBuf>,
+    /// Allow a live shared PTY to open one exact local file from a terminal link.
+    #[arg(long, num_args = 3, value_names = ["WORKTREE", "PTY", "FILE"])]
+    share_terminal_file: Vec<PathBuf>,
+    /// Share only this registered worktree’s PTY counts and structured agent state.
+    #[arg(long, value_name = "WORKTREE")]
+    share_worktree_ps: Vec<PathBuf>,
+    /// Allow paired runtime clients to resolve the selected local Linear issue for this worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    share_linear_context: Vec<PathBuf>,
+    /// Allow runtime credentials to read and control existing interactive PTYs in this worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    control_terminals: Vec<PathBuf>,
+    /// Permit exact stops of existing interactive PTYs in this registered worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    stop_terminals: Vec<PathBuf>,
+    /// Permit runtime clients to start the fixed program in this one registered worktree.
+    #[arg(long, value_name = "WORKTREE", requires = "terminal_program")]
+    start_terminal: Option<PathBuf>,
+    /// Only retry this finished approved Codex/Claude resume PTY. Replaces ordinary creation for the grant.
+    #[arg(long, value_name="SOURCE_UUID", requires_all=["start_terminal","identity_file"])]
+    restore_terminal_source: Option<uuid::Uuid>,
+    /// Absolute path to the operator-approved executable.
+    #[arg(long, value_name = "EXECUTABLE", requires = "start_terminal")]
+    terminal_program: Option<PathBuf>,
+    /// One fixed argument for that program. Repeat and use = for values beginning with a dash.
+    #[arg(long, value_name = "VALUE", requires = "terminal_program")]
+    terminal_arg: Vec<std::ffi::OsString>,
+    /// New access-link file in a private directory. Restarting the host invalidates the link.
+    #[arg(long)]
+    pairing_file: Option<PathBuf>,
+    /// New direct mobile pairing link, with a single-use ticket.
+    #[arg(long)]
+    mobile_pairing_file: Option<PathBuf>,
+    /// Private SQLite file for a stable host key and mobile devices across restarts.
+    #[arg(long, global = true)]
+    identity_file: Option<PathBuf>,
+    /// Run the enrolled loopback host for the lifetime of its SSH control channel.
+    #[arg(long, hide = true, requires = "identity_file", conflicts_with_all = ["pairing_file", "mobile_pairing_file", "relay_director"])]
+    ssh_foreground_owner_key: Option<String>,
+    /// Public HTTPS origin of the ruca relay director.
+    #[arg(long, requires = "relay_token_file")]
+    relay_director: Option<String>,
+    /// File containing the short-lived host-control JWT issued for this host identity.
+    #[arg(long, requires = "relay_director")]
+    relay_token_file: Option<PathBuf>,
+    /// Preferred region for an initial relay assignment.
+    #[arg(long, requires = "relay_director", value_parser = ["us-central1", "asia-east2"])]
+    relay_region: Option<String>,
+    #[command(subcommand)]
+    action: Option<Action>,
+}
+
+#[derive(Subcommand)]
+enum Action {
+    /// Manage the local Linux systemd user service for a fixed loopback runtime.
+    #[cfg(target_os = "linux")]
+    Service {
+        #[command(subcommand)]
+        command: user_service::Action,
+    },
+    /// Sample live terminal and structured agent usage in the selected registered worktrees.
+    Memory {
+        #[arg(long = "worktree", required = true, value_name = "WORKTREE")]
+        worktrees: Vec<PathBuf>,
+    },
+    /// Inspect checkout cleanup evidence and review rules on this machine.
+    Cleanup {
+        #[command(subcommand)]
+        command: git_inspection::cleanup::Owner,
+    },
+    /// Inspect or retry the selected legacy restore with the current owner's exact terminal grant.
+    LegacyTerminalRestore {
+        #[arg(long)]
+        status: bool,
+    },
+    /// Initialize or inspect the stable public host identity used by the relay issuer.
+    RelayIdentity,
+    /// Send an authenticated introduction or manage this host's approval inbox.
+    Introductions {
+        #[command(subcommand)]
+        command: introductions::Command,
+    },
+    /// Send user-authored mail between paired hosts and acknowledge local inbox entries.
+    Mail {
+        #[command(subcommand)]
+        command: peer_mail::Command,
+    },
+    /// Sign in to an operator-selected organizational OIDC issuer.
+    Auth {
+        #[command(subcommand)]
+        command: hosted_account::Command,
+    },
+    /// List the account and computer labels that desktops have declared to this host.
+    DesktopAccountClaims,
+    /// List mobile device IDs in the identity file.
+    Devices,
+    /// Invalidate this mobile device, including requests on open connections.
+    Revoke { device_id: String },
+}
+
+fn scheduler_state(host: &Host, resume: bool) -> Result<serde_json::Value, shares::Fault> {
+    let unavailable = (
+        "scheduler_unavailable",
+        "Could not access this host's scheduler state",
+    );
+    let chats = ruca_sessions::Store::at(host.store.profile_dir())
+        .and_then(|s| s.chats())
+        .map_err(|_| unavailable)?;
+    let paused = |p: ruca_sessions::chat::schedule::Pause| json!({"kind":"paused","reason":p.reason,"since":p.since});
+    let normal = json!({"kind":"normal"});
+    let mut status = json!({"admission":"enforce","rucaScope":"schedules-and-events"});
+    if let Some(grant) = &host.terminal_start
+        && grant.restore.is_some()
+    {
+        match grant.records(&host.store, &host.id) {
+            Ok(records) => status["legacyRestores"] = records,
+            Err(shares::DENIED) => status["legacyRestores"] = json!([]),
+            Err(e) => return Err(e),
+        }
+    }
+    let (state, critical) = chats.scheduler_snapshot(resume).map_err(|_| unavailable)?;
+    if critical {
+        status["rucaPressureCritical"] = json!(true);
+    }
+    if resume {
+        status["mode"] = normal;
+        status["cleared"] = state.map_or(serde_json::Value::Null, paused);
+    } else {
+        status["mode"] = state.map_or(normal, paused);
+    }
+    Ok(json!({"automaticWork":status}))
+}
+
+struct Host {
+    peer_desktops: Option<peer_desktops::Registry>,
+    record_desktop_accounts: bool,
+    browse_root: Option<files::browse::Grant>,
+    history: Option<Arc<history::Service>>,
+    jira: Option<jira::Grant>,
+    linear_views: linear_views::Grants,
+    linear_context: linear_context::Grants,
+    folders: folders::Grants,
+    ssh_targets: ssh_targets::Targets,
+    ssh_additions: ssh_targets::add::Additions,
+    ssh_moves: ssh_targets::move_address::Moves,
+    project_groups: project_groups::Groups,
+    clone_parents: files::nested_projects::Grants,
+    repo_create: files::nested_projects::creation::Creations,
+    repo_add: files::nested_projects::registration::Destinations,
+    nested_projects: files::nested_projects::Grants,
+    repo_settings: repo_settings::Grants,
+    repo_hooks: repo_settings::Grants,
+    hook_sources: repo_settings::Grants,
+    repo_refs: repo_settings::Grants,
+    github_check_details: repo_settings::github::CheckGrants,
+    github_accounts: repo_settings::github_accounts::Accounts,
+    github_login: repo_settings::github_login::Projects,
+    gitlab_quota: Option<ruca_workspace::gitlab::quota::Grant>,
+    gitlab_items: repo_settings::gitlab_items::Projects,
+    gitlab_item_details: repo_settings::gitlab_items::Projects,
+    gitlab_discussions: repo_settings::gitlab_items::Projects,
+    gitlab_merges: repo_settings::gitlab_items::Projects,
+    gitlab_mr_updates: repo_settings::gitlab_items::Projects,
+    gitlab_issue_creation: repo_settings::gitlab_items::Projects,
+    gitlab_issue_updates: repo_settings::gitlab_items::Projects,
+    gitlab_mr_state: repo_settings::gitlab_items::Projects,
+    gitlab_reviewers: repo_settings::gitlab_items::Projects,
+    gitlab_issue_list: repo_settings::gitlab_items::Projects,
+    gitlab_mr_list: repo_settings::gitlab_items::Projects,
+    gitlab_work_item_list: repo_settings::gitlab_items::Projects,
+    gitlab_issue_notes: repo_settings::gitlab_items::Projects,
+    gitlab_mr_notes: repo_settings::gitlab_items::Projects,
+    gitlab_inline_notes: repo_settings::gitlab_items::Projects,
+    gitlab_labels: repo_settings::gitlab_items::Projects,
+    gitlab_assignable_users: repo_settings::gitlab_items::Projects,
+    github_checks: repo_settings::github::CheckGrants,
+    github_issue_types: repo_settings::github::CheckGrants,
+    github_type_edits: repo_settings::github::CheckGrants,
+    github_project_views: repo_settings::github_views::Projects,
+    github_project_tables: repo_settings::github_views::Projects,
+    github_project_field_edits: repo_settings::github_views::Projects,
+    github_project_discovery: repo_settings::github_discovery::Accounts,
+    github_field_options: repo_settings::github::CheckGrants,
+    github_merge_queue: repo_settings::github::CheckGrants,
+    hosted_stacks: hosted_stacks::Grants,
+    hosted_reviews: hosted_stacks::Grants,
+    hosted_eligibility: hosted_stacks::Grants,
+    hosted_branches: hosted_stacks::Grants,
+    hosted_branch_ttl: u64,
+    issue_commands: repo_settings::Grants,
+    issue_edits: repo_settings::Grants,
+    require_server_introductions: Vec<uuid::Uuid>,
+    share_server_allowances: Vec<uuid::Uuid>,
+    server_allowance_edits: Vec<introductions::allowances::Edit>,
+    share_session_search: bool,
+    manage_session_search: bool,
+    share_session_titles: Vec<uuid::Uuid>,
+    prepare_session_handoff: Vec<uuid::Uuid>,
+    share_session_history: Vec<uuid::Uuid>,
+    share_server_asks: Vec<uuid::Uuid>,
+    decide_server_asks: Vec<uuid::Uuid>,
+    receive_chat_attachments: Vec<uuid::Uuid>,
+    share_chat_attachments: Vec<uuid::Uuid>,
+    webhooks: Option<user_webhooks::Grants>,
+    sparse_edits: repo_settings::Grants,
+    base_edits: repo_settings::Grants,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    page_probes: ports::page::Pages,
+    port_scans: ports::Grants,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    port_stops: ports::Stops,
+    diagnostics: shares::Shares,
+    removal_previews: nested_worktrees::Previews,
+    detected_worktrees: repo_settings::Grants,
+    retired_worktrees: repo_settings::Grants,
+    worktree_lineage: worktree_lineage::Grants,
+    worktree_order: worktree_edits::Grants,
+    worktree_annotations: worktree_edits::Grants,
+    caller_parents: worktree_lineage::Grants,
+    create_worktree: Option<git_inspection::new_worktree::Grant>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    remove_worktree: Option<git_inspection::retire_worktree::Grant>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    archive_worktree: Option<git_inspection::archive_worktree::Grant>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    restore_worktree: Option<git_inspection::archive_worktree::Grant>,
+    memory: Option<Mutex<memory::Memory>>,
+    worktree_memory: Option<memory::Worktrees>,
+    share_host_targets: bool,
+    share_activity_stats: bool,
+    share_host_diagnostics: bool,
+    agent_path: agent_path::Inventory,
+    agent_updates: Option<Arc<agent_updates::Service>>,
+    #[cfg(unix)]
+    agent_teams: Option<agent_teams::Team>,
+    key: KeyPair,
+    token: String,
+    id: String,
+    store: Store,
+    cleanup: git_inspection::cleanup::Grants,
+    share_activity: bool,
+    share_automatic_work: bool,
+    allow_resume_automatic_work: bool,
+    share_references: bool,
+    share_reference_origins: bool,
+    files: shares::Shares,
+    artifacts: shares::Shares,
+    artifact_publishers: artifacts::publish::Grants,
+    binary_files: shares::Shares,
+    binary_protected: Vec<same_file::Handle>,
+    search_grants: files::SearchGrants,
+    file_links: files::LinkReads,
+    watches: files::watch::Grants,
+    formatters: files::format::Grants,
+    directory_pages: Arc<files::pages::Cache>,
+    git: git_inspection::Grants,
+    git_links: git_inspection::Grants,
+    git_index: git_inspection::Grants,
+    conflicts: git_inspection::conflict::Grants,
+    commits: git_inspection::commit::Grants,
+    branch_creates: git_inspection::BranchWrites,
+    branch_switches: git_inspection::BranchWrites,
+    git_index_protected: Vec<same_file::Handle>,
+    edits: shares::Shares,
+    edit_permissions: files::EditPermissions,
+    creates: shares::Shares,
+    uploads: shares::Shares,
+    upload_protected: Vec<same_file::Handle>,
+    upload_slots: Arc<Semaphore>,
+    resumable_uploads: files::resume::Service,
+    directory_copies: files::copy_directory::Grants,
+    directory_moves: files::copy_directory::Grants,
+    directory_deletions: files::delete_directory::Grants,
+    exact_deletions: files::delete::Grants,
+    transfers: shares::Shares,
+    transfer_protected: Vec<same_file::Handle>,
+    create_protected: Vec<same_file::Handle>,
+    terminals: shares::Shares,
+    active_terminals: terminals::active::Grants,
+    terminal_files: files::terminal_links::Grants,
+    worktree_ps: worktree_ps::Grants,
+    terminal_controls: shares::Shares,
+    terminal_stops: shares::Shares,
+    terminal_start: Option<terminals::launch::Grant>,
+    persistent_identity: bool,
+    devices: Mutex<Devices>,
+}
+
+fn encode_offer(
+    addr: SocketAddr,
+    public_key: &[u8],
+    runtime_token: &str,
+    mobile: Option<(&str, &str)>,
+    relay: Option<Value>,
+) -> String {
+    let (scope, token) = mobile
+        .map(|(_, token)| ("mobile", token))
+        .unwrap_or(("runtime", runtime_token));
+    let mut offer = json!({"v":2,"scope":scope,"endpoint":format!("ws://{addr}"),
+            "publicKeyB64":STANDARD.encode(public_key),"deviceToken":token});
+    if let Some((id, _)) = mobile {
+        offer["pairedDeviceId"] = json!(id);
+    }
+    if let Some(relay) = relay {
+        offer["relay"] = relay;
+    }
+    format!(
+        "ruca://pair?code={}",
+        URL_SAFE_NO_PAD.encode(offer.to_string())
+    )
+}
+
+impl Host {
+    fn encoded_offer(
+        &self,
+        addr: SocketAddr,
+        mobile: Option<(&str, &str)>,
+        relay: Option<Value>,
+    ) -> String {
+        encode_offer(
+            addr,
+            self.key.public_key.as_bytes(),
+            &self.token,
+            mobile,
+            relay,
+        )
+    }
+
+    fn write_offer(
+        &self,
+        addr: SocketAddr,
+        path: &Path,
+        mobile: Option<(&str, &str)>,
+        relay: Option<Value>,
+    ) -> Result<()> {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut tmp = NamedTempFile::new_in(parent)?;
+        writeln!(tmp, "{}", self.encoded_offer(addr, mobile, relay))?;
+        tmp.as_file().sync_all()?;
+        tmp.persist_noclobber(path)
+            .context("Choose a new path for the access link")?;
+        Ok(())
+    }
+}
+
+type Socket = ruca_relay_client::Socket;
+
+impl Host {
+    // Use the same grants for the initial WebSocket limit and the authenticated method check.
+    fn scoped_edit_frame(&self, method: Option<&str>) -> bool {
+        [
+            ("worktree.set", self.worktree_annotations.enabled()),
+            ("worktree.persistSortOrder", self.worktree_order.enabled()),
+            (
+                "linear.addIssueComment",
+                self.linear_views.can_post_comments(),
+            ),
+            (
+                "linear.issueAddComment",
+                self.linear_views.can_post_comments(),
+            ),
+            ("linear.commentEdit", self.linear_views.can_edit_comments()),
+            (
+                "jira.updateIssue",
+                self.jira
+                    .as_ref()
+                    .is_some_and(|g| g.can_comment_on_transition()),
+            ),
+            (
+                "jira.createIssue",
+                self.jira.as_ref().is_some_and(|g| g.can_create()),
+            ),
+            (
+                "jira.addIssueComment",
+                self.jira.as_ref().is_some_and(|grant| grant.can_comment()),
+            ),
+            ("gitlab.updateMR", self.gitlab_mr_updates.enabled()),
+            ("gitlab.createIssue", self.gitlab_issue_creation.enabled()),
+            ("gitlab.updateIssue", self.gitlab_issue_updates.enabled()),
+            ("gitlab.addIssueComment", self.gitlab_issue_notes.enabled()),
+            ("gitlab.addMRComment", self.gitlab_mr_notes.enabled()),
+            (
+                "gitlab.addMRInlineComment",
+                self.gitlab_inline_notes.enabled(),
+            ),
+        ]
+        .into_iter()
+        .any(|(name, granted)| granted && method.is_none_or(|requested| requested == name))
+    }
+    fn accepts_large_requests(&self) -> bool {
+        self.formatters.enabled()
+            || self.artifact_publishers.enabled()
+            || self.cleanup.enabled()
+            || !self.prepare_session_handoff.is_empty()
+            || !self.share_session_history.is_empty()
+            || !self.share_session_titles.is_empty()
+    }
+}
+
+const SMALL_FRAME: usize = 64 * 1024;
+// The encrypted, padded base64 representation of a bounded 4 MiB paired JSON document.
+const LARGE_RPC_FRAME: usize = 6 * 1024 * 1024;
+const EDIT_FRAME: usize = 2 * 1024 * 1024;
+
+async fn receive(ws: &mut Socket, limit: usize) -> Result<String> {
+    loop {
+        match ws.next().await.context("Disconnected")?? {
+            Message::Text(text) => {
+                ensure!(text.len() <= limit, "Runtime request is too large");
+                return Ok(text.to_string());
+            }
+            Message::Ping(_) => ws.flush().await?,
+            Message::Pong(_) => (),
+            _ => bail!("Expected text"),
+        }
+    }
+}
+
+async fn send(ws: &mut Socket, channel: &mut Session, value: Value) -> Result<()> {
+    ws.send(Message::text(channel.seal_text(&value.to_string())?))
+        .await?;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct ClientCapabilities {
+    ref_selectors: repo_settings::SelectorForm,
+    revert_conflict: bool,
+}
+impl ClientCapabilities {
+    fn read(auth: &Value) -> Self {
+        let caps = &auth["clientCapabilities"];
+        Self {
+            ref_selectors: repo_settings::SelectorForm::from_capabilities(caps),
+            revert_conflict: caps.as_array().is_some_and(|xs| {
+                xs.iter()
+                    .any(|v| v == ruca_transport::catalog::GIT_REVERT_CONFLICT)
+            }),
+        }
+    }
+    fn git_result(self, method: &str, mut reply: Value) -> Value {
+        if !self.revert_conflict {
+            match method {
+                "git.conflictOperation" if reply == "revert" => return json!("unknown"),
+                "git.status" | "git.submoduleStatus" if reply["conflictOperation"] == "revert" => {
+                    reply["conflictOperation"] = "unknown".into()
+                }
+                _ => (),
+            }
+        }
+        reply
+    }
+}
+async fn authenticate(
+    mut ws: Socket,
+    host: &Host,
+    basis: Option<&relay::Basis>,
+) -> Result<(Socket, Session, String, Option<String>, ClientCapabilities)> {
+    let transport = match basis {
+        Some(b) => Transport::Relay(
+            b.control.endpoint["relayHostId"]
+                .as_str()
+                .context("Missing host ID")?,
+        ),
+        None => Transport::Direct,
+    };
+    let hello: Value = serde_json::from_str(&receive(&mut ws, SMALL_FRAME).await?)?;
+    let (ready, mut channel) = accept_hello(&hello, &host.key, transport)?;
+    ws.send(Message::text(ready.to_string())).await?;
+    let auth: Value =
+        serde_json::from_str(&channel.open_text(&receive(&mut ws, SMALL_FRAME).await?)?)?;
+    let hash = channel.transcript_hash_base64();
+    ensure!(
+        auth["type"] == "e2ee_auth" && auth["v"] == 2 && auth["transcriptHashB64"] == hash,
+        "Authentication failed"
+    );
+    let token = auth["deviceToken"]
+        .as_str()
+        .filter(|s| (1..=256).contains(&s.len()))
+        .context("Missing credential")?
+        .to_owned();
+    let device = if utils::memcmp(token.as_bytes(), host.token.as_bytes()) {
+        None
+    } else {
+        Some(
+            host.devices
+                .lock()
+                .unwrap()
+                .authenticate(&token)?
+                .context("Unknown credential")?,
+        )
+    };
+    if let Some(b) = basis {
+        ensure!(
+            device.as_deref() == Some(b.device.as_str()),
+            "Relay outer credential belongs to another device"
+        )
+    }
+    send(
+        &mut ws,
+        &mut channel,
+        json!({"type":"e2ee_authenticated","v":2,"transcriptHashB64":hash}),
+    )
+    .await?;
+    Ok((ws, channel, token, device, ClientCapabilities::read(&auth)))
+}
+
+async fn serve(stream: TcpStream, host: Arc<Host>) -> Result<()> {
+    // A 128 KiB UTF-8 edit can expand sixfold in JSON and again under base64 encryption.
+    let limit = if host.accepts_large_requests() {
+        LARGE_RPC_FRAME
+    } else if host.edits.is_empty()
+        && host.uploads.is_empty()
+        && !host.resumable_uploads.enabled()
+        && !host.issue_edits.is_enabled()
+        && host.receive_chat_attachments.is_empty()
+        && !host.folders.can_edit()
+        && !host.scoped_edit_frame(None)
+    {
+        SMALL_FRAME
+    } else {
+        EDIT_FRAME
+    };
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(limit))
+        .max_frame_size(Some(limit));
+    let ws = timeout(
+        Duration::from_secs(5),
+        accept_async_with_config(MaybeTlsStream::Plain(stream), Some(config)),
+    )
+    .await??;
+    serve_socket(ws, host, None).await
+}
+async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) -> Result<()> {
+    let (mut ws, mut channel, token, device, capabilities) = timeout(
+        Duration::from_secs(10),
+        authenticate(ws, &host, basis.as_ref()),
+    )
+    .await??;
+    let ordinary_limit = if device.is_none()
+        && (!host.edits.is_empty()
+            || !host.terminal_controls.is_empty()
+            || host.issue_edits.is_enabled()
+            || !host.receive_chat_attachments.is_empty()
+            || !host.uploads.is_empty()
+            || host.resumable_uploads.enabled()
+            || host.folders.can_edit())
+    {
+        EDIT_FRAME
+    } else {
+        SMALL_FRAME
+    };
+    let limit = if device.is_none() && host.accepts_large_requests() {
+        LARGE_RPC_FRAME
+    } else if device.is_none() && host.scoped_edit_frame(None) {
+        ordinary_limit.max(EDIT_FRAME)
+    } else {
+        ordinary_limit
+    };
+    let mut upload = files::upload::Session::default();
+    let resume = files::resume::Connection::new(&host.resumable_uploads);
+    let mut chat_upload = chat_upload::Session::default();
+    let mut terminal_file_links = files::terminal_links::Connection::default();
+    let directory = host.directory_pages.connection();
+    let mut presence = host.peer_desktops.as_ref().map(|r| r.session());
+    let mut account_installation = None;
+    let mut update_events: Option<(String, tokio::sync::broadcast::Receiver<&'static str>)> = None;
+    let cleanup_session = git_inspection::cleanup::Connection::new(&host.cleanup);
+    let mut history_reads = history::Connection::default();
+    let file_reads = Arc::new(files::Reads::default());
+    let mut streams = terminal_stream::Streams::default();
+    let mut jira = jira::Stream::default();
+    let mut watch: Option<files::watch::Watch> = None;
+    let mut heartbeat = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(20),
+        Duration::from_secs(20),
+    );
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut tick = tokio::time::interval(Duration::from_millis(120));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        file_reads.expire();
+        upload.expire();
+        chat_upload.expire();
+        let frame = tokio::select! {
+            frame = timeout(Duration::from_secs(60), receive(&mut ws, limit)) => frame??,
+            _ = tick.tick(), if streams.active() => {
+                streams.poll(&mut ws, &mut channel, &host).await?;
+                continue;
+            }
+            _ = heartbeat.tick(), if watch.is_some() || history_reads.active() || update_events.is_some() => {
+                timeout(Duration::from_secs(10),send(&mut ws,&mut channel,json!({"_keepalive":true}))).await??;
+                continue;
+            }
+            event = async { watch.as_mut().unwrap().next().await }, if watch.is_some() => {
+                terminal_stream::emit(&mut ws,&mut channel,&host.id,&watch.as_ref().unwrap().request,event.clone()).await?;
+                if event["type"] == "end" {watch=None;}
+                continue;
+            }
+            result = async {update_events.as_mut().unwrap().1.recv().await}, if update_events.is_some()=>{
+                let agent=result.context("Agent update subscriber fell behind")?;
+                terminal_stream::emit(&mut ws,&mut channel,&host.id,&update_events.as_ref().unwrap().0,json!({"agent":agent})).await?;
+                continue;
+            }
+            (id,usage) = history_reads.next(), if history_reads.active() => {
+                let answer = match usage {
+                    Ok(value) => host.history.as_ref().unwrap().current().await.map(|_|json!(value)),
+                    Err(fault) => Err(fault),
+                };
+                let reply = rpc_reply(&host.id,&id,answer);
+                timeout(Duration::from_secs(15),send(&mut ws,&mut channel,reply)).await??;
+                continue;
+            }
+            (id,event) = jira.next(), if jira.active() => {
+                let reply = match event {
+                    Ok(value) => json!({"id":id,"ok":true,"_meta":{"runtimeId":host.id},"streaming":true,"result":value}),
+                    Err((code,message)) => json!({"id":id,"ok":false,"_meta":{"runtimeId":host.id},"error":{"code":code,"message":message}}),
+                };
+                timeout(Duration::from_secs(10),send(&mut ws,&mut channel,reply)).await??;
+                continue;
+            }
+        };
+        let request: Value = serde_json::from_str(&channel.open_text(&frame)?)?;
+        ensure!(
+            request["deviceToken"]
+                .as_str()
+                .is_some_and(|t| utils::memcmp(t.as_bytes(), token.as_bytes())),
+            "Invalid request credential"
+        );
+        if let Some(device) = &device {
+            ensure!(
+                host.devices
+                    .lock()
+                    .unwrap()
+                    .still_authorized(device, &token)?,
+                "Credential has been retired"
+            );
+        }
+        let id = request["id"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 256)
+            .context("Invalid request id")?;
+        let method = request["method"]
+            .as_str()
+            .context("Missing RPC method")?
+            .to_owned();
+        ensure!(
+            frame.len() <= ordinary_limit
+                || (device.is_none()
+                    && frame.len() <= EDIT_FRAME
+                    && host.scoped_edit_frame(Some(&method)))
+                || (method == "aiVault.prepareSessionHandoffPrompt"
+                    && !host.prepare_session_handoff.is_empty())
+                || (method == "aiVault.listSessions" && !host.share_session_history.is_empty())
+                || (method == "aiVault.resolveSessionTitles"
+                    && !host.share_session_titles.is_empty())
+                || (host.artifact_publishers.enabled()
+                    && artifacts::publish::WRITE.contains(&method.as_str()))
+                || (method == "files.formatText" && host.formatters.enabled())
+                || (host.cleanup.enabled()
+                    && matches!(
+                        method.as_str(),
+                        "workspaceCleanup.scan" | "workspaceCleanup.reportUnsavedEditors"
+                    )),
+            "RPC frame too large"
+        );
+        let params = request.get("params").cloned().unwrap_or(json!({}));
+        let operation_id = id.to_owned();
+        let worker = Arc::clone(&host);
+        let caller = device.clone();
+        let answer = if matches!(
+            method.as_str(),
+            "agentTeams.prepareLaunch" | "agentTeams.tmuxCompat"
+        ) {
+            #[cfg(unix)]
+            {
+                match (&host.agent_teams, caller.is_none()) {
+                    (Some(team), true) => team.request(&host.store, &method, &params).await,
+                    _ => Err(shares::DENIED),
+                }
+            }
+            #[cfg(windows)]
+            {
+                Err(shares::DENIED)
+            }
+        } else if matches!(
+            method.as_str(),
+            "agentCliUpdate.check" | "agentCliUpdate.run" | "agentCliUpdate.subscribe"
+        ) {
+            match (&host.agent_updates, caller.is_none()) {
+                (Some(service), true) => match method.as_str() {
+                    "agentCliUpdate.check" => service.check(&params).await,
+                    "agentCliUpdate.run" => service.run(&params).await,
+                    _ if !(params.is_null()
+                        || params.as_object().is_some_and(|o| o.is_empty())) =>
+                    {
+                        Err(shares::INVALID)
+                    }
+                    _ if update_events.is_some() => Err((
+                        "subscription_limit",
+                        "Agent CLI update subscription already active",
+                    )),
+                    _ => {
+                        update_events = Some((id.to_owned(), service.subscribe()));
+                        terminal_stream::emit(
+                            &mut ws,
+                            &mut channel,
+                            &host.id,
+                            id,
+                            json!({"agent":null}),
+                        )
+                        .await?;
+                        continue;
+                    }
+                },
+                _ => Err(shares::DENIED),
+            }
+        } else if method == "host.declareAccount" {
+            if host.record_desktop_accounts {
+                let instance = presence
+                    .as_ref()
+                    .and_then(peer_desktops::Session::installation)
+                    .map(str::to_owned);
+                let mut previous = account_installation.clone();
+                let desktop = caller.is_none();
+                let (reply, next) = tokio::task::spawn_blocking(move || {
+                    let answer = worker.devices.lock().unwrap().declare_account(
+                        params,
+                        &mut previous,
+                        instance.as_deref(),
+                        desktop,
+                    );
+                    (answer, previous)
+                })
+                .await?;
+                account_installation = next;
+                reply
+            } else {
+                Err(shares::DENIED)
+            }
+        } else if matches!(method.as_str(), "host.declareClient" | "host.peerDesktops") {
+            match (&mut presence, &caller) {
+                (Some(client), None) => client.query(&method, params),
+                _ => Err(shares::DENIED),
+            }
+        } else if method == "preflight.refreshAgents" {
+            if caller.is_some() || !worker.share_host_diagnostics {
+                Err(shares::DENIED)
+            } else {
+                agent_path::query(&worker, params).await
+            }
+        } else if matches!(
+            method.as_str(),
+            "preflight.detectRemoteAgents" | "preflight.detectRemoteWindowsTerminalCapabilities"
+        ) {
+            if caller.is_some()
+                || !host.share_host_diagnostics
+                || !host.ssh_targets.can_connect()
+                || (method == "preflight.detectRemoteWindowsTerminalCapabilities"
+                    && !host.share_host_targets)
+            {
+                Err(shares::DENIED)
+            } else {
+                host.ssh_targets.inspect(&method, &params).await
+            }
+        } else if method == "workspaceCleanup.reportUnsavedEditors" {
+            if caller.is_some() {
+                Err(shares::DENIED)
+            } else {
+                host.cleanup
+                    .report(&host.store, cleanup_session.id, &params)
+            }
+        } else if method == "files.formatText" {
+            if caller.is_some() {
+                Err(shares::DENIED)
+            } else {
+                host.formatters.request(&host.store, &params).await
+            }
+        } else if matches!(method.as_str(), history::READ | history::RELEASE) {
+            match (&host.history, caller.is_some()) {
+                (Some(service), false) => {
+                    match history::consumer(&params, method == history::RELEASE) {
+                        Ok(Some(consumer)) if method == history::RELEASE => {
+                            history_reads.release(consumer);
+                            service.current().await.map(|_| json!({"released":true}))
+                        }
+                        Ok(consumer) => match history_reads.read(service, id, consumer).await {
+                            Ok(None) => continue,
+                            Ok(Some(value)) => Ok(json!(value)),
+                            Err(fault) => Err(fault),
+                        },
+                        Err(fault) => Err(fault),
+                    }
+                }
+                _ => Err(shares::DENIED),
+            }
+        } else if method == "ssh.browseDir" {
+            if caller.is_some() || !host.ssh_targets.can_browse() {
+                Err(shares::DENIED)
+            } else {
+                host.ssh_targets.inspect(&method, &params).await
+            }
+        } else if method == "ssh.updateTarget" {
+            if caller.is_some() {
+                Err(shares::DENIED)
+            } else if host.ssh_moves.matches(&params) {
+                let id = params["targetId"].as_str().unwrap().to_owned();
+                let changing = Arc::clone(&host);
+                let request = params.clone();
+                let moved = tokio::task::spawn_blocking(move || {
+                    changing.ssh_moves.apply(&changing.store, &request)
+                })
+                .await
+                .map_err(|_| anyhow::anyhow!("SSH update interrupted"))?;
+                match moved {
+                    Ok(Some(mut result)) => {
+                        result["target"]["connected"] =
+                            host.ssh_targets.connected_after_move(&id).await.into();
+                        Ok(result)
+                    }
+                    // A fresh host may approve a replay and independent label edits at the same address.
+                    Ok(None) if host.ssh_targets.can_label() => {
+                        host.ssh_targets.update_label(&host.store, &params).await
+                    }
+                    Ok(None) => Err(shares::DENIED),
+                    Err(e) => Err(e),
+                }
+            } else if host.ssh_targets.can_label() {
+                host.ssh_targets.update_label(&host.store, &params).await
+            } else {
+                Err(shares::DENIED)
+            }
+        } else if method == "ssh.removeTarget" {
+            if caller.is_some() || !host.ssh_targets.can_remove() {
+                Err(shares::DENIED)
+            } else {
+                host.ssh_targets.remove(&host.store, &params).await
+            }
+        } else if matches!(method.as_str(), "ssh.connect" | "ssh.getState") {
+            if caller.is_some() || !host.ssh_targets.can_connect() {
+                Err(shares::DENIED)
+            } else {
+                host.ssh_targets.query(&method, &params).await
+            }
+        } else if matches!(method.as_str(), "files.watch" | "files.unwatch") {
+            if caller.is_some() || !host.watches.enabled() {
+                Err(shares::DENIED)
+            } else if method == "files.unwatch" {
+                match params["subscriptionId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 256)
+                {
+                    None => Err(shares::INVALID),
+                    Some(key) if watch.as_ref().is_some_and(|w| w.subscription == key) => {
+                        let id = watch.take().unwrap().unsubscribe().await?;
+                        terminal_stream::emit(
+                            &mut ws,
+                            &mut channel,
+                            &host.id,
+                            &id,
+                            json!({"type":"end"}),
+                        )
+                        .await?;
+                        Ok(json!({"unsubscribed":true}))
+                    }
+                    _ => Err(shares::DENIED),
+                }
+            } else if watch.is_some() {
+                Err((
+                    "watch_limit",
+                    "A file watch is already active on this connection",
+                ))
+            } else {
+                match files::watch::Watch::start(worker, id, &params) {
+                    Ok(w) => {
+                        terminal_stream::emit(
+                            &mut ws,
+                            &mut channel,
+                            &host.id,
+                            id,
+                            json!({"type":"starting","subscriptionId":w.subscription}),
+                        )
+                        .await?;
+                        watch = Some(w);
+                        continue;
+                    }
+                    Err(fault) => Err(fault),
+                }
+            }
+        } else if matches!(
+            method.as_str(),
+            "agentSessionAttachment.uploadStart"
+                | "agentSessionAttachment.uploadAppend"
+                | "agentSessionAttachment.uploadCommit"
+                | "agentSessionAttachment.uploadAbort"
+        ) {
+            if caller.is_some() || worker.receive_chat_attachments.is_empty() {
+                Err(shares::DENIED)
+            } else {
+                let (state, result) = tokio::task::spawn_blocking(move || {
+                    let result = chat_upload.request(&worker, &method, &params);
+                    (chat_upload, result)
+                })
+                .await?;
+                chat_upload = state;
+                result
+            }
+        } else if files::terminal_links::handles(&method) {
+            if caller.is_some() || !worker.terminal_files.enabled() {
+                Err(shares::DENIED)
+            } else {
+                let (state, result) = tokio::task::spawn_blocking(move || {
+                    let result =
+                        terminal_file_links.request(&worker, &method, &params, &operation_id);
+                    (terminal_file_links, result)
+                })
+                .await?;
+                terminal_file_links = state;
+                result
+            }
+        } else if files::resume::is_method(&method)
+            || method == "files.createDirNoClobber"
+                && (params.get("folderRoot").is_some() || params.get("folderProof").is_some())
+        {
+            if caller.is_some() || !worker.resumable_uploads.enabled() {
+                Err(shares::DENIED)
+            } else {
+                let socket = resume.id;
+                tokio::task::spawn_blocking(move || {
+                    worker
+                        .resumable_uploads
+                        .request(&worker.store, socket, &method, &params)
+                })
+                .await?
+            }
+        } else if matches!(
+            method.as_str(),
+            "files.saveBegin" | "files.saveChunk" | "files.saveCommit" | "files.saveAbort"
+        ) {
+            if caller.is_some() || (worker.uploads.is_empty() && worker.edits.is_empty()) {
+                Err(shares::DENIED)
+            } else {
+                let (state, result) = tokio::task::spawn_blocking(move || {
+                    let result = upload.request(&worker, &method, &params);
+                    (upload, result)
+                })
+                .await?;
+                upload = state;
+                result
+            }
+        } else if matches!(
+            method.as_str(),
+            "jira.status" | "jira.readStatus" | "jira.testConnection"
+        ) {
+            match &host.jira {
+                Some(grant) if device.is_none() => grant.connection(&method, params).await,
+                _ => Err(shares::DENIED),
+            }
+        } else if matches!(
+            method.as_str(),
+            "jira.listIssueTypes" | "jira.listCreateFields" | "jira.getProjectStatusOrder"
+        ) {
+            match &host.jira {
+                Some(grant) if device.is_none() => grant.project_read(&method, params).await,
+                _ => Err(shares::DENIED),
+            }
+        } else if matches!(
+            method.as_str(),
+            "jira.listAssignableUsers"
+                | "jira.listFavouriteFilters"
+                | "jira.searchUsers"
+                | "jira.listProjects"
+                | "jira.listPriorities"
+        ) {
+            match &host.jira {
+                Some(grant) if device.is_none() => grant.site_read(&method, params).await,
+                _ => Err(shares::DENIED),
+            }
+        } else if matches!(
+            method.as_str(),
+            "jira.lookupIssueSummary"
+                | "jira.listTransitions"
+                | "jira.addIssueComment"
+                | "jira.createIssue"
+                | "jira.updateIssue"
+        ) {
+            match &host.jira {
+                Some(grant) if device.is_none() && method == "jira.createIssue" => {
+                    grant.create_issue(params).await
+                }
+                Some(grant) if device.is_none() && method == "jira.updateIssue" => {
+                    grant.write_fields(params).await
+                }
+                Some(grant) if device.is_none() && method == "jira.addIssueComment" => {
+                    grant.post_comment(params).await
+                }
+                Some(grant) if device.is_none() => grant.read_issue(&method, params).await,
+                _ => Err(shares::DENIED),
+            }
+        } else if matches!(
+            method.as_str(),
+            "jira.getIssueStream" | "jira.issueCommentsStream" | "ruca.jira.cancelStream"
+        ) {
+            match &host.jira {
+                Some(grant) if device.is_none() => {
+                    if method == "ruca.jira.cancelStream" {
+                        jira.cancel(&params)
+                    } else {
+                        match jira.start(grant, id, params, method == "jira.issueCommentsStream") {
+                            Ok(()) => continue,
+                            Err(fault) => Err(fault),
+                        }
+                    }
+                }
+                _ => Err(shares::DENIED),
+            }
+        } else if matches!(
+            method.as_str(),
+            "terminal.subscribe" | "terminal.subscribeBytes" | "terminal.unsubscribe"
+        ) {
+            if device.is_some() || (host.terminals.is_empty() && host.terminal_controls.is_empty())
+            {
+                Err(shares::DENIED)
+            } else if method == "terminal.unsubscribe" {
+                streams
+                    .unsubscribe(&mut ws, &mut channel, &host, &params)
+                    .await?
+            } else {
+                match streams
+                    .subscribe(
+                        &mut ws,
+                        &mut channel,
+                        &host,
+                        id,
+                        &params,
+                        method == "terminal.subscribeBytes",
+                    )
+                    .await?
+                {
+                    None => continue,
+                    Some(fault) => Err(fault),
+                }
+            }
+        } else if matches!(
+            method.as_str(),
+            "pairing.provisionRelay" | "pairing.getEndpoints"
+        ) && let Some(b) = &basis
+        {
+            b.mobile_rpc(&method, &params)
+                .await
+                .map_err(|_| ("relay_unavailable", "Relay credential operation failed"))
+        } else {
+            let directory = Arc::clone(&directory);
+            let file_reads = Arc::clone(&file_reads);
+            tokio::task::spawn_blocking(move || {
+                if matches!(
+                    method.as_str(),
+                    "workspaceCleanup.scan" | "workspaceCleanup.preview"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.cleanup.query(
+                        &worker.store,
+                        method == "workspaceCleanup.preview",
+                        &params,
+                    );
+                }
+                if matches!(
+                    method.as_str(),
+                    "pairedServerAsks.introduce" | "ruca.peerMail"
+                ) {
+                    if caller.is_some() || !worker.persistent_identity {
+                        return Err(shares::DENIED);
+                    }
+                    return if method == "ruca.peerMail" {
+                        peer_mail::receive(&worker, params)
+                    } else if params.get("rootSession").is_some() {
+                        introductions::allowances::introduce(&worker, params)
+                    } else {
+                        introductions::receive(&worker, params)
+                    };
+                }
+                if matches!(
+                    method.as_str(),
+                    "ruca.ssh.readDirectory" | "files.browseServerDir"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    let browse = worker.browse_root.as_ref().ok_or(shares::DENIED)?;
+                    return if method == "files.browseServerDir" {
+                        browse.read_server(&params)
+                    } else {
+                        browse.read(&params)
+                    };
+                }
+                if method == "ssh.addTarget" {
+                    if caller.is_some() || !worker.ssh_additions.enabled() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.ssh_additions.add(&worker.store, &params);
+                }
+                if method == "pairing.exchangeTicket" {
+                    let id = caller
+                        .as_deref()
+                        .ok_or(("permission_denied", "Mobile invite required"))?;
+                    return worker
+                        .devices
+                        .lock()
+                        .unwrap()
+                        .exchange(id, &params)
+                        .map_err(|e| match e.to_string().as_str() {
+                            "invalid_params" => ("invalid_params", "Expected a device token"),
+                            "ticket_exchange_pending" => {
+                                ("ticket_exchange_pending", "Another exchange is in progress")
+                            }
+                            "ticket_window_closed" => {
+                                ("ticket_window_closed", "Invite exchange window has closed")
+                            }
+                            "device_token_in_use" => {
+                                ("device_token_in_use", "Device token already in use")
+                            }
+                            "not_a_ticket" => ("not_a_ticket", "Credential is not an invite"),
+                            _ => ("internal_error", "Could not exchange the ticket"),
+                        });
+                }
+                if matches!(
+                    method.as_str(),
+                    "repo.saveSparsePreset" | "repo.removeSparsePreset"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.sparse_edits.query(&worker.store, &method, &params);
+                }
+                if method == "hostedReview.forBranch" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.hosted_branches.for_branch(
+                        &worker.store,
+                        &params,
+                        worker.hosted_branch_ttl,
+                    );
+                }
+                if matches!(
+                    method.as_str(),
+                    "hostedReview.create" | "hostedReview.getCreationEligibility"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return if method == "hostedReview.create" {
+                        let answer = worker.hosted_reviews.create_one(&worker.store, &params)?;
+                        worker.hosted_branches.after_create(&params, &answer);
+                        Ok(answer)
+                    } else {
+                        worker.hosted_eligibility.preview(&worker.store, &params)
+                    };
+                }
+                if method == "hostedReview.createStacked" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    let answer = worker.hosted_stacks.create(&worker.store, &params)?;
+                    worker.hosted_branches.after_create(&params, &answer);
+                    return Ok(answer);
+                }
+                if method == "repo.setBaseRef" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.base_edits.query(&worker.store, &method, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "webhooks.list"
+                        | "webhooks.card"
+                        | "webhooks.calls"
+                        | "webhooks.pause"
+                        | "webhooks.call"
+                        | "webhooks.check"
+                        | "webhooks.sample"
+                        | "webhooks.delete"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .webhooks
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .query(&method, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "runtime.automaticWork.status" | "runtime.automaticWork.resume"
+                ) {
+                    let resume = method == "runtime.automaticWork.resume";
+                    if caller.is_some()
+                        || !worker.share_automatic_work
+                        || (resume && !worker.allow_resume_automatic_work)
+                    {
+                        return Err(shares::DENIED);
+                    }
+                    if params.as_object().is_none_or(|fields| !fields.is_empty()) {
+                        return Err(shares::INVALID);
+                    }
+                    return scheduler_state(&worker, resume);
+                }
+                if matches!(
+                    method.as_str(),
+                    "gitlab.listLabels" | "gitlab.listAssignableUsers"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    use ruca_workspace::gitlab::selected_item::ProjectOptions;
+                    let (grant, opts) = if method == "gitlab.listLabels" {
+                        (&worker.gitlab_labels, ProjectOptions::Labels)
+                    } else {
+                        (
+                            &worker.gitlab_assignable_users,
+                            ProjectOptions::AssignableUsers,
+                        )
+                    };
+                    return grant.options(&worker.store, &params, opts);
+                }
+                use ruca_workspace::gitlab::selected_item::ListKind;
+                let gitlab_list = match method.as_str() {
+                    "gitlab.listIssues" => Some((&worker.gitlab_issue_list, ListKind::Issues)),
+                    "gitlab.listMRs" => Some((&worker.gitlab_mr_list, ListKind::MergeRequests)),
+                    "gitlab.listWorkItems" => {
+                        Some((&worker.gitlab_work_item_list, ListKind::WorkItems))
+                    }
+                    _ => None,
+                };
+                if let Some((grant, kind)) = gitlab_list {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return grant.list(&worker.store, &params, kind);
+                }
+                if matches!(
+                    method.as_str(),
+                    "gitlab.addIssueComment" | "gitlab.addMRComment"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    use ruca_workspace::gitlab::Resource;
+                    let (grant, resource) = if method == "gitlab.addIssueComment" {
+                        (&worker.gitlab_issue_notes, Resource::Issue)
+                    } else {
+                        (&worker.gitlab_mr_notes, Resource::MergeRequest)
+                    };
+                    return grant.comment(&worker.store, &params, resource);
+                }
+                if method == "gitlab.addMRInlineComment" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .gitlab_inline_notes
+                        .inline_comment(&worker.store, &params);
+                }
+                if method == "gitlab.mergeMR" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.gitlab_merges.merge_mr(&worker.store, &params, || {
+                        worker.hosted_branches.invalidate_project(&params)
+                    });
+                }
+                if method == "gitlab.rateLimit" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    let grant = worker.gitlab_quota.as_ref().ok_or(shares::DENIED)?;
+                    #[derive(serde::Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Query {
+                        host: Option<String>,
+                        #[serde(default)]
+                        force: bool,
+                    }
+                    let q: Query = serde_json::from_value(params)
+                        .map_err(|_| ("invalid_params", "Invalid GitLab quota options"))?;
+                    return grant
+                        .read(&worker.store, q.host.as_deref(), q.force)
+                        .map_err(|e| match e.kind() {
+                            std::io::ErrorKind::WouldBlock => {
+                                ("gitlab_busy", "A GitLab quota read is in progress")
+                            }
+                            _ => shares::DENIED,
+                        });
+                }
+                if method == "gitlab.updateMR" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .gitlab_mr_updates
+                        .update_mr(&worker.store, &params, || {
+                            worker.hosted_branches.invalidate_project(&params)
+                        });
+                }
+                if method == "gitlab.createIssue" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.gitlab_issue_creation.create_issue(
+                        &worker.store,
+                        &params,
+                        &operation_id,
+                    );
+                }
+                if method == "gitlab.updateIssue" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .gitlab_issue_updates
+                        .update_issue(&worker.store, &params);
+                }
+                if method == "gitlab.updateMRState" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .gitlab_mr_state
+                        .update_state(&worker.store, &params, || {
+                            worker.hosted_branches.invalidate_project(&params)
+                        });
+                }
+                if method == "gitlab.updateMRReviewers" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .gitlab_reviewers
+                        .update_reviewers(&worker.store, &params);
+                }
+                if method == "gitlab.resolveMRDiscussion" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.gitlab_discussions.resolve(&worker.store, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "gitlab.workItemByPath" | "gitlab.workItemDetails"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    let detail = method == "gitlab.workItemDetails";
+                    let grant = if detail {
+                        &worker.gitlab_item_details
+                    } else {
+                        &worker.gitlab_items
+                    };
+                    return grant.query(&worker.store, &params, detail);
+                }
+                if method == "github.project.listAccessible" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.github_project_discovery.query(&worker.store, params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "github.project.updateItemField" | "github.project.clearItemField"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .github_project_field_edits
+                        .edit(&worker.store, &method, params);
+                }
+                if method == "github.project.viewTable" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .github_project_tables
+                        .query(&worker.store, &method, params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "github.project.listViews" | "github.project.resolveRef"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .github_project_views
+                        .query(&worker.store, &method, params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "github.project.listIssueTypesBySlug"
+                        | "github.project.updateIssueTypeBySlug"
+                        | "github.project.listLabelsBySlug"
+                        | "github.project.listAssignableUsersBySlug"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    let grant = if method == "github.project.listIssueTypesBySlug" {
+                        &worker.github_issue_types
+                    } else if method == "github.project.updateIssueTypeBySlug" {
+                        &worker.github_type_edits
+                    } else {
+                        &worker.github_field_options
+                    };
+                    return grant.project_options(&worker.store, &method, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "github.prCheckDetails" | "github.prChecks" | "github.prMergeQueueStatus"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    let grants = match method.as_str() {
+                        "github.prChecks" => &worker.github_checks,
+                        "github.prMergeQueueStatus" => &worker.github_merge_queue,
+                        _ => &worker.github_check_details,
+                    };
+                    return grants.query(&worker.store, &method, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "aiVault.searchSessions" | "aiVault.searchStatus" | "aiVault.setSearchEnabled"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return session_search::query(&worker, &method, params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "aiVault.prepareSessionHandoff" | "aiVault.prepareSessionHandoffPrompt"
+                ) {
+                    if caller.is_some() || worker.prepare_session_handoff.is_empty() {
+                        return Err(shares::DENIED);
+                    }
+                    return session_handoff::query(&worker, &method, &params);
+                }
+                if method == "aiVault.listSessions" {
+                    if caller.is_some() || worker.share_session_history.is_empty() {
+                        return Err(shares::DENIED);
+                    }
+                    let unavailable = (
+                        "session_unavailable",
+                        "Could not read the stored session history",
+                    );
+                    let chats = ruca_sessions::Store::at(worker.store.profile_dir())
+                        .and_then(|s| s.chats())
+                        .map_err(|_| unavailable)?;
+                    return chats
+                        .vault_list(params, Some(&worker.share_session_history))
+                        .map_err(|e| {
+                            if e.kind() == std::io::ErrorKind::InvalidInput {
+                                shares::INVALID
+                            } else {
+                                unavailable
+                            }
+                        });
+                }
+                if method == "aiVault.resolveSessionTitles" {
+                    if caller.is_some() || worker.share_session_titles.is_empty() {
+                        return Err(shares::DENIED);
+                    }
+                    let rows = params["requests"]
+                        .as_array()
+                        .filter(|v| v.len() <= 64)
+                        .ok_or(shares::INVALID)?;
+                    let requests = rows
+                        .iter()
+                        .cloned()
+                        .map(serde_json::from_value)
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|_| shares::INVALID)?;
+                    let unavailable = (
+                        "session_unavailable",
+                        "Could not read stored session titles",
+                    );
+                    let chats = ruca_sessions::Store::at(worker.store.profile_dir())
+                        .and_then(|s| s.chats())
+                        .map_err(|_| unavailable)?;
+                    let titles = chats
+                        .session_titles(&requests, Some(&worker.share_session_titles))
+                        .map_err(|e| {
+                            if e.kind() == std::io::ErrorKind::InvalidInput {
+                                shares::INVALID
+                            } else {
+                                unavailable
+                            }
+                        })?;
+                    return Ok(json!({"titles":titles}));
+                }
+                if method == "repo.searchRefs" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.repo_refs.search_refs(
+                        &worker.store,
+                        &params,
+                        capabilities.ref_selectors,
+                    );
+                }
+                if matches!(
+                    method.as_str(),
+                    "agentSessionAttachment.read" | "agentSessionAttachment.readTextChunk"
+                ) {
+                    if caller.is_some() || worker.share_chat_attachments.is_empty() {
+                        return Err(shares::DENIED);
+                    }
+                    return chat_upload::read(&worker, &method, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "pairedServerAsks.allowances"
+                        | "pairedServerAsks.allow"
+                        | "pairedServerAsks.disallow"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return introductions::allowances::query(&worker, &method, params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "pairedServerAsks.list" | "pairedServerAsks.decide"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return introductions::cards(&worker, &method, params);
+                }
+                if method == "linear.resolveCurrentIssue" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_context.resolve(&worker.store, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "linear.listCustomViews"
+                        | "linear.getCustomView"
+                        | "linear.listCustomViewIssues"
+                        | "linear.listCustomViewProjects"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.query(&worker.store, &method, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "linear.listProjects"
+                        | "linear.agentProjectList"
+                        | "linear.getProject"
+                        | "linear.listProjectIssues"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .linear_views
+                        .projects(&worker.store, &method, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "linear.listIssues" | "linear.agentIssueList" | "linear.mcpListIssues"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    if method == "linear.mcpListIssues"
+                        || (method == "linear.listIssues"
+                            && ruca_workspace::linear::shared_views::McpList::requested_by(&params))
+                    {
+                        return worker.linear_views.mcp_issues(&worker.store, &params);
+                    }
+                    return worker.linear_views.issue_list(
+                        &worker.store,
+                        method == "linear.agentIssueList",
+                        &params,
+                    );
+                }
+                if matches!(
+                    method.as_str(),
+                    "linear.addIssueComment" | "linear.issueAddComment"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.post_comment(
+                        &worker.store,
+                        &worker.linear_context,
+                        &method,
+                        params,
+                    );
+                }
+                if matches!(
+                    method.as_str(),
+                    "linear.commentEdit" | "linear.commentDelete"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.change_comment(
+                        &worker.store,
+                        method == "linear.commentEdit",
+                        params,
+                    );
+                }
+                if method == "linear.issueUpdateTask" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.update_task(
+                        &worker.store,
+                        &worker.linear_context,
+                        params,
+                    );
+                }
+                if method == "linear.issueSetState" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.set_issue_state(
+                        &worker.store,
+                        &worker.linear_context,
+                        params,
+                    );
+                }
+                if method == "linear.issueComments" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.comments(&worker.store, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "linear.getIssue" | "linear.searchIssues" | "linear.agentSearchIssues"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.issues(&worker.store, &method, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "linear.listTeams"
+                        | "linear.teamStates"
+                        | "linear.teamLabels"
+                        | "linear.teamMembers"
+                        | "linear.agentTeamList"
+                        | "linear.agentTeamMembers"
+                        | "linear.agentTeamStates"
+                        | "linear.agentTeamLabels"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    if method.starts_with("linear.agent") {
+                        return worker
+                            .linear_views
+                            .agent_teams(&worker.store, &method, &params);
+                    }
+                    return worker.linear_views.teams(&worker.store, &method, &params);
+                }
+                if method == "repo.update" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.github_login.update(&worker.store, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "github.listBindableAccounts" | "github.validateAccountBinding"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .github_accounts
+                        .query(&worker.store, &method, &params);
+                }
+                if matches!(method.as_str(), "linear.status" | "linear.testConnection") {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.status(
+                        &worker.store,
+                        &params,
+                        method == "linear.testConnection",
+                    );
+                }
+                if method == "linear.selectWorkspace" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.select(&worker.store, &params);
+                }
+                if method == "stats.summary" {
+                    if caller.is_some() || !worker.share_activity_stats {
+                        return Err(shares::DENIED);
+                    }
+                    if !(params.is_null() || params.as_object().is_some_and(|p| p.is_empty())) {
+                        return Err(shares::INVALID);
+                    }
+                    return ruca_workspace::activity_stats::summary(worker.store.profile_dir())
+                        .map(|s| json!(s))
+                        .map_err(|_| {
+                            (
+                                "stats_unavailable",
+                                "Could not read the host activity counters",
+                            )
+                        });
+                }
+                if method == "diagnostics.memory" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return match &worker.worktree_memory {
+                        Some(scope) => scope.read(&worker.store, worker.memory.as_ref(), &params),
+                        None => memory::Memory::read(worker.memory.as_ref(), &params),
+                    };
+                }
+                if method == "repo.issueCommandWrite" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.issue_edits.query(&worker.store, &method, &params);
+                }
+                if matches!(method.as_str(), "repo.hooks" | "repo.hooksCheck") {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    if params.get("createSource").is_some() && worker.hook_sources.is_enabled() {
+                        return worker.hook_sources.source(&worker.store, &method, &params);
+                    }
+                    return worker.repo_hooks.query(&worker.store, &method, &params);
+                }
+                if method == "repo.issueCommandRead" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.issue_commands.query(&worker.store, &method, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "repo.setupScriptImports" | "repo.baseRefDefault" | "repo.sparsePresets"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.repo_settings.query(&worker.store, &method, &params);
+                }
+                if matches!(method.as_str(), "git.remoteCommitUrl" | "git.remoteFileUrl") {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .git_links
+                        .source_link(&worker.store, &method, &params);
+                }
+                if method == "git.commit" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.commits.apply(&worker.store, &params);
+                }
+                if method == "git.resolveConflict" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.conflicts.apply(&worker.store, &params);
+                }
+                if method == "git.switchBranch" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.branch_switches.switch_branch(&worker.store, &params);
+                }
+                if method == "git.createBranch" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.branch_creates.create_branch(&worker.store, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "git.stage" | "git.unstage" | "git.bulkStage" | "git.bulkUnstage"
+                ) {
+                    if caller.is_some() || worker.git_index.is_empty() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.git_index.edit_index(
+                        &worker.store,
+                        &method,
+                        &params,
+                        &worker.git_index_protected,
+                    );
+                }
+                if matches!(
+                    method.as_str(),
+                    "git.status"
+                        | "git.mutationInFlight"
+                        | "git.conflictOperation"
+                        | "git.atRiskLocalFiles"
+                        | "git.submoduleStatus"
+                        | "git.upstreamStatus"
+                        | "git.checkIgnored"
+                        | "git.refs"
+                        | "git.branchCompare"
+                        | "git.diff"
+                        | "git.branchDiff"
+                        | "git.commitCompare"
+                        | "git.history"
+                        | "git.localBranches"
+                        | "git.commitDiff"
+                        | "git.blame"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    let reply = worker.git.query(
+                        &worker.store,
+                        &method,
+                        &params,
+                        [&worker.files, &worker.edits],
+                        &worker.search_grants,
+                    )?;
+                    return Ok(capabilities.git_result(&method, reply));
+                }
+                if matches!(
+                    method.as_str(),
+                    "projectGroup.list"
+                        | "projectGroup.checkHooks"
+                        | "projectGroup.update"
+                        | "projectGroup.updateMany"
+                        | "projectGroup.moveProject"
+                        | "projectGroup.create"
+                        | "projectGroup.delete"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.project_groups.query(&worker.store, &method, params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "projectGroup.scanNested" | "projectGroup.importNested"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .nested_projects
+                        .query(&worker.store, &method, &params);
+                }
+                if matches!(method.as_str(), "worktree.archive" | "worktree.restore") {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    {
+                        let selected = if method == "worktree.archive" {
+                            &worker.archive_worktree
+                        } else {
+                            &worker.restore_worktree
+                        };
+                        return selected
+                            .as_ref()
+                            .ok_or(shares::DENIED)?
+                            .call(&worker.store, params);
+                    }
+                    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                    return Err(shares::DENIED);
+                }
+                if method == "worktree.rm" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    return worker
+                        .remove_worktree
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .remove(&worker.store, params);
+                    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                    return Err(shares::DENIED);
+                }
+                if method == "worktree.create" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .create_worktree
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .create(
+                            &worker.store,
+                            &worker.caller_parents,
+                            &worker.terminals,
+                            params,
+                        );
+                }
+                if method == "worktree.resolveCallerParent" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.caller_parents.caller_parent(
+                        &worker.store,
+                        &worker.terminals,
+                        params,
+                    );
+                }
+                if method == "worktree.set" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.worktree_annotations.edit(&worker.store, params);
+                }
+                if method == "worktree.persistSortOrder" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.worktree_order.persist(&worker.store, params);
+                }
+                if method == "worktree.lineageList" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.worktree_lineage.list(&worker.store, &params);
+                }
+                if method == "worktree.listRetiredNames" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .retired_worktrees
+                        .retired_names(&worker.store, &params);
+                }
+                if method == "worktree.detectedList" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.detected_worktrees.detected(&worker.store, &params);
+                }
+                if method == "worktree.ps" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.worktree_ps.query(&worker.store, &params);
+                }
+                if method == "worktree.previewNestedRemoval" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.removal_previews.query(&worker.store, &params);
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                if matches!(
+                    method.as_str(),
+                    "workspacePorts.kill" | "workspacePorts.killHost"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.port_stops.stop(&worker.store, &method, &params);
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                if method == "workspacePorts.probePage" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.page_probes.probe(&worker.store, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "workspacePorts.scan" | "workspacePorts.scanHost"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.port_scans.scan(&worker.store, &method, &params);
+                }
+                if method == "environment.doctor" {
+                    if caller.is_some() || worker.diagnostics.is_empty() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.diagnostics.diagnose(&worker.store, &params);
+                }
+                if method.starts_with("artifacts.") {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    if artifacts::publish::managed(&method) {
+                        return worker.artifact_publishers.dispatch(
+                            &worker.store,
+                            &method,
+                            &params,
+                        );
+                    }
+                    if worker.artifacts.is_empty() {
+                        return Err(shares::DENIED);
+                    }
+                    return artifacts::dispatch(&worker.store, &worker.artifacts, &method, &params);
+                }
+                let binary = method == "files.readChunk" || files::is_preview(&method);
+                if binary || files::is_search(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    let selector = params["worktree"].as_str().ok_or(shares::INVALID)?;
+                    let (grants, protected) = if binary {
+                        (&worker.binary_files, &worker.binary_protected)
+                    } else {
+                        let grants = [&worker.files, &worker.edits]
+                            .into_iter()
+                            .find(|grants| grants.0.iter().any(|s| s.matches(selector)))
+                            .ok_or(shares::DENIED)?;
+                        (grants, &worker.search_grants.protected)
+                    };
+                    let share = grants
+                        .0
+                        .iter()
+                        .find(|s| s.matches(selector))
+                        .ok_or(shares::DENIED)?;
+                    if !binary && !worker.search_grants.allowed.contains(&share.id) {
+                        return Err(shares::DENIED);
+                    }
+                    return files::inspect(
+                        &worker.store,
+                        share,
+                        protected,
+                        &method,
+                        &params,
+                        &operation_id,
+                    );
+                }
+                if method == "ruca.files.copyDirectory" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.directory_copies.apply(&worker.store, &params);
+                }
+                if method == "ruca.files.renameDirectory"
+                    || method == "files.rename" && worker.directory_moves.matches(&params)
+                {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.directory_moves.apply(&worker.store, &params);
+                }
+                if method == "ruca.files.deleteDirectory"
+                    || method == "files.delete" && worker.directory_deletions.matches(&params)
+                {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.directory_deletions.apply(&worker.store, &params);
+                }
+                if method == "files.delete" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.exact_deletions.apply(&worker.store, &params);
+                }
+                if matches!(method.as_str(), "files.copy" | "files.rename") {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    let selector = params["worktree"].as_str().ok_or(shares::INVALID)?;
+                    let share = worker
+                        .transfers
+                        .0
+                        .iter()
+                        .find(|s| s.matches(selector))
+                        .ok_or(shares::DENIED)?;
+                    return files::inspect(
+                        &worker.store,
+                        share,
+                        &worker.transfer_protected,
+                        &method,
+                        &params,
+                        &operation_id,
+                    );
+                }
+                if files::is_create(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.creates.query(
+                        &worker.store,
+                        &method,
+                        &params,
+                        files::Access::Create(&worker.create_protected),
+                    );
+                }
+                if matches!(
+                    method.as_str(),
+                    "files.read"
+                        | "ruca.files.diskSignature"
+                        | "files.readDir"
+                        | "files.stat"
+                        | "files.write"
+                        | "files.writeIfUnchanged"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    let editable = params["worktree"]
+                        .as_str()
+                        .is_some_and(|s| worker.edits.0.iter().any(|g| g.matches(s)));
+                    if matches!(
+                        method.as_str(),
+                        "files.write" | "files.writeIfUnchanged" | "ruca.files.diskSignature"
+                    ) && !editable
+                    {
+                        return Err(shares::DENIED);
+                    }
+                    let grants = if editable {
+                        &worker.edits
+                    } else {
+                        &worker.files
+                    };
+                    let through = params
+                        .get("resolveSymlinks")
+                        .map(|v| v.as_bool().ok_or(shares::INVALID))
+                        .transpose()?
+                        .unwrap_or(false);
+                    let result = if through {
+                        worker.file_links.query(
+                            &worker.store,
+                            grants,
+                            &method,
+                            &params,
+                            &worker.search_grants,
+                            (&directory, &operation_id),
+                        )
+                    } else {
+                        grants.query(
+                            &worker.store,
+                            &method,
+                            &params,
+                            if method == "files.readDir" {
+                                files::Access::Directory(
+                                    &directory,
+                                    &operation_id,
+                                    &worker.search_grants,
+                                )
+                            } else if editable {
+                                files::Access::Edit(&worker.edit_permissions, &file_reads)
+                            } else {
+                                files::Access::Read
+                            },
+                        )
+                    };
+                    if method == "files.readDir" && result.is_err() {
+                        directory.forget(&params);
+                    }
+                    return result;
+                }
+                if method == "terminal.create" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .terminal_start
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .create(&worker.store, &worker.id, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "terminal.resolveActive" | "terminal.resolveIdentity"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    let scopes = [&worker.terminals, &worker.terminal_controls];
+                    return if method == "terminal.resolveActive" {
+                        worker
+                            .active_terminals
+                            .resolve(&worker.store, scopes, &params)
+                    } else {
+                        worker
+                            .active_terminals
+                            .identity(&worker.store, scopes, &params)
+                    };
+                }
+                if method == "terminal.stopExact" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return terminals::stop_exact(&worker.terminal_stops, &worker.store, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "terminal.list"
+                        | "terminal.show"
+                        | "terminal.read"
+                        | "terminal.send"
+                        | "terminal.resizeForClient"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return terminals::query(
+                        &worker.terminals,
+                        &worker.terminal_controls,
+                        &worker.store,
+                        &method,
+                        &params,
+                        &operation_id,
+                    );
+                }
+                let probe = params["probe"] == true;
+                if method == "activity.list" {
+                    if !params.as_object().is_some_and(|p| p.is_empty()) {
+                        return Err(("invalid_params", "Unexpected activity parameters"));
+                    }
+                    if !worker.share_activity {
+                        return Err((
+                            "permission_denied",
+                            "Activity sharing is disabled on this host",
+                        ));
+                    }
+                    return activity::list(&worker.store)
+                        .map_err(|_| ("internal_error", "Could not read local activity"));
+                }
+                if matches!(
+                    method.as_str(),
+                    "host.wsl.isAvailable"
+                        | "ruca.host.terminalCapabilities"
+                        | "host.wsl.listDistros"
+                        | "ssh.listEditableTargets"
+                        | "ssh.listRemovedTargetLabels"
+                        | "ssh.listTargets"
+                        | "ssh.listTargetSummaries"
+                ) && (caller.is_some() || !worker.share_host_targets)
+                {
+                    return Err(shares::DENIED);
+                }
+                if method == "repo.checkCloneTarget" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .clone_parents
+                        .check_clone_target(&worker.store, &params);
+                }
+                if method == "repo.create" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.repo_create.create(&worker.store, params);
+                }
+                if matches!(method.as_str(), "repo.add" | "repo.addRemote") {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return if method == "repo.add" {
+                        worker.repo_add.add(&worker.store, params)
+                    } else {
+                        files::nested_projects::registration::unserved(params)
+                    };
+                }
+                if matches!(
+                    method.as_str(),
+                    "folderWorkspace.list"
+                        | "folderWorkspace.getPathStatus"
+                        | "folderWorkspace.update"
+                        | "folderWorkspace.delete"
+                        | "folderWorkspace.create"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.folders.query(&worker.store, &method, params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "preflight.installedAgents" | "preflight.detectAgents"
+                ) {
+                    if caller.is_some() || !worker.share_host_diagnostics {
+                        return Err(shares::DENIED);
+                    }
+                    return if method == "preflight.detectAgents" && params.get("project").is_some()
+                    {
+                        worker.diagnostics.project_launch_context(
+                            &worker.store,
+                            &params,
+                            &worker.agent_path,
+                        )
+                    } else {
+                        worker.diagnostics.installed_agents(
+                            &worker.store,
+                            &params,
+                            method == "preflight.installedAgents",
+                            &worker.agent_path,
+                        )
+                    };
+                }
+                if matches!(
+                    method.as_str(),
+                    "ruca.host.terminalCapabilities"
+                        | "host.pwsh.isAvailable"
+                        | "host.gitBash.isAvailable"
+                ) && (caller.is_some() || !worker.share_host_diagnostics)
+                {
+                    return Err(shares::DENIED);
+                }
+                if matches!(method.as_str(), "reference.list" | "reference.find")
+                    && (caller.is_some() || !worker.share_references)
+                {
+                    return Err(shares::DENIED);
+                }
+                let mut result = catalog::query(
+                    &worker.store,
+                    &worker.id,
+                    &method,
+                    params,
+                    worker.share_reference_origins,
+                    caller.is_none().then_some(&worker.project_groups),
+                )?;
+                if matches!(
+                    method.as_str(),
+                    "ssh.listTargets" | "ssh.listTargetSummaries" | "ssh.listEditableTargets"
+                ) {
+                    worker.ssh_targets.annotate(&worker.store, &mut result)?;
+                }
+                if method == "status.get" && !probe {
+                    result["deviceScope"] = json!(if caller.is_some() {
+                        "mobile"
+                    } else {
+                        "runtime"
+                    });
+                    if let Some(id) = caller {
+                        result["pairedDeviceId"] = json!(id);
+                        result["capabilities"] = json!(["pairing.ticket-exchange.v1"]);
+                    }
+                    if worker.agent_updates.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("agent-cli-update.v1"));
+                    }
+                    #[cfg(unix)]
+                    if worker.agent_teams.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("agent-teams.tmux.v1"));
+                    }
+                    if worker.repo_hooks.is_enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::CHECKOUT_HOOKS));
+                    }
+                    if worker.hook_sources.is_enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::SOURCE_HOOKS));
+                    }
+                    if result["deviceScope"] == "runtime" {
+                        for (grants, cap) in [
+                            (&worker.hosted_reviews, "hostedReview.create.v1"),
+                            (&worker.hosted_branches, "hostedReview.forBranch.v1"),
+                            (
+                                &worker.hosted_eligibility,
+                                "hostedReview.getCreationEligibility.v1",
+                            ),
+                        ] {
+                            if grants.enabled() {
+                                result["capabilities"]
+                                    .as_array_mut()
+                                    .unwrap()
+                                    .push(json!(cap));
+                            }
+                        }
+                    }
+                    if worker.hosted_stacks.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("hostedReview.createStacked.v1"));
+                    }
+                    if worker.github_merge_queue.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("github.prMergeQueueStatus.v1"));
+                    }
+                    if result["deviceScope"] == "runtime"
+                        && (!worker.share_server_asks.is_empty()
+                            || !worker.decide_server_asks.is_empty())
+                    {
+                        let caps = result["capabilities"].as_array_mut().unwrap();
+                        caps.push(json!("pairedServerAsks.list.v1"));
+                        if !worker.decide_server_asks.is_empty() {
+                            caps.push(json!("pairedServerAsks.decide.v1"));
+                        }
+                    }
+                    if result["deviceScope"] == "runtime" {
+                        let caps = result["capabilities"].as_array_mut().unwrap();
+                        if worker.gitlab_quota.is_some() {
+                            caps.push(json!("gitlab.rateLimit.v1"));
+                        }
+                        if worker.share_activity_stats {
+                            caps.push(json!("stats.summary.v1"));
+                        }
+                        if worker.share_host_diagnostics {
+                            caps.push(json!("preflight.installedAgents.v1"));
+                            caps.push(json!("preflight.refreshAgents.report.v1"));
+                            if !worker.diagnostics.is_empty() {
+                                caps.push(json!("preflight.detectAgents.project.v1"));
+                            }
+                        }
+                        if worker.share_session_search {
+                            caps.push(json!("aiVault.searchSessions.v1"));
+                        }
+                        if worker.share_session_search || worker.manage_session_search {
+                            caps.push(json!("aiVault.searchStatus.v1"));
+                        }
+                        if worker.manage_session_search {
+                            caps.push(json!("aiVault.setSearchEnabled.v1"));
+                        }
+                        if !worker.prepare_session_handoff.is_empty() {
+                            caps.push(json!("aiVault.session-handoff.v1"));
+                        }
+                        if !worker.share_session_history.is_empty() {
+                            caps.push(json!("aiVault.v1"));
+                            caps.push(json!("aiVault.listSessions.v1"));
+                        }
+                        if !worker.share_session_titles.is_empty() {
+                            caps.push(json!("aiVault.session-titles.v1"));
+                            caps.push(json!("aiVault.resolveSessionTitles.v1"));
+                        }
+                        if worker.browse_root.is_some() {
+                            caps.push(json!("files.browseServerDir.v1"));
+                        }
+                        if worker.record_desktop_accounts {
+                            caps.push(json!("host.declareAccount.v1"));
+                        }
+                        if worker.peer_desktops.is_some() {
+                            caps.extend([
+                                json!("host.declareClient.v1"),
+                                json!("host.peerDesktops.v1"),
+                            ]);
+                        }
+                        if worker.persistent_identity {
+                            caps.push(json!("ruca.peerIntroductions.v1"));
+                        }
+                        if worker.persistent_identity
+                            && !worker.require_server_introductions.is_empty()
+                            && !worker.server_allowance_edits.is_empty()
+                        {
+                            caps.push(json!("pairedServerAsks.introduce.v1"));
+                        }
+                        if !worker.share_server_allowances.is_empty() {
+                            caps.push(json!("pairedServerAsks.allowances.v1"));
+                        }
+                        if !worker.server_allowance_edits.is_empty() {
+                            caps.extend([
+                                json!("pairedServerAsks.allow.v1"),
+                                json!("pairedServerAsks.disallow.v1"),
+                            ]);
+                        }
+                    }
+                    if worker.github_field_options.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!("github.project.listLabelsBySlug.v1"),
+                            json!("github.project.listAssignableUsersBySlug.v1"),
+                        ]);
+                    }
+                    if result["deviceScope"] == "runtime" {
+                        for (g, name) in [
+                            (&worker.gitlab_issue_list, "gitlab.listIssues.v1"),
+                            (&worker.gitlab_mr_list, "gitlab.listMRs.v1"),
+                            (&worker.gitlab_work_item_list, "gitlab.listWorkItems.v1"),
+                            (&worker.gitlab_issue_notes, "gitlab.addIssueComment.v1"),
+                            (&worker.gitlab_mr_notes, "gitlab.addMRComment.v1"),
+                            (&worker.gitlab_inline_notes, "gitlab.addMRInlineComment.v1"),
+                            (&worker.gitlab_labels, "gitlab.listLabels.v1"),
+                            (&worker.gitlab_merges, "gitlab.mergeMR.v1"),
+                            (&worker.gitlab_mr_updates, "gitlab.updateMR.v1"),
+                            (&worker.gitlab_issue_creation, "gitlab.createIssue.v1"),
+                            (&worker.gitlab_issue_updates, "gitlab.updateIssue.v1"),
+                            (&worker.gitlab_mr_state, "gitlab.updateMRState.v1"),
+                            (&worker.gitlab_reviewers, "gitlab.updateMRReviewers.v1"),
+                            (
+                                &worker.gitlab_assignable_users,
+                                "gitlab.listAssignableUsers.v1",
+                            ),
+                        ] {
+                            if g.enabled() {
+                                result["capabilities"]
+                                    .as_array_mut()
+                                    .unwrap()
+                                    .push(json!(name));
+                            }
+                        }
+                    }
+                    if worker.github_login.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("repo.update.ghAccount.v1"));
+                    }
+                    if worker.gitlab_discussions.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("gitlab.resolveMRDiscussion.v1"));
+                    }
+                    if worker.gitlab_item_details.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("gitlab.workItemDetails.v1"));
+                    }
+                    if worker.gitlab_items.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("gitlab.workItemByPath.v1"));
+                    }
+                    if worker.github_project_discovery.enabled()
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("github.project.listAccessible.v1"));
+                    }
+                    if worker.github_project_field_edits.enabled()
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!("github.project.updateItemField.v1"),
+                            json!("github.project.clearItemField.v1"),
+                        ]);
+                    }
+                    if worker.github_project_tables.enabled() && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("github.project.viewTable.v1"));
+                    }
+                    if worker.github_project_views.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!("github.project.listViews.v1"),
+                            json!("github.project.resolveRef.v1"),
+                        ]);
+                    }
+                    if worker.github_type_edits.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("github.project.updateIssueTypeBySlug.v1"));
+                    }
+                    if worker.github_issue_types.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("github.project.listIssueTypesBySlug.v1"));
+                    }
+                    if worker.github_checks.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("github.prChecks.v1"));
+                    }
+                    if worker.github_check_details.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("github.prCheckDetails.v1"));
+                    }
+                    if worker.nested_projects.enabled() && result["deviceScope"] == "runtime" {
+                        let caps = result["capabilities"].as_array_mut().unwrap();
+                        caps.push(json!("projectGroup.scanNested.v1"));
+                        if worker.nested_projects.imports() {
+                            caps.push(json!("projectGroup.importNested.v1"));
+                        }
+                    }
+                    if worker.project_groups.enabled() && result["deviceScope"] == "runtime" {
+                        let caps = result["capabilities"].as_array_mut().unwrap();
+                        caps.extend([
+                            json!("projectGroup.list.v1"),
+                            json!("projectGroup.checkHooks.v1"),
+                        ]);
+                        if worker.project_groups.can_move() {
+                            caps.push(json!("projectGroup.moveProject.v1"));
+                        }
+                        if worker.project_groups.manageable() {
+                            caps.extend([
+                                json!("projectGroup.create.v1"),
+                                json!("projectGroup.delete.v1"),
+                            ]);
+                        }
+                        if worker.project_groups.editable() {
+                            caps.extend([
+                                json!("projectGroup.update.v1"),
+                                json!("projectGroup.updateMany.v1"),
+                            ]);
+                        }
+                    }
+                    if let Some(webhooks) = &worker.webhooks
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .extend(webhooks.capabilities());
+                    }
+                    if worker.repo_refs.is_enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!(ruca_transport::catalog::SEARCH_QUALIFIED_REFS),
+                            json!(ruca_transport::catalog::SEARCH_CANONICAL_REFS),
+                        ]);
+                    }
+                    if worker.terminal_files.enabled() && result["deviceScope"] == "runtime" {
+                        let caps = result["capabilities"].as_array_mut().unwrap();
+                        caps.push(json!(ruca_transport::catalog::APPROVED_TERMINAL_LINKS));
+                        caps.extend(files::terminal_links::METHODS.iter().map(|m| json!(m)));
+                    }
+                    if !worker.git_links.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!("git.remoteCommitUrl.v1"),
+                            json!("git.remoteFileUrl.v1"),
+                        ]);
+                    }
+                    if !worker.git.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("git.readOnly.v1"));
+                    }
+                    if (!worker.files.is_empty() || !worker.edits.is_empty())
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .extend([json!("files.readOnly.v1"), json!("files.readDir.paged.v1")]);
+                    }
+                    if !worker.binary_files.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!("files.readChunk.v1"),
+                            json!("files.readPreview"),
+                            json!("files.readDocPreview"),
+                            json!("files.readChatImage"),
+                        ]);
+                    }
+                    if !worker.search_grants.allowed.is_empty()
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("files.search.v1"));
+                    }
+                    if !worker.share_chat_attachments.is_empty()
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::CHAT_ATTACHMENT_READ));
+                    }
+                    if worker.directory_deletions.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::DELETE_DIRECTORY));
+                    }
+                    if worker.directory_moves.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::RENAME_DIRECTORY));
+                    }
+                    if worker.directory_copies.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::COPY_DIRECTORY));
+                    }
+                    if !worker.receive_chat_attachments.is_empty()
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::CHAT_UPLOAD));
+                    }
+                    if worker.resumable_uploads.can_import_folder()
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::FOLDER_UPLOAD));
+                    }
+                    if worker.resumable_uploads.can_replace() && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::BINARY_REPLACE));
+                    }
+                    if worker.resumable_uploads.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::RESUMABLE_UPLOAD));
+                    }
+                    if !worker.uploads.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::UPLOAD_NEW));
+                    }
+                    if !worker.transfers.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("files.transfer.no-clobber.v1"));
+                    }
+                    if !worker.creates.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("files.create.v1"));
+                    }
+                    if !worker.edits.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!(ruca_transport::catalog::STAGED_TEXT),
+                            json!("files.write.disk-precondition.v1"),
+                            json!("files.write.identical-noop.v1"),
+                        ]);
+                    }
+                    if worker.linear_context.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("linear.resolveCurrentIssue.v1"));
+                    }
+                    if worker.worktree_ps.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("worktree.ps.v1"));
+                    }
+                    if (!worker.terminals.is_empty() || !worker.terminal_controls.is_empty())
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!("terminal.readOnly.v1"),
+                            json!("terminal.jsonStream.v1"),
+                            json!("terminal.byteCursor.v1"),
+                        ]);
+                    }
+                    if worker.watches.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("files.watch.v1"));
+                    }
+                    if worker.clone_parents.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::APPROVED_CLONE_CHECK));
+                    }
+                    if worker.repo_create.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::APPROVED_REPO_CREATE));
+                    }
+                    if worker.repo_add.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::APPROVED_REPO_ADD));
+                    }
+                    if worker.folders.can_create() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("ruca.folderCreation.v1"));
+                    }
+                    if worker.folders.can_remove() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("ruca.folderRemoval.v1"));
+                    }
+                    if worker.folders.can_relink() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("ruca.folderRelink.v1"));
+                    }
+                    if worker.folders.can_edit() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("ruca.folderMetadataUpdate.v1"));
+                    }
+                    if worker.jira.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("jira.issueReadStream.v1"));
+                    }
+                    if worker.ssh_targets.can_connect() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::APPROVED_SSH_CONNECT));
+                    }
+                    if worker.ssh_targets.can_browse() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::APPROVED_SSH_BROWSE));
+                    }
+                    if worker.ssh_targets.can_remove() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::APPROVED_SSH_REMOVE));
+                    }
+                    if worker.ssh_moves.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::APPROVED_SSH_MOVE));
+                    }
+                    if worker.ssh_additions.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::APPROVED_SSH_ADD));
+                    }
+                    if worker.ssh_targets.can_label() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::APPROVED_SSH_LABEL));
+                    }
+                    if worker.terminal_start.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(if worker
+                                .terminal_start
+                                .as_ref()
+                                .is_some_and(|g| g.restore.is_some())
+                            {
+                                ruca_transport::catalog::APPROVED_LEGACY_RESTORE
+                            } else {
+                                ruca_transport::catalog::APPROVED_TERMINAL_CREATE
+                            }));
+                    }
+                    if !worker.terminal_stops.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("terminal.stopExact.v1"));
+                    }
+                    if !worker.terminal_controls.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("terminal.control.v1"));
+                    }
+                    if worker.history.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(history::CAPABILITY));
+                    }
+                    if worker.share_activity {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("activity.catalog.v1"));
+                    }
+                }
+                Ok(result)
+            })
+            .await?
+        };
+        let mut reply = rpc_reply(&host.id, id, answer);
+        if reply["error"]["code"] == git_inspection::BRANCH_EXISTS.0
+            && request["method"] == "git.createBranch"
+            && let Some(name) = request["params"]["name"].as_str()
+        {
+            reply["error"] = json!({"code":"runtime_error","message":format!("A local branch named {name} already exists. Switch to that branch instead."),"data":{"existingBranch":name}});
+        }
+        timeout(Duration::from_secs(15), send(&mut ws, &mut channel, reply)).await??;
+    }
+}
+
+fn rpc_reply(runtime: &str, id: &str, answer: Result<Value, shares::Fault>) -> Value {
+    let meta = json!({"runtimeId":runtime});
+    match answer {
+        Ok(result) => json!({"id":id,"ok":true,"_meta":meta,"result":result}),
+        Err((code, message)) => {
+            json!({"id":id,"ok":false,"_meta":meta,"error":{"code":code,"message":message}})
+        }
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    #[cfg(unix)]
+    if agent_teams::worker()? {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if child_tree::run_worker()? {
+        return Ok(());
+    }
+    if ruca_sessions::run_pty_worker_if_requested() {
+        return Ok(());
+    }
+    let args = Args::parse();
+    #[cfg(target_os = "linux")]
+    if let Some(Action::Service { command }) = args.action {
+        libsodium_rs::ensure_init()?;
+        return user_service::execute(command).await;
+    }
+    ensure!(
+        !args.listen.ip().is_unspecified(),
+        "Choose the specific IP address that clients should connect to"
+    );
+    libsodium_rs::ensure_init()?;
+    if matches!(&args.action, Some(Action::RelayIdentity)) {
+        ensure!(
+            args.identity_file.is_some(),
+            "Choose --identity-file for a stable relay host"
+        )
+    } else if args
+        .action
+        .as_ref()
+        .is_some_and(|a| !matches!(a, Action::Cleanup { .. } | Action::Memory { .. }))
+    {
+        ensure!(
+            args.identity_file.as_deref().is_some_and(Path::is_file),
+            "Choose an existing --identity-file"
+        );
+    }
+    if let Some(Action::Cleanup { command }) = args.action {
+        return git_inspection::cleanup::owner(command, &args.share_cleanup_worktree);
+    }
+    if let Some(Action::Memory { worktrees }) = args.action {
+        return memory::owner(&worktrees);
+    }
+    let foreground = args.ssh_foreground_owner_key.is_some();
+    let devices = if foreground {
+        ensure!(
+            args.action.is_none() && args.listen.ip().is_loopback() && args.listen.port() != 0,
+            "SSH foreground mode requires a fixed loopback listener"
+        );
+        Devices::open_with_key(
+            args.identity_file.as_deref(),
+            args.ssh_foreground_owner_key.as_deref(),
+        )?
+    } else {
+        Devices::open(args.identity_file.as_deref())?
+    };
+    if let Some(action) = args.action {
+        match action {
+            #[cfg(target_os = "linux")]
+            Action::Service { .. } => unreachable!("handled before opening host credentials"),
+            Action::Memory { .. } | Action::Cleanup { .. } => {
+                unreachable!("owner inspection completed before opening host credentials")
+            }
+            Action::LegacyTerminalRestore { status } => {
+                let store = Store::open_default()?;
+                let empty = shares::Shares(vec![]);
+                let source = args
+                    .restore_terminal_source
+                    .context("Choose --restore-terminal-source")?;
+                let grant = terminals::launch::Grant::open(
+                    &store,
+                    args.start_terminal,
+                    args.terminal_program,
+                    args.terminal_arg,
+                    Some(source),
+                    [&empty; 4],
+                    &[args.identity_file.as_deref()],
+                )?
+                .context("Choose --start-terminal and a permitted provider resume executable")?;
+                let (runtime, _) = devices.identity()?;
+                let result = if status {
+                    grant
+                        .records(&store, &runtime)
+                        .map(|rows| json!({"legacyRestores":rows}))
+                } else {
+                    grant.retry(&store, &runtime)
+                };
+                println!(
+                    "{}",
+                    result.map_err(|(code, msg)| anyhow::anyhow!("{code}: {msg}"))?
+                );
+            }
+            Action::RelayIdentity => {
+                let (_, key) = devices.identity()?;
+                let public = key.public_key.as_bytes();
+                println!(
+                    "{}",
+                    json!({"relayHostId":&ruca_relay_client::hash(public)[..16],"publicKeyB64":STANDARD.encode(public)})
+                );
+            }
+            Action::Introductions { command } => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&introductions::run(command, devices).await?)?
+                );
+            }
+            Action::Mail { command } => println!(
+                "{}",
+                serde_json::to_string_pretty(&peer_mail::run(command, devices).await?)?
+            ),
+            Action::Auth { command } => hosted_account::run(command, devices).await?,
+            Action::DesktopAccountClaims => println!(
+                "{}",
+                serde_json::to_string_pretty(&devices.desktop_accounts()?)?
+            ),
+            Action::Devices => println!("{}", serde_json::to_string_pretty(&devices.list()?)?),
+            Action::Revoke { device_id } => devices.revoke(&device_id)?,
+        }
+        return Ok(());
+    }
+    let jira = if let Some(site) = args.share_jira_site.clone() {
+        let keys = args.share_jira_issue.clone();
+        let reads = args.jira_site_reads.clone();
+        Some(tokio::task::spawn_blocking(move || jira::Grant::open(site, keys, reads)).await??)
+    } else {
+        None
+    };
+    let server = serve_host(args, devices, Store::open_default()?, jira);
+    if foreground {
+        let (closed, channel) = tokio::sync::oneshot::channel();
+        // SSH pipe EOF also arrives when the controlling client exits abruptly.
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let _ = std::io::stdin().lock().read(&mut [0; 1]);
+            let _ = closed.send(());
+        });
+        tokio::select! { result = server => result, _ = channel => Ok(()) }
+    } else {
+        server.await
+    }
+}
+
+async fn serve_host(
+    args: Args,
+    devices: Devices,
+    store: Store,
+    jira: Option<jira::Grant>,
+) -> Result<()> {
+    serve_with_token(args, devices, store, jira, None).await
+}
+
+async fn serve_with_token(
+    args: Args,
+    devices: Devices,
+    store: Store,
+    jira: Option<jira::Grant>,
+    service_token: Option<String>,
+) -> Result<()> {
+    ensure!(
+        args.pairing_file.is_some()
+            || args.mobile_pairing_file.is_some()
+            || args.identity_file.is_some(),
+        "Choose --pairing-file, --mobile-pairing-file or an existing identity with paired devices"
+    );
+    ensure!(
+        args.mobile_pairing_file.is_none() || args.mobile_pairing_file != args.pairing_file,
+        "Choose different paths for the two access links"
+    );
+    #[cfg(target_os = "linux")]
+    let notify_manager = service_token.is_some();
+    let listener = TcpListener::bind(args.listen).await?;
+    let addr = listener.local_addr()?;
+    let (id, key) = devices.identity()?;
+    let output_paths = [
+        args.identity_file.as_deref(),
+        args.pairing_file.as_deref(),
+        args.mobile_pairing_file.as_deref(),
+        args.relay_token_file.as_deref(),
+    ];
+    let ssh_moves = ssh_targets::move_address::Moves::open(
+        &store,
+        &args.allow_move_ssh_target,
+        &output_paths,
+        args.share_files.iter().chain(&args.share_git),
+    )?;
+    let pending_ssh = ssh_targets::add::Pending::open(
+        &args.allow_add_ssh_target,
+        &output_paths,
+        args.share_files.iter().chain(&args.share_git),
+    )?;
+    #[cfg(unix)]
+    let agent_teams = agent_teams::Team::open(&args, &store).await?;
+    #[cfg(windows)]
+    ensure!(
+        args.share_agent_team.is_none(),
+        "Native team tmux panes require a Unix host"
+    );
+    let ssh_targets = ssh_targets::Targets::open(
+        &store,
+        args.connect_ssh_target,
+        args.allow_remove_ssh_target,
+        args.allow_browse_ssh_target,
+        args.allow_label_ssh_target,
+    )?;
+    let files = shares::Shares::open(&store, &args.share_files)?;
+    let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;
+    let artifact_publishers = artifacts::publish::Grants::open(&store, &args.manage_artifact)?;
+    let git_links = git_inspection::Grants::open(&store, &args.share_git_links)?;
+    let mut git = git_inspection::Grants::open(&store, &args.share_git)?;
+    let edits = shares::Shares::open(&store, &args.edit_files)?;
+    let uploads = shares::Shares::open(&store, &args.upload_files)?;
+    let transfers = shares::Shares::open(&store, &args.transfer_files)?;
+    let creates = shares::Shares::open(&store, &args.create_files)?;
+    let conflict_roots = args
+        .resolve_git_conflict
+        .chunks_exact(3)
+        .map(|v| PathBuf::from(&v[0]))
+        .collect();
+    let directory_transfer_roots: Vec<_> = args
+        .allow_copy_directory
+        .chunks_exact(3)
+        .chain(args.allow_rename_directory.chunks_exact(3))
+        .chain(args.allow_delete_directory.chunks_exact(2))
+        .map(|p| PathBuf::from(&p[0]))
+        .collect();
+    let agent_updates = agent_updates::Service::open(
+        &args.share_agent_cli,
+        &args.allow_agent_cli_update,
+        store.profile_dir(),
+        [
+            &args.edit_files,
+            &args.create_files,
+            &args.transfer_files,
+            &directory_transfer_roots,
+            &args.upload_files,
+            &args.resumable_upload_files,
+            &args.replace_upload_files,
+            &args.switch_git_branches,
+            &args.edit_git_index,
+            &conflict_roots,
+            &args.allow_git_commit,
+        ],
+    )?;
+    let binary_files = shares::Shares::open(&store, &args.share_binary_files)?;
+    let mut credentials = output_paths.to_vec();
+    credentials.extend(pending_ssh.credentials().map(Some));
+    credentials.extend(ssh_moves.credentials().map(Some));
+    let credentials = credentials.as_slice();
+    let cleanup =
+        git_inspection::cleanup::Grants::open(&store, &args.share_cleanup_worktree, credentials)?;
+    if !args.share_clone_parent.is_empty() {
+        std::fs::create_dir_all(store.profile_dir())?;
+    }
+    let clone_parents =
+        files::nested_projects::Grants::open(&store, &args.share_clone_parent, &[], credentials)?;
+    let repo_create = files::nested_projects::creation::Creations::open(
+        &store,
+        &args.allow_create_repo,
+        credentials,
+    )?;
+    let repo_add = files::nested_projects::registration::Destinations::open(
+        &store,
+        &args.allow_add_repo,
+        credentials,
+    )?;
+    let folders = folders::Grants::open(
+        &store,
+        args.share_folder,
+        args.edit_folder,
+        args.allow_remove_folder,
+        args.allow_create_folder,
+        args.allow_relink_folder,
+        credentials,
+    )?;
+    git.allow_submodules(&store, &args.share_git_submodule, credentials)?;
+    let formatters = files::format::Grants::open(
+        &store,
+        &args.format_files,
+        [&edits, &uploads, &transfers, &creates],
+        credentials,
+    )?;
+    let watches = files::watch::Grants::open(&store, &args.watch_files, credentials)?;
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let page_probes = ports::page::Pages::open(
+        &store,
+        &args.probe_port_page,
+        &args.probe_port_cert,
+        credentials,
+    )
+    .await?;
+    let port_scans = ports::Grants::open(&store, &args.share_ports, credentials)?;
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let port_stops = ports::Stops::open(&store, &args.stop_worktree_port, credentials).await?;
+    let diagnostics = shares::Shares::open(&store, &args.diagnose_workspace)?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let remove_worktree = git_inspection::retire_worktree::Grant::open(
+        &store,
+        &args.allow_remove_worktree,
+        credentials,
+    )?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let archive_worktree = git_inspection::archive_worktree::Grant::open(
+        &store,
+        &args.allow_archive_worktree,
+        ruca_workspace::lineage::archive::Action::Archive,
+        credentials,
+    )?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let restore_worktree = git_inspection::archive_worktree::Grant::open(
+        &store,
+        &args.allow_restore_worktree,
+        ruca_workspace::lineage::archive::Action::Restore,
+        credentials,
+    )?;
+    let create_worktree = git_inspection::new_worktree::Grant::open(
+        &store,
+        &args.allow_create_worktree,
+        credentials,
+    )?;
+    let caller_parents =
+        worktree_lineage::Grants::open_caller(&store, &args.resolve_worktree_parent, credentials)?;
+    let worktree_annotations =
+        worktree_edits::Grants::open(&store, &args.edit_worktree_metadata, credentials)?;
+    let worktree_order =
+        worktree_edits::Grants::open(&store, &args.allow_order_worktree, credentials)?;
+    let worktree_lineage =
+        worktree_lineage::Grants::open(&store, &args.share_worktree_lineage, credentials)?;
+    let retired_worktrees =
+        repo_settings::Grants::open(&store, &args.share_retired_worktree_names, credentials)?;
+    let detected_worktrees =
+        repo_settings::Grants::open(&store, &args.share_detected_worktrees, credentials)?;
+    let removal_previews =
+        nested_worktrees::Previews::open(&store, &args.share_worktree_removal_preview)?;
+    files::validate_edits(&diagnostics.0, &store, credentials)?;
+    let mut hook_paths = args.share_repo_hooks;
+    hook_paths.extend_from_slice(&args.share_repo_hook_sources);
+    let repo_hooks = repo_settings::Grants::open(&store, &hook_paths, credentials)?;
+    let hook_sources =
+        repo_settings::Grants::open(&store, &args.share_repo_hook_sources, credentials)?;
+    anyhow::ensure!(
+        hook_sources.only_git(),
+        "Choose a registered primary Git checkout to share hook sources"
+    );
+    let hosted_reviews = hosted_stacks::Grants::open_with(
+        &store,
+        &args.create_hosted_reviews,
+        credentials,
+        hosted_stacks::Access::Create,
+    )
+    .await?;
+    let hosted_branches = hosted_stacks::Grants::open_with(
+        &store,
+        &args.share_hosted_review_branches,
+        credentials,
+        hosted_stacks::Access::Branch,
+    )
+    .await?;
+    let hosted_eligibility = hosted_stacks::Grants::open_with(
+        &store,
+        &args.share_hosted_review_eligibility,
+        credentials,
+        hosted_stacks::Access::Preview,
+    )
+    .await?;
+    let hosted_stacks =
+        hosted_stacks::Grants::open(&store, &args.create_hosted_review_stacks, credentials).await?;
+    let github_merge_queue = repo_settings::github::CheckGrants::open(
+        &store,
+        &args.share_github_merge_queue,
+        credentials,
+    )?;
+    let github_field_options = repo_settings::github::CheckGrants::open(
+        &store,
+        &args.share_github_field_options,
+        credentials,
+    )?;
+    let github_project_discovery = repo_settings::github_discovery::Accounts::open(
+        &store,
+        &args.share_github_project_discovery,
+        credentials,
+    )
+    .await?;
+    let github_project_field_edits = repo_settings::github_views::Projects::for_edits(
+        &store,
+        &args.edit_github_project_fields,
+        credentials,
+    )
+    .await?;
+    let github_project_tables = repo_settings::github_views::Projects::open(
+        &store,
+        &args.share_github_project_table,
+        credentials,
+    )
+    .await?;
+    let github_project_views = repo_settings::github_views::Projects::open(
+        &store,
+        &args.share_github_project_views,
+        credentials,
+    )
+    .await?;
+    let github_type_edits = repo_settings::github::CheckGrants::for_type_edits(
+        &store,
+        &args.edit_github_issue_types,
+        credentials,
+    )
+    .await?;
+    let github_issue_types = repo_settings::github::CheckGrants::open(
+        &store,
+        &args.share_github_issue_types,
+        credentials,
+    )?;
+    let gitlab_quota = args
+        .share_gitlab_rate_limit
+        .as_deref()
+        .map(|name| ruca_workspace::gitlab::quota::Grant::open(&store, name))
+        .transpose()
+        .context("Select the named GitLab profile account to share its quota")?;
+    let gitlab_issue_list = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.share_gitlab_issue_list,
+        credentials,
+        4,
+    )
+    .await?;
+    let gitlab_mr_list = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.share_gitlab_mr_list,
+        credentials,
+        4,
+    )
+    .await?;
+    let gitlab_work_item_list = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.share_gitlab_work_item_list,
+        credentials,
+        4,
+    )
+    .await?;
+    let gitlab_issue_notes = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.comment_gitlab_issues,
+        credentials,
+        1,
+    )
+    .await?;
+    let gitlab_inline_notes = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.comment_gitlab_mr_diffs,
+        credentials,
+        1,
+    )
+    .await?;
+    let gitlab_mr_notes = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.comment_gitlab_mrs,
+        credentials,
+        1,
+    )
+    .await?;
+    let gitlab_labels = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.share_gitlab_labels,
+        credentials,
+        4,
+    )
+    .await?;
+    let gitlab_assignable_users = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.share_gitlab_assignable_users,
+        credentials,
+        4,
+    )
+    .await?;
+    let gitlab_merges = repo_settings::gitlab_items::Projects::for_merges(
+        &store,
+        &args.merge_gitlab_mrs,
+        &args.allow_gitlab_mr_fork,
+        credentials,
+    )
+    .await?;
+    let gitlab_mr_updates = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.update_gitlab_mrs,
+        credentials,
+        1,
+    )
+    .await?;
+    let gitlab_issue_creation = repo_settings::gitlab_items::Projects::for_creation(
+        &store,
+        &args.create_gitlab_issues,
+        credentials,
+    )
+    .await?;
+    let gitlab_issue_updates = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.update_gitlab_issues,
+        credentials,
+        1,
+    )
+    .await?;
+    let gitlab_mr_state = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.update_gitlab_mr_state,
+        credentials,
+        1,
+    )
+    .await?;
+    let gitlab_reviewers = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.update_gitlab_mr_reviewers,
+        credentials,
+        1,
+    )
+    .await?;
+    let gitlab_discussions = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.resolve_gitlab_discussions,
+        credentials,
+        1,
+    )
+    .await?;
+    let gitlab_item_details = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.share_gitlab_work_item_details,
+        credentials,
+        4,
+    )
+    .await?;
+    let gitlab_items = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.share_gitlab_work_items,
+        credentials,
+        4,
+    )
+    .await?;
+    let github_login =
+        repo_settings::github_login::Projects::open(&store, &args.edit_github_login, credentials)?;
+    let github_accounts = repo_settings::github_accounts::Accounts::open(
+        &store,
+        &args.share_github_accounts,
+        credentials,
+    )?;
+    let github_checks =
+        repo_settings::github::CheckGrants::open(&store, &args.share_github_checks, credentials)?
+            .with_cadence(args.github_check_refresh);
+    let github_check_details = repo_settings::github::CheckGrants::open(
+        &store,
+        &args.share_github_check_details,
+        credentials,
+    )?;
+    let repo_refs = repo_settings::Grants::open(&store, &args.share_repo_refs, credentials)?;
+    let project_groups = project_groups::Groups::open(
+        &store,
+        &args.share_project_group,
+        &args.edit_project_group,
+        &args.manage_project_group_tree,
+        &args.move_group_project,
+    )?;
+    let nested_projects = files::nested_projects::Grants::open(
+        &store,
+        &args.scan_project_root,
+        &args.import_project_root,
+        credentials,
+    )?;
+    let repo_settings =
+        repo_settings::Grants::open(&store, &args.share_repo_settings, credentials)?;
+    let base_edits = repo_settings::Grants::open(&store, &args.edit_repo_base, credentials)?;
+    let sparse_edits = repo_settings::Grants::open(&store, &args.edit_sparse_presets, credentials)?;
+    let issue_edits = repo_settings::Grants::open(&store, &args.edit_issue_command, credentials)?;
+    let issue_commands =
+        repo_settings::Grants::open(&store, &args.share_issue_command, credentials)?;
+    let branch_creates =
+        git_inspection::BranchWrites::open(&store, &args.create_git_branches, credentials)?;
+    let branch_switches =
+        git_inspection::BranchWrites::open(&store, &args.switch_git_branches, credentials)?;
+    let commits =
+        git_inspection::commit::Grants::open(&store, &args.allow_git_commit, credentials)?;
+    let conflicts =
+        git_inspection::conflict::Grants::open(&store, &args.resolve_git_conflict, credentials)?;
+    let index_shares = shares::Shares::open(&store, &args.edit_git_index)?;
+    let git_index_protected = files::validate_edits(&index_shares.0, &store, credentials)?;
+    let git_index = git_inspection::Grants::from_shares(&store, index_shares)?;
+    let edit_permissions = files::EditPermissions::open(&store, &edits, &creates, credentials)?;
+    let upload_protected = files::validate_edits(&uploads.0, &store, credentials)?;
+    let resumable_uploads = files::resume::Service::open(
+        &store,
+        shares::Shares::open(&store, &args.resumable_upload_files)?,
+        shares::Shares::open(&store, &args.replace_upload_files)?,
+        &creates,
+        credentials,
+    )?;
+    let directory_copies = files::copy_directory::Grants::open(
+        &store,
+        &args.allow_copy_directory,
+        credentials,
+        files::copy_directory::Operation::Copy,
+    )?;
+    let directory_moves = files::copy_directory::Grants::open(
+        &store,
+        &args.allow_rename_directory,
+        credentials,
+        files::copy_directory::Operation::Rename,
+    )?;
+    let directory_deletions =
+        files::delete_directory::Grants::open(&store, &args.allow_delete_directory, credentials)?;
+    let exact_deletions =
+        files::delete::Grants::open(&store, &args.allow_delete_file, credentials)?;
+    let transfer_protected = files::validate_edits(&transfers.0, &store, credentials)?;
+    let create_protected = files::validate_edits(&creates.0, &store, credentials)?;
+    let binary_protected = files::validate_edits(&binary_files.0, &store, credentials)?;
+    let search_grants = files::SearchGrants::open(&files, &edits, &store, credentials);
+    let file_links = files::LinkReads::open(
+        &store,
+        &args.share_file_links,
+        &files,
+        &edits,
+        &search_grants,
+    )?;
+    let worktree_memory = (!args.share_worktree_memory.is_empty())
+        .then(|| memory::Worktrees::open(&store, &args.share_worktree_memory, credentials, false))
+        .transpose()?;
+    let linear_context =
+        linear_context::Grants::open(&store, &args.share_linear_context, credentials)?;
+    let worktree_ps = worktree_ps::Grants::open(&store, &args.share_worktree_ps, credentials)?;
+    let terminals = shares::Shares::open(&store, &args.share_terminals)?;
+    let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
+    let active_terminals =
+        terminals::active::Grants::open(&store, [&terminals, &terminal_controls])?;
+    let terminal_files = files::terminal_links::Grants::open(
+        &store,
+        &terminals,
+        &active_terminals,
+        &args.share_terminal_file,
+        credentials,
+    )?;
+    let terminal_start = terminals::launch::Grant::open(
+        &store,
+        args.start_terminal,
+        args.terminal_program,
+        args.terminal_arg,
+        args.restore_terminal_source,
+        [&edits, &uploads, &creates, &transfers],
+        credentials,
+    )?;
+    let terminal_stops = shares::Shares::open(&store, &args.stop_terminals)?;
+    let server_allowance_edits = introductions::allowances::Edit::open(
+        &store,
+        &args.edit_server_allowance,
+        &key.public_key,
+    )?;
+    if !args.require_server_introductions.is_empty()
+        || !args.share_server_allowances.is_empty()
+        || !args.share_server_asks.is_empty()
+        || !args.decide_server_asks.is_empty()
+    {
+        ensure!(
+            args.require_server_introductions.len()
+                + args.share_server_allowances.len()
+                + args.share_server_asks.len()
+                + args.decide_server_asks.len()
+                <= 128,
+            "Select at most 128 bot grants for incoming server requests"
+        );
+        let chats = ruca_sessions::Store::at(store.profile_dir())?.chats()?;
+        for id in args
+            .require_server_introductions
+            .iter()
+            .chain(&args.share_server_allowances)
+            .chain(&args.share_server_asks)
+            .chain(&args.decide_server_asks)
+        {
+            chats
+                .bot(*id)
+                .context("Choose a registered local bot for incoming requests")?;
+        }
+    }
+    if !args.receive_chat_attachments.is_empty()
+        || !args.share_chat_attachments.is_empty()
+        || !args.share_session_title.is_empty()
+        || !args.share_session_history.is_empty()
+        || !args.prepare_session_handoff.is_empty()
+    {
+        let chats = ruca_sessions::Store::at(store.profile_dir())?.chats()?;
+        ensure!(
+            args.share_session_title.len() <= 64,
+            "Share at most 64 session titles"
+        );
+        for &id in &args.share_session_title {
+            use ruca_sessions::chat::Provider;
+            ensure!(
+                matches!(chats.info(id)?.provider, Provider::Claude | Provider::Codex),
+                "Choose a Claude or Codex chat for title sharing"
+            );
+        }
+        ensure!(
+            args.share_session_history.len() <= 64,
+            "Share at most 64 history rows"
+        );
+        ensure!(
+            args.prepare_session_handoff.len() <= 64,
+            "Select at most 64 chats for history handoff"
+        );
+        for &id in args
+            .share_chat_attachments
+            .iter()
+            .chain(&args.share_session_history)
+            .chain(&args.prepare_session_handoff)
+        {
+            chats.info(id)?;
+        }
+        for &id in &args.receive_chat_attachments {
+            anyhow::ensure!(
+                chats.info(id)?.imported.is_none(),
+                "Select a writable local chat"
+            );
+        }
+    }
+    let linear_views = linear_views::Grants::open(&store, &args.linear).await?;
+    let ssh_additions = pending_ssh.activate(&store)?;
+    let directory_pages = files::pages::Cache::new(!files.is_empty() || !edits.is_empty());
+    let webhooks = user_webhooks::Grants::open(
+        store.profile_dir(),
+        &args.share_webhook,
+        &args.allow_pause_webhook,
+        &args.inspect_webhook_bodies,
+        &args.allow_sample_webhook,
+        &args.allow_delete_webhook,
+    )?;
+    let host = Arc::new(Host {
+        webhooks,
+        linear_views,
+        linear_context,
+        record_desktop_accounts: args.record_desktop_accounts,
+        peer_desktops: peer_desktops::Registry::open(
+            args.share_peer_desktops,
+            &args.peer_desktop_label,
+        )?,
+        history: args
+            .share_codex_history_usage
+            .as_deref()
+            .map(history::Service::open)
+            .transpose()?,
+        browse_root: args
+            .share_browse_root
+            .as_deref()
+            .map(files::browse::Grant::open)
+            .transpose()?,
+        jira,
+        folders,
+        repo_settings,
+        project_groups,
+        clone_parents,
+        repo_create,
+        repo_add,
+        nested_projects,
+        repo_hooks,
+        hook_sources,
+        repo_refs,
+        github_check_details,
+        github_merge_queue,
+        hosted_stacks,
+        hosted_reviews,
+        hosted_eligibility,
+        hosted_branches,
+        hosted_branch_ttl: args.hosted_review_branch_cache_seconds,
+        github_issue_types,
+        github_type_edits,
+        github_project_views,
+        github_project_tables,
+        github_project_field_edits,
+        github_project_discovery,
+        gitlab_items,
+        gitlab_quota,
+        gitlab_item_details,
+        gitlab_discussions,
+        gitlab_merges,
+        gitlab_mr_updates,
+        gitlab_issue_creation,
+        gitlab_issue_updates,
+        gitlab_mr_state,
+        gitlab_reviewers,
+        gitlab_issue_list,
+        gitlab_mr_list,
+        gitlab_work_item_list,
+        gitlab_issue_notes,
+        gitlab_mr_notes,
+        gitlab_inline_notes,
+        gitlab_labels,
+        gitlab_assignable_users,
+        github_field_options,
+        github_checks,
+        github_accounts,
+        github_login,
+        issue_commands,
+        issue_edits,
+        require_server_introductions: args.require_server_introductions,
+        share_server_allowances: args.share_server_allowances,
+        server_allowance_edits,
+        share_server_asks: args.share_server_asks,
+        decide_server_asks: args.decide_server_asks,
+        receive_chat_attachments: args.receive_chat_attachments,
+        share_session_search: args.share_session_search,
+        manage_session_search: args.manage_session_search,
+        share_session_titles: args.share_session_title,
+        share_session_history: args.share_session_history,
+        prepare_session_handoff: args.prepare_session_handoff,
+        share_chat_attachments: args.share_chat_attachments,
+        sparse_edits,
+        base_edits,
+        key,
+        token: service_token.unwrap_or_else(random_token),
+        id,
+        store,
+        files,
+        binary_files,
+        binary_protected,
+        artifacts,
+        artifact_publishers,
+        search_grants,
+        file_links,
+        watches,
+        formatters,
+        directory_pages,
+        git,
+        git_links,
+        git_index,
+        conflicts,
+        commits,
+        branch_creates,
+        branch_switches,
+        git_index_protected,
+        edits,
+        edit_permissions,
+        creates,
+        uploads,
+        upload_protected,
+        resumable_uploads,
+        upload_slots: Arc::new(Semaphore::new(8)),
+        transfers,
+        directory_copies,
+        directory_moves,
+        directory_deletions,
+        exact_deletions,
+        transfer_protected,
+        create_protected,
+        terminals,
+        active_terminals,
+        terminal_files,
+        worktree_ps,
+        terminal_controls,
+        terminal_stops,
+        terminal_start,
+        cleanup,
+        share_activity: args.share_activity,
+        share_automatic_work: args.share_automatic_work || args.allow_resume_automatic_work,
+        allow_resume_automatic_work: args.allow_resume_automatic_work,
+        share_host_targets: args.share_host_targets,
+        ssh_targets,
+        ssh_additions,
+        ssh_moves,
+        share_host_diagnostics: args.share_host_diagnostics,
+        share_activity_stats: args.share_activity_stats,
+        agent_updates,
+        #[cfg(unix)]
+        agent_teams,
+        agent_path: agent_path::Inventory::open(args.agent_login_shell.as_deref())?,
+        memory: (args.share_runtime_memory || worktree_memory.is_some())
+            .then(memory::Memory::new)
+            .transpose()?,
+        worktree_memory,
+        diagnostics,
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        page_probes,
+        port_scans,
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        port_stops,
+        removal_previews,
+        detected_worktrees,
+        retired_worktrees,
+        worktree_lineage,
+        worktree_order,
+        worktree_annotations,
+        caller_parents,
+        create_worktree,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        remove_worktree,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        archive_worktree,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        restore_worktree,
+        share_references: args.share_references,
+        share_reference_origins: args.share_reference_origins,
+        persistent_identity: args.identity_file.is_some(),
+        devices: Mutex::new(devices),
+    });
+    if host.resumable_uploads.enabled() {
+        let weak = Arc::downgrade(&host);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                let Some(host) = weak.upgrade() else { break };
+                host.resumable_uploads.expire();
+            }
+        });
+    }
+    if args.ssh_foreground_owner_key.is_some() {
+        let mut channel = std::io::stdout().lock();
+        writeln!(
+            channel,
+            "RUCA-SSH-HOST/1 {}",
+            host.encoded_offer(addr, None, None)
+        )?;
+        channel.flush()?;
+    }
+    if let Some(path) = args.pairing_file {
+        host.write_offer(addr, &path, None, None)?;
+        eprintln!("Runtime access link saved to {}.", path.display());
+    }
+    let relay = match (args.relay_director, args.relay_token_file) {
+        (Some(d), Some(t)) => Some(relay::start(host.clone(), d, t, args.relay_region).await?),
+        _ => None,
+    };
+    if let Some(path) = args.mobile_pairing_file {
+        let (id, token) = host.devices.lock().unwrap().issue()?;
+        let publish=async{
+            let relay_offer=if let Some(control)=&relay {
+                let invite=control.request(json!({"type":"invite-create","reqId":uuid::Uuid::new_v4().to_string(),"relayDeviceId":id})).await?;
+                let mut endpoint=control.endpoint.clone();
+                endpoint["inviteToken"]=invite["inviteToken"].clone();endpoint["inviteExpiresAt"]=invite["expiresAt"].clone();Some(endpoint)
+            }else{None};
+            host.write_offer(addr,&path,Some((&id,&token)),relay_offer)
+        }.await;
+        if let Err(err) = publish {
+            host.devices.lock().unwrap().revoke(&id)?;
+            return Err(err);
+        }
+        eprintln!("Mobile invite saved to {}.", path.display());
+    }
+    #[cfg(target_os = "linux")]
+    if notify_manager {
+        user_service::ready()?;
+    }
+    eprintln!("Listening on {addr}.");
+    let capacity = Arc::new(Semaphore::new(32));
+    loop {
+        let permit = capacity.clone().acquire_owned().await?;
+        let (socket, _) = listener.accept().await?;
+        let host = host.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = serve(socket, host).await;
+        });
+    }
+}

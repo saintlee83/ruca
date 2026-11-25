@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/*"]
-default-members = ["crates/orca-cli"]
+default-members = ["crates/ruca-cli"]
 resolver = "3"
 
 [workspace.package]
@@ -11,8 +11,8 @@ publish = false
 
 [workspace.dependencies]
 ruca-env = { path = "crates/ruca-env" }
-orca-workspace = { path = "crates/orca-workspace" }
-orca-terminal = { path = "crates/orca-terminal" }
+ruca-workspace = { path = "crates/ruca-workspace" }
+ruca-terminal = { path = "crates/ruca-terminal" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"

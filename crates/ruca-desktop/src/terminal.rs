@@ -1,0 +1,368 @@
+use crate::terminal_session::Attachment;
+use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
+use ruca_terminal::{Color, Screen};
+use std::io;
+use std::path::Path;
+use std::time::Duration;
+
+type CellPos = (u16, u16);
+pub struct Terminal {
+    session: Attachment,
+    focus: bool,
+    selection: Option<(CellPos, CellPos)>,
+    preedit: String,
+    error: Option<String>,
+}
+
+impl Terminal {
+    pub fn open(cwd: &Path, argv: &[std::ffi::OsString]) -> io::Result<Self> {
+        Self::attach(ruca_sessions::Store::open_default()?.start(
+            cwd,
+            argv,
+            &std::env::current_exe()?,
+        )?)
+    }
+    pub(super) fn attach(session: ruca_sessions::Session) -> io::Result<Self> {
+        Ok(Self {
+            session: Attachment::new(session)?,
+            focus: true,
+            selection: None,
+            preedit: String::new(),
+            error: None,
+        })
+    }
+    pub(super) fn stop(&self) -> io::Result<()> {
+        self.session.session.stop()
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
+        let running = match self.session.status() {
+            Ok(Some(exit)) => {
+                ui.label(format!("Shell ended · {exit}"));
+                false
+            }
+            Ok(None) => true,
+            Err(err) => {
+                self.error = Some(err.to_string());
+                false
+            }
+        };
+        if let Some(err) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, err);
+        }
+        let font = FontId::monospace(14.0);
+        let cell = ui.fonts(|f| egui::vec2(f.glyph_width(&font, 'M'), f.row_height(&font)));
+        let (rect, response) =
+            ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0, BACKGROUND);
+        let area = rect.shrink(4.0);
+        let rows = ((area.height() / cell.y) as u16).clamp(1, 200);
+        let cols = ((area.width() / cell.x) as u16).clamp(1, 400);
+        if let Err(err) = self.session.resize(rows, cols) {
+            self.error = Some(err.to_string());
+        }
+        if response.clicked() || response.drag_started() || std::mem::take(&mut self.focus) {
+            response.request_focus();
+            self.selection = None;
+        }
+        if response.dragged() {
+            let pos = |point: Pos2| {
+                (
+                    ((point.y - area.top()) / cell.y) as u16,
+                    ((point.x - area.left()) / cell.x) as u16,
+                )
+            };
+            if let (Some(start), Some(end)) = (
+                ui.input(|i| i.pointer.press_origin()),
+                response.interact_pointer_pos(),
+            ) {
+                let limit = |(r, c): CellPos| (r.min(rows - 1), c.min(cols - 1));
+                let (a, b) = (limit(pos(start)), limit(pos(end)));
+                self.selection = Some((a.min(b), a.max(b)));
+            }
+        }
+        if response.hovered() {
+            let delta = ui.input(|i| i.raw_scroll_delta.y);
+            if delta != 0.0 {
+                self.session
+                    .scroll((delta.abs() / cell.y).ceil() as isize * delta.signum() as isize);
+                self.selection = None;
+            }
+        }
+        let focused = response.has_focus();
+        if focused {
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    response.id,
+                    egui::EventFilter {
+                        tab: true,
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: true,
+                    },
+                )
+            });
+            let (application_cursor, bracketed) = self
+                .session
+                .with_screen(|s| (s.application_cursor(), s.bracketed_paste()));
+            for event in ui.input(|i| i.events.clone()) {
+                let bytes = match event {
+                    Event::Copy if self.selection.is_some() => {
+                        let (a, b) = self.selection.unwrap();
+                        let text = self.session.with_screen(|s| {
+                            s.contents_between(a.0, a.1.min(cols - 1), b.0, (b.1 + 1).min(cols))
+                        });
+                        ui.ctx().copy_text(text);
+                        continue;
+                    }
+                    Event::Copy if !cfg!(target_os = "macos") => vec![3],
+                    Event::Cut if !cfg!(target_os = "macos") => vec![24],
+                    Event::Text(s) if self.preedit.is_empty() => s.into_bytes(),
+                    Event::Paste(s) => paste(&s, bracketed),
+                    Event::Ime(egui::ImeEvent::Preedit(s)) => {
+                        self.preedit = s;
+                        continue;
+                    }
+                    Event::Ime(egui::ImeEvent::Commit(s)) => {
+                        self.preedit.clear();
+                        s.into_bytes()
+                    }
+                    Event::Ime(egui::ImeEvent::Disabled) => {
+                        self.preedit.clear();
+                        continue;
+                    }
+                    Event::Key {
+                        key: Key::Tab,
+                        modifiers,
+                        pressed: true,
+                        ..
+                    } if modifiers.ctrl && modifiers.shift => {
+                        response.surrender_focus();
+                        continue;
+                    }
+                    Event::Key {
+                        key,
+                        modifiers,
+                        pressed: true,
+                        ..
+                    } if self.preedit.is_empty() => key_input(key, modifiers, application_cursor),
+                    _ => continue,
+                };
+                if running && !bytes.is_empty() {
+                    match self.session.send(&bytes) {
+                        Ok(()) => {
+                            self.selection = None;
+                            self.session.scroll(isize::MIN);
+                            self.error = None;
+                        }
+                        Err(err) => self.error = Some(err.to_string()),
+                    }
+                }
+            }
+        }
+        self.session.with_screen(|s| {
+            paint(&painter, area.min, cell, &font, s, self.selection);
+            let (r, c) = s.cursor_position();
+            let cursor = area.min + egui::vec2(f32::from(c) * cell.x, f32::from(r) * cell.y);
+            if focused && running && s.scrollback() == 0 {
+                let cursor_rect = Rect::from_min_size(cursor, egui::vec2(2.0, cell.y));
+                if !s.hide_cursor() {
+                    painter.rect_filled(cursor_rect, 0, Color32::WHITE);
+                }
+                if !self.preedit.is_empty() {
+                    painter.text(
+                        cursor,
+                        egui::Align2::LEFT_TOP,
+                        &self.preedit,
+                        font.clone(),
+                        Color32::WHITE,
+                    );
+                }
+                ui.output_mut(|o| o.ime = Some(egui::output::IMEOutput { rect, cursor_rect }));
+            }
+        });
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Terminal"));
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_role(egui::accesskit::Role::Terminal);
+            node.set_value(self.session.with_screen(Screen::contents));
+            node.set_description("Control-Shift-Tab releases keyboard focus.");
+        });
+        if running {
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        }
+    }
+}
+
+fn paste(text: &str, bracketed: bool) -> Vec<u8> {
+    // Clipboard control bytes must never be able to end a bracketed paste.
+    let mut bytes = Vec::new();
+    if bracketed {
+        bytes.extend_from_slice(b"\x1b[200~");
+    }
+    for c in text.replace("\r\n", "\n").chars() {
+        match c {
+            '\n' | '\r' => bytes.push(b'\r'),
+            '\t' => bytes.push(b'\t'),
+            c if !c.is_control() => bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+            _ => {}
+        }
+    }
+    if bracketed {
+        bytes.extend_from_slice(b"\x1b[201~");
+    }
+    bytes
+}
+
+fn key_input(key: Key, m: Modifiers, application_cursor: bool) -> Vec<u8> {
+    if m.mac_cmd {
+        return Vec::new();
+    }
+    if m.ctrl {
+        let name = key.name().as_bytes();
+        if name.len() == 1 && name[0].is_ascii_alphabetic() {
+            return vec![name[0].to_ascii_uppercase() - b'@'];
+        }
+        match key {
+            Key::Space => return vec![0],
+            Key::OpenBracket => return vec![27],
+            Key::Backslash => return vec![28],
+            Key::CloseBracket => return vec![29],
+            _ => {}
+        }
+    }
+    let modifier = 1 + u8::from(m.shift) + 2 * u8::from(m.alt) + 4 * u8::from(m.ctrl);
+    let final_byte = match key {
+        Key::ArrowUp => 'A',
+        Key::ArrowDown => 'B',
+        Key::ArrowRight => 'C',
+        Key::ArrowLeft => 'D',
+        Key::Home => 'H',
+        Key::End => 'F',
+        _ => {
+            let bytes: &[u8] = match key {
+                Key::Escape => b"\x1b",
+                Key::Enter => b"\r",
+                Key::Backspace => b"\x7f",
+                Key::Tab if m.shift => b"\x1b[Z",
+                Key::Tab => b"\t",
+                Key::Insert => b"\x1b[2~",
+                Key::Delete => b"\x1b[3~",
+                Key::PageUp => b"\x1b[5~",
+                Key::PageDown => b"\x1b[6~",
+                Key::F1 => b"\x1bOP",
+                Key::F2 => b"\x1bOQ",
+                Key::F3 => b"\x1bOR",
+                Key::F4 => b"\x1bOS",
+                Key::F5 => b"\x1b[15~",
+                Key::F6 => b"\x1b[17~",
+                Key::F7 => b"\x1b[18~",
+                Key::F8 => b"\x1b[19~",
+                Key::F9 => b"\x1b[20~",
+                Key::F10 => b"\x1b[21~",
+                Key::F11 => b"\x1b[23~",
+                Key::F12 => b"\x1b[24~",
+                _ => b"",
+            };
+            return bytes.to_vec();
+        }
+    };
+    if modifier != 1 {
+        format!("\x1b[1;{modifier}{final_byte}").into_bytes()
+    } else {
+        vec![
+            0x1b,
+            if application_cursor { b'O' } else { b'[' },
+            final_byte as u8,
+        ]
+    }
+}
+
+const BACKGROUND: Color32 = Color32::from_rgb(0x28, 0x2c, 0x34);
+const ANSI: [u32; 16] = [
+    0x1d1f21, 0xcc6666, 0xb5bd68, 0xf0c674, 0x81a2be, 0xb294bb, 0x8abeb7, 0xc5c8c6, 0x666666,
+    0xd54e53, 0xb9ca4a, 0xe7c547, 0x7aa6da, 0xc397d8, 0x70c0b1, 0xeaeaea,
+];
+
+fn color(color: Color, default: Color32) -> Color32 {
+    match color {
+        Color::Default => default,
+        Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
+        Color::Idx(i @ 0..=15) => {
+            let [_, r, g, b] = ANSI[usize::from(i)].to_be_bytes();
+            Color32::from_rgb(r, g, b)
+        }
+        Color::Idx(i @ 16..=231) => {
+            let v = [0, 95, 135, 175, 215, 255];
+            let n = usize::from(i - 16);
+            Color32::from_rgb(v[n / 36], v[(n / 6) % 6], v[n % 6])
+        }
+        Color::Idx(i) => Color32::from_gray(8 + (i - 232) * 10),
+    }
+}
+
+fn paint(
+    painter: &egui::Painter,
+    origin: Pos2,
+    size: Vec2,
+    font: &FontId,
+    screen: &Screen,
+    selection: Option<(CellPos, CellPos)>,
+) {
+    let (rows, cols) = screen.size();
+    for r in 0..rows.get() {
+        for c in 0..cols.get() {
+            let Some(cell) = screen.cell(r, c) else {
+                continue;
+            };
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            let mut fg = color(cell.fgcolor(), Color32::WHITE);
+            let mut bg = color(cell.bgcolor(), BACKGROUND);
+            if cell.inverse() {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            if cell.dim() {
+                fg = fg.gamma_multiply(0.65);
+            }
+            if selection.is_some_and(|(a, b)| a <= (r, c) && (r, c) <= b) {
+                bg = Color32::from_rgb(0x5a, 0x78, 0x98);
+                fg = Color32::WHITE;
+            }
+            let pos = origin + egui::vec2(f32::from(c) * size.x, f32::from(r) * size.y);
+            let rect = Rect::from_min_size(
+                pos,
+                egui::vec2(if cell.is_wide() { size.x * 2.0 } else { size.x }, size.y),
+            );
+            if bg != BACKGROUND {
+                painter.rect_filled(rect, 0, bg);
+            }
+            if cell.has_contents() {
+                painter.text(
+                    pos,
+                    egui::Align2::LEFT_TOP,
+                    cell.contents(),
+                    font.clone(),
+                    fg,
+                );
+            }
+            if cell.underline() {
+                painter.line_segment([rect.left_bottom(), rect.right_bottom()], (1.0, fg));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn paste_frames_remain_intact_with_control_bytes_and_unicode() {
+        assert_eq!(
+            paste("한\u{1b}[201~\r\n글", true),
+            "\u{1b}[200~한[201~\r글\u{1b}[201~".as_bytes()
+        );
+    }
+}

@@ -20,12 +20,12 @@ PAGES = [
     Path("docs/legacy-migration.md"),
     Path("deploy/gcp/relay-cell/README.md"),
     Path("packaging/linux-extra.md"),
-    Path("crates/orca-relay-edge/FENCE.md"),
+    Path("crates/ruca-relay-edge/FENCE.md"),
     *sorted(p.relative_to(ROOT) for p in (ROOT / "crates").glob("*/README.md")),
 ]
 ASSETS = (
-    "Cargo.toml", "LICENSE", ".cargo/config.toml", "packaging/smoke-backend.py", "crates/orca-desktop/assets/Geist-OFL.txt",
-    "crates/orca-desktop/assets/Geist.ttf", "docs/guide.css", "packaging/ruca.svg",
+    "Cargo.toml", "LICENSE", ".cargo/config.toml", "packaging/smoke-backend.py", "crates/ruca-desktop/assets/Geist-OFL.txt",
+    "crates/ruca-desktop/assets/Geist.ttf", "docs/guide.css", "packaging/ruca.svg",
     *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / ".github/workflows").glob("*.yml")),
 )
 
@@ -38,7 +38,7 @@ def main():
     os.chdir(ROOT)
     workspace = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--locked", "--format-version=1"]))
     target = Path(workspace["target_directory"])
-    version = next(p["version"] for p in workspace["packages"] if p["name"] == "orca-cli")
+    version = next(p["version"] for p in workspace["packages"] if p["name"] == "ruca-cli")
     site = target / "guide"
     site.mkdir(parents=True, exist_ok=True)
     for asset in ASSETS:

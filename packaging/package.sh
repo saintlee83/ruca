@@ -13,7 +13,7 @@ esac
 cargo desktop-release
 release="$CARGO_TARGET_DIR/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release"
 version=$(cargo metadata --locked --no-deps --format-version=1 | python3 -c \
-    'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "orca-desktop"))')
+    'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "ruca-desktop"))')
 dest="$CARGO_TARGET_DIR/dist"
 mkdir -p "$dest"
 stage=$(mktemp -d "$dest/staging.XXXXXXXX")
@@ -25,7 +25,7 @@ Darwin)
     app="$payload/Applications/ruca.app"
     bindir="$app/Contents/MacOS"
     mkdir -p "$app/Contents/Resources" "$bindir"
-    cp packaging/ruca.icns LICENSE crates/orca-desktop/assets/Geist-OFL.txt "$app/Contents/Resources/"
+    cp packaging/ruca.icns LICENSE crates/ruca-desktop/assets/Geist-OFL.txt "$app/Contents/Resources/"
     cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -45,9 +45,9 @@ Linux)
     bindir="$payload/usr/lib/ruca"
     mkdir -p "$bindir" "$payload/usr/bin" "$payload/usr/share/applications" \
         "$payload/usr/share/icons/hicolor/256x256/apps" "$payload/usr/share/doc/ruca" "$payload/DEBIAN"
-    install -m 644 crates/orca-desktop/assets/ruca.png "$payload/usr/share/icons/hicolor/256x256/apps/ruca.png"
+    install -m 644 crates/ruca-desktop/assets/ruca.png "$payload/usr/share/icons/hicolor/256x256/apps/ruca.png"
     install -m 644 LICENSE "$payload/usr/share/doc/ruca/copyright"
-    install -m 644 crates/orca-desktop/assets/Geist-OFL.txt "$payload/usr/share/doc/ruca/"
+    install -m 644 crates/ruca-desktop/assets/Geist-OFL.txt "$payload/usr/share/doc/ruca/"
     install -m 644 packaging/ruca.desktop "$payload/usr/share/applications/"
     ;;
 *) echo 'Expected macOS or a Debian-compatible builder' >&2; exit 1;;

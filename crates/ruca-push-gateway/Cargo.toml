@@ -1,0 +1,34 @@
+[package]
+name = "ruca-push-gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ruca-push-gateway"
+path = "src/main.rs"
+
+[dependencies]
+ruca-env.workspace = true
+anyhow = "1"
+base64 = "0.22"
+hex = "0.4"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+libsodium-rs = "0.3.1"
+ruca-push-contract = { path = "../ruca-push-contract" }
+reqwest = { version = "0.13", default-features = false, features = ["json","http2","rustls-no-provider"] }
+ring = "0.17"
+rusqlite.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["std","ring","tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["macros","rt-multi-thread","net","time","sync","signal"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+
+[dev-dependencies]
+tempfile.workspace = true

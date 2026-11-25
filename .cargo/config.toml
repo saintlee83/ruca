@@ -1,29 +1,29 @@
 [alias]
-app = ["run", "--locked", "-p", "orca-desktop"]
+app = ["run", "--locked", "-p", "ruca-desktop"]
 headless-release = [
     "build", "--locked", "--release", "--bins",
-    "-p", "orca-cli", "-p", "orca-host", "-p", "orca-remote", "-p", "orca-sessions",
+    "-p", "ruca-cli", "-p", "ruca-host", "-p", "ruca-remote", "-p", "ruca-sessions",
 ]
 desktop-release = [
     "build", "--locked", "--release", "--bins",
-    "-p", "orca-cli", "-p", "orca-desktop", "-p", "orca-host",
-    "-p", "orca-remote", "-p", "orca-sessions", "-p", "orca-update",
+    "-p", "ruca-cli", "-p", "ruca-desktop", "-p", "ruca-host",
+    "-p", "ruca-remote", "-p", "ruca-sessions", "-p", "ruca-update",
 ]
 cloud-release = [
     "build", "--locked", "--release", "--bins",
-    "-p", "orca-relay-ingress", "-p", "orca-relay-edge", "-p", "orca-push-gateway", "-p", "orca-connector-wake",
+    "-p", "ruca-relay-ingress", "-p", "ruca-relay-edge", "-p", "ruca-push-gateway", "-p", "ruca-connector-wake",
 ]
 
 backend-test = [
     "test", "--locked", "--workspace",
-    "--exclude", "orca-desktop", "--exclude", "orca-mobile", "--exclude", "orca-web",
+    "--exclude", "ruca-desktop", "--exclude", "ruca-mobile", "--exclude", "ruca-web",
 ]
 backend-lint = [
     "clippy", "--locked", "--workspace", "--all-targets",
-    "--exclude", "orca-desktop", "--exclude", "orca-mobile", "--exclude", "orca-web",
+    "--exclude", "ruca-desktop", "--exclude", "ruca-mobile", "--exclude", "ruca-web",
     "--", "-D", "warnings",
 ]
 backend-release = [
     "build", "--locked", "--workspace", "--release", "--bins",
-    "--exclude", "orca-desktop", "--exclude", "orca-mobile", "--exclude", "orca-web",
+    "--exclude", "ruca-desktop", "--exclude", "ruca-mobile", "--exclude", "ruca-web",
 ]

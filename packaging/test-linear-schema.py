@@ -9,7 +9,7 @@ from graphql import GraphQLError, OperationDefinitionNode, build_schema, parse, 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("schema", type=Path, help="Linear public SDK schema.graphql")
 schema = build_schema(parser.parse_args().schema.read_text(), assume_valid=True)
-source = Path(__file__).resolve().parents[1] / "crates/orca-workspace/src"
+source = Path(__file__).resolve().parents[1] / "crates/ruca-workspace/src"
 errors = []
 documents = (
     (source / "linear.graphql", r'\.query\(\s*"([^"]+)"'),

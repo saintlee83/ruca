@@ -35,7 +35,7 @@ def stage_payload(binary_dir, stage):
         shutil.copyfile(binary_dir / f"{app}.exe", payload / f"{app}.exe")
     loader = webview_loader(binary_dir)
     shutil.copyfile(loader, payload / loader.name)
-    for path in (ROOT / "LICENSE", ROOT / "crates/orca-desktop/assets/Geist-OFL.txt",
+    for path in (ROOT / "LICENSE", ROOT / "crates/ruca-desktop/assets/Geist-OFL.txt",
                  PACKAGING / "WebView2-LICENSE.txt", PACKAGING / "ruca.ico"):
         shutil.copyfile(path, stage / path.name)
 

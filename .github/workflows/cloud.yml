@@ -1,9 +1,9 @@
 name: Cloud image
 on:
   push:
-    paths: ['crates/orca-relay-*/**', 'crates/orca-push-*/**', 'crates/orca-connector-wake/**', 'Cargo.toml', 'Cargo.lock', 'packaging/smoke-cloud.sh', 'packaging/build-cloud.sh', '.github/workflows/cloud.yml']
+    paths: ['crates/ruca-relay-*/**', 'crates/ruca-push-*/**', 'crates/ruca-connector-wake/**', 'Cargo.toml', 'Cargo.lock', 'packaging/smoke-cloud.sh', 'packaging/build-cloud.sh', '.github/workflows/cloud.yml']
   pull_request:
-    paths: ['crates/orca-relay-*/**', 'crates/orca-push-*/**', 'crates/orca-connector-wake/**', 'Cargo.toml', 'Cargo.lock', 'packaging/smoke-cloud.sh', 'packaging/build-cloud.sh', '.github/workflows/cloud.yml']
+    paths: ['crates/ruca-relay-*/**', 'crates/ruca-push-*/**', 'crates/ruca-connector-wake/**', 'Cargo.toml', 'Cargo.lock', 'packaging/smoke-cloud.sh', 'packaging/build-cloud.sh', '.github/workflows/cloud.yml']
 permissions:
   contents: read
 jobs:

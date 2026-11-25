@@ -6,7 +6,7 @@ target=${CARGO_TARGET_DIR:-$root/target}
 case "$target" in /*) ;; *) target="$root/$target";; esac
 export CARGO_TARGET_DIR="$target"
 version=$(cargo metadata --locked --no-deps --format-version=1 | python3 -c \
-    'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "orca-mobile"))')
+    'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "ruca-mobile"))')
 dist="$target/dist"
 mkdir -p "$dist"
 stage=$(mktemp -d "$dist/.mobile.XXXXXXXX")
@@ -15,14 +15,14 @@ trap 'rm -rf "$stage"' EXIT
 case "${1:-}" in
 android)
     shift
-    cd "$root/crates/orca-mobile/android"
+    cd "$root/crates/ruca-mobile/android"
     ./gradlew "$@" :app:assembleDebug
     name="ruca-mobile-$version-debug.apk"
     cp app/build/outputs/apk/debug/app-debug.apk "$stage/$name"
     ;;
 android-bundle)
     shift
-    cd "$root/crates/orca-mobile/android"
+    cd "$root/crates/ruca-mobile/android"
     ./gradlew "$@" :app:bundleRelease
     name="ruca-mobile-$version-unsigned.aab"
     cp app/build/outputs/bundle/release/app-release.aab "$stage/$name"
@@ -50,7 +50,7 @@ ios-simulator|ios-device)
     fi
     xcrun --sdk "$sdk" --show-sdk-path >/dev/null
     product="$target/$1/$arch"
-    xcodebuild -project crates/orca-mobile/ios/ruca.xcodeproj -target ruca \
+    xcodebuild -project crates/ruca-mobile/ios/ruca.xcodeproj -target ruca \
         -configuration "$configuration" -sdk "$sdk" ARCHS="$arch" ONLY_ACTIVE_ARCH=YES \
         CODE_SIGNING_ALLOWED="$signing" OBJROOT="$target/ios-objects/$sdk-$arch" CONFIGURATION_BUILD_DIR="$product" build
     ditto -c -k --keepParent "$product/ruca.app" "$stage/$name"

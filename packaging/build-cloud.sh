@@ -7,4 +7,4 @@ trap 'rm -rf "$scratch"' EXIT
 mkdir "$scratch/src"
 git -C "$repo" archive -o "$scratch/sources.tar" HEAD Cargo.toml Cargo.lock crates
 tar -xf "$scratch/sources.tar" -C "$scratch/src"
-docker build -f "$scratch/src/crates/orca-relay-edge/Dockerfile" "$@" "$scratch/src"
+docker build -f "$scratch/src/crates/ruca-relay-edge/Dockerfile" "$@" "$scratch/src"

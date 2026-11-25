@@ -1,9 +1,9 @@
 name: Mobile
 on:
   push:
-    paths: ['crates/orca-mobile/**', 'crates/orca-remote/**', 'crates/orca-relay-client/**', 'crates/orca-transport/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'packaging/mobile.sh', '.github/workflows/mobile.yml']
+    paths: ['crates/ruca-mobile/**', 'crates/ruca-remote/**', 'crates/ruca-relay-client/**', 'crates/ruca-transport/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'packaging/mobile.sh', '.github/workflows/mobile.yml']
   pull_request:
-    paths: ['crates/orca-mobile/**', 'crates/orca-remote/**', 'crates/orca-relay-client/**', 'crates/orca-transport/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'packaging/mobile.sh', '.github/workflows/mobile.yml']
+    paths: ['crates/ruca-mobile/**', 'crates/ruca-remote/**', 'crates/ruca-relay-client/**', 'crates/ruca-transport/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'packaging/mobile.sh', '.github/workflows/mobile.yml']
 permissions:
   contents: read
 jobs:
@@ -53,7 +53,7 @@ jobs:
             lib="$RUNNER_TEMP/$abi.so"
             for archive in "$apk" "$aab"; do
               case "$archive" in *.aab) prefix=base/;; *.apk) prefix=;; esac
-              unzip -p "$archive" "${prefix}lib/$abi/liborca_mobile.so" > "$lib"
+              unzip -p "$archive" "${prefix}lib/$abi/libruca_mobile.so" > "$lib"
               "$readelf" -h "$lib" | grep -F "Machine:" | grep -F "$machine"
               "$readelf" -lW "$lib" | awk '$1 == "LOAD" { n++; if ($NF != "0x4000" && $NF != "0x10000") bad=1 } END { exit bad || n == 0 }'
             done

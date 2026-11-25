@@ -1,9 +1,9 @@
 name: Web
 on:
   push:
-    paths: ['crates/orca-web/**', 'crates/orca-transport/**', 'crates/orca-remote/**', 'crates/orca-host/**', 'Cargo.lock', 'Cargo.toml', '.github/workflows/web.yml']
+    paths: ['crates/ruca-web/**', 'crates/ruca-transport/**', 'crates/ruca-remote/**', 'crates/ruca-host/**', 'Cargo.lock', 'Cargo.toml', '.github/workflows/web.yml']
   pull_request:
-    paths: ['crates/orca-web/**', 'crates/orca-transport/**', 'crates/orca-remote/**', 'crates/orca-host/**', 'Cargo.lock', 'Cargo.toml', '.github/workflows/web.yml']
+    paths: ['crates/ruca-web/**', 'crates/ruca-transport/**', 'crates/ruca-remote/**', 'crates/ruca-host/**', 'Cargo.lock', 'Cargo.toml', '.github/workflows/web.yml']
 permissions:
   contents: read
 jobs:
@@ -22,11 +22,11 @@ jobs:
           "$RUNNER_TEMP/emsdk/emsdk" install 4.0.22
           "$RUNNER_TEMP/emsdk/emsdk" activate 4.0.22
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
-          crates/orca-web/build.sh
+          crates/ruca-web/build.sh
       - name: Drive the real paired host from headless Chromium
         run: |
-          cargo build --locked -p orca-host -p orca-cli -p orca-sessions --bins
-          node crates/orca-web/tests/browser.mjs
+          cargo build --locked -p ruca-host -p ruca-cli -p ruca-sessions --bins
+          node crates/ruca-web/tests/browser.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: ruca-web

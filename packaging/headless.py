@@ -68,12 +68,12 @@ def main():
         ["cargo", "metadata", "--no-deps", "--format-version=1", "--locked"], cwd=ROOT
     )
     workspace = json.loads(metadata)
-    version = next(p["version"] for p in workspace["packages"] if p["name"] == "orca-host")
+    version = next(p["version"] for p in workspace["packages"] if p["name"] == "ruca-host")
     tools = TOOLS
     label = "headless"
     if args.backend:
         label = "backend"
-        excluded = {"orca-desktop", "orca-mobile", "orca-web"}
+        excluded = {"ruca-desktop", "ruca-mobile", "ruca-web"}
         tools = sorted(
             t["name"]
             for pkg in workspace["packages"] if pkg["name"] not in excluded

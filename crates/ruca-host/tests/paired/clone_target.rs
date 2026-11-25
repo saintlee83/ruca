@@ -1,0 +1,226 @@
+use super::{peer::Peer, *};
+use ruca_transport::offer::ParsedOffer;
+use serde_json::json;
+
+#[tokio::test]
+async fn destination_preflight_pins_parent_and_preserves_original_conflict_shapes() -> Result<()> {
+    let owner = tempdir()?;
+    let data = tempdir()?;
+    let parent = data.path().canonicalize()?.join("parent");
+    fs::create_dir(&parent)?;
+    let link = owner.path().join("runtime");
+    let mobile = owner.path().join("mobile");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    command.arg("--share-clone-parent").arg(&parent);
+    let _host = start_command(
+        command,
+        owner.path(),
+        "127.0.0.1:0",
+        &link,
+        Some(&mobile),
+        &[],
+    )?;
+    let mut conn = Peer::open(&link).await?;
+    let mut mobile = Peer::authenticate(
+        ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let rpc = "repo.checkCloneTarget";
+    let url = "https://example.invalid/Team/tools.git";
+    let req = json!({"destination":parent,"url":url});
+    let free = json!({"target":{"status":"free","folderName":"tools"}});
+    assert_eq!(conn.call(rpc, req.clone()).await?["result"], free);
+    assert_eq!(
+        mobile.call(rpc, req.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let mut other = req.clone();
+    other["destination"] = json!(owner.path());
+    assert_eq!(
+        conn.call(rpc, other).await?["error"]["code"],
+        "permission_denied"
+    );
+    for (k, v) in [
+        ("folderName", "../outside"),
+        ("folderName", ".git"),
+        ("connectionId", "other-host"),
+        ("url", "file:///private/decoy"),
+        ("url", "ext::helper"),
+        ("url", "https://user:pass@example.invalid/group/tools"),
+    ] {
+        let mut bad = req.clone();
+        bad[k] = json!(v);
+        assert_eq!(
+            conn.call(rpc, bad).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    let long = "n".repeat(251);
+    fs::write(parent.join(&long), b"occupied")?;
+    let mut long_req = req.clone();
+    long_req["folderName"] = json!(long);
+    let long_check = conn.call(rpc, long_req).await?;
+    assert_eq!(
+        long_check["result"]["target"]["suggestedFolderName"],
+        format!("{long}-2")
+    );
+    let child = parent.join("tools");
+    let store = Store::new(owner.path().to_owned());
+    fs::create_dir(&child)?;
+    store.add_as(&child, ProjectKind::Folder)?;
+    assert_eq!(conn.call(rpc, req.clone()).await?["result"], free);
+    fs::write(child.join("keep"), b"preserve")?;
+    let taken = |candidate: Option<&str>| json!({"target":{"status":"taken","folderName":"tools","reason":"not-empty","suggestedFolderName":candidate}});
+    assert_eq!(
+        conn.call(rpc, req.clone()).await?["result"],
+        taken(Some("tools-Team"))
+    );
+    fs::write(parent.join("tools-Team"), b"occupied")?;
+    assert_eq!(
+        conn.call(rpc, req.clone()).await?["result"],
+        taken(Some("tools-2"))
+    );
+    for n in 2..=21 {
+        fs::write(parent.join(format!("tools-{n}")), b"occupied")?;
+    }
+    assert_eq!(conn.call(rpc, req.clone()).await?["result"], taken(None));
+    assert_eq!(fs::read(child.join("keep"))?, b"preserve");
+    let saved = store.list()?;
+    #[cfg(unix)]
+    {
+        let outside = data.path().join("private-outside");
+        fs::create_dir(&outside)?;
+        for (leaf, target) in [
+            ("symlink", outside.clone()),
+            ("dangling", outside.join("missing")),
+        ] {
+            std::os::unix::fs::symlink(target, parent.join(leaf))?;
+            let mut q = req.clone();
+            q["folderName"] = json!(leaf);
+            assert_eq!(
+                conn.call(rpc, q).await?["result"]["target"]["reason"],
+                "not-empty"
+            );
+        }
+        fs::rename(&parent, data.path().join("original"))?;
+        fs::create_dir(&parent)?;
+        assert_eq!(
+            conn.call(rpc, req).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    assert_eq!(store.list()?, saved);
+    Ok(())
+}
+
+#[tokio::test]
+async fn saved_checkout_proof_uses_one_local_origin_and_bounded_nofollow_tracking() -> Result<()> {
+    let owner = tempdir()?;
+    let data = tempdir()?;
+    let parent = data.path().canonicalize()?;
+    let repo = parent.join("tools");
+    fs::create_dir(&repo)?;
+    let git = |args: &[&str]| -> Result<()> {
+        anyhow::ensure!(
+            Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()?
+                .success(),
+            "fixture git command"
+        );
+        Ok(())
+    };
+    git(&["init", "-q", "-b", "main"])?;
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        "git@EXAMPLE.invalid:Team/tools.git",
+    ])?;
+    let store = Store::new(owner.path().to_owned());
+    store.add_as(&repo, ProjectKind::Git)?;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    command.arg("--share-clone-parent").arg(&parent);
+    let link = owner.path().join("runtime");
+    let _host = start_command(command, owner.path(), "127.0.0.1:0", &link, None, &[])?;
+    let mut c = Peer::open(&link).await?;
+    let rpc = "repo.checkCloneTarget";
+    let req = json!({"destination":parent,"url":"https://example.invalid/Team/tools.git"});
+    assert_eq!(
+        c.call(rpc, req.clone()).await?["result"]["target"]["reason"],
+        "other-repository"
+    );
+    git(&["config", "branch.main.remote", "origin"])?;
+    git(&["config", "branch.main.merge", "refs/heads/main"])?;
+    assert_eq!(
+        c.call(rpc, req.clone()).await?["result"]["target"]["status"],
+        "free"
+    );
+    git(&["config", "--unset", "branch.main.merge"])?;
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "fixture",
+    ])?;
+    git(&["pack-refs", "--all"])?;
+    assert_eq!(
+        c.call(rpc, req.clone()).await?["result"]["target"]["status"],
+        "free"
+    );
+    let mut mismatch = req.clone();
+    mismatch["url"] = json!("ssh://git@example.invalid:2222/Team/tools.git");
+    assert_eq!(
+        c.call(rpc, mismatch).await?["result"]["target"]["reason"],
+        "other-repository"
+    );
+    git(&[
+        "config",
+        "--add",
+        "remote.origin.url",
+        "https://example.invalid/Team/tools.git",
+    ])?;
+    assert_eq!(
+        c.call(rpc, req.clone()).await?["result"]["target"]["reason"],
+        "other-repository"
+    );
+    git(&["config", "--unset-all", "remote.origin.url"])?;
+    git(&[
+        "config",
+        "remote.origin.url",
+        "git@example.invalid:Team/tools.git",
+    ])?;
+    git(&["config", "include.path", "../private-config"])?;
+    assert_eq!(
+        c.call(rpc, req.clone()).await?["result"]["target"]["reason"],
+        "other-repository"
+    );
+    git(&["config", "--unset", "include.path"])?;
+    #[cfg(unix)]
+    {
+        fs::hard_link(
+            repo.join(".git/config"),
+            owner.path().join("duplicate-config"),
+        )?;
+        assert_eq!(
+            c.call(rpc, req.clone()).await?["result"]["target"]["reason"],
+            "other-repository"
+        );
+        fs::rename(&repo, parent.join("relocated"))?;
+        assert_eq!(
+            c.call(rpc, req).await?["result"]["target"]["reason"],
+            "other-repository"
+        );
+    }
+    assert_eq!(store.list()?.len(), 1);
+    Ok(())
+}

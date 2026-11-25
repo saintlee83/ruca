@@ -1,4 +1,4 @@
-@font-face { font-family: Geist; src: url("../crates/orca-desktop/assets/Geist.ttf") format("truetype"); font-display: swap; }
+@font-face { font-family: Geist; src: url("../crates/ruca-desktop/assets/Geist.ttf") format("truetype"); font-display: swap; }
 :root { color-scheme: light dark; font-family: Geist, system-ui, sans-serif; line-height: 1.65; }
 body { margin: auto; max-width: 60rem; padding: 1.25rem clamp(1rem, 5vw, 3rem) 4rem; }
 nav { display: flex; align-items: center; gap: 1.5rem; border-bottom: 1px solid GrayText; padding: .7rem 0; }
