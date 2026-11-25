@@ -945,6 +945,8 @@ The host records directory identities, relative names, file lengths, modificatio
 
 A changed source reports `disk_conflict` or a permission denial. A volume mismatch reports `cross_device`. Other filesystem failures report `copy_failed`. An occupied destination reports `already_exists` and stays intact. A concurrent request can report `busy`. Once the host publishes a copy it consumes the approval, including when a reply is lost. A retry on this host reports `copy_already_published` and leaves later local edits alone. If a local process moves a selected path after publication, the host reports `copy_published_paths_changed` and leaves both paths for inspection. Removing and re-registering a project requires a new approval. Mobile links cannot use this operation.
 
+If the host process dies before publication, the destination remains unused and an owner-private staging directory can remain. On Unix the stage is a reserved `.orca-create-stage-*` sibling of the destination. On Windows it is under the private profile's `folder-upload-staging` directory. Inspect any retained stage under the owner's account. Starting a new host and approving the same source and still-unused destination captures a fresh snapshot. If the host died after publication, inspect the complete tree at the destination.
+
 ### Keep an approved SSH runtime connected
 
 On the host, register the remote ruca runtime with its pairing file and known SSH host key. Approve that saved name at startup. From a runtime client paired to the host, open or inspect that destination.
