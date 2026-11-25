@@ -4,7 +4,10 @@ use super::{
 };
 use anyhow::{Result, ensure};
 use orca_workspace::jira::Jira;
-use reqwest::{Client, Method, Request, header::CONTENT_TYPE};
+use reqwest::{
+    Client, Method, Request,
+    header::{CONTENT_TYPE, HeaderValue},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -64,6 +67,19 @@ struct Comment {
 }
 
 impl Grant {
+    async fn current_comment_payload(&self, text: Option<String>) -> Result<Value, Fault> {
+        let site = self.site.clone();
+        let captured = self.site_request.try_clone().ok_or(UNAVAILABLE)?;
+        tokio::task::spawn_blocking(move || {
+            let api = Jira::from_env(Some(&site))?;
+            api.check_paired_credential(&captured)?;
+            text.map_or(Ok(Value::Null), |value| api.text_body(&value))
+        })
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        .map_err(|_| DENIED)
+    }
+
     pub(crate) fn can_comment(&self) -> bool {
         !self.comments.is_empty()
     }
@@ -87,6 +103,7 @@ impl Grant {
         }
         let _permit = self.capacity.try_acquire().map_err(|_| BUSY)?;
         let deadline = Instant::now() + Duration::from_secs(55);
+        self.current_comment_payload(None).await?;
         let viewer = self.directory_page("myself", &[], true, deadline).await?;
         if viewer["active"] != true
             || directory::user(&viewer, self.is_server())
@@ -103,15 +120,7 @@ impl Grant {
         if issue["key"] != key || issue["id"] != destination.issue {
             return Err(DENIED);
         }
-        let site = self.site.clone();
-        let captured = self.site_request.try_clone().ok_or(UNAVAILABLE)?;
-        let text = body.to_owned();
-        let payload = tokio::task::spawn_blocking(move || {
-            Jira::from_env(Some(&site))?.paired_comment_body(&captured, &text)
-        })
-        .await
-        .map_err(|_| UNAVAILABLE)?
-        .map_err(|_| DENIED)?;
+        let payload = self.current_comment_payload(Some(body.to_owned())).await?;
         if Instant::now() >= deadline {
             return Err(UNAVAILABLE);
         }
@@ -120,7 +129,7 @@ impl Grant {
         *request.method_mut() = Method::POST;
         request
             .headers_mut()
-            .insert(CONTENT_TYPE, "application/json".parse().unwrap());
+            .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         *request.body_mut() = Some(
             serde_json::to_vec(&json!({"body":payload}))
                 .map_err(|_| INVALID)?

@@ -71,7 +71,7 @@ impl Jira {
         header.set_sensitive(true);
         Ok(header)
     }
-    pub(super) fn text_body(&self, text: &str) -> io::Result<Value> {
+    pub fn text_body(&self, text: &str) -> io::Result<Value> {
         if self.is_server() {
             if text.trim().is_empty() || text.len() > 65536 {
                 return Err(invalid("Expected 1 to 65536 bytes of Jira body text"));

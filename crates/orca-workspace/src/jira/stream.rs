@@ -46,15 +46,15 @@ impl Iterator for Payload {
 }
 
 impl Jira {
-    /// Encode a paired comment only while the operator's selected account still matches its approval.
-    pub fn paired_comment_body(&self, approved: &Request, text: &str) -> io::Result<Value> {
+    /// Check a saved approval against the tenant and credentials selected by the operator.
+    pub fn check_paired_credential(&self, approved: &Request) -> io::Result<()> {
         if approved.url().as_str() != self.endpoint
             || approved.headers().get(reqwest::header::AUTHORIZATION)
                 != Some(&self.authorization()?)
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        self.text_body(text)
+        Ok(())
     }
 
     /// Pin a validated issue, tenant and authorization header before serving paired clients.
