@@ -66,6 +66,44 @@ async fn folder_receipts_require_both_grants_and_pin_every_created_directory() -
         peer.call("files.writeBase64Chunk", chunk.clone()).await?["result"]["ok"],
         true
     );
+    // The connection may disappear in the middle of a file as well as between directories.
+    let mut interrupted = chunk.clone();
+    interrupted["relativePath"] = "chosen/nested/.resumed.orca-upload-2".into();
+    interrupted["totalBytes"] = 2.into();
+    interrupted["sha256"] =
+        "769a4e6d0003189c7e96c5d9b7e810a0d11c3a12832527ec94b0f86d277f51ca".into();
+    assert_eq!(
+        peer.call("files.writeBase64Chunk", interrupted.clone())
+            .await?["ok"],
+        true
+    );
+    drop(peer);
+    let mut peer = Peer::open(&link).await?;
+    let mut status = interrupted.clone();
+    for key in ["offset", "append", "contentBase64"] {
+        status.as_object_mut().unwrap().remove(key);
+    }
+    let prefix = peer
+        .call("ruca.files.uploadProgress", status.clone())
+        .await?;
+    assert_eq!(prefix["result"]["bytesReceived"], 1);
+    assert_eq!(prefix["result"]["sha256"], chunk["sha256"]);
+    interrupted["offset"] = 1.into();
+    interrupted["append"] = true.into();
+    interrupted["contentBase64"] = "eQ==".into();
+    assert_eq!(
+        peer.call("files.writeBase64Chunk", interrupted).await?["ok"],
+        true
+    );
+    let saved = status.as_object_mut().unwrap();
+    let temp = saved.remove("relativePath").unwrap();
+    saved.insert("tempRelativePath".into(), temp);
+    saved.insert("finalRelativePath".into(), "chosen/nested/resumed".into());
+    assert_eq!(
+        peer.call("files.commitUpload", status).await?["result"]["ok"],
+        true
+    );
+    assert_eq!(fs::read(root.join("chosen/nested/resumed"))?, b"xy");
     fs::rename(root.join("chosen/nested"), root.join("original"))?;
     fs::create_dir(root.join("chosen/nested"))?;
     assert_eq!(
