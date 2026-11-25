@@ -1,5 +1,5 @@
 //! Lifetime of the one foreground host started by the signed preparation channel.
-use super::{Offer, Registration, stdio_tunnel};
+use super::{Offer, Registration, auth, stdio_tunnel};
 use anyhow::{Context, Result, ensure};
 use std::{
     io::Write,
@@ -9,8 +9,8 @@ use std::{
 };
 use tempfile::NamedTempFile;
 use tokio::{
-    io::AsyncWriteExt,
-    process::{Child, ChildStdin},
+    io::{AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout},
 };
 
 pub(super) fn address(offer: &Offer) -> Result<SocketAddr> {
@@ -91,14 +91,25 @@ pub struct Running<'a> {
     registration: Registration<'a>,
     ssh: Child,
     control: ChildStdin,
+    // Keep both OpenSSH output pipes attached until it exits.
+    _output: BufReader<ChildStdout>,
+    _diagnostic: Option<auth::Diagnostic>,
 }
 
 impl<'a> Running<'a> {
-    pub(super) fn new(registration: Registration<'a>, ssh: Child, control: ChildStdin) -> Self {
+    pub(super) fn new(
+        registration: Registration<'a>,
+        ssh: Child,
+        control: ChildStdin,
+        output: BufReader<ChildStdout>,
+        diagnostic: Option<auth::Diagnostic>,
+    ) -> Self {
         Self {
             registration,
             ssh,
             control,
+            _output: output,
+            _diagnostic: diagnostic,
         }
     }
 

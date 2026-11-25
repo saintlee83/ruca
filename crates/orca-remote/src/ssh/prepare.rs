@@ -235,7 +235,7 @@ pub async fn install<'a>(
             let path = file.publish(link, &registration.offer, addr)?;
             status["pairingFile"] = json!(path);
             status["listen"] = json!(addr);
-            Some(Running::new(registration, child, stdin))
+            Some(Running::new(registration, child, stdin, output, diagnostic))
         } else {
             stdin.shutdown().await?;
             ensure!(
