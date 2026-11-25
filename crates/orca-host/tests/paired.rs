@@ -1427,6 +1427,8 @@ mod ports;
 #[path = "paired/published_artifacts.rs"]
 mod published_artifacts;
 
+#[path = "paired/user_webhooks.rs"]
+mod user_webhooks;
 #[path = "paired/worktree_metadata.rs"]
 mod worktree_metadata;
 

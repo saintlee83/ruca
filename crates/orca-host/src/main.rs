@@ -33,6 +33,7 @@ mod shells;
 mod ssh_targets;
 mod terminal_stream;
 mod terminals;
+mod user_webhooks;
 mod worktree_edits;
 mod worktree_lineage;
 mod worktree_ps;
@@ -373,6 +374,12 @@ struct Args {
     /// Share the title of one recorded Claude or Codex chat with paired runtime clients.
     #[arg(long, value_name = "CHAT_ID")]
     share_session_title: Vec<uuid::Uuid>,
+    /// Share the card and recent call states of this exact registered local webhook.
+    #[arg(long, value_name = "HOOK_ID")]
+    share_webhook: Vec<String>,
+    /// Allow runtime clients to pause and resume this exact webhook’s existing saved automation.
+    #[arg(long, value_name = "HOOK_ID")]
+    allow_pause_webhook: Vec<String>,
     /// Share committed attachment previews and byte ranges in this exact chat.
     #[arg(long, value_name = "CHAT_ID")]
     share_chat_attachments: Vec<uuid::Uuid>,
@@ -636,6 +643,7 @@ struct Host {
     decide_server_asks: Vec<uuid::Uuid>,
     receive_chat_attachments: Vec<uuid::Uuid>,
     share_chat_attachments: Vec<uuid::Uuid>,
+    webhooks: Option<user_webhooks::Grants>,
     sparse_edits: repo_settings::Grants,
     base_edits: repo_settings::Grants,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -1535,6 +1543,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return worker.base_edits.query(&worker.store, &method, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "webhooks.list" | "webhooks.card" | "webhooks.calls" | "webhooks.pause"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .webhooks
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .query(&method, &params);
                 }
                 if matches!(
                     method.as_str(),
@@ -2693,6 +2714,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             ]);
                         }
                     }
+                    if let Some(webhooks) = &worker.webhooks
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .extend(webhooks.capabilities());
+                    }
                     if worker.repo_refs.is_enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
                             json!(orca_transport::catalog::SEARCH_QUALIFIED_REFS),
@@ -3487,7 +3516,13 @@ async fn serve_host(
     let linear_views = linear_views::Grants::open(&store, &args.linear).await?;
     let ssh_additions = pending_ssh.activate(&store)?;
     let directory_pages = files::pages::Cache::new(!files.is_empty() || !edits.is_empty());
+    let webhooks = user_webhooks::Grants::open(
+        store.profile_dir(),
+        &args.share_webhook,
+        &args.allow_pause_webhook,
+    )?;
     let host = Arc::new(Host {
+        webhooks,
         linear_views,
         record_desktop_accounts: args.record_desktop_accounts,
         peer_desktops: peer_desktops::Registry::open(

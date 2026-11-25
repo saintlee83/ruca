@@ -357,6 +357,11 @@ enum Action {
     FolderCreate(orca_remote::FolderCreateArgs),
     Projects,
     ProjectSetups,
+    /// Inspect a shared local webhook or change its explicitly authorized pause state.
+    Webhook {
+        #[command(subcommand)]
+        command: orca_remote::WebhookCommand,
+    },
     /// Read verified links between Git checkouts explicitly shared for lineage.
     WorktreeLineageList,
     /// Edit the explicitly shared Git checkout label, note, pinned and unread flags.
@@ -2412,6 +2417,7 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::WorktreeSet(fields) => RuntimeRequest::WorktreeSet(fields),
         Action::WorktreeOrder { ids } => RuntimeRequest::WorktreeOrder(ids),
+        Action::Webhook { command } => RuntimeRequest::Webhook(command),
         Action::WorktreeLineageList => RuntimeRequest::WorktreeLineageList,
         Action::WorktreeRetiredNames { repo } => RuntimeRequest::RetiredWorktreeNames { repo },
         Action::WorktreeDetectedList { repo } => RuntimeRequest::DetectedWorktrees { repo },

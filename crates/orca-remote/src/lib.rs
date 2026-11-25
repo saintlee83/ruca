@@ -315,6 +315,31 @@ impl JiraSiteRead {
     }
 }
 
+/// Manage a local hook explicitly selected by its runtime owner.
+#[derive(clap::Subcommand)]
+pub enum WebhookCommand {
+    List {
+        #[arg(long)]
+        bot: uuid::Uuid,
+    },
+    Card {
+        #[arg(long)]
+        hook: String,
+    },
+    Calls {
+        #[arg(long)]
+        hook: String,
+    },
+    Pause {
+        #[arg(long)]
+        hook: String,
+    },
+    Resume {
+        #[arg(long)]
+        hook: String,
+    },
+}
+
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
     JiraConnection(JiraConnection),
@@ -373,6 +398,7 @@ pub enum RuntimeRequest {
         params: Value,
         unsaved: Vec<String>,
     },
+    Webhook(WebhookCommand),
     WorktreeLineageList,
     WorktreeOrder(Vec<String>),
     WorktreeSet(WorktreeSet),
@@ -1710,6 +1736,25 @@ impl RuntimeRequest {
                 "worktree.persistSortOrder",
                 Some(serde_json::json!({"orderedIds":ids,"hostIds":vec!["local";ids.len()]})),
             ),
+            Self::Webhook(command) => match command {
+                WebhookCommand::List { bot } => {
+                    ("webhooks.list", Some(serde_json::json!({"botId":bot})))
+                }
+                WebhookCommand::Card { hook } => {
+                    ("webhooks.card", Some(serde_json::json!({"hookId":hook})))
+                }
+                WebhookCommand::Calls { hook } => {
+                    ("webhooks.calls", Some(serde_json::json!({"hookId":hook})))
+                }
+                WebhookCommand::Pause { hook } => (
+                    "webhooks.pause",
+                    Some(serde_json::json!({"hookId":hook,"paused":true})),
+                ),
+                WebhookCommand::Resume { hook } => (
+                    "webhooks.pause",
+                    Some(serde_json::json!({"hookId":hook,"paused":false})),
+                ),
+            },
             Self::WorktreeLineageList => ("worktree.lineageList", None),
             Self::RetiredWorktreeNames { repo } => (
                 "worktree.listRetiredNames",

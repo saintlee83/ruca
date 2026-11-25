@@ -1603,3 +1603,20 @@ To allow editing or deleting one existing Linear comment, start the host with `-
 ### Post a Jira issue comment
 
 Use `ruca-host --share-jira-site SITE --allow-jira-comment ACCOUNT_ID ISSUE_KEY=NUMERIC_ID` to allow a paired desktop to post to one Jira issue. The remote command is `ruca-remote jira-add-comment --site SITE --key ENG-7 --body "Ready for review"`. For Data Center supply the Jira username as `ACCOUNT_ID`. The host checks the current Jira viewer, the issue key and numeric ID, and the selected local credential before posting. The Cloud endpoint receives an Atlassian Document Format document and Data Center receives plain text. If Jira loses its response, inspect the issue before sending another comment.
+
+### Paired local webhooks
+
+Register a hook against a saved `webhook.call` trigger with `ruca-session webhook register`. At host startup, select individual `wh_…` hook IDs. Read and pause grants are independent and repeatable.
+
+```sh
+ruca-host --pairing-file "$LINK" --share-webhook "$HOOK" --allow-pause-webhook "$HOOK"
+ruca-remote --pairing-file "$LINK" webhook list --bot "$BOT_UUID"
+ruca-remote --pairing-file "$LINK" webhook card --hook "$HOOK"
+ruca-remote --pairing-file "$LINK" webhook calls --hook "$HOOK"
+ruca-remote --pairing-file "$LINK" webhook pause --hook "$HOOK"
+ruca-remote --pairing-file "$LINK" webhook resume --hook "$HOOK"
+```
+
+The same commands accept the usual `--ssh` connection option before `webhook`. Desktop runtime credentials use `webhooks.list`, `webhooks.card`, `webhooks.calls` and `webhooks.pause`. A bot list contains only its individually shared hooks. Mobile credentials have no access. Call history returns up to 100 admitted calls, newest first, with the call ID, time and local execution state. Local chat IDs, caller payloads, signing material and key-file paths stay in their owner scopes.
+
+A card’s `url` is the relative receiver path. The operator chooses the loopback origin with `ruca-session webhook serve`. The card reports the execution host’s online state, current key generation, recent accepted call and pending admissions. Each local webhook takes signed JSON, dispatches the saved trigger, and reports results to the local chat. Pausing cancels its queued work. Both pause and resume return the resulting `paused` value and `pending: false` once the transaction commits. Key rotation remains an owner CLI operation. Cloud URLs, body-based filters, minute-level refusal counters and sample calls are outside this local receiver.

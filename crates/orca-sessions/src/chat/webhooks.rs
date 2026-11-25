@@ -6,7 +6,9 @@ use rusqlite::Transaction;
 use serde_json::{Value, json};
 mod key;
 mod receive;
+mod sharing;
 pub use receive::Admission;
+pub use sharing::{SharedAction, WebhookRegistration};
 
 pub(super) fn schema(db: &Transaction<'_>) -> io::Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS user_webhooks(id TEXT PRIMARY KEY, trigger_id TEXT NOT NULL UNIQUE, key_id TEXT NOT NULL, generation INTEGER NOT NULL);
@@ -75,12 +77,29 @@ impl Chats {
     }
 
     pub fn webhook_card(&self, hook: &str) -> io::Result<Value> {
-        self.db.query_row("SELECT h.id,t.bot,t.id,t.name,t.enabled,h.generation,(SELECT received FROM user_webhook_history WHERE hook=h.id ORDER BY received DESC, serial DESC LIMIT 1),(SELECT state FROM user_webhook_history WHERE hook=h.id ORDER BY received DESC, serial DESC LIMIT 1) FROM user_webhooks h JOIN bot_event_triggers t ON t.id=h.trigger_id WHERE h.id=?",[hook],|r|{
-            let id:String=r.get(0)?;
-            let last:Option<i64>=r.get(6)?;
-            let state:Option<String>=r.get(7)?;
-            Ok(json!({"hookId":id,"botId":r.get::<_,String>(1)?,"automationId":r.get::<_,String>(2)?,"automationName":r.get::<_,String>(3)?,"state":if r.get::<_,bool>(4)? {"live"}else{"paused"},"adapter":"standard","path":format!("/webhooks/{id}"),"keyGeneration":r.get::<_,i64>(5)?,"lastCall":last.map(|at| json!({"at":at,"state":state,"signatureValid":true}))}))
-        }).optional().map_err(db_err)?.ok_or_else(missing)
+        self.db.query_row(
+            "SELECT h.id,t.bot,t.id,t.name,t.enabled,h.generation,
+                (SELECT received FROM user_webhook_history WHERE hook=h.id ORDER BY received DESC,serial DESC LIMIT 1),
+                (SELECT state FROM user_webhook_history WHERE hook=h.id ORDER BY received DESC,serial DESC LIMIT 1),
+                (SELECT COUNT(*) FROM bot_event_queue q WHERE q.trigger_id=t.id AND EXISTS
+                    (SELECT 1 FROM user_webhook_calls c WHERE c.hook=h.id AND c.chat=q.chat))
+             FROM user_webhooks h JOIN bot_event_triggers t ON t.id=h.trigger_id WHERE h.id=?",
+            [hook],
+            |r| {
+                let id: String = r.get(0)?;
+                let last: Option<u64> = r.get(6)?;
+                let state: Option<String> = r.get(7)?;
+                let path = format!("/webhooks/{id}");
+                Ok(json!({
+                    "hookId":id, "botId":r.get::<_,String>(1)?, "automationId":r.get::<_,String>(2)?,
+                    "automationName":r.get::<_,String>(3)?, "state":if r.get::<_,bool>(4)? {"live"} else {"paused"},
+                    "adapter":"standard", "url":path, "path":path, "host":"online", "filters":{},
+                    "resultsTo":"chat", "pendingCalls":r.get::<_,u64>(8)?, "previousKeyExpiresAt":null,
+                    "keyGeneration":r.get::<_,u64>(5)?,
+                    "lastCall":last.map(|at| json!({"at":at,"state":state,"signatureValid":true}))
+                }))
+            },
+        ).optional().map_err(db_err)?.ok_or_else(missing)
     }
     pub fn webhook_list(&self, bot: Uuid) -> io::Result<Value> {
         let mut q=self.db.prepare("SELECT h.id FROM user_webhooks h JOIN bot_event_triggers t ON t.id=h.trigger_id WHERE t.bot=? ORDER BY h.id").map_err(db_err)?;
@@ -104,6 +123,17 @@ impl Chats {
     }
     pub fn pause_webhook(&self, hook: &str, paused: bool) -> io::Result<Value> {
         let tx = transaction(&self.db)?;
+        self.apply_webhook_pause(&tx, hook, paused)?;
+        let result = self.webhook_card(hook)?;
+        tx.commit().map_err(db_err)?;
+        Ok(result)
+    }
+    fn apply_webhook_pause(
+        &self,
+        tx: &Transaction<'_>,
+        hook: &str,
+        paused: bool,
+    ) -> io::Result<()> {
         let id: String = tx
             .query_row(
                 "SELECT trigger_id FROM user_webhooks WHERE id=?",
@@ -114,12 +144,14 @@ impl Chats {
             .map_err(db_err)?
             .ok_or_else(missing)?;
         if paused {
-            tx.execute("UPDATE user_webhook_calls SET state='cancelled' WHERE hook=?1 AND chat IN (SELECT chat FROM bot_event_queue WHERE trigger_id=?2)",params![hook,id]).map_err(db_err)?;
+            tx.execute(
+                "UPDATE user_webhook_calls SET state='cancelled' WHERE hook=?1 AND chat IN
+                (SELECT chat FROM bot_event_queue WHERE trigger_id=?2)",
+                params![hook, id],
+            )
+            .map_err(db_err)?;
         }
-        self.set_event_enabled(&id, !paused)?;
-        let result = self.webhook_card(hook)?;
-        tx.commit().map_err(db_err)?;
-        Ok(result)
+        self.set_event_enabled(&id, !paused)
     }
     pub fn rotate_webhook(&self, hook: &str, key: Uuid, expect: u64) -> io::Result<Value> {
         let key_hash = fingerprint(self.store.webhook_secret(key)?.as_ref());

@@ -1,0 +1,123 @@
+use super::*;
+use orca_sessions::chat::{Provider, bots::Role};
+use serde_json::json;
+use uuid::Uuid;
+
+#[tokio::test]
+async fn exact_hook_reads_and_pause_rights_are_independent_and_rebinding_invalidates_the_grant()
+-> Result<()> {
+    let temp = tempdir()?;
+    let profile = temp.path().join("profile");
+    let store = orca_sessions::Store::at(&profile)?;
+    let chats = store.chats()?;
+    let bot = chats.register_bot(
+        temp.path(),
+        Provider::Claude,
+        Role {
+            name: "local".into(),
+            purpose: "fixture".into(),
+            watches: None,
+            does: None,
+            reports: None,
+        },
+    )?;
+    chats.save_prompt(bot, "selected", "private owner instructions")?;
+    let hook = || -> Result<(String, Uuid)> {
+        let trig = chats.register_event_trigger(bot, "selected", "webhook.call", None, true)?;
+        let key: Uuid = serde_json::from_value(store.generate_webhook_key()?["keyId"].clone())?;
+        Ok((
+            chats.register_webhook(trig, key)?["hookId"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+            trig,
+        ))
+    };
+    let (read, _) = hook()?;
+    let (write, w_trigger) = hook()?;
+    let (private, _) = hook()?;
+    let runtime = profile.join("runtime.link");
+    let mobile = profile.join("mobile.link");
+    let _host = start(
+        &profile,
+        "127.0.0.1:0",
+        &runtime,
+        Some(&mobile),
+        false,
+        &[
+            ("--share-webhook", Path::new(&read)),
+            ("--allow-pause-webhook", Path::new(&write)),
+        ],
+    )?;
+    let mut peer = peer::Peer::open(&runtime).await?;
+    let list = peer.call("webhooks.list", json!({"botId":bot})).await?;
+    let rows = list["result"]["hooks"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["hookId"], read);
+    assert_eq!(rows[0]["pendingCalls"], 0);
+    assert!(!list.to_string().contains("private owner instructions"));
+    assert!(
+        peer.call("webhooks.list", json!({"botId":Uuid::new_v4()}))
+            .await?["result"]["hooks"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    for hook in [&private, &write] {
+        assert_eq!(
+            peer.call("webhooks.card", json!({"hookId":hook})).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    assert_eq!(
+        peer.call("webhooks.pause", json!({"hookId":read,"paused":true}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    for params in [
+        json!({"hookId":write,"paused":"true"}),
+        json!({"hookId":write,"paused":true,"key":"unused"}),
+    ] {
+        assert_eq!(
+            peer.call("webhooks.pause", params).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    assert_eq!(
+        peer.call("webhooks.pause", json!({"hookId":write,"paused":true}))
+            .await?["result"],
+        json!({"paused":true,"pending":false})
+    );
+    assert_eq!(chats.webhook_card(&write)?["state"], "paused");
+    let mobile_offer =
+        orca_transport::offer::ParsedOffer::read_for(std::fs::File::open(mobile)?, "mobile")?;
+    let mut mobile_peer = peer::Peer::authenticate(mobile_offer, false).await?;
+    assert_eq!(
+        mobile_peer
+            .call("webhooks.pause", json!({"hookId":write,"paused":false}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        mobile_peer
+            .call("webhooks.card", json!({"hookId":read}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+
+    // Simulate a restored/edited catalog reusing the granted hook ID for a different trigger.
+    let replacement = chats.register_event_trigger(bot, "selected", "webhook.call", None, false)?;
+    let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3"))?;
+    db.execute(
+        "UPDATE user_webhooks SET trigger_id=? WHERE id=?",
+        rusqlite::params![replacement.to_string(), write],
+    )?;
+    assert_eq!(
+        peer.call("webhooks.pause", json!({"hookId":write,"paused":false}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert!(!chats.event_trigger(replacement)?.unwrap().enabled);
+    assert!(!chats.event_trigger(w_trigger)?.unwrap().enabled);
+    Ok(())
+}
