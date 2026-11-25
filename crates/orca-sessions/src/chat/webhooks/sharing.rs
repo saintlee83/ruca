@@ -67,6 +67,7 @@ impl Chats {
                             | "host"
                             | "resultsTo"
                             | "filters"
+                            | "deletesAutomation"
                             | "pendingCalls"
                             | "keyGeneration"
                             | "previousKeyExpiresAt"

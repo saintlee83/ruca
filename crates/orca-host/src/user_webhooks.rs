@@ -19,6 +19,7 @@ struct Selected {
     pause: bool,
     bodies: Option<String>,
     sample: bool,
+    delete: bool,
 }
 
 pub(super) struct Grants {
@@ -79,12 +80,18 @@ impl Grants {
         pause: &[String],
         bodies: &[String],
         sample: &[String],
+        delete: &[String],
     ) -> Result<Option<Self>> {
-        if read.is_empty() && pause.is_empty() && bodies.is_empty() && sample.is_empty() {
+        if read.is_empty()
+            && pause.is_empty()
+            && bodies.is_empty()
+            && sample.is_empty()
+            && delete.is_empty()
+        {
             return Ok(None);
         }
         ensure!(
-            read.len() + pause.len() + bodies.len() + sample.len() <= 64,
+            read.len() + pause.len() + bodies.len() + sample.len() + delete.len() <= 64,
             "Select at most 64 webhook grants"
         );
         let path = profile.join("sessions/chats.sqlite3");
@@ -92,7 +99,13 @@ impl Grants {
         let chats = orca_sessions::Store::at(profile)?.chats()?;
         ensure!(identity == database_id(&path)?, "The chat database changed");
         let mut selected = BTreeMap::new();
-        for hook in read.iter().chain(pause).chain(bodies).chain(sample) {
+        for hook in read
+            .iter()
+            .chain(pause)
+            .chain(bodies)
+            .chain(sample)
+            .chain(delete)
+        {
             ensure!(valid_hook(hook), "Choose a registered wh_ identifier");
             if !selected.contains_key(hook) {
                 selected.insert(
@@ -102,6 +115,7 @@ impl Grants {
                         read: read.contains(hook),
                         pause: pause.contains(hook),
                         sample: sample.contains(hook),
+                        delete: delete.contains(hook),
                         bodies: if bodies.contains(hook) {
                             Some(
                                 chats.webhook_retention_epoch(hook).context(
@@ -138,6 +152,9 @@ impl Grants {
         if self.selected.values().any(|g| g.bodies.is_some()) {
             caps.extend([json!("webhooks.call.v1"), json!("webhooks.check.v1")]);
         }
+        if self.selected.values().any(|g| g.delete) {
+            caps.push(json!("webhooks.delete.v1"));
+        }
         if self.selected.values().any(|g| g.sample) {
             caps.push(json!("webhooks.sample.v1"));
         }
@@ -168,11 +185,11 @@ impl Grants {
                 .values()
                 .filter(|g| g.read && g.registration.bot == bot)
             {
-                hooks.push(
-                    chats
-                        .shared_webhook(&grant.registration, SharedAction::Card)
-                        .map_err(store_error)?,
-                );
+                match chats.shared_webhook(&grant.registration, SharedAction::Card) {
+                    Ok(card) => hooks.push(card),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(store_error(e)),
+                }
             }
             return Ok(json!({"hooks":hooks}));
         }
@@ -181,6 +198,14 @@ impl Grants {
             .filter(|s| valid_hook(s))
             .ok_or(INVALID)?;
         let grant = self.selected.get(hook).ok_or(DENIED)?;
+        if method == "webhooks.delete" && grant.delete {
+            if fields.len() != 1 {
+                return Err(INVALID);
+            }
+            return chats
+                .delete_webhook(&grant.registration.hook, Some(&grant.registration))
+                .map_err(store_error);
+        }
         let action = match method {
             "webhooks.sample" if grant.sample => {
                 let op = params["operationId"]

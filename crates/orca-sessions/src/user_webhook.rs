@@ -69,6 +69,11 @@ pub enum Action {
         #[arg(long, default_value_t = 20)]
         limit: u16,
     },
+    /// Remove one webhook and its event trigger and cancel its undispatched work.
+    Delete {
+        #[arg(long)]
+        hook: String,
+    },
     /// Pause the underlying event trigger and cancel its undispatched local work.
     Pause {
         #[arg(long)]
@@ -145,6 +150,7 @@ pub fn run(store: Store, action: Action) -> io::Result<()> {
         List { bot } => store.chats()?.webhook_list(bot)?,
         Card { hook } => store.chats()?.webhook_card(&hook)?,
         Calls { hook, limit } => store.chats()?.webhook_calls(&hook, limit)?,
+        Delete { hook } => store.chats()?.delete_webhook(&hook, None)?,
         Pause { hook } => store.chats()?.pause_webhook(&hook, true)?,
         Resume { hook } => store.chats()?.pause_webhook(&hook, false)?,
         Rotate {

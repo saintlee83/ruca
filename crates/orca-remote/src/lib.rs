@@ -318,6 +318,11 @@ impl JiraSiteRead {
 /// Manage a local hook explicitly selected by its runtime owner.
 #[derive(clap::Subcommand)]
 pub enum WebhookCommand {
+    /// Remove the selected hook and its event trigger.
+    Delete {
+        #[arg(long)]
+        hook: String,
+    },
     /// Start one real saved task. Retry with the same operation ID.
     Sample {
         #[arg(long)]
@@ -1819,6 +1824,9 @@ impl RuntimeRequest {
                 Some(serde_json::json!({"orderedIds":ids,"hostIds":vec!["local";ids.len()]})),
             ),
             Self::Webhook(command) => match command {
+                WebhookCommand::Delete { hook } => {
+                    ("webhooks.delete", Some(serde_json::json!({"hookId":hook})))
+                }
                 WebhookCommand::Sample { hook, operation_id } => (
                     "webhooks.sample",
                     Some(serde_json::json!({"hookId":hook,"operationId":operation_id})),

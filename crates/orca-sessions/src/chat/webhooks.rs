@@ -8,6 +8,7 @@ pub mod inspection;
 mod key;
 pub(super) mod minutes;
 mod receive;
+mod remove;
 mod sharing;
 pub use receive::{Admission, valid_operation};
 pub use sharing::{SharedAction, WebhookRegistration};
@@ -97,7 +98,7 @@ impl Chats {
                 Ok(json!({
                     "hookId":id, "botId":r.get::<_,String>(1)?, "automationId":r.get::<_,String>(2)?,
                     "automationName":r.get::<_,String>(3)?, "state":if r.get::<_,bool>(4)? {"live"} else {"paused"},
-                    "adapter":"standard", "url":path, "path":path, "host":"online", "filters":{},
+                    "deletesAutomation":true, "adapter":"standard", "url":path, "path":path, "host":"online", "filters":{},
                     "resultsTo":"chat", "pendingCalls":r.get::<_,u64>(8)?, "previousKeyExpiresAt":null,
                     "keyGeneration":r.get::<_,u64>(5)?,
                     "lastCall":last.map(|at| json!({"at":at,"state":state,"signatureValid":signed}))

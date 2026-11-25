@@ -408,6 +408,9 @@ struct Args {
     /// Allow one real saved-task sample per operation ID on this exact live local hook.
     #[arg(long, value_name = "HOOK_ID")]
     allow_sample_webhook: Vec<String>,
+    /// Allow a paired runtime to remove this exact local webhook and its event trigger.
+    #[arg(long, value_name = "HOOK_ID")]
+    allow_delete_webhook: Vec<String>,
     /// Share committed attachment previews and byte ranges in this exact chat.
     #[arg(long, value_name = "CHAT_ID")]
     share_chat_attachments: Vec<uuid::Uuid>,
@@ -1619,6 +1622,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         | "webhooks.call"
                         | "webhooks.check"
                         | "webhooks.sample"
+                        | "webhooks.delete"
                 ) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3753,6 +3757,7 @@ async fn serve_host(
         &args.allow_pause_webhook,
         &args.inspect_webhook_bodies,
         &args.allow_sample_webhook,
+        &args.allow_delete_webhook,
     )?;
     let host = Arc::new(Host {
         webhooks,
