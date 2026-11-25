@@ -68,7 +68,7 @@ async fn line<R: AsyncRead + Unpin>(reader: &mut BufReader<R>) -> Result<String>
 }
 
 enum Login<'a> {
-    Saved(Registration<'a>),
+    Saved(Box<Registration<'a>>),
     New {
         store: &'a Store,
         name: &'a str,
@@ -101,7 +101,7 @@ pub async fn install<'a>(
     pairing_out: Option<&Path>,
 ) -> Result<(Value, Option<Running<'a>>)> {
     prepare(
-        Login::Saved(Registration::open(store, name)?),
+        Login::Saved(Box::new(Registration::open(store, name)?)),
         feed,
         key,
         update,
@@ -331,7 +331,7 @@ async fn prepare<'a>(
             };
             let (path, fresh) = file.publish(link, &expected_key, prior, addr)?;
             let registration = match login {
-                Login::Saved(r) => r,
+                Login::Saved(r) => *r,
                 Login::New {
                     store, name, ssh, ..
                 } => {
