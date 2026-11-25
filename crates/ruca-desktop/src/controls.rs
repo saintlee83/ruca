@@ -1,0 +1,330 @@
+//! Controls shared by the shell regions: ghost icon buttons, list rows, bars and quiet buttons.
+
+use crate::icons::{self, Icon};
+use crate::theme::{self, RADIUS};
+use eframe::egui::{
+    self, Color32, FontId, Frame, Galley, Pos2, Rect, Response, Sense, Stroke, Ui, WidgetInfo,
+    WidgetType, text::LayoutJob, vec2,
+};
+use std::sync::Arc;
+
+/// A region frame with no margin: bars and lists own their padding.
+pub fn surface(fill: Color32) -> Frame {
+    Frame::new().fill(fill)
+}
+
+pub fn hairline_below(ui: &Ui, rect: Rect) {
+    let p = theme::palette(ui.ctx());
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom() - 0.5, p.hairline());
+}
+
+/// One line laid out to at most `max_width`, with the overflow elided.
+pub fn truncated(ui: &Ui, text: &str, font: FontId, color: Color32, max_width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping {
+        max_width: max_width.max(0.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    ui.fonts(|fonts| fonts.layout_job(job))
+}
+
+/// Paints one elided line whose vertical center is `left_center.y`; returns the width it used.
+pub fn text(
+    ui: &Ui,
+    left_center: Pos2,
+    max_width: f32,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) -> f32 {
+    let galley = truncated(ui, text, font, color, max_width);
+    let size = galley.size();
+    ui.painter().galley(
+        egui::pos2(left_center.x, left_center.y - size.y / 2.0),
+        galley,
+        color,
+    );
+    size.x
+}
+
+/// A category label: 11px uppercase with wide tracking.
+pub fn category(ui: &mut Ui, label: &str) -> Response {
+    let p = theme::palette(ui.ctx());
+    let mut job = LayoutJob::default();
+    job.append(
+        &label.to_uppercase(),
+        0.0,
+        egui::TextFormat {
+            font_id: theme::sans(11.0),
+            color: p.muted_foreground,
+            extra_letter_spacing: 0.55,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = f32::INFINITY;
+    let galley = ui.fonts(|fonts| fonts.layout_job(job));
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min, galley, p.muted_foreground);
+    response
+}
+
+fn icon_button_sized(ui: &mut Ui, icon: Icon, label: &str, size: f32, glyph: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    if ui.is_rect_visible(rect) {
+        let p = theme::palette(ui.ctx());
+        let hot = enabled && (response.hovered() || response.has_focus());
+        if hot {
+            ui.painter().rect_filled(rect, 4, p.wash(0.1));
+        }
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                4,
+                Stroke {
+                    width: 1.0,
+                    color: p.ring,
+                },
+                egui::StrokeKind::Inside,
+            );
+        }
+        let color = if !enabled {
+            p.muted_foreground.gamma_multiply(0.45)
+        } else if hot {
+            p.foreground
+        } else {
+            p.muted_foreground
+        };
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(rect.center(), vec2(glyph, glyph)),
+            icon,
+            color,
+        );
+    }
+    // The tooltip names the control; an icon alone is not a label.
+    response.on_hover_text(label)
+}
+
+/// A ghost icon button: muted until hovered, no frame.
+pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
+    icon_button_sized(ui, icon, label, 24.0, 16.0)
+}
+
+/// The denser variant for rows that already carry text.
+pub fn small_icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
+    icon_button_sized(ui, icon, label, 20.0, 14.0)
+}
+
+#[derive(Clone, Copy)]
+pub struct RowFill {
+    pub hover: Color32,
+    pub current: Color32,
+}
+
+/// A full-width list row: transparent when idle, tinted on hover, filled while current.
+/// The caller paints the content into the returned rect.
+pub fn row(
+    ui: &mut Ui,
+    height: f32,
+    current: bool,
+    enabled: bool,
+    fill: RowFill,
+    label: &str,
+) -> (Rect, Response) {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
+    response
+        .widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, enabled, current, label));
+    if ui.is_rect_visible(rect) {
+        let hot = enabled && (response.hovered() || response.has_focus());
+        if current {
+            ui.painter().rect_filled(rect, RADIUS, fill.current);
+        } else if hot {
+            ui.painter().rect_filled(rect, RADIUS, fill.hover);
+        }
+    }
+    (rect, response)
+}
+
+/// The single affirmative action of a flow.
+pub fn primary_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
+    let p = theme::palette(ui.ctx());
+    ui.scope(|ui| {
+        let ink = Stroke {
+            width: 1.0,
+            color: p.primary_foreground,
+        };
+        let widgets = &mut ui.visuals_mut().widgets;
+        for (state, fill) in [
+            (&mut widgets.inactive, p.primary),
+            (
+                &mut widgets.hovered,
+                theme::mix(p.primary, 0.9, p.background),
+            ),
+            (
+                &mut widgets.active,
+                theme::mix(p.primary, 0.8, p.background),
+            ),
+        ] {
+            state.weak_bg_fill = fill;
+            state.bg_fill = fill;
+            state.bg_stroke = Stroke::NONE;
+            state.fg_stroke = ink;
+        }
+        // Disabled text fades with the fill, so it must start from the same ink.
+        widgets.noninteractive.fg_stroke = ink;
+        ui.add_enabled(enabled, egui::Button::new(label))
+    })
+    .inner
+}
+
+/// A quiet action: no fill or edge until hovered. Cancel, Close and Discard use this.
+pub fn ghost_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
+    ui.scope(|ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        widgets.inactive.bg_fill = Color32::TRANSPARENT;
+        for state in [
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+        ] {
+            state.bg_stroke = Stroke::NONE;
+        }
+        ui.add_enabled(enabled, egui::Button::new(label))
+    })
+    .inner
+}
+
+/// A two-or-more way switch for a view inside one pane.
+pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, current: T, options: &[(T, &str)]) -> Option<T> {
+    let p = theme::palette(ui.ctx());
+    let mut chosen = None;
+    Frame::new()
+        .fill(p.secondary)
+        .corner_radius(RADIUS)
+        .inner_margin(2)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.horizontal(|ui| {
+                for &(value, label) in options {
+                    let active = value == current;
+                    // Placeholder ink: the state color is chosen after the hit test.
+                    let galley = truncated(
+                        ui,
+                        label,
+                        theme::sans(12.0),
+                        Color32::PLACEHOLDER,
+                        f32::INFINITY,
+                    );
+                    let (rect, response) =
+                        ui.allocate_exact_size(vec2(galley.size().x + 20.0, 22.0), Sense::click());
+                    response.widget_info(|| {
+                        WidgetInfo::selected(WidgetType::RadioButton, true, active, label)
+                    });
+                    if active {
+                        ui.painter().rect_filled(
+                            rect,
+                            RADIUS - 2,
+                            if p.dark { p.accent } else { p.background },
+                        );
+                    }
+                    let color = if active || response.hovered() {
+                        p.foreground
+                    } else {
+                        p.muted_foreground
+                    };
+                    let size = galley.size();
+                    ui.painter()
+                        .galley(rect.center() - size / 2.0, galley, color);
+                    if response.clicked() && !active {
+                        chosen = Some(value);
+                    }
+                }
+            });
+        });
+    chosen
+}
+
+/// A fixed-height bar under the tab strip or above a panel body, with a hairline below.
+pub fn toolbar<R>(ui: &mut Ui, fill: Color32, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    bar(ui, theme::TOOLBAR_HEIGHT, 12.0, fill, add_contents)
+}
+
+/// A filled strip with a hairline below it.
+pub fn bar<R>(
+    ui: &mut Ui,
+    height: f32,
+    padding: f32,
+    fill: Color32,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), height));
+    ui.painter().rect_filled(rect, 0, fill);
+    hairline_below(ui, rect);
+    strip(ui, height, padding, add_contents)
+}
+
+/// A horizontal strip of exactly `height` whose content is vertically centered.
+/// The fixed height is what makes centered and right-aligned layouts safe inside a column.
+pub fn strip<R>(
+    ui: &mut Ui,
+    height: f32,
+    padding: f32,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(vec2(padding, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    add_contents(&mut child)
+}
+
+/// The frame of a blocking dialog.
+pub fn dialog_frame(ctx: &egui::Context) -> Frame {
+    let p = theme::palette(ctx);
+    Frame::new()
+        .fill(p.popover)
+        .stroke(p.hairline())
+        .corner_radius(12)
+        .inner_margin(20)
+        .shadow(ctx.style().visuals.window_shadow)
+}
+
+/// A muted line for a pane with nothing to list yet.
+pub fn empty_state(ui: &mut Ui, message: &str) {
+    ui.add_space(24.0);
+    ui.vertical_centered(|ui| {
+        ui.label(egui::RichText::new(message).size(13.0).weak());
+    });
+}
+
+/// A column of at most `max_width`, centered in the space available.
+pub fn column<R>(ui: &mut Ui, max_width: f32, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let available = ui.available_width();
+    let width = available.min(max_width);
+    let spacing = ui.spacing().item_spacing;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(((available - width) / 2.0).floor());
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = spacing;
+            ui.set_width(width);
+            add_contents(ui)
+        })
+        .inner
+    })
+    .inner
+}

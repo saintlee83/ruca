@@ -1,6 +1,6 @@
 # Local session and chat
 
-From the **Terminal** tab on the desktop, run a shell or installed agent. **Detach** only closes the window. After closing the desktop, reopen the same workspace and select **Sessions → Attach** to reconnect to the running process. You can view the latest output from terminated sessions in **Transcript**. **Stop session** terminates the associated process.
+From the **New session** page on the desktop, run a shell or installed agent. Each session opens in its own tab, and **Split right** or **Split down** starts another shell in a pane beside it. Closing a tab, or **Stop session** in a pane's bar, terminates its processes. Closing the desktop leaves them running: the next time you open the workspace, its running sessions come back as tabs. **Sessions → Attach** on the **New session** page opens a session started elsewhere, such as from the CLI. You can view the latest output from terminated sessions in **Transcript**. **Stop** in the session list terminates a session without opening it.
 
 ```sh
 cargo run -p ruca-sessions -- start --cwd . -- git status

@@ -1,6 +1,6 @@
 use eframe::egui;
 use ruca_update::Update;
-use std::{path::PathBuf, sync::mpsc};
+use std::{ffi::OsString, path::PathBuf, sync::mpsc};
 
 enum Reply {
     Checked(Update),
@@ -28,27 +28,34 @@ impl Updates {
             ctx.request_repaint();
         });
     }
-    pub fn button(&mut self, ui: &mut egui::Ui) {
-        let (Some(feed), Some(key)) = (
-            std::env::var_os("RUCA_UPDATE_FEED").or_else(|| std::env::var_os("ORCA_UPDATE_FEED")),
+    /// The signed feed and its public key, when this build was given an update source.
+    fn source() -> Option<(OsString, OsString)> {
+        Some((
+            std::env::var_os("RUCA_UPDATE_FEED")
+                .or_else(|| std::env::var_os("ORCA_UPDATE_FEED"))?,
             std::env::var_os("RUCA_UPDATE_PUBLIC_KEY")
-                .or_else(|| std::env::var_os("ORCA_UPDATE_PUBLIC_KEY")),
-        ) else {
+                .or_else(|| std::env::var_os("ORCA_UPDATE_PUBLIC_KEY"))?,
+        ))
+    }
+    pub fn configured() -> bool {
+        Self::source().is_some()
+    }
+    /// Opens the window and checks the feed unless a check or download is already running.
+    pub fn open(&mut self, ctx: &egui::Context) {
+        let Some((feed, key)) = Self::source() else {
             return;
         };
-        if ui.button("Software updates…").clicked() {
-            self.open = true;
-            if self.pending.is_none() {
-                self.checked = None;
-                self.start(ui.ctx().clone(), move || {
-                    Update::check(
-                        feed.to_str().ok_or("Invalid feed location")?,
-                        &PathBuf::from(key),
-                    )
-                    .map(Reply::Checked)
-                    .map_err(|e| e.to_string())
-                });
-            }
+        self.open = true;
+        if self.pending.is_none() {
+            self.checked = None;
+            self.start(ctx.clone(), move || {
+                Update::check(
+                    feed.to_str().ok_or("Invalid feed location")?,
+                    &PathBuf::from(key),
+                )
+                .map(Reply::Checked)
+                .map_err(|e| e.to_string())
+            });
         }
     }
     pub fn show(&mut self, ctx: &egui::Context) {

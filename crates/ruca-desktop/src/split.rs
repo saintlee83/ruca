@@ -1,0 +1,249 @@
+//! A terminal tab: one session, or sessions split into resizable panes.
+
+use crate::controls;
+use crate::icons::Icon;
+use crate::terminal::Terminal;
+use crate::theme;
+use eframe::egui::{self, Align, Frame, Label, Layout, RichText, Ui};
+use ruca_sessions::Uuid;
+
+pub enum Split<T> {
+    Leaf(T),
+    Branch {
+        /// The second pane sits below the first instead of to its right.
+        down: bool,
+        first: Box<Self>,
+        second: Box<Self>,
+    },
+}
+
+impl<T> Split<T> {
+    pub fn leaves(&self) -> Vec<&T> {
+        match self {
+            Self::Leaf(leaf) => vec![leaf],
+            Self::Branch { first, second, .. } => {
+                let mut leaves = first.leaves();
+                leaves.extend(second.leaves());
+                leaves
+            }
+        }
+    }
+
+    /// Splits the leaf `at` matches and puts `new` beside it. Hands `new` back when no leaf matches.
+    pub fn insert(self, at: &impl Fn(&T) -> bool, down: bool, new: T) -> (Self, Option<T>) {
+        match self {
+            Self::Leaf(leaf) if at(&leaf) => (
+                Self::Branch {
+                    down,
+                    first: Box::new(Self::Leaf(leaf)),
+                    second: Box::new(Self::Leaf(new)),
+                },
+                None,
+            ),
+            leaf @ Self::Leaf(_) => (leaf, Some(new)),
+            Self::Branch {
+                down: direction,
+                first,
+                second,
+            } => {
+                let (first, new) = first.insert(at, down, new);
+                let (second, new) = match new {
+                    Some(new) => second.insert(at, down, new),
+                    None => (*second, None),
+                };
+                (
+                    Self::Branch {
+                        down: direction,
+                        first: Box::new(first),
+                        second: Box::new(second),
+                    },
+                    new,
+                )
+            }
+        }
+    }
+
+    /// Takes out the leaf `at` matches; its sibling takes over the space. `None` when nothing is left.
+    pub fn remove(self, at: &impl Fn(&T) -> bool) -> (Option<Self>, Option<T>) {
+        match self {
+            Self::Leaf(leaf) if at(&leaf) => (None, Some(leaf)),
+            leaf @ Self::Leaf(_) => (Some(leaf), None),
+            Self::Branch {
+                down,
+                first,
+                second,
+            } => {
+                let (first, removed) = first.remove(at);
+                let Some(first) = first else {
+                    return (Some(*second), removed);
+                };
+                let (second, removed) = match removed {
+                    Some(removed) => (Some(*second), Some(removed)),
+                    None => second.remove(at),
+                };
+                let rest = match second {
+                    Some(second) => Self::Branch {
+                        down,
+                        first: Box::new(first),
+                        second: Box::new(second),
+                    },
+                    None => first,
+                };
+                (Some(rest), removed)
+            }
+        }
+    }
+}
+
+pub enum Action {
+    Split {
+        down: bool,
+    },
+    /// Ends the session, or only drops the pane when the session already ended.
+    Stop,
+}
+
+impl Split<Terminal> {
+    pub fn title(&self) -> String {
+        let leaves = self.leaves();
+        match leaves.len() {
+            1 => leaves[0].title.clone(),
+            panes => format!("{} +{}", leaves[0].title, panes - 1),
+        }
+    }
+
+    /// The pane the keyboard is in, or the first one.
+    pub fn focused(&self) -> Uuid {
+        let leaves = self.leaves();
+        leaves.iter().find(|t| t.focused).unwrap_or(&leaves[0]).id()
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) -> Option<(Uuid, Action)> {
+        match self {
+            Self::Leaf(terminal) => pane(ui, terminal),
+            Self::Branch {
+                down,
+                first,
+                second,
+            } => {
+                // Keyed by the pane that follows the divider, so sizes survive other splits.
+                let id = egui::Id::new(("split", second.leaves()[0].id()));
+                let a = if *down {
+                    let space = ui.available_height();
+                    egui::TopBottomPanel::top(id)
+                        .frame(Frame::NONE)
+                        .resizable(true)
+                        .default_height(space / 2.0)
+                        .height_range(60.0..=(space - 60.0).max(60.0))
+                        .show_inside(ui, |ui| first.show(ui))
+                        .inner
+                } else {
+                    let space = ui.available_width();
+                    egui::SidePanel::left(id)
+                        .frame(Frame::NONE)
+                        .resizable(true)
+                        .default_width(space / 2.0)
+                        .width_range(120.0..=(space - 120.0).max(120.0))
+                        .show_inside(ui, |ui| first.show(ui))
+                        .inner
+                };
+                let b = egui::CentralPanel::default()
+                    .frame(Frame::NONE)
+                    .show_inside(ui, |ui| second.show(ui))
+                    .inner;
+                a.or(b)
+            }
+        }
+    }
+}
+
+fn pane(ui: &mut Ui, terminal: &mut Terminal) -> Option<(Uuid, Action)> {
+    let p = theme::palette(ui.ctx());
+    let mut action = None;
+    // The terminal surface starts right under its bar.
+    ui.spacing_mut().item_spacing.y = 0.0;
+    controls::bar(ui, 26.0, 8.0, p.card, |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let close = if terminal.ended {
+                "Close pane"
+            } else {
+                "Stop session"
+            };
+            if controls::small_icon_button(ui, Icon::Close, close).clicked() {
+                action = Some(Action::Stop);
+            }
+            if controls::small_icon_button(ui, Icon::SplitDown, "Split down").clicked() {
+                action = Some(Action::Split { down: true });
+            }
+            if controls::small_icon_button(ui, Icon::SplitRight, "Split right").clicked() {
+                action = Some(Action::Split { down: false });
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(
+                    Label::new(
+                        RichText::new(&terminal.title)
+                            .font(theme::mono(12.0))
+                            .color(if terminal.focused {
+                                p.foreground
+                            } else {
+                                p.muted_foreground
+                            }),
+                    )
+                    .selectable(false)
+                    .truncate(),
+                );
+            });
+        });
+    });
+    terminal.show(ui);
+    action.map(|action| (terminal.id(), action))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shape(split: &Split<u8>) -> String {
+        match split {
+            Split::Leaf(n) => n.to_string(),
+            Split::Branch {
+                down,
+                first,
+                second,
+            } => format!(
+                "({}{}{})",
+                shape(first),
+                if *down { '/' } else { '|' },
+                shape(second)
+            ),
+        }
+    }
+
+    #[test]
+    fn splitting_and_closing_panes_keeps_the_rest_in_place() {
+        let is = |n: u8| move |leaf: &u8| *leaf == n;
+        let (tree, rest) = Split::Leaf(1).insert(&is(1), false, 2);
+        assert!(rest.is_none());
+        let (tree, _) = tree.insert(&is(2), true, 3);
+        let (tree, _) = tree.insert(&is(1), true, 4);
+        assert_eq!(shape(&tree), "((1/4)|(2/3))");
+        assert_eq!(tree.leaves(), [&1, &4, &2, &3]);
+
+        // An unknown pane changes nothing and returns the new leaf to the caller.
+        let (tree, rest) = tree.insert(&is(9), false, 5);
+        assert_eq!((shape(&tree), rest), ("((1/4)|(2/3))".into(), Some(5)));
+
+        let (tree, removed) = tree.remove(&is(2));
+        assert_eq!(removed, Some(2));
+        let tree = tree.unwrap();
+        assert_eq!(shape(&tree), "((1/4)|3)");
+        let (tree, removed) = tree.remove(&is(9));
+        assert_eq!(removed, None);
+        let (tree, _) = tree.unwrap().remove(&is(1));
+        let (tree, _) = tree.unwrap().remove(&is(3));
+        let tree = tree.unwrap();
+        assert_eq!(shape(&tree), "4");
+        assert!(matches!(tree.remove(&is(4)), (None, Some(4))));
+    }
+}

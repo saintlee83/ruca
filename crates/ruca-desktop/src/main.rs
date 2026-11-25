@@ -2,18 +2,27 @@
 
 mod browser;
 mod chat;
+mod controls;
+mod diff;
 mod document;
 mod explorer;
+mod icons;
 use ruca_workspace::file_metadata;
 mod navigation;
 mod pulls;
 mod remote;
 mod review;
+mod right_sidebar;
+mod sidebar;
+mod split;
+mod status_bar;
 mod terminal;
 mod terminal_session;
+mod theme;
 mod updates;
+mod workbench;
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui;
 use explorer::Explorer;
 use navigation::Navigation;
 use ruca_terminal::agents::{Agent, installed};
@@ -42,8 +51,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("ruca")
             .with_icon(icon)
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([680.0, 450.0]),
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([760.0, 480.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -98,62 +107,59 @@ fn configure_style(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
-    configure_colors(ctx, None);
+    theme::apply(ctx, None);
 }
 
-fn configure_colors(ctx: &egui::Context, palette: Option<&ruca_workspace::Theme>) {
-    ctx.set_theme(match palette.map(|p| p.dark) {
-        Some(true) => egui::ThemePreference::Dark,
-        Some(false) => egui::ThemePreference::Light,
-        None => egui::ThemePreference::System,
-    });
-    ctx.all_styles_mut(|style| {
-        let v = &mut style.visuals;
-        let (canvas, sidebar, accent, text) = if v.dark_mode {
-            (10, 23, 64, 240)
-        } else {
-            (255, 250, 245, 10)
-        };
-        *v = if v.dark_mode {
-            egui::Visuals::dark()
-        } else {
-            egui::Visuals::light()
-        };
-        let rgb = |name: &str, default: Color32| {
-            palette
-                .and_then(|p| p.colors.get(name))
-                .map_or(default, |c| Color32::from_rgb(c[0], c[1], c[2]))
-        };
-        v.window_fill = rgb("--background", Color32::from_gray(canvas));
-        v.panel_fill = rgb("--sidebar", rgb("--popover", Color32::from_gray(sidebar)));
-        v.extreme_bg_color = rgb("--editor-surface", v.extreme_bg_color);
-        v.window_stroke.color = rgb("--border", v.window_stroke.color);
-        v.selection.bg_fill = rgb("--primary", rgb("--accent", Color32::from_gray(accent)));
-        v.widgets.hovered.weak_bg_fill = Color32::from_gray(accent);
-        v.override_text_color = Some(rgb("--foreground", Color32::from_gray(text)));
-        v.striped = false;
-        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    });
-}
-
-#[derive(Default, PartialEq)]
+/// The workbench tab in front. `File` shows the explorer's active document.
+#[derive(Clone, Copy, Default, PartialEq)]
 enum Pane {
     Browser,
     Chat,
+    File,
     #[default]
-    Files,
     Terminal,
     Changes,
 }
 
 enum Form {
-    Project { path: String },
-    Worktree { branch: String, path: String },
+    Project {
+        path: String,
+    },
+    Worktree {
+        branch: String,
+        path: String,
+        /// The agent the first terminal runs; `None` is a shell.
+        agent: Option<&'static str>,
+    },
 }
 
 struct Creation {
     project: Project,
+    /// What the first terminal of the new worktree runs; empty is a shell.
+    argv: Vec<std::ffi::OsString>,
     result: mpsc::Receiver<io::Result<Workspace>>,
+}
+
+/// The running sessions of `cwd`, oldest first: the tabs a workspace reopens with.
+fn running_in(mut sessions: Vec<ruca_sessions::Info>, cwd: &Path) -> Vec<ruca_sessions::Uuid> {
+    sessions.retain(|s| s.cwd == cwd && s.state == ruca_sessions::State::Running);
+    sessions.sort_by_key(|s| s.created_ms);
+    sessions.iter().map(|s| s.id).collect()
+}
+
+/// The terminal tabs of one workspace. `front == tabs.len()` is the page that starts a session.
+#[derive(Default)]
+struct Terminals {
+    tabs: Vec<split::Split<Terminal>>,
+    front: usize,
+}
+
+/// A session being started on a worker thread.
+struct Launch {
+    workspace: PathBuf,
+    /// The pane to split and whether the new one goes below it; `None` opens a tab.
+    beside: Option<(ruca_sessions::Uuid, bool)>,
+    result: mpsc::Receiver<io::Result<Terminal>>,
 }
 
 struct Desktop {
@@ -167,17 +173,21 @@ struct Desktop {
     workspace: Option<PathBuf>,
     explorer: Option<Explorer>,
     pane: Pane,
+    sidebar_open: bool,
+    right_sidebar_open: bool,
+    /// The tab the strip last showed in front, to scroll to it when it changes.
+    front_tab: Option<(Pane, usize)>,
+    activity: right_sidebar::Activity,
     review: review::Review,
     browser: browser::Browser,
     updates: updates::Updates,
     remote: remote::Remote,
     next: Option<Navigation>,
     chat_panes: HashMap<PathBuf, chat::Chat>,
-    terminals: HashMap<PathBuf, Terminal>,
+    terminals: HashMap<PathBuf, Terminals>,
     history: terminal_session::History,
-    session_start: Option<(PathBuf, mpsc::Receiver<io::Result<Terminal>>)>,
+    session_start: Option<Launch>,
     agents: Vec<Agent>,
-    selected_agent: Option<&'static str>,
     form: Option<Form>,
     creation: Option<Creation>,
     error: Option<String>,
@@ -195,7 +205,11 @@ impl Desktop {
             archived: vec![],
             workspace: None,
             explorer: None,
-            pane: Pane::Files,
+            pane: Pane::default(),
+            sidebar_open: true,
+            right_sidebar_open: true,
+            front_tab: None,
+            activity: Default::default(),
             review: review::Review::default(),
             remote: remote::Remote::default(),
             browser: browser::Browser::default(),
@@ -206,7 +220,6 @@ impl Desktop {
             history: terminal_session::History::default(),
             session_start: None,
             agents: installed(),
-            selected_agent: None,
             form: None,
             creation: None,
             error: None,
@@ -247,9 +260,6 @@ impl Desktop {
         self.workspace = None;
         self.error = None;
         let Some(project) = &self.project else { return };
-        if project.kind == ProjectKind::Folder && self.pane == Pane::Changes {
-            self.pane = Pane::Files;
-        }
         match self.store.partition_workspaces(project) {
             Ok((active, archived)) => (self.workspaces, self.archived) = (active, archived),
             Err(e) => {
@@ -284,7 +294,42 @@ impl Desktop {
                 None
             }
         };
+        // Opening a workspace is seeing its result: the unread mark goes.
+        if self.metadata.get(&path).is_some_and(|m| m.unread)
+            && let Some(project) = &self.project
+            && let Some(workspace) = self.workspaces.iter().find(|w| w.path == path)
+        {
+            let patch = ruca_workspace::workspace_meta::Patch {
+                unread: Some(false),
+                ..Default::default()
+            };
+            match self.store.workspace_metadata(project, workspace, patch) {
+                Ok(seen) => drop(self.metadata.insert(path.clone(), seen)),
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        if self.explorer.is_some()
+            && let Err(e) = self.restore_sessions(&path)
+        {
+            self.error = Some(e.to_string());
+        }
         self.workspace = Some(path);
+    }
+
+    /// Attaches the workspace's running sessions as tabs, the first time it is opened.
+    fn restore_sessions(&mut self, workspace: &Path) -> io::Result<()> {
+        if self.terminals.contains_key(workspace) {
+            return Ok(());
+        }
+        // The profile of this window's store, so a test never reads the real one.
+        let sessions = ruca_sessions::Store::at(self.store.profile_dir())?;
+        let mut tabs = Vec::new();
+        for id in running_in(sessions.list()?, &workspace.canonicalize()?) {
+            tabs.push(split::Split::Leaf(Terminal::attach(sessions.open(id)?)?));
+        }
+        self.terminals
+            .insert(workspace.to_owned(), Terminals { tabs, front: 0 });
+        Ok(())
     }
 
     fn add_project(&mut self, path: &Path) {
@@ -297,13 +342,20 @@ impl Desktop {
         }
     }
 
-    fn start_creation(&mut self, ctx: &egui::Context, branch: String, path: Option<PathBuf>) {
+    fn start_creation(
+        &mut self,
+        ctx: &egui::Context,
+        branch: String,
+        path: Option<PathBuf>,
+        argv: Vec<std::ffi::OsString>,
+    ) {
         let Some(project) = self.project.clone() else {
             return;
         };
         let (tx, result) = mpsc::channel();
         self.creation = Some(Creation {
             project: project.clone(),
+            argv,
             result,
         });
         self.error = None;
@@ -316,7 +368,7 @@ impl Desktop {
         });
     }
 
-    fn finish_creation(&mut self) {
+    fn finish_creation(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.creation else { return };
         match job.result.try_recv() {
             Ok(Ok(workspace)) => {
@@ -325,7 +377,11 @@ impl Desktop {
                         Ok(list) => {
                             self.workspaces = list;
                             if !self.has_edits() && self.next.is_none() {
-                                self.select_workspace(workspace.path);
+                                // A new worktree opens on its first terminal.
+                                let argv = job.argv.clone();
+                                self.select_workspace(workspace.path.clone());
+                                self.pane = Pane::Terminal;
+                                self.start_session(ctx, workspace.path, argv, None);
                             }
                         }
                         Err(e) => self.error = Some(e.to_string()),
@@ -341,237 +397,142 @@ impl Desktop {
         self.creation = None;
     }
 
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        if self.appearance.is_none() {
-            match self.store.appearance() {
-                Ok(data) => {
-                    configure_colors(ui.ctx(), data.selected_theme());
-                    self.appearance = Some(data);
-                }
-                Err(e) => {
-                    self.error = Some(e.to_string());
-                    self.appearance = Some(Default::default());
-                }
+    /// Reads the theme selection once, and again after a pack is installed.
+    fn load_appearance(&mut self, ctx: &egui::Context) {
+        if self.appearance.is_some() {
+            return;
+        }
+        match self.store.appearance() {
+            Ok(data) => {
+                theme::apply(ctx, data.selected_theme());
+                self.appearance = Some(data);
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                self.appearance = Some(Default::default());
             }
         }
-        ui.menu_button("Appearance", |ui| {
-            let mut selection = None;
-            if ui.button("System default").clicked() {
-                selection = Some(None);
-            }
-            for (pack, data) in &self.appearance.as_ref().unwrap().packs {
-                for (id, theme) in &data.themes {
-                    let key = format!("{pack}/{id}");
-                    let selected =
-                        self.appearance.as_ref().unwrap().selected.as_ref() == Some(&key);
-                    if ui.selectable_label(selected, &theme.title).clicked() {
-                        selection = Some(Some(key));
-                    }
-                }
-            }
-            if let Some(choice) = selection {
-                match self.store.select_theme(choice.as_deref()) {
-                    Ok(data) => {
-                        configure_colors(ui.ctx(), data.selected_theme());
-                        self.appearance = Some(data);
-                    }
-                    Err(e) => self.error = Some(e.to_string()),
-                }
-                ui.close();
-            }
-            if ui.button("Install theme pack…").clicked() {
-                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                    match self.store.install_theme_pack(&dir) {
-                        Ok(_) => self.appearance = None,
-                        Err(e) => self.error = Some(e.to_string()),
-                    }
-                }
-                ui.close();
-            }
-        });
-        self.updates.button(ui);
-        if ui.button("Remote runtime…").clicked() {
-            self.remote.open(&self.store);
-        }
-        ui.separator();
-        ui.heading("Projects");
-        ui.horizontal(|ui| {
-            if ui.button("Add project").clicked() {
-                self.error = None;
-                self.form = Some(Form::Project {
-                    path: String::new(),
-                });
-            }
-            if ui.button("Refresh").clicked() {
-                self.next = Some(Navigation::Refresh);
-            }
-        });
-        ui.add_space(4.0);
-        let mut selected = None;
-        for project in &self.projects {
-            if ui
-                .selectable_label(self.project.as_ref() == Some(project), &project.name)
-                .on_hover_text(project.path.display().to_string())
-                .clicked()
-            {
-                selected = Some(project.clone());
-            }
-        }
-        if let Some(project) = selected {
-            self.next = Some(Navigation::Project(project));
-        }
-        let Some(project) = &self.project else { return };
-        ui.add_space(12.0);
-        ui.separator();
-        ui.heading("Workspaces");
-        if project.kind == ProjectKind::Git {
-            if self.creation.is_some() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Creating worktree…");
-                });
-            } else if ui.button("New worktree").clicked() {
-                self.error = None;
-                self.form = Some(Form::Worktree {
-                    branch: String::new(),
-                    path: String::new(),
-                });
-            }
-        }
-        let mut path = None;
-        let mut archive_change = None;
-        for w in &self.workspaces {
-            let meta = self.metadata.get(&w.path);
-            let name = meta
-                .and_then(|m| m.name.as_deref())
-                .or(w.branch.as_deref())
-                .unwrap_or_else(|| {
-                    w.path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("Workspace")
-                });
-            let mut title = RichText::new(name);
-            if meta.is_some_and(|m| m.unread || m.pinned) {
-                title = title.strong();
-            }
-            let row = ui
-                .selectable_label(self.workspace.as_ref() == Some(&w.path), title)
-                .on_hover_ui(|ui| {
-                    ui.label(w.path.display().to_string());
-                    if let Some(m) = meta {
-                        if m.pinned {
-                            ui.label("Pinned");
-                        }
-                        if let Some(status) = &m.status {
-                            ui.label(status);
-                        }
-                        if !m.comment.is_empty() {
-                            ui.label(&m.comment);
-                        }
-                    }
-                });
-            if row.clicked() {
-                path = Some(w.path.clone());
-            }
-            if !w.is_main || project.kind == ProjectKind::Folder {
-                row.context_menu(|ui| {
-                    if ui.button("Archive worktree").clicked() {
-                        archive_change = Some((w.path.clone(), true));
-                        ui.close();
-                    }
-                });
-            }
-        }
-        if !self.archived.is_empty() {
-            ui.menu_button("Restore archived worktree", |ui| {
-                for w in &self.archived {
-                    if ui.button(w.path.display().to_string()).clicked() {
-                        archive_change = Some((w.path.clone(), false));
-                        ui.close();
-                    }
-                }
-            });
-        }
-        if let Some((target, archived)) = archive_change {
-            match self.store.set_archived(project, &target, archived) {
-                Ok(_) => self.next = Some(Navigation::Refresh),
-                Err(e) => self.error = Some(e.to_string()),
-            }
-        }
-        if let Some(path) = path {
-            self.next = Some(Navigation::Workspace(path));
-        }
+    }
+
+    /// A terminal tab of this window shows a session of the workspace.
+    fn has_sessions(&self, workspace: &Path) -> bool {
+        self.terminals
+            .get(workspace)
+            .is_some_and(|t| !t.tabs.is_empty())
+    }
+
+    fn is_git(&self) -> bool {
+        self.project
+            .as_ref()
+            .is_some_and(|p| p.kind == ProjectKind::Git)
     }
 
     fn dialog(&mut self, ctx: &egui::Context) {
         let Some(form) = &mut self.form else { return };
         let mut add = None;
         let mut create = None;
-        let modal = egui::Modal::new("project_dialog".into()).show(ctx, |ui| {
-            ui.set_min_width(350.0);
-            let (submittable, submitted_field) = match form {
-                Form::Project { path } => {
-                    ui.heading("Add project");
-                    let label = ui.label("Project directory");
-                    let field = ui
-                        .add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY))
-                        .labelled_by(label.id);
-                    if ui.memory(|m| m.focused().is_none()) {
-                        field.request_focus();
-                    }
-                    if ui.button("Choose folder…").clicked() {
-                        add = rfd::FileDialog::new().pick_folder();
-                    }
-                    (!path.is_empty(), field.lost_focus())
-                }
-                Form::Worktree { branch, path } => {
-                    ui.heading("New worktree");
-                    let label = ui.label("New branch");
-                    let field = ui.text_edit_singleline(branch).labelled_by(label.id);
-                    if ui.memory(|m| m.focused().is_none()) {
-                        field.request_focus();
-                    }
-                    let label = ui.label("Destination directory (optional)");
-                    let destination = ui
-                        .add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY))
-                        .labelled_by(label.id);
-                    (
-                        !branch.is_empty(),
-                        field.lost_focus() || destination.lost_focus(),
-                    )
-                }
-            };
-            if let Some(error) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-            ui.horizontal(|ui| {
-                let label = if matches!(form, Form::Project { .. }) {
-                    "Add project"
-                } else {
-                    "Create worktree"
-                };
-                let submit = ui.add_enabled(submittable, egui::Button::new(label));
-                if submit.clicked()
-                    || (submittable
-                        && submitted_field
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                {
-                    match form {
-                        Form::Project { path } => add = Some(PathBuf::from(path.as_str())),
-                        Form::Worktree { branch, path } => {
-                            create = Some((
-                                branch.clone(),
-                                (!path.is_empty()).then(|| PathBuf::from(path.as_str())),
-                            ))
+        let field_label = |ui: &mut egui::Ui, text: &str| {
+            ui.add(egui::Label::new(egui::RichText::new(text).size(13.0)).selectable(false))
+        };
+        let modal = egui::Modal::new("project_dialog".into())
+            .frame(controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let (submittable, submitted_field) = match form {
+                    Form::Project { path } => {
+                        ui.heading("Add project");
+                        ui.add_space(4.0);
+                        let label = field_label(ui, "Project directory");
+                        let field = ui
+                            .add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY))
+                            .labelled_by(label.id);
+                        if ui.memory(|m| m.focused().is_none()) {
+                            field.request_focus();
                         }
+                        if ui.button("Choose folder…").clicked() {
+                            add = rfd::FileDialog::new().pick_folder();
+                        }
+                        (!path.is_empty(), field.lost_focus())
                     }
+                    Form::Worktree {
+                        branch,
+                        path,
+                        agent,
+                    } => {
+                        ui.heading("New worktree");
+                        ui.add_space(4.0);
+                        let label = field_label(ui, "New branch");
+                        let field = ui
+                            .add(egui::TextEdit::singleline(branch).desired_width(f32::INFINITY))
+                            .labelled_by(label.id);
+                        if ui.memory(|m| m.focused().is_none()) {
+                            field.request_focus();
+                        }
+                        ui.add_space(4.0);
+                        let label = field_label(ui, "Destination directory (optional)");
+                        let destination = ui
+                            .add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY))
+                            .labelled_by(label.id);
+                        ui.add_space(4.0);
+                        let label = field_label(ui, "First terminal");
+                        egui::ComboBox::from_id_salt("first-terminal")
+                            .selected_text(agent.unwrap_or("Shell"))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(agent, None, "Shell");
+                                for installed in &self.agents {
+                                    ui.selectable_value(agent, Some(installed.id), installed.id);
+                                }
+                            })
+                            .response
+                            .labelled_by(label.id);
+                        (
+                            !branch.is_empty(),
+                            field.lost_focus() || destination.lost_focus(),
+                        )
+                    }
+                };
+                if let Some(error) = &self.error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
                 }
-                if ui.button("Cancel").clicked() {
-                    ui.close();
-                }
+                ui.add_space(8.0);
+                // The affirmative action sits at the trailing edge; the way out stays quiet.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 28.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        let label = if matches!(form, Form::Project { .. }) {
+                            "Add project"
+                        } else {
+                            "Create worktree"
+                        };
+                        let submit = controls::primary_button(ui, submittable, label);
+                        if submit.clicked()
+                            || (submittable
+                                && submitted_field
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        {
+                            match form {
+                                Form::Project { path } => add = Some(PathBuf::from(path.as_str())),
+                                Form::Worktree {
+                                    branch,
+                                    path,
+                                    agent,
+                                } => {
+                                    create = Some((
+                                        branch.clone(),
+                                        (!path.is_empty()).then(|| PathBuf::from(path.as_str())),
+                                        *agent,
+                                    ))
+                                }
+                            }
+                        }
+                        if controls::ghost_button(ui, true, "Cancel").clicked() {
+                            ui.close();
+                        }
+                    },
+                );
             });
-        });
         if modal.should_close() {
             self.form = None;
             self.error = None;
@@ -580,295 +541,30 @@ impl Desktop {
             self.form = None;
             self.next = Some(Navigation::AddProject(path));
         }
-        if let Some((branch, path)) = create {
-            self.start_creation(ctx, branch, path);
+        if let Some((branch, path, agent)) = create {
+            let argv = self
+                .agents
+                .iter()
+                .find(|a| Some(a.id) == agent)
+                .map(Agent::command)
+                .unwrap_or_default();
+            self.start_creation(ctx, branch, path, argv);
         }
-    }
-
-    fn files(&mut self, ui: &mut egui::Ui) {
-        let Some(explorer) = &mut self.explorer else {
-            return;
-        };
-        let mut directory = None;
-        let mut file = None;
-        egui::SidePanel::left("directory")
-            .resizable(true)
-            .default_width(210.0)
-            .show_inside(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if let Some(parent) = explorer.directory.parent()
-                        && ui.button("Up").clicked()
-                    {
-                        directory = Some(parent.to_owned());
-                    }
-                    ui.label(
-                        RichText::new(if explorer.directory.as_os_str().is_empty() {
-                            ".".into()
-                        } else {
-                            explorer.directory.display().to_string()
-                        })
-                        .monospace(),
-                    );
-                });
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt("entries")
-                    .show(ui, |ui| {
-                        if explorer.entries.is_empty() {
-                            ui.weak("Empty directory");
-                        }
-                        for entry in &explorer.entries {
-                            let name = entry.name.to_string_lossy();
-                            let label = if entry.is_dir {
-                                format!("{name}/")
-                            } else {
-                                name.into_owned()
-                            };
-                            let path = explorer.directory.join(&entry.name);
-                            let selected = explorer
-                                .documents
-                                .get(explorer.active)
-                                .is_some_and(|doc| doc.path == path);
-                            if ui
-                                .add_enabled(
-                                    entry.can_open,
-                                    egui::Button::selectable(selected, label),
-                                )
-                                .clicked()
-                            {
-                                if entry.is_dir {
-                                    directory = Some(path);
-                                } else {
-                                    file = Some(path);
-                                }
-                            }
-                        }
-                        if explorer.truncated {
-                            ui.weak("Showing the first 512 entries.");
-                        }
-                    });
-            });
-        if let Some(path) = directory {
-            self.next = Some(Navigation::Directory(path));
-        }
-        if let Some(path) = file {
-            self.next = Some(Navigation::File(path));
-        }
-        let mut save = false;
-        egui::CentralPanel::default().show_inside(ui, |ui| {
-            egui::ScrollArea::horizontal()
-                .id_salt("open-files")
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for (i, d) in explorer.documents.iter().enumerate() {
-                            let name = d
-                                .path
-                                .file_name()
-                                .unwrap_or(d.path.as_os_str())
-                                .to_string_lossy();
-                            let label = if d.dirty() {
-                                format!("{name} *")
-                            } else {
-                                name.into_owned()
-                            };
-                            if ui
-                                .selectable_label(explorer.active == i, label)
-                                .on_hover_text(d.path.display().to_string())
-                                .clicked()
-                            {
-                                explorer.active = i;
-                            }
-                        }
-                    });
-                });
-            if let Some(doc) = explorer.documents.get_mut(explorer.active) {
-                let title = ui
-                    .horizontal_wrapped(|ui| {
-                        let name = ui.monospace(doc.path.display().to_string());
-                        if doc.dirty() {
-                            ui.weak("Unsaved");
-                        }
-                        save = ui
-                            .add_enabled(doc.dirty(), egui::Button::new("Save"))
-                            .clicked();
-                        if ui.small_button("Close tab").clicked() {
-                            self.next = Some(Navigation::CloseTab);
-                        }
-                        if ui.small_button("Reload").clicked() {
-                            self.next = Some(Navigation::Reload);
-                        }
-                        name.id
-                    })
-                    .inner;
-                ui.separator();
-                egui::ScrollArea::both()
-                    .id_salt((&self.workspace, &doc.path))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut doc.text)
-                                .id_salt((&self.workspace, &doc.path))
-                                .code_editor()
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(16),
-                        )
-                        .labelled_by(title);
-                    });
-                save |= ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
-            } else {
-                ui.weak("Select a file to edit.");
-            }
-        });
-        if save {
-            self.save_file();
-        }
-    }
-
-    fn contents(&mut self, ui: &mut egui::Ui) {
-        let Some(path) = self.workspace.clone() else {
-            if self.project.is_none() {
-                ui.label("Add a project to open a workspace.");
-            }
-            return;
-        };
-        ui.label(RichText::new(path.display().to_string()).monospace());
-        ui.horizontal(|ui| {
-            let files = if self.has_edits() { "Files *" } else { "Files" };
-            ui.selectable_value(&mut self.pane, Pane::Files, files);
-            if self
-                .project
-                .as_ref()
-                .is_some_and(|p| p.kind == ProjectKind::Git)
-            {
-                ui.selectable_value(&mut self.pane, Pane::Changes, "Changes");
-            }
-            ui.selectable_value(&mut self.pane, Pane::Terminal, "Terminal");
-            ui.selectable_value(&mut self.pane, Pane::Chat, "Chat");
-            ui.selectable_value(&mut self.pane, Pane::Browser, "Browser");
-        });
-        ui.separator();
-        match self.pane {
-            Pane::Chat => self
-                .chat_panes
-                .entry(path.clone())
-                .or_default()
-                .show(ui, &path),
-            Pane::Files => self.files(ui),
-            Pane::Browser => self.browser.show(ui),
-            Pane::Changes => self.review.show(ui, &path),
-            Pane::Terminal => {
-                if let Some((_, pending)) = &self.session_start {
-                    match pending.try_recv() {
-                        Ok(result) => {
-                            let (started, _) = self.session_start.take().unwrap();
-                            match result {
-                                Ok(terminal) => {
-                                    self.terminals.insert(started, terminal);
-                                    self.error = None;
-                                    self.history.refresh();
-                                }
-                                Err(e) => self.error = Some(e.to_string()),
-                            }
-                        }
-                        Err(mpsc::TryRecvError::Disconnected) => {
-                            self.session_start = None;
-                            self.error = Some("Session launcher ended unexpectedly".into());
-                        }
-                        Err(mpsc::TryRecvError::Empty) => {}
-                    }
-                }
-                if let Some(terminal) = self.terminals.get_mut(&path) {
-                    let (detach, stop) = ui
-                        .horizontal(|ui| {
-                            (
-                                ui.button("Detach").clicked(),
-                                ui.button("Stop session").clicked(),
-                            )
-                        })
-                        .inner;
-                    if stop && let Err(e) = terminal.stop() {
-                        self.error = Some(e.to_string());
-                    }
-                    if detach || stop {
-                        self.terminals.remove(&path);
-                        self.history.refresh();
-                    } else {
-                        terminal.show(ui);
-                    }
-                } else {
-                    if self.session_start.is_some() {
-                        ui.label("Starting session…");
-                    } else {
-                        self.terminal_launcher(ui, path.clone());
-                    }
-                    match self.history.show(ui, &path) {
-                        Ok(Some(terminal)) => {
-                            self.terminals.insert(path, terminal);
-                            self.error = None;
-                        }
-                        Ok(None) => {}
-                        Err(e) => self.error = Some(e.to_string()),
-                    }
-                }
-            }
-        }
-    }
-
-    fn terminal_launcher(&mut self, ui: &mut egui::Ui, path: PathBuf) {
-        ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_label("Program")
-                .selected_text(self.selected_agent.unwrap_or("Shell"))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.selected_agent, None, "Shell");
-                    for agent in &self.agents {
-                        ui.selectable_value(&mut self.selected_agent, Some(agent.id), agent.id)
-                            .on_hover_text(agent.executable.display().to_string());
-                    }
-                });
-            if ui.button("Start").clicked() {
-                let argv = self
-                    .agents
-                    .iter()
-                    .find(|a| Some(a.id) == self.selected_agent)
-                    .map(Agent::command)
-                    .unwrap_or_default();
-                let (tx, rx) = mpsc::channel();
-                self.session_start = Some((path.clone(), rx));
-                let ctx = ui.ctx().clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(Terminal::open(&path, &argv));
-                    ctx.request_repaint();
-                });
-            }
-            if ui.button("Refresh programs").clicked() {
-                self.agents = installed();
-                if !self
-                    .agents
-                    .iter()
-                    .any(|a| Some(a.id) == self.selected_agent)
-                {
-                    self.selected_agent = None;
-                }
-            }
-        });
     }
 
     fn show(&mut self, ctx: &egui::Context) {
-        self.finish_creation();
-        egui::SidePanel::left("project-navigation")
-            .default_width(215.0)
-            .width_range(160.0..=380.0)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("workspace-list")
-                    .show(ui, |ui| self.sidebar(ui));
-            });
-        if let Some(error) = self.error.as_deref().filter(|_| self.form.is_none()) {
-            egui::TopBottomPanel::bottom("error").show(ctx, |ui| {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            });
+        self.finish_creation(ctx);
+        self.load_appearance(ctx);
+        // Outermost first: the status bar spans the window, the sidebars span the height above
+        // it, and the tab strip belongs to the workbench column between them.
+        self.status_bar(ctx);
+        if self.sidebar_open {
+            self.sidebar(ctx);
         }
-        egui::CentralPanel::default().show(ctx, |ui| self.contents(ui));
+        if self.right_sidebar_open && self.workspace.is_some() {
+            self.right_sidebar(ctx);
+        }
+        self.workbench(ctx);
         self.remote.show(ctx);
         self.updates.show(ctx);
         self.dialog(ctx);
@@ -887,6 +583,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_workspace_reopens_with_its_running_sessions_in_start_order() {
+        let session = |cwd: &str, state, created_ms| ruca_sessions::Info {
+            id: ruca_sessions::Uuid::new_v4(),
+            cwd: cwd.into(),
+            title: "sh".into(),
+            state,
+            exit_code: None,
+            created_ms,
+            error: None,
+        };
+        use ruca_sessions::State::{Exited, Running};
+        let list = vec![
+            session("/w", Running, 30),
+            session("/other", Running, 10),
+            session("/w", Exited, 5),
+            session("/w", Running, 20),
+        ];
+        let expected = vec![list[3].id, list[0].id];
+        assert_eq!(running_in(list, Path::new("/w")), expected);
+    }
+
+    #[test]
     fn navigation_waits_for_edits_and_clears_stale_file_after_switch() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let folder = root.path().join("project");
@@ -896,6 +614,9 @@ mod tests {
         store.add(&folder)?;
         let mut app = Desktop::new(store);
         app.explorer.as_mut().unwrap().preview("notes".into())?;
+        // The editor in front, as opening a file leaves it: the terminal pane would read the
+        // session store of the real profile.
+        app.pane = Pane::File;
         let ctx = egui::Context::default();
         configure_style(&ctx);
         let output = ctx.run(egui::RawInput::default(), |ctx| app.show(ctx));

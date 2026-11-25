@@ -20,7 +20,7 @@ Ruca development uses Rust 1.95, Cargo, and the system linker. Git worktree feat
 cargo run --locked -p ruca-desktop
 ```
 
-Add a project in the desktop app and select a workspace. Open and edit files in **Files**. Open **Changes** to view Git status and staged or unstaged patches. In **Terminal**, select a shell or installed agent and click **Start** to run it in the workspace.
+Add a project in the desktop app and select a workspace in the left sidebar. Open a file from **Explorer** in the right sidebar to edit it in a tab. **Source control** lists staged and unstaged files, and the **Changes** tab shows their patches. On the **New session** page, click **Shell** or an installed agent to run it in a terminal tab. **Split right** and **Split down** in a pane's bar add panes to that tab. **New worktree** asks which program its first terminal runs.
 
 The CLI uses the same project list. These commands create a branch and checkout in the current repository and inspect its changes. Use a path such as `../ruca-demo` that does not exist yet. If you omit `--path`, Ruca creates the checkout in its data directory.
 
@@ -41,7 +41,7 @@ The relay, push gateway, connector wake service, and terminal use `RUCA_RELAY_*`
 
 ## Projects and editor
 
-Open multiple UTF-8 files in **Files** and edit them in separate tabs. Buffers remain open when you switch folders or tabs. When you leave the workspace or close the app, you can save or discard each modified file. The editor supports up to 128 KiB per file and 512 entries per directory. It detects file replacement and external edits during save and preserves the buffer on conflict. A process that ignores the operating system lock can still write between the final check and replacement.
+Open multiple UTF-8 files from **Explorer** and edit them in separate tabs. Buffers remain open when you switch folders or tabs. When you leave the workspace or close the app, you can save or discard each modified file. The editor supports up to 128 KiB per file and 512 entries per directory. It detects file replacement and external edits during save and preserves the buffer on conflict. A process that ignores the operating system lock can still write between the final check and replacement.
 
 **Changes** shows local diffs, open PRs from a GitHub.com origin, and PR diffs. Public repositories are available without signing in. Reading private repositories requires `GH_TOKEN` or `GITHUB_TOKEN` with read access. Open an HTTP(S) address in **Browser** to launch a separate native WebView window. Linux builds require the WebKitGTK 4.1 development packages. Windows requires the WebView2 Runtime.
 
@@ -56,7 +56,7 @@ ruca profile import --file /path/to/orca-data.json
 
 Archiving a worktree hides it from the active list and preserves its files, branch, and sessions. The CLI, desktop app, and remote host reflect the same state. The upstream profile importer transfers local project and folder names and the archive state of linked worktrees still on disk. It reports remote entries, missing paths, and the number of archived folders. Upstream account credentials are excluded from the import.
 
-In **Appearance**, select a theme pack directory in the upstream `orca-plugin.json` v2 format and apply a theme. Ruca stores installed packs and the selection in its profile. The CLI commands are `ruca plugin install --path <directory>`, `ruca theme list`, and `ruca theme use --id <pack>/<theme>`. Install executable v2 plugins from the CLI to run their commands and events and give them private storage. [Plugin commands and permissions](crates/ruca-cli/README.md)
+In **Settings**, choose **Install theme pack…** to select a theme pack directory in the upstream `orca-plugin.json` v2 format, then apply a theme from **Theme**. Ruca stores installed packs and the selection in its profile. The CLI commands are `ruca plugin install --path <directory>`, `ruca theme list`, and `ruca theme use --id <pack>/<theme>`. Install executable v2 plugins from the CLI to run their commands and events and give them private storage. [Plugin commands and permissions](crates/ruca-cli/README.md)
 
 ## Terminal, chat, and bots
 

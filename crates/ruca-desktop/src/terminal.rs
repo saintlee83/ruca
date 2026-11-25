@@ -8,6 +8,11 @@ use std::time::Duration;
 type CellPos = (u16, u16);
 pub struct Terminal {
     session: Attachment,
+    /// The program the session was started with.
+    pub title: String,
+    /// As of the last frame it was shown.
+    pub ended: bool,
+    pub focused: bool,
     focus: bool,
     selection: Option<(CellPos, CellPos)>,
     preedit: String,
@@ -24,7 +29,10 @@ impl Terminal {
     }
     pub(super) fn attach(session: ruca_sessions::Session) -> io::Result<Self> {
         Ok(Self {
+            title: session.info()?.title,
             session: Attachment::new(session)?,
+            ended: false,
+            focused: false,
             focus: true,
             selection: None,
             preedit: String::new(),
@@ -33,6 +41,9 @@ impl Terminal {
     }
     pub(super) fn stop(&self) -> io::Result<()> {
         self.session.session.stop()
+    }
+    pub fn id(&self) -> ruca_sessions::Uuid {
+        self.session.session.id()
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
@@ -47,6 +58,7 @@ impl Terminal {
                 false
             }
         };
+        self.ended = !running;
         if let Some(err) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, err);
         }
@@ -91,6 +103,7 @@ impl Terminal {
             }
         }
         let focused = response.has_focus();
+        self.focused = focused;
         if focused {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(

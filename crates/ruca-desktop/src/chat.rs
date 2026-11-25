@@ -1,4 +1,6 @@
-use eframe::egui;
+use crate::controls;
+use crate::theme;
+use eframe::egui::{self, Align, Frame, Layout, Margin, RichText};
 use ruca_sessions::{
     Store, Uuid,
     chat::{Conversation, Provider, Turn, bots::Bot},
@@ -9,6 +11,9 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
+
+/// `--chat-content-max-width`.
+const CONTENT_WIDTH: f32 = 736.0;
 
 pub(super) struct Chat {
     provider: Provider,
@@ -117,7 +122,8 @@ impl Chat {
         };
         let agent = selected.map_or(self.provider, |c| c.provider);
         let previous = self.current;
-        ui.horizontal_wrapped(|ui| {
+        let p = theme::palette(ui.ctx());
+        controls::toolbar(ui, p.card, |ui| {
             ui.add_enabled_ui(self.pending.is_none(), |ui| {
                 egui::ComboBox::from_id_salt("conversation")
                     .selected_text(selected.map_or_else(|| "New conversation".into(), label))
@@ -126,9 +132,6 @@ impl Chat {
                             ui.selectable_value(&mut self.current, Some(c.id), label(c));
                         }
                     });
-                if ui.button("New conversation").clicked() {
-                    self.current = None;
-                }
                 if self.current.is_none() {
                     egui::ComboBox::from_id_salt("chat-provider")
                         .selected_text(
@@ -162,6 +165,13 @@ impl Chat {
                             }
                         });
                 }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if self.current.is_some()
+                        && controls::ghost_button(ui, true, "New conversation").clicked()
+                    {
+                        self.current = None;
+                    }
+                });
             });
         });
         if previous != self.current {
@@ -172,97 +182,159 @@ impl Chat {
             ui.ctx().request_repaint();
             return;
         }
-        if self.turns.len() == 25 && ui.button("Earlier turns").clicked() {
-            self.before = self.turns.first().map(|t| t.number);
-            self.updated = None;
-        }
-        if self.before.is_some() && ui.button("Latest turns").clicked() {
-            self.before = None;
-            self.updated = None;
-        }
-        ui.separator();
-        egui::ScrollArea::vertical()
-            .id_salt(("conversation-history", self.current, self.before))
-            .max_height((ui.available_height() - 120.).max(40.))
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                for t in &self.turns {
-                    ui.strong("You");
-                    ui.label(&t.prompt);
-                    ui.strong(format!("{agent:?}"));
-                    if !t.answer.is_empty() {
-                        ui.label(&t.answer);
-                    }
-                    if let Some(e) = &t.error {
-                        ui.colored_label(ui.visuals().error_fg_color, e);
-                    }
-                    if t.state == "running" || t.state == "queued" {
-                        ui.weak(&t.state);
-                    }
-                    ui.separator();
-                }
-            });
-        if let Some(e) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, e);
-        }
+
         let editable = self.pending.is_none() && !active && self.before.is_none();
-        ui.add_enabled(
-            editable,
-            egui::TextEdit::multiline(&mut self.prompt)
-                .hint_text("Message")
-                .desired_rows(3)
-                .desired_width(f32::INFINITY),
-        );
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    editable && !self.prompt.trim().is_empty(),
-                    egui::Button::new("Send"),
-                )
-                .clicked()
-            {
-                let (tx, rx) = mpsc::channel();
-                self.pending = Some(rx);
-                let prompt = self.prompt.clone();
-                let provider = self.provider;
-                let bot = self.bot;
-                let current = self.current;
-                let cwd = cwd.to_owned();
-                let ctx = ui.ctx().clone();
-                std::thread::spawn(move || {
-                    let result = (|| {
-                        let chats = Store::open_default()?.chats()?;
-                        if current.is_none()
-                            && let Some(id) = bot
-                        {
-                            return Ok(chats
-                                .run_task(id, &prompt, false, &std::env::current_exe()?)?
-                                .0);
-                        }
-                        if current.is_none() {
-                            provider.executable()?;
-                        }
-                        let id = match current {
-                            Some(id) => id,
-                            None => chats.create(&cwd, provider)?,
-                        };
-                        chats.send(id, &prompt, &std::env::current_exe()?)?;
-                        Ok(id)
-                    })();
-                    let _ = tx.send(result);
-                    ctx.request_repaint();
+        let mut send = false;
+        // The composer stays at the bottom edge; the conversation scrolls above it.
+        egui::TopBottomPanel::bottom("chat-composer")
+            .frame(Frame::new().inner_margin(Margin {
+                left: 16,
+                right: 16,
+                top: 8,
+                bottom: 16,
+            }))
+            .show_separator_line(false)
+            .show_inside(ui, |ui| {
+                controls::column(ui, CONTENT_WIDTH, |ui| {
+                    if let Some(e) = &self.error {
+                        ui.colored_label(p.destructive, e);
+                    }
+                    Frame::new()
+                        .fill(p.wash(0.04))
+                        .stroke((1.0, p.wash(0.1)))
+                        .corner_radius(12)
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.add_enabled(
+                                editable,
+                                egui::TextEdit::multiline(&mut self.prompt)
+                                    .hint_text("Message")
+                                    .frame(false)
+                                    .desired_rows(2)
+                                    .desired_width(f32::INFINITY),
+                            );
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), 28.0),
+                                Layout::right_to_left(Align::Center),
+                                |ui| {
+                                    send = controls::primary_button(
+                                        ui,
+                                        editable && !self.prompt.trim().is_empty(),
+                                        "Send",
+                                    )
+                                    .clicked();
+                                    if active
+                                        && controls::ghost_button(ui, true, "Stop turn").clicked()
+                                        && let Some(id) = self.current
+                                        && let Err(e) = Store::open_default()
+                                            .and_then(|s| s.chats())
+                                            .and_then(|c| c.cancel(id))
+                                    {
+                                        self.error = Some(e.to_string());
+                                    }
+                                },
+                            );
+                        });
                 });
-            }
-            if active
-                && ui.button("Stop turn").clicked()
-                && let Some(id) = self.current
-                && let Err(e) = Store::open_default()
-                    .and_then(|s| s.chats())
-                    .and_then(|c| c.cancel(id))
-            {
-                self.error = Some(e.to_string());
-            }
-        });
+            });
+
+        egui::CentralPanel::default()
+            .frame(Frame::NONE)
+            .show_inside(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(("conversation-history", self.current, self.before))
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        Frame::new().inner_margin(16).show(ui, |ui| {
+                            controls::column(ui, CONTENT_WIDTH, |ui| {
+                                ui.spacing_mut().item_spacing.y = 12.0;
+                                if self.turns.len() == 25
+                                    && controls::ghost_button(ui, true, "Earlier turns").clicked()
+                                {
+                                    self.before = self.turns.first().map(|t| t.number);
+                                    self.updated = None;
+                                }
+                                if self.before.is_some()
+                                    && controls::ghost_button(ui, true, "Latest turns").clicked()
+                                {
+                                    self.before = None;
+                                    self.updated = None;
+                                }
+                                if self.turns.is_empty() {
+                                    controls::empty_state(
+                                        ui,
+                                        "Send a message to start a conversation in this workspace.",
+                                    );
+                                }
+                                let bubble = ui.available_width() * 0.8;
+                                for t in &self.turns {
+                                    // The prompt sits in a bubble at the trailing edge; the answer is plain text.
+                                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                        Frame::new()
+                                            .fill(p.wash(0.07))
+                                            .corner_radius(12)
+                                            .inner_margin(Margin::symmetric(12, 8))
+                                            .show(ui, |ui| {
+                                                ui.set_max_width(bubble);
+                                                ui.with_layout(
+                                                    Layout::top_down(Align::Min),
+                                                    |ui| ui.label(&t.prompt),
+                                                );
+                                            });
+                                    });
+                                    ui.label(RichText::new(format!("{agent:?}")).size(12.0).weak());
+                                    if !t.answer.is_empty() {
+                                        ui.label(&t.answer);
+                                    }
+                                    if let Some(e) = &t.error {
+                                        ui.colored_label(p.destructive, e);
+                                    }
+                                    if t.state == "running" || t.state == "queued" {
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::Spinner::new().size(12.0));
+                                            ui.label(RichText::new(&t.state).size(12.0).weak());
+                                        });
+                                    }
+                                }
+                            });
+                        });
+                    });
+            });
+
+        if send {
+            let (tx, rx) = mpsc::channel();
+            self.pending = Some(rx);
+            let prompt = self.prompt.clone();
+            let provider = self.provider;
+            let bot = self.bot;
+            let current = self.current;
+            let cwd = cwd.to_owned();
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let result = (|| {
+                    let chats = Store::open_default()?.chats()?;
+                    if current.is_none()
+                        && let Some(id) = bot
+                    {
+                        return Ok(chats
+                            .run_task(id, &prompt, false, &std::env::current_exe()?)?
+                            .0);
+                    }
+                    if current.is_none() {
+                        provider.executable()?;
+                    }
+                    let id = match current {
+                        Some(id) => id,
+                        None => chats.create(&cwd, provider)?,
+                    };
+                    chats.send(id, &prompt, &std::env::current_exe()?)?;
+                    Ok(id)
+                })();
+                let _ = tx.send(result);
+                ctx.request_repaint();
+            });
+        }
         ui.ctx().request_repaint_after(Duration::from_millis(700));
     }
 }
