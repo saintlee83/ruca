@@ -35,3 +35,4 @@ xattr = "1"
 
 [dev-dependencies]
 tempfile.workspace = true
+egui_kittest = "0.32"

@@ -60,7 +60,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             configure_style(&cc.egui_ctx);
-            Ok(Box::new(Desktop::new(Store::open_default()?)))
+            Ok(Box::new(Desktop::new(Store::open_default()?)?))
         }),
     )
 }
@@ -164,6 +164,8 @@ struct Launch {
 
 struct Desktop {
     store: Store,
+    /// Sessions and chats of the same profile as `store`.
+    sessions: ruca_sessions::Store,
     appearance: Option<ruca_workspace::Appearance>,
     projects: Vec<Project>,
     project: Option<Project>,
@@ -194,8 +196,9 @@ struct Desktop {
 }
 
 impl Desktop {
-    fn new(store: Store) -> Self {
+    fn new(store: Store) -> io::Result<Self> {
         let mut app = Self {
+            sessions: ruca_sessions::Store::at(store.profile_dir())?,
             store,
             appearance: None,
             projects: vec![],
@@ -230,7 +233,7 @@ impl Desktop {
         } else {
             app.refresh(None);
         }
-        app
+        Ok(app)
     }
 
     fn refresh(&mut self, preferred: Option<&Path>) {
@@ -321,11 +324,11 @@ impl Desktop {
         if self.terminals.contains_key(workspace) {
             return Ok(());
         }
-        // The profile of this window's store, so a test never reads the real one.
-        let sessions = ruca_sessions::Store::at(self.store.profile_dir())?;
         let mut tabs = Vec::new();
-        for id in running_in(sessions.list()?, &workspace.canonicalize()?) {
-            tabs.push(split::Split::Leaf(Terminal::attach(sessions.open(id)?)?));
+        for id in running_in(self.sessions.list()?, &workspace.canonicalize()?) {
+            tabs.push(split::Split::Leaf(Terminal::attach(
+                self.sessions.open(id)?,
+            )?));
         }
         self.terminals
             .insert(workspace.to_owned(), Terminals { tabs, front: 0 });
@@ -581,6 +584,43 @@ impl eframe::App for Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    /// A window over a folder project holding one file, driven by label like a user would.
+    fn window(root: &Path) -> io::Result<egui_kittest::Harness<'static, Desktop>> {
+        let folder = root.join("project");
+        std::fs::create_dir(&folder)?;
+        std::fs::write(folder.join("notes"), "local-only")?;
+        let store = Store::new(root.join("state"));
+        store.add(&folder)?;
+        let app = Desktop::new(store)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        Ok(harness)
+    }
+
+    #[test]
+    fn a_file_opens_in_a_tab_and_closing_it_returns_to_the_terminal() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        assert!(harness.state().pane == Pane::Terminal);
+
+        harness.get_by_label("notes").click();
+        harness.run_steps(3);
+        let app = harness.state();
+        assert!(app.pane == Pane::File);
+        assert_eq!(app.explorer.as_ref().unwrap().documents.len(), 1);
+
+        harness.get_by_label("Close tab").click();
+        harness.run_steps(3);
+        let app = harness.state();
+        assert!(app.explorer.as_ref().unwrap().documents.is_empty());
+        assert!(app.pane == Pane::Terminal);
+        Ok(())
+    }
 
     #[test]
     fn a_workspace_reopens_with_its_running_sessions_in_start_order() {
@@ -612,10 +652,8 @@ mod tests {
         std::fs::write(folder.join("notes"), "local-only")?;
         let store = Store::new(root.path().join("state"));
         store.add(&folder)?;
-        let mut app = Desktop::new(store);
+        let mut app = Desktop::new(store)?;
         app.explorer.as_mut().unwrap().preview("notes".into())?;
-        // The editor in front, as opening a file leaves it: the terminal pane would read the
-        // session store of the real profile.
         app.pane = Pane::File;
         let ctx = egui::Context::default();
         configure_style(&ctx);

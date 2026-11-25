@@ -394,11 +394,12 @@ impl Desktop {
             return;
         };
         match self.pane {
-            Pane::Chat => self
-                .chat_panes
-                .entry(path.clone())
-                .or_default()
-                .show(ui, &path),
+            Pane::Chat => {
+                self.chat_panes
+                    .entry(path.clone())
+                    .or_default()
+                    .show(ui, &self.sessions, &path)
+            }
             Pane::File => self.editor(ui),
             Pane::Browser => self.browser.show(ui),
             Pane::Changes => self.review.show(ui, &path),
@@ -483,8 +484,9 @@ impl Desktop {
             result,
         });
         let ctx = ctx.clone();
+        let sessions = self.sessions.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(Terminal::open(&workspace, &argv));
+            let _ = tx.send(Terminal::open(&sessions, &workspace, &argv));
             ctx.request_repaint();
         });
     }
@@ -640,7 +642,7 @@ impl Desktop {
                     } else {
                         self.terminal_launcher(ui, path.clone());
                     }
-                    match self.history.show(ui, &path) {
+                    match self.history.show(ui, &self.sessions, &path) {
                         Ok(Some(id)) => self.attach_session(path, id),
                         Ok(None) => {}
                         Err(e) => self.error = Some(e.to_string()),
@@ -660,9 +662,7 @@ impl Desktop {
             terminals.front = i;
             return;
         }
-        let attached = ruca_sessions::Store::open_default()
-            .and_then(|store| store.open(id))
-            .and_then(Terminal::attach);
+        let attached = self.sessions.open(id).and_then(Terminal::attach);
         match attached {
             Ok(terminal) => {
                 terminals.tabs.push(Split::Leaf(terminal));

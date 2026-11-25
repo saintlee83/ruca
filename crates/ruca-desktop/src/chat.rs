@@ -49,8 +49,8 @@ impl Default for Chat {
     }
 }
 impl Chat {
-    fn load(&mut self, cwd: &Path) -> io::Result<()> {
-        let chats = Store::open_default()?.chats()?;
+    fn load(&mut self, sessions: &Store, cwd: &Path) -> io::Result<()> {
+        let chats = sessions.chats()?;
         let path = cwd.canonicalize()?;
         self.list = chats
             .list()?
@@ -72,7 +72,7 @@ impl Chat {
         };
         Ok(())
     }
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, cwd: &Path) {
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, sessions: &Store, cwd: &Path) {
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(result) => {
@@ -100,7 +100,7 @@ impl Chat {
             .is_none_or(|t| t.elapsed() >= Duration::from_millis(700))
         {
             self.updated = Some(Instant::now());
-            if let Err(e) = self.load(cwd) {
+            if let Err(e) = self.load(sessions, cwd) {
                 self.error = Some(e.to_string());
             }
         }
@@ -226,9 +226,7 @@ impl Chat {
                                     if active
                                         && controls::ghost_button(ui, true, "Stop turn").clicked()
                                         && let Some(id) = self.current
-                                        && let Err(e) = Store::open_default()
-                                            .and_then(|s| s.chats())
-                                            .and_then(|c| c.cancel(id))
+                                        && let Err(e) = sessions.chats().and_then(|c| c.cancel(id))
                                     {
                                         self.error = Some(e.to_string());
                                     }
@@ -311,9 +309,10 @@ impl Chat {
             let current = self.current;
             let cwd = cwd.to_owned();
             let ctx = ui.ctx().clone();
+            let sessions = sessions.clone();
             std::thread::spawn(move || {
                 let result = (|| {
-                    let chats = Store::open_default()?.chats()?;
+                    let chats = sessions.chats()?;
                     if current.is_none()
                         && let Some(id) = bot
                     {

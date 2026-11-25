@@ -103,7 +103,12 @@ impl History {
         self.last = None;
     }
     /// Lists the workspace's sessions; returns the one the user asked to attach.
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, path: &Path) -> io::Result<Option<Uuid>> {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        sessions: &Store,
+        path: &Path,
+    ) -> io::Result<Option<Uuid>> {
         if self.path.as_deref() != Some(path) {
             self.path = Some(path.into());
             self.last = None;
@@ -114,7 +119,7 @@ impl History {
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
         {
             let canonical = path.canonicalize()?;
-            self.entries = Store::open_default()?
+            self.entries = sessions
                 .list()?
                 .into_iter()
                 .filter(|i| i.cwd == canonical)
@@ -153,13 +158,13 @@ impl History {
             });
         }
         if let Some(id) = stop {
-            Store::open_default()?.open(id)?.stop()?;
+            sessions.open(id)?.stop()?;
             self.last = None;
         }
         if let Some(id) = read {
             self.transcript = Some((
                 id,
-                ruca_sessions::plain_transcript(&Store::open_default()?.open(id)?.transcript()?),
+                ruca_sessions::plain_transcript(&sessions.open(id)?.transcript()?),
             ));
         }
         if let Some((id, text)) = &self.transcript {

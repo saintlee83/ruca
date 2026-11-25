@@ -20,12 +20,12 @@ pub struct Terminal {
 }
 
 impl Terminal {
-    pub fn open(cwd: &Path, argv: &[std::ffi::OsString]) -> io::Result<Self> {
-        Self::attach(ruca_sessions::Store::open_default()?.start(
-            cwd,
-            argv,
-            &std::env::current_exe()?,
-        )?)
+    pub fn open(
+        sessions: &ruca_sessions::Store,
+        cwd: &Path,
+        argv: &[std::ffi::OsString],
+    ) -> io::Result<Self> {
+        Self::attach(sessions.start(cwd, argv, &std::env::current_exe()?)?)
     }
     pub(super) fn attach(session: ruca_sessions::Session) -> io::Result<Self> {
         Ok(Self {
