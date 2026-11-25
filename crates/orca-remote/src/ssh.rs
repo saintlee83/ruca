@@ -159,6 +159,27 @@ async fn capture(mut ssh: Command, input: &[u8], budget: Duration) -> Result<Vec
     .context("SSH command timed out")?
 }
 
+/// Verify the SSH login in batch mode before installing or pairing a runtime.
+pub async fn test_login(address: &str) -> Result<()> {
+    let (mut ssh, destination) = command(address)?;
+    ssh.arg("-x");
+    let mut probe = fixed_destination(ssh, &destination);
+    probe.arg("echo RUCA-SSH-LOGIN/1");
+    let out = capture(probe, &[], Duration::from_secs(20))
+        .await
+        .context("Check the SSH login, port, and known host key")?;
+    // A login shell may emit a banner before it executes the fixed command.
+    let last = out
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.is_empty())
+        .next_back();
+    anyhow::ensure!(
+        last.is_some_and(|line| line.strip_suffix(b"\r").unwrap_or(line) == b"RUCA-SSH-LOGIN/1"),
+        "The remote login did not confirm the SSH test"
+    );
+    Ok(())
+}
+
 /// Run ruca's bounded, read-only repository scan on the owner's saved SSH destination.
 pub async fn scan_group(alias: &str, path: &str) -> Result<orca_workspace::groups::Scan> {
     anyhow::ensure!(

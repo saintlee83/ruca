@@ -1765,13 +1765,14 @@ Use the dedicated project ID, issue type ID, title and description options for t
 On the owner computer, choose a GNU/Linux login in OpenSSH's known hosts, a free guest loopback port, a local signed backend feed, and an unused file in a private directory. `ssh-enroll` installs the verified package, obtains the runtime identity over the authenticated SSH channel, and registers a fresh private pairing. An existing guest identity is reused. The host runs in the foreground and stops when its owner exits or removes the environment.
 
 ```sh
+ruca-remote --ssh user@lab ssh-test
 mkdir -p -m 700 "$HOME/.ruca"
 ruca-remote ssh-enroll lab user@lab --listen-port 4400 --feed release.json --public-key publisher.pub --pairing-out "$HOME/.ruca/lab.link"
 # From another terminal while the first command runs
 ruca-remote --environment lab status
 ```
 
-Keep the pairing file in place while using that registration. To restart the host and use the same name in another terminal, activate its next credential with a new output file.
+A successful `ssh-test` confirms the SSH host key and batch login, including on a machine without ruca. The same test accepts `--environment lab` for a saved login. Keep the pairing file in place while using that registration. To restart the host and use the same name in another terminal, activate its next credential with a new output file.
 
 ```sh
 ruca-remote --environment lab ssh-prepare --start --activate --feed release.json --public-key publisher.pub --pairing-out "$HOME/.ruca/lab-next.link"

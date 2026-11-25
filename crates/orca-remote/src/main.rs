@@ -354,6 +354,9 @@ enum Action {
     /// List the current Windows account's registered WSL distributions.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     WslList,
+    /// Verify the SSH host key and noninteractive login without requiring a remote ruca installation.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    SshTest,
     /// Install a signed Linux backend for the saved OpenSSH login.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     SshPrepare {
@@ -1799,6 +1802,29 @@ async fn run(cli: Cli) -> Result<bool> {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let mut cli = cli;
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if matches!(cli.query, Action::SshTest) {
+        anyhow::ensure!(
+            cli.wsl.is_none() && !cli.relay_mobile && cli.pairing_file == std::path::Path::new("-"),
+            "Choose --ssh ADDRESS or --environment NAME for ssh-test"
+        );
+        let address = match (cli.environment.as_deref(), cli.ssh.as_deref()) {
+            (None, Some(address)) => address.to_owned(),
+            (Some(name), None) => orca_workspace::Store::open_default()?
+                .environments()?
+                .remove(name)
+                .and_then(|env| env.ssh)
+                .ok_or_else(|| anyhow::anyhow!("Choose a saved SSH login"))?,
+            _ => anyhow::bail!("Choose --ssh ADDRESS or --environment NAME for ssh-test"),
+        };
+        orca_remote::ssh::test_login(&address).await?;
+        serde_json::to_writer(
+            io::stdout().lock(),
+            &serde_json::json!({"connected":true,"ssh":address}),
+        )?;
+        println!();
+        return Ok(true);
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if matches!(
         cli.query,
         Action::SshPrepare { .. } | Action::SshEnroll { .. }
@@ -2191,6 +2217,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::WslList
         | Action::WslPrepare { .. }
         | Action::SshPrepare { .. }
+        | Action::SshTest
         | Action::SshEnroll { .. } => unreachable!(),
         #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
         Action::WslStdio { .. } => unreachable!(),
