@@ -139,11 +139,13 @@ struct Args {
     #[command(flatten)]
     linear: linear_views::Options,
     /// Canonical HTTPS Jira Cloud site for the explicitly shared issue keys.
-    #[arg(long, requires = "share_jira_issue")]
+    #[arg(long)]
     share_jira_site: Option<String>,
     /// Exact Jira issue key that a runtime client may read. May be repeated.
     #[arg(long, requires = "share_jira_site")]
     share_jira_issue: Vec<String>,
+    #[command(flatten)]
+    jira_site_reads: jira::SiteReads,
     /// Allow runtime clients to query issue and review links attached to registered worktrees.
     #[arg(long)]
     share_references: bool,
@@ -1243,6 +1245,18 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 .await?;
                 upload = state;
                 result
+            }
+        } else if matches!(
+            method.as_str(),
+            "jira.listAssignableUsers"
+                | "jira.listFavouriteFilters"
+                | "jira.searchUsers"
+                | "jira.listProjects"
+                | "jira.listPriorities"
+        ) {
+            match &host.jira {
+                Some(grant) if device.is_none() => grant.site_read(&method, params).await,
+                _ => Err(shares::DENIED),
             }
         } else if matches!(
             method.as_str(),
@@ -2838,7 +2852,8 @@ async fn main() -> Result<()> {
     }
     let jira = if let Some(site) = args.share_jira_site.clone() {
         let keys = args.share_jira_issue.clone();
-        Some(tokio::task::spawn_blocking(move || jira::Grant::open(site, keys)).await??)
+        let reads = args.jira_site_reads;
+        Some(tokio::task::spawn_blocking(move || jira::Grant::open(site, keys, reads)).await??)
     } else {
         None
     };

@@ -260,6 +260,13 @@ enum Action {
         #[arg(long, value_parser=clap::value_parser!(u16).range(1..))]
         batches: Option<u16>,
     },
+    /// Browse the approved Jira Cloud site.
+    JiraSite {
+        #[arg(long, global = true)]
+        site: String,
+        #[command(subcommand)]
+        command: orca_remote::JiraSiteRead,
+    },
     /// Read the approved issue's summary, or available transitions and their required fields.
     JiraIssue {
         #[arg(value_enum)]
@@ -2402,6 +2409,7 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::LinearTestConnection(workspace)
         }
         Action::LinearViews(q) => RuntimeRequest::LinearViews(q),
+        Action::JiraSite { command, site } => RuntimeRequest::JiraSite(command, site),
         Action::JiraIssue {
             resource,
             site,

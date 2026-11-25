@@ -963,6 +963,8 @@ Each encrypted reply has the original request ID and an ordered `chunk` or `end`
 
 The same approved keys support `ruca-remote jira-issue summary --site https://example.atlassian.net --key ENG-123` and `jira-issue transitions` with the same arguments. Both accept a named SSH environment. A summary includes the issue title, project, type, status and timestamps. The site hostname is the display name when using environment credentials. Available transitions include the destination status, required fields and allowed values when supplied by Jira. The host verifies the current issue key before requesting transitions by numeric ID.
 
+With `--share-jira-site https://example.atlassian.net`, enable `--share-jira-projects` to list visible projects across pages and available priorities, `--share-jira-favourites` to share the selected account's saved filters and JQL, or `--share-jira-users` to share directory IDs, display names, visible email addresses and avatars. These permissions work independently of shared issues. Use `ruca-remote jira-site --site https://example.atlassian.net projects`, `priorities`, `favourite-filters`, or `users "Alice"`. Add `--issue ENG-123` to the user search for assignees of an explicitly shared issue. The same commands work through `--environment` or `--ssh`.
+
 Closing the connection, including stopping the remote CLI, cancels the active Jira fetch. A runtime using a persistent connection may send `ruca.jira.cancelStream` with its own active `requestId`. Its acknowledgement is `{"cancelled":true}` and it does not mark partial data complete. Each connection can have one Jira stream, with four concurrent across the host. Each provider response is bounded to 8 MiB.
 
 ### File change subscriptions

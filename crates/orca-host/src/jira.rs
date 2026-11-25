@@ -12,7 +12,9 @@ use tokio::{
     task::JoinHandle,
 };
 
+mod directory;
 mod issue_reads;
+pub(super) use directory::SiteReads;
 
 const UNAVAILABLE: Fault = (
     "jira_unavailable",
@@ -29,13 +31,15 @@ pub(super) struct Grant {
     issues: BTreeMap<String, Request>,
     client: Client,
     capacity: Arc<Semaphore>,
+    reads: SiteReads,
+    site_request: Request,
 }
 
 impl Grant {
-    pub(super) fn open(site: String, keys: Vec<String>) -> Result<Self> {
+    pub(super) fn open(site: String, keys: Vec<String>, reads: SiteReads) -> Result<Self> {
         ensure!(
-            (1..=128).contains(&keys.len()),
-            "Share 1 to 128 exact Jira issue keys"
+            keys.len() <= 128 && (!keys.is_empty() || reads.enabled()),
+            "Share up to 128 exact Jira issue keys or select a site read"
         );
         let api = Jira::from_env(Some(&site))?;
         let identity = api.connection();
@@ -49,6 +53,7 @@ impl Grant {
             .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(30))
             .build()?;
+        let site_request = api.paired_site_request(&client)?;
         let mut issues = BTreeMap::new();
         for key in keys {
             let (key, request) = api.paired_issue_request(&client, &key)?;
@@ -62,6 +67,8 @@ impl Grant {
             cloud: identity["cloudId"].as_str().map(str::to_owned),
             client,
             issues,
+            reads,
+            site_request,
             capacity: Arc::new(Semaphore::new(4)),
         })
     }

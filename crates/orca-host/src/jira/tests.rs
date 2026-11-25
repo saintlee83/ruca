@@ -151,7 +151,13 @@ fn grant(listener: &TcpListener) -> Result<Grant> {
         ))
         .basic_auth("host@example.invalid", Some(TOKEN))
         .build()?;
+    let site_request = client
+        .get(format!("http://{}/rest/api/3", listener.local_addr()?))
+        .basic_auth("host@example.invalid", Some(TOKEN))
+        .build()?;
     Ok(Grant {
+        reads: SiteReads::default(),
+        site_request,
         site: SITE.into(),
         cloud: None,
         issues: BTreeMap::from([(KEY.to_owned(), issue)]),
@@ -439,5 +445,123 @@ async fn selected_issue_summary_and_transitions_keep_site_scope_and_follow_numer
     .await?;
     assert_eq!(cli.recv().await?["error"]["code"], "not-found");
     task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn directory_grants_scope_favourite_filters_member_emails_projects_and_assignable_users()
+-> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let service = TcpListener::bind("127.0.0.1:0").await?;
+    let mut scoped = grant(&service)?;
+    scoped.reads.share_jira_projects = true;
+    let (limited, _, one) = host(&temp.path().join("projects"), Some(scoped)).await?;
+    let mut peer = Peer::open(&limited, "runtime").await?;
+    for method in [
+        "jira.listFavouriteFilters",
+        "jira.searchUsers",
+        "jira.listAssignableUsers",
+    ] {
+        peer.send("deny", method, json!({"siteId":SITE})).await?;
+        assert_eq!(peer.recv().await?["error"]["code"], "permission_denied");
+    }
+    peer.send(
+        "pages",
+        "jira.listProjects",
+        json!({"siteId":"all","strict":true}),
+    )
+    .await?;
+    reply(provider(&service,"project/search?maxResults=100&startAt=0").await?,&json!({"values":[{"id":"90","key":"Z","name":"Zulu","private":"never"}],"startAt":0,"isLast":false})).await?;
+    reply(
+        provider(&service, "project/search?maxResults=100&startAt=1").await?,
+        &json!({"values":[{"id":"91","key":"A","name":"Alpha"}],"startAt":1,"isLast":true}),
+    )
+    .await?;
+    let rows = peer.recv().await?["result"].clone();
+    assert_eq!(rows[0]["id"], "91");
+    assert_eq!(rows[1]["siteId"], SITE);
+    assert!(!rows.to_string().contains("never"));
+    peer.send("priorities", "jira.listPriorities", json!({"siteId":SITE}))
+        .await?;
+    reply(
+        provider(&service, "priority").await?,
+        &json!([{"id":"2","name":"Urgent","secret":"never"},{}]),
+    )
+    .await?;
+    assert_eq!(
+        peer.recv().await?["result"],
+        json!([{"id":"2","name":"Urgent"}])
+    );
+    let mut scoped = grant(&service)?;
+    scoped.reads.share_jira_favourites = true;
+    scoped.reads.share_jira_users = true;
+    let (link, _, two) = host(&temp.path().join("personal"), Some(scoped)).await?;
+    let mut peer = Peer::open(&link, "runtime").await?;
+    peer.send(
+        "filters",
+        "jira.listFavouriteFilters",
+        json!({"siteId":SITE}),
+    )
+    .await?;
+    reply(provider(&service,"filter/favourite?expand=jql").await?,&json!([{"id":5,"name":" Open ","jql":" status=Open "},{"id":"5","name":"dup","jql":"unused"},{"name":"incomplete"}])).await?;
+    assert_eq!(
+        peer.recv().await?["result"],
+        json!({"filters":[{"id":"5","name":"Open","jql":"status=Open","siteId":SITE}],"truncated":true})
+    );
+    peer.send(
+        "members",
+        "jira.searchUsers",
+        json!({"siteId":SITE,"query":" A & B "}),
+    )
+    .await?;
+    let members = json!([{"accountId":"17","displayName":"Person","emailAddress":"person@example.invalid","avatarUrls":{"32x32":"pic"},"session":"never"},{ "displayName":"missing id"}]);
+    reply(
+        provider(&service, "user/search?maxResults=50&query=A+%26+B").await?,
+        &members,
+    )
+    .await?;
+    let visible = peer.recv().await?["result"].clone();
+    assert_eq!(
+        visible,
+        json!([{"accountId":"17","displayName":"Person","email":"person@example.invalid","avatarUrl":"pic"}])
+    );
+    peer.send(
+        "assign",
+        "jira.listAssignableUsers",
+        json!({"siteId":SITE,"key":KEY}),
+    )
+    .await?;
+    reply(
+        provider(&service, "issue/ENG-7?fields=key").await?,
+        &json!({"key":KEY}),
+    )
+    .await?;
+    reply(
+        provider(
+            &service,
+            "user/assignable/search?maxResults=50&issueKey=ENG-7",
+        )
+        .await?,
+        &members,
+    )
+    .await?;
+    assert_eq!(peer.recv().await?["result"], visible);
+    peer.send(
+        "bound",
+        "jira.listAssignableUsers",
+        json!({"siteId":SITE,"key":"OTHER-8"}),
+    )
+    .await?;
+    assert_eq!(peer.recv().await?["error"]["code"], "permission_denied");
+    peer.send("tenant", "jira.searchUsers", json!({"siteId":"other"}))
+        .await?;
+    assert_eq!(peer.recv().await?["error"]["code"], "permission_denied");
+    assert!(
+        timeout(Duration::from_millis(50), service.accept())
+            .await
+            .is_err()
+    );
+    one.abort();
+    two.abort();
     Ok(())
 }

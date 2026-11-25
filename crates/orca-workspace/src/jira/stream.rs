@@ -53,13 +53,25 @@ impl Jira {
         issue: &str,
     ) -> io::Result<(String, Request)> {
         let key = key(issue)?;
+        let mut request = self.paired_site_request(client)?;
+        request
+            .url_mut()
+            .path_segments_mut()
+            .map_err(|_| io::Error::other("Invalid Jira site"))?
+            .pop_if_empty()
+            .push("issue")
+            .push(&key);
+        Ok((key, request))
+    }
+
+    /// Validate the tenant and capture credentials for fixed host-defined GET endpoints.
+    pub fn paired_site_request(&self, client: &Client) -> io::Result<Request> {
         self.verify_tenant()?;
-        let request = client
-            .get(format!("{}/issue/{key}", self.endpoint))
+        client
+            .get(&self.endpoint)
             .header(ACCEPT, "application/json")
             .basic_auth(&self.email, Some(&self.token))
             .build()
-            .map_err(io::Error::other)?;
-        Ok((key, request))
+            .map_err(io::Error::other)
     }
 }

@@ -103,7 +103,7 @@ impl Grant {
     }
 }
 
-fn bounded(value: Value) -> Result<Value, Fault> {
+pub(super) fn bounded(value: Value) -> Result<Value, Fault> {
     if value.to_string().len() > 3 * 1024 * 1024 {
         return Err(("too_large", "Jira response exceeds the reply limit"));
     }

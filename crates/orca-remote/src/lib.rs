@@ -234,8 +234,54 @@ pub enum JiraIssueRead {
     Transitions,
 }
 
+#[derive(clap::Subcommand)]
+pub enum JiraSiteRead {
+    /// List saved filters, including their JQL.
+    FavouriteFilters,
+    /// Search the approved site member directory.
+    Users {
+        query: Option<String>,
+        /// Show users assignable to this approved issue.
+        #[arg(long)]
+        issue: Option<String>,
+    },
+    Projects,
+    Priorities,
+}
+
+impl JiraSiteRead {
+    fn rpc(self, site: String) -> (&'static str, Option<Value>) {
+        let mut params = serde_json::json!({"siteId":site});
+        let method = match self {
+            Self::FavouriteFilters => "jira.listFavouriteFilters",
+            Self::Users { query, issue } => {
+                if let Some(q) = query {
+                    params["query"] = q.into();
+                }
+                if let Some(key) = issue {
+                    params["key"] = key.into();
+                    params["strict"] = true.into();
+                    "jira.listAssignableUsers"
+                } else {
+                    "jira.searchUsers"
+                }
+            }
+            Self::Projects => {
+                params["strict"] = true.into();
+                "jira.listProjects"
+            }
+            Self::Priorities => {
+                params["strict"] = true.into();
+                "jira.listPriorities"
+            }
+        };
+        (method, Some(params))
+    }
+}
+
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
+    JiraSite(JiraSiteRead, String),
     JiraIssue(JiraIssueRead, String, String),
     LinearStatus,
     LinearSelectWorkspace(String),
@@ -1130,6 +1176,7 @@ impl RuntimeRequest {
             Self::LinearViews(_)
                 | Self::LinearTeams(..)
                 | Self::LinearProjects(_)
+                | Self::JiraSite(..)
                 | Self::JiraIssue(..)
                 | Self::LinearIssues(_)
                 | Self::LinearTestConnection(_)
@@ -1161,6 +1208,7 @@ impl RuntimeRequest {
             Self::LinearViews(q) => q.rpc(),
             Self::LinearTeams(q, workspace, agent) => q.rpc(workspace, agent),
             Self::LinearProjects(q) => q.rpc(),
+            Self::JiraSite(command, site) => command.rpc(site),
             Self::JiraIssue(resource, site, key) => (
                 match resource {
                     JiraIssueRead::Summary => "jira.lookupIssueSummary",

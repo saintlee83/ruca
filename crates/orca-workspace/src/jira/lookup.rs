@@ -45,46 +45,7 @@ impl Jira {
     }
     pub fn favourites(&self) -> io::Result<Value> {
         let data = self.get("filter/favourite", &[("expand", "jql".into())])?;
-        let rows = data
-            .as_array()
-            .ok_or_else(|| invalid("Invalid Jira favourite filter list"))?;
-        let site = self.cloud.as_deref().unwrap_or(&self.site);
-        let mut result = json!({"filters":[],"truncated":false});
-        let mut bytes = serde_json::to_vec(&result)?.len();
-        let mut seen = HashSet::new();
-        let mut truncated = rows.len() > 1000;
-        let filters = result["filters"].as_array_mut().unwrap();
-        for row in rows.iter().take(1000) {
-            let filter_id = row["id"]
-                .as_str()
-                .map(|s| s.trim().to_owned())
-                .or_else(|| row["id"].as_u64().filter(|&n| n > 0).map(|n| n.to_string()))
-                .unwrap_or_default();
-            let name = row["name"].as_str().unwrap_or("").trim();
-            let jql = row["jql"].as_str().unwrap_or("").trim();
-            if filter_id.is_empty()
-                || filter_id.len() > 128
-                || name.is_empty()
-                || name.chars().count() > 200
-                || jql.is_empty()
-                || jql.len() > 8192
-            {
-                truncated = true;
-                continue;
-            }
-            if !seen.insert(filter_id.clone()) {
-                continue;
-            }
-            let filter = json!({"id":filter_id,"name":name,"jql":jql,"siteId":site});
-            bytes += serde_json::to_vec(&filter)?.len() + 1;
-            if filters.len() >= 100 || bytes > 512 * 1024 {
-                truncated = true;
-                break;
-            }
-            filters.push(filter);
-        }
-        result["truncated"] = truncated.into();
-        Ok(result)
+        favourite_filter_list(&data, self.cloud.as_deref().unwrap_or(&self.site))
     }
     pub fn status_order(&self, project_key: &str) -> io::Result<Value> {
         let boards = self.get(
@@ -148,4 +109,52 @@ impl Jira {
         }
         Ok(result)
     }
+}
+
+/// Project the bounded Jira filter picker used by owner and paired clients.
+pub fn favourite_filter_list(data: &Value, site: &str) -> io::Result<Value> {
+    let rows = data
+        .as_array()
+        .ok_or_else(|| invalid("Invalid Jira favourite filter list"))?;
+    let mut result = json!({"filters":[],"truncated":false});
+    let mut bytes = serde_json::to_vec(&result)?.len();
+    let mut seen = HashSet::new();
+    let mut truncated = rows.len() > 1000;
+    let filters = result["filters"].as_array_mut().unwrap();
+    for row in rows.iter().take(1000) {
+        let filter_id = row["id"]
+            .as_str()
+            .map(|s| s.trim().to_owned())
+            .or_else(|| {
+                row["id"]
+                    .as_u64()
+                    .filter(|&n| (1..=(1_u64 << 53) - 1).contains(&n))
+                    .map(|n| n.to_string())
+            })
+            .unwrap_or_default();
+        let name = row["name"].as_str().unwrap_or("").trim();
+        let jql = row["jql"].as_str().unwrap_or("").trim();
+        if filter_id.is_empty()
+            || filter_id.len() > 128
+            || name.is_empty()
+            || name.encode_utf16().count() > 200
+            || jql.is_empty()
+            || jql.len() > 8192
+        {
+            truncated = true;
+            continue;
+        }
+        if !seen.insert(filter_id.clone()) {
+            continue;
+        }
+        let filter = json!({"id":filter_id,"name":name,"jql":jql,"siteId":site});
+        bytes += serde_json::to_vec(&filter)?.len() + 1;
+        if filters.len() >= 100 || bytes > 512 * 1024 {
+            truncated = true;
+            break;
+        }
+        filters.push(filter);
+    }
+    result["truncated"] = truncated.into();
+    Ok(result)
 }
