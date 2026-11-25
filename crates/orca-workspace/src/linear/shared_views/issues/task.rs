@@ -128,8 +128,12 @@ fn take<T: serde::de::DeserializeOwned>(
     .map_err(|_| invalid("Invalid task value"))
 }
 
-// Reject incomplete lists so a partial page can never confirm a label removal or replacement.
-fn snapshot(row: &Value) -> io::Result<Value> {
+struct Snapshot {
+    task: Value,
+    label_ids: BTreeSet<String>,
+}
+
+fn snapshot(row: &Value) -> io::Result<Snapshot> {
     let missing = || invalid("Incomplete Linear task fields");
     let assignee = row.get("assignee").ok_or_else(missing)?;
     if !assignee.is_null() && !assignee["id"].as_str().is_some_and(uuid) {
@@ -149,12 +153,19 @@ fn snapshot(row: &Value) -> io::Result<Value> {
         .filter(|v| v.is_null() || v.is_string())
         .ok_or_else(missing)?;
     let connection = &row["labels"];
-    if connection["pageInfo"]["hasNextPage"] != false {
-        return Err(missing());
+    let more = connection["pageInfo"]["hasNextPage"]
+        .as_bool()
+        .ok_or_else(missing)?;
+    let mut label_ids = BTreeSet::new();
+    for value in row["labelIds"].as_array().ok_or_else(missing)? {
+        let id = value.as_str().filter(|s| uuid(s)).ok_or_else(missing)?;
+        if !label_ids.insert(id.to_owned()) {
+            return Err(missing());
+        }
     }
     let nodes = connection["nodes"]
         .as_array()
-        .filter(|v| v.len() <= 100)
+        .filter(|v| v.len() <= 50)
         .ok_or_else(missing)?;
     let mut ids = BTreeSet::new();
     let mut labels = Vec::new();
@@ -163,43 +174,42 @@ fn snapshot(row: &Value) -> io::Result<Value> {
             .as_str()
             .filter(|s| uuid(s))
             .ok_or_else(missing)?;
-        if !ids.insert(id) || !node["name"].is_string() {
+        if !ids.insert(id) || !label_ids.contains(id) || !node["name"].is_string() {
             return Err(missing());
         }
         labels.push(fields(node, &["id", "name", "color"]));
+    }
+    if more != (ids.len() < label_ids.len()) || (more && ids.len() != 50) {
+        return Err(missing());
     }
     let assignee = if assignee.is_null() {
         Value::Null
     } else {
         fields(assignee, &["id", "displayName", "avatarUrl"])
     };
-    Ok(
-        json!({"assignee": assignee, "priority": priority, "estimate": estimate, "dueDate": date, "labels": labels}),
-    )
+    let task = json!({"assignee": assignee, "priority": priority, "estimate": estimate, "dueDate": date, "labels": labels});
+    Ok(Snapshot { task, label_ids })
 }
 
-fn matches(row: &Value, input: &Value) -> bool {
+fn matches(snapshot: &Snapshot, input: &Value) -> bool {
+    let row = &snapshot.task;
     let (key, value) = input.as_object().unwrap().iter().next().unwrap();
     match key.as_str() {
         "assigneeId" => row["assignee"]["id"] == *value,
         "estimate" if !value.is_null() => row["estimate"].as_f64() == value.as_f64(),
         "addedLabelIds" | "removedLabelIds" | "labelIds" => {
-            let existing: BTreeSet<_> = row["labels"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|v| v["id"].as_str())
-                .collect();
+            let existing = &snapshot.label_ids;
             let selected: BTreeSet<_> = value
                 .as_array()
                 .unwrap()
                 .iter()
                 .filter_map(Value::as_str)
+                .map(str::to_owned)
                 .collect();
             match key.as_str() {
-                "addedLabelIds" => selected.is_subset(&existing),
+                "addedLabelIds" => selected.is_subset(existing),
                 "removedLabelIds" => existing.is_disjoint(&selected),
-                _ => existing == selected,
+                _ => *existing == selected,
             }
         }
         key => row.get(key) == Some(value),
@@ -259,11 +269,11 @@ impl Account {
                 Ok(())
             };
             ensure_public(&issue_ref)?;
-            ensure_public(&previous)?;
+            ensure_public(&previous.task)?;
             let _selection = hold()?;
             self.check(store)?;
             let current = if already {
-                previous.clone()
+                previous.task.clone()
             } else {
                 if start.elapsed() >= Duration::from_secs(110) {
                     return Err(io::ErrorKind::TimedOut.into());
@@ -277,15 +287,15 @@ impl Account {
                 let after = read(issue, Some((issue, team)))
                     .and_then(|row| snapshot(&row))
                     .map_err(|_| io::Error::other("Could not confirm the task update"))?;
-                ensure_public(&after)?;
+                ensure_public(&after.task)?;
                 if !matches(&after, &input) {
                     return Err(io::Error::other("Linear did not confirm the task update"));
                 }
-                after
+                after.task
             };
             let result = json!({
                 "issue": issue_ref, "operation": change.operation,
-                "previous": previous, "current": current,
+                "previous": previous.task, "current": current,
                 "meta": {"workspaceId": self.workspace, "alreadySet": already}
             });
             Ok(result)
@@ -337,18 +347,45 @@ mod tests {
             TaskUpdate::parse(json!({"operation":"labels","labelMode":m,"labels":[s]})).unwrap()
         };
         assert!(op("add", "queue").input(A, &catalog).is_err());
-        let row = json!({"labels":catalog});
+        let row = Snapshot {
+            task: json!({"labels":catalog}),
+            label_ids: [A, B].map(str::to_owned).into(),
+        };
         let add = op("add", A).input(A, &catalog).unwrap();
         assert_eq!(add, json!({"addedLabelIds":[A]}));
         assert!(matches(&row, &add));
         let remove = op("remove", A).input(A, &catalog).unwrap();
         assert!(!matches(&row, &remove));
-        assert!(matches(&json!({"labels":[catalog[1]]}), &remove));
+        assert!(matches(
+            &Snapshot {
+                task: json!({"labels":[catalog[1]]}),
+                label_ids: [B.to_owned()].into()
+            },
+            &remove
+        ));
         assert!(!matches(&row, &op("set", A).input(A, &catalog).unwrap()));
     }
     #[test]
+    fn a_label_beyond_the_display_page_can_be_added_or_removed_idempotently() {
+        let labels: Vec<_> = (1..=125)
+            .map(|n| uuid::Uuid::from_u128(n).to_string())
+            .collect();
+        let cards: Vec<_> = labels
+            .iter()
+            .take(50)
+            .map(|id| json!({"id": id,"name":"item"}))
+            .collect();
+        let mut row = json!({"assignee":null,"priority":0.0,"estimate":null,"dueDate":null,"labelIds":labels,"labels":{"nodes":cards,"pageInfo":{"hasNextPage":true}}});
+        let result = snapshot(&row).unwrap();
+        assert_eq!(result.task["labels"].as_array().unwrap().len(), 50);
+        assert!(matches(&result, &json!({"addedLabelIds":[labels[124]]})));
+        assert!(!matches(&result, &json!({"removedLabelIds":[labels[124]]})));
+        row["labelIds"] = json!([A]);
+        assert!(snapshot(&row).is_err());
+    }
+    #[test]
     fn truncated_or_missing_snapshot_cannot_confirm_a_clear() {
-        let mut row = json!({"assignee":null,"priority":0,"estimate":null,"dueDate":null,"labels":{"nodes":[],"pageInfo":{"hasNextPage":false}}});
+        let mut row = json!({"assignee":null,"priority":0,"estimate":null,"dueDate":null,"labelIds":[],"labels":{"nodes":[],"pageInfo":{"hasNextPage":false}}});
         assert!(matches(
             &snapshot(&row).unwrap(),
             &json!({"assigneeId":null})
