@@ -50,7 +50,7 @@ sudo apt-get install -y build-essential git pkg-config libwebkit2gtk-4.1-dev \
 
 Rustup의 `rustup target add`는 해당 타깃의 Rust 표준 라이브러리를 설치합니다. 다른 OS로 교차 빌드할 때는 타깃용 C 링커·SDK도 필요합니다. 패키지를 배포할 운영체제에서 네이티브로 빌드하는 경로를 CI에서 제공합니다. [데스크톱 CI](.github/workflows/rust.yml)
 
-백엔드 업그레이드 전 사용 중인 모든 ruca 호스트·세션을 중지하고 프로필을 백업하면 이전 버전으로 복구할 수 있습니다. 채팅 이미지 지원은 SQLite 스키마 v2를 사용하고 SSH 표시 이름·등록 승인과 같은 새 카탈로그 필드는 해당 필드를 지원하는 바이너리에서 읽습니다.
+백엔드 업그레이드 전 사용 중인 모든 ruca 호스트·세션을 중지하고 프로필을 백업하면 이전 버전으로 복구할 수 있습니다. 현재 채팅 SQLite 스키마는 v7입니다. 기존 프로필을 열면 이전 버전에서 순서대로 마이그레이션합니다. 구버전으로 되돌릴 때는 업그레이드 전 프로필 백업을 복원하세요. SSH 표시 이름과 연결 승인은 해당 카탈로그 필드를 지원하는 바이너리에서 읽습니다.
 
 헤드리스 서버에서는 Rust와 C/C++ 빌드 도구로 `cargo headless-release`를 실행합니다. Rust CLI는 원본 플러그인의 ES 모듈 실행에 QuickJS를, Rust 호스트는 원격 Git 조회에 네트워크 전송 기능을 끈 libgit2를 링크합니다. 아카이브를 푼 뒤 `ruca`로 프로젝트를 등록하고 `ruca-host`로 페어링 링크를 발급합니다. Git 작업에는 서버의 Git 실행 파일을 사용합니다. [호스트 구동 방법](crates/orca-host/README.md)
 
