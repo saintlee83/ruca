@@ -10,6 +10,8 @@ pub enum Icon {
     SplitRight,
     SplitDown,
     Plus,
+    Minus,
+    Undo,
     Close,
     ChevronRight,
     ChevronDown,
@@ -107,6 +109,13 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Plus => {
             line(&[(5.0, 12.0), (19.0, 12.0)]);
             line(&[(12.0, 5.0), (12.0, 19.0)]);
+        }
+        Icon::Minus => line(&[(5.0, 12.0), (19.0, 12.0)]),
+        Icon::Undo => {
+            line(&[(9.0, 14.0), (4.0, 9.0), (9.0, 4.0)]);
+            line(&[(4.0, 9.0), (14.5, 9.0)]);
+            arc(14.5, 14.5, 5.5, 5.5, -90.0, 90.0);
+            line(&[(14.5, 20.0), (11.0, 20.0)]);
         }
         Icon::Close => {
             line(&[(18.0, 6.0), (6.0, 18.0)]);

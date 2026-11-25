@@ -5,7 +5,8 @@ use crate::job::Job;
 use crate::pulls::Pulls;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
-use ruca_workspace::{ChangeView, Changes, read_changes};
+use ruca_workspace::index::remote::{Operation, transfer};
+use ruca_workspace::{ChangeView, Changes, Store, commit_staged, read_changes, stage_paths};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -55,6 +56,28 @@ struct Entry {
     path: String,
     /// A regular file that still exists, so the editor can open it.
     openable: bool,
+}
+
+impl Entry {
+    /// The path as Git takes it literally: the new name of a rename, and nothing for a
+    /// path Git had to quote.
+    fn target(&self) -> Option<PathBuf> {
+        let path = self
+            .path
+            .rsplit_once(" -> ")
+            .map_or(&*self.path, |(_, new)| new);
+        (!path.starts_with('"')).then(|| PathBuf::from(path))
+    }
+}
+
+/// A change to the repository asked for from the panel.
+enum Op {
+    Stage(Vec<PathBuf>),
+    Unstage(Vec<PathBuf>),
+    StageAll,
+    Discard(Vec<PathBuf>),
+    Commit,
+    Sync(Operation),
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -138,6 +161,14 @@ pub struct Review {
     parsed: Option<(u64, Status)>,
     diff: Load,
     patch: Option<(u64, DiffView)>,
+    /// The commit message being written.
+    message: String,
+    /// The repository change in flight, and whether it is the commit.
+    op: Option<(Job<String>, bool)>,
+    /// How the last change ended.
+    notice: Option<Result<String, String>>,
+    /// Paths waiting for the user to confirm a discard.
+    discarding: Option<Vec<PathBuf>>,
 }
 
 impl Default for Review {
@@ -149,6 +180,10 @@ impl Default for Review {
             parsed: None,
             diff: Load::default(),
             patch: None,
+            message: String::new(),
+            op: None,
+            notice: None,
+            discarding: None,
         }
     }
 }
@@ -161,8 +196,98 @@ impl Review {
     }
 
     /// The right sidebar panel: branch, pull requests and the changed files.
-    pub fn panel(&mut self, ui: &mut Ui, worktree: &Path) -> Option<Activation> {
+    /// Starts a change to the repository on a worker thread.
+    fn start(&mut self, ctx: &egui::Context, worktree: &Path, store: &Store, op: Op) {
+        let (path, store, message) = (worktree.to_owned(), store.clone(), self.message.clone());
+        let commit = matches!(op, Op::Commit);
+        self.notice = None;
+        let job = Job::start(ctx, move || match op {
+            Op::Stage(paths) => stage_paths(&path, &paths, true).map(|()| String::new()),
+            Op::Unstage(paths) => stage_paths(&path, &paths, false).map(|()| String::new()),
+            Op::StageAll => {
+                ruca_workspace::index::stage_worktree(&path, true).map(|()| String::new())
+            }
+            Op::Discard(paths) => {
+                ruca_workspace::index::local_files::discard(&store, &path, &paths)
+                    .map(|()| String::new())
+            }
+            Op::Commit => commit_staged(&path, &message),
+            Op::Sync(operation) => {
+                let verb = match operation {
+                    Operation::Fetch => "Fetched",
+                    Operation::Pull { .. } => "Pulled",
+                    Operation::Push { .. } => "Pushed",
+                };
+                transfer(&path, operation, None, None).map(|target| match target.branch {
+                    Some(branch) => format!("{verb} {}/{branch}.", target.remote),
+                    None => format!("{verb} {}.", target.remote),
+                })
+            }
+        });
+        self.op = Some((job, commit));
+    }
+
+    /// Asks before changes are thrown away.
+    fn discard_dialog(&mut self, ctx: &egui::Context, worktree: &Path, store: &Store) {
+        let Some(paths) = &self.discarding else {
+            return;
+        };
+        let p = theme::palette(ctx);
+        let mut confirmed = false;
+        let modal = egui::Modal::new("discard-changes".into())
+            .frame(controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.heading("Discard changes?");
+                for path in paths.iter().take(8) {
+                    ui.monospace(path.display().to_string());
+                }
+                if paths.len() > 8 {
+                    ui.label(format!("and {} more", paths.len() - 8));
+                }
+                ui.label(
+                    egui::RichText::new(
+                        "Edits to tracked files are reverted and untracked files are deleted. \
+                         This cannot be undone.",
+                    )
+                    .size(13.0)
+                    .color(p.muted_foreground),
+                );
+                ui.add_space(8.0);
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 28.0),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        confirmed = controls::destructive_button(ui, true, "Discard").clicked();
+                        if controls::ghost_button(ui, true, "Cancel").clicked() {
+                            ui.close();
+                        }
+                    },
+                );
+            });
+        if confirmed && let Some(paths) = self.discarding.take() {
+            self.start(ctx, worktree, store, Op::Discard(paths));
+        } else if modal.should_close() {
+            self.discarding = None;
+        }
+    }
+
+    pub fn panel(&mut self, ui: &mut Ui, worktree: &Path, store: &Store) -> Option<Activation> {
         let p = theme::palette(ui.ctx());
+        if let Some((job, commit)) = &self.op
+            && let Some(result) = job.poll()
+        {
+            // The committed message is done with; a failed one stays to be sent again.
+            if *commit && result.is_ok() {
+                self.message.clear();
+            }
+            self.notice = Some(result.map_err(|e| e.to_string()));
+            self.op = None;
+            self.invalidate();
+        }
+        let working = self.op.is_some();
+        let mut request = None;
         let busy = self.status.busy();
         let refresh = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
             controls::category(ui, "Source control");
@@ -184,6 +309,60 @@ impl Review {
                 _ => None,
             };
         }
+
+        // Committing and syncing sit above the list, where they stay in view.
+        let staged = self
+            .parsed
+            .as_ref()
+            .is_some_and(|(_, status)| !status.staged.is_empty());
+        egui::Frame::new()
+            .inner_margin(Margin {
+                left: 8,
+                right: 8,
+                top: 8,
+                bottom: 0,
+            })
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.message)
+                        .hint_text("Commit message")
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_enabled_ui(!working, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let ready = staged && !self.message.trim().is_empty();
+                        if controls::primary_button(ui, ready, "Commit").clicked() {
+                            request = Some(Op::Commit);
+                        }
+                        if controls::ghost_button(ui, true, "Fetch").clicked() {
+                            request = Some(Op::Sync(Operation::Fetch));
+                        }
+                        // Fast-forward only: a pull that needs a merge is the user's call.
+                        if controls::ghost_button(ui, true, "Pull").clicked() {
+                            request = Some(Op::Sync(Operation::Pull { ff_only: true }));
+                        }
+                        if controls::ghost_button(ui, true, "Push").clicked() {
+                            request = Some(Op::Sync(Operation::Push {
+                                force_with_lease: false,
+                            }));
+                        }
+                        if working {
+                            ui.add(egui::Spinner::new().size(12.0));
+                        }
+                    });
+                });
+                match &self.notice {
+                    Some(Ok(text)) if !text.is_empty() => {
+                        ui.label(egui::RichText::new(text).size(12.0).weak());
+                    }
+                    Some(Err(error)) => {
+                        ui.colored_label(p.destructive, egui::RichText::new(error).size(12.0));
+                    }
+                    _ => {}
+                }
+            });
 
         let fill = RowFill {
             hover: p.hover(p.sidebar),
@@ -301,6 +480,37 @@ impl Review {
                                     .size(11.0)
                                     .weak(),
                             );
+                            let staged_section = view == ChangeView::Staged;
+                            let mut actions = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(Rect::from_min_max(
+                                        pos2(rect.right() - 52.0, rect.top()),
+                                        pos2(rect.right() - 28.0, rect.bottom()),
+                                    ))
+                                    .layout(Layout::right_to_left(Align::Center)),
+                            );
+                            if working {
+                                actions.disable();
+                            }
+                            if staged_section {
+                                if controls::small_icon_button(
+                                    &mut actions,
+                                    Icon::Minus,
+                                    "Unstage all",
+                                )
+                                .clicked()
+                                {
+                                    request = Some(Op::Unstage(vec![".".into()]));
+                                }
+                            } else if controls::small_icon_button(
+                                &mut actions,
+                                Icon::Plus,
+                                "Stage all",
+                            )
+                            .clicked()
+                            {
+                                request = Some(Op::StageAll);
+                            }
                             icons::paint(
                                 ui.painter(),
                                 Rect::from_center_size(
@@ -341,7 +551,57 @@ impl Review {
                                     _ => ("", entry.path.as_str()),
                                 };
                                 let left = rect.left() + 8.0;
-                                let limit = rect.right() - 28.0;
+                                // The row's own actions appear while the pointer is on it.
+                                let hot = ui.rect_contains_pointer(rect);
+                                let limit = rect.right() - if hot { 72.0 } else { 28.0 };
+                                if hot && let Some(target) = entry.target() {
+                                    let mut actions = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(Rect::from_min_max(
+                                                pos2(rect.right() - 70.0, rect.top()),
+                                                pos2(rect.right() - 26.0, rect.bottom()),
+                                            ))
+                                            .layout(Layout::right_to_left(Align::Center)),
+                                    );
+                                    actions.spacing_mut().item_spacing.x = 2.0;
+                                    if working {
+                                        actions.disable();
+                                    }
+                                    let name = &entry.path;
+                                    if staged_section {
+                                        let label = format!("Unstage {name}");
+                                        if controls::small_icon_button(
+                                            &mut actions,
+                                            Icon::Minus,
+                                            &label,
+                                        )
+                                        .clicked()
+                                        {
+                                            request = Some(Op::Unstage(vec![target]));
+                                        }
+                                    } else {
+                                        let label = format!("Stage {name}");
+                                        if controls::small_icon_button(
+                                            &mut actions,
+                                            Icon::Plus,
+                                            &label,
+                                        )
+                                        .clicked()
+                                        {
+                                            request = Some(Op::Stage(vec![target.clone()]));
+                                        }
+                                        let label = format!("Discard {name}");
+                                        if controls::small_icon_button(
+                                            &mut actions,
+                                            Icon::Undo,
+                                            &label,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.discarding = Some(vec![target]);
+                                        }
+                                    }
+                                }
                                 let used = controls::text(
                                     ui,
                                     pos2(left, middle),
@@ -375,6 +635,10 @@ impl Review {
                         }
                     });
             });
+        if let Some(op) = request {
+            self.start(ui.ctx(), worktree, store, op);
+        }
+        self.discard_dialog(ui.ctx(), worktree, store);
         if open_pulls {
             self.github = Some(Pulls::open(worktree, ui.ctx()));
             activation = Some(Activation::Changes);

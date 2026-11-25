@@ -794,6 +794,108 @@ mod tests {
     }
 
     #[test]
+    fn source_control_stages_commits_and_discards() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("kept"), "one\n")?;
+        std::fs::write(repo.join("reverted"), "one\n")?;
+        let git = |args: &[&str]| -> io::Result<String> {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()?;
+            assert!(out.status.success(), "git {args:?}");
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        git(&["init", "-q", "-b", "main"])?;
+        // The commit made from the panel needs an identity of its own.
+        git(&["config", "user.name", "t"])?;
+        git(&["config", "user.email", "t@example.invalid"])?;
+        git(&["add", "."])?;
+        git(&["commit", "-q", "-m", "init"])?;
+        std::fs::write(repo.join("kept"), "two\n")?;
+        std::fs::write(repo.join("reverted"), "two\n")?;
+
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        // Git runs off the UI thread: keep drawing until the panel shows what is asked for.
+        let wait = |harness: &mut egui_kittest::Harness<'_, Desktop>, label: &str| {
+            for _ in 0..200 {
+                harness.run_steps(2);
+                if harness.query_by_label(label).is_some() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("the panel never showed {label:?}");
+        };
+        let hover = |harness: &mut egui_kittest::Harness<'_, Desktop>, row: &str| {
+            let pos = harness.get_by_label(row).rect().center();
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(pos));
+            harness.run_steps(2);
+        };
+
+        wait(&mut harness, "kept");
+        hover(&mut harness, "kept");
+        harness.get_by_label("Stage kept").click();
+        wait(&mut harness, "Staged changes, 1 files, view diff");
+        assert_eq!(git(&["diff", "--cached", "--name-only"])?, "kept\n");
+
+        // Commit takes what is staged and leaves the rest of the work alone.
+        harness
+            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click();
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("Keep the second value".into()));
+        harness.run_steps(2);
+        harness.get_by_label("Commit").click();
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if git(&["log", "-1", "--format=%s"])? == "Keep the second value\n" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            git(&["log", "-1", "--format=%s"])?,
+            "Keep the second value\n"
+        );
+        assert_eq!(std::fs::read_to_string(repo.join("reverted"))?, "two\n");
+
+        // Discard asks first, then puts the committed content back.
+        wait(&mut harness, "Changes, 1 files, view diff");
+        hover(&mut harness, "reverted");
+        harness.get_by_label("Discard reverted").click();
+        harness.run_steps(2);
+        assert_eq!(std::fs::read_to_string(repo.join("reverted"))?, "two\n");
+        harness.get_by_label("Discard").click();
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if std::fs::read_to_string(repo.join("reverted"))? == "one\n" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(repo.join("reverted"))?, "one\n");
+        assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
+    #[test]
     fn a_clean_worktree_is_deleted_and_one_with_changes_is_refused() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let repo = root.path().join("repo");

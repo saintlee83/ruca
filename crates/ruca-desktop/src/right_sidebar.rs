@@ -109,17 +109,19 @@ impl Desktop {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         match self.activity {
                             Activity::Explorer => self.explorer_panel(ui),
-                            Activity::SourceControl => match self.review.panel(ui, &path) {
-                                Some(Activation::Changes) => self
-                                    .benches
-                                    .entry(path.clone())
-                                    .or_default()
-                                    .reveal(Tab::Changes),
-                                Some(Activation::File(file)) => {
-                                    self.next = Some(Navigation::File(file));
+                            Activity::SourceControl => {
+                                match self.review.panel(ui, &path, &self.store) {
+                                    Some(Activation::Changes) => self
+                                        .benches
+                                        .entry(path.clone())
+                                        .or_default()
+                                        .reveal(Tab::Changes),
+                                    Some(Activation::File(file)) => {
+                                        self.next = Some(Navigation::File(file));
+                                    }
+                                    None => {}
                                 }
-                                None => {}
-                            },
+                            }
                         }
                     });
             });
