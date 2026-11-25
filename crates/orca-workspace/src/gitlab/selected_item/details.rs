@@ -227,16 +227,16 @@ impl GitLab {
             out["reviewers"] = json!([]);
             if o.include_review_details {
                 check(deadline)?;
-                out["reviewers"] =
-                    json!(
-                        match self.object(Method::GET, &[key, &num, "reviewers"], None) {
-                            Ok(v) => vals(&v)
-                                .iter()
-                                .filter_map(|u| user(&u["user"]))
-                                .collect::<Vec<_>>(),
-                            Err(_) => vals(&row["reviewers"]).iter().filter_map(user).collect(),
-                        }
-                    );
+                out["reviewers"] = json!(match self
+                    .send(Method::GET, self.url(&[key, &num, "reviewers"]), None)
+                    .and_then(read_json::<Vec<Value>>)
+                {
+                    Ok(v) => v
+                        .iter()
+                        .filter_map(|u| user(&u["user"]))
+                        .collect::<Vec<_>>(),
+                    Err(_) => vals(&row["reviewers"]).iter().filter_map(user).collect(),
+                });
                 check(deadline)?;
                 let a = self
                     .object(Method::GET, &[key, &num, "approvals"], None)
