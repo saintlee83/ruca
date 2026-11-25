@@ -164,4 +164,6 @@ xcrun simctl list devices available
 
 `target/`은 Cargo 빌드 결과와 로컬 패키지 디렉터리입니다. `CARGO_TARGET_DIR`를 설정하면 빌드 캐시와 데스크톱 패키지의 `dist/` 경로가 함께 이동합니다. Rust 프로필 데이터 경로는 `RUCA_HOME`으로 별도 지정합니다. Gradle과 Xcode는 각자 빌드 디렉터리를 관리합니다. 네이티브 CI는 일회성 러너에서 `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`으로 캐시 공간을 줄입니다. [CI 러너 사양](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
+서로 다른 커밋을 `git archive`로 풀어 배포본을 만들 때는 커밋별 `CARGO_TARGET_DIR`를 사용하세요. 여러 스냅샷에 같은 캐시를 쓰면 먼저 풀린 소스의 수정 시각이 다른 커밋의 산출물보다 오래돼 Cargo가 그 산출물을 다시 사용할 수 있습니다. CI의 새 체크아웃과 일반적인 단일 작업 디렉터리 빌드는 위의 기본 명령으로 진행하면 됩니다.
+
 포크의 Git 이력을 오프라인으로 전달하려면 `mkdir -p target/dist` 후 `git bundle create target/dist/ruca-source.bundle main`을 실행합니다. 받은 쪽에서 `git clone -b main ruca-source.bundle ruca`를 실행하면 원본 체크아웃과 독립된 빌드 작업공간이 생깁니다.
