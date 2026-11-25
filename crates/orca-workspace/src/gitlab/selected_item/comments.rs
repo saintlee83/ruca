@@ -4,14 +4,17 @@ mod inline;
 use super::{Binding, GitLab, Method, Resource, Value, invalid, io, json};
 
 pub fn validate_comment(text: &str) -> io::Result<()> {
-    crate::gitlab::body(text, false)?;
+    validate_text(text, false)
+}
+pub(super) fn validate_text(text: &str, empty: bool) -> io::Result<()> {
+    crate::gitlab::body(text, empty)?;
     // A GitLab quick action in the notes endpoint can mutate issues, branches or access.
     if text.split(['\n', '\r']).any(|line| {
         line.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
             .starts_with('/')
     }) {
         return Err(invalid(
-            "The comment permission does not allow GitLab slash commands",
+            "This text field does not allow GitLab slash commands",
         ));
     }
     Ok(())

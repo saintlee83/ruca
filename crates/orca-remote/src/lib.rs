@@ -761,6 +761,12 @@ pub enum RuntimeRequest {
     },
     GitlabListLabels(String),
     GitlabListAssignableUsers(String),
+    GitlabUpdateIssue {
+        repo: String,
+        reference: Option<Value>,
+        number: u64,
+        updates: Value,
+    },
     GitlabUpdateMrState {
         repo: String,
         reference: Option<Value>,
@@ -1348,6 +1354,7 @@ impl RuntimeRequest {
                 | Self::GitlabListLabels(..)
                 | Self::GitlabListAssignableUsers(..)
                 | Self::RepoGithubLogin { .. }
+                | Self::GitlabUpdateIssue { .. }
                 | Self::GitlabUpdateMrState { .. }
                 | Self::GitlabUpdateMrReviewers { .. }
                 | Self::GitlabResolveMrDiscussion { .. }
@@ -2091,6 +2098,17 @@ impl RuntimeRequest {
             Self::GitlabListAssignableUsers(repo) => (
                 "gitlab.listAssignableUsers",
                 Some(serde_json::json!({"repo":repo})),
+            ),
+            Self::GitlabUpdateIssue {
+                repo,
+                reference,
+                number,
+                updates,
+            } => (
+                "gitlab.updateIssue",
+                Some(
+                    serde_json::json!({"repo":repo,"projectRef":reference,"number":number,"updates":updates}),
+                ),
             ),
             Self::GitlabUpdateMrState {
                 repo,

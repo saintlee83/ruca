@@ -239,6 +239,9 @@ enum Issue {
     Edit {
         #[command(flatten)]
         fields: Fields,
+        /// Pin the selected issue, skip already-applied changes and verify the resulting issue.
+        #[arg(long,conflicts_with_all=["assignee","clear_assignees"])]
+        receipt: bool,
         /// Add a username to the current issue assignees (repeatable).
         #[arg(long,conflicts_with_all=["assignee","clear_assignees"])]
         add_assignee: Vec<String>,
@@ -549,13 +552,32 @@ impl Gitlab {
             Action::Job(Job::Retry { id, pipeline }) => ("job", api.retry_job(id, pipeline)?),
             Action::Issue(Issue::Edit {
                 fields,
+                receipt,
                 add_assignee,
                 remove_assignee,
             }) => {
                 let (iid, mut edit) = fields.into_edit()?;
                 edit.add_assignees = add_assignee;
                 edit.remove_assignees = remove_assignee;
-                ("issue", api.edit(issue, &iid, &edit)?)
+                let value = if receipt {
+                    api.owner_update_issue(
+                        &iid,
+                        &orca_workspace::gitlab::selected_item::IssueUpdate {
+                            state: edit
+                                .close
+                                .map(|v| if v { "closed".into() } else { "opened".into() }),
+                            title: edit.title,
+                            body: edit.description,
+                            add_labels: edit.add_labels,
+                            remove_labels: edit.remove_labels,
+                            add_assignees: edit.add_assignees,
+                            remove_assignees: edit.remove_assignees,
+                        },
+                    )?
+                } else {
+                    api.edit(issue, &iid, &edit)?
+                };
+                ("issue", value)
             }
             Action::Mr(Mr::Edit {
                 fields,

@@ -1134,6 +1134,33 @@ enum Action {
         #[arg(long)]
         repo: String,
     },
+    /// Change the title, description, state or labels of an approved GitLab issue.
+    GitlabUpdateIssue {
+        #[arg(long)]
+        repo: String,
+        #[arg(long, requires = "path")]
+        host: Option<String>,
+        #[arg(long, requires = "host")]
+        path: Option<String>,
+        #[arg(long,value_parser=clap::value_parser!(u64).range(1..=9_007_199_254_740_991))]
+        number: u64,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long, conflicts_with = "body_file")]
+        body: Option<String>,
+        #[arg(long)]
+        body_file: Option<PathBuf>,
+        #[arg(long,value_parser=["opened","closed"])]
+        state: Option<String>,
+        #[arg(long)]
+        add_label: Vec<String>,
+        #[arg(long)]
+        remove_label: Vec<String>,
+        #[arg(long)]
+        add_assignee: Vec<String>,
+        #[arg(long)]
+        remove_assignee: Vec<String>,
+    },
     /// Close or reopen a merge request in an approved GitLab project.
     GitlabUpdateMrState {
         #[arg(long)]
@@ -2852,6 +2879,35 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::GitlabListLabels { repo } => RuntimeRequest::GitlabListLabels(repo),
         Action::GitlabListAssignableUsers { repo } => {
             RuntimeRequest::GitlabListAssignableUsers(repo)
+        }
+        Action::GitlabUpdateIssue {
+            repo,
+            host,
+            path,
+            number,
+            title,
+            body,
+            body_file,
+            state,
+            add_label,
+            remove_label,
+            add_assignee,
+            remove_assignee,
+        } => {
+            let body = match body_file {
+                Some(p) => Some(read_edit_text(&p, pairing_stdin, 64 * 1024)?),
+                None => body,
+            };
+            let mut updates = serde_json::json!({"title":title,"body":body,"state":state,"addLabels":add_label,"removeLabels":remove_label,"addAssignees":add_assignee,"removeAssignees":remove_assignee});
+            updates.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+            RuntimeRequest::GitlabUpdateIssue {
+                repo,
+                reference: host
+                    .zip(path)
+                    .map(|(host, path)| serde_json::json!({"host":host,"path":path})),
+                number,
+                updates,
+            }
         }
         Action::GitlabUpdateMrState {
             repo,

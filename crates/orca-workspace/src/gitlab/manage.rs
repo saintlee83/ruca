@@ -24,7 +24,7 @@ fn ids(values: &[u64]) -> io::Result<BTreeSet<u64>> {
     }
     Ok(set)
 }
-fn labels(values: &[String]) -> io::Result<BTreeSet<&str>> {
+pub(super) fn labels(values: &[String]) -> io::Result<BTreeSet<&str>> {
     let set: BTreeSet<_> = values.iter().map(String::as_str).collect();
     if set.len() != values.len()
         || set.len() > 100

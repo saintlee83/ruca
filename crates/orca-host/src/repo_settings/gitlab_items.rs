@@ -77,6 +77,14 @@ struct ProjectRef {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct IssueEdit {
+    repo: String,
+    number: u64,
+    updates: orca_workspace::gitlab::selected_item::IssueUpdate,
+    project_ref: Option<ProjectRef>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct MrStateChange {
     repo: String,
     iid: u64,
@@ -244,6 +252,20 @@ impl Projects {
             |bound, id, guard| bound.add_inline_note(id, q.iid, &q.input.body, at, guard),
             COMMENT_UNCONFIRMED,
         )
+    }
+    pub fn update_issue(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+        let grant = self.projects.select(store, params)?;
+        let q: IssueEdit = serde_json::from_value(params.clone()).map_err(|_| INVALID)?;
+        if q.repo.is_empty()
+            || !(1..=9_007_199_254_740_991).contains(&q.number)
+            || q.updates.validate().is_err()
+        {
+            return Err(INVALID);
+        }
+        self.write(grant,store,q.project_ref.as_ref(),|bound,id,guard| {
+            bound.update_issue(id,q.number,&q.updates,guard)?;
+            Ok(serde_json::json!({"ok":true}))
+        }, "Could not confirm the selected GitLab issue changes. Refresh the issue before retrying.")
     }
     pub fn update_state(
         &self,

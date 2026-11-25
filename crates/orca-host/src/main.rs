@@ -305,6 +305,9 @@ struct Args {
     /// Allow runtime clients to resolve and reopen merge request discussions on this GitLab project.
     #[arg(long, value_name = "PROJECT")]
     resolve_gitlab_discussions: Vec<PathBuf>,
+    /// Allow desktop peers to edit issue fields and apply label changes in this registered GitLab project.
+    #[arg(long, value_name = "PROJECT")]
+    update_gitlab_issues: Vec<PathBuf>,
     /// Allow desktop peers to close or reopen merge requests in this registered project.
     #[arg(long, value_name = "PROJECT")]
     update_gitlab_mr_state: Vec<PathBuf>,
@@ -637,6 +640,7 @@ struct Host {
     gitlab_items: repo_settings::gitlab_items::Projects,
     gitlab_item_details: repo_settings::gitlab_items::Projects,
     gitlab_discussions: repo_settings::gitlab_items::Projects,
+    gitlab_issue_updates: repo_settings::gitlab_items::Projects,
     gitlab_mr_state: repo_settings::gitlab_items::Projects,
     gitlab_reviewers: repo_settings::gitlab_items::Projects,
     gitlab_issue_list: repo_settings::gitlab_items::Projects,
@@ -807,6 +811,7 @@ impl Host {
                 "jira.addIssueComment",
                 self.jira.as_ref().is_some_and(|grant| grant.can_comment()),
             ),
+            ("gitlab.updateIssue", self.gitlab_issue_updates.enabled()),
             ("gitlab.addIssueComment", self.gitlab_issue_notes.enabled()),
             ("gitlab.addMRComment", self.gitlab_mr_notes.enabled()),
             (
@@ -1675,6 +1680,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     return worker
                         .gitlab_inline_notes
                         .inline_comment(&worker.store, &params);
+                }
+                if method == "gitlab.updateIssue" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .gitlab_issue_updates
+                        .update_issue(&worker.store, &params);
                 }
                 if method == "gitlab.updateMRState" {
                     if caller.is_some() {
@@ -2724,6 +2737,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             (&worker.gitlab_mr_notes, "gitlab.addMRComment.v1"),
                             (&worker.gitlab_inline_notes, "gitlab.addMRInlineComment.v1"),
                             (&worker.gitlab_labels, "gitlab.listLabels.v1"),
+                            (&worker.gitlab_issue_updates, "gitlab.updateIssue.v1"),
                             (&worker.gitlab_mr_state, "gitlab.updateMRState.v1"),
                             (&worker.gitlab_reviewers, "gitlab.updateMRReviewers.v1"),
                             (
@@ -3451,6 +3465,13 @@ async fn serve_host(
         4,
     )
     .await?;
+    let gitlab_issue_updates = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.update_gitlab_issues,
+        credentials,
+        1,
+    )
+    .await?;
     let gitlab_mr_state = repo_settings::gitlab_items::Projects::open(
         &store,
         &args.update_gitlab_mr_state,
@@ -3693,6 +3714,7 @@ async fn serve_host(
         gitlab_items,
         gitlab_item_details,
         gitlab_discussions,
+        gitlab_issue_updates,
         gitlab_mr_state,
         gitlab_reviewers,
         gitlab_issue_list,
