@@ -14,6 +14,7 @@ mod pulls;
 mod remote;
 mod review;
 mod right_sidebar;
+mod shortcuts;
 mod sidebar;
 mod split;
 mod status_bar;

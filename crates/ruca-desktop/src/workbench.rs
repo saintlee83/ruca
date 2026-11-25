@@ -4,6 +4,7 @@ use crate::controls;
 use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::navigation::Navigation;
+use crate::shortcuts::{self, Command};
 use crate::split::Action;
 use crate::tabs::Tab;
 use crate::terminal::Terminal;
@@ -559,51 +560,35 @@ impl Desktop {
         self.history.refresh();
     }
 
-    /// Tab and pane shortcuts, with the bindings Orca ships.
+    /// Runs the keyboard command pressed this frame.
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        use egui::{Key, KeyboardShortcut, Modifiers};
         let Some(workspace) = self.workspace.clone() else {
             return;
         };
         if self.form.is_some() {
             return;
         }
-        let (right, down) = if cfg!(target_os = "macos") {
-            (Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT)
-        } else {
-            // Ctrl+D is end-of-input in a shell.
-            (
-                Modifiers::COMMAND | Modifiers::SHIFT,
-                Modifiers::ALT | Modifiers::SHIFT,
-            )
+        let Some(command) = shortcuts::pressed(ctx) else {
+            return;
         };
-        // Shift is ignored by a pattern without it, so the narrower binding is read first.
-        let (down, right, new, close) = ctx.input_mut(|i| {
-            (
-                i.consume_shortcut(&KeyboardShortcut::new(down, Key::D)),
-                i.consume_shortcut(&KeyboardShortcut::new(right, Key::D)),
-                i.consume_key(Modifiers::COMMAND, Key::T),
-                i.consume_key(Modifiers::COMMAND, Key::W),
-            )
-        });
         let tabs = self.benches.entry(workspace.clone()).or_default();
         let front = tabs.front;
         let pane = match tabs.front() {
             Some(Tab::Terminal(split)) => Some(split.focused()),
             _ => None,
         };
-        if new {
-            tabs.show(|t| matches!(t, Tab::NewSession), Tab::NewSession);
-        }
-        if close {
-            match pane {
-                Some(pane) => self.close_pane(&workspace, pane),
-                None => self.close_tab(&workspace, front),
+        match (command, pane) {
+            (Command::NewTerminal, _) => {
+                tabs.show(|t| matches!(t, Tab::NewSession), Tab::NewSession);
             }
-        } else if let Some(pane) = pane
-            && (down || right)
-        {
-            self.start_session(ctx, workspace, vec![], Some((pane, down)));
+            (Command::CloseTab, Some(pane)) => self.close_pane(&workspace, pane),
+            (Command::CloseTab, None) => self.close_tab(&workspace, front),
+            (Command::SplitRight | Command::SplitDown, Some(pane)) => {
+                let down = command == Command::SplitDown;
+                self.start_session(ctx, workspace, vec![], Some((pane, down)));
+            }
+            // Only a terminal pane splits.
+            (Command::SplitRight | Command::SplitDown, None) => {}
         }
     }
 
