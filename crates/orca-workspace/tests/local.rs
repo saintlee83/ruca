@@ -697,7 +697,7 @@ fn managed_removal_keeps_both_sides_of_a_replacement_and_restores_only_the_bound
     )?;
     let count = Cell::new(0);
     let interruption = plan
-        .detach(&store, || {
+        .detach(&store, None, || {
             count.set(count.get() + 1);
             if count.get() == 2 {
                 let status = plan.describe(&store)?;
@@ -725,11 +725,91 @@ fn managed_removal_keeps_both_sides_of_a_replacement_and_restores_only_the_bound
     );
     assert_eq!(store.published_caller_parent(&child.path)?, Some(reference));
     fs::remove_file(child.path.join("original-change"))?;
-    plan.detach(&store, || Ok(()))?;
+    plan.detach(&store, None, || Ok(()))?;
     let status = retained.describe(&store)?;
     assert_eq!(status["catalogStillOwnsInstance"], false);
     assert_eq!(status["retainedGitDirectoryPresent"], true);
     assert!(!child.path.try_exists()? && retained.restore_interrupted(&store).is_err());
     git(&repo, &["show-ref", "--verify", "refs/heads/recoverable"]);
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn removal_lock_recovery_distinguishes_new_git_writers_and_retries_a_changed_head() -> io::Result<()>
+{
+    use cap_std::{ambient_authority, fs::Dir};
+    use orca_workspace::lineage::{Checkout, recovery::Recovery};
+    let temp = tempdir()?;
+    let root = canonical_path(temp.path())?;
+    let repo = root.join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "fixture"]);
+    let store = Store::new(root.join("profile"));
+    let project = store.add(&repo)?;
+    let child = store.create_worktree(&project, "candidate", None)?;
+    let pin = Checkout::read(&project.path, &child.path)?;
+    let instance = store
+        .publish_caller_parent(&project, &child.path, &pin)?
+        .instance_id
+        .parse()
+        .unwrap();
+    let plan = |w: &orca_workspace::Workspace| {
+        Recovery::new(
+            &project,
+            &child.path,
+            "candidate",
+            instance,
+            store.grant_repo_settings(&project)?,
+            w,
+            pin.clone(),
+        )
+    };
+    let first = plan(&child)?;
+    let common = repo.join(".git");
+    let admin = common.join("worktrees/candidate");
+    let refs = Dir::open_ambient_dir(common.join("refs/heads"), ambient_authority())?;
+    let administration = Dir::open_ambient_dir(&admin, ambient_authority())?;
+    let held = first.acquire_git_locks(&store, &refs, &administration)?;
+    assert!(held.owns_names()? && first.restore_interrupted(&store).is_err());
+    let private = common
+        .join("ruca-removed-worktrees")
+        .join(format!(".locks-{instance}"));
+    // Process death may leave a verified lock between its exclusive move and private unlink.
+    fs::rename(admin.join("HEAD.lock"), private.join("released-HEAD"))?;
+    let index = admin.join("index.lock");
+    fs::remove_file(&index)?;
+    fs::write(&index, b"new writer")?;
+    drop(held);
+    first.restore_interrupted(&store)?;
+    assert!(!admin.join("HEAD.lock").try_exists()? && !private.join("released-HEAD").try_exists()?);
+    assert!(!common.join("refs/heads/candidate.lock").try_exists()?);
+    assert_eq!(fs::read(&index)?, b"new writer");
+    assert_eq!(first.describe(&store)?["gitLocks"]["index"], "otherWriter");
+    fs::remove_file(index)?;
+    git(
+        &child.path,
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "owner advances after failed attempt",
+        ],
+    );
+    let current = store
+        .workspaces(&project, false)?
+        .into_iter()
+        .find(|w| w.path == child.path)
+        .unwrap();
+    assert_ne!(current.head, child.head);
+    let second = plan(&current)?;
+    let held = second.acquire_git_locks(&store, &refs, &administration)?;
+    assert!(held.owns_names()?);
+    assert_eq!(
+        Recovery::read(&store, instance)?.describe(&store)?["head"],
+        current.head.unwrap()
+    );
+    drop(held);
     Ok(())
 }

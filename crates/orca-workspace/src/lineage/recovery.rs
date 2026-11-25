@@ -1,8 +1,10 @@
 //! One managed checkout is detached with two exclusive renames. A private record keeps both
 //! locations and physical identities so an interrupted owner can restore without replacing data.
+mod locks;
 use super::*;
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, DirBuilder, DirBuilderExt, OpenOptions, OpenOptionsExt};
+pub use locks::GitLocks;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use uuid::Uuid;
@@ -13,7 +15,7 @@ pub(super) enum Part {
     Admin,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Recovery {
     project: PathBuf,
@@ -49,6 +51,9 @@ fn private_child(parent: &Dir, name: &str, create: bool) -> io::Result<Dir> {
     Ok(dir)
 }
 fn write_record(dir: &Dir, record: &Recovery) -> io::Result<()> {
+    write_record_at(dir, record, false)
+}
+fn write_record_at(dir: &Dir, record: &Recovery, replace: bool) -> io::Result<()> {
     let file = format!(".record-{}", Uuid::new_v4());
     let mut opts = OpenOptions::new();
     opts.write(true)
@@ -60,6 +65,9 @@ fn write_record(dir: &Dir, record: &Recovery) -> io::Result<()> {
         serde_json::to_writer(&mut out, record)?;
         out.flush()?;
         out.sync_all()?;
+        if replace {
+            return dir.rename(&file, dir, "record.json");
+        }
         match rustix::fs::renameat_with(
             dir,
             &file,
@@ -184,11 +192,12 @@ impl Recovery {
             .join("checkout");
         let common = self.project.join(".git");
         let original = common.join("worktrees").join(&self.admin_name);
+        let lock_status = self.git_lock_status(store);
         let admin = common
             .join("ruca-removed-worktrees")
             .join(self.instance.to_string());
         Ok(
-            serde_json::json!({"instanceId":self.instance,"originalCheckout":self.working,"originalGitDirectory":original,"retainedCheckout":saved,"retainedGitDirectory":admin,"branch":self.branch,"head":self.head,"catalogStillOwnsInstance":self.stored(&store.catalog()?),"checkoutPresent":present(&self.working)?,"retainedCheckoutPresent":present(&saved)?,"gitDirectoryPresent":present(&original)?,"retainedGitDirectoryPresent":present(&admin)?}),
+            serde_json::json!({"instanceId":self.instance,"originalCheckout":self.working,"originalGitDirectory":original,"retainedCheckout":saved,"retainedGitDirectory":admin,"branch":self.branch,"head":self.head,"gitLocks":lock_status,"catalogStillOwnsInstance":self.stored(&store.catalog()?),"checkoutPresent":present(&self.working)?,"retainedCheckoutPresent":present(&saved)?,"gitDirectoryPresent":present(&original)?,"retainedGitDirectoryPresent":present(&admin)?}),
         )
     }
     fn locations(&self, store: &Store, create: bool) -> io::Result<(Dir, Dir, Dir, Dir)> {
@@ -202,10 +211,7 @@ impl Recovery {
             ));
         }
         let working = crate::index::scoped::root(self.working.parent().unwrap())?;
-        let common = crate::index::scoped::root(&self.project)?.open_dir_nofollow(".git")?;
-        if !self.checkout.matches_dir(&common, Part::Common)? {
-            return Err(invalid("Git administration identity changed"));
-        }
+        let common = self.common()?;
         let admins = common.open_dir_nofollow("worktrees")?;
         let retired = private_child(&common, "ruca-removed-worktrees", create)?;
         Ok((working, self.folder(store, create)?, admins, retired))
@@ -249,6 +255,7 @@ impl Recovery {
     }
     /// Restore only an interrupted move whose original registration and instance still exist.
     pub fn restore_interrupted(&self, store: &Store) -> io::Result<()> {
+        let _lease = self.lease(store)?;
         store.change_catalog_if(|c| {
             if !self.stored(c) {
                 return Err(invalid(
@@ -256,12 +263,18 @@ impl Recovery {
                 ));
             }
             self.restore(store)?;
+            self.recover_git_locks(store)?;
             Ok(((), false))
         })
     }
     /// Pin Git/PTY guards outside this call. Recheck content through the retained worktree handle
     /// before forgetting metadata. A failed check attempts only no-replace restoration.
-    pub fn detach(&self, store: &Store, verify: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    pub fn detach(
+        &self,
+        store: &Store,
+        locks: Option<&GitLocks>,
+        verify: impl Fn() -> io::Result<()>,
+    ) -> io::Result<()> {
         let p = store.get(&self.project)?;
         store.change_catalog(|catalog| {
             if !self.stored(catalog) {
@@ -295,6 +308,7 @@ impl Recovery {
                 verify()?;
                 self.move_directory(&admins,&self.admin_name,&retired,&id,Part::Admin)?;
                 verify()?;
+                if let Some(locks) = locks { locks.release()?; }
                 Ok(())
             })();
             if let Err(error) = result {

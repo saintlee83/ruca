@@ -4,7 +4,6 @@ use super::{
     Answer, BAD, DENIED, Fault, INVALID,
     branch_create::{BranchWrites, directory},
     branch_switch::{current, guard, pointer, run, view::View},
-    lockfile::GitLock,
 };
 use crate::shares::guard_wsl;
 use anyhow::{Context, Result, ensure};
@@ -179,17 +178,19 @@ impl Grant {
         let head = super::oid(&repo, &self.head)?;
         let full = format!("refs/heads/{}", self.branch);
         let mut ref_parts: Vec<_> = full.split('/').collect();
-        let leaf = ref_parts.pop().ok_or(BAD)?;
-        let ref_dir = directory(&common, &ref_parts, false, &self.writes.protected)?;
-        let reference = GitLock::acquire(&ref_dir, format!("{leaf}.lock"), BUSY)?;
-        let head_lock = GitLock::acquire(&admin, "HEAD.lock".into(), BUSY)?;
-        let index_lock = GitLock::acquire(&admin, "index.lock".into(), BUSY)?;
+        ref_parts.pop().ok_or(BAD)?;
+        let reference = directory(&common, &ref_parts, false, &self.writes.protected)?;
+        let locks = self
+            .recovery
+            .acquire_git_locks(store, &reference, &admin)
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::AlreadyExists | io::ErrorKind::WouldBlock => BUSY,
+                _ => RECOVER,
+            })?;
         let stable = || -> Result<(), Fault> {
             if current(&admin)? != self.branch
                 || pointer(&repo, &common, &full)? != head
-                || ![&reference, &head_lock, &index_lock]
-                    .iter()
-                    .all(|l| l.owns_name().unwrap_or(false))
+                || !locks.owns_names().unwrap_or(false)
             {
                 return Err(BUSY);
             }
@@ -242,7 +243,7 @@ impl Grant {
                 )? {
                     return Err(io::Error::other("Checkout has an active terminal"));
                 }
-                self.recovery.detach(store, || {
+                self.recovery.detach(store, Some(&locks), || {
                     let answer = (|| -> Result<(), Fault> {
                         stable()?;
                         if read_index(&admin, io::sink())?.as_ref() != original_index.as_ref() {
