@@ -122,6 +122,10 @@ async fn selected_issue_is_limited_to_live_registered_roots() -> Result<()> {
             "linear.issueSetState",
             json!({"current":true,"context":{"cwd":repo},"to":"Done"}),
         ),
+        (
+            "linear.issueAddComment",
+            json!({"current":true,"context":{"cwd":repo},"body":"private"}),
+        ),
     ] {
         assert_eq!(
             mobile_peer.call(method, params).await?["error"]["code"],
@@ -181,6 +185,14 @@ async fn selected_issue_is_limited_to_live_registered_roots() -> Result<()> {
     );
     assert_eq!(
         peer.call("linear.issueSetState", json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(
+            "linear.issueAddComment",
+            json!({"current":true,"context":{"cwd":repo},"body":"write without grant"})
+        )
+        .await?["error"]["code"],
         "permission_denied"
     );
     store.update_reference(
