@@ -189,6 +189,16 @@ impl<F: Fn() -> io::Result<()>> Read<'_, F> {
         fragments: &str,
         mut vars: Value,
     ) -> io::Result<Page> {
+        // An omitted search filter is identical to an empty one, and works on GHES schemas
+        // predating the ProjectV2.items(query:) argument. Never broaden a nonempty search.
+        let omit_filter = vars.get("filter").is_some_and(|v| v == "");
+        let mut args = args.to_owned();
+        let mut selection = selection.to_owned();
+        if omit_filter {
+            vars.as_object_mut().unwrap().remove("filter");
+            args = args.replace(",$filter:String!", "");
+            selection = selection.replace(",query:$filter", "");
+        }
         vars["owner"] = json!(self.req.owner);
         vars["number"] = self.req.number.into();
         loop {
@@ -207,10 +217,28 @@ impl<F: Fn() -> io::Result<()>> Read<'_, F> {
             let raw = graph_response(self.base, &document, Some(op), vars.clone(), self.token)?;
             (self.verify)()?;
             if let Some(errors) = raw["errors"].as_array().filter(|a| !a.is_empty()) {
+                if vars.get("filter").is_some()
+                    && errors.iter().all(|e| {
+                        let code = e["extensions"]["code"].as_str();
+                        let message = e["message"].as_str().unwrap_or_default();
+                        matches!(
+                            code,
+                            Some("argumentNotAccepted" | "GRAPHQL_VALIDATION_FAILED")
+                        ) && ((e["extensions"]["argumentName"] == "query"
+                            && e["extensions"]["name"] == "items")
+                            || message
+                                .contains("Unknown argument 'query' on field 'ProjectV2.items'")
+                            || message.contains("Field 'items' doesn't accept argument 'query'"))
+                    })
+                {
+                    return Err(drift(
+                        "This GitHub instance does not support filtering ProjectV2 items",
+                    ));
+                }
                 // Retry only a schema error naming a known field actually selected in this query.
                 let unsupported = errors
                     .iter()
-                    .map(|e| optional_schema_field(e, selection, &self.omit))
+                    .map(|e| optional_schema_field(e, &selection, &self.omit))
                     .collect::<Option<Vec<_>>>();
                 if let Some(fields) = unsupported {
                     self.omit.extend(fields);
@@ -373,6 +401,13 @@ impl<F: Fn() -> io::Result<()>> Read<'_, F> {
         let mut count = None;
         let mut rows = Vec::new();
         let mut bytes = serde_json::to_vec(&view)?.len() + serde_json::to_vec(&project)?.len();
+        if bytes > RESPONSE_BYTES {
+            return Ok(error(
+                "too_large",
+                None,
+                "The selected project configuration exceeds the response limit.",
+            ));
+        }
         loop {
             let p = self.fetch(
                 "RucaTableItems",

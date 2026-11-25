@@ -90,7 +90,13 @@ fn default_view_and_items_follow_cursor_order_with_explicit_empty_filter_and_sco
     assert_eq!(d["rows"][1]["content"]["repository"], Value::Null);
     assert_eq!(d["rows"][1]["fieldValuesByFieldId"], json!({}));
     assert!(calls.iter().all(|r| r.target == "/api/graphql"));
-    assert_eq!(calls[4].payload["variables"]["filter"], "");
+    assert!(calls[4].payload["variables"].get("filter").is_none());
+    assert!(
+        !calls[4].payload["query"]
+            .as_str()
+            .unwrap()
+            .contains("query:$filter")
+    );
     assert!(
         calls[4].payload["query"]
             .as_str()
@@ -174,4 +180,25 @@ fn large_and_changed_item_collections_cannot_return_a_partial_table() {
         )
     });
     assert!(res.is_err());
+}
+
+#[test]
+fn an_older_schema_rejects_a_nonempty_filter_without_reading_unfiltered_items() {
+    let replies=vec![ok(json!({"views":conn(json!([view("TABLE_LAYOUT")]),None)})),ok(json!({"view":view_config("TABLE_LAYOUT",conn(json!([]),None))})),(200,json!({"errors":[{"extensions":{"code":"argumentNotAccepted","name":"items","argumentName":"query"}}]}).to_string())];
+    let (result, calls) = serve(replies, |host| {
+        read_at(
+            &format!("{host}/api/v3/repos/a/b"),
+            Some("qa"),
+            &req(),
+            Some(&id()),
+            &Selector::default(),
+            || Ok(()),
+        )
+    });
+    assert_eq!(
+        failure(result.unwrap_err())["error"]["type"],
+        "schema_drift"
+    );
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[2].payload["variables"]["filter"], "is:open");
 }
