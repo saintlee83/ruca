@@ -2090,7 +2090,7 @@ impl RuntimeRequest {
             } => (
                 "gitlab.updateMRState",
                 Some(
-                    serde_json::json!({"repo":repo,"projectRef":reference,"iid":iid,"state":if *closed {"closed"} else {"opened"}}),
+                    serde_json::json!({"repo":repo,"projectRef":reference,"iid":iid,"state":if closed {"closed"} else {"opened"}}),
                 ),
             ),
             Self::GitlabUpdateMrReviewers {
