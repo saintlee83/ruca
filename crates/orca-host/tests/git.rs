@@ -76,6 +76,73 @@ async fn shared_sha256_git_reads_native_objects_and_checks_worktree_boundaries()
     inspect_actual_repo("sha256").await
 }
 
+#[tokio::test]
+async fn local_branches_map_only_shared_checkouts_in_the_same_repository() -> Result<()> {
+    let tmp = tempdir()?;
+    let home = tmp.path();
+    let profile = home.join("profile");
+    let store = Store::new(profile.clone());
+    let primary = home.join("project");
+    let other = home.join("unrelated");
+    for root in [&primary, &other] {
+        fs::create_dir(root)?;
+        git(root, &["init", "-q", "-b", "main"])?;
+        store.add(root)?;
+    }
+    let project = store.get(&primary)?;
+    let link = profile.join("owner.link");
+    let mobile = profile.join("mobile.link");
+    let start = |roots: &[&Path]| {
+        let mut host = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+        for root in roots {
+            host.arg("--share-git").arg(root);
+        }
+        start_command(&profile, &link, &mobile, host)
+    };
+    let query = || {
+        inspect(
+            Offer::read_file(&link).unwrap(),
+            RuntimeRequest::Git {
+                worktree: primary.to_str().unwrap().into(),
+                operation: Op::Branches,
+            },
+        )
+    };
+    let host = start(&[&primary, &other])?;
+    let unborn = query().await?;
+    assert_eq!(
+        unborn["result"],
+        json!({"current":null,"branches":[],"committedAt":{},"worktreePaths":{"main":project.path}})
+    );
+    drop(host);
+    fs::remove_file(&link)?;
+    fs::remove_file(&mobile)?;
+    git(
+        &primary,
+        &[
+            "-c",
+            "user.name=Owner",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "First",
+        ],
+    )?;
+    let shown = store.create_worktree(&project, "shown", Some(&home.join("shown")))?;
+    store.create_worktree(&project, "private", Some(&home.join("private")))?;
+    let _host = start(&[&primary, &shown.path, &other])?;
+    let occupied = || json!({"main":project.path,"shown":shown.path});
+    assert_eq!(query().await?["result"]["worktreePaths"], occupied());
+    git(&shown.path, &["checkout", "-q", "--detach"])?;
+    assert_eq!(
+        query().await?["result"]["worktreePaths"],
+        json!({"main":project.path})
+    );
+    Ok(())
+}
+
 async fn inspect_actual_repo(format: &str) -> Result<()> {
     let tmp = tempdir()?;
     let profile = tmp.path().join("profile");
@@ -172,6 +239,10 @@ async fn inspect_actual_repo(format: &str) -> Result<()> {
     let listed = read(Op::Branches).await?;
     assert_eq!(listed["result"]["current"], "topic", "{listed}");
     assert_eq!(listed["result"]["branches"], json!(["topic", "main"]));
+    assert_eq!(
+        listed["result"]["worktreePaths"],
+        json!({"topic":active.path})
+    );
     let refs = read(Op::Refs {
         query: Some("REFS/REMOTES".into()),
     })
