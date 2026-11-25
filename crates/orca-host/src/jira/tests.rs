@@ -164,6 +164,7 @@ fn grant(listener: &TcpListener) -> Result<Grant> {
         issues: BTreeMap::from([(KEY.to_owned(), issue)]),
         comments: BTreeMap::new(),
         field_writes: BTreeMap::new(),
+        assignments: BTreeMap::new(),
         client,
         capacity: Arc::new(Semaphore::new(4)),
     })

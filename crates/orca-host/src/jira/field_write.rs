@@ -131,12 +131,84 @@ impl<'a> Changes<'a> {
     }
 }
 
+enum Edit<'a> {
+    Fields(Changes<'a>),
+    Assignee {
+        property: &'static str,
+        user: Option<String>,
+    },
+}
+
+impl Edit<'_> {
+    fn lookup_fields(&self) -> &'static str {
+        match self {
+            Self::Fields(_) => "summary,labels,priority",
+            Self::Assignee { .. } => "assignee",
+        }
+    }
+    fn matches(&self, issue: &Value) -> bool {
+        match self {
+            Self::Fields(c) => c.matches(issue),
+            Self::Assignee { property, user } => {
+                issue["fields"]
+                    .get("assignee")
+                    .is_some_and(|value| match user {
+                        Some(id) => value[*property].as_str() == Some(id),
+                        None => value.is_null(),
+                    })
+            }
+        }
+    }
+    fn request(&self) -> (&'static str, Value) {
+        match self {
+            Self::Fields(c) => ("", c.payload()),
+            Self::Assignee { property, user } => ("assignee", json!({(*property):user})),
+        }
+    }
+}
+
 impl Grant {
+    async fn apply_edit(
+        &self,
+        key: &str,
+        target: &super::comment::Destination,
+        edit: Edit<'_>,
+        deadline: Instant,
+    ) -> Result<bool, Fault> {
+        let read = || self.write_target(target, key, edit.lookup_fields(), deadline);
+        let before = read().await?;
+        if edit.matches(&before) {
+            return Ok(true);
+        }
+        let mut put = target.request.try_clone().ok_or(UNAVAILABLE)?;
+        let (subresource, payload) = edit.request();
+        pin_resource(&mut put, &before, subresource)?;
+        *put.method_mut() = Method::PUT;
+        put.headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        *put.body_mut() = Some(serde_json::to_vec(&payload).map_err(|_| INVALID)?.into());
+        self.current_write_payload(None).await?;
+        if Instant::now() >= deadline {
+            return Err(UNAVAILABLE);
+        }
+        // A lost PUT response may follow a committed change. Confirm the requested state once.
+        drop(self.client.execute(put).await);
+        Ok(self
+            .write_target(
+                target,
+                key,
+                edit.lookup_fields(),
+                Instant::now() + Duration::from_secs(55),
+            )
+            .await
+            .is_ok_and(|issue| edit.matches(&issue)))
+    }
+
     pub(crate) async fn write_fields(&self, params: Value) -> Result<Value, Fault> {
-        if self.field_writes.is_empty() {
+        if self.field_writes.is_empty() && self.assignments.is_empty() {
             return Err(DENIED);
         }
-        let p: Request = serde_json::from_value(params).map_err(|_| INVALID)?;
+        let mut p: Request = serde_json::from_value(params).map_err(|_| INVALID)?;
         if p.site_id
             .as_deref()
             .is_some_and(|s| s != self.site && Some(s) != self.cloud.as_deref())
@@ -144,52 +216,80 @@ impl Grant {
             return Err(DENIED);
         }
         let key = p.key.trim().to_ascii_uppercase();
-        let dest = self.field_writes.get(&key).ok_or(DENIED)?;
-        let change = Changes::parse(&p.updates)?;
-        let _permit = self.capacity.try_acquire().map_err(|_| BUSY)?;
-        let deadline = Instant::now() + Duration::from_secs(55);
-        let read = || self.write_target(dest, &key, "summary,labels,priority", deadline);
-        let before = read().await?;
-        if change.matches(&before) {
-            return Ok(json!({"ok":true}));
+        let input = p.updates.as_object_mut().ok_or(INVALID)?;
+        let assignment = input.remove("assigneeAccountId");
+        let has_fields = !input.is_empty();
+        if !has_fields && assignment.is_none() {
+            return Err(INVALID);
         }
-        let mut put = dest.request.try_clone().ok_or(UNAVAILABLE)?;
-        pin_resource(&mut put, &before, "")?;
-        *put.method_mut() = Method::PUT;
-        put.headers_mut()
-            .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        *put.body_mut() = Some(
-            serde_json::to_vec(&change.payload())
-                .map_err(|_| INVALID)?
-                .into(),
-        );
-        self.current_write_payload(None).await?;
-        if Instant::now() >= deadline {
-            return Err(UNAVAILABLE);
+        let mut edits = Vec::with_capacity(2);
+        if has_fields {
+            let dest = self.field_writes.get(&key).ok_or(DENIED)?;
+            edits.push((dest, Edit::Fields(Changes::parse(&p.updates)?)));
         }
-        // A lost response can follow a successful write. Read back the pinned issue once.
-        drop(self.client.execute(put).await);
-        let confirmed = self
-            .write_target(
-                dest,
-                &key,
-                "summary,labels,priority",
-                Instant::now() + Duration::from_secs(55),
-            )
-            .await;
-        Ok(
-            if confirmed.as_ref().is_ok_and(|after| change.matches(after)) {
-                json!({"ok":true})
+        if let Some(value) = assignment {
+            let dest = self.assignments.get(&key).ok_or(DENIED)?;
+            if edits
+                .first()
+                .is_some_and(|(first, _)| !dest.same_identity(first))
+            {
+                return Err(DENIED);
+            }
+            let user = if value.is_null() {
+                None
             } else {
-                json!({"ok":false,"error":"Could not confirm the Jira fields. Check the issue before retrying."})
-            },
-        )
+                Some(
+                    super::connection::account_id(value.as_str().ok_or(INVALID)?)
+                        .map_err(|_| INVALID)?,
+                )
+            };
+            let property = if self.is_server() {
+                "name"
+            } else {
+                "accountId"
+            };
+            edits.push((dest, Edit::Assignee { property, user }));
+        }
+        let _permit = self.capacity.try_acquire().map_err(|_| BUSY)?;
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let mut completed = false;
+        for (dest, edit) in edits {
+            match self.apply_edit(&key, dest, edit, deadline).await {
+                Ok(true) => completed = true,
+                Err(e) if !completed => return Err(e),
+                _ => {
+                    return Ok(
+                        json!({"ok":false,"error":"Could not confirm all requested Jira changes. Check the issue before retrying."}),
+                    );
+                }
+            }
+        }
+        Ok(json!({"ok":true}))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cloud_and_data_center_use_their_own_assignee_identity() {
+        for property in ["accountId", "name"] {
+            let who = Edit::Assignee {
+                property,
+                user: Some("selected".into()),
+            };
+            assert_eq!(who.request(), ("assignee", json!({(property):"selected"})));
+            assert!(who.matches(&json!({"fields":{"assignee":{(property):"selected"}}})));
+            assert!(!who.matches(&json!({"fields":{"assignee":{"displayName":"selected"}}})));
+            let clear = Edit::Assignee {
+                property,
+                user: None,
+            };
+            assert_eq!(clear.request(), ("assignee", json!({(property):null})));
+            assert!(clear.matches(&json!({"fields":{"assignee":null}})));
+            assert!(!clear.matches(&json!({"fields":{}})));
+        }
+    }
     #[test]
     fn partial_labels_preserve_concurrent_edits_and_priority_clear_requires_evidence() {
         let input =

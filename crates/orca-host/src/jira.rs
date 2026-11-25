@@ -35,6 +35,7 @@ pub(super) struct Grant {
     issues: BTreeMap<String, Request>,
     comments: BTreeMap<String, comment::Destination>,
     field_writes: BTreeMap<String, comment::Destination>,
+    assignments: BTreeMap<String, comment::Destination>,
     client: Client,
     capacity: Arc<Semaphore>,
     reads: SiteReads,
@@ -65,6 +66,7 @@ impl Grant {
             .timeout(Duration::from_secs(30))
             .build()?;
         let site_request = api.paired_site_request(&client)?;
+        let assignments = comment::destinations(&api, &client, &reads.assign_jira_issue)?;
         let field_writes = comment::destinations(&api, &client, &reads.edit_jira_fields)?;
         let comments = comment::destinations(&api, &client, &reads.allow_jira_comment)?;
         let mut issues = BTreeMap::new();
@@ -82,6 +84,7 @@ impl Grant {
             issues,
             comments,
             field_writes,
+            assignments,
             reads,
             site_request,
             viewer: Default::default(),

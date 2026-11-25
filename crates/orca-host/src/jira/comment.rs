@@ -19,6 +19,12 @@ pub(super) struct Destination {
     pub(super) request: Request,
 }
 
+impl Destination {
+    pub(super) fn same_identity(&self, other: &Self) -> bool {
+        self.viewer == other.viewer && self.issue == other.issue
+    }
+}
+
 pub(super) fn destinations(
     api: &Jira,
     client: &Client,
