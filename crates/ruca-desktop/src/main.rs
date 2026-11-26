@@ -1010,8 +1010,10 @@ impl Desktop {
         self.jump_palette(ctx);
         self.quick_open(ctx);
         self.finish_navigation(ctx);
-        // At most once a second: a sidebar drag changes the state on every frame.
-        if self.saved_at.elapsed() >= std::time::Duration::from_secs(1) {
+        // At most once a second: a sidebar drag changes the state on every frame. A window
+        // about to close has no later frame to save in.
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        if closing || self.saved_at.elapsed() >= std::time::Duration::from_secs(1) {
             self.saved_at = std::time::Instant::now();
             self.save_state(ctx);
         }
@@ -1411,6 +1413,31 @@ mod tests {
         let saved = harness.state().snapshot(&harness.ctx);
         let strip = &saved.workspaces[repo.canonicalize()?.to_str().unwrap()];
         assert!(strip.tabs.contains(&state::SavedTab::Issues));
+        Ok(())
+    }
+
+    #[test]
+    fn a_closing_window_saves_what_changed_in_its_last_second() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let workspace = harness.state().workspace.clone().unwrap();
+        let saved = |root: &Path| std::fs::read_to_string(root.join("state/desktop.json"));
+        harness
+            .state_mut()
+            .benches
+            .get_mut(&workspace)
+            .unwrap()
+            .reveal(Tab::Settings);
+        // The once-a-second save has just run, so it is not the one that writes this.
+        harness.state_mut().saved_at = std::time::Instant::now();
+        let viewport = harness
+            .input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default();
+        viewport.events.push(egui::ViewportEvent::Close);
+        harness.run_steps(1);
+        assert!(saved(root.path())?.contains("Settings"));
         Ok(())
     }
 
