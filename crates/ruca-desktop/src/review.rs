@@ -510,8 +510,11 @@ impl Review {
                                         return;
                                     }
                                 };
+                                // A menu sizes itself from the frame before, so the list says
+                                // how tall it may get before it scrolls.
                                 egui::ScrollArea::vertical()
                                     .max_height(280.0)
+                                    .min_scrolled_height(280.0)
                                     .show(ui, |ui| {
                                         for branch in branches {
                                             let free =
