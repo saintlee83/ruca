@@ -6,6 +6,7 @@ use crate::pulls::Pulls;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
 use ruca_workspace::index::remote::{Operation, transfer};
+use ruca_workspace::index::{BranchAction, GitInspect, change_branch, inspect_git};
 use ruca_workspace::{ChangeView, Changes, Store, commit_staged, read_changes, stage_paths};
 use std::{
     io,
@@ -78,6 +79,39 @@ enum Op {
     Discard(Vec<PathBuf>),
     Commit,
     Sync(Operation),
+    Switch(String),
+    /// Starts a branch at the checked-out commit and switches to it.
+    CreateBranch(String),
+}
+
+/// What the panel does once a change to the repository has worked.
+enum After {
+    Nothing,
+    ClearMessage,
+    Branch(String),
+}
+
+#[derive(Debug, PartialEq)]
+struct Branch {
+    name: String,
+    current: bool,
+    /// Checked out in another worktree, where Git refuses a second checkout.
+    elsewhere: bool,
+}
+
+/// Reads `git branch --list --verbose`. A detached HEAD is not a branch.
+fn parse_branches(text: &str) -> Vec<Branch> {
+    text.lines()
+        .filter_map(|line| {
+            let (mark, rest) = (line.get(..1)?, line.get(2..)?);
+            let name = rest.split_whitespace().next()?;
+            (!name.starts_with('(')).then(|| Branch {
+                name: name.to_owned(),
+                current: mark == "*",
+                elsewhere: mark == "+",
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -145,6 +179,8 @@ fn code_color(p: &Palette, code: char) -> Color32 {
 pub enum Activation {
     Changes,
     File(PathBuf),
+    /// The checkout moved to this branch.
+    Branch(String),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -163,12 +199,16 @@ pub struct Review {
     patch: Option<(u64, DiffView)>,
     /// The commit message being written.
     message: String,
-    /// The repository change in flight, and whether it is the commit.
-    op: Option<(Job<String>, bool)>,
+    /// The repository change in flight.
+    op: Option<(Job<String>, After)>,
     /// How the last change ended.
     notice: Option<Result<String, String>>,
     /// Paths waiting for the user to confirm a discard.
     discarding: Option<Vec<PathBuf>>,
+    /// The local branches, read when the branch menu opens.
+    branches: Option<Job<Changes>>,
+    branch_list: Result<Vec<Branch>, String>,
+    new_branch: String,
 }
 
 impl Default for Review {
@@ -184,6 +224,9 @@ impl Default for Review {
             op: None,
             notice: None,
             discarding: None,
+            branches: None,
+            branch_list: Ok(vec![]),
+            new_branch: String::new(),
         }
     }
 }
@@ -199,7 +242,11 @@ impl Review {
     /// Starts a change to the repository on a worker thread.
     fn start(&mut self, ctx: &egui::Context, worktree: &Path, store: &Store, op: Op) {
         let (path, store, message) = (worktree.to_owned(), store.clone(), self.message.clone());
-        let commit = matches!(op, Op::Commit);
+        let after = match &op {
+            Op::Commit => After::ClearMessage,
+            Op::Switch(name) | Op::CreateBranch(name) => After::Branch(name.clone()),
+            _ => After::Nothing,
+        };
         self.notice = None;
         let job = Job::start(ctx, move || match op {
             Op::Stage(paths) => stage_paths(&path, &paths, true).map(|()| String::new()),
@@ -223,8 +270,22 @@ impl Review {
                     None => format!("{verb} {}.", target.remote),
                 })
             }
+            Op::Switch(name) => change_branch(&path, BranchAction::Switch { name: &name })
+                .map(|_| format!("Switched to {name}.")),
+            Op::CreateBranch(name) => {
+                let head = GitInspect::History {
+                    limit: 1,
+                    skip: 0,
+                    path: None,
+                };
+                let log = inspect_git(&path, head)?;
+                let start = log.text.split(' ').next().unwrap_or_default();
+                change_branch(&path, BranchAction::Create { name: &name, start })?;
+                change_branch(&path, BranchAction::Switch { name: &name })?;
+                Ok(format!("Created {name}."))
+            }
         });
-        self.op = Some((job, commit));
+        self.op = Some((job, after));
     }
 
     /// Asks before changes are thrown away.
@@ -275,12 +336,18 @@ impl Review {
 
     pub fn panel(&mut self, ui: &mut Ui, worktree: &Path, store: &Store) -> Option<Activation> {
         let p = theme::palette(ui.ctx());
-        if let Some((job, commit)) = &self.op
+        let mut switched = None;
+        if let Some((job, after)) = &self.op
             && let Some(result) = job.poll()
         {
-            // The committed message is done with; a failed one stays to be sent again.
-            if *commit && result.is_ok() {
-                self.message.clear();
+            match (after, &result) {
+                // The committed message is done with; a failed one stays to be sent again.
+                (After::ClearMessage, Ok(_)) => self.message.clear(),
+                (After::Branch(name), Ok(_)) => {
+                    self.new_branch.clear();
+                    switched = Some(Activation::Branch(name.clone()));
+                }
+                _ => {}
             }
             self.notice = Some(result.map_err(|e| e.to_string()));
             self.op = None;
@@ -401,10 +468,68 @@ impl Review {
                             }
                         };
 
-                        let (rect, _) = ui.allocate_exact_size(
-                            vec2(ui.available_width(), 26.0),
-                            egui::Sense::hover(),
-                        );
+                        let label = format!("Branch {}", status.branch);
+                        let (rect, branch_row) = controls::row(ui, 26.0, false, true, fill, &label);
+                        if branch_row.clicked() {
+                            let path = worktree.to_owned();
+                            self.branches = Some(Job::start(ui.ctx(), move || {
+                                inspect_git(&path, GitInspect::Branches)
+                            }));
+                        }
+                        // The menu holds a text field, so a click inside must not close it.
+                        egui::Popup::menu(&branch_row)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .show(|ui| {
+                                ui.set_min_width(240.0);
+                                if let Some(job) = &self.branches
+                                    && let Some(result) = job.poll()
+                                {
+                                    self.branch_list = result
+                                        .map(|data| parse_branches(&data.text))
+                                        .map_err(|e| e.to_string());
+                                    self.branches = None;
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.new_branch)
+                                            .hint_text("New branch")
+                                            .desired_width(150.0),
+                                    );
+                                    let name = self.new_branch.trim();
+                                    let ready = !working && !name.is_empty();
+                                    if controls::ghost_button(ui, ready, "Create").clicked() {
+                                        request = Some(Op::CreateBranch(name.to_owned()));
+                                        ui.close();
+                                    }
+                                });
+                                ui.separator();
+                                let branches = match &self.branch_list {
+                                    Ok(branches) => branches,
+                                    Err(error) => {
+                                        ui.colored_label(p.destructive, error);
+                                        return;
+                                    }
+                                };
+                                egui::ScrollArea::vertical()
+                                    .max_height(280.0)
+                                    .show(ui, |ui| {
+                                        for branch in branches {
+                                            let free =
+                                                !working && !branch.current && !branch.elsewhere;
+                                            let button = egui::Button::new(&branch.name)
+                                                .selected(branch.current);
+                                            let chosen = ui.add_enabled(free, button);
+                                            if branch.elsewhere {
+                                                chosen.on_disabled_hover_text(
+                                                    "Checked out in another worktree",
+                                                );
+                                            } else if chosen.clicked() {
+                                                request = Some(Op::Switch(branch.name.clone()));
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                            });
                         let mut x = rect.left() + 8.0;
                         icons::paint(
                             ui.painter(),
@@ -648,7 +773,8 @@ impl Review {
             self.view = view;
             activation = Some(Activation::Changes);
         }
-        activation
+        // The moved checkout is reported even when a click landed in the same frame.
+        switched.or(activation)
     }
 
     /// The workbench tab: one diff at a time, or the pull requests of the origin.
@@ -808,6 +934,31 @@ mod tests {
         assert_eq!(
             parse_status("## No commits yet on main\n").branch,
             "No commits yet on main"
+        );
+    }
+
+    #[test]
+    fn the_branch_list_marks_the_current_branch_and_skips_a_detached_head() {
+        let branches = parse_branches(
+            &[
+                "* (HEAD detached at 1a2b3c4) 1a2b3c4d5e6f init",
+                "  feature/x 1a2b3c4d5e6f [ahead 1] work",
+                "* main      1a2b3c4d5e6f init",
+                "+ other     1a2b3c4d5e6f (/tmp/other) init",
+            ]
+            .join("\n"),
+        );
+        let seen: Vec<_> = branches
+            .iter()
+            .map(|b| (b.name.as_str(), b.current, b.elsewhere))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("feature/x", false, false),
+                ("main", true, false),
+                ("other", false, true),
+            ]
         );
     }
 }

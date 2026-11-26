@@ -793,6 +793,83 @@ mod tests {
         Ok(harness)
     }
 
+    /// Git runs off the UI thread: keeps drawing until the window shows `label`.
+    fn wait_for(harness: &mut egui_kittest::Harness<'_, Desktop>, label: &str) {
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if harness.query_by_label(label).is_some() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the window never showed {label:?}");
+    }
+
+    /// Runs Git in `repo` with an identity for commits and returns what it printed.
+    fn git(repo: &Path, args: &[&str]) -> io::Result<String> {
+        let out = std::process::Command::new("git")
+            .current_dir(repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .output()?;
+        assert!(out.status.success(), "git {args:?}");
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    #[test]
+    fn the_branch_menu_switches_and_creates_a_branch() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("readme"), "hi")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        git(&repo, &["branch", "feature"])?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+
+        wait_for(&mut harness, "Branch main");
+        harness.get_by_label("Branch main").click();
+        wait_for(&mut harness, "feature");
+        harness.get_by_label("feature").click();
+        wait_for(&mut harness, "Branch feature");
+        assert_eq!(git(&repo, &["branch", "--show-current"])?, "feature\n");
+        // The status bar reads the branch from the workspace.
+        let shown = harness.state().workspaces[0].branch.clone();
+        assert_eq!(shown.as_deref(), Some("feature"));
+
+        // A new branch starts at the checked-out commit and is switched to.
+        harness.get_by_label("Branch feature").click();
+        harness.run_steps(2);
+        harness
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .find(|node| node.rect().left() > 900.0)
+            .unwrap()
+            .click();
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("topic/new".into()));
+        harness.run_steps(2);
+        harness.get_by_label("Create").click();
+        wait_for(&mut harness, "Branch topic/new");
+        assert_eq!(git(&repo, &["branch", "--show-current"])?, "topic/new\n");
+        assert_eq!(
+            git(&repo, &["rev-parse", "topic/new"])?,
+            git(&repo, &["rev-parse", "main"])?
+        );
+        assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
     #[test]
     fn source_control_stages_commits_and_discards() -> io::Result<()> {
         let root = tempfile::tempdir()?;
@@ -826,17 +903,6 @@ mod tests {
             .with_size(egui::vec2(1280.0, 800.0))
             .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
         configure_style(&harness.ctx);
-        // Git runs off the UI thread: keep drawing until the panel shows what is asked for.
-        let wait = |harness: &mut egui_kittest::Harness<'_, Desktop>, label: &str| {
-            for _ in 0..200 {
-                harness.run_steps(2);
-                if harness.query_by_label(label).is_some() {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            panic!("the panel never showed {label:?}");
-        };
         let hover = |harness: &mut egui_kittest::Harness<'_, Desktop>, row: &str| {
             let pos = harness.get_by_label(row).rect().center();
             harness
@@ -846,10 +912,10 @@ mod tests {
             harness.run_steps(2);
         };
 
-        wait(&mut harness, "kept");
+        wait_for(&mut harness, "kept");
         hover(&mut harness, "kept");
         harness.get_by_label("Stage kept").click();
-        wait(&mut harness, "Staged changes, 1 files, view diff");
+        wait_for(&mut harness, "Staged changes, 1 files, view diff");
         assert_eq!(git(&["diff", "--cached", "--name-only"])?, "kept\n");
 
         // Commit takes what is staged and leaves the rest of the work alone.
@@ -877,7 +943,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(repo.join("reverted"))?, "two\n");
 
         // Discard asks first, then puts the committed content back.
-        wait(&mut harness, "Changes, 1 files, view diff");
+        wait_for(&mut harness, "Changes, 1 files, view diff");
         hover(&mut harness, "reverted");
         harness.get_by_label("Discard reverted").click();
         harness.run_steps(2);

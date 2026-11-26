@@ -86,8 +86,16 @@ impl Explorer {
         Ok(())
     }
 
-    /// Reads every open folder again. A folder that is gone closes.
+    /// Reads every open folder again. A folder that is gone closes. A document without
+    /// edits follows the disk; one whose file is gone stays as it was.
     pub fn refresh(&mut self) -> io::Result<()> {
+        for doc in &mut self.documents {
+            if !doc.dirty()
+                && let Ok(fresh) = Document::open(&self.root, doc.path.clone())
+            {
+                *doc = fresh;
+            }
+        }
         let open: Vec<PathBuf> = self.folders.keys().cloned().collect();
         for directory in open {
             match self.read(&directory) {
@@ -242,7 +250,14 @@ mod tests {
         assert_eq!(fs::read_to_string(root.path().join("sub/two"))?, "second");
         // A new file shows after a refresh, and closing a folder closes what is inside it.
         fs::create_dir(root.path().join("sub/deep"))?;
+        e.preview("one".into())?;
+        fs::write(root.path().join("one"), "changed on disk")?;
+        fs::write(root.path().join("sub/two"), "changed on disk")?;
         e.refresh()?;
+        // The saved document follows the disk; the one with edits keeps them.
+        let texts: Vec<&str> = e.documents.iter().map(|d| d.text.as_str()).collect();
+        assert_eq!(texts, ["second?", "changed on disk"]);
+        e.close_active();
         e.toggle("sub/deep".into())?;
         assert_eq!(e.rows().len(), 4);
         e.toggle("sub".into())?;

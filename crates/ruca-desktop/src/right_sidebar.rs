@@ -119,6 +119,20 @@ impl Desktop {
                                     Some(Activation::File(file)) => {
                                         self.next = Some(Navigation::File(file));
                                     }
+                                    Some(Activation::Branch(branch)) => {
+                                        // The cards, the status bar and the tree follow the checkout.
+                                        if let Some(workspace) =
+                                            self.workspaces.iter_mut().find(|w| w.path == path)
+                                        {
+                                            workspace.branch = Some(branch);
+                                        }
+                                        self.listings_stale = true;
+                                        if let Some(explorer) = &mut self.explorer
+                                            && let Err(e) = explorer.refresh()
+                                        {
+                                            self.error = Some(e.to_string());
+                                        }
+                                    }
                                     None => {}
                                 }
                             }
