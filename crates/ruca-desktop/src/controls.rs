@@ -321,6 +321,85 @@ pub fn dialog_frame(ctx: &egui::Context) -> Frame {
 }
 
 /// A muted line for a pane with nothing to list yet.
+/// A modal with one text field over a short list. The arrow keys move through the rows and
+/// Enter takes the marked one. `rows` gives each row's title and detail for the text as
+/// typed. Returns the row chosen and whether the palette was dismissed.
+pub fn palette(
+    ctx: &egui::Context,
+    id: &str,
+    hint: &str,
+    empty: &str,
+    query: &mut String,
+    rows: impl FnOnce(&str) -> Vec<(String, String)>,
+) -> (Option<usize>, bool) {
+    let p = theme::palette(ctx);
+    let id = egui::Id::new(id);
+    let mut chosen = None;
+    let modal = egui::Modal::new(id)
+        .frame(dialog_frame(ctx).inner_margin(12))
+        .show(ctx, |ui| {
+            ui.set_width(520.0);
+            let field = ui.add(
+                egui::TextEdit::singleline(query)
+                    .hint_text(hint)
+                    .desired_width(f32::INFINITY),
+            );
+            if ui.memory(|m| m.focused().is_none()) {
+                field.request_focus();
+            }
+            let rows = rows(query);
+            // The marked row is kept between frames and starts over when the text changes.
+            let step = ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) as usize
+                    + (rows.len().saturating_sub(1))
+                        * i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) as usize
+            });
+            let marked = ui.data_mut(|data| {
+                let marked = data.get_temp_mut_or_default::<usize>(id);
+                *marked = if field.changed() || rows.is_empty() {
+                    0
+                } else {
+                    (*marked + step) % rows.len()
+                };
+                *marked
+            });
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let fill = RowFill {
+                hover: p.hover(p.popover),
+                current: p.accent,
+            };
+            ui.add_space(4.0);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for (index, (title, detail)) in rows.iter().enumerate() {
+                let (rect, response) = row(ui, 30.0, index == marked, true, fill, title);
+                let middle = rect.center().y;
+                let used = text(
+                    ui,
+                    egui::pos2(rect.left() + 10.0, middle),
+                    rect.width() * 0.6,
+                    title,
+                    theme::sans(13.5),
+                    p.foreground,
+                );
+                text(
+                    ui,
+                    egui::pos2(rect.left() + 22.0 + used, middle),
+                    rect.width() - used - 32.0,
+                    detail,
+                    theme::sans(12.0),
+                    p.muted_foreground,
+                );
+                if response.clicked() || (enter && index == marked) {
+                    chosen = Some(index);
+                }
+            }
+            if rows.is_empty() {
+                empty_state(ui, empty);
+            }
+        });
+    (chosen, modal.should_close())
+}
+
 pub fn empty_state(ui: &mut Ui, message: &str) {
     ui.add_space(24.0);
     ui.vertical_centered(|ui| {

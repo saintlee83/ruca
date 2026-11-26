@@ -29,6 +29,7 @@ eframe = { version = "0.32.3", default-features = false, features = ["accesskit"
 rfd = "0.15"
 egui_extras = { version = "0.32", default-features = false, features = ["syntect"] }
 trash = "5"
+ignore = "0.4"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

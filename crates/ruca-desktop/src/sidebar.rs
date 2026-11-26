@@ -774,21 +774,15 @@ impl Desktop {
         let Some(query) = &mut self.palette else {
             return;
         };
-        let p = theme::palette(ctx);
-        let mut chosen = None;
-        let modal = egui::Modal::new("jump-palette".into())
-            .frame(controls::dialog_frame(ctx).inner_margin(12))
-            .show(ctx, |ui| {
-                ui.set_width(520.0);
-                let field = ui.add(
-                    egui::TextEdit::singleline(query)
-                        .hint_text("Jump to a workspace")
-                        .desired_width(f32::INFINITY),
-                );
-                if ui.memory(|m| m.focused().is_none()) {
-                    field.request_focus();
-                }
-                let git = |project: &Project| project.kind == ProjectKind::Git;
+        let git = |project: &Project| project.kind == ProjectKind::Git;
+        let mut found: Vec<(&Project, &Workspace)> = vec![];
+        let (chosen, closed) = controls::palette(
+            ctx,
+            "jump-palette",
+            "Jump to a workspace",
+            "No workspace matches.",
+            query,
+            |query| {
                 // Every project's worktrees: the open project's are live, the rest as last read.
                 let entries: Vec<(&Project, &Workspace, Card)> = self
                     .projects
@@ -808,48 +802,23 @@ impl Desktop {
                     .filter(|(project, _, card)| matches(query, project, card))
                     .take(12)
                     .collect();
-                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let fill = RowFill {
-                    hover: p.hover(p.popover),
-                    current: p.accent,
-                };
-                ui.add_space(4.0);
-                ui.spacing_mut().item_spacing.y = 1.0;
-                for (index, (project, w, card)) in entries.iter().enumerate() {
-                    // Enter takes the first match, so it is marked as the current row.
-                    let (rect, response) =
-                        controls::row(ui, 30.0, index == 0, true, fill, card.title);
-                    let middle = rect.center().y;
-                    let used = controls::text(
-                        ui,
-                        pos2(rect.left() + 10.0, middle),
-                        rect.width() * 0.6,
-                        card.title,
-                        theme::sans(13.5),
-                        p.foreground,
-                    );
-                    controls::text(
-                        ui,
-                        pos2(rect.left() + 22.0 + used, middle),
-                        rect.width() - used - 32.0,
-                        &project.name,
-                        theme::sans(12.0),
-                        p.muted_foreground,
-                    );
-                    if response.clicked() || (enter && index == 0) {
-                        chosen = Some(((*project).clone(), w.path.clone()));
-                    }
-                }
-                if entries.is_empty() {
-                    controls::empty_state(ui, "No workspace matches.");
-                }
-            });
+                found = entries
+                    .iter()
+                    .map(|(project, w, _)| (*project, *w))
+                    .collect();
+                entries
+                    .iter()
+                    .map(|(project, _, card)| (card.title.to_owned(), project.name.clone()))
+                    .collect()
+            },
+        );
+        let chosen = chosen.map(|index| (found[index].0.clone(), found[index].1.path.clone()));
         if let Some((project, path)) = chosen {
             self.palette = None;
             if self.workspace.as_ref() != Some(&path) {
                 self.next = Some(Navigation::Open(project, path));
             }
-        } else if modal.should_close() {
+        } else if closed {
             self.palette = None;
         }
     }

@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 pub enum Activity {
     #[default]
     Explorer,
+    Search,
     SourceControl,
 }
 
@@ -66,7 +67,7 @@ impl Desktop {
         };
         let p = theme::palette(ctx);
         let git = self.is_git();
-        if !git {
+        if !git && self.activity == Activity::SourceControl {
             self.activity = Activity::Explorer;
         }
         egui::SidePanel::right("right-sidebar")
@@ -87,7 +88,10 @@ impl Desktop {
                             }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 ui.add_space(8.0);
-                                let mut items = vec![(Activity::Explorer, Icon::Files, "Explorer")];
+                                let mut items = vec![
+                                    (Activity::Explorer, Icon::Files, "Explorer"),
+                                    (Activity::Search, Icon::Search, "Search"),
+                                ];
                                 if git {
                                     items.push((
                                         Activity::SourceControl,
@@ -111,6 +115,7 @@ impl Desktop {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         match self.activity {
                             Activity::Explorer => self.explorer_panel(ui),
+                            Activity::Search => self.search_panel(ui),
                             Activity::SourceControl => {
                                 match self.review.panel(ui, &path, &self.store) {
                                     Some(Activation::Changes) => self

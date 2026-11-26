@@ -46,6 +46,12 @@ pub enum Command {
     NextWorkspace,
     /// `worktree.palette`
     JumpPalette,
+    /// `worktree.quickOpen`
+    QuickOpen,
+    /// `sidebar.search.toggle`
+    Search,
+    /// `app.settings`
+    Settings,
 }
 
 /// The binding of each command on this platform. A pattern without Shift or Alt also matches
@@ -74,7 +80,9 @@ fn bindings() -> Vec<(Command, Modifiers, Key)> {
         (Command::NextPane, command, Key::CloseBracket),
         (Command::PreviousPane, command, Key::OpenBracket),
         (Command::RecentTab, Modifiers::CTRL, Key::Tab),
+        (Command::Search, command | shift, Key::F),
         (Command::Find, command, Key::F),
+        (Command::QuickOpen, command, Key::P),
         (Command::NewBrowser, command | shift, Key::B),
         (Command::ToggleSidebar, command, Key::B),
         (Command::ToggleRightSidebar, command, Key::L),
@@ -95,6 +103,10 @@ fn bindings() -> Vec<(Command, Modifiers, Key)> {
         Key::Num8,
         Key::Num9,
     ];
+    // Only macOS has a convention for this key; elsewhere a terminal program may want it.
+    if mac {
+        bindings.push((Command::Settings, command, Key::Comma));
+    }
     for (index, key) in digits.into_iter().enumerate() {
         let modifiers = if mac { Modifiers::CTRL } else { alt };
         bindings.push((Command::SelectTab(index + 1), modifiers, key));

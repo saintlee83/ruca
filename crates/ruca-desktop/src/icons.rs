@@ -26,6 +26,7 @@ pub enum Icon {
     Terminal,
     Chat,
     Globe,
+    Search,
     Diff,
     Refresh,
     Settings,
@@ -205,6 +206,10 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             circle(12.0, 12.0, 10.0);
             line(&[(2.0, 12.0), (22.0, 12.0)]);
             arc(12.0, 12.0, 4.0, 10.0, 0.0, 360.0);
+        }
+        Icon::Search => {
+            circle(11.0, 11.0, 7.0);
+            line(&[(16.0, 16.0), (21.0, 21.0)]);
         }
         Icon::Diff => {
             line(&[(12.0, 3.0), (12.0, 17.0)]);

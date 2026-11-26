@@ -15,6 +15,7 @@ mod pulls;
 mod remote;
 mod review;
 mod right_sidebar;
+mod search;
 mod settings;
 mod shortcuts;
 mod sidebar;
@@ -182,6 +183,10 @@ struct Desktop {
     review: review::Review,
     /// The editor's find bar while it is open.
     find: Option<find::Find>,
+    quick_open: Option<search::QuickOpen>,
+    search: search::Search,
+    /// A file and the line the editor shows once that file is in front.
+    reveal_line: Option<(PathBuf, usize)>,
     browser: browser::Browser,
     updates: updates::Updates,
     remote: remote::Remote,
@@ -237,6 +242,9 @@ impl Desktop {
             saved_at: std::time::Instant::now(),
             review: review::Review::default(),
             find: None,
+            quick_open: None,
+            search: search::Search::default(),
+            reveal_line: None,
             remote: remote::Remote::default(),
             browser: browser::Browser::default(),
             updates: Default::default(),
@@ -761,6 +769,7 @@ impl Desktop {
         self.dialog(ctx);
         self.prompt_dialog(ctx);
         self.jump_palette(ctx);
+        self.quick_open(ctx);
         self.finish_navigation(ctx);
         // At most once a second: a sidebar drag changes the state on every frame.
         if self.saved_at.elapsed() >= std::time::Duration::from_secs(1) {
@@ -1359,6 +1368,51 @@ mod tests {
         harness.key_press(egui::Key::Escape);
         harness.run_steps(2);
         assert!(harness.state().find.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_is_found_by_name_and_by_content() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let folder = root.path().join("project");
+        std::fs::create_dir(folder.join("deep"))?;
+        std::fs::write(folder.join("deep/log.txt"), "one\ntwo\nneedle here\n")?;
+        let type_text = |harness: &mut egui_kittest::Harness<'_, Desktop>, text: &str| {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::Text(text.into()));
+            harness.run_steps(2);
+        };
+
+        // Go to File lists the workspace off the UI thread and takes letters in order.
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+        harness.run_steps(2);
+        type_text(&mut harness, "dlog");
+        wait_for(&mut harness, "log.txt");
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert!(harness.state().quick_open.is_none());
+        assert!(
+            matches!(harness.state().front_tab(), Some(Tab::File(path)) if path == Path::new("deep/log.txt"))
+        );
+
+        // A search result opens its file with the cursor on the line found.
+        harness.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::F,
+        );
+        harness.run_steps(2);
+        type_text(&mut harness, "NEEDLE");
+        harness.key_press(egui::Key::Enter);
+        wait_for(&mut harness, "deep/log.txt:3 needle here");
+        harness.get_by_label("deep/log.txt:3 needle here").click();
+        harness.run_steps(4);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+        harness.run_steps(3);
+        assert_eq!(harness.state().find.as_ref().unwrap().cursor, 8);
+        assert_eq!(harness.state().error, None);
         Ok(())
     }
 

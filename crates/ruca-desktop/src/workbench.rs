@@ -669,6 +669,19 @@ impl Desktop {
         if closed {
             self.find = None;
         }
+        // Closing the bar gives the editor the keyboard back.
+        let mut focus = closed;
+        // A line asked for from a search result, once its file is the one shown.
+        if self
+            .reveal_line
+            .as_ref()
+            .is_some_and(|(path, _)| path == &doc.path)
+            && let Some((_, line)) = self.reveal_line.take()
+        {
+            let at = find::line_start(&doc.text, line);
+            reveal = Some(at..at);
+            focus = true;
+        }
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
         let rows = ((ui.available_height() - 20.0) / row_height).max(16.0) as usize;
@@ -724,7 +737,7 @@ impl Desktop {
                     .layouter(&mut layouter)
                     .show(ui);
                 let response = output.response.labelled_by(title);
-                if closed {
+                if focus {
                     response.request_focus();
                 }
                 let text = doc.text.as_str();
@@ -902,7 +915,11 @@ impl Desktop {
 
     /// Runs the keyboard command pressed this frame.
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.form.is_some() || self.prompt.is_some() || self.palette.is_some() {
+        if self.form.is_some()
+            || self.prompt.is_some()
+            || self.palette.is_some()
+            || self.quick_open.is_some()
+        {
             return;
         }
         let Some(command) = shortcuts::pressed(ctx) else {
@@ -917,11 +934,21 @@ impl Desktop {
             Command::PreviousWorkspace => self.step_workspace(false),
             Command::NextWorkspace => self.step_workspace(true),
             Command::JumpPalette => self.palette = Some(String::new()),
+            Command::Search => {
+                // The panel opens with the keyboard in its field.
+                self.right_sidebar_open = true;
+                self.activity = Activity::Search;
+                self.search.focus = true;
+            }
             _ => {}
         }
         let Some(workspace) = self.workspace.clone() else {
             return;
         };
+        if command == Command::QuickOpen {
+            self.quick_open = Some(crate::search::QuickOpen::start(ctx, workspace));
+            return;
+        }
         let tabs = self.benches.entry(workspace.clone()).or_default();
         let front = tabs.front;
         let pane = match tabs.front() {
@@ -931,6 +958,7 @@ impl Desktop {
         match (command, pane) {
             (Command::NewTerminal, _) => tabs.reveal(Tab::NewSession),
             (Command::NewBrowser, _) => tabs.reveal(Tab::Browser),
+            (Command::Settings, _) => tabs.reveal(Tab::Settings),
             (Command::CloseTab, Some(pane)) => self.close_pane(&workspace, pane),
             (Command::CloseTab, None) => self.close_tab(&workspace, front),
             (Command::CloseAllTabs, _) => self.close_tabs(&workspace, |_| false),
