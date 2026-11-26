@@ -15,7 +15,23 @@ use std::{
 /// `--chat-content-max-width`.
 const CONTENT_WIDTH: f32 = 736.0;
 
+/// The chat providers whose program is among the installed agents, by agent id.
+fn available(installed: &[&str]) -> Vec<Provider> {
+    let has = |id: &str| installed.contains(&id);
+    [
+        (Provider::Codex, has("codex")),
+        (Provider::Claude, has("claude")),
+        (Provider::Gemini, has("gemini")),
+        (Provider::OpenCode, has("opencode") || has("opencode2")),
+    ]
+    .into_iter()
+    .filter_map(|(provider, found)| found.then_some(provider))
+    .collect()
+}
+
 pub(super) struct Chat {
+    /// The providers a new conversation can be held with, read when the pane first shows.
+    providers: Option<Vec<Provider>>,
     provider: Provider,
     current: Option<Uuid>,
     bot: Option<Uuid>,
@@ -34,6 +50,7 @@ pub(super) struct Chat {
 impl Default for Chat {
     fn default() -> Self {
         Self {
+            providers: None,
             provider: Provider::Codex,
             current: None,
             bot: None,
@@ -115,6 +132,16 @@ impl Chat {
                 None => format!("{:?} · {short}", c.provider),
             }
         };
+        // Read once: looking the programs up walks the whole PATH.
+        let providers = self
+            .providers
+            .get_or_insert_with(|| available(&ruca_terminal::agents::installed_ids()));
+        // A new conversation starts with a provider that is there.
+        if !providers.contains(&self.provider)
+            && let Some(first) = providers.first()
+        {
+            self.provider = *first;
+        }
         let agent = selected.map_or(self.provider, |c| c.provider);
         let previous = self.current;
         let p = theme::palette(ui.ctx());
@@ -139,7 +166,7 @@ impl Chat {
                                 ),
                         )
                         .show_ui(ui, |ui| {
-                            for provider in [Provider::Codex, Provider::Claude] {
+                            for provider in self.providers.iter().flatten().copied() {
                                 if ui
                                     .selectable_label(
                                         self.bot.is_none() && self.provider == provider,
@@ -334,5 +361,23 @@ impl Chat {
             }));
         }
         ui.ctx().request_repaint_after(Duration::from_millis(700));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_conversation_is_offered_only_the_providers_that_are_installed() {
+        assert_eq!(
+            available(&["cursor", "opencode2", "claude"]),
+            [Provider::Claude, Provider::OpenCode]
+        );
+        assert_eq!(
+            available(&["gemini", "codex"]),
+            [Provider::Codex, Provider::Gemini]
+        );
+        assert!(available(&[]).is_empty());
     }
 }
