@@ -30,6 +30,19 @@ pub(crate) enum Prompt {
     /// The removal as planned by the store; a plan that is not removable only explains why.
     Delete(Removal),
     RemoveProject(Project),
+    /// A file or a folder to create in `directory` of the open workspace.
+    Create {
+        directory: PathBuf,
+        folder: bool,
+        name: String,
+    },
+    /// An entry of the open workspace to give another name.
+    Rename {
+        path: PathBuf,
+        name: String,
+    },
+    /// An entry of the open workspace to move to the system trash.
+    Trash(PathBuf),
 }
 
 /// What a card's or a project's menu asked for, carried out after the list is drawn.
@@ -45,22 +58,34 @@ const REVEAL: &str = if cfg!(target_os = "macos") {
     "Show in file manager"
 };
 
-/// Opens the folder in the system's file manager.
+/// Shows the folder, or the file in its folder, in the system's file manager.
 fn reveal(path: &Path) {
-    let program = if cfg!(target_os = "macos") {
-        "open"
+    let file = path.is_file();
+    let mut command;
+    if cfg!(target_os = "macos") {
+        command = std::process::Command::new("open");
+        if file {
+            command.arg("-R");
+        }
+        command.arg(path);
     } else if cfg!(windows) {
-        "explorer"
+        command = std::process::Command::new("explorer");
+        if file {
+            command.arg(format!("/select,{}", path.display()));
+        } else {
+            command.arg(path);
+        }
     } else {
-        "xdg-open"
-    };
-    let path = path.to_owned();
+        // Nothing portable selects a file there: its folder opens.
+        command = std::process::Command::new("xdg-open");
+        command.arg(path.parent().filter(|_| file).unwrap_or(path));
+    }
     // Waited for off the UI thread so the helper process is reaped.
-    std::thread::spawn(move || drop(std::process::Command::new(program).arg(path).status()));
+    std::thread::spawn(move || drop(command.status()));
 }
 
-/// The entries every card and project row shares.
-fn location_menu(ui: &mut Ui, path: &Path) {
+/// The entries every card, project row and file shares.
+pub(crate) fn location_menu(ui: &mut Ui, path: &Path) {
     if ui.button(REVEAL).clicked() {
         reveal(path);
         ui.close();
@@ -852,7 +877,15 @@ impl Desktop {
                             .hint_text(hint)
                             .desired_width(f32::INFINITY),
                     )
-                    .labelled_by(label.id);
+                    .labelled_by(label.id)
+                };
+                // A dialog that asks for one name takes the keyboard and confirms on Enter.
+                let name_field = |ui: &mut Ui, name: &mut String| {
+                    let field = field(ui, "Name", name, "");
+                    if ui.memory(|memory| memory.focused().is_none()) {
+                        field.request_focus();
+                    }
+                    ui.input(|i| i.key_pressed(egui::Key::Enter))
                 };
                 // What the affirmative button says, and whether it deletes.
                 let (action, destructive) = match prompt {
@@ -918,6 +951,30 @@ impl Desktop {
                             (None, false)
                         }
                     }
+                    Prompt::Create {
+                        directory,
+                        folder,
+                        name,
+                    } => {
+                        ui.heading(if *folder { "New folder" } else { "New file" });
+                        if !directory.as_os_str().is_empty() {
+                            ui.monospace(directory.display().to_string());
+                        }
+                        confirmed |= name_field(ui, name);
+                        (Some("Create"), false)
+                    }
+                    Prompt::Rename { path, name } => {
+                        ui.heading("Rename");
+                        ui.monospace(path.display().to_string());
+                        confirmed |= name_field(ui, name);
+                        (Some("Rename"), false)
+                    }
+                    Prompt::Trash(path) => {
+                        ui.heading("Move to trash?");
+                        ui.monospace(path.display().to_string());
+                        quiet(ui, "It can be put back from the system trash.".into());
+                        (Some("Move to trash"), true)
+                    }
                     Prompt::RemoveProject(project) => {
                         ui.heading("Remove project?");
                         ui.monospace(project.path.display().to_string());
@@ -937,7 +994,7 @@ impl Desktop {
                     Layout::right_to_left(Align::Center),
                     |ui| {
                         if let Some(action) = action {
-                            confirmed = if destructive {
+                            confirmed |= if destructive {
                                 controls::destructive_button(ui, true, action).clicked()
                             } else {
                                 controls::primary_button(ui, true, action).clicked()
@@ -991,6 +1048,7 @@ impl Desktop {
             Some(Prompt::RemoveProject(project)) => self.store.remove(&project.path).map(|_| {
                 self.next = Some(Navigation::Refresh);
             }),
+            Some(prompt) => self.change_entry(prompt),
             None => Ok(()),
         };
         self.error = result.err().map(|e| e.to_string());

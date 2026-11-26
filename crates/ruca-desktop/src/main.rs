@@ -1206,6 +1206,72 @@ mod tests {
     }
 
     #[test]
+    fn the_explorer_creates_and_renames_a_file_and_its_tab_follows() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let folder = root.path().join("project");
+        let front = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness.state().front_tab().and_then(|tab| match tab {
+                Tab::File(path) => Some(path.clone()),
+                _ => None,
+            })
+        };
+
+        // The dialog's field has the keyboard, and Enter confirms.
+        harness.get_by_label("New file").click();
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("todo.md".into()));
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert!(folder.join("todo.md").is_file());
+        assert_eq!(front(&harness), Some("todo.md".into()));
+
+        // The tab carries the name too; the tree's row is the one in the right sidebar.
+        harness
+            .get_all_by_label("todo.md")
+            .find(|node| node.rect().left() > 900.0)
+            .unwrap()
+            .click_secondary();
+        harness.run_steps(2);
+        harness.get_by_label("Rename…").click();
+        harness.run_steps(2);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(1);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("plan.md".into()));
+        harness.run_steps(2);
+        // The heading says "Rename" as well.
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Rename")
+            .click();
+        harness.run_steps(3);
+        assert!(folder.join("plan.md").is_file());
+        assert!(!folder.join("todo.md").exists());
+        assert_eq!(front(&harness), Some("plan.md".into()));
+
+        // A name that is taken is refused and the dialog stays with what was typed.
+        harness.get_by_label("New folder").click();
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("notes".into()));
+        harness.run_steps(2);
+        harness.get_by_label("Create").click();
+        harness.run_steps(3);
+        assert!(folder.join("notes").is_file());
+        assert!(harness.state().prompt.is_some());
+        assert!(harness.state().error.is_some());
+        Ok(())
+    }
+
+    #[test]
     fn a_file_opens_in_a_tab_in_front_and_closes_onto_its_neighbor() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;

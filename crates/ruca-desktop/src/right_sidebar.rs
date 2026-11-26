@@ -5,13 +5,15 @@ use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::navigation::Navigation;
 use crate::review::Activation;
+use crate::sidebar::{Prompt, location_menu};
 use crate::tabs::Tab;
 use crate::theme::{self, HEADER_HEIGHT};
 use eframe::egui::{
     self, Align, Frame, Layout, Margin, Rect, Response, Sense, Ui, WidgetInfo, WidgetType, pos2,
     vec2,
 };
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum Activity {
@@ -141,26 +143,83 @@ impl Desktop {
             });
     }
 
+    /// Carries out a confirmed file prompt in the open workspace. A refused one stays open.
+    pub(crate) fn change_entry(&mut self, prompt: Prompt) -> io::Result<()> {
+        let (Some(workspace), Some(explorer)) = (&self.workspace, &mut self.explorer) else {
+            return Ok(());
+        };
+        let result = match &prompt {
+            Prompt::Create {
+                directory,
+                folder,
+                name,
+            } => explorer
+                .create(directory, name.trim(), *folder)
+                .map(|path| {
+                    if !folder {
+                        self.next = Some(Navigation::File(path));
+                    }
+                }),
+            Prompt::Rename { path, name } => explorer.rename(path, name.trim()).map(|to| {
+                // The tabs of the documents that moved keep their places.
+                for tab in self
+                    .benches
+                    .get_mut(workspace)
+                    .into_iter()
+                    .flat_map(|t| &mut t.list)
+                {
+                    if let Tab::File(open) = tab
+                        && let Some(now) = crate::explorer::moved(open, path, &to)
+                    {
+                        *open = now;
+                    }
+                }
+            }),
+            Prompt::Trash(path) => explorer
+                .removable(path)
+                .and_then(|()| trash::delete(workspace.join(path)).map_err(io::Error::other))
+                .and_then(|()| explorer.removed(path)),
+            _ => Ok(()),
+        };
+        if result.is_err() {
+            self.prompt = Some(prompt);
+        }
+        self.review.invalidate();
+        result
+    }
+
     fn explorer_panel(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
-        let Some(explorer) = &mut self.explorer else {
+        let (Some(explorer), Some(workspace)) = (&mut self.explorer, self.workspace.clone()) else {
             return;
         };
         let mut directory = None;
         let mut file = None;
+        let mut request = None;
         let location = self
             .workspace
             .as_ref()
             .and_then(|w| w.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| ".".into());
-        let refresh = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
+        let (refresh, new_folder, new_file) = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
             controls::category(ui, &location);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                controls::small_icon_button(ui, Icon::Refresh, "Refresh files").clicked()
+                (
+                    controls::small_icon_button(ui, Icon::Refresh, "Refresh files").clicked(),
+                    controls::small_icon_button(ui, Icon::FolderPlus, "New folder").clicked(),
+                    controls::small_icon_button(ui, Icon::FilePlus, "New file").clicked(),
+                )
             })
             .inner
         });
+        if new_file || new_folder {
+            request = Some(Prompt::Create {
+                directory: PathBuf::new(),
+                folder: new_folder,
+                name: String::new(),
+            });
+        }
         if refresh && let Err(e) = explorer.refresh() {
             self.error = Some(e.to_string());
         }
@@ -239,6 +298,45 @@ impl Desktop {
                                 theme::sans(13.0),
                                 p.foreground.gamma_multiply(fade),
                             );
+                            response.context_menu(|ui| {
+                                // A new entry goes into the folder, or next to the file.
+                                let inside = if entry.is_dir {
+                                    Some(row.path.as_path())
+                                } else {
+                                    row.path.parent()
+                                };
+                                for (label, folder) in [("New file…", false), ("New folder…", true)]
+                                {
+                                    if ui.button(label).clicked() {
+                                        request = Some(Prompt::Create {
+                                            directory: inside
+                                                .map(Path::to_owned)
+                                                .unwrap_or_default(),
+                                            folder,
+                                            name: String::new(),
+                                        });
+                                        ui.close();
+                                    }
+                                }
+                                ui.separator();
+                                if ui.button("Rename…").clicked() {
+                                    request = Some(Prompt::Rename {
+                                        path: row.path.clone(),
+                                        name: name.to_string(),
+                                    });
+                                    ui.close();
+                                }
+                                if ui.button("Move to trash…").clicked() {
+                                    request = Some(Prompt::Trash(row.path.clone()));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                location_menu(ui, &workspace.join(&row.path));
+                                if ui.button("Copy relative path").clicked() {
+                                    ui.ctx().copy_text(row.path.display().to_string());
+                                    ui.close();
+                                }
+                            });
                             if response.clicked() {
                                 if entry.is_dir {
                                     directory = Some(row.path.clone());
@@ -262,6 +360,9 @@ impl Desktop {
         }
         if let Some(path) = file {
             self.next = Some(Navigation::File(path));
+        }
+        if request.is_some() {
+            self.prompt = request;
         }
     }
 }

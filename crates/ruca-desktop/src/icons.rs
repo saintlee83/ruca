@@ -19,6 +19,7 @@ pub enum Icon {
     Folder,
     FolderPlus,
     File,
+    FilePlus,
     Files,
     GitBranch,
     GitPullRequest,
@@ -145,6 +146,20 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 (4.0, 4.0),
             ]);
             line(&[(14.0, 2.0), (14.0, 8.0), (20.0, 8.0)]);
+        }
+        Icon::FilePlus => {
+            closed(&[
+                (6.0, 2.0),
+                (14.0, 2.0),
+                (20.0, 8.0),
+                (20.0, 20.0),
+                (18.0, 22.0),
+                (6.0, 22.0),
+                (4.0, 20.0),
+                (4.0, 4.0),
+            ]);
+            line(&[(12.0, 11.0), (12.0, 18.0)]);
+            line(&[(8.5, 14.5), (15.5, 14.5)]);
         }
         Icon::Files => {
             closed(&[
