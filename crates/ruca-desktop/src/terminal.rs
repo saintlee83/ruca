@@ -1,7 +1,7 @@
 use crate::terminal_session::Attachment;
 use crate::theme;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
-use ruca_terminal::{Color, Screen};
+use ruca_terminal::{Color, MouseProtocolEncoding, MouseProtocolMode, Screen};
 use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -176,13 +176,64 @@ impl Terminal {
                 self.selection = Some((a.min(b), a.max(b)));
             }
         }
+        // A full-screen program gets the wheel and plain clicks itself: as mouse reports when it
+        // asked for them, the wheel otherwise as arrow keys. Shift keeps both for this pane.
+        // shortcut: motion while a button is held is not reported, add it for programs that drag.
+        let (mouse, sgr, alternate, application_cursor) = self.session.with_screen(|s| {
+            (
+                s.mouse_protocol_mode() != MouseProtocolMode::None,
+                s.mouse_protocol_encoding() == MouseProtocolEncoding::Sgr,
+                s.alternate_screen(),
+                s.application_cursor(),
+            )
+        });
+        let shift = ui.input(|i| i.modifiers.shift);
+        let cell_at = |point: Pos2| {
+            (
+                (((point.x - area.left()) / cell.x) as u16).min(cols - 1),
+                (((point.y - area.top()) / cell.y) as u16).min(rows - 1),
+            )
+        };
+        let mut report = Vec::new();
         if response.hovered() {
             let delta = ui.input(|i| i.raw_scroll_delta.y);
-            if delta != 0.0 {
+            let lines = (delta.abs() / cell.y).ceil() as usize;
+            if delta == 0.0 {
+            } else if running && mouse && !shift {
+                let at = cell_at(response.hover_pos().unwrap_or(area.min));
+                let wheel = if delta > 0.0 { 64 } else { 65 };
+                for _ in 0..lines {
+                    report.extend(mouse_report(sgr, wheel, at, true));
+                }
+            } else if running && alternate && !shift {
+                let key = if delta > 0.0 {
+                    Key::ArrowUp
+                } else {
+                    Key::ArrowDown
+                };
+                for _ in 0..lines {
+                    report.extend(key_input(key, Modifiers::NONE, application_cursor));
+                }
+            } else {
                 self.session
-                    .scroll((delta.abs() / cell.y).ceil() as isize * delta.signum() as isize);
+                    .scroll(lines as isize * delta.signum() as isize);
                 self.selection = None;
             }
+        }
+        if running
+            && mouse
+            && !shift
+            && response.clicked()
+            && !ui.input(|i| i.modifiers.command)
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            report.extend(mouse_report(sgr, 0, cell_at(pos), true));
+            report.extend(mouse_report(sgr, 0, cell_at(pos), false));
+        }
+        if !report.is_empty()
+            && let Err(err) = self.session.send(&report)
+        {
+            self.error = Some(err.to_string());
         }
         let focused = response.has_focus();
         self.focused = focused;
@@ -407,6 +458,20 @@ fn resolve(word: &str, cwd: &Path) -> Option<Link> {
     };
     (!relative.as_os_str().is_empty() && cwd.join(relative).is_file())
         .then(|| Link::File(relative.to_owned()))
+}
+
+/// One mouse event as the program asked to be told: `button` is 0 for the left button and
+/// 64 or 65 for the wheel, `at` is the column and row from zero.
+fn mouse_report(sgr: bool, button: u8, (column, row): CellPos, pressed: bool) -> Vec<u8> {
+    if sgr {
+        let end = if pressed { 'M' } else { 'm' };
+        return format!("\x1b[<{button};{};{}{end}", column + 1, row + 1).into_bytes();
+    }
+    // The older form holds each number in one byte, so it stops at column and row 223, and a
+    // release does not say which button it was.
+    let byte = |value: u16| (value.min(222) + 33) as u8;
+    let button = if pressed { button } else { 3 };
+    vec![0x1b, b'[', b'M', button + 32, byte(column), byte(row)]
 }
 
 fn paste(text: &str, bracketed: bool) -> Vec<u8> {
@@ -675,6 +740,19 @@ mod tests {
         );
         assert_eq!(shell_word(Path::new("it's $HOME")), "'it'\\''s $HOME'");
         assert_eq!(shell_word(Path::new("한글/경로")), "'한글/경로'");
+    }
+
+    #[test]
+    fn mouse_reports_follow_the_encoding_the_program_asked_for() {
+        assert_eq!(mouse_report(true, 0, (4, 9), true), b"\x1b[<0;5;10M");
+        assert_eq!(mouse_report(true, 0, (4, 9), false), b"\x1b[<0;5;10m");
+        assert_eq!(mouse_report(true, 65, (0, 0), true), b"\x1b[<65;1;1M");
+        assert_eq!(mouse_report(false, 0, (4, 9), true), b"\x1b[M\x20\x25\x2a");
+        assert_eq!(mouse_report(false, 0, (4, 9), false), b"\x1b[M\x23\x25\x2a");
+        assert_eq!(
+            mouse_report(false, 64, (900, 0), true),
+            b"\x1b[M\x60\xff\x21"
+        );
     }
 
     #[test]
