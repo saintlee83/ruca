@@ -119,7 +119,8 @@ pub fn grep(root: &Path, query: &str) -> (Vec<Hit>, bool) {
 /// The Go to File palette while it is open.
 pub struct QuickOpen {
     query: String,
-    listing: Job<(Vec<PathBuf>, bool)>,
+    /// The listing in flight; a finished job must not be asked again.
+    listing: Option<Job<(Vec<PathBuf>, bool)>>,
     files: Vec<PathBuf>,
     /// The answers to the text they were ranked for.
     shown: Option<(String, Vec<PathBuf>)>,
@@ -130,7 +131,7 @@ impl QuickOpen {
     pub fn start(ctx: &egui::Context, workspace: PathBuf) -> Self {
         Self {
             query: String::new(),
-            listing: Job::start(ctx, move || Ok(files(&workspace))),
+            listing: Some(Job::start(ctx, move || Ok(files(&workspace)))),
             files: vec![],
             shown: None,
         }
@@ -154,7 +155,8 @@ impl Desktop {
         let Some(palette) = &mut self.quick_open else {
             return;
         };
-        if let Some(result) = palette.listing.poll() {
+        if let Some(result) = palette.listing.as_ref().and_then(Job::poll) {
+            palette.listing = None;
             match result {
                 Ok((files, _)) => palette.files = files,
                 Err(e) => self.error = Some(e.to_string()),
