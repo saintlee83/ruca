@@ -1062,6 +1062,7 @@ impl Desktop {
             workspace,
             beside,
             replaces: false,
+            title: None,
             result: Job::start(ctx, move || Terminal::open(&sessions, &cwd, &argv)),
         });
     }
@@ -1076,7 +1077,12 @@ impl Desktop {
         };
         let launch = self.session_start.take().unwrap();
         let mut terminal = match result {
-            Ok(terminal) => Some(terminal),
+            Ok(mut terminal) => {
+                if let Some(title) = launch.title {
+                    terminal.title = title;
+                }
+                Some(terminal)
+            }
             Err(e) => {
                 self.error = Some(e.to_string());
                 return;

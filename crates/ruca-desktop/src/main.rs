@@ -140,7 +140,25 @@ enum Form {
         base: String,
         /// What the agent is asked first; empty starts it idle.
         prompt: String,
+        /// The project's setup script as it was shown, and whether to run it first.
+        setup: Option<(String, bool)>,
     },
+}
+
+/// A command that runs the project's setup script and then becomes `argv`, or the user's
+/// shell when there is none. The script runs as it was shown; a script that exits ends the
+/// session, where what it printed stays to be read.
+fn after_setup(script: &str, argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let then = if argv.is_empty() {
+        "exec \"${SHELL:-/bin/sh}\""
+    } else {
+        "exec \"$@\""
+    };
+    let script = format!("{script}\n{then}");
+    let mut command: Vec<std::ffi::OsString> =
+        ["/bin/sh", "-c", &script, "sh"].map(Into::into).into();
+    command.extend(argv);
+    command
 }
 
 /// The directory a clone of `url` is named after: its last segment without `.git`.
@@ -162,6 +180,9 @@ struct Creation {
     project: Project,
     /// What the first terminal of the new worktree runs; empty is a shell.
     argv: Vec<std::ffi::OsString>,
+    /// What that terminal is called when its command does not say: a setup script runs
+    /// under a shell's name.
+    title: Option<String>,
     result: job::Job<Workspace>,
 }
 
@@ -179,6 +200,8 @@ struct Launch {
     beside: Option<(ruca_sessions::Uuid, bool)>,
     /// The new pane takes the place of the one it is started beside, whose session ended.
     replaces: bool,
+    /// The name the pane goes by instead of its program's.
+    title: Option<String>,
     result: job::Job<Terminal>,
 }
 
@@ -632,6 +655,7 @@ impl Desktop {
         path: Option<PathBuf>,
         base: Option<String>,
         argv: Vec<std::ffi::OsString>,
+        title: Option<String>,
     ) {
         let Some(project) = self.project.clone() else {
             return;
@@ -641,6 +665,7 @@ impl Desktop {
         self.creation = Some(Creation {
             project,
             argv,
+            title,
             result: job::Job::start(ctx, move || {
                 store.create_worktree_with(&target, &branch, path.as_deref(), base.as_deref(), None)
             }),
@@ -662,9 +687,12 @@ impl Desktop {
                             self.workspaces = list;
                             if !self.has_edits() && self.next.is_none() {
                                 // A new worktree opens on its first terminal.
-                                let argv = job.argv.clone();
+                                let (argv, title) = (job.argv.clone(), job.title.clone());
                                 self.select_workspace(workspace.path.clone());
                                 self.start_session(ctx, workspace.path, argv, None);
+                                if let Some(launch) = &mut self.session_start {
+                                    launch.title = title;
+                                }
                             }
                         }
                         Err(e) => self.error = Some(e.to_string()),
@@ -819,6 +847,7 @@ impl Desktop {
                         agent,
                         base,
                         prompt,
+                        setup,
                     } => {
                         ui.heading("New worktree");
                         ui.add_space(4.0);
@@ -870,6 +899,24 @@ impl Desktop {
                                     .desired_width(f32::INFINITY),
                             )
                             .labelled_by(label.id);
+                        if let Some((script, run)) = setup {
+                            ui.add_space(4.0);
+                            ui.checkbox(run, "Run the project's setup script first");
+                            // Shown whole: it runs with the user's rights.
+                            egui::ScrollArea::vertical()
+                                .id_salt("setup-script")
+                                .max_height(96.0)
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(script.as_str())
+                                                .font(theme::mono(12.0))
+                                                .weak(),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                        }
                         (
                             !branch.is_empty(),
                             field.lost_focus() || destination.lost_focus() || start.lost_focus(),
@@ -916,6 +963,7 @@ impl Desktop {
                                     agent,
                                     base,
                                     prompt,
+                                    setup,
                                 } => {
                                     // The first terminal's command, refused here while the
                                     // dialog can still say why.
@@ -926,6 +974,24 @@ impl Desktop {
                                         };
                                     match argv {
                                         Ok(argv) => {
+                                            // The choice is kept for the project's next worktree.
+                                            let run = setup.as_ref().is_some_and(|(_, run)| *run);
+                                            let key = self.project.as_ref();
+                                            let key = key.and_then(|p| p.path.to_str());
+                                            if let (Some(key), Some(_)) = (key, &setup) {
+                                                let kept = &mut self.settings.setup_projects;
+                                                kept.retain(|path| path != key);
+                                                if run {
+                                                    kept.push(key.to_owned());
+                                                }
+                                            }
+                                            let (argv, title) = match setup {
+                                                Some((script, true)) => (
+                                                    after_setup(script, argv),
+                                                    Some(agent.unwrap_or("Shell").to_owned()),
+                                                ),
+                                                _ => (argv, None),
+                                            };
                                             create = Some((
                                                 branch.clone(),
                                                 (!path.is_empty())
@@ -933,6 +999,7 @@ impl Desktop {
                                                 (!base.trim().is_empty())
                                                     .then(|| base.trim().to_owned()),
                                                 argv,
+                                                title,
                                             ))
                                         }
                                         Err(e) => self.error = Some(e.to_string()),
@@ -957,8 +1024,8 @@ impl Desktop {
         if let Some((parent, url)) = provision {
             self.start_provision(ctx, parent, url);
         }
-        if let Some((branch, path, base, argv)) = create {
-            self.start_creation(ctx, branch, path, base, argv);
+        if let Some((branch, path, base, argv, title)) = create {
+            self.start_creation(ctx, branch, path, base, argv, title);
         }
     }
 
@@ -1520,6 +1587,93 @@ mod tests {
         assert_eq!(saved.default_tui_agent, None);
         assert_eq!(saved.disabled_tui_agents.len(), 2);
         assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_worktree_runs_the_setup_script_only_when_asked() -> io::Result<()> {
+        let script = "echo ready > marker\n";
+        let wrapped = after_setup(script, vec!["claude".into(), "fix it".into()]);
+        let text = |argv: &[std::ffi::OsString]| {
+            argv.iter()
+                .map(|part| part.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        // The agent's own arguments follow untouched: the script never quotes them.
+        assert_eq!(
+            text(&wrapped),
+            [
+                "/bin/sh",
+                "-c",
+                "echo ready > marker\n\nexec \"$@\"",
+                "sh",
+                "claude",
+                "fix it"
+            ]
+        );
+        assert!(text(&after_setup(script, vec![]))[2].ends_with("exec \"${SHELL:-/bin/sh}\""));
+
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(
+            repo.join("orca.yaml"),
+            "scripts:\n  setup: |\n    echo ready > marker\n",
+        )?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        // A shell, whatever agent this machine prefers.
+        app.agents.clear();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        let key = harness.state().project.as_ref().unwrap().path.clone();
+        let key = key.to_str().unwrap().to_owned();
+        // One frame after the click: the creation is taken before its worktree can open a
+        // terminal, which a test must never start.
+        let create = |harness: &mut egui_kittest::Harness<'_, Desktop>, branch: &str, run: bool| {
+            harness.state_mut().open_worktree_form();
+            if let Some(Form::Worktree { branch: name, .. }) = &mut harness.state_mut().form {
+                *name = branch.to_owned();
+            }
+            harness.run_steps(2);
+            // The script is shown before anything runs.
+            harness.get_by_label_contains("echo ready > marker");
+            let offered = harness.get_by_label("Run the project's setup script first");
+            if run {
+                offered.click();
+                harness.run_steps(2);
+            }
+            harness.get_by_label("Create worktree").click();
+            harness.step();
+            harness.state_mut().creation.take().expect("a creation")
+        };
+
+        let plain = create(&mut harness, "plain", false);
+        assert!(plain.argv.is_empty());
+        assert!(harness.state().settings.setup_projects.is_empty());
+        let prepared = create(&mut harness, "prepared", true);
+        assert_eq!(text(&prepared.argv)[..2], ["/bin/sh", "-c"]);
+        assert!(text(&prepared.argv)[2].starts_with("echo ready > marker"));
+        assert_eq!(prepared.title.as_deref(), Some("Shell"));
+        // The choice is remembered for the project's next worktree.
+        assert_eq!(harness.state().settings.setup_projects, [key]);
+        harness.state_mut().open_worktree_form();
+        let form = harness.state().form.as_ref();
+        assert!(matches!(
+            form,
+            Some(Form::Worktree {
+                setup: Some((_, true)),
+                ..
+            })
+        ));
         Ok(())
     }
 

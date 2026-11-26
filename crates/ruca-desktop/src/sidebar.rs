@@ -878,12 +878,22 @@ impl Desktop {
             .agents
             .first()
             .filter(|agent| Some(agent.id) == default);
+        // A setup script is a shell script, read here so that what runs is what was shown.
+        let project = self.project.as_ref().filter(|_| cfg!(unix));
+        let hooks = project.and_then(|project| self.store.repo_hooks(project, None).ok());
+        let setup = hooks.and_then(|hooks| hooks.setup).map(|script| {
+            let key = project.and_then(|project| project.path.to_str());
+            let kept = &self.settings.setup_projects;
+            let run = key.is_some_and(|key| kept.iter().any(|path| path == key));
+            (script.content, run)
+        });
         self.form = Some(Form::Worktree {
             branch: String::new(),
             path: String::new(),
             agent: first.map(|agent| agent.id),
             base: String::new(),
             prompt: String::new(),
+            setup,
         });
     }
 

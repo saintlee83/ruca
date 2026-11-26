@@ -39,6 +39,8 @@ pub struct Settings {
     pub sort_by_name: bool,
     /// Diffs show the old and the new side in two columns.
     pub split_diff: bool,
+    /// The projects whose setup script a new worktree runs first, by path.
+    pub setup_projects: Vec<String>,
 }
 
 impl Default for Settings {
@@ -48,6 +50,7 @@ impl Default for Settings {
             quick_commands: vec![],
             sort_by_name: false,
             split_diff: false,
+            setup_projects: vec![],
         }
     }
 }
