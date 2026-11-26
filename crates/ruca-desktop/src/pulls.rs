@@ -5,7 +5,9 @@ use crate::theme;
 use eframe::egui::{self, Margin, pos2};
 use ruca_workspace::{
     Changes,
-    github::{PullAction, PullRequest, checks, pull_action, pull_diff, pulls},
+    github::{
+        PullAction, PullRequest, ReviewAction, checks, pull_action, pull_diff, pulls, review,
+    },
     index::{GitInspect, inspect_git},
 };
 use std::path::{Path, PathBuf};
@@ -17,6 +19,62 @@ struct Patch {
     /// The checks of the pull request's head, or why they could not be read.
     checks: Result<checks::Report, String>,
     checks_open: bool,
+    /// What reviewers said, or why it could not be read.
+    talk: Result<Vec<Remark>, String>,
+    talk_open: bool,
+}
+
+/// A review of the pull request, or a comment on one of its lines.
+#[derive(Debug, PartialEq)]
+struct Remark {
+    author: String,
+    /// `approved` and the like for a review; the file and line for a comment.
+    about: String,
+    /// The file a comment is on, to show its diff.
+    path: Option<String>,
+    body: String,
+}
+
+/// The first line of a remark that says something: review bots lead with markup.
+fn gist(body: &str) -> &str {
+    let said = |line: &&str| !line.is_empty() && !line.starts_with("<!--");
+    body.lines().map(str::trim).find(said).unwrap_or_default()
+}
+
+/// Reads GitHub's reviews and review comments, reviews first. A review that only carries
+/// its comments, with no verdict and no text of its own, says nothing and is left out.
+fn remarks(reviews: &serde_json::Value, comments: &serde_json::Value) -> Vec<Remark> {
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+    let rows = |value: &'_ serde_json::Value| value.as_array().cloned().unwrap_or_default();
+    let mut list = Vec::new();
+    for review in rows(reviews) {
+        let (state, body) = (text(&review["state"]), text(&review["body"]));
+        if state == "COMMENTED" && body.trim().is_empty() {
+            continue;
+        }
+        list.push(Remark {
+            author: text(&review["user"]["login"]),
+            about: state.to_lowercase().replace('_', " "),
+            path: None,
+            body,
+        });
+    }
+    for comment in rows(comments) {
+        let path = text(&comment["path"]);
+        let line = comment["line"]
+            .as_u64()
+            .or(comment["original_line"].as_u64());
+        list.push(Remark {
+            author: text(&comment["user"]["login"]),
+            about: match line {
+                Some(line) => format!("{path}:{line}"),
+                None => path.clone(),
+            },
+            path: Some(path),
+            body: text(&comment["body"]),
+        });
+    }
+    list
 }
 
 /// A pull request being written.
@@ -86,7 +144,12 @@ pub(super) struct Pulls {
 
 enum Reply {
     List(Vec<PullRequest>),
-    Diff(u64, Changes, Result<checks::Report, String>),
+    Diff(
+        u64,
+        Changes,
+        Result<checks::Report, String>,
+        Result<Vec<Remark>, String>,
+    ),
     /// The branch and the subject of its last commit, to start a pull request from.
     Draft(Draft),
     Created(u64),
@@ -113,7 +176,11 @@ impl Pulls {
             Some(n) => pull_diff(&path, n).map(|diff| {
                 // The diff is worth showing even when the checks cannot be read.
                 let checks = checks::read(&path, n, None).map_err(|e| e.to_string());
-                Reply::Diff(n, diff, checks)
+                let list = |comments| review(&path, n, ReviewAction::List { comments, page: 1 });
+                let talk = list(false)
+                    .and_then(|reviews| Ok(remarks(&reviews, &list(true)?)))
+                    .map_err(|e| e.to_string());
+                Reply::Diff(n, diff, checks, talk)
             }),
         }));
     }
@@ -192,7 +259,7 @@ impl Pulls {
             self.pending = None;
             match reply {
                 Ok(Reply::List(rows)) => self.rows = rows,
-                Ok(Reply::Diff(number, patch, checks)) => {
+                Ok(Reply::Diff(number, patch, checks, talk)) => {
                     self.patch = Some(Patch {
                         number,
                         truncated: patch.truncated,
@@ -202,6 +269,8 @@ impl Pulls {
                             .as_ref()
                             .is_ok_and(|report| report.summary.failed > 0),
                         checks,
+                        talk,
+                        talk_open: false,
                     });
                 }
                 Ok(Reply::Draft(draft)) => self.draft = Some(draft),
@@ -304,6 +373,66 @@ impl Pulls {
                     }
                 }
                 Err(error) => crate::review::notice(ui, &format!("Checks: {error}")),
+            }
+            match &patch.talk {
+                Ok(list) if list.is_empty() => {}
+                Ok(list) => {
+                    let label = format!("Reviews and comments: {}", list.len());
+                    let (rect, row) = controls::row(ui, 28.0, false, true, fill, &label);
+                    controls::text(
+                        ui,
+                        pos2(rect.left() + 12.0, rect.center().y),
+                        rect.width() - 24.0,
+                        &label,
+                        theme::sans(12.5),
+                        p.foreground,
+                    );
+                    if row.clicked() {
+                        patch.talk_open = !patch.talk_open;
+                    }
+                    let mut shown = None;
+                    if patch.talk_open {
+                        egui::ScrollArea::vertical()
+                            .id_salt("talk")
+                            .max_height(220.0)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                for remark in list {
+                                    // The first line says enough to find the remark.
+                                    let first = gist(&remark.body);
+                                    let label = format!("{} {}", remark.author, remark.about);
+                                    let (rect, row) =
+                                        controls::row(ui, 24.0, false, true, fill, &label);
+                                    let middle = rect.center().y;
+                                    let used = controls::text(
+                                        ui,
+                                        pos2(rect.left() + 18.0, middle),
+                                        rect.width() * 0.45,
+                                        &label,
+                                        theme::sans(12.5),
+                                        p.foreground,
+                                    );
+                                    controls::text(
+                                        ui,
+                                        pos2(rect.left() + 30.0 + used, middle),
+                                        rect.right() - rect.left() - 42.0 - used,
+                                        first,
+                                        theme::sans(12.0),
+                                        p.muted_foreground,
+                                    );
+                                    let row = row.on_hover_text(&remark.body);
+                                    if row.clicked() {
+                                        shown = remark.path.clone();
+                                    }
+                                }
+                            });
+                    }
+                    // A comment's row brings the diff of its file into view.
+                    if let Some(path) = shown {
+                        patch.view.reveal(&path);
+                    }
+                }
+                Err(error) => crate::review::notice(ui, &format!("Reviews: {error}")),
             }
             if patch.truncated {
                 crate::review::notice(ui, "Showing the first 256 KiB.");
@@ -437,6 +566,41 @@ impl Pulls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reviews_come_before_comments_and_an_empty_review_is_left_out() {
+        let reviews = serde_json::json!([
+            {"user": {"login": "ada"}, "state": "CHANGES_REQUESTED", "body": "Two things."},
+            {"user": {"login": "bot"}, "state": "COMMENTED", "body": ""},
+            {"user": {"login": "lin"}, "state": "APPROVED", "body": ""},
+        ]);
+        let comments = serde_json::json!([
+            {"user": {"login": "ada"}, "path": "src/a.rs", "line": 12, "body": "Name it.\nPlease."},
+            {"user": {"login": "ada"}, "path": "src/b.rs", "line": null, "original_line": 3,
+             "body": "Gone now."},
+        ]);
+        let list = remarks(&reviews, &comments);
+        let seen: Vec<_> = list
+            .iter()
+            .map(|r| (r.author.as_str(), r.about.as_str(), r.path.as_deref()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("ada", "changes requested", None),
+                ("lin", "approved", None),
+                ("ada", "src/a.rs:12", Some("src/a.rs")),
+                ("ada", "src/b.rs:3", Some("src/b.rs")),
+            ]
+        );
+        assert_eq!(
+            gist("<!-- generated -->\n\n  **Rename** it.\nmore"),
+            "**Rename** it."
+        );
+        assert_eq!(gist("<!-- only markup -->"), "");
+        // Anything that is not a list reads as nothing said.
+        assert!(remarks(&serde_json::Value::Null, &serde_json::json!({})).is_empty());
+    }
 
     #[test]
     fn the_checks_line_counts_only_what_there_is() {
