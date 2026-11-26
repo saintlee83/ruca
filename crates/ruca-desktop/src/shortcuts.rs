@@ -52,6 +52,12 @@ pub enum Command {
     Search,
     /// `app.settings`
     Settings,
+    /// `worktree.history.back`
+    HistoryBack,
+    /// `worktree.history.forward`
+    HistoryForward,
+    /// `workspace.create`
+    NewWorkspace,
 }
 
 impl Command {
@@ -82,6 +88,9 @@ impl Command {
             Self::QuickOpen => "Go to file",
             Self::Search => "Search files",
             Self::Settings => "Open settings",
+            Self::HistoryBack => "Back to the workspace before",
+            Self::HistoryForward => "Forward to the workspace after",
+            Self::NewWorkspace => "New worktree",
         }
     }
 }
@@ -132,6 +141,9 @@ fn bindings() -> Vec<(Command, Modifiers, Key)> {
         (Command::PreviousWorkspace, command | shift, Key::ArrowUp),
         (Command::NextWorkspace, command | shift, Key::ArrowDown),
         (Command::JumpPalette, command, Key::K),
+        (Command::HistoryBack, command | alt, Key::ArrowLeft),
+        (Command::HistoryForward, command | alt, Key::ArrowRight),
+        (Command::NewWorkspace, command, Key::N),
     ];
     let digits = [
         Key::Num1,

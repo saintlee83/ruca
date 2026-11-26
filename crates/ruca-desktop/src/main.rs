@@ -191,6 +191,9 @@ struct Desktop {
     ports: ports::Ports,
     /// A file and the line the editor shows once that file is in front.
     reveal_line: Option<(PathBuf, usize)>,
+    /// The workspaces in the order they were opened, and the one that is open among them.
+    visited: Vec<(Project, PathBuf)>,
+    visited_at: usize,
     /// When every terminal was last looked at, and whether any was still running then.
     polled_at: std::time::Instant,
     sessions_live: bool,
@@ -264,6 +267,8 @@ impl Desktop {
             search: search::Search::default(),
             ports: ports::Ports::default(),
             reveal_line: None,
+            visited: vec![],
+            visited_at: 0,
             polled_at: std::time::Instant::now(),
             sessions_live: false,
             follows_disk: !cfg!(test),
@@ -388,6 +393,15 @@ impl Desktop {
             };
             if let Err(e) = selected.and_then(|()| self.restore_sessions(&path)) {
                 self.error = Some(e.to_string());
+            }
+            // A visit that is not a step back or forward drops what lay ahead.
+            if let Some(project) = &self.project {
+                let visit = (project.clone(), path.clone());
+                if self.visited.get(self.visited_at) != Some(&visit) {
+                    self.visited.truncate(self.visited_at + 1);
+                    self.visited.push(visit);
+                    self.visited_at = self.visited.len() - 1;
+                }
             }
         }
         self.workspace = Some(path);
@@ -1246,6 +1260,20 @@ mod tests {
         );
         harness.run_steps(4);
         assert_eq!(open(&harness).as_deref(), Some("beta"));
+
+        // History goes back through the workspaces as they were opened, and forward again.
+        let alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+        for (key, expected) in [
+            (egui::Key::ArrowLeft, "alpha"),
+            (egui::Key::ArrowLeft, "beta"),
+            (egui::Key::ArrowRight, "alpha"),
+            (egui::Key::ArrowRight, "beta"),
+            (egui::Key::ArrowRight, "beta"),
+        ] {
+            harness.key_press_modifiers(alt, key);
+            harness.run_steps(4);
+            assert_eq!(open(&harness).as_deref(), Some(expected));
+        }
         Ok(())
     }
 

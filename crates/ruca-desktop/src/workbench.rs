@@ -1005,6 +1005,9 @@ impl Desktop {
             Command::PreviousWorkspace => self.step_workspace(false),
             Command::NextWorkspace => self.step_workspace(true),
             Command::JumpPalette => self.palette = Some(String::new()),
+            Command::HistoryBack => self.step_history(true),
+            Command::HistoryForward => self.step_history(false),
+            Command::NewWorkspace => self.open_worktree_form(),
             Command::Search => {
                 // The panel opens with the keyboard in its field.
                 self.right_sidebar_open = true;

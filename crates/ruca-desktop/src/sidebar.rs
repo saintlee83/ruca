@@ -389,14 +389,7 @@ impl Desktop {
                     })
                     .inner;
                 if new_worktree.clicked() {
-                    self.error = None;
-                    self.form = Some(Form::Worktree {
-                        branch: String::new(),
-                        path: String::new(),
-                        agent: None,
-                        base: String::new(),
-                        prompt: String::new(),
-                    });
+                    self.open_worktree_form();
                 }
                 if controls::icon_button(ui, Icon::FolderPlus, "Add project").clicked() {
                     self.open_project_form();
@@ -762,6 +755,36 @@ impl Desktop {
     }
 
     /// Opens the workspace before or after the open one, in the order the sidebar lists them.
+    /// Asks for a new worktree of the open project, which has to be a Git repository.
+    pub(crate) fn open_worktree_form(&mut self) {
+        // One worktree is created at a time.
+        if !self.is_git() || self.creation.is_some() {
+            return;
+        }
+        self.error = None;
+        self.form = Some(Form::Worktree {
+            branch: String::new(),
+            path: String::new(),
+            agent: None,
+            base: String::new(),
+            prompt: String::new(),
+        });
+    }
+
+    /// `worktree.history.back` and `.forward`: the workspaces in the order they were opened.
+    pub(crate) fn step_history(&mut self, back: bool) {
+        let to = if back {
+            self.visited_at.checked_sub(1)
+        } else {
+            Some(self.visited_at + 1)
+        };
+        if let Some((project, path)) = to.and_then(|to| self.visited.get(to)).cloned() {
+            // Moved first, so opening the workspace is not taken for a new visit.
+            self.visited_at = to.unwrap_or_default();
+            self.next = Some(Navigation::Open(project, path));
+        }
+    }
+
     pub(crate) fn step_workspace(&mut self, forward: bool) {
         let count = self.card_order.len();
         let Some(at) = self
