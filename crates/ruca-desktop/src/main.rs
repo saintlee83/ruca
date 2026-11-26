@@ -212,6 +212,8 @@ struct Desktop {
     caret: Option<(PathBuf, u32)>,
     blame: blame::Blame,
     usage: status_bar::Usage,
+    /// The activity totals the settings page shows, and when they were read.
+    stats: Option<(std::time::Instant, ruca_workspace::activity_stats::Summary)>,
     /// The workspaces in the order they were opened, and the one that is open among them.
     visited: Vec<(Project, PathBuf)>,
     visited_at: usize,
@@ -296,6 +298,7 @@ impl Desktop {
             caret: None,
             blame: Default::default(),
             usage: Default::default(),
+            stats: None,
             visited: vec![],
             visited_at: 0,
             polled_at: std::time::Instant::now(),

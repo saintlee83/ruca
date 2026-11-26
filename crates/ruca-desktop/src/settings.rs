@@ -98,6 +98,40 @@ impl Desktop {
                                     ui.end_row();
                                 }
                             });
+                        section(ui, "Activity");
+                        // Read now and then: the page is redrawn far more often than this
+                        // changes.
+                        let fresh = |(at, _): &(std::time::Instant, _)| at.elapsed().as_secs() < 5;
+                        if !self.stats.as_ref().is_some_and(fresh) {
+                            let read =
+                                ruca_workspace::activity_stats::summary(self.store.profile_dir());
+                            self.stats =
+                                Some((std::time::Instant::now(), read.unwrap_or_default()));
+                        }
+                        if let Some((_, stats)) = &self.stats {
+                            let minutes = stats.total_agent_time_ms / 60_000;
+                            let rows = [
+                                ("Agents started", stats.total_agents_spawned.to_string()),
+                                (
+                                    "Time agents ran",
+                                    format!("{} h {} min", minutes / 60, minutes % 60),
+                                ),
+                                (
+                                    "Pull requests opened from the CLI",
+                                    stats.total_prs_created.to_string(),
+                                ),
+                            ];
+                            egui::Grid::new("activity")
+                                .num_columns(2)
+                                .spacing([32.0, 6.0])
+                                .show(ui, |ui| {
+                                    for (title, value) in rows {
+                                        ui.label(RichText::new(title).size(13.5));
+                                        ui.label(RichText::new(value).monospace().weak());
+                                        ui.end_row();
+                                    }
+                                });
+                        }
                         if Updates::configured() {
                             section(ui, "Updates");
                             if ui.button("Check for updates…").clicked() {
