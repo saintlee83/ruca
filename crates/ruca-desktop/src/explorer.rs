@@ -71,12 +71,14 @@ impl Explorer {
     }
 
     fn read(&self, directory: &Path) -> io::Result<Folder> {
-        let mut items = if directory.as_os_str().is_empty() {
+        let items = if directory.as_os_str().is_empty() {
             self.root.entries()?
         } else {
             self.root.read_dir(directory)?
         };
         let mut entries = Vec::new();
+        // Git's own directory is not part of the work, and its files are not for editing.
+        let mut items = items.filter(|item| !item.as_ref().is_ok_and(|i| i.file_name() == ".git"));
         for item in items.by_ref().take(MAX_ENTRIES) {
             let item = item?;
             let kind = item.file_type()?;
@@ -295,7 +297,15 @@ mod tests {
         fs::create_dir(&root)?;
         fs::write(root.join("readme"), "Hi\n")?;
         fs::write(base.path().join("outside"), "private")?;
+        fs::create_dir(root.join(".git"))?;
         let mut explorer = Explorer::open(&root)?;
+        // Git's own directory is left out of the tree.
+        let names: Vec<_> = explorer
+            .rows()
+            .iter()
+            .map(|row| row.entry.name.clone())
+            .collect();
+        assert_eq!(names, ["readme"]);
         explorer.preview("readme".into())?;
         assert_eq!(explorer.documents[explorer.active].text, "Hi\n");
         assert!(explorer.preview("../outside".into()).is_err());
