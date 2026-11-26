@@ -606,6 +606,16 @@ impl Desktop {
             });
             return;
         };
+        // The sessions review notes can go to, read before the front tab is borrowed.
+        let running: Vec<(Uuid, String)> = self
+            .benches
+            .get(&path)
+            .into_iter()
+            .flat_map(|tabs| tabs.terminals())
+            .flat_map(|split| split.leaves())
+            .filter(|terminal| !terminal.ended)
+            .map(|terminal| (terminal.id(), terminal.title.clone()))
+            .collect();
         let front = self.benches.get_mut(&path).and_then(|tabs| {
             let front = tabs.front;
             tabs.list.get_mut(front)
@@ -633,7 +643,20 @@ impl Desktop {
                     .show(ui, &self.sessions, &path)
             }
             Some(Tab::Browser) => self.browser.show(ui),
-            Some(Tab::Changes) => self.review.show(ui, &path),
+            Some(Tab::Changes) => {
+                if let Some((id, text)) = self.review.show(ui, &path, &running)
+                    && let Some(tabs) = self.benches.get_mut(&path)
+                {
+                    // The agent reads the notes in its prompt; sending them stays with the user.
+                    let panes = tabs.list.iter_mut().filter_map(|tab| match tab {
+                        Tab::Terminal(split) => Some(split.leaves_mut()),
+                        _ => None,
+                    });
+                    if let Some(terminal) = panes.flatten().find(|t| t.id() == id) {
+                        terminal.paste(&text);
+                    }
+                }
+            }
             Some(Tab::File(_)) => self.editor(ui),
             Some(Tab::Image(file)) => {
                 let file = file.clone();

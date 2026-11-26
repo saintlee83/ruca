@@ -26,6 +26,44 @@ fn hunk_counts(header: &str) -> Option<(u32, u32)> {
     Some((count('-')?, count('+')?))
 }
 
+/// A remark on one line of a diff, for whoever made the change.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub path: String,
+    /// The line in the file as it is now.
+    pub line: u32,
+    pub text: String,
+}
+
+/// The file a diff line belongs to and its line there, on the new side: a removed line is
+/// where it used to stand. File headers and hunk headers are no line of a file.
+fn locate(text: &str, lines: &[Line], index: usize) -> Option<(String, u32)> {
+    let (mut path, mut next) = (None, 0);
+    for (at, (line, kind)) in text.lines().zip(lines).enumerate() {
+        match kind {
+            Line::Meta => {
+                // A deleted file only has an old name.
+                if let Some(name) = line.strip_prefix("+++ b/") {
+                    path = Some(name);
+                } else if let Some(name) = line.strip_prefix("--- a/") {
+                    path = Some(name);
+                }
+            }
+            Line::Hunk => {
+                let start = line.split(' ').nth(2)?.strip_prefix('+')?;
+                next = start.split(',').next()?.parse().ok()?;
+            }
+            _ if at == index => return Some((path?.to_owned(), next)),
+            Line::Removed => {}
+            _ => next += 1,
+        }
+        if at == index {
+            return None;
+        }
+    }
+    None
+}
+
 /// Classifies by hunk position, not prefix alone: a removed `-- comment` line also starts `---`.
 fn classify(text: &str) -> Vec<Line> {
     let (mut old, mut new) = (0u32, 0u32);
@@ -68,6 +106,10 @@ pub struct DiffView {
     galley: Option<(Palette, u32, Arc<Galley>)>,
     /// The line to bring to the top the next time the diff is drawn.
     reveal: Option<usize>,
+    /// Whether a line's menu offers to note something about it.
+    pub notes: bool,
+    /// The line whose menu is open and the note being written for it.
+    noting: Option<(usize, String)>,
 }
 
 impl DiffView {
@@ -77,6 +119,8 @@ impl DiffView {
             text,
             galley: None,
             reveal: None,
+            notes: false,
+            noting: None,
         }
     }
 
@@ -124,9 +168,11 @@ impl DiffView {
         galley
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
+    /// Draws the diff. Reports a note the user wrote for one of its lines.
+    pub fn show(&mut self, ui: &mut Ui) -> Option<Note> {
         let p = theme::palette(ui.ctx());
         let galley = self.layout(ui, p);
+        let mut note = None;
         egui::ScrollArea::both()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -138,12 +184,21 @@ impl DiffView {
                     let response = ui.add(egui::Label::new(galley.clone()).selectable(true));
                     let origin = response.rect.min;
                     let clip = ui.clip_rect();
+                    // The line a secondary click lands on is the one its menu is about.
+                    let asked = response
+                        .secondary_clicked()
+                        .then(|| response.interact_pointer_pos())
+                        .flatten()
+                        .filter(|_| self.notes);
                     let mut shapes = Vec::new();
                     let mut index = 0;
                     let mut reveal = self.reveal.take();
                     for placed in &galley.rows {
                         let top = origin.y + placed.pos.y;
                         let bottom = top + placed.row.size.y;
+                        if asked.is_some_and(|pos| (top..bottom).contains(&pos.y)) {
+                            self.noting = Some((index, String::new()));
+                        }
                         if reveal == Some(index) {
                             reveal = None;
                             ui.scroll_to_rect(
@@ -178,10 +233,44 @@ impl DiffView {
                         }
                     }
                     ui.painter().set(tints, Shape::Vec(shapes));
+                    if self.notes {
+                        // The menu holds a text field, so a click inside must not close it.
+                        egui::Popup::context_menu(&response)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .show(|ui| note = self.note_menu(ui));
+                    }
                     ui.add_space(12.0);
                 });
                 ui.add_space(8.0);
             });
+        note
+    }
+
+    fn note_menu(&mut self, ui: &mut Ui) -> Option<Note> {
+        let (index, text) = self.noting.as_mut()?;
+        let Some((path, line)) = locate(&self.text, &self.lines, *index) else {
+            ui.label("Notes go on a line of a file.");
+            return None;
+        };
+        ui.set_min_width(280.0);
+        ui.label(egui::RichText::new(format!("{path}:{line}")).font(theme::mono(12.0)));
+        let field = ui.add(
+            egui::TextEdit::singleline(text)
+                .hint_text("Note for the agent")
+                .desired_width(f32::INFINITY),
+        );
+        if ui.memory(|memory| memory.focused().is_none()) {
+            field.request_focus();
+        }
+        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let ready = !text.trim().is_empty();
+        if (crate::controls::ghost_button(ui, ready, "Add note").clicked() || entered) && ready {
+            let text = text.trim().to_owned();
+            self.noting = None;
+            ui.close();
+            return Some(Note { path, line, text });
+        }
+        None
     }
 }
 
@@ -222,6 +311,17 @@ mod tests {
         assert!(view.reveal("next"));
         assert_eq!(view.reveal, Some(13));
         assert!(!view.reveal("q"));
+        // Notes name the file and the line on its new side.
+        let at = |index| locate(&view.text, &view.lines, index);
+        assert_eq!(at(0), None);
+        assert_eq!(at(3), None);
+        assert_eq!(at(4), Some(("q.sql".into(), 1)));
+        assert_eq!(at(5), Some(("q.sql".into(), 2)));
+        assert_eq!(at(6), Some(("q.sql".into(), 2)));
+        assert_eq!(at(7), Some(("q.sql".into(), 3)));
+        assert_eq!(at(10), Some(("q.sql".into(), 9)));
+        assert_eq!(at(12), Some(("q.sql".into(), 10)));
+        assert_eq!(at(99), None);
         assert_eq!(hunk_counts("@@ -0,0 +1 @@\n"), Some((0, 1)));
         assert_eq!(hunk_counts("@@@ -1,2 -1,2 +1,3 @@@\n"), None);
     }

@@ -95,6 +95,14 @@ impl Terminal {
             Err(err) => self.error = Some(err.to_string()),
         }
     }
+    /// Pastes text at the program's prompt without running it.
+    pub fn paste(&mut self, text: &str) {
+        let bracketed = self.session.with_screen(|s| s.bracketed_paste());
+        if let Err(err) = self.session.send(&paste(text, bracketed)) {
+            self.error = Some(err.to_string());
+        }
+    }
+
     pub fn id(&self) -> ruca_sessions::Uuid {
         self.session.session.id()
     }

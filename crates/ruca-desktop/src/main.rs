@@ -1186,6 +1186,77 @@ mod tests {
     }
 
     #[test]
+    fn a_note_is_written_on_a_line_of_the_diff() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("file"), "one\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        std::fs::write(repo.join("file"), "two\n")?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        wait_for(&mut harness, "file");
+        harness.get_by_label("file").click();
+        let mut patch = None;
+        for _ in 0..200 {
+            harness.run_steps(2);
+            patch = harness
+                .query_by_label_contains("+two")
+                .map(|node| node.rect());
+            if patch.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // The patch has seven lines and an empty row after the last, which is the added one.
+        let patch = patch.expect("the diff");
+        let pos = egui::pos2(
+            patch.left() + 20.0,
+            patch.top() + patch.height() * 6.5 / 8.0,
+        );
+        for pressed in [true, false] {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(pos));
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(2);
+        }
+        harness.get_by_label("file:1");
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("Name the unit".into()));
+        harness.run_steps(2);
+        harness.get_by_label("Add note").click();
+        harness.run_steps(3);
+        let notes = &harness.state().review.notes;
+        assert_eq!(notes.len(), 1);
+        assert_eq!((notes[0].path.as_str(), notes[0].line), ("file", 1));
+        assert_eq!(notes[0].text, "Name the unit");
+        // Without a running session there is nowhere to send it yet.
+        harness.get_by_label("Start an agent in a terminal to send these.");
+        harness.get_by_label("Remove note 1").click();
+        harness.run_steps(2);
+        assert!(harness.state().review.notes.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn source_control_stages_commits_and_discards() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let repo = root.path().join("repo");

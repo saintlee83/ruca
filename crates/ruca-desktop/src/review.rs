@@ -1,11 +1,12 @@
 use crate::controls::{self, RowFill};
-use crate::diff::DiffView;
+use crate::diff::{DiffView, Note};
 use crate::history::History;
 use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::pulls::Pulls;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
+use ruca_sessions::Uuid;
 use ruca_workspace::index::remote::{Operation, transfer};
 use ruca_workspace::index::{
     BranchAction, GitInspect, SequenceOperation, change_branch, inspect_git,
@@ -250,6 +251,17 @@ pub struct Review {
     stopped: Option<(&'static str, SequenceOperation)>,
     /// The file whose diff the changes tab scrolls to once it is loaded.
     focus: Option<String>,
+    /// Remarks on lines of the diff, kept until they are sent to an agent or cleared.
+    pub notes: Vec<Note>,
+}
+
+/// The notes as one message for an agent's prompt.
+fn message(notes: &[Note]) -> String {
+    let mut text = String::from("Review notes on the current changes:\n");
+    for note in notes {
+        text += &format!("- {}:{}: {}\n", note.path, note.line, note.text);
+    }
+    text
 }
 
 impl Default for Review {
@@ -273,6 +285,7 @@ impl Default for Review {
             sequence: None,
             stopped: None,
             focus: None,
+            notes: vec![],
         }
     }
 }
@@ -908,7 +921,14 @@ impl Review {
     }
 
     /// The workbench tab: one diff at a time, or the pull requests of the origin.
-    pub fn show(&mut self, ui: &mut Ui, worktree: &Path) {
+    /// The changes tab. `terminals` are the running sessions notes can be sent to; a send is
+    /// reported as the session and the text to paste into it.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        worktree: &Path,
+        terminals: &[(Uuid, String)],
+    ) -> Option<(Uuid, String)> {
         let p = theme::palette(ui.ctx());
         // What was read in another worktree is not this one's.
         if self.github.as_ref().is_some_and(|p| p.path != worktree) {
@@ -964,15 +984,16 @@ impl Review {
                 pulls.reload(ui.ctx());
             }
             pulls.show(ui);
-            return;
+            return None;
         }
         if let Some(history) = &mut self.history {
             if refresh {
                 history.reload(ui.ctx());
             }
             history.show(ui);
-            return;
+            return None;
         }
+        let sent = self.notes_strip(ui, terminals);
         if refresh {
             self.diff.stale = true;
         }
@@ -980,7 +1001,9 @@ impl Review {
         match &self.diff.result {
             Some(Ok(data)) => {
                 if self.patch.as_ref().map(|(at, _)| *at) != Some(self.diff.generation) {
-                    self.patch = Some((self.diff.generation, DiffView::new(data.text.clone())));
+                    let mut view = DiffView::new(data.text.clone());
+                    view.notes = true;
+                    self.patch = Some((self.diff.generation, view));
                 }
                 // A file chosen in the panel waits for the diff of its section to arrive.
                 if !self.diff.busy()
@@ -1002,7 +1025,7 @@ impl Review {
                         },
                     );
                 } else if let Some((_, patch)) = &mut self.patch {
-                    patch.show(ui);
+                    self.notes.extend(patch.show(ui));
                 }
             }
             Some(Err(error)) => {
@@ -1015,6 +1038,64 @@ impl Review {
                 ui.vertical_centered(|ui| ui.spinner());
             }
         }
+        sent
+    }
+
+    /// The notes written so far, above the diff, with where to send them.
+    fn notes_strip(&mut self, ui: &mut Ui, terminals: &[(Uuid, String)]) -> Option<(Uuid, String)> {
+        if self.notes.is_empty() {
+            return None;
+        }
+        let p = theme::palette(ui.ctx());
+        let mut sent = None;
+        let mut removed = None;
+        egui::Frame::new()
+            .fill(p.card)
+            .inner_margin(Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                for (index, note) in self.notes.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let label = format!("Remove note {}", index + 1);
+                        if controls::small_icon_button(ui, Icon::Close, &label).clicked() {
+                            removed = Some(index);
+                        }
+                        ui.label(
+                            egui::RichText::new(format!("{}:{}", note.path, note.line))
+                                .font(theme::mono(12.0))
+                                .color(p.muted_foreground),
+                        );
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&note.text).size(12.5)).truncate(),
+                        );
+                    });
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if terminals.is_empty() {
+                        ui.label(
+                            egui::RichText::new("Start an agent in a terminal to send these.")
+                                .size(12.0)
+                                .weak(),
+                        );
+                    }
+                    for (id, title) in terminals {
+                        if controls::ghost_button(ui, true, &format!("Send to {title}")).clicked() {
+                            sent = Some((*id, message(&self.notes)));
+                        }
+                    }
+                    if controls::ghost_button(ui, true, "Clear notes").clicked() {
+                        self.notes.clear();
+                    }
+                });
+            });
+        if let Some(index) = removed {
+            self.notes.remove(index);
+        }
+        // Sent notes are done with.
+        if sent.is_some() {
+            self.notes.clear();
+        }
+        sent
     }
 }
 
