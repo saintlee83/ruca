@@ -41,6 +41,8 @@ pub struct Settings {
     pub split_diff: bool,
     /// The projects whose setup script a new worktree runs first, by path.
     pub setup_projects: Vec<String>,
+    /// Edited files are saved a moment after the last edit.
+    pub autosave: bool,
 }
 
 impl Default for Settings {
@@ -51,6 +53,7 @@ impl Default for Settings {
             sort_by_name: false,
             split_diff: false,
             setup_projects: vec![],
+            autosave: false,
         }
     }
 }

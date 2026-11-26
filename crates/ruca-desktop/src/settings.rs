@@ -33,6 +33,11 @@ impl Desktop {
                                 .step_by(1.0),
                             );
                         });
+                        section(ui, "Editor");
+                        ui.checkbox(
+                            &mut self.settings.autosave,
+                            "Save files a second after the last edit",
+                        );
                         self.agent_settings(ui);
                         section(ui, "Quick commands");
                         ui.label(

@@ -802,6 +802,7 @@ impl Desktop {
             return;
         }
         // The find bar changes the text before it is laid out, and names what to show.
+        let mut edited = false;
         let mut found = vec![];
         let mut reveal = None;
         let mut closed = false;
@@ -820,8 +821,14 @@ impl Desktop {
                         ),
                     };
                 }
-                Some(Step::Replace) => reveal = find.replace(&mut doc.text),
-                Some(Step::ReplaceAll) => drop(find.replace_all(&mut doc.text)),
+                Some(Step::Replace) => {
+                    reveal = find.replace(&mut doc.text);
+                    edited = true;
+                }
+                Some(Step::ReplaceAll) => {
+                    find.replace_all(&mut doc.text);
+                    edited = true;
+                }
                 Some(Step::Close) => closed = true,
                 None => {}
             }
@@ -899,6 +906,9 @@ impl Desktop {
                     .layouter(&mut layouter)
                     .show(ui);
                 let response = output.response.labelled_by(title);
+                if response.changed() {
+                    edited = true;
+                }
                 if focus {
                     response.request_focus();
                 }
@@ -986,6 +996,9 @@ impl Desktop {
             .inner;
         if let (Some(find), Some(cursor)) = (&mut self.find, cursor) {
             find.cursor = cursor;
+        }
+        if edited {
+            self.edited_at = Some(std::time::Instant::now());
         }
         // Lines of a file with edits no longer match the ones Git would blame.
         self.caret = cursor.filter(|_| !doc.dirty()).map(|byte| {

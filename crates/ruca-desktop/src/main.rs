@@ -241,6 +241,8 @@ struct Desktop {
     ports: ports::Ports,
     /// A file and the line the editor shows once that file is in front.
     reveal_line: Option<(PathBuf, usize)>,
+    /// When the editor's text last changed, until those edits are saved by themselves.
+    edited_at: Option<std::time::Instant>,
     /// The saved file the editor last drew and the line its cursor was on.
     caret: Option<(PathBuf, u32)>,
     blame: blame::Blame,
@@ -333,6 +335,7 @@ impl Desktop {
             search: search::Search::default(),
             ports: ports::Ports::default(),
             reveal_line: None,
+            edited_at: None,
             caret: None,
             blame: Default::default(),
             usage: Default::default(),
@@ -1067,7 +1070,28 @@ impl Desktop {
         }
     }
 
+    /// With the setting on, saves every edited file once the editor has been still for a
+    /// second. A file that cannot be saved keeps its edits and says why.
+    fn autosave(&mut self, ctx: &egui::Context) {
+        const STILL: std::time::Duration = std::time::Duration::from_secs(1);
+        let Some(edited) = self.edited_at.filter(|_| self.settings.autosave) else {
+            return;
+        };
+        if edited.elapsed() < STILL {
+            ctx.request_repaint_after(STILL - edited.elapsed());
+            return;
+        }
+        self.edited_at = None;
+        if let Some(explorer) = &mut self.explorer {
+            match explorer.save_all() {
+                Ok(()) => self.review.invalidate(),
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+    }
+
     fn show(&mut self, ctx: &egui::Context) {
+        self.autosave(ctx);
         self.follow_disk(ctx);
         self.poll_sessions(ctx);
         self.finish_creation(ctx);
@@ -1768,6 +1792,64 @@ mod tests {
         harness.run_steps(3);
         assert_eq!(status(&harness), None);
         assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn edits_are_saved_by_themselves_only_with_the_setting_on() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let file = root.path().join("project/notes");
+        harness.state_mut().next = Some(Navigation::File("notes".into()));
+        harness.run_steps(3);
+        let pos = harness
+            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .rect()
+            .center();
+        let typed = |harness: &mut egui_kittest::Harness<'_, Desktop>, text: &str| {
+            for pressed in [true, false] {
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerMoved(pos));
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(2);
+            }
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::Text(text.into()));
+            harness.run_steps(2);
+            // As if the editor had been still for a while.
+            let long_ago = std::time::Instant::now() - std::time::Duration::from_secs(5);
+            let edited = &mut harness.state_mut().edited_at;
+            assert!(edited.is_some(), "typing marks the edit");
+            *edited = Some(long_ago);
+            harness.run_steps(2);
+        };
+
+        typed(&mut harness, "A");
+        assert_eq!(std::fs::read_to_string(&file)?, "local-only");
+        harness.state_mut().settings.autosave = true;
+        typed(&mut harness, "B");
+        let saved = std::fs::read_to_string(&file)?;
+        assert!(saved.contains('A') && saved.contains('B'), "{saved}");
+        assert_eq!(harness.state().edited_at, None);
+        let dirty = |app: &Desktop| app.explorer.as_ref().unwrap().documents[0].dirty();
+        assert!(!dirty(harness.state()));
+
+        // A file that changed on disk is not written over: the edits stay and the bar says why.
+        std::fs::remove_file(&file)?;
+        std::fs::write(&file, "theirs")?;
+        typed(&mut harness, "C");
+        assert_eq!(std::fs::read_to_string(&file)?, "theirs");
+        assert!(dirty(harness.state()));
+        assert!(harness.state().error.is_some());
         Ok(())
     }
 

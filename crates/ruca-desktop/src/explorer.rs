@@ -310,6 +310,20 @@ impl Explorer {
         }
         Ok(())
     }
+
+    /// Saves every document with edits. One that cannot be saved keeps its edits and does
+    /// not stop the others; the first refusal is reported.
+    pub fn save_all(&mut self) -> io::Result<()> {
+        let mut first = Ok(());
+        for doc in &mut self.documents {
+            if let Err(refused) = doc.save(&self.root)
+                && first.is_ok()
+            {
+                first = Err(refused);
+            }
+        }
+        first
+    }
 }
 
 #[cfg(test)]
