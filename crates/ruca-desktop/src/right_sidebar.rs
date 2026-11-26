@@ -21,6 +21,7 @@ pub enum Activity {
     Explorer,
     Search,
     SourceControl,
+    Ports,
 }
 
 fn activity_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
@@ -99,6 +100,7 @@ impl Desktop {
                                         "Source control",
                                     ));
                                 }
+                                items.push((Activity::Ports, Icon::Server, "Ports"));
                                 for (activity, icon, label) in items {
                                     if activity_button(ui, icon, label, self.activity == activity)
                                         .clicked()
@@ -116,6 +118,7 @@ impl Desktop {
                         match self.activity {
                             Activity::Explorer => self.explorer_panel(ui),
                             Activity::Search => self.search_panel(ui),
+                            Activity::Ports => self.ports_panel(ui),
                             Activity::SourceControl => {
                                 match self.review.panel(ui, &path, &self.store) {
                                     Some(Activation::Changes) => self

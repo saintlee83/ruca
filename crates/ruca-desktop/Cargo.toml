@@ -19,7 +19,7 @@ ruca-remote = { path = "../ruca-remote" }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1", features = ["rt", "sync", "macros"] }
-ruca-workspace.workspace = true
+ruca-workspace = { workspace = true, features = ["ports"] }
 ruca-terminal = { workspace = true, features = ["pty"] }
 cap-std = "4"
 cap-fs-ext = "4"

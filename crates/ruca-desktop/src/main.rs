@@ -12,6 +12,7 @@ mod icons;
 mod job;
 use ruca_workspace::file_metadata;
 mod navigation;
+mod ports;
 mod pulls;
 mod remote;
 mod review;
@@ -187,6 +188,7 @@ struct Desktop {
     find: Option<find::Find>,
     quick_open: Option<search::QuickOpen>,
     search: search::Search,
+    ports: ports::Ports,
     /// A file and the line the editor shows once that file is in front.
     reveal_line: Option<(PathBuf, usize)>,
     /// When every terminal was last looked at, and whether any was still running then.
@@ -260,6 +262,7 @@ impl Desktop {
             find: None,
             quick_open: None,
             search: search::Search::default(),
+            ports: ports::Ports::default(),
             reveal_line: None,
             polled_at: std::time::Instant::now(),
             sessions_live: false,
@@ -1545,6 +1548,39 @@ mod tests {
         wait_for(&mut harness, "added");
         let explorer = harness.state().explorer.as_ref().unwrap();
         assert_eq!(explorer.documents[0].text, "changed elsewhere");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_ports_panel_lists_what_listens_from_inside_the_workspace() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        // A free port, taken again by a process that runs inside the workspace.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port();
+        let listener = std::process::Command::new("nc")
+            .args(["-l", "127.0.0.1", &port.to_string()])
+            .current_dir(root.path().join("project"))
+            .spawn();
+        // Without netcat there is nothing to list.
+        let Ok(mut listener) = listener else {
+            return Ok(());
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        harness.state_mut().activity = right_sidebar::Activity::Ports;
+        let label = format!("Port {port}");
+        // The list is read off the UI thread, and again every few seconds.
+        let found = (0..400).any(|_| {
+            harness.run_steps(2);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            harness.query_by_label(&label).is_some()
+        });
+        let _ = listener.kill();
+        let _ = listener.wait();
+        assert!(found, "the panel never listed {label}");
+        assert_eq!(harness.state().error, None);
         Ok(())
     }
 
