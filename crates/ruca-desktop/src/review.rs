@@ -7,7 +7,9 @@ use crate::pulls::Pulls;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
 use ruca_workspace::index::remote::{Operation, transfer};
-use ruca_workspace::index::{BranchAction, GitInspect, change_branch, inspect_git};
+use ruca_workspace::index::{
+    BranchAction, GitInspect, SequenceOperation, change_branch, inspect_git,
+};
 use ruca_workspace::{ChangeView, Changes, Store, commit_staged, read_changes, stage_paths};
 use std::{
     io,
@@ -83,6 +85,32 @@ enum Op {
     Switch(String),
     /// Starts a branch at the checked-out commit and switches to it.
     CreateBranch(String),
+    /// Merges the named branch, given with its commit, into the checked-out one.
+    Merge(String, String),
+    /// Replays the checked-out branch onto the named one.
+    Rebase(String, String),
+    Continue(SequenceOperation),
+    Abort(SequenceOperation),
+}
+
+/// What choosing a branch in the branch menu does.
+#[derive(Clone, Copy, PartialEq)]
+enum Pick {
+    Switch,
+    Merge,
+    Rebase,
+}
+
+/// The merge, rebase, cherry-pick or revert Git stopped in the middle of, as
+/// `conflict_operation` names it.
+fn sequence(name: &str) -> Option<(&'static str, SequenceOperation)> {
+    match name {
+        "merge" => Some(("Merge", SequenceOperation::Merge)),
+        "rebase" => Some(("Rebase", SequenceOperation::Rebase)),
+        "cherry-pick" => Some(("Cherry-pick", SequenceOperation::CherryPick)),
+        "revert" => Some(("Revert", SequenceOperation::Revert)),
+        _ => None,
+    }
 }
 
 /// What the panel does once a change to the repository has worked.
@@ -95,6 +123,8 @@ enum After {
 #[derive(Debug, PartialEq)]
 struct Branch {
     name: String,
+    /// The commit the branch points at.
+    head: String,
     current: bool,
     /// Checked out in another worktree, where Git refuses a second checkout.
     elsewhere: bool,
@@ -105,9 +135,11 @@ fn parse_branches(text: &str) -> Vec<Branch> {
     text.lines()
         .filter_map(|line| {
             let (mark, rest) = (line.get(..1)?, line.get(2..)?);
-            let name = rest.split_whitespace().next()?;
+            let mut fields = rest.split_whitespace();
+            let (name, head) = (fields.next()?, fields.next()?);
             (!name.starts_with('(')).then(|| Branch {
                 name: name.to_owned(),
+                head: head.to_owned(),
                 current: mark == "*",
                 elsewhere: mark == "+",
             })
@@ -212,6 +244,10 @@ pub struct Review {
     branches: Option<Job<Changes>>,
     branch_list: Result<Vec<Branch>, String>,
     new_branch: String,
+    pick: Pick,
+    /// The operation Git stopped in the middle of, read after every status.
+    sequence: Option<Job<&'static str>>,
+    stopped: Option<(&'static str, SequenceOperation)>,
     /// The file whose diff the changes tab scrolls to once it is loaded.
     focus: Option<String>,
 }
@@ -233,6 +269,9 @@ impl Default for Review {
             branches: None,
             branch_list: Ok(vec![]),
             new_branch: String::new(),
+            pick: Pick::Switch,
+            sequence: None,
+            stopped: None,
             focus: None,
         }
     }
@@ -290,6 +329,16 @@ impl Review {
                 change_branch(&path, BranchAction::Create { name: &name, start })?;
                 change_branch(&path, BranchAction::Switch { name: &name })?;
                 Ok(format!("Created {name}."))
+            }
+            Op::Merge(name, head) => change_branch(&path, BranchAction::Merge { commit: &head })
+                .map(|_| format!("Merged {name}.")),
+            Op::Rebase(name, head) => change_branch(&path, BranchAction::Rebase { base: &head })
+                .map(|_| format!("Rebased onto {name}.")),
+            Op::Continue(kind) => {
+                change_branch(&path, BranchAction::Continue(kind)).map(|_| "Continued.".into())
+            }
+            Op::Abort(kind) => {
+                change_branch(&path, BranchAction::Abort(kind)).map(|_| "Aborted.".into())
             }
         });
         self.op = Some((job, after));
@@ -382,6 +431,15 @@ impl Review {
                 Some(Ok(data)) => Some((self.status.generation, parse_status(&data.text))),
                 _ => None,
             };
+            // A status that changed may mean a merge or a rebase stopped, or went on.
+            let path = worktree.to_owned();
+            self.sequence = Some(Job::start(ui.ctx(), move || {
+                ruca_workspace::index::activity::conflict_operation(&path)
+            }));
+        }
+        if let Some(result) = self.sequence.as_ref().and_then(|job| job.poll()) {
+            self.sequence = None;
+            self.stopped = result.ok().and_then(sequence);
         }
 
         // Committing and syncing sit above the list, where they stay in view.
@@ -427,6 +485,27 @@ impl Review {
                         }
                     });
                 });
+                if let Some((name, kind)) = self.stopped {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{name} in progress. Resolve the conflicts and stage the files, \
+                             then continue."
+                        ))
+                        .size(12.0),
+                    );
+                    ui.add_enabled_ui(!working, |ui| {
+                        ui.horizontal(|ui| {
+                            let label = format!("Continue {}", name.to_lowercase());
+                            if controls::ghost_button(ui, true, &label).clicked() {
+                                request = Some(Op::Continue(kind));
+                            }
+                            let label = format!("Abort {}", name.to_lowercase());
+                            if controls::ghost_button(ui, true, &label).clicked() {
+                                request = Some(Op::Abort(kind));
+                            }
+                        });
+                    });
+                }
                 match &self.notice {
                     Some(Ok(text)) if !text.is_empty() => {
                         ui.label(egui::RichText::new(text).size(12.0).weak());
@@ -509,6 +588,15 @@ impl Review {
                                         ui.close();
                                     }
                                 });
+                                // What choosing a branch below does.
+                                let picks = [
+                                    (Pick::Switch, "Switch"),
+                                    (Pick::Merge, "Merge"),
+                                    (Pick::Rebase, "Rebase onto"),
+                                ];
+                                if let Some(pick) = controls::segmented(ui, self.pick, &picks) {
+                                    self.pick = pick;
+                                }
                                 ui.separator();
                                 let branches = match &self.branch_list {
                                     Ok(branches) => branches,
@@ -524,17 +612,27 @@ impl Review {
                                     .min_scrolled_height(280.0)
                                     .show(ui, |ui| {
                                         for branch in branches {
-                                            let free =
-                                                !working && !branch.current && !branch.elsewhere;
+                                            // Only a switch needs the branch to be free:
+                                            // Git refuses a second checkout of it.
+                                            let taken =
+                                                branch.elsewhere && self.pick == Pick::Switch;
+                                            let free = !working && !branch.current && !taken;
                                             let button = egui::Button::new(&branch.name)
                                                 .selected(branch.current);
                                             let chosen = ui.add_enabled(free, button);
-                                            if branch.elsewhere {
+                                            if taken {
                                                 chosen.on_disabled_hover_text(
                                                     "Checked out in another worktree",
                                                 );
                                             } else if chosen.clicked() {
-                                                request = Some(Op::Switch(branch.name.clone()));
+                                                let (name, head) =
+                                                    (branch.name.clone(), branch.head.clone());
+                                                request = Some(match self.pick {
+                                                    Pick::Switch => Op::Switch(name),
+                                                    Pick::Merge => Op::Merge(name, head),
+                                                    Pick::Rebase => Op::Rebase(name, head),
+                                                });
+                                                self.pick = Pick::Switch;
                                                 ui.close();
                                             }
                                         }
@@ -1000,6 +1098,12 @@ mod tests {
                 "+ other     1a2b3c4d5e6f (/tmp/other) init",
             ]
             .join("\n"),
+        );
+        assert!(branches.iter().all(|b| b.head == "1a2b3c4d5e6f"));
+        assert!(sequence("unknown").is_none());
+        assert_eq!(
+            sequence("cherry-pick").map(|(name, _)| name),
+            Some("Cherry-pick")
         );
         let seen: Vec<_> = branches
             .iter()

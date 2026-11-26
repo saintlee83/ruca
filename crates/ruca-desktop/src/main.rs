@@ -1118,6 +1118,74 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_merge_is_aborted_and_a_stopped_rebase_continued() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        let file = repo.join("file");
+        std::fs::write(&file, "base\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "base"])?;
+        git(&repo, &["switch", "-q", "-c", "feature"])?;
+        std::fs::write(&file, "feature\n")?;
+        git(&repo, &["commit", "-q", "-am", "feature"])?;
+        git(&repo, &["switch", "-q", "main"])?;
+        std::fs::write(&file, "main\n")?;
+        git(&repo, &["commit", "-q", "-am", "main"])?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        let pick = |harness: &mut egui_kittest::Harness<'_, Desktop>, how: &str| {
+            wait_for(harness, "Branch main");
+            harness.get_by_label("Branch main").click();
+            wait_for(harness, "feature");
+            harness.get_by_label(how).click();
+            harness.run_steps(2);
+            harness.get_by_label("feature").click();
+        };
+
+        // Both branches changed the same line: the merge stops, and aborting puts main back.
+        pick(&mut harness, "Merge");
+        wait_for(&mut harness, "Abort merge");
+        assert!(std::fs::read_to_string(&file)?.contains("<<<<<<<"));
+        harness.get_by_label("Abort merge").click();
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if harness.query_by_label("Abort merge").is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(&file)?, "main\n");
+
+        // The rebase stops the same way and goes on once the file is settled and staged.
+        pick(&mut harness, "Rebase onto");
+        wait_for(&mut harness, "Continue rebase");
+        std::fs::write(&file, "both\n")?;
+        git(&repo, &["add", "file"])?;
+        harness.get_by_label("Continue rebase").click();
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if harness.query_by_label("Continue rebase").is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            git(&repo, &["log", "--format=%s"])?,
+            "main\nfeature\nbase\n"
+        );
+        assert_eq!(std::fs::read_to_string(&file)?, "both\n");
+        Ok(())
+    }
+
+    #[test]
     fn source_control_stages_commits_and_discards() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let repo = root.path().join("repo");
