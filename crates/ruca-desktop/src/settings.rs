@@ -59,6 +59,45 @@ impl Desktop {
                         if ui.button("Add command").clicked() {
                             commands.push(String::new());
                         }
+                        section(ui, "Keyboard shortcuts");
+                        egui::Grid::new("shortcuts")
+                            .num_columns(2)
+                            .spacing([32.0, 6.0])
+                            .show(ui, |ui| {
+                                for (command, keys) in crate::shortcuts::listed() {
+                                    ui.label(RichText::new(command.title()).size(13.5));
+                                    let mut keys = ui.ctx().format_shortcut(&keys);
+                                    if matches!(command, crate::shortcuts::Command::SelectTab(_)) {
+                                        keys += " to 9";
+                                    }
+                                    ui.label(RichText::new(keys).monospace().weak());
+                                    ui.end_row();
+                                }
+                                // Bound where they apply, so a terminal keeps the same keys.
+                                for (title, keys) in [
+                                    ("Save file", (egui::Modifiers::COMMAND, egui::Key::S)),
+                                    (
+                                        "Preview Markdown",
+                                        (
+                                            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                                            egui::Key::V,
+                                        ),
+                                    ),
+                                    (
+                                        "Send chat message",
+                                        (egui::Modifiers::COMMAND, egui::Key::Enter),
+                                    ),
+                                ] {
+                                    ui.label(RichText::new(title).size(13.5));
+                                    let keys = egui::KeyboardShortcut::new(keys.0, keys.1);
+                                    ui.label(
+                                        RichText::new(ui.ctx().format_shortcut(&keys))
+                                            .monospace()
+                                            .weak(),
+                                    );
+                                    ui.end_row();
+                                }
+                            });
                         if Updates::configured() {
                             section(ui, "Updates");
                             if ui.button("Check for updates…").clicked() {

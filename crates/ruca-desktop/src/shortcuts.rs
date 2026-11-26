@@ -54,6 +54,47 @@ pub enum Command {
     Settings,
 }
 
+impl Command {
+    /// What the command does, as the settings page lists it.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::NewTerminal => "New terminal",
+            Self::NewBrowser => "New browser tab",
+            Self::CloseTab => "Close pane or tab",
+            Self::CloseAllTabs => "Close all tabs",
+            Self::ReopenClosedTab => "Reopen closed tab",
+            Self::NextTab => "Next tab",
+            Self::PreviousTab => "Previous tab",
+            Self::RecentTab => "Most recent tab",
+            Self::SelectTab(_) => "Go to tab by number",
+            Self::SplitRight => "Split pane right",
+            Self::SplitDown => "Split pane down",
+            Self::NextPane => "Next pane",
+            Self::PreviousPane => "Previous pane",
+            Self::Find => "Find in terminal or file",
+            Self::ToggleSidebar => "Toggle left sidebar",
+            Self::ToggleRightSidebar => "Toggle right sidebar",
+            Self::Explorer => "Show explorer",
+            Self::SourceControl => "Show source control",
+            Self::PreviousWorkspace => "Previous workspace",
+            Self::NextWorkspace => "Next workspace",
+            Self::JumpPalette => "Jump to workspace",
+            Self::QuickOpen => "Go to file",
+            Self::Search => "Search files",
+            Self::Settings => "Open settings",
+        }
+    }
+}
+
+/// Each command once with its keys, for the settings page. The nine tab numbers share a row.
+pub fn listed() -> Vec<(Command, KeyboardShortcut)> {
+    bindings()
+        .into_iter()
+        .filter(|(command, ..)| !matches!(command, Command::SelectTab(number) if *number > 1))
+        .map(|(command, modifiers, key)| (command, KeyboardShortcut::new(modifiers, key)))
+        .collect()
+}
+
 /// The binding of each command on this platform. A pattern without Shift or Alt also matches
 /// when they are held, so a binding must come before any broader one on the same key.
 fn bindings() -> Vec<(Command, Modifiers, Key)> {
