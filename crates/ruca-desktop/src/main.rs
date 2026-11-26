@@ -1262,6 +1262,9 @@ mod tests {
         let file = repo.join("file");
         std::fs::write(&file, "base\n")?;
         git(&repo, &["init", "-q", "-b", "main"])?;
+        // The window's own merge and rebase commit as the repository's user.
+        git(&repo, &["config", "user.name", "t"])?;
+        git(&repo, &["config", "user.email", "t@example.invalid"])?;
         git(&repo, &["add", "."])?;
         git(&repo, &["commit", "-q", "-m", "base"])?;
         git(&repo, &["switch", "-q", "-c", "feature"])?;
@@ -2306,6 +2309,22 @@ mod tests {
 
     #[test]
     fn a_repository_is_cloned_created_and_given_a_name_and_a_base() -> io::Result<()> {
+        // Creating a repository commits as whoever Git takes the user for, and a test cannot
+        // name one for its own process: the flow runs in a child that is given a name.
+        if std::env::var_os("GIT_COMMITTER_NAME").is_none() {
+            let name = "tests::a_repository_is_cloned_created_and_given_a_name_and_a_base";
+            let child = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", name])
+                .envs([
+                    ("GIT_AUTHOR_NAME", "t"),
+                    ("GIT_AUTHOR_EMAIL", "t@example.invalid"),
+                    ("GIT_COMMITTER_NAME", "t"),
+                    ("GIT_COMMITTER_EMAIL", "t@example.invalid"),
+                ])
+                .status()?;
+            assert!(child.success());
+            return Ok(());
+        }
         assert_eq!(clone_name("https://host/owner/name.git"), Some("name"));
         assert_eq!(clone_name("git@host:owner/name"), Some("name"));
         assert_eq!(clone_name("git@host:name.git/"), Some("name"));
