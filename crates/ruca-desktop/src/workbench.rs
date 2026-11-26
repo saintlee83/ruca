@@ -896,6 +896,14 @@ impl Desktop {
         if let (Some(find), Some(cursor)) = (&mut self.find, cursor) {
             find.cursor = cursor;
         }
+        // Lines of a file with edits no longer match the ones Git would blame.
+        self.caret = cursor.filter(|_| !doc.dirty()).map(|byte| {
+            let line = doc.text.as_bytes()[..byte]
+                .iter()
+                .filter(|b| **b == b'\n')
+                .count();
+            (doc.path.clone(), line as u32 + 1)
+        });
         save |= ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
         if save {
             self.save_file();

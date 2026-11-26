@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod blame;
 mod browser;
 mod chat;
 mod controls;
@@ -201,6 +202,9 @@ struct Desktop {
     ports: ports::Ports,
     /// A file and the line the editor shows once that file is in front.
     reveal_line: Option<(PathBuf, usize)>,
+    /// The saved file the editor last drew and the line its cursor was on.
+    caret: Option<(PathBuf, u32)>,
+    blame: blame::Blame,
     /// The workspaces in the order they were opened, and the one that is open among them.
     visited: Vec<(Project, PathBuf)>,
     visited_at: usize,
@@ -279,6 +283,8 @@ impl Desktop {
             search: search::Search::default(),
             ports: ports::Ports::default(),
             reveal_line: None,
+            caret: None,
+            blame: Default::default(),
             visited: vec![],
             visited_at: 0,
             polled_at: std::time::Instant::now(),
@@ -1525,6 +1531,46 @@ mod tests {
         assert!(app.projects.iter().any(|p| p.name == "Renamed"));
         let settings = app.store.repo_settings(&project.path)?;
         assert_eq!(settings.base_ref.as_deref(), Some("main"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_status_bar_names_who_changed_the_line_under_the_cursor() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("readme"), "one\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        std::fs::write(repo.join("readme"), "one\ntwo\n")?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        let shown = |harness: &mut egui_kittest::Harness<'_, Desktop>, line: usize| {
+            harness.state_mut().reveal_line = Some(("readme".into(), line));
+            for _ in 0..200 {
+                harness.run_steps(2);
+                // The bar is drawn before the editor: the line shows a frame after the cursor.
+                if harness.query_by_label(&format!("Ln {line}")).is_some()
+                    && let Some(answer) = harness.state().blame.answer.clone()
+                {
+                    harness.get_by_label(&answer);
+                    return answer;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("no blame for line {line}");
+        };
+
+        harness.state_mut().next = Some(Navigation::File("readme".into()));
+        harness.run_steps(3);
+        let committed = shown(&mut harness, 1);
+        assert!(committed.starts_with("t, 20"), "{committed}");
+        assert_eq!(shown(&mut harness, 2), "Not committed yet");
         Ok(())
     }
 
