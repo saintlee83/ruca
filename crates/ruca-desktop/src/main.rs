@@ -38,6 +38,7 @@ use eframe::egui;
 use explorer::Explorer;
 use navigation::Navigation;
 use ruca_terminal::agents::{Agent, installed};
+use ruca_workspace::agent_preferences::Preferences;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::{Project, ProjectKind, Store, Workspace};
 use std::collections::{BTreeMap, HashMap};
@@ -149,6 +150,14 @@ fn clone_name(url: &str) -> Option<&str> {
     (!name.is_empty() && name != "." && name != "..").then_some(name)
 }
 
+/// The installed agents the menus offer: without the hidden ones, the default first.
+fn offered(installed: &[Agent], preferences: &Preferences) -> Vec<Agent> {
+    let shown = |agent: &&Agent| !preferences.disabled_tui_agents.contains(agent.id);
+    let mut list: Vec<Agent> = installed.iter().filter(shown).cloned().collect();
+    list.sort_by_key(|agent| preferences.default_tui_agent.as_deref() != Some(agent.id));
+    list
+}
+
 struct Creation {
     project: Project,
     /// What the first terminal of the new worktree runs; empty is a shell.
@@ -240,7 +249,10 @@ struct Desktop {
     chat_panes: HashMap<PathBuf, chat::Chat>,
     history: terminal_session::History,
     session_start: Option<Launch>,
+    /// The agents the menus offer, and every agent found installed.
     agents: Vec<Agent>,
+    installed_agents: Vec<Agent>,
+    agent_preferences: Preferences,
     form: Option<Form>,
     prompt: Option<sidebar::Prompt>,
     /// The worktrees of every project, by project path, as last read in the background.
@@ -264,6 +276,8 @@ impl Desktop {
     fn new(store: Store) -> io::Result<Self> {
         let saved = state::Saved::load(store.profile_dir());
         let collapsed = saved.collapsed.iter().map(PathBuf::from).collect();
+        let agent_preferences = store.agent_preferences().unwrap_or_default();
+        let installed_agents = installed();
         let mut app = Self {
             sessions: ruca_sessions::Store::at(store.profile_dir())?,
             store,
@@ -317,7 +331,9 @@ impl Desktop {
             chat_panes: HashMap::new(),
             history: terminal_session::History::default(),
             session_start: None,
-            agents: installed(),
+            agents: offered(&installed_agents, &agent_preferences),
+            installed_agents,
+            agent_preferences,
             form: None,
             prompt: None,
             listings: HashMap::new(),
@@ -1438,6 +1454,72 @@ mod tests {
         viewport.events.push(egui::ViewportEvent::Close);
         harness.run_steps(1);
         assert!(saved(root.path())?.contains("Settings"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_choose_the_agents_the_menus_offer_and_the_default() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir()?;
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin)?;
+        for name in ["claude", "codex"] {
+            std::fs::write(bin.join(name), "#!/bin/sh\n")?;
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))?;
+        }
+        let mut harness = window(root.path())?;
+        let app = harness.state_mut();
+        // Only the two programs made here, whatever this machine has installed.
+        app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
+        app.agents = offered(&app.installed_agents, &app.agent_preferences);
+        let listed = |app: &Desktop| app.agents.iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(listed(app), ["claude", "codex"]);
+        let workspace = app.workspace.clone().unwrap();
+        app.benches
+            .get_mut(&workspace)
+            .unwrap()
+            .reveal(Tab::Settings);
+        harness.run_steps(3);
+        // One row per agent, in the order they are installed.
+        let nth = |harness: &egui_kittest::Harness<'_, Desktop>, label: &str, row: usize| {
+            let mut found: Vec<_> = harness
+                .get_all_by_label(label)
+                .map(|node| node.rect())
+                .collect();
+            found.sort_by(|a, b| a.top().total_cmp(&b.top()));
+            found[row].center()
+        };
+        let click = |harness: &mut egui_kittest::Harness<'_, Desktop>, pos: egui::Pos2| {
+            for pressed in [true, false] {
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerMoved(pos));
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(2);
+            }
+        };
+
+        let pos = nth(&harness, "Default", 1);
+        click(&mut harness, pos);
+        assert_eq!(listed(harness.state()), ["codex", "claude"]);
+        let pos = nth(&harness, "In menus", 0);
+        click(&mut harness, pos);
+        assert_eq!(listed(harness.state()), ["codex"]);
+        // Hiding the default takes the default away with it.
+        let pos = nth(&harness, "In menus", 1);
+        click(&mut harness, pos);
+        assert!(listed(harness.state()).is_empty());
+        let saved = harness.state().store.agent_preferences()?;
+        assert_eq!(saved.default_tui_agent, None);
+        assert_eq!(saved.disabled_tui_agents.len(), 2);
+        assert_eq!(harness.state().error, None);
         Ok(())
     }
 

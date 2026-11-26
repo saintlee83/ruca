@@ -33,6 +33,7 @@ impl Desktop {
                                 .step_by(1.0),
                             );
                         });
+                        self.agent_settings(ui);
                         section(ui, "Quick commands");
                         ui.label(
                             RichText::new("Commands a terminal pane runs from its bar.")
@@ -141,6 +142,63 @@ impl Desktop {
                     });
                 });
             });
+    }
+
+    /// Which installed agents the menus offer, and which one a new worktree starts with.
+    fn agent_settings(&mut self, ui: &mut Ui) {
+        section(ui, "Agents");
+        if self.installed_agents.is_empty() {
+            ui.label(RichText::new("No agent program was found on the PATH.").weak());
+            return;
+        }
+        // The default to set, or an agent to show or hide.
+        let mut default = None;
+        let mut shown = None;
+        let preferences = &self.agent_preferences;
+        egui::Grid::new("agents")
+            .num_columns(3)
+            .spacing([32.0, 6.0])
+            .show(ui, |ui| {
+                for agent in &self.installed_agents {
+                    let offered = !preferences.disabled_tui_agents.contains(agent.id);
+                    let leads = preferences.default_tui_agent.as_deref() == Some(agent.id);
+                    ui.label(RichText::new(agent.id).size(13.5))
+                        .on_hover_text(agent.executable.display().to_string());
+                    let mut offer = offered;
+                    let label = format!("Offer {}", agent.id);
+                    if ui
+                        .checkbox(&mut offer, "In menus")
+                        .on_hover_text(label)
+                        .changed()
+                    {
+                        shown = Some((agent.id, offer));
+                    }
+                    let radio = egui::RadioButton::new(leads, "Default");
+                    if ui.add_enabled(offered, radio).clicked() {
+                        default = Some(if leads { "auto" } else { agent.id });
+                    }
+                    ui.end_row();
+                }
+            });
+        let (enable, disable) = match shown {
+            Some((id, true)) => (vec![id.to_owned()], vec![]),
+            Some((id, false)) => (vec![], vec![id.to_owned()]),
+            None => (vec![], vec![]),
+        };
+        if default.is_none() && shown.is_none() {
+            return;
+        }
+        let known = ruca_terminal::agents::supported;
+        match self
+            .store
+            .update_agent_preferences(default, &enable, &disable, known)
+        {
+            Ok(saved) => {
+                self.agents = crate::offered(&self.installed_agents, &saved);
+                self.agent_preferences = saved;
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
     }
 
     fn appearance_settings(&mut self, ui: &mut Ui) {

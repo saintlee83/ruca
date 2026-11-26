@@ -632,7 +632,7 @@ impl Desktop {
                 Some((pane, Action::Stop)) => self.close_pane(&path, pane),
                 Some((pane, Action::Restart)) => {
                     let ended = split.leaves().into_iter().find(|t| t.id() == pane);
-                    if let Some(argv) = ended.map(|t| t.restart_argv(&self.agents)) {
+                    if let Some(argv) = ended.map(|t| t.restart_argv(&self.installed_agents)) {
                         self.start_session(ui.ctx(), path, argv, Some((pane, false)));
                         if let Some(launch) = &mut self.session_start {
                             launch.replaces = true;
@@ -1294,7 +1294,8 @@ impl Desktop {
                 }
             }
             if controls::ghost_button(ui, true, "Refresh programs").clicked() {
-                self.agents = installed();
+                self.installed_agents = installed();
+                self.agents = crate::offered(&self.installed_agents, &self.agent_preferences);
             }
         });
         if let Some(argv) = launch {

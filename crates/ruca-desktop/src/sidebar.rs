@@ -817,10 +817,16 @@ impl Desktop {
             return;
         }
         self.error = None;
+        // The default agent leads the offered ones; without one a shell starts.
+        let default = self.agent_preferences.default_tui_agent.as_deref();
+        let first = self
+            .agents
+            .first()
+            .filter(|agent| Some(agent.id) == default);
         self.form = Some(Form::Worktree {
             branch: String::new(),
             path: String::new(),
-            agent: None,
+            agent: first.map(|agent| agent.id),
             base: String::new(),
             prompt: String::new(),
         });
