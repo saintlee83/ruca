@@ -32,6 +32,8 @@ pub struct Terminal {
     pub focused: bool,
     focus: bool,
     selection: Option<(CellPos, CellPos)>,
+    /// The cell last reported to a program that follows a drag.
+    dragged: Option<CellPos>,
     preedit: String,
     error: Option<String>,
 }
@@ -65,6 +67,7 @@ impl Terminal {
             focused: false,
             focus: true,
             selection: None,
+            dragged: None,
             preedit: String::new(),
             error: None,
         })
@@ -183,7 +186,15 @@ impl Terminal {
             response.request_focus();
             self.selection = None;
         }
-        if response.dragged() {
+        // A program that follows the pointer while a button is held gets the drag itself; Shift
+        // keeps it for a selection in this pane.
+        let drags = self.session.with_screen(|s| {
+            matches!(
+                s.mouse_protocol_mode(),
+                MouseProtocolMode::ButtonMotion | MouseProtocolMode::AnyMotion
+            )
+        }) && !ui.input(|i| i.modifiers.shift);
+        if response.dragged() && !drags {
             let pos = |point: Pos2| {
                 (
                     ((point.y - area.top()) / cell.y) as u16,
@@ -201,7 +212,6 @@ impl Terminal {
         }
         // A full-screen program gets the wheel and plain clicks itself: as mouse reports when it
         // asked for them, the wheel otherwise as arrow keys. Shift keeps both for this pane.
-        // shortcut: motion while a button is held is not reported, add it for programs that drag.
         let (mouse, sgr, alternate, application_cursor) = self.session.with_screen(|s| {
             (
                 s.mouse_protocol_mode() != MouseProtocolMode::None,
@@ -252,6 +262,27 @@ impl Terminal {
         {
             report.extend(mouse_report(sgr, 0, cell_at(pos), true));
             report.extend(mouse_report(sgr, 0, cell_at(pos), false));
+        }
+        // A drag is a press where it starts, a move for every cell it crosses, and a release.
+        if running && drags {
+            let origin = ui.input(|i| i.pointer.press_origin());
+            if response.drag_started()
+                && let Some(start) = origin
+            {
+                self.dragged = Some(cell_at(start));
+                report.extend(mouse_report(sgr, 0, cell_at(start), true));
+            }
+            let at = response.interact_pointer_pos().map(cell_at);
+            if let (Some(last), Some(at)) = (self.dragged, at) {
+                if response.dragged() && at != last {
+                    self.dragged = Some(at);
+                    report.extend(mouse_report(sgr, 32, at, true));
+                }
+                if response.drag_stopped() {
+                    self.dragged = None;
+                    report.extend(mouse_report(sgr, 0, at, false));
+                }
+            }
         }
         if !report.is_empty()
             && let Err(err) = self.session.send(&report)
