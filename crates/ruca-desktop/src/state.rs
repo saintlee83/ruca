@@ -65,6 +65,9 @@ impl Default for Settings {
 pub struct SavedTabs {
     pub tabs: Vec<SavedTab>,
     pub front: usize,
+    /// The tab shown beside the front one.
+    #[serde(default)]
+    pub side: Option<usize>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -123,6 +126,7 @@ mod tests {
                         SavedTab::File("src/한글.rs".into()),
                     ],
                     front: 1,
+                    side: Some(0),
                 },
             )]),
             ..Default::default()

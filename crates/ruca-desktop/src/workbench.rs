@@ -203,7 +203,14 @@ impl Desktop {
                 tabs.list.push(Tab::File(document.path.clone()));
             }
         }
-        if let Some(Tab::File(path)) = tabs.front()
+        // The one editor follows the file tab in view: the front one, or else the one beside.
+        let beside = tabs.beside().and_then(|side| tabs.list.get(side));
+        let shown = [tabs.front(), beside].into_iter().flatten();
+        let file = shown.filter_map(|tab| match tab {
+            Tab::File(path) => Some(path),
+            _ => None,
+        });
+        if let Some(path) = { file }.next()
             && let Some(explorer) = &mut self.explorer
             && let Some(active) = explorer.documents.iter().position(|d| &d.path == path)
         {
@@ -460,6 +467,8 @@ impl Desktop {
         let mut rects = Vec::with_capacity(count);
         let mut dragged = None;
         let mut dropped = false;
+        // A tab to show beside the front one, or `None` to stop showing one there.
+        let mut beside: Option<Option<usize>> = None;
         for (i, tab) in tabs.list.iter().enumerate() {
             let (icon, title, close_hint) = match tab {
                 Tab::Terminal(split) => (
@@ -507,7 +516,7 @@ impl Desktop {
                     tooltip: file.map(|path| path.display().to_string()).or(state),
                     working,
                     unseen,
-                    active: i == tabs.front,
+                    active: i == tabs.front || tabs.beside() == Some(i),
                     close: Some(close_hint),
                     dirty: file.is_some_and(|path| {
                         self.explorer.as_ref().is_some_and(|e| {
@@ -528,6 +537,19 @@ impl Desktop {
                 dropped = response.drag_stopped();
             }
             response.context_menu(|ui| {
+                if tabs.beside() == Some(i) {
+                    if ui.button("Stop showing beside").clicked() {
+                        beside = Some(None);
+                        ui.close();
+                    }
+                } else if ui
+                    .add_enabled(count > 1, egui::Button::new("Show beside"))
+                    .clicked()
+                {
+                    beside = Some(Some(i));
+                    ui.close();
+                }
+                ui.separator();
                 if ui.button("Close").clicked() {
                     close = Some(i);
                     ui.close();
@@ -590,6 +612,14 @@ impl Desktop {
         {
             tabs.move_tab(from, to);
         }
+        if let Some(side) = beside
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            match side {
+                Some(index) => tabs.show_beside(index),
+                None => tabs.side = None,
+            }
+        }
         if let Some(index) = close {
             self.close_tab(&workspace, index);
         }
@@ -614,7 +644,37 @@ impl Desktop {
             });
             return;
         };
-        // The sessions review notes can go to, read before the front tab is borrowed.
+        let shown = self.benches.get(&path);
+        let (front, beside) = shown.map_or((0, None), |tabs| (tabs.front, tabs.beside()));
+        let Some(beside) = beside else {
+            self.tab_contents(ui, path, front);
+            return;
+        };
+        // The front tab keeps the left; the tab shown beside it takes the right.
+        let space = ui.available_width();
+        let p = theme::palette(ui.ctx());
+        let tab = self
+            .benches
+            .get(&path)
+            .and_then(|tabs| tabs.list.get(beside));
+        let fill = match tab {
+            Some(Tab::File(_) | Tab::Changes) => p.editor_surface,
+            _ => p.background,
+        };
+        egui::SidePanel::right("tab-beside")
+            .frame(egui::Frame::NONE.fill(fill))
+            .resizable(true)
+            .default_width(space / 2.0)
+            .width_range(200.0..=(space - 200.0).max(200.0))
+            .show_inside(ui, |ui| self.tab_contents(ui, path.clone(), beside));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show_inside(ui, |ui| self.tab_contents(ui, path, front));
+    }
+
+    /// Draws the tab at `index` of the workspace's strip.
+    fn tab_contents(&mut self, ui: &mut Ui, path: PathBuf, index: usize) {
+        // The sessions review notes can go to, read before the tab is borrowed.
         let running: Vec<(Uuid, String)> = self
             .benches
             .get(&path)
@@ -624,11 +684,21 @@ impl Desktop {
             .filter(|terminal| !terminal.ended)
             .map(|terminal| (terminal.id(), terminal.title.clone()))
             .collect();
-        let front = self.benches.get_mut(&path).and_then(|tabs| {
-            let front = tabs.front;
-            tabs.list.get_mut(front)
-        });
+        // One editor serves the workspace: a second file in view waits for its turn.
+        let active = self
+            .explorer
+            .as_ref()
+            .and_then(|e| e.documents.get(e.active));
+        let active = active.map(|document| document.path.clone());
+        let front = self
+            .benches
+            .get_mut(&path)
+            .and_then(|tabs| tabs.list.get_mut(index));
         match front {
+            // shortcut: one file is edited at a time, give each file tab its own editor state to show two.
+            Some(Tab::File(file)) if Some(&*file) != active.as_ref() => {
+                controls::empty_state(ui, "The other file in view is the one being edited.");
+            }
             Some(Tab::Terminal(split)) => match split.show(ui, &self.settings.quick_commands) {
                 Some((pane, Action::Split { down })) => {
                     self.start_session(ui.ctx(), path, vec![], Some((pane, down)));

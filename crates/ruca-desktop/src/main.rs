@@ -501,10 +501,12 @@ impl Desktop {
         let saved = saved.unwrap_or_default();
         let mut list = Vec::new();
         let mut front = 0;
+        let mut side = None;
         for (index, tab) in saved.tabs.into_iter().enumerate() {
             if index == saved.front {
                 front = list.len();
             }
+            let before = list.len();
             match tab {
                 SavedTab::Terminal(shape) => {
                     let split = shape.filter_map(&mut |id| {
@@ -531,6 +533,10 @@ impl Desktop {
                 SavedTab::Board => list.push(Tab::Board),
                 SavedTab::Settings => list.push(Tab::Settings),
             }
+            // Only a tab that came back can be the one beside the front.
+            if Some(index) == saved.side && list.len() > before {
+                side = Some(before);
+            }
         }
         for id in running {
             list.push(Tab::Terminal(split::Split::Leaf(Terminal::attach(
@@ -549,8 +555,10 @@ impl Desktop {
             }
         }
         let front = front.min(list.len().saturating_sub(1));
-        self.benches
-            .insert(workspace.to_owned(), tabs::Tabs::new(list, front));
+        let mut strip = tabs::Tabs::new(list, front);
+        // A tab that did not come back leaves the side empty; `beside` checks the rest.
+        strip.side = side;
+        self.benches.insert(workspace.to_owned(), strip);
         Ok(())
     }
 
@@ -569,6 +577,9 @@ impl Desktop {
             for (index, tab) in tabs.list.iter().enumerate() {
                 if index == tabs.front {
                     saved.front = saved.tabs.len();
+                }
+                if tabs.beside() == Some(index) {
+                    saved.side = Some(saved.tabs.len());
                 }
                 saved.tabs.extend(match tab {
                     Tab::Terminal(split) => Some(SavedTab::Terminal(split.map(&Terminal::id))),
@@ -1850,6 +1861,55 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file)?, "theirs");
         assert!(dirty(harness.state()));
         assert!(harness.state().error.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_tab_is_shown_beside_the_front_one_and_remembered() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        harness.state_mut().next = Some(Navigation::File("notes".into()));
+        harness.run_steps(3);
+        // The file is in front and alone: the chat's composer is not drawn.
+        harness.get_by_label("Save");
+        assert!(harness.query_by_label("Send").is_none());
+        let pos = harness.get_by_label("Chat").rect().center();
+        let secondary = |harness: &mut egui_kittest::Harness<'_, Desktop>, pos: egui::Pos2| {
+            for pressed in [true, false] {
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerMoved(pos));
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(2);
+            }
+        };
+        secondary(&mut harness, pos);
+        harness.get_by_label("Show beside").click();
+        harness.run_steps(3);
+        // Both are in view, the file on the left of the chat.
+        let editor = harness.get_by_label("Save").rect();
+        let chat = harness.get_by_label("Send").rect();
+        assert!(editor.right() < chat.left(), "{editor:?} {chat:?}");
+        assert!(matches!(harness.state().front_tab(), Some(Tab::File(_))));
+        let workspace = root.path().join("project").canonicalize()?;
+        let saved = harness.state().snapshot(&harness.ctx);
+        let strip = &saved.workspaces[workspace.to_str().unwrap()];
+        assert!(matches!(
+            strip.side.map(|side| &strip.tabs[side]),
+            Some(state::SavedTab::Chat)
+        ));
+
+        // Chosen in the strip, the tab beside takes the front and the split ends.
+        harness.get_by_label("Chat").click();
+        harness.run_steps(3);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Chat)));
+        assert!(harness.query_by_label("Save").is_none());
         Ok(())
     }
 

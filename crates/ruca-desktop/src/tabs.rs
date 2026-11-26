@@ -49,6 +49,8 @@ pub struct Tabs {
     pub front: usize,
     /// The tab that was in front before this one: the way back.
     previous: Option<usize>,
+    /// A tab shown beside the front one, on the right.
+    pub side: Option<usize>,
     /// Closed tabs that can come back, the latest last. A terminal tab cannot: its sessions ended.
     pub closed: Vec<Tab>,
 }
@@ -66,12 +68,38 @@ impl Tabs {
         self.list.get(self.front)
     }
 
-    /// Brings a tab to the front and remembers the one it replaces.
+    /// Brings a tab to the front and remembers the one it replaces. A tab that was shown
+    /// beside the front one leaves the side for the front.
     pub fn focus(&mut self, index: usize) {
         if index != self.front && index < self.list.len() {
             self.previous = Some(self.front);
             self.front = index;
         }
+        if self.side == Some(self.front) {
+            self.side = None;
+        }
+    }
+
+    /// The tab shown beside the front one, when there is one and it is another tab.
+    pub fn beside(&self) -> Option<usize> {
+        self.side
+            .filter(|side| *side != self.front && *side < self.list.len())
+    }
+
+    /// Shows a tab beside the front one. The front tab itself gives the front to the tab used
+    /// before it, so that two tabs are in view.
+    pub fn show_beside(&mut self, index: usize) {
+        if index >= self.list.len() || self.list.len() < 2 {
+            return;
+        }
+        if index == self.front {
+            let other = self
+                .previous
+                .filter(|p| *p != index && *p < self.list.len());
+            self.front = other.unwrap_or(if index == 0 { 1 } else { index - 1 });
+            self.previous = None;
+        }
+        self.side = Some(index);
     }
 
     /// Brings the tab that is the same as `tab` to the front, adding `tab` at the end when
@@ -94,6 +122,7 @@ impl Tabs {
     pub fn close(&mut self, index: usize) -> Tab {
         let closed = self.list.remove(index);
         let shift = |i: usize| if i > index { i - 1 } else { i };
+        self.side = self.side.filter(|side| *side != index).map(shift);
         let previous = self.previous.take().filter(|p| *p != index).map(shift);
         if index == self.front {
             self.front = previous
@@ -102,6 +131,10 @@ impl Tabs {
         } else {
             self.front = shift(self.front);
             self.previous = previous;
+        }
+        // The tab the front moved to is no longer beside it.
+        if self.side == Some(self.front) {
+            self.side = None;
         }
         closed
     }
@@ -146,6 +179,7 @@ impl Tabs {
         };
         let front = moved(self.front);
         self.previous = self.previous.map(moved);
+        self.side = self.side.map(moved);
         self.front = front;
     }
 
@@ -226,6 +260,48 @@ mod tests {
         assert_eq!(strip(&tabs), "[b]");
         tabs.retain(|t| !matches!(t, Tab::File(_)));
         assert_eq!((strip(&tabs), tabs.front), (String::new(), 0));
+    }
+
+    #[test]
+    fn a_tab_is_shown_beside_the_front_one_until_it_takes_the_front_or_closes() {
+        let mut tabs = Tabs::new(vec![Tab::Chat, file("a"), file("b"), Tab::Browser], 1);
+        tabs.show_beside(3);
+        assert_eq!(
+            (strip(&tabs), tabs.beside()),
+            ("chat [a] b browser".into(), Some(3))
+        );
+        // It keeps its place through closes and moves of other tabs.
+        tabs.close(0);
+        assert_eq!(
+            (strip(&tabs), tabs.beside()),
+            ("[a] b browser".into(), Some(2))
+        );
+        tabs.move_tab(2, 0);
+        assert_eq!(
+            (strip(&tabs), tabs.beside()),
+            ("browser [a] b".into(), Some(0))
+        );
+        // The front tab shown beside gives the front to another tab.
+        tabs.show_beside(1);
+        assert_eq!(
+            (strip(&tabs), tabs.beside()),
+            ("[browser] a b".into(), Some(1))
+        );
+        // Brought to the front, it is no longer beside; closed, neither.
+        tabs.focus(1);
+        assert_eq!(
+            (strip(&tabs), tabs.beside()),
+            ("browser [a] b".into(), None)
+        );
+        tabs.show_beside(2);
+        tabs.close(2);
+        assert_eq!(tabs.beside(), None);
+        // The front tab closes onto its neighbor, which then is not beside itself.
+        tabs.show_beside(0);
+        tabs.close(1);
+        assert_eq!((strip(&tabs), tabs.beside()), ("[browser]".into(), None));
+        tabs.show_beside(0);
+        assert_eq!(tabs.beside(), None);
     }
 
     #[test]
