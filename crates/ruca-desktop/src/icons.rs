@@ -32,6 +32,7 @@ pub enum Icon {
     Settings,
     Server,
     Pin,
+    Sort,
 }
 
 /// Paints `icon` to fill `rect`, which should be square.
@@ -113,6 +114,11 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(12.0, 5.0), (12.0, 19.0)]);
         }
         Icon::Minus => line(&[(5.0, 12.0), (19.0, 12.0)]),
+        Icon::Sort => {
+            line(&[(3.0, 6.0), (21.0, 6.0)]);
+            line(&[(6.0, 12.0), (18.0, 12.0)]);
+            line(&[(10.0, 18.0), (14.0, 18.0)]);
+        }
         Icon::Undo => {
             line(&[(9.0, 14.0), (4.0, 9.0), (9.0, 4.0)]);
             line(&[(4.0, 9.0), (14.5, 9.0)]);

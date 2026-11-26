@@ -30,6 +30,12 @@ pub(crate) enum Prompt {
     /// The removal as planned by the store; a plan that is not removable only explains why.
     Delete(Removal),
     RemoveProject(Project),
+    /// A project's name and, for a repository, the branch new worktrees start from.
+    Project {
+        project: Project,
+        name: String,
+        base: String,
+    },
     /// A file or a folder to create in `directory` of the open workspace.
     Create {
         directory: PathBuf,
@@ -50,6 +56,7 @@ enum Request {
     Details(Workspace),
     Delete(PathBuf),
     RemoveProject(Project),
+    Settings(Project),
 }
 
 const REVEAL: &str = if cfg!(target_os = "macos") {
@@ -112,6 +119,18 @@ fn matches(filter: &str, project: &Project, card: &Card) -> bool {
             .into_iter()
             .flatten()
             .any(|text| text.to_lowercase().contains(&filter))
+}
+
+/// Pinned cards lead; the rest keep the listed order, or go by name when asked.
+fn arrange<T>(cards: &mut [(T, Card)], by_name: bool) {
+    cards.sort_by(|(_, a), (_, b)| {
+        let pins = b.pinned.cmp(&a.pinned);
+        if by_name {
+            pins.then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        } else {
+            pins
+        }
+    });
 }
 
 struct Card<'a> {
@@ -397,6 +416,16 @@ impl Desktop {
                 if controls::icon_button(ui, Icon::Refresh, "Refresh projects").clicked() {
                     self.next = Some(Navigation::Refresh);
                 }
+                let sort = controls::icon_button(ui, Icon::Sort, "Sort workspaces");
+                egui::Popup::menu(&sort).show(|ui| {
+                    let by_name = &mut self.settings.sort_by_name;
+                    if ui.selectable_label(!*by_name, "Listed order").clicked() {
+                        *by_name = false;
+                    }
+                    if ui.selectable_label(*by_name, "By name").clicked() {
+                        *by_name = true;
+                    }
+                });
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space(8.0);
                     ui.add(
@@ -411,6 +440,16 @@ impl Desktop {
             });
         });
 
+        if self.provision.is_some() {
+            controls::strip(ui, 28.0, 8.0, |ui| {
+                ui.add_space(8.0);
+                ui.add(egui::Spinner::new().size(12.0));
+                ui.add(
+                    Label::new(RichText::new("Setting up repository…").size(12.0).weak())
+                        .selectable(false),
+                );
+            });
+        }
         egui::ScrollArea::vertical()
             .id_salt("workspace-list")
             .auto_shrink([false, false])
@@ -433,6 +472,7 @@ impl Desktop {
         self.error = None;
         self.form = Some(Form::Project {
             path: String::new(),
+            url: String::new(),
         });
     }
 
@@ -497,11 +537,12 @@ impl Desktop {
                 Some(listing) => (&listing.workspaces[..], &listing.metadata),
                 None => (&[][..], &NO_METADATA),
             };
-            let cards: Vec<(&Workspace, Card)> = workspaces
+            let mut cards: Vec<(&Workspace, Card)> = workspaces
                 .iter()
                 .map(|w| (w, Card::of(w, metadata.get(&w.path), git)))
                 .filter(|(_, card)| matches(&self.filter, project, card))
                 .collect();
+            arrange(&mut cards, self.settings.sort_by_name);
             if cards.is_empty() && !self.filter.trim().is_empty() {
                 continue;
             }
@@ -548,6 +589,10 @@ impl Desktop {
             response.context_menu(|ui| {
                 location_menu(ui, &project.path);
                 ui.separator();
+                if ui.button("Project settings…").clicked() {
+                    request = Some(Request::Settings(project.clone()));
+                    ui.close();
+                }
                 if ui.button("Remove project…").clicked() {
                     request = Some(Request::RemoveProject(project.clone()));
                     ui.close();
@@ -717,6 +762,16 @@ impl Desktop {
                 self.error = None;
                 self.prompt = Some(Prompt::RemoveProject(project));
             }
+            Some(Request::Settings(project)) => {
+                self.error = None;
+                // A folder has no base branch, and reading one's settings is refused.
+                let base = self.store.repo_settings(&project.path).ok();
+                self.prompt = Some(Prompt::Project {
+                    name: project.name.clone(),
+                    base: base.and_then(|s| s.base_ref).unwrap_or_default(),
+                    project,
+                });
+            }
             None => {}
         }
         if let Some((workspace, patch)) = meta_change
@@ -781,7 +836,9 @@ impl Desktop {
         if let Some((project, path)) = to.and_then(|to| self.visited.get(to)).cloned() {
             // Moved first, so opening the workspace is not taken for a new visit.
             self.visited_at = to.unwrap_or_default();
-            self.next = Some(Navigation::Open(project, path));
+            // The project as it is listed now: it may have been renamed since the visit.
+            let listed = self.projects.iter().find(|p| p.path == project.path);
+            self.next = Some(Navigation::Open(listed.cloned().unwrap_or(project), path));
         }
     }
 
@@ -976,6 +1033,20 @@ impl Desktop {
                         quiet(ui, "It can be put back from the system trash.".into());
                         (Some("Move to trash"), true)
                     }
+                    Prompt::Project {
+                        project,
+                        name,
+                        base,
+                    } => {
+                        ui.heading("Project settings");
+                        ui.monospace(project.path.display().to_string());
+                        field(ui, "Name", name, "");
+                        if project.kind == ProjectKind::Git {
+                            field(ui, "Base branch", base, "the repository's default branch");
+                            quiet(ui, "New worktrees start from this branch.".into());
+                        }
+                        (Some("Save"), false)
+                    }
                     Prompt::RemoveProject(project) => {
                         ui.heading("Remove project?");
                         ui.monospace(project.path.display().to_string());
@@ -1046,6 +1117,20 @@ impl Desktop {
                 })
             }
             Some(Prompt::Delete(plan)) => self.delete_worktree(plan),
+            Some(Prompt::Project {
+                project,
+                name,
+                base,
+            }) => {
+                let saved = self.save_project(&project, &name, base.trim());
+                saved.inspect_err(|_| {
+                    self.prompt = Some(Prompt::Project {
+                        project,
+                        name,
+                        base,
+                    });
+                })
+            }
             Some(Prompt::RemoveProject(project)) => self.store.remove(&project.path).map(|_| {
                 self.next = Some(Navigation::Refresh);
             }),
@@ -1053,6 +1138,18 @@ impl Desktop {
             None => Ok(()),
         };
         self.error = result.err().map(|e| e.to_string());
+    }
+
+    fn save_project(&mut self, project: &Project, name: &str, base: &str) -> io::Result<()> {
+        if name.trim() != project.name {
+            self.store.rename_project(&project.path, name)?;
+        }
+        if project.kind == ProjectKind::Git {
+            self.store
+                .set_base(&project.path, (!base.is_empty()).then_some(base))?;
+        }
+        self.next = Some(Navigation::Refresh);
+        Ok(())
     }
 
     /// Stops the worktree's sessions and removes its checkout.
@@ -1079,5 +1176,41 @@ impl Desktop {
         }
         self.next = Some(Navigation::Refresh);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_cards_lead_and_the_rest_go_by_name_when_asked() {
+        let card = |title: &'static str, pinned| Card {
+            title,
+            detail: None,
+            note: None,
+            main: false,
+            pinned,
+            unread: false,
+            live: false,
+            working: false,
+            current: false,
+        };
+        let listed = || {
+            vec![
+                ((), card("main", false)),
+                ((), card("Beta", false)),
+                ((), card("zeta", true)),
+                ((), card("alpha", false)),
+            ]
+        };
+        fn titles(cards: &[((), Card<'static>)]) -> Vec<&'static str> {
+            cards.iter().map(|(_, c)| c.title).collect()
+        }
+        let mut cards = listed();
+        arrange(&mut cards, false);
+        assert_eq!(titles(&cards), ["zeta", "main", "Beta", "alpha"]);
+        arrange(&mut cards, true);
+        assert_eq!(titles(&cards), ["zeta", "alpha", "Beta", "main"]);
     }
 }

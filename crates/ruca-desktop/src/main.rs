@@ -122,7 +122,10 @@ fn configure_style(ctx: &egui::Context) {
 
 enum Form {
     Project {
+        /// A folder to add, or the folder a clone goes under.
         path: String,
+        /// A repository to clone; empty adds or creates `path` itself.
+        url: String,
     },
     Worktree {
         branch: String,
@@ -134,6 +137,13 @@ enum Form {
         /// What the agent is asked first; empty starts it idle.
         prompt: String,
     },
+}
+
+/// The directory a clone of `url` is named after: its last segment without `.git`.
+fn clone_name(url: &str) -> Option<&str> {
+    let name = url.trim().trim_end_matches('/').rsplit(['/', ':']).next()?;
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    (!name.is_empty() && name != "." && name != "..").then_some(name)
 }
 
 struct Creation {
@@ -230,6 +240,8 @@ struct Desktop {
     /// The jump palette's text while it is open.
     palette: Option<String>,
     creation: Option<Creation>,
+    /// A repository being cloned or created.
+    provision: Option<job::Job<Project>>,
     error: Option<String>,
 }
 
@@ -295,6 +307,7 @@ impl Desktop {
             card_order: vec![],
             palette: None,
             creation: None,
+            provision: None,
             error: None,
         };
         if let Ok((p, w)) = app.store.selected_workspace() {
@@ -397,7 +410,8 @@ impl Desktop {
             // A visit that is not a step back or forward drops what lay ahead.
             if let Some(project) = &self.project {
                 let visit = (project.clone(), path.clone());
-                if self.visited.get(self.visited_at) != Some(&visit) {
+                // Compared by path: the project may have been renamed since.
+                if self.visited.get(self.visited_at).map(|(_, p)| p) != Some(&visit.1) {
                     self.visited.truncate(self.visited_at + 1);
                     self.visited.push(visit);
                     self.visited_at = self.visited.len() - 1;
@@ -538,6 +552,38 @@ impl Desktop {
         }
     }
 
+    /// Clones `url` under `parent`, or creates an empty repository at `parent` without one.
+    fn start_provision(&mut self, ctx: &egui::Context, parent: String, url: String) {
+        let store = self.store.clone();
+        self.provision = Some(job::Job::start(ctx, move || {
+            let (target, source) = match clone_name(&url) {
+                Some(name) if parent.is_empty() => {
+                    let parent = store.default_create_parent()?;
+                    std::fs::create_dir_all(&parent)?;
+                    (parent.join(name), Some(url.trim()))
+                }
+                Some(name) => (Path::new(&parent).join(name), Some(url.trim())),
+                None if url.trim().is_empty() => (PathBuf::from(&parent), None),
+                None => return Err(io::Error::other("The URL does not name a repository.")),
+            };
+            store.provision(&target, ProjectKind::Git, source)
+        }));
+        self.error = None;
+        self.form = None;
+    }
+
+    fn finish_provision(&mut self) {
+        let Some(result) = self.provision.as_ref().and_then(|job| job.poll()) else {
+            return;
+        };
+        self.provision = None;
+        match result {
+            // Opened the way an added folder is, once unsaved edits allow it.
+            Ok(project) => self.next = Some(Navigation::AddProject(project.path)),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
     fn start_creation(
         &mut self,
         ctx: &egui::Context,
@@ -673,6 +719,7 @@ impl Desktop {
     fn dialog(&mut self, ctx: &egui::Context) {
         let Some(form) = &mut self.form else { return };
         let mut add = None;
+        let mut provision = None;
         let mut create = None;
         let field_label = |ui: &mut egui::Ui, text: &str| {
             ui.add(egui::Label::new(egui::RichText::new(text).size(13.0)).selectable(false))
@@ -683,20 +730,46 @@ impl Desktop {
                 ui.set_width(400.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 let (submittable, submitted_field) = match form {
-                    Form::Project { path } => {
+                    Form::Project { path, url } => {
                         ui.heading("Add project");
                         ui.add_space(4.0);
-                        let label = field_label(ui, "Project directory");
+                        let cloning = !url.trim().is_empty();
+                        let label = field_label(
+                            ui,
+                            if cloning {
+                                "Clone into (optional)"
+                            } else {
+                                "Project directory"
+                            },
+                        );
                         let field = ui
                             .add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY))
                             .labelled_by(label.id);
                         if ui.memory(|m| m.focused().is_none()) {
                             field.request_focus();
                         }
-                        if ui.button("Choose folder…").clicked() {
-                            add = rfd::FileDialog::new().pick_folder();
+                        if ui.button("Choose folder…").clicked()
+                            && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                        {
+                            if cloning {
+                                *path = folder.display().to_string();
+                            } else {
+                                add = Some(folder);
+                            }
                         }
-                        (!path.is_empty(), field.lost_focus())
+                        ui.add_space(4.0);
+                        let label = field_label(ui, "Or clone a Git repository");
+                        let source = ui
+                            .add(
+                                egui::TextEdit::singleline(url)
+                                    .hint_text("https://… or git@host:owner/name.git")
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .labelled_by(label.id);
+                        (
+                            !path.is_empty() || clone_name(url).is_some(),
+                            field.lost_focus() || source.lost_focus(),
+                        )
                     }
                     Form::Worktree {
                         branch,
@@ -770,10 +843,16 @@ impl Desktop {
                     egui::vec2(ui.available_width(), 28.0),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
-                        let label = if matches!(form, Form::Project { .. }) {
-                            "Add project"
-                        } else {
-                            "Create worktree"
+                        let label = match form {
+                            Form::Project { url, .. } if !url.trim().is_empty() => "Clone",
+                            // A directory that does not exist yet becomes a new repository.
+                            Form::Project { path, .. }
+                                if !path.is_empty() && !Path::new(path.as_str()).exists() =>
+                            {
+                                "Create repository"
+                            }
+                            Form::Project { .. } => "Add project",
+                            Form::Worktree { .. } => "Create worktree",
                         };
                         let submit = controls::primary_button(ui, submittable, label);
                         if submit.clicked()
@@ -782,7 +861,13 @@ impl Desktop {
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                         {
                             match form {
-                                Form::Project { path } => add = Some(PathBuf::from(path.as_str())),
+                                Form::Project { path, url } => {
+                                    if label == "Add project" {
+                                        add = Some(PathBuf::from(path.as_str()));
+                                    } else {
+                                        provision = Some((path.clone(), url.clone()));
+                                    }
+                                }
                                 Form::Worktree {
                                     branch,
                                     path,
@@ -827,6 +912,9 @@ impl Desktop {
             self.form = None;
             self.next = Some(Navigation::AddProject(path));
         }
+        if let Some((parent, url)) = provision {
+            self.start_provision(ctx, parent, url);
+        }
         if let Some((branch, path, base, argv)) = create {
             self.start_creation(ctx, branch, path, base, argv);
         }
@@ -867,6 +955,7 @@ impl Desktop {
         self.follow_disk(ctx);
         self.poll_sessions(ctx);
         self.finish_creation(ctx);
+        self.finish_provision();
         self.load_appearance(ctx);
         if std::mem::take(&mut self.zoom_pending)
             && let Some(zoom) = self.saved.zoom
@@ -1362,6 +1451,80 @@ mod tests {
         harness.run_steps(3);
         assert!(harness.state().projects.is_empty());
         assert!(root.path().join("project/notes").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn a_repository_is_cloned_created_and_given_a_name_and_a_base() -> io::Result<()> {
+        assert_eq!(clone_name("https://host/owner/name.git"), Some("name"));
+        assert_eq!(clone_name("git@host:owner/name"), Some("name"));
+        assert_eq!(clone_name("git@host:name.git/"), Some("name"));
+        assert_eq!(clone_name(" "), None);
+        assert_eq!(clone_name("https://host/.."), None);
+
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("source");
+        std::fs::create_dir(&source)?;
+        std::fs::write(source.join("readme"), "hi")?;
+        git(&source, &["init", "-q", "-b", "main"])?;
+        git(&source, &["add", "."])?;
+        git(&source, &["commit", "-qm", "first"])?;
+        let mut harness = window(root.path())?;
+        let parent = root.path().join("clones");
+        std::fs::create_dir(&parent)?;
+        let finished = |harness: &mut egui_kittest::Harness<'_, Desktop>, count: usize| {
+            for _ in 0..400 {
+                harness.run_steps(2);
+                if harness.state().projects.len() == count {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("{:?}", harness.state().error);
+        };
+
+        // A URL makes the directory the place the clone goes under.
+        harness.state_mut().form = Some(Form::Project {
+            path: parent.display().to_string(),
+            url: source.display().to_string(),
+        });
+        harness.run_steps(2);
+        harness.get_by_label("Clone").click();
+        finished(&mut harness, 2);
+        let clone = parent.canonicalize()?.join("source");
+        assert_eq!(std::fs::read_to_string(clone.join("readme"))?, "hi");
+        let app = harness.state();
+        assert_eq!(app.project.as_ref().map(|p| p.path.clone()), Some(clone));
+        assert_eq!(app.error, None);
+
+        // A directory that does not exist yet becomes an empty repository.
+        harness.state_mut().form = Some(Form::Project {
+            path: parent.join("fresh").display().to_string(),
+            url: String::new(),
+        });
+        harness.run_steps(2);
+        harness.get_by_label("Create repository").click();
+        finished(&mut harness, 3);
+        assert!(parent.join("fresh/.git").exists());
+
+        // The cloned project takes another name and a base branch; a branch it lacks is refused.
+        let project = harness.state().projects[1].clone();
+        assert_eq!(project.name, "source");
+        for (base, accepted) in [("no-such-branch", false), ("main", true)] {
+            harness.state_mut().prompt = Some(sidebar::Prompt::Project {
+                project: project.clone(),
+                name: "Renamed".into(),
+                base: base.into(),
+            });
+            harness.run_steps(2);
+            harness.get_by_label("Save").click();
+            harness.run_steps(3);
+            assert_eq!(harness.state().prompt.is_none(), accepted, "{base}");
+        }
+        let app = harness.state();
+        assert!(app.projects.iter().any(|p| p.name == "Renamed"));
+        let settings = app.store.repo_settings(&project.path)?;
+        assert_eq!(settings.base_ref.as_deref(), Some("main"));
         Ok(())
     }
 
