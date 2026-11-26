@@ -612,12 +612,27 @@ impl Desktop {
             return;
         };
         let mut save = false;
+        let markdown = doc
+            .path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
+        let mut preview = markdown && self.previews.contains(&doc.path);
+        // `editor.markdownPreview`, read here so a terminal keeps the same keys for paste.
+        let mut toggle = markdown
+            && ui.input_mut(|i| {
+                i.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::V,
+                )
+            });
         let title = controls::toolbar(ui, p.card, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 save = controls::primary_button(ui, doc.dirty(), "Save").clicked();
                 if controls::ghost_button(ui, true, "Reload").clicked() {
                     self.next = Some(Navigation::Reload);
                 }
+                let label = if preview { "Source" } else { "Preview" };
+                toggle |= markdown && controls::ghost_button(ui, true, label).clicked();
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let path = ui.add(
                         Label::new(
@@ -639,6 +654,33 @@ impl Desktop {
             })
             .inner
         });
+        if toggle {
+            preview = !preview;
+            if !self.previews.remove(&doc.path) {
+                self.previews.insert(doc.path.clone());
+            }
+        }
+        if preview {
+            egui::ScrollArea::vertical()
+                .id_salt(("preview", &self.workspace, &doc.path))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(24, 16))
+                        .show(ui, |ui| {
+                            ui.set_max_width(ui.available_width().min(820.0));
+                            egui_commonmark::CommonMarkViewer::new().show(
+                                ui,
+                                &mut self.markdown,
+                                &doc.text,
+                            );
+                        });
+                });
+            if save | ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+                self.save_file();
+            }
+            return;
+        }
         // The find bar changes the text before it is laid out, and names what to show.
         let mut found = vec![];
         let mut reveal = None;

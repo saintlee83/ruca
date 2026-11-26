@@ -187,6 +187,9 @@ struct Desktop {
     search: search::Search,
     /// A file and the line the editor shows once that file is in front.
     reveal_line: Option<(PathBuf, usize)>,
+    /// The Markdown files shown rendered instead of as source.
+    previews: std::collections::HashSet<PathBuf>,
+    markdown: egui_commonmark::CommonMarkCache,
     browser: browser::Browser,
     updates: updates::Updates,
     remote: remote::Remote,
@@ -245,6 +248,8 @@ impl Desktop {
             quick_open: None,
             search: search::Search::default(),
             reveal_line: None,
+            previews: Default::default(),
+            markdown: Default::default(),
             remote: remote::Remote::default(),
             browser: browser::Browser::default(),
             updates: Default::default(),
@@ -1391,6 +1396,9 @@ mod tests {
         harness.run_steps(2);
         type_text(&mut harness, "dlog");
         wait_for(&mut harness, "log.txt");
+        // The palette stays quiet once its listing has arrived.
+        harness.run_steps(3);
+        assert_eq!(harness.state().error, None);
         harness.key_press(egui::Key::Enter);
         harness.run_steps(3);
         assert!(harness.state().quick_open.is_none());
@@ -1413,6 +1421,34 @@ mod tests {
         harness.run_steps(3);
         assert_eq!(harness.state().find.as_ref().unwrap().cursor, 8);
         assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_markdown_file_switches_between_source_and_preview() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        std::fs::write(
+            root.path().join("project/guide.md"),
+            "# Getting started\n\nRun `make`.\n",
+        )?;
+        harness.state_mut().next = Some(Navigation::File("guide.md".into()));
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Getting started").is_none());
+        harness.get_by_label("Preview").click();
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Getting started").is_some());
+        harness.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::V,
+        );
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Getting started").is_none());
+
+        // Only Markdown has a preview.
+        harness.state_mut().next = Some(Navigation::File("notes".into()));
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Preview").is_none());
         Ok(())
     }
 

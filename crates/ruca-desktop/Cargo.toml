@@ -30,6 +30,7 @@ rfd = "0.15"
 egui_extras = { version = "0.32", default-features = false, features = ["syntect"] }
 trash = "5"
 ignore = "0.4"
+egui_commonmark = { version = "0.21", default-features = false, features = ["pulldown_cmark"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
