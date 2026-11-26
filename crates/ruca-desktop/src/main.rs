@@ -208,6 +208,7 @@ struct Desktop {
     /// The saved file the editor last drew and the line its cursor was on.
     caret: Option<(PathBuf, u32)>,
     blame: blame::Blame,
+    usage: status_bar::Usage,
     /// The workspaces in the order they were opened, and the one that is open among them.
     visited: Vec<(Project, PathBuf)>,
     visited_at: usize,
@@ -290,6 +291,7 @@ impl Desktop {
             reveal_line: None,
             caret: None,
             blame: Default::default(),
+            usage: Default::default(),
             visited: vec![],
             visited_at: 0,
             polled_at: std::time::Instant::now(),
