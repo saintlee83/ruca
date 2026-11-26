@@ -67,12 +67,33 @@ fn locate(text: &str, lines: &[Line], index: usize) -> Option<(String, u32)> {
 /// Classifies by hunk position, not prefix alone: a removed `-- comment` line also starts `---`.
 fn classify(text: &str) -> Vec<Line> {
     let (mut old, mut new) = (0u32, 0u32);
+    // The marker columns of a combined diff, as a conflicted file has: one per parent.
+    let mut parents = 0;
     text.split_inclusive('\n')
         .map(|line| {
+            if parents > 0 {
+                // Every line of a combined hunk leads with a marker, so the first line that
+                // does not is past it.
+                let markers = line.get(..parents).unwrap_or(line);
+                if line.starts_with([' ', '+', '-']) {
+                    return if markers.contains('+') {
+                        Line::Added
+                    } else if markers.contains('-') {
+                        Line::Removed
+                    } else {
+                        Line::Context
+                    };
+                }
+                parents = 0;
+            }
             if old == 0 && new == 0 {
                 return match hunk_counts(line) {
                     Some(counts) => {
                         (old, new) = counts;
+                        Line::Hunk
+                    }
+                    None if line.starts_with("@@@") => {
+                        parents = line.bytes().take_while(|b| *b == b'@').count() - 1;
                         Line::Hunk
                     }
                     None => Line::Meta,
@@ -252,7 +273,7 @@ impl DiffView {
             ui.label("Notes go on a line of a file.");
             return None;
         };
-        ui.set_min_width(280.0);
+        ui.set_width(300.0);
         ui.label(egui::RichText::new(format!("{path}:{line}")).font(theme::mono(12.0)));
         let field = ui.add(
             egui::TextEdit::singleline(text)
@@ -324,5 +345,27 @@ mod tests {
         assert_eq!(at(99), None);
         assert_eq!(hunk_counts("@@ -0,0 +1 @@\n"), Some((0, 1)));
         assert_eq!(hunk_counts("@@@ -1,2 -1,2 +1,3 @@@\n"), None);
+
+        // A conflicted file's diff has a marker column per side.
+        let combined = [
+            "diff --cc file",
+            "--- a/file",
+            "+++ b/file",
+            "@@@ -1,3 -1,3 +1,7 @@@",
+            "  kept",
+            "++<<<<<<< HEAD",
+            " +ours",
+            "+ theirs",
+            "--gone",
+            "diff --cc next",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(
+            classify(&combined),
+            [
+                Meta, Meta, Meta, Hunk, Context, Added, Added, Added, Removed, Meta
+            ]
+        );
     }
 }
