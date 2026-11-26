@@ -644,17 +644,27 @@ impl Desktop {
             }
             Some(Tab::Browser) => self.browser.show(ui),
             Some(Tab::Changes) => {
-                if let Some((id, text)) = self.review.show(ui, &path, &running)
-                    && let Some(tabs) = self.benches.get_mut(&path)
-                {
-                    // The agent reads the notes in its prompt; sending them stays with the user.
-                    let panes = tabs.list.iter_mut().filter_map(|tab| match tab {
-                        Tab::Terminal(split) => Some(split.leaves_mut()),
-                        _ => None,
-                    });
-                    if let Some(terminal) = panes.flatten().find(|t| t.id() == id) {
-                        terminal.paste(&text);
+                match self.review.show(ui, &path, &running) {
+                    Some(crate::review::Ask::Paste(id, text)) => {
+                        // The agent reads the notes in its prompt; sending them stays with
+                        // the user.
+                        let tabs = self.benches.get_mut(&path).into_iter();
+                        let panes =
+                            tabs.flat_map(|tabs| &mut tabs.list)
+                                .filter_map(|tab| match tab {
+                                    Tab::Terminal(split) => Some(split.leaves_mut()),
+                                    _ => None,
+                                });
+                        if let Some(terminal) = panes.flatten().find(|t| t.id() == id) {
+                            terminal.paste(&text);
+                        }
                     }
+                    Some(crate::review::Ask::Browse(url)) => {
+                        if let Err(e) = self.browser.open(&url, ui.ctx()) {
+                            self.error = Some(e.to_string());
+                        }
+                    }
+                    None => {}
                 }
             }
             Some(Tab::File(_)) => self.editor(ui),

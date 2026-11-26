@@ -255,6 +255,14 @@ pub struct Review {
     pub notes: Vec<Note>,
 }
 
+/// What the changes tab asks the window for.
+pub enum Ask {
+    /// Text to paste at the prompt of a session.
+    Paste(Uuid, String),
+    /// A page to open in the browser.
+    Browse(String),
+}
+
 /// The notes as one message for an agent's prompt.
 fn message(notes: &[Note]) -> String {
     let mut text = String::from("Review notes on the current changes:\n");
@@ -928,7 +936,7 @@ impl Review {
         ui: &mut Ui,
         worktree: &Path,
         terminals: &[(Uuid, String)],
-    ) -> Option<(Uuid, String)> {
+    ) -> Option<Ask> {
         let p = theme::palette(ui.ctx());
         // What was read in another worktree is not this one's.
         if self.github.as_ref().is_some_and(|p| p.path != worktree) {
@@ -983,8 +991,7 @@ impl Review {
             if refresh {
                 pulls.reload(ui.ctx());
             }
-            pulls.show(ui);
-            return None;
+            return pulls.show(ui).map(Ask::Browse);
         }
         if let Some(history) = &mut self.history {
             if refresh {
@@ -993,7 +1000,9 @@ impl Review {
             history.show(ui);
             return None;
         }
-        let sent = self.notes_strip(ui, terminals);
+        let sent = self
+            .notes_strip(ui, terminals)
+            .map(|(id, text)| Ask::Paste(id, text));
         if refresh {
             self.diff.stale = true;
         }

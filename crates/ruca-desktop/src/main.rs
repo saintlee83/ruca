@@ -1257,6 +1257,61 @@ mod tests {
     }
 
     #[test]
+    fn a_pull_request_is_drafted_from_the_branch_and_its_last_commit() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("file"), "one\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        git(&repo, &["switch", "-q", "-c", "feature"])?;
+        std::fs::write(repo.join("file"), "two\n")?;
+        git(&repo, &["commit", "-q", "-am", "Count to two"])?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        let workspace = app.workspace.clone().unwrap();
+        app.benches
+            .get_mut(&workspace)
+            .unwrap()
+            .reveal(Tab::Changes);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        harness.get_by_label("Pull requests").click();
+        // The repository has no GitHub remote: the list says so, and a draft can still start.
+        wait_for(&mut harness, "New pull request");
+        harness.get_by_label("New pull request").click();
+        wait_for(&mut harness, "Create pull request");
+        let value = |harness: &egui_kittest::Harness<'_, Desktop>, label: &str| {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::TextInput, label)
+                .value()
+        };
+        assert_eq!(value(&harness, "Title").as_deref(), Some("Count to two"));
+        assert_eq!(value(&harness, "Into branch").as_deref(), Some("main"));
+        harness.get_by_label_contains("Offers feature");
+
+        // Creating it is refused before anything is sent, and the draft stays to be fixed.
+        harness.get_by_label("Create pull request").click();
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if harness.query_by_label("Create pull request").is_some()
+                && harness
+                    .query_by_label("This project needs a GitHub.com origin remote")
+                    .is_some()
+            {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the refusal never showed");
+    }
+
+    #[test]
     fn source_control_stages_commits_and_discards() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let repo = root.path().join("repo");
