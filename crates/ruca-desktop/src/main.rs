@@ -2006,7 +2006,8 @@ mod tests {
         harness.get_by_label("Discard").click();
         for _ in 0..200 {
             harness.run_steps(2);
-            if std::fs::read_to_string(repo.join("reverted"))? == "one\n" {
+            // Git takes the file away for a moment while it puts the old content back.
+            if std::fs::read_to_string(repo.join("reverted")).unwrap_or_default() == "one\n" {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
