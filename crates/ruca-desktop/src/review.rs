@@ -253,6 +253,8 @@ pub struct Review {
     focus: Option<String>,
     /// Remarks on lines of the diff, kept until they are sent to an agent or cleared.
     pub notes: Vec<Note>,
+    /// Diffs show the old and the new side in two columns.
+    pub split: bool,
 }
 
 /// What the changes tab asks the window for.
@@ -294,6 +296,7 @@ impl Default for Review {
             stopped: None,
             focus: None,
             notes: vec![],
+            split: false,
         }
     }
 }
@@ -969,10 +972,20 @@ impl Review {
             );
             let refresh = ui
                 .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_enabled_ui(!busy, |ui| {
-                        controls::icon_button(ui, Icon::Refresh, "Refresh").clicked()
-                    })
-                    .inner
+                    let refresh = ui
+                        .add_enabled_ui(!busy, |ui| {
+                            controls::icon_button(ui, Icon::Refresh, "Refresh").clicked()
+                        })
+                        .inner;
+                    let label = if self.split {
+                        "One column"
+                    } else {
+                        "Side by side"
+                    };
+                    if controls::ghost_button(ui, true, label).clicked() {
+                        self.split = !self.split;
+                    }
+                    refresh
                 })
                 .inner;
             (chosen, refresh)
@@ -991,13 +1004,13 @@ impl Review {
             if refresh {
                 pulls.reload(ui.ctx());
             }
-            return pulls.show(ui).map(Ask::Browse);
+            return pulls.show(ui, self.split).map(Ask::Browse);
         }
         if let Some(history) = &mut self.history {
             if refresh {
                 history.reload(ui.ctx());
             }
-            history.show(ui);
+            history.show(ui, self.split);
             return None;
         }
         let sent = self
@@ -1034,6 +1047,7 @@ impl Review {
                         },
                     );
                 } else if let Some((_, patch)) = &mut self.patch {
+                    patch.split = self.split;
                     self.notes.extend(patch.show(ui));
                 }
             }

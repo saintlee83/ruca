@@ -37,6 +37,8 @@ pub struct Settings {
     pub quick_commands: Vec<String>,
     /// The sidebar lists each project's workspaces by name instead of in Git's order.
     pub sort_by_name: bool,
+    /// Diffs show the old and the new side in two columns.
+    pub split_diff: bool,
 }
 
 impl Default for Settings {
@@ -45,6 +47,7 @@ impl Default for Settings {
             terminal_font_size: 14.0,
             quick_commands: vec![],
             sort_by_name: false,
+            split_diff: false,
         }
     }
 }

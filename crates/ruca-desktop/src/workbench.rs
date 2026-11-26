@@ -653,7 +653,11 @@ impl Desktop {
             }
             Some(Tab::Browser) => self.browser.show(ui),
             Some(Tab::Changes) => {
-                match self.review.show(ui, &path, &running) {
+                // The choice of columns is a setting: it outlives the window.
+                self.review.split = self.settings.split_diff;
+                let ask = self.review.show(ui, &path, &running);
+                self.settings.split_diff = self.review.split;
+                match ask {
                     Some(crate::review::Ask::Paste(id, text)) => {
                         // The agent reads the notes in its prompt; sending them stays with
                         // the user.

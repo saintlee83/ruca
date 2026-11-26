@@ -99,7 +99,7 @@ impl History {
         self.load(self.patch.as_ref().map(|patch| patch.id.clone()), ctx);
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui) {
+    pub fn show(&mut self, ui: &mut egui::Ui, split: bool) {
         let p = theme::palette(ui.ctx());
         if let Some(job) = &self.pending {
             let Some(reply) = job.poll() else {
@@ -138,6 +138,7 @@ impl History {
             if patch.truncated {
                 crate::review::notice(ui, "Showing the first 256 KiB.");
             }
+            patch.view.split = split;
             patch.view.show(ui);
             return;
         }

@@ -181,7 +181,7 @@ impl Pulls {
         self.load(self.patch.as_ref().map(|patch| patch.number), ctx);
     }
     /// Draws the pane. Reports a page to open in the browser.
-    pub fn show(&mut self, ui: &mut egui::Ui) -> Option<String> {
+    pub fn show(&mut self, ui: &mut egui::Ui, split: bool) -> Option<String> {
         let p = theme::palette(ui.ctx());
         if let Some(job) = &self.pending {
             let Some(reply) = job.poll() else {
@@ -308,6 +308,7 @@ impl Pulls {
             if patch.truncated {
                 crate::review::notice(ui, "Showing the first 256 KiB.");
             }
+            patch.view.split = split;
             patch.view.show(ui);
             return ask;
         }

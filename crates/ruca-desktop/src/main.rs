@@ -1316,6 +1316,62 @@ mod tests {
     }
 
     #[test]
+    fn a_diff_is_shown_in_one_column_or_side_by_side() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("file"), "one\nsame\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        std::fs::write(repo.join("file"), "two\nsame\n")?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        let workspace = app.workspace.clone().unwrap();
+        app.benches
+            .get_mut(&workspace)
+            .unwrap()
+            .reveal(Tab::Changes);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        // The texts that hold the changed lines: one in a column, one per side in two.
+        let holding = |harness: &egui_kittest::Harness<'_, Desktop>, line: &str| {
+            let texts = harness.query_all_by_role(egui::accesskit::Role::Label);
+            texts
+                .filter(|node| node.value().is_some_and(|text| text.contains(line)))
+                .map(|node| node.rect())
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if !holding(&harness, "+two").is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(holding(&harness, "-one"), holding(&harness, "+two"));
+
+        harness.get_by_label("Side by side").click();
+        harness.run_steps(3);
+        let (old, new) = (holding(&harness, "-one"), holding(&harness, "+two"));
+        assert_eq!((old.len(), new.len()), (1, 1));
+        assert!(old[0].right() < new[0].left(), "{old:?} {new:?}");
+        // The line both sides share stands in both, on the same row.
+        let shared = holding(&harness, " same");
+        assert_eq!(shared.len(), 2);
+        assert_eq!(old[0].height(), new[0].height());
+        assert!(harness.state().settings.split_diff);
+
+        harness.get_by_label("One column").click();
+        harness.run_steps(3);
+        assert_eq!(holding(&harness, "-one"), holding(&harness, "+two"));
+        Ok(())
+    }
+
+    #[test]
     fn source_control_stages_commits_and_discards() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let repo = root.path().join("repo");
