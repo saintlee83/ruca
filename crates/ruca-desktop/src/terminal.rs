@@ -144,7 +144,10 @@ impl Terminal {
         self.unseen = false;
         let running = match self.session.status() {
             Ok(Some(exit)) => {
-                ui.label(format!("Shell ended · {exit}"));
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    ui.label(format!("Session ended · {exit}"));
+                });
                 false
             }
             Ok(None) => true,

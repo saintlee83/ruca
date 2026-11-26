@@ -668,11 +668,12 @@ impl Desktop {
         }
     }
 
-    /// A terminal tab of this window shows a session of the workspace.
+    /// A terminal tab of this window shows a session of the workspace that still runs.
     fn has_sessions(&self, workspace: &Path) -> bool {
-        self.benches
-            .get(workspace)
-            .is_some_and(|tabs| tabs.terminals().next().is_some())
+        let tabs = self.benches.get(workspace).into_iter();
+        tabs.flat_map(|tabs| tabs.terminals())
+            .flat_map(|split| split.leaves())
+            .any(|terminal| !terminal.ended)
     }
 
     /// Whether a terminal of the workspace is at work, and whether one holds output that
