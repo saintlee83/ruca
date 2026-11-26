@@ -866,6 +866,13 @@ impl Desktop {
             .and_then(|e| e.to_str())
             .filter(|_| doc.text.len() <= HIGHLIGHT_LIMIT)
             .map(str::to_owned);
+        // Wrapped, the text is as wide as the pane; otherwise as wide as its lines. Measured
+        // here: inside an area that scrolls sideways there is no edge to wrap at.
+        let width = if self.settings.word_wrap {
+            ui.available_width()
+        } else {
+            f32::INFINITY
+        };
         let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
             let mut job = match &language {
                 Some(language) => egui_extras::syntax_highlighting::highlight(
@@ -891,6 +898,7 @@ impl Desktop {
             .show(ui, |ui| {
                 // Matches are painted under the text, once the text says where they are.
                 let marks = ui.painter().add(egui::Shape::Noop);
+
                 let output = egui::TextEdit::multiline(&mut doc.text)
                     .id_salt((&self.workspace, &doc.path))
                     .code_editor()
@@ -901,7 +909,7 @@ impl Desktop {
                         top: 8,
                         bottom: 8,
                     })
-                    .desired_width(f32::INFINITY)
+                    .desired_width(width)
                     .desired_rows(rows)
                     .layouter(&mut layouter)
                     .show(ui);

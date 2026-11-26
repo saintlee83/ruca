@@ -38,6 +38,7 @@ impl Desktop {
                             &mut self.settings.autosave,
                             "Save files a second after the last edit",
                         );
+                        ui.checkbox(&mut self.settings.word_wrap, "Wrap long lines");
                         self.agent_settings(ui);
                         section(ui, "Quick commands");
                         ui.label(

@@ -43,6 +43,8 @@ pub struct Settings {
     pub setup_projects: Vec<String>,
     /// Edited files are saved a moment after the last edit.
     pub autosave: bool,
+    /// The editor breaks a long line at the pane's edge instead of scrolling sideways.
+    pub word_wrap: bool,
 }
 
 impl Default for Settings {
@@ -54,6 +56,7 @@ impl Default for Settings {
             split_diff: false,
             setup_projects: vec![],
             autosave: false,
+            word_wrap: false,
         }
     }
 }
