@@ -6,6 +6,7 @@ mod controls;
 mod diff;
 mod document;
 mod explorer;
+mod find;
 mod icons;
 mod job;
 use ruca_workspace::file_metadata;
@@ -179,6 +180,8 @@ struct Desktop {
     zoom_pending: bool,
     activity: right_sidebar::Activity,
     review: review::Review,
+    /// The editor's find bar while it is open.
+    find: Option<find::Find>,
     browser: browser::Browser,
     updates: updates::Updates,
     remote: remote::Remote,
@@ -233,6 +236,7 @@ impl Desktop {
             saved,
             saved_at: std::time::Instant::now(),
             review: review::Review::default(),
+            find: None,
             remote: remote::Remote::default(),
             browser: browser::Browser::default(),
             updates: Default::default(),
@@ -1268,6 +1272,89 @@ mod tests {
         assert!(folder.join("notes").is_file());
         assert!(harness.state().prompt.is_some());
         assert!(harness.state().error.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn the_editor_finds_replaces_and_jumps_to_a_line() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        std::fs::write(root.path().join("project/notes"), "one\ntwo one\nONE\n")?;
+        harness.state_mut().next = Some(Navigation::File("notes".into()));
+        harness.run_steps(3);
+        let text = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness.state().explorer.as_ref().unwrap().documents[0]
+                .text
+                .clone()
+        };
+        // The find and replace fields sit in the workbench, in that order.
+        let field = |harness: &egui_kittest::Harness<'_, Desktop>, index: usize| {
+            let mut fields: Vec<_> = harness
+                .get_all_by_role(egui::accesskit::Role::TextInput)
+                .map(|node| node.rect())
+                .filter(|rect| rect.left() > 200.0 && rect.right() < 950.0)
+                .collect();
+            fields.sort_by(|a, b| a.left().total_cmp(&b.left()));
+            fields[index].center()
+        };
+        let click = |harness: &mut egui_kittest::Harness<'_, Desktop>, pos: egui::Pos2| {
+            for pressed in [true, false] {
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerMoved(pos));
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(2);
+            }
+        };
+        let type_text = |harness: &mut egui_kittest::Harness<'_, Desktop>, text: &str| {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::Text(text.into()));
+            harness.run_steps(2);
+        };
+
+        // The bar opens with the keyboard in it. Case is ignored.
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+        harness.run_steps(2);
+        type_text(&mut harness, "one");
+        assert!(harness.query_by_label("3 found").is_some());
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(2);
+        assert!(harness.query_by_label("1 of 3").is_some());
+
+        let replace = field(&harness, 1);
+        click(&mut harness, replace);
+        type_text(&mut harness, "1");
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Replace")
+            .click();
+        harness.run_steps(2);
+        assert_eq!(text(&harness), "1\ntwo one\nONE\n");
+        assert!(harness.query_by_label("1 of 2").is_some());
+        harness.get_by_label("Replace all").click();
+        harness.run_steps(2);
+        assert_eq!(text(&harness), "1\ntwo 1\n1\n");
+
+        // `:3` puts the cursor at the start of the third line.
+        let find = field(&harness, 0);
+        click(&mut harness, find);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(1);
+        type_text(&mut harness, ":3");
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert_eq!(harness.state().find.as_ref().unwrap().cursor, 8);
+
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(2);
+        assert!(harness.state().find.is_none());
         Ok(())
     }
 

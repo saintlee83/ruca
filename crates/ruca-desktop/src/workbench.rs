@@ -1,6 +1,7 @@
 //! The workbench column: the tab strip and the pane of the tab in front.
 
 use crate::controls;
+use crate::find::{self, Step};
 use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::navigation::Navigation;
@@ -638,8 +639,43 @@ impl Desktop {
             })
             .inner
         });
+        // The find bar changes the text before it is laid out, and names what to show.
+        let mut found = vec![];
+        let mut reveal = None;
+        let mut closed = false;
+        if let Some(find) = &mut self.find {
+            let step = find.bar(ui, &find::occurrences(&doc.text, &find.query));
+            match step {
+                Some(Step::Next | Step::Previous) => {
+                    reveal = match find::line_query(&find.query) {
+                        Some(line) => {
+                            let at = find::line_start(&doc.text, line);
+                            Some(at..at)
+                        }
+                        None => find.step(
+                            &find::occurrences(&doc.text, &find.query),
+                            step == Some(Step::Next),
+                        ),
+                    };
+                }
+                Some(Step::Replace) => reveal = find.replace(&mut doc.text),
+                Some(Step::ReplaceAll) => drop(find.replace_all(&mut doc.text)),
+                Some(Step::Close) => closed = true,
+                None => {}
+            }
+            found = find::occurrences(&doc.text, &find.query);
+        }
+        let current = self.find.as_ref().and_then(|find| find.current.clone());
+        if closed {
+            self.find = None;
+        }
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
         let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
         let rows = ((ui.available_height() - 20.0) / row_height).max(16.0) as usize;
+        // The gutter is as wide as the last line's number.
+        let lines = doc.text.bytes().filter(|byte| *byte == b'\n').count() + 1;
+        let digits = lines.to_string().len().max(2) as f32;
+        let gutter = digits * ui.fonts(|fonts| fonts.glyph_width(&font, '0')) + 16.0;
         // Colors follow the file's extension. Every edit highlights the whole text again.
         // shortcut: larger files stay plain to keep typing responsive, highlight incrementally to lift the limit.
         let language = doc
@@ -667,22 +703,115 @@ impl Desktop {
             job.wrap.max_width = wrap_width;
             ui.fonts(|fonts| fonts.layout_job(job))
         };
-        egui::ScrollArea::both()
+        let cursor = egui::ScrollArea::both()
             .id_salt((&self.workspace, &doc.path))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut doc.text)
-                        .id_salt((&self.workspace, &doc.path))
-                        .code_editor()
-                        .frame(false)
-                        .margin(Margin::symmetric(12, 8))
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(rows)
-                        .layouter(&mut layouter),
-                )
-                .labelled_by(title);
-            });
+                // Matches are painted under the text, once the text says where they are.
+                let marks = ui.painter().add(egui::Shape::Noop);
+                let output = egui::TextEdit::multiline(&mut doc.text)
+                    .id_salt((&self.workspace, &doc.path))
+                    .code_editor()
+                    .frame(false)
+                    .margin(Margin {
+                        left: (12.0 + gutter) as i8,
+                        right: 12,
+                        top: 8,
+                        bottom: 8,
+                    })
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(rows)
+                    .layouter(&mut layouter)
+                    .show(ui);
+                let response = output.response.labelled_by(title);
+                if closed {
+                    response.request_focus();
+                }
+                let text = doc.text.as_str();
+                let origin = output.galley_pos.to_vec2();
+                let clip = ui.clip_rect();
+                // The galley counts characters, the matches bytes.
+                let (mut byte, mut chars) = (0, 0);
+                let ranges: Vec<_> = found
+                    .iter()
+                    .map(|m| {
+                        chars += text[byte..m.start].chars().count();
+                        byte = m.start;
+                        (
+                            chars..chars + text[m.clone()].chars().count(),
+                            current.as_ref() == Some(m),
+                        )
+                    })
+                    .collect();
+                let highlight = Color32::from_rgb(0xfa, 0xcc, 0x15);
+                let mut shapes = vec![];
+                let (mut start, mut line, mut numbered) = (0, 1, true);
+                for row in &output.galley.rows {
+                    let count = row.char_count_including_newline();
+                    let rect = row.rect().translate(origin);
+                    if rect.bottom() >= clip.top() && rect.top() <= clip.bottom() {
+                        if numbered {
+                            ui.painter().text(
+                                pos2(output.galley_pos.x - 12.0, rect.center().y),
+                                egui::Align2::RIGHT_CENTER,
+                                line,
+                                font.clone(),
+                                p.muted_foreground.gamma_multiply(0.7),
+                            );
+                        }
+                        let first = ranges.partition_point(|(m, _)| m.end <= start);
+                        for (m, current) in ranges[first..]
+                            .iter()
+                            .take_while(|(m, _)| m.start < start + count)
+                        {
+                            let left = rect.left() + row.x_offset(m.start.saturating_sub(start));
+                            let right = rect.left() + row.x_offset(m.end - start);
+                            let mark = Rect::from_x_y_ranges(left..=right, rect.y_range());
+                            shapes.push(egui::Shape::rect_filled(
+                                mark,
+                                2.0,
+                                highlight.gamma_multiply(0.25),
+                            ));
+                            // The current match is outlined: a stronger fill would hide it.
+                            if *current {
+                                shapes.push(egui::Shape::rect_stroke(
+                                    mark,
+                                    2.0,
+                                    (1.0, highlight),
+                                    egui::StrokeKind::Outside,
+                                ));
+                            }
+                        }
+                    }
+                    start += count;
+                    numbered = row.ends_with_newline;
+                    line += usize::from(numbered);
+                }
+                ui.painter().set(marks, egui::Shape::Vec(shapes));
+                if let Some(range) = reveal {
+                    use egui::text::{CCursor, CCursorRange};
+                    let from = text[..range.start].chars().count();
+                    let to = from + text[range].chars().count();
+                    let mut state = output.state.clone();
+                    state.cursor.set_char_range(Some(CCursorRange::two(
+                        CCursor::new(from),
+                        CCursor::new(to),
+                    )));
+                    state.store(ui.ctx(), response.id);
+                    let at = output.galley.pos_from_cursor(CCursor::new(from));
+                    ui.scroll_to_rect(at.translate(origin), Some(Align::Center));
+                }
+                // The next step starts from where the cursor is, focused or not.
+                output.state.cursor.char_range().map(|range| {
+                    text.char_indices()
+                        .nth(range.primary.index)
+                        .map_or(text.len(), |(byte, _)| byte)
+                })
+            })
+            .inner;
+        if let (Some(find), Some(cursor)) = (&mut self.find, cursor) {
+            find.cursor = cursor;
+        }
         save |= ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
         if save {
             self.save_file();
@@ -813,6 +942,11 @@ impl Desktop {
             (Command::SplitRight | Command::SplitDown, Some(pane)) => {
                 let down = command == Command::SplitDown;
                 self.start_session(ctx, workspace, vec![], Some((pane, down)));
+            }
+            (Command::Find, None) if matches!(tabs.front(), Some(Tab::File(_))) => {
+                // Opening takes the keyboard from the editor so the bar can claim it.
+                self.find.get_or_insert_default();
+                ui_focus_release(ctx);
             }
             (Command::Find, Some(_)) => {
                 if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {
