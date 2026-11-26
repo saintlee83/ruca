@@ -28,6 +28,7 @@ pub(super) struct Chat {
     loaded: bool,
     before: Option<u64>,
     error: Option<String>,
+    markdown: egui_commonmark::CommonMarkCache,
 }
 
 impl Default for Chat {
@@ -45,6 +46,7 @@ impl Default for Chat {
             loaded: false,
             before: None,
             error: None,
+            markdown: Default::default(),
         }
     }
 }
@@ -198,6 +200,12 @@ impl Chat {
                         .corner_radius(12)
                         .inner_margin(Margin::symmetric(10, 8))
                         .show(ui, |ui| {
+                            let ready = editable && !self.prompt.trim().is_empty();
+                            // Enter stays a line break, so text being composed is never sent.
+                            send = ready
+                                && ui.input_mut(|i| {
+                                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
+                                });
                             ui.add_enabled(
                                 editable,
                                 egui::TextEdit::multiline(&mut self.prompt)
@@ -210,12 +218,9 @@ impl Chat {
                                 egui::vec2(ui.available_width(), 28.0),
                                 Layout::right_to_left(Align::Center),
                                 |ui| {
-                                    send = controls::primary_button(
-                                        ui,
-                                        editable && !self.prompt.trim().is_empty(),
-                                        "Send",
-                                    )
-                                    .clicked();
+                                    send |= controls::primary_button(ui, ready, "Send")
+                                        .on_hover_text("Command+Enter")
+                                        .clicked();
                                     if active
                                         && controls::ghost_button(ui, true, "Stop turn").clicked()
                                         && let Some(id) = self.current
@@ -276,7 +281,15 @@ impl Chat {
                                     });
                                     ui.label(RichText::new(format!("{agent:?}")).size(12.0).weak());
                                     if !t.answer.is_empty() {
-                                        ui.label(&t.answer);
+                                        // Agents answer in Markdown. Each turn gets its own
+                                        // ids, or two code blocks would share one.
+                                        ui.push_id(t.number, |ui| {
+                                            egui_commonmark::CommonMarkViewer::new().show(
+                                                ui,
+                                                &mut self.markdown,
+                                                &t.answer,
+                                            );
+                                        });
                                     }
                                     if let Some(e) = &t.error {
                                         ui.colored_label(p.destructive, e);
