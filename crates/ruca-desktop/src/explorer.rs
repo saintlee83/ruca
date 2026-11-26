@@ -167,6 +167,33 @@ impl Explorer {
         Ok(to)
     }
 
+    /// Copies a file next to itself as `name copy.ext`, or `name copy 2.ext` and so on when
+    /// that is taken.
+    pub fn duplicate(&mut self, path: &Path) -> io::Result<PathBuf> {
+        if !self.root.symlink_metadata(path)?.is_file() {
+            return Err(io::Error::other("Only a file can be duplicated."));
+        }
+        let directory = path.parent().unwrap_or(Path::new(""));
+        let stem = path.file_stem().and_then(|stem| stem.to_str());
+        let stem = stem.ok_or_else(|| io::Error::other("Unreadable name."))?;
+        let extension = path.extension().and_then(|e| e.to_str());
+        let extension = extension.map_or(String::new(), |e| format!(".{e}"));
+        let free = (1..100).find_map(|n| {
+            let count = if n == 1 {
+                String::new()
+            } else {
+                format!(" {n}")
+            };
+            let to = child(directory, &format!("{stem} copy{count}{extension}")).ok()?;
+            self.root.symlink_metadata(&to).is_err().then_some(to)
+        });
+        let to = free.ok_or_else(|| io::Error::other("Too many copies of this file."))?;
+        self.root.copy(path, &self.root, &to)?;
+        let listing = self.read(directory)?;
+        self.folders.insert(directory.to_owned(), listing);
+        Ok(to)
+    }
+
     /// Whether the entry may be removed: it lies inside the workspace, and no document open
     /// at or under it has unsaved edits.
     pub fn removable(&self, path: &Path) -> io::Result<()> {
@@ -346,6 +373,14 @@ mod tests {
         assert!(e.removable(&lib).is_err());
         e.save()?;
         assert_eq!(fs::read_to_string(root.join("lib/c.rs"))?, "kept!");
+
+        // A copy takes the first free name beside the file; a folder is not copied.
+        let file = lib.join("c.rs");
+        assert_eq!(e.duplicate(&file)?, Path::new("lib/c copy.rs"));
+        assert_eq!(e.duplicate(&file)?, Path::new("lib/c copy 2.rs"));
+        assert_eq!(fs::read_to_string(root.join("lib/c copy 2.rs"))?, "kept!");
+        assert!(e.duplicate(&lib).is_err());
+        assert!(e.duplicate(Path::new("../outside")).is_err());
 
         // The workspace itself and paths outside it are never removable.
         assert!(e.removable(Path::new("")).is_err());

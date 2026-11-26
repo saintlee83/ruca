@@ -204,6 +204,7 @@ impl Desktop {
         let mut directory = None;
         let mut file = None;
         let mut request = None;
+        let mut duplicate = None;
         let location = self
             .workspace
             .as_ref()
@@ -327,6 +328,10 @@ impl Desktop {
                                     }
                                 }
                                 ui.separator();
+                                if !entry.is_dir && ui.button("Duplicate").clicked() {
+                                    duplicate = Some(row.path.clone());
+                                    ui.close();
+                                }
                                 if ui.button("Rename…").clicked() {
                                     request = Some(Prompt::Rename {
                                         path: row.path.clone(),
@@ -371,6 +376,12 @@ impl Desktop {
         }
         if request.is_some() {
             self.prompt = request;
+        }
+        if let Some(path) = duplicate
+            && let Some(explorer) = &mut self.explorer
+        {
+            self.error = explorer.duplicate(&path).err().map(|e| e.to_string());
+            self.review.invalidate();
         }
     }
 }
