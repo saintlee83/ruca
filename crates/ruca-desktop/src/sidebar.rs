@@ -11,6 +11,7 @@ use eframe::egui::{
     self, Align, Frame, Label, Layout, Margin, Rect, Response, RichText, Sense, Ui, WidgetInfo,
     WidgetType, pos2, vec2,
 };
+use ruca_workspace::github::PullRequest;
 use ruca_workspace::lineage::Removal;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::workspace_meta::Patch;
@@ -103,10 +104,26 @@ pub(crate) fn location_menu(ui: &mut Ui, path: &Path) {
     }
 }
 
+/// How long a project's open pull requests are taken as read.
+const PULLS_FRESH: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// The worktrees of a project other than the open one, read in the background.
 pub(crate) struct Listing {
     workspaces: Vec<Workspace>,
     metadata: BTreeMap<PathBuf, Metadata>,
+    /// The open pull requests of the project's GitHub repository and when they were read.
+    /// A project without one, or one that could not be asked, has none.
+    pub(crate) pulls: std::sync::Arc<Vec<PullRequest>>,
+    pub(crate) pulls_at: std::time::Instant,
+}
+
+/// The open pull request that offers `branch`. One from a fork's branch of the same name as
+/// its target, `main` into `main`, is not this checkout's.
+fn pull_for<'a>(pulls: &'a [PullRequest], branch: Option<&str>) -> Option<&'a PullRequest> {
+    let branch = branch?;
+    pulls
+        .iter()
+        .find(|pull| pull.head_ref_name == branch && pull.base_ref_name != branch)
 }
 
 static NO_METADATA: BTreeMap<PathBuf, Metadata> = BTreeMap::new();
@@ -146,6 +163,8 @@ struct Card<'a> {
     /// A program is at work in one of those sessions.
     working: bool,
     current: bool,
+    /// The open pull request of the branch, as `#12` or `Draft #12`.
+    pull: Option<String>,
 }
 
 impl<'a> Card<'a> {
@@ -180,6 +199,7 @@ impl<'a> Card<'a> {
             live: false,
             working: false,
             current: false,
+            pull: None,
         }
     }
 }
@@ -221,6 +241,12 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> Response {
         painter.circle_filled(dot, 3.5, p.status_success);
     } else {
         painter.circle_stroke(dot, 3.0, (1.2, p.wash(0.35)));
+    }
+    if let Some(pull) = &card.pull {
+        let text = controls::truncated(ui, pull, theme::mono(11.0), p.link, f32::INFINITY);
+        right -= text.size().x;
+        painter.galley(pos2(right, y - text.size().y / 2.0), text, p.link);
+        right -= 8.0;
     }
     if card.pinned {
         icons::paint(
@@ -489,6 +515,13 @@ impl Desktop {
         }
         if std::mem::take(&mut self.listings_stale) {
             let (store, projects) = (self.store.clone(), self.projects.clone());
+            // The lists on screen stay until the new ones arrive.
+            let mut known: std::collections::HashMap<_, _> = self
+                .listings
+                .iter()
+                .filter(|(_, listing)| listing.pulls_at.elapsed() < PULLS_FRESH)
+                .map(|(path, listing)| (path.clone(), (listing.pulls.clone(), listing.pulls_at)))
+                .collect();
             self.listings_job = Some(Job::start(ctx, move || {
                 Ok(projects
                     .into_iter()
@@ -496,11 +529,24 @@ impl Desktop {
                         // A project that cannot be read right now simply lists nothing.
                         let (workspaces, _) = store.partition_workspaces(&project).ok()?;
                         let metadata = store.project_metadata(&project).unwrap_or_default();
+                        // Asked again only when the last answer has aged.
+                        let (pulls, pulls_at) = match known.remove(&project.path) {
+                            Some(read) => read,
+                            None if project.kind == ProjectKind::Git => (
+                                ruca_workspace::github::pulls(&project.path)
+                                    .unwrap_or_default()
+                                    .into(),
+                                std::time::Instant::now(),
+                            ),
+                            None => (Default::default(), std::time::Instant::now()),
+                        };
                         Some((
                             project.path,
                             Listing {
                                 workspaces,
                                 metadata,
+                                pulls,
+                                pulls_at,
                             },
                         ))
                     })
@@ -546,6 +592,7 @@ impl Desktop {
             if cards.is_empty() && !self.filter.trim().is_empty() {
                 continue;
             }
+            let pulls = self.listings.get(&project.path).map(|l| &l.pulls[..]);
             let expanded = !self.collapsed.contains(&project.path);
             let (rect, response) = controls::row(ui, 30.0, false, true, fill, &project.name);
             let middle = rect.center().y;
@@ -612,8 +659,16 @@ impl Desktop {
                 card.working = working;
                 card.unread |= unseen;
                 card.current = selected;
+                let pull = pull_for(pulls.unwrap_or_default(), w.branch.as_deref());
+                card.pull = pull.map(|pull| match pull.is_draft {
+                    true => format!("Draft #{}", pull.number),
+                    false => format!("#{}", pull.number),
+                });
                 let card = worktree_card(ui, p, &card).on_hover_ui(|ui| {
                     ui.label(w.path.display().to_string());
+                    if let Some(pull) = pull {
+                        ui.label(format!("#{} {}", pull.number, pull.title));
+                    }
                     if let Some(m) = meta {
                         if m.pinned {
                             ui.label("Pinned");
@@ -1190,6 +1245,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_branch_finds_its_pull_request_but_not_a_forks_trunk() {
+        let pull = |number, head: &str, base: &str| PullRequest {
+            number,
+            title: String::new(),
+            head_ref_name: head.into(),
+            base_ref_name: base.into(),
+            is_draft: false,
+        };
+        // A fork offers its own `main`; it is not the pull request of this `main`.
+        let pulls = [pull(7, "main", "main"), pull(8, "feature", "main")];
+        assert_eq!(pull_for(&pulls, Some("feature")).map(|p| p.number), Some(8));
+        assert!(pull_for(&pulls, Some("main")).is_none());
+        assert!(pull_for(&pulls, Some("other")).is_none());
+        assert!(pull_for(&pulls, None).is_none());
+    }
+
+    #[test]
     fn pinned_cards_lead_and_the_rest_go_by_name_when_asked() {
         let card = |title: &'static str, pinned| Card {
             title,
@@ -1201,6 +1273,7 @@ mod tests {
             live: false,
             working: false,
             current: false,
+            pull: None,
         };
         let listed = || {
             vec![
