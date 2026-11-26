@@ -344,6 +344,9 @@ impl Desktop {
         if self.is_git() && ui.button("Issues").clicked() {
             reveal = Some(Tab::Issues);
         }
+        if ui.button("Board").clicked() {
+            reveal = Some(Tab::Board);
+        }
         ui.separator();
         if ui.button("Session history…").clicked() {
             reveal = Some(Tab::NewSession);
@@ -469,6 +472,7 @@ impl Desktop {
                 Tab::Browser => (Icon::Globe, "Browser".to_owned(), "Close tab"),
                 Tab::Changes => (Icon::Diff, "Changes".to_owned(), "Close tab"),
                 Tab::Issues => (Icon::GitPullRequest, "Issues".to_owned(), "Close tab"),
+                Tab::Board => (Icon::Files, "Board".to_owned(), "Close tab"),
                 Tab::Settings => (Icon::Settings, "Settings".to_owned(), "Close tab"),
                 Tab::File(path) | Tab::Image(path) => (
                     Icon::File,
@@ -713,6 +717,7 @@ impl Desktop {
                 self.picture(ui, &path, &file);
             }
             Some(Tab::Settings) => self.settings_page(ui),
+            Some(Tab::Board) => self.board(ui),
             // A workspace with no tab left offers the same page.
             Some(Tab::NewSession) | None => self.session_page(ui, path),
         }

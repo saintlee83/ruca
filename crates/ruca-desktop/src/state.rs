@@ -70,6 +70,7 @@ pub enum SavedTab {
     Browser,
     Changes,
     Issues,
+    Board,
     Settings,
     File(String),
     Image(String),

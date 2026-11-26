@@ -18,6 +18,8 @@ pub enum Tab {
     Changes,
     /// The open issues of the project's repository.
     Issues,
+    /// The workspaces of every project by status.
+    Board,
     Settings,
     /// A document of the explorer, by its path in the workspace.
     File(PathBuf),

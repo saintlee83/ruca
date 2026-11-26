@@ -167,22 +167,30 @@ struct Card<'a> {
     pull: Option<String>,
 }
 
+/// What a workspace goes by: the name it was given, its branch, or its directory.
+pub(crate) fn card_title<'a>(w: &'a Workspace, meta: Option<&'a Metadata>) -> &'a str {
+    let directory = w.path.file_name().and_then(|n| n.to_str());
+    let custom = meta.and_then(|m| m.name.as_deref());
+    custom
+        .or(w.branch.as_deref())
+        .or(directory)
+        .unwrap_or("Workspace")
+}
+
 impl<'a> Card<'a> {
     /// What the card says about a workspace; `live` and `current` are the caller's to set.
     fn of(w: &'a Workspace, meta: Option<&'a Metadata>, git: bool) -> Self {
         let directory = w.path.file_name().and_then(|n| n.to_str());
         let custom = meta.and_then(|m| m.name.as_deref());
-        let title = custom
-            .or(w.branch.as_deref())
-            .or(directory)
-            .unwrap_or("Workspace");
+        let title = card_title(w, meta);
         let detail = match (custom, w.branch.as_deref()) {
             (Some(_), Some(branch)) => Some(branch),
             _ => directory.filter(|d| *d != title),
         };
         let note = meta.and_then(|m| {
             let comment = m.comment.lines().next().unwrap_or_default().trim();
-            match (m.status.as_deref(), comment.is_empty()) {
+            let status = m.status.as_deref().map(crate::board::status_label);
+            match (status, comment.is_empty()) {
                 (Some(status), true) => Some(status.to_owned()),
                 (Some(status), false) => Some(format!("{status} · {comment}")),
                 (None, false) => Some(comment.to_owned()),
@@ -502,6 +510,29 @@ impl Desktop {
         });
     }
 
+    /// A project's workspaces and what is noted about them: the live ones for the open
+    /// project, the last read for any other.
+    pub(crate) fn listed(&self, project: &Project) -> (&[Workspace], &BTreeMap<PathBuf, Metadata>) {
+        match self.listings.get(&project.path) {
+            _ if self.project.as_ref() == Some(project) => (&self.workspaces[..], &self.metadata),
+            Some(listing) => (&listing.workspaces[..], &listing.metadata),
+            None => (&[][..], &NO_METADATA),
+        }
+    }
+
+    /// Takes in what changed in a project's notes: at once for the open project, with the
+    /// next read for any other.
+    pub(crate) fn reload_metadata(&mut self, project: &Project) {
+        if self.project.as_ref() != Some(project) {
+            self.listings_stale = true;
+            return;
+        }
+        match self.store.project_metadata(project) {
+            Ok(entries) => self.metadata = entries,
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
     /// Reads every project's worktrees off the UI thread, so the list can show them all.
     fn load_listings(&mut self, ctx: &egui::Context) {
         if let Some(job) = &self.listings_job
@@ -578,11 +609,7 @@ impl Desktop {
             let current = self.project.as_ref() == Some(project);
             let git = project.kind == ProjectKind::Git;
             // The open project's list is the live one; the others come from the last read.
-            let (workspaces, metadata) = match self.listings.get(&project.path) {
-                _ if current => (&self.workspaces[..], &self.metadata),
-                Some(listing) => (&listing.workspaces[..], &listing.metadata),
-                None => (&[][..], &NO_METADATA),
-            };
+            let (workspaces, metadata) = self.listed(project);
             let mut cards: Vec<(&Workspace, Card)> = workspaces
                 .iter()
                 .map(|w| (w, Card::of(w, metadata.get(&w.path), git)))
@@ -948,6 +975,7 @@ impl Desktop {
                     .projects
                     .iter()
                     .flat_map(|project| {
+                        // Spelled out: the palette's text is borrowed from the window too.
                         let (workspaces, metadata) = match self.listings.get(&project.path) {
                             _ if self.project.as_ref() == Some(project) => {
                                 (&self.workspaces[..], &self.metadata)
@@ -1032,7 +1060,30 @@ impl Desktop {
                             name,
                             workspace.branch.as_deref().unwrap_or_default(),
                         );
-                        field(ui, "Status", status, "");
+                        // The board's statuses, and the one in use when it is another.
+                        let label = ui
+                            .add(Label::new(RichText::new("Status").size(13.0)).selectable(false));
+                        let shown = match status.as_str() {
+                            "" => "No status",
+                            id => crate::board::status_label(id),
+                        };
+                        egui::ComboBox::from_id_salt("workspace-status")
+                            .selected_text(shown.to_owned())
+                            .show_ui(ui, |ui| {
+                                let known = crate::board::STATUSES;
+                                let other = (!status.is_empty()
+                                    && !known.iter().any(|(id, _)| id == status))
+                                .then(|| status.clone());
+                                ui.selectable_value(status, String::new(), "No status");
+                                for (id, name) in known {
+                                    ui.selectable_value(status, id.to_owned(), name);
+                                }
+                                if let Some(other) = other {
+                                    ui.selectable_value(status, other.clone(), other);
+                                }
+                            })
+                            .response
+                            .labelled_by(label.id);
                         let label = ui
                             .add(Label::new(RichText::new("Comment").size(13.0)).selectable(false));
                         ui.add(

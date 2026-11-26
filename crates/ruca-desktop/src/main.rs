@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod blame;
+mod board;
 mod browser;
 mod chat;
 mod controls;
@@ -524,6 +525,7 @@ impl Desktop {
                 SavedTab::Browser => list.push(Tab::Browser),
                 SavedTab::Changes => list.push(Tab::Changes),
                 SavedTab::Issues => list.push(Tab::Issues),
+                SavedTab::Board => list.push(Tab::Board),
                 SavedTab::Settings => list.push(Tab::Settings),
             }
         }
@@ -572,6 +574,7 @@ impl Desktop {
                     Tab::Browser => Some(SavedTab::Browser),
                     Tab::Changes => Some(SavedTab::Changes),
                     Tab::Issues => Some(SavedTab::Issues),
+                    Tab::Board => Some(SavedTab::Board),
                     Tab::Settings => Some(SavedTab::Settings),
                     Tab::File(path) => path.to_str().map(|p| SavedTab::File(p.to_owned())),
                     Tab::Image(path) => path.to_str().map(|p| SavedTab::Image(p.to_owned())),
@@ -1674,6 +1677,97 @@ mod tests {
                 ..
             })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn the_board_moves_a_workspace_between_statuses() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        harness.get_by_label("New tab").click();
+        harness.run_steps(2);
+        harness.get_by_label("Board").click();
+        harness.run_steps(3);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Board)));
+        harness.get_by_label("No status  1");
+        let status = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            let noted = harness.state().metadata.values().next();
+            noted.and_then(|meta| meta.status.clone())
+        };
+        let pointer = |harness: &mut egui_kittest::Harness<'_, Desktop>,
+                       pos: egui::Pos2,
+                       button: Option<(egui::PointerButton, bool)>| {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(pos));
+            if let Some((button, pressed)) = button {
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+            }
+            harness.run_steps(2);
+        };
+        let card = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness.get_by_label("project, project").rect().center()
+        };
+
+        // From the card's menu.
+        let pos = card(&harness);
+        pointer(
+            &mut harness,
+            pos,
+            Some((egui::PointerButton::Secondary, true)),
+        );
+        pointer(
+            &mut harness,
+            pos,
+            Some((egui::PointerButton::Secondary, false)),
+        );
+        harness.get_by_label("Move to In progress").click();
+        harness.run_steps(3);
+        assert_eq!(status(&harness).as_deref(), Some("in-progress"));
+        harness.get_by_label("In progress  1");
+        harness.get_by_label("No status  0");
+
+        // By dragging it onto another column, one that is in view at this width.
+        let from = card(&harness);
+        let to = harness.get_by_label("Todo  0").rect().center() + egui::vec2(0.0, 120.0);
+        pointer(
+            &mut harness,
+            from,
+            Some((egui::PointerButton::Primary, true)),
+        );
+        pointer(&mut harness, from + egui::vec2(30.0, 10.0), None);
+        pointer(&mut harness, to, None);
+        pointer(
+            &mut harness,
+            to,
+            Some((egui::PointerButton::Primary, false)),
+        );
+        harness.run_steps(2);
+        assert_eq!(status(&harness).as_deref(), Some("todo"));
+        harness.get_by_label("Todo  1");
+
+        // Back to none: the status is cleared, not stored as an empty name.
+        let pos = card(&harness);
+        pointer(
+            &mut harness,
+            pos,
+            Some((egui::PointerButton::Secondary, true)),
+        );
+        pointer(
+            &mut harness,
+            pos,
+            Some((egui::PointerButton::Secondary, false)),
+        );
+        harness.get_by_label("Move to No status").click();
+        harness.run_steps(3);
+        assert_eq!(status(&harness), None);
+        assert_eq!(harness.state().error, None);
         Ok(())
     }
 
