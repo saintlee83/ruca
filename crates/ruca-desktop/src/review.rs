@@ -1062,6 +1062,7 @@ impl Review {
             .fill(p.card)
             .inner_margin(Margin::symmetric(12, 6))
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
                 for (index, note) in self.notes.iter().enumerate() {
                     ui.horizontal(|ui| {

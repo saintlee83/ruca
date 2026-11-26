@@ -53,10 +53,12 @@ fn check_state(check: &checks::Check) -> &'static str {
 
 /// "3 passed, 1 failed, 2 pending" for the counts that are not zero.
 fn summarize(summary: &checks::Summary) -> String {
+    // A check that waits for someone is counted as pending too.
+    let pending = summary.pending.saturating_sub(summary.action_required);
     let counts = [
         (summary.passed, "passed"),
         (summary.failed, "failed"),
-        (summary.pending, "pending"),
+        (pending, "pending"),
         (summary.cancelled, "cancelled"),
         (summary.action_required, "waiting for action"),
         (summary.neutral, "neutral"),
@@ -441,6 +443,11 @@ mod tests {
         assert_eq!(summarize(&summary), "No checks");
         (summary.passed, summary.failed, summary.pending) = (3, 1, 2);
         assert_eq!(summarize(&summary), "3 passed, 1 failed, 2 pending");
+        (summary.pending, summary.action_required) = (5, 3);
+        assert_eq!(
+            summarize(&summary),
+            "3 passed, 1 failed, 2 pending, 3 waiting for action"
+        );
 
         let listing = "  develop 1a2b work\n* feature 1a2b more\n  master 1a2b init\n";
         let branches = draft_branches(listing).unwrap();
