@@ -124,6 +124,8 @@ struct Card<'a> {
     unread: bool,
     /// A terminal session of this window is attached.
     live: bool,
+    /// A program is at work in one of those sessions.
+    working: bool,
     current: bool,
 }
 
@@ -157,6 +159,7 @@ impl<'a> Card<'a> {
             pinned: meta.is_some_and(|m| m.pinned),
             unread: meta.is_some_and(|m| m.unread),
             live: false,
+            working: false,
             current: false,
         }
     }
@@ -193,6 +196,8 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> Response {
     let dot = pos2(rect.left() + 14.0, y);
     if card.unread {
         painter.circle_filled(dot, 3.5, p.unread);
+    } else if card.working {
+        painter.circle_filled(dot, 3.5, p.status_warning);
     } else if card.live {
         painter.circle_filled(dot, 3.5, p.status_success);
     } else {
@@ -564,6 +569,10 @@ impl Desktop {
                 order.push((project.clone(), w.path.clone()));
                 let selected = self.workspace.as_ref() == Some(&w.path);
                 card.live = self.has_sessions(&w.path);
+                // Output nobody has looked at marks the card like an unread result does.
+                let (working, unseen) = self.session_marks(&w.path);
+                card.working = working;
+                card.unread |= unseen;
                 card.current = selected;
                 let card = worktree_card(ui, p, &card).on_hover_ui(|ui| {
                     ui.label(w.path.display().to_string());

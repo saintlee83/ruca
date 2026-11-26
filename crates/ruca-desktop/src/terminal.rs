@@ -4,7 +4,10 @@ use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui,
 use ruca_terminal::{Color, Screen};
 use std::io;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// A session that printed this recently counts as at work.
+const WORKING: Duration = Duration::from_millis(2500);
 
 type CellPos = (u16, u16);
 pub struct Terminal {
@@ -17,6 +20,11 @@ pub struct Terminal {
     pub find: Option<String>,
     /// As of the last frame it was shown.
     pub ended: bool,
+    /// The session is printing: a program is at work in it.
+    pub working: bool,
+    /// It went quiet while out of sight: it holds output nobody has looked at.
+    pub unseen: bool,
+    shown_at: Option<Instant>,
     pub focused: bool,
     focus: bool,
     selection: Option<(CellPos, CellPos)>,
@@ -39,6 +47,9 @@ impl Terminal {
             title: session.info()?.title,
             session: Attachment::new(session)?,
             ended: false,
+            working: false,
+            unseen: false,
+            shown_at: None,
             focused: false,
             focus: true,
             selection: None,
@@ -88,8 +99,29 @@ impl Terminal {
         self.session.session.id()
     }
 
+    /// Reads what the session printed since the last look, shown or not, and tells whether a
+    /// program is at work in it. Reports a session that just went quiet out of sight.
+    pub fn poll(&mut self) -> bool {
+        match self.session.status() {
+            Ok(exit) => self.ended = exit.is_some(),
+            Err(err) => self.error = Some(err.to_string()),
+        }
+        let working = !self.ended
+            && self
+                .session
+                .output_at
+                .is_some_and(|at| at.elapsed() < WORKING);
+        let seen = self.shown_at.is_some_and(|at| at.elapsed() < WORKING);
+        let finished = self.working && !working && !seen;
+        self.working = working;
+        self.unseen |= finished;
+        finished
+    }
+
     /// Paints the terminal and handles its input. Returns the link the user opened, if any.
     pub fn show(&mut self, ui: &mut Ui) -> Option<Link> {
+        self.shown_at = Some(Instant::now());
+        self.unseen = false;
         let running = match self.session.status() {
             Ok(Some(exit)) => {
                 ui.label(format!("Shell ended · {exit}"));

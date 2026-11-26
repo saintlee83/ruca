@@ -32,6 +32,10 @@ struct TabButton<'a> {
     /// What the close button does, for its tooltip. The tools of a workspace have none and stay.
     close: Option<&'a str>,
     dirty: bool,
+    /// A program is at work in the tab's sessions.
+    working: bool,
+    /// A session of the tab holds output nobody has looked at.
+    unseen: bool,
     /// Scroll the strip to this tab: it just came to the front.
     reveal: bool,
 }
@@ -94,6 +98,17 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
                 p.muted_foreground
             },
         );
+        // A mark on the icon's corner: unseen output outranks work still going on.
+        let mark = match (tab.unseen, tab.working) {
+            (true, _) => Some(p.unread),
+            (_, true) => Some(p.status_warning),
+            _ => None,
+        };
+        if let Some(color) = mark {
+            let center = pos2(rect.left() + 26.0, rect.center().y - 6.0);
+            painter.circle_filled(center, 4.5, fill);
+            painter.circle_filled(center, 3.0, color);
+        }
         let size = title.size();
         painter.galley(
             pos2(rect.left() + 33.0, rect.center().y - size.y / 2.0),
@@ -455,12 +470,26 @@ impl Desktop {
                 Tab::File(path) => Some(path),
                 _ => None,
             };
+            let (working, unseen) = match tab {
+                Tab::Terminal(split) => (
+                    split.leaves().iter().any(|terminal| terminal.working),
+                    split.leaves().iter().any(|terminal| terminal.unseen),
+                ),
+                _ => (false, false),
+            };
+            let state = match (unseen, working) {
+                (true, _) => Some("New output".to_owned()),
+                (_, true) => Some("At work".to_owned()),
+                _ => None,
+            };
             let (event, response) = tab_button(
                 ui,
                 &TabButton {
                     icon,
                     title: &title,
-                    tooltip: file.map(|path| path.display().to_string()),
+                    tooltip: file.map(|path| path.display().to_string()).or(state),
+                    working,
+                    unseen,
                     active: i == tabs.front,
                     close: Some(close_hint),
                     dirty: file.is_some_and(|path| {

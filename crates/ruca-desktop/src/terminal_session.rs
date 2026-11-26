@@ -14,6 +14,9 @@ pub(super) struct Attachment {
     position: u64,
     revision: u64,
     requested_size: Option<(u16, u16)>,
+    /// When the session last printed something that was not the echo of typing.
+    pub output_at: Option<Instant>,
+    input_at: Option<Instant>,
 }
 
 impl Attachment {
@@ -28,6 +31,8 @@ impl Attachment {
             position: 0,
             revision: u64::MAX,
             requested_size: None,
+            output_at: None,
+            input_at: None,
         };
         view.update()?;
         Ok(view)
@@ -57,6 +62,14 @@ impl Attachment {
             self.parser.process(&s.bytes);
         }
         self.parser.screen_mut().set_scrollback(scroll);
+        // What is printed right after a key press is mostly its echo, not a program at work,
+        // and what was printed before this window attached is not news.
+        let typed = self
+            .input_at
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(1));
+        if self.revision != u64::MAX && s.position != self.position && !typed {
+            self.output_at = Some(Instant::now());
+        }
         self.revision = s.revision;
         self.position = s.position;
         Ok(())
@@ -87,6 +100,7 @@ impl Attachment {
         s.set_scrollback(s.scrollback().saturating_add_signed(lines));
     }
     pub(super) fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.input_at = Some(Instant::now());
         self.session.send(bytes)
     }
 }

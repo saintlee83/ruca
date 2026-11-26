@@ -189,6 +189,9 @@ struct Desktop {
     search: search::Search,
     /// A file and the line the editor shows once that file is in front.
     reveal_line: Option<(PathBuf, usize)>,
+    /// When every terminal was last looked at, and whether any was still running then.
+    polled_at: std::time::Instant,
+    sessions_live: bool,
     /// Whether the window follows changes made on disk; flow tests change files themselves
     /// and turn it on only to check this.
     follows_disk: bool,
@@ -258,6 +261,8 @@ impl Desktop {
             quick_open: None,
             search: search::Search::default(),
             reveal_line: None,
+            polled_at: std::time::Instant::now(),
+            sessions_live: false,
             follows_disk: !cfg!(test),
             watched: None,
             watch: None,
@@ -591,6 +596,52 @@ impl Desktop {
             .is_some_and(|tabs| tabs.terminals().next().is_some())
     }
 
+    /// Whether a terminal of the workspace is at work, and whether one holds output that
+    /// nobody has looked at.
+    fn session_marks(&self, workspace: &Path) -> (bool, bool) {
+        let terminals = || {
+            let tabs = self.benches.get(workspace).into_iter();
+            tabs.flat_map(|tabs| tabs.terminals())
+                .flat_map(|split| split.leaves())
+        };
+        (
+            terminals().any(|terminal| terminal.working),
+            terminals().any(|terminal| terminal.unseen),
+        )
+    }
+
+    /// Looks at every terminal about once a second, shown or not, so that tabs and cards can
+    /// say which are at work and which finished out of sight.
+    fn poll_sessions(&mut self, ctx: &egui::Context) {
+        let second = std::time::Duration::from_secs(1);
+        let wait = second.saturating_sub(self.polled_at.elapsed());
+        if !wait.is_zero() {
+            if self.sessions_live {
+                ctx.request_repaint_after(wait);
+            }
+            return;
+        }
+        self.polled_at = std::time::Instant::now();
+        let (mut live, mut finished) = (false, false);
+        for tab in self.benches.values_mut().flat_map(|tabs| &mut tabs.list) {
+            let Tab::Terminal(split) = tab else { continue };
+            for terminal in split.leaves_mut() {
+                finished |= terminal.poll();
+                live |= !terminal.ended;
+            }
+        }
+        self.sessions_live = live;
+        if live {
+            ctx.request_repaint_after(second);
+        }
+        // A program that finished while the window was in the background asks for a look.
+        if finished && !ctx.input(|i| i.focused) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        }
+    }
+
     /// The tab in front in the open workspace.
     fn front_tab(&self) -> Option<&Tab> {
         self.benches.get(self.workspace.as_ref()?)?.front()
@@ -797,6 +848,7 @@ impl Desktop {
 
     fn show(&mut self, ctx: &egui::Context) {
         self.follow_disk(ctx);
+        self.poll_sessions(ctx);
         self.finish_creation(ctx);
         self.load_appearance(ctx);
         if std::mem::take(&mut self.zoom_pending)
