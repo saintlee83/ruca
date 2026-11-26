@@ -1193,7 +1193,15 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(repo.join("reverted"))?, "two\n");
 
-        // Discard asks first, then puts the committed content back.
+        // Discard asks first, then puts the committed content back. The list is read again
+        // after the commit: until then the row's actions are off and the row is yet to move.
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if harness.query_by_label_contains("Staged changes").is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         wait_for(&mut harness, "Changes, 1 files, view diff");
         hover(&mut harness, "reverted");
         harness.get_by_label("Discard reverted").click();
