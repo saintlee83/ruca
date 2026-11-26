@@ -7,6 +7,7 @@ mod diff;
 mod document;
 mod explorer;
 mod find;
+mod history;
 mod icons;
 mod job;
 use ruca_workspace::file_metadata;
@@ -925,10 +926,19 @@ mod tests {
         harness.get_by_label("Create").click();
         wait_for(&mut harness, "Branch topic/new");
         assert_eq!(git(&repo, &["branch", "--show-current"])?, "topic/new\n");
-        assert_eq!(
-            git(&repo, &["rev-parse", "topic/new"])?,
-            git(&repo, &["rev-parse", "main"])?
-        );
+        let head = git(&repo, &["rev-parse", "main"])?;
+        assert_eq!(git(&repo, &["rev-parse", "topic/new"])?, head);
+
+        // The history lists the commit, and choosing it shows what it changed.
+        let workspace = harness.state().workspace.clone().unwrap();
+        let tabs = harness.state_mut().benches.get_mut(&workspace).unwrap();
+        tabs.reveal(Tab::Changes);
+        harness.run_steps(2);
+        harness.get_by_label("History").click();
+        let row = format!("{} t init", &head[..8]);
+        wait_for(&mut harness, &row);
+        harness.get_by_label(&row).click();
+        wait_for(&mut harness, &head[..10]);
         assert_eq!(harness.state().error, None);
         Ok(())
     }

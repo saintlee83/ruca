@@ -1,5 +1,6 @@
 use crate::controls::{self, RowFill};
 use crate::diff::DiffView;
+use crate::history::History;
 use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::pulls::Pulls;
@@ -187,11 +188,13 @@ pub enum Activation {
 enum Tab {
     Unstaged,
     Staged,
+    History,
     Pulls,
 }
 
 pub struct Review {
     github: Option<Pulls>,
+    history: Option<History>,
     view: ChangeView,
     status: Load,
     parsed: Option<(u64, Status)>,
@@ -217,6 +220,7 @@ impl Default for Review {
     fn default() -> Self {
         Self {
             github: None,
+            history: None,
             view: ChangeView::Unstaged,
             status: Load::default(),
             parsed: None,
@@ -792,11 +796,12 @@ impl Review {
         }
         self.discard_dialog(ui.ctx(), worktree, store);
         if open_pulls {
+            self.history = None;
             self.github = Some(Pulls::open(worktree, ui.ctx()));
             activation = Some(Activation::Changes);
         }
         if let Some(view) = open_view {
-            self.github = None;
+            (self.github, self.history) = (None, None);
             self.view = view;
             activation = Some(Activation::Changes);
         }
@@ -807,21 +812,23 @@ impl Review {
     /// The workbench tab: one diff at a time, or the pull requests of the origin.
     pub fn show(&mut self, ui: &mut Ui, worktree: &Path) {
         let p = theme::palette(ui.ctx());
-        if self
-            .github
-            .as_ref()
-            .is_some_and(|pulls| pulls.path != worktree)
-        {
+        // What was read in another worktree is not this one's.
+        if self.github.as_ref().is_some_and(|p| p.path != worktree) {
             self.github = None;
         }
-        let current = match (&self.github, self.view) {
-            (Some(_), _) => Tab::Pulls,
-            (None, ChangeView::Staged) => Tab::Staged,
-            (None, _) => Tab::Unstaged,
+        if self.history.as_ref().is_some_and(|h| h.path != worktree) {
+            self.history = None;
+        }
+        let current = match (&self.github, &self.history, self.view) {
+            (Some(_), ..) => Tab::Pulls,
+            (_, Some(_), _) => Tab::History,
+            (.., ChangeView::Staged) => Tab::Staged,
+            _ => Tab::Unstaged,
         };
-        let busy = match &self.github {
-            Some(pulls) => pulls.busy(),
-            None => self.diff.busy(),
+        let busy = match (&self.github, &self.history) {
+            (Some(pulls), _) => pulls.busy(),
+            (_, Some(history)) => history.busy(),
+            _ => self.diff.busy(),
         };
         let (chosen, refresh) = controls::toolbar(ui, p.card, |ui| {
             let chosen = controls::segmented(
@@ -830,6 +837,7 @@ impl Review {
                 &[
                     (Tab::Unstaged, "Unstaged"),
                     (Tab::Staged, "Staged"),
+                    (Tab::History, "History"),
                     (Tab::Pulls, "Pull requests"),
                 ],
             );
@@ -843,10 +851,14 @@ impl Review {
                 .inner;
             (chosen, refresh)
         });
+        if chosen.is_some() {
+            (self.github, self.history) = (None, None);
+        }
         match chosen {
             Some(Tab::Pulls) => self.github = Some(Pulls::open(worktree, ui.ctx())),
-            Some(Tab::Staged) => (self.github, self.view) = (None, ChangeView::Staged),
-            Some(Tab::Unstaged) => (self.github, self.view) = (None, ChangeView::Unstaged),
+            Some(Tab::History) => self.history = Some(History::open(worktree, ui.ctx())),
+            Some(Tab::Staged) => self.view = ChangeView::Staged,
+            Some(Tab::Unstaged) => self.view = ChangeView::Unstaged,
             None => {}
         }
         if let Some(pulls) = &mut self.github {
@@ -854,6 +866,13 @@ impl Review {
                 pulls.reload(ui.ctx());
             }
             pulls.show(ui);
+            return;
+        }
+        if let Some(history) = &mut self.history {
+            if refresh {
+                history.reload(ui.ctx());
+            }
+            history.show(ui);
             return;
         }
         if refresh {
