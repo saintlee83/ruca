@@ -24,6 +24,15 @@ use std::path::{Path, PathBuf};
 /// The largest file the editor colors.
 const HIGHLIGHT_LIMIT: usize = 64 * 1024;
 
+/// Whether the path names a picture the window can show instead of opening it as text.
+pub(crate) fn is_picture(path: &Path) -> bool {
+    path.extension().is_some_and(|e| {
+        ["png", "jpg", "jpeg"]
+            .iter()
+            .any(|known| e.eq_ignore_ascii_case(known))
+    })
+}
+
 struct TabButton<'a> {
     icon: Icon,
     title: &'a str,
@@ -457,7 +466,7 @@ impl Desktop {
                 Tab::Browser => (Icon::Globe, "Browser".to_owned(), "Close tab"),
                 Tab::Changes => (Icon::Diff, "Changes".to_owned(), "Close tab"),
                 Tab::Settings => (Icon::Settings, "Settings".to_owned(), "Close tab"),
-                Tab::File(path) => (
+                Tab::File(path) | Tab::Image(path) => (
                     Icon::File,
                     path.file_name()
                         .unwrap_or(path.as_os_str())
@@ -467,7 +476,7 @@ impl Desktop {
                 ),
             };
             let file = match tab {
-                Tab::File(path) => Some(path),
+                Tab::File(path) | Tab::Image(path) => Some(path),
                 _ => None,
             };
             let (working, unseen) = match tab {
@@ -626,6 +635,10 @@ impl Desktop {
             Some(Tab::Browser) => self.browser.show(ui),
             Some(Tab::Changes) => self.review.show(ui, &path),
             Some(Tab::File(_)) => self.editor(ui),
+            Some(Tab::Image(file)) => {
+                let file = file.clone();
+                self.picture(ui, &path, &file);
+            }
             Some(Tab::Settings) => self.settings_page(ui),
             // A workspace with no tab left offers the same page.
             Some(Tab::NewSession) | None => self.session_page(ui, path),
@@ -907,6 +920,55 @@ impl Desktop {
         save |= ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
         if save {
             self.save_file();
+        }
+    }
+
+    /// Shows a picture of the workspace, scaled down to fit when it is larger than the pane.
+    fn picture(&mut self, ui: &mut Ui, workspace: &Path, file: &Path) {
+        let p = theme::palette(ui.ctx());
+        let Some(explorer) = &self.explorer else {
+            return;
+        };
+        let uri = format!("bytes://{}", workspace.join(file).display());
+        controls::toolbar(ui, p.card, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if controls::ghost_button(ui, true, "Reload").clicked() {
+                    self.pictures.remove(&uri);
+                    ui.ctx().forget_image(&uri);
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(
+                        Label::new(
+                            RichText::new(file.display().to_string())
+                                .font(theme::mono(12.0))
+                                .color(p.muted_foreground),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
+        });
+        let read = self.pictures.entry(uri.clone()).or_insert_with(|| {
+            let bytes = explorer.picture(file).map_err(|e| e.to_string())?;
+            Ok(bytes.into())
+        });
+        match read {
+            Ok(bytes) => {
+                egui::ScrollArea::both()
+                    .id_salt(&uri)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.centered_and_justified(|ui| {
+                            ui.add(
+                                egui::Image::from_bytes(uri.clone(), bytes.clone())
+                                    .alt_text(file.display().to_string())
+                                    .fit_to_original_size(1.0)
+                                    .max_size(ui.available_size()),
+                            );
+                        });
+                    });
+            }
+            Err(error) => controls::empty_state(ui, error),
         }
     }
 

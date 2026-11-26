@@ -19,6 +19,8 @@ pub enum Tab {
     Settings,
     /// A document of the explorer, by its path in the workspace.
     File(PathBuf),
+    /// A picture of the workspace, shown and not edited.
+    Image(PathBuf),
 }
 
 impl Tab {
@@ -31,7 +33,7 @@ impl Tab {
     fn same(&self, other: &Tab) -> bool {
         match (self, other) {
             (Tab::Terminal(_), _) => false,
-            (Tab::File(a), Tab::File(b)) => a == b,
+            (Tab::File(a), Tab::File(b)) | (Tab::Image(a), Tab::Image(b)) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }

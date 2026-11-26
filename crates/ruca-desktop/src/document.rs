@@ -51,6 +51,18 @@ fn read_text(file: impl Read) -> io::Result<String> {
     String::from_utf8(bytes).map_err(|_| io::Error::other("This file is not UTF-8 text."))
 }
 
+/// The bytes of a regular file no larger than `limit`, for a viewer.
+pub fn read_file(root: &Dir, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    regular_file(root, path, false)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::other("This file is too large to show."));
+    }
+    Ok(bytes)
+}
+
 impl Document {
     pub fn open(root: &Dir, path: PathBuf) -> io::Result<Self> {
         let file = regular_file(root, &path, false)?;

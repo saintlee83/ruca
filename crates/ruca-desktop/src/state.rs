@@ -65,6 +65,7 @@ pub enum SavedTab {
     Changes,
     Settings,
     File(String),
+    Image(String),
 }
 
 impl Saved {

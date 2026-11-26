@@ -240,6 +240,11 @@ impl Explorer {
         Ok(())
     }
 
+    /// A picture's bytes, read through the same sandbox as the documents.
+    pub fn picture(&self, path: &Path) -> io::Result<Vec<u8>> {
+        crate::document::read_file(&self.root, path, 16 * 1024 * 1024)
+    }
+
     pub fn close_active(&mut self) {
         if !self.documents.is_empty() {
             self.documents.remove(self.active);

@@ -118,6 +118,7 @@ fn configure_style(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
+    egui_extras::install_image_loaders(ctx);
     theme::apply(ctx, None);
 }
 
@@ -221,6 +222,8 @@ struct Desktop {
     watched_at: std::time::Instant,
     /// The Markdown files shown rendered instead of as source.
     previews: std::collections::HashSet<PathBuf>,
+    /// The pictures read so far, by the address the image cache knows them under.
+    pictures: HashMap<String, Result<egui::load::Bytes, String>>,
     markdown: egui_commonmark::CommonMarkCache,
     browser: browser::Browser,
     updates: updates::Updates,
@@ -294,6 +297,7 @@ impl Desktop {
             watch: None,
             watched_at: std::time::Instant::now(),
             previews: Default::default(),
+            pictures: HashMap::new(),
             markdown: Default::default(),
             remote: remote::Remote::default(),
             browser: browser::Browser::default(),
@@ -464,6 +468,7 @@ impl Desktop {
                         list.push(Tab::File(path.into()));
                     }
                 }
+                SavedTab::Image(path) => list.push(Tab::Image(path.into())),
                 SavedTab::NewSession => list.push(Tab::NewSession),
                 SavedTab::Chat => list.push(Tab::Chat),
                 SavedTab::Browser => list.push(Tab::Browser),
@@ -517,6 +522,7 @@ impl Desktop {
                     Tab::Changes => Some(SavedTab::Changes),
                     Tab::Settings => Some(SavedTab::Settings),
                     Tab::File(path) => path.to_str().map(|p| SavedTab::File(p.to_owned())),
+                    Tab::Image(path) => path.to_str().map(|p| SavedTab::Image(p.to_owned())),
                 });
             }
             workspaces.insert(key.to_owned(), saved);
@@ -950,6 +956,10 @@ impl Desktop {
         } else if watch.take() {
             self.watched_at = std::time::Instant::now();
             self.review.invalidate();
+            // A picture may be one of the files that changed: each is read again when shown.
+            for (uri, _) in self.pictures.drain() {
+                ctx.forget_image(&uri);
+            }
             if let Some(explorer) = &mut self.explorer {
                 // A failed read shows when the tree is refreshed by hand.
                 let _ = explorer.refresh();
@@ -1571,6 +1581,40 @@ mod tests {
         let committed = shown(&mut harness, 1);
         assert!(committed.starts_with("t, 20"), "{committed}");
         assert_eq!(shown(&mut harness, 2), "Not committed yet");
+        Ok(())
+    }
+
+    #[test]
+    fn a_picture_opens_in_a_tab_of_its_own() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let folder = root.path().join("project");
+        image::RgbaImage::from_pixel(4, 3, image::Rgba([200, 30, 30, 255]))
+            .save(folder.join("dot.PNG"))
+            .map_err(io::Error::other)?;
+        std::fs::write(folder.join("broken.jpg"), "not a picture")?;
+        harness.state_mut().next = Some(Navigation::File("dot.PNG".into()));
+        harness.run_steps(4);
+        let app = harness.state();
+        assert!(matches!(app.front_tab(), Some(Tab::Image(path)) if path.ends_with("dot.PNG")));
+        // It is no document: nothing to save, and the editor holds only text.
+        assert!(app.explorer.as_ref().unwrap().documents.is_empty());
+        assert!(app.pictures.values().all(|read| read.is_ok()));
+        assert_eq!(app.pictures.len(), 1);
+        assert_eq!(app.error, None);
+
+        // The same picture is one tab, and the strip remembers it like a file.
+        harness.state_mut().next = Some(Navigation::File("dot.PNG".into()));
+        harness.run_steps(3);
+        let saved = harness.state().snapshot(&harness.ctx);
+        let strip = &saved.workspaces[folder.canonicalize()?.to_str().unwrap()];
+        let pictures = |tab: &&state::SavedTab| matches!(tab, state::SavedTab::Image(_));
+        assert_eq!(strip.tabs.iter().filter(pictures).count(), 1);
+
+        // A file that only carries the name still gets its tab, which says what is wrong.
+        harness.state_mut().next = Some(Navigation::File("broken.jpg".into()));
+        harness.run_steps(4);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Image(_))));
         Ok(())
     }
 

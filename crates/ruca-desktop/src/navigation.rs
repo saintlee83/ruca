@@ -100,6 +100,12 @@ impl Desktop {
                     self.error = e.toggle(path).err().map(|e| e.to_string());
                 }
             }
+            Navigation::File(path) if crate::workbench::is_picture(&path) => {
+                if let Some(workspace) = &self.workspace {
+                    let tabs = self.benches.entry(workspace.clone()).or_default();
+                    tabs.reveal(Tab::Image(path));
+                }
+            }
             Navigation::File(path) => {
                 if let Some(e) = &mut self.explorer {
                     self.error = e.preview(path).err().map(|e| e.to_string());
