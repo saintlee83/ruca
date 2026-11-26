@@ -4968,6 +4968,7 @@ dependencies = [
  "egui_kittest",
  "ignore",
  "libc",
+ "notify",
  "rfd",
  "ruca-remote",
  "ruca-sessions",

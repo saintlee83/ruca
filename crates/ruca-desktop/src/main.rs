@@ -27,6 +27,7 @@ mod terminal;
 mod terminal_session;
 mod theme;
 mod updates;
+mod watch;
 mod workbench;
 
 use eframe::egui;
@@ -187,6 +188,14 @@ struct Desktop {
     search: search::Search,
     /// A file and the line the editor shows once that file is in front.
     reveal_line: Option<(PathBuf, usize)>,
+    /// Whether the window follows changes made on disk; flow tests change files themselves
+    /// and turn it on only to check this.
+    follows_disk: bool,
+    /// The workspace a watch was last asked for, the watch if it started, and when its
+    /// changes were last taken in.
+    watched: Option<PathBuf>,
+    watch: Option<watch::Watch>,
+    watched_at: std::time::Instant,
     /// The Markdown files shown rendered instead of as source.
     previews: std::collections::HashSet<PathBuf>,
     markdown: egui_commonmark::CommonMarkCache,
@@ -248,6 +257,10 @@ impl Desktop {
             quick_open: None,
             search: search::Search::default(),
             reveal_line: None,
+            follows_disk: !cfg!(test),
+            watched: None,
+            watch: None,
+            watched_at: std::time::Instant::now(),
             previews: Default::default(),
             markdown: Default::default(),
             remote: remote::Remote::default(),
@@ -750,7 +763,39 @@ impl Desktop {
         }
     }
 
+    /// Follows what other programs, an agent in a terminal first of all, change in the open
+    /// workspace: the tree, the documents without edits and the source control panel.
+    fn follow_disk(&mut self, ctx: &egui::Context) {
+        if !self.follows_disk {
+            return;
+        }
+        if self.watched != self.workspace {
+            // Asked once per workspace: one that cannot be watched is refreshed by hand.
+            self.watched.clone_from(&self.workspace);
+            self.watch = self
+                .workspace
+                .as_ref()
+                .and_then(|root| watch::Watch::start(ctx, root).ok());
+        }
+        let Some(watch) = &self.watch else { return };
+        // At most once a second, however many files change.
+        let wait = std::time::Duration::from_secs(1).saturating_sub(self.watched_at.elapsed());
+        if !wait.is_zero() {
+            if watch.pending() {
+                ctx.request_repaint_after(wait);
+            }
+        } else if watch.take() {
+            self.watched_at = std::time::Instant::now();
+            self.review.invalidate();
+            if let Some(explorer) = &mut self.explorer {
+                // A failed read shows when the tree is refreshed by hand.
+                let _ = explorer.refresh();
+            }
+        }
+    }
+
     fn show(&mut self, ctx: &egui::Context) {
+        self.follow_disk(ctx);
         self.finish_creation(ctx);
         self.load_appearance(ctx);
         if std::mem::take(&mut self.zoom_pending)
@@ -1421,6 +1466,23 @@ mod tests {
         harness.run_steps(3);
         assert_eq!(harness.state().find.as_ref().unwrap().cursor, 8);
         assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn the_window_follows_changes_made_on_disk() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        harness.state_mut().follows_disk = true;
+        harness.state_mut().next = Some(Navigation::File("notes".into()));
+        harness.run_steps(3);
+        let folder = root.path().join("project");
+        // An agent in a terminal edits the open file and adds another.
+        std::fs::write(folder.join("notes"), "changed elsewhere")?;
+        std::fs::write(folder.join("added"), "")?;
+        wait_for(&mut harness, "added");
+        let explorer = harness.state().explorer.as_ref().unwrap();
+        assert_eq!(explorer.documents[0].text, "changed elsewhere");
         Ok(())
     }
 
