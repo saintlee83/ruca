@@ -209,6 +209,8 @@ pub struct Review {
     branches: Option<Job<Changes>>,
     branch_list: Result<Vec<Branch>, String>,
     new_branch: String,
+    /// The file whose diff the changes tab scrolls to once it is loaded.
+    focus: Option<String>,
 }
 
 impl Default for Review {
@@ -227,6 +229,7 @@ impl Default for Review {
             branches: None,
             branch_list: Ok(vec![]),
             new_branch: String::new(),
+            focus: None,
         }
     }
 }
@@ -656,11 +659,12 @@ impl Review {
                                 open_view = Some(view);
                             }
                             for entry in entries.iter().take(MAX_ROWS) {
+                                // A tracked change has a diff to show even when its file is gone.
                                 let (rect, response) = controls::row(
                                     ui,
                                     24.0,
                                     false,
-                                    entry.openable,
+                                    entry.openable || entry.code != 'U',
                                     fill,
                                     &entry.path,
                                 );
@@ -681,21 +685,32 @@ impl Review {
                                 let left = rect.left() + 8.0;
                                 // The row's own actions appear while the pointer is on it.
                                 let hot = ui.rect_contains_pointer(rect);
-                                let limit = rect.right() - if hot { 72.0 } else { 28.0 };
+                                let limit = rect.right() - if hot { 94.0 } else { 28.0 };
                                 if hot && let Some(target) = entry.target() {
                                     let mut actions = ui.new_child(
                                         egui::UiBuilder::new()
                                             .max_rect(Rect::from_min_max(
-                                                pos2(rect.right() - 70.0, rect.top()),
+                                                pos2(rect.right() - 92.0, rect.top()),
                                                 pos2(rect.right() - 26.0, rect.bottom()),
                                             ))
                                             .layout(Layout::right_to_left(Align::Center)),
                                     );
                                     actions.spacing_mut().item_spacing.x = 2.0;
+                                    let name = &entry.path;
+                                    // Opening a file changes nothing, so it stays available.
+                                    if entry.openable
+                                        && controls::small_icon_button(
+                                            &mut actions,
+                                            Icon::File,
+                                            &format!("Open {name}"),
+                                        )
+                                        .clicked()
+                                    {
+                                        activation = Some(Activation::File(target.clone()));
+                                    }
                                     if working {
                                         actions.disable();
                                     }
-                                    let name = &entry.path;
                                     if staged_section {
                                         let label = format!("Unstage {name}");
                                         if controls::small_icon_button(
@@ -747,7 +762,16 @@ impl Review {
                                     p.muted_foreground,
                                 );
                                 if response.on_hover_text(&entry.path).clicked() {
-                                    activation = Some(Activation::File(PathBuf::from(&entry.path)));
+                                    // An untracked file has no diff to show: it opens instead.
+                                    if entry.code == 'U' {
+                                        activation =
+                                            Some(Activation::File(PathBuf::from(&entry.path)));
+                                    } else {
+                                        open_view = Some(view);
+                                        self.focus = entry
+                                            .target()
+                                            .map(|path| path.to_string_lossy().into_owned());
+                                    }
                                 }
                             }
                             if entries.len() > MAX_ROWS {
@@ -840,6 +864,13 @@ impl Review {
             Some(Ok(data)) => {
                 if self.patch.as_ref().map(|(at, _)| *at) != Some(self.diff.generation) {
                     self.patch = Some((self.diff.generation, DiffView::new(data.text.clone())));
+                }
+                // A file chosen in the panel waits for the diff of its section to arrive.
+                if !self.diff.busy()
+                    && let Some(path) = self.focus.take()
+                    && let Some((_, patch)) = &mut self.patch
+                {
+                    patch.reveal(&path);
                 }
                 if data.truncated {
                     notice(ui, "Showing the first 256 KiB.");

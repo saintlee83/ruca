@@ -66,6 +66,8 @@ pub struct DiffView {
     lines: Vec<Line>,
     /// Laid out once per palette and scale; a 256 KiB patch is too large to lay out per frame.
     galley: Option<(Palette, u32, Arc<Galley>)>,
+    /// The line to bring to the top the next time the diff is drawn.
+    reveal: Option<usize>,
 }
 
 impl DiffView {
@@ -74,7 +76,18 @@ impl DiffView {
             lines: classify(&text),
             text,
             galley: None,
+            reveal: None,
         }
+    }
+
+    /// Scrolls to the diff of `path` the next time this is drawn. Reports whether it has one.
+    pub fn reveal(&mut self, path: &str) -> bool {
+        let ending = format!(" b/{path}");
+        self.reveal = self
+            .text
+            .lines()
+            .position(|line| line.starts_with("diff --git ") && line.ends_with(&ending));
+        self.reveal.is_some()
     }
 
     fn layout(&mut self, ui: &Ui, p: Palette) -> Arc<Galley> {
@@ -127,9 +140,17 @@ impl DiffView {
                     let clip = ui.clip_rect();
                     let mut shapes = Vec::new();
                     let mut index = 0;
+                    let mut reveal = self.reveal.take();
                     for placed in &galley.rows {
                         let top = origin.y + placed.pos.y;
                         let bottom = top + placed.row.size.y;
+                        if reveal == Some(index) {
+                            reveal = None;
+                            ui.scroll_to_rect(
+                                Rect::from_x_y_ranges(clip.x_range(), top..=bottom),
+                                Some(egui::Align::TOP),
+                            );
+                        }
                         let tint = match self.lines.get(index) {
                             Some(Line::Added) => {
                                 Some(p.git_added.gamma_multiply(if p.dark { 0.16 } else { 0.13 }))
@@ -197,6 +218,10 @@ mod tests {
                 Added, Added, Meta
             ]
         );
+        let mut view = DiffView::new(patch);
+        assert!(view.reveal("next"));
+        assert_eq!(view.reveal, Some(13));
+        assert!(!view.reveal("q"));
         assert_eq!(hunk_counts("@@ -0,0 +1 @@\n"), Some((0, 1)));
         assert_eq!(hunk_counts("@@@ -1,2 -1,2 +1,3 @@@\n"), None);
     }

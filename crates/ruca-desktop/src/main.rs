@@ -916,7 +916,11 @@ mod tests {
             harness.run_steps(2);
         };
 
+        // A changed file's row shows its diff in the changes tab.
         wait_for(&mut harness, "kept");
+        harness.get_by_label("kept").click();
+        harness.run_steps(2);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Changes)));
         hover(&mut harness, "kept");
         harness.get_by_label("Stage kept").click();
         wait_for(&mut harness, "Staged changes, 1 files, view diff");
