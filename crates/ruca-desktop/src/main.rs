@@ -167,6 +167,8 @@ struct Launch {
     workspace: PathBuf,
     /// The pane to split and whether the new one goes below it; `None` opens a tab.
     beside: Option<(ruca_sessions::Uuid, bool)>,
+    /// The new pane takes the place of the one it is started beside, whose session ended.
+    replaces: bool,
     result: job::Job<Terminal>,
 }
 

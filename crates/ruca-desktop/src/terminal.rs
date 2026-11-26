@@ -1,7 +1,9 @@
 use crate::terminal_session::Attachment;
 use crate::theme;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
+use ruca_terminal::agents::Agent;
 use ruca_terminal::{Color, MouseProtocolEncoding, MouseProtocolMode, Screen};
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -18,6 +20,8 @@ pub struct Terminal {
     cwd: std::path::PathBuf,
     /// The find bar's text while the bar is open.
     pub find: Option<String>,
+    /// The command the session was started with here; `None` for one found running.
+    argv: Option<Vec<OsString>>,
     /// As of the last frame it was shown.
     pub ended: bool,
     /// The session is printing: a program is at work in it.
@@ -36,9 +40,16 @@ impl Terminal {
     pub fn open(
         sessions: &ruca_sessions::Store,
         cwd: &Path,
-        argv: &[std::ffi::OsString],
+        argv: &[OsString],
     ) -> io::Result<Self> {
-        Self::attach(sessions.start(cwd, argv, &std::env::current_exe()?)?)
+        let mut terminal = Self::attach(sessions.start(cwd, argv, &std::env::current_exe()?)?)?;
+        terminal.argv = Some(argv.to_vec());
+        Ok(terminal)
+    }
+
+    /// The command that starts the session again.
+    pub fn restart_argv(&self, agents: &[Agent]) -> Vec<OsString> {
+        restart_argv(self.argv.as_deref(), &self.title, agents)
     }
     pub(super) fn attach(session: ruca_sessions::Session) -> io::Result<Self> {
         Ok(Self {
@@ -46,6 +57,7 @@ impl Terminal {
             find: None,
             title: session.info()?.title,
             session: Attachment::new(session)?,
+            argv: None,
             ended: false,
             working: false,
             unseen: false,
@@ -482,6 +494,20 @@ fn mouse_report(sgr: bool, button: u8, (column, row): CellPos, pressed: bool) ->
     vec![0x1b, b'[', b'M', button + 32, byte(column), byte(row)]
 }
 
+/// The command a session is started with again. One found running only has its title: an
+/// agent's name starts that agent, anything else a shell.
+fn restart_argv(argv: Option<&[OsString]>, title: &str, agents: &[Agent]) -> Vec<OsString> {
+    if let Some(argv) = argv {
+        return argv.to_vec();
+    }
+    let named = |agent: &&Agent| agent.executable.file_name() == Some(OsStr::new(title));
+    agents
+        .iter()
+        .find(named)
+        .map(Agent::command)
+        .unwrap_or_default()
+}
+
 fn paste(text: &str, bracketed: bool) -> Vec<u8> {
     // Clipboard control bytes must never be able to end a bracketed paste.
     let mut bytes = Vec::new();
@@ -698,6 +724,25 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn a_session_restarts_with_its_command_or_the_agent_its_title_names() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir()?;
+        let claude = bin.path().join("claude");
+        std::fs::write(&claude, "#!/bin/sh\n")?;
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755))?;
+        let agents = ruca_terminal::agents::installed_on(bin.path().as_os_str());
+        assert_eq!(agents.len(), 1);
+        // Started here: the same command. Found running: the agent it is titled after.
+        let started = [OsString::from("htop")];
+        assert_eq!(restart_argv(Some(&started), "claude", &agents), started);
+        assert_eq!(restart_argv(None, "claude", &agents), agents[0].command());
+        assert!(restart_argv(None, "Shell", &agents).is_empty());
+        assert!(restart_argv(Some(&[]), "Shell", &agents).is_empty());
+        Ok(())
+    }
+
     #[test]
     fn find_marks_every_occurrence_by_column() {
         assert_eq!(occurrences("한글 Error: error", "ERR"), [3..6, 10..13]);

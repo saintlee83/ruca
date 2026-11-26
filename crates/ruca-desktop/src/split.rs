@@ -148,6 +148,8 @@ pub enum Action {
     },
     /// Ends the session, or only drops the pane when the session already ended.
     Stop,
+    /// Starts the ended session's command again in the same pane.
+    Restart,
     /// Opens a link the pane's program printed.
     Open(Link),
 }
@@ -237,6 +239,11 @@ fn pane(ui: &mut Ui, terminal: &mut Terminal, commands: &[String]) -> Option<(Uu
             };
             if controls::small_icon_button(ui, Icon::Close, close).clicked() {
                 action = Some(Action::Stop);
+            }
+            if terminal.ended
+                && controls::small_icon_button(ui, Icon::Refresh, "Restart session").clicked()
+            {
+                action = Some(Action::Restart);
             }
             if controls::small_icon_button(ui, Icon::SplitDown, "Split down").clicked() {
                 action = Some(Action::Split { down: true });

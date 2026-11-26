@@ -626,6 +626,15 @@ impl Desktop {
                     self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
                 }
                 Some((pane, Action::Stop)) => self.close_pane(&path, pane),
+                Some((pane, Action::Restart)) => {
+                    let ended = split.leaves().into_iter().find(|t| t.id() == pane);
+                    if let Some(argv) = ended.map(|t| t.restart_argv(&self.agents)) {
+                        self.start_session(ui.ctx(), path, argv, Some((pane, false)));
+                        if let Some(launch) = &mut self.session_start {
+                            launch.replaces = true;
+                        }
+                    }
+                }
                 Some((_, Action::Open(Link::File(file)))) => {
                     self.next = Some(Navigation::File(file));
                 }
@@ -1021,6 +1030,7 @@ impl Desktop {
         self.session_start = Some(Launch {
             workspace,
             beside,
+            replaces: false,
             result: Job::start(ctx, move || Terminal::open(&sessions, &cwd, &argv)),
         });
     }
@@ -1051,8 +1061,16 @@ impl Desktop {
                 down,
                 terminal.take().unwrap(),
             );
-            *tab = Tab::Terminal(split);
             terminal = rest;
+            // A restart leaves the new pane where the ended one was.
+            let split = if launch.replaces && terminal.is_none() {
+                split.remove(&|t: &Terminal| t.id() == pane).0
+            } else {
+                Some(split)
+            };
+            if let Some(split) = split {
+                *tab = Tab::Terminal(split);
+            }
         }
         // No pane to split, or it closed while the session started: the session gets a tab.
         if let Some(terminal) = terminal {
