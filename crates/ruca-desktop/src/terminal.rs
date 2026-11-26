@@ -706,13 +706,20 @@ fn paint(
                 painter.rect_filled(rect, 0, bg);
             }
             if cell.has_contents() {
-                painter.text(
-                    pos,
-                    egui::Align2::LEFT_TOP,
-                    cell.contents(),
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    cell.contents().to_owned(),
                     font.clone(),
                     fg,
                 );
+                job.sections[0].format.italics = cell.italic();
+                let galley = painter.layout_job(job);
+                // No bold face ships with the app: a second strike one pixel over thickens
+                // the first.
+                if cell.bold() {
+                    let pixel = 1.0 / painter.ctx().pixels_per_point();
+                    painter.galley(pos + egui::vec2(pixel, 0.0), galley.clone(), fg);
+                }
+                painter.galley(pos, galley, fg);
             }
             if cell.underline() {
                 painter.line_segment([rect.left_bottom(), rect.right_bottom()], (1.0, fg));
