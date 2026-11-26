@@ -1914,6 +1914,35 @@ mod tests {
     }
 
     #[test]
+    fn a_file_moves_into_another_folder_and_its_tab_follows() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let folder = root.path().join("project");
+        std::fs::create_dir(folder.join("docs"))?;
+        harness.state_mut().next = Some(Navigation::File("notes".into()));
+        harness.run_steps(3);
+        for (into, moved) in [("missing", false), (" docs/ ", true)] {
+            harness.state_mut().prompt = Some(sidebar::Prompt::Move {
+                path: "notes".into(),
+                folder: into.into(),
+            });
+            harness.run_steps(2);
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::Button, "Move")
+                .click();
+            harness.run_steps(3);
+            // A refusal keeps the dialog and what was typed.
+            assert_eq!(harness.state().prompt.is_none(), moved, "{into}");
+            assert_eq!(folder.join("docs/notes").is_file(), moved);
+        }
+        assert!(!folder.join("notes").exists());
+        let app = harness.state();
+        assert!(matches!(app.front_tab(), Some(Tab::File(path)) if path.ends_with("docs/notes")));
+        assert_eq!(app.error, None);
+        Ok(())
+    }
+
+    #[test]
     fn source_control_stages_commits_and_discards() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let repo = root.path().join("repo");

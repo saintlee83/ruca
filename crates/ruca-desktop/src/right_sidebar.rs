@@ -168,21 +168,27 @@ impl Desktop {
                         self.next = Some(Navigation::File(path));
                     }
                 }),
-            Prompt::Rename { path, name } => explorer.rename(path, name.trim()).map(|to| {
-                // The tabs of the documents that moved keep their places.
-                for tab in self
-                    .benches
-                    .get_mut(workspace)
-                    .into_iter()
-                    .flat_map(|t| &mut t.list)
-                {
-                    if let Tab::File(open) = tab
-                        && let Some(now) = crate::explorer::moved(open, path, &to)
-                    {
-                        *open = now;
+            Prompt::Rename { path, .. } | Prompt::Move { path, .. } => {
+                let moved = match &prompt {
+                    Prompt::Move { folder, .. } => {
+                        let folder = folder.trim().trim_matches('/');
+                        explorer.move_into(path, Path::new(folder))
                     }
-                }
-            }),
+                    Prompt::Rename { name, .. } => explorer.rename(path, name.trim()),
+                    _ => unreachable!("matched above"),
+                };
+                moved.map(|to| {
+                    // The tabs of the documents that moved keep their places.
+                    let tabs = self.benches.get_mut(workspace).into_iter();
+                    for tab in tabs.flat_map(|t| &mut t.list) {
+                        if let Tab::File(open) | Tab::Image(open) = tab
+                            && let Some(now) = crate::explorer::moved(open, path, &to)
+                        {
+                            *open = now;
+                        }
+                    }
+                })
+            }
             Prompt::Trash(path) => explorer
                 .removable(path)
                 .and_then(|()| trash::delete(workspace.join(path)).map_err(io::Error::other))
@@ -336,6 +342,17 @@ impl Desktop {
                                     request = Some(Prompt::Rename {
                                         path: row.path.clone(),
                                         name: name.to_string(),
+                                    });
+                                    ui.close();
+                                }
+                                if ui.button("Move to…").clicked() {
+                                    let parent = row.path.parent();
+                                    request = Some(Prompt::Move {
+                                        path: row.path.clone(),
+                                        folder: parent
+                                            .unwrap_or(Path::new(""))
+                                            .display()
+                                            .to_string(),
                                     });
                                     ui.close();
                                 }

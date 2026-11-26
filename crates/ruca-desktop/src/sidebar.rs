@@ -48,6 +48,11 @@ pub(crate) enum Prompt {
         path: PathBuf,
         name: String,
     },
+    /// An entry of the open workspace to move into another of its folders.
+    Move {
+        path: PathBuf,
+        folder: String,
+    },
     /// An entry of the open workspace to move to the system trash.
     Trash(PathBuf),
 }
@@ -1148,6 +1153,16 @@ impl Desktop {
                         ui.monospace(path.display().to_string());
                         confirmed |= name_field(ui, name);
                         (Some("Rename"), false)
+                    }
+                    Prompt::Move { path, folder } => {
+                        ui.heading("Move");
+                        ui.monospace(path.display().to_string());
+                        let into = field(ui, "Into folder", folder, "the top of the workspace");
+                        if ui.memory(|memory| memory.focused().is_none()) {
+                            into.request_focus();
+                        }
+                        confirmed |= ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        (Some("Move"), false)
                     }
                     Prompt::Trash(path) => {
                         ui.heading("Move to trash?");

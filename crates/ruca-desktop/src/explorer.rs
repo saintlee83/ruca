@@ -147,8 +147,27 @@ impl Explorer {
 
     /// Renames an entry within its folder. Documents open at or under it follow.
     pub fn rename(&mut self, from: &Path, name: &str) -> io::Result<PathBuf> {
-        let directory = from.parent().unwrap_or(Path::new(""));
-        let to = child(directory, name)?;
+        let to = child(from.parent().unwrap_or(Path::new("")), name)?;
+        self.relocate(from, to)
+    }
+
+    /// Moves an entry into another folder of the workspace under the name it has. The folder
+    /// is a path from the workspace's top; the top itself is the empty path.
+    pub fn move_into(&mut self, from: &Path, folder: &Path) -> io::Result<PathBuf> {
+        let plain = |path: &Path| path.components().all(|c| matches!(c, Component::Normal(_)));
+        let name = from.file_name().filter(|_| plain(from) && plain(folder));
+        let name = name.ok_or_else(|| io::Error::other("Name a folder inside the workspace."))?;
+        if folder.starts_with(from) {
+            return Err(io::Error::other("A folder cannot move into itself."));
+        }
+        let inside = folder.as_os_str().is_empty() || self.root.metadata(folder)?.is_dir();
+        if !inside {
+            return Err(io::Error::other("That is not a folder."));
+        }
+        self.relocate(from, folder.join(name))
+    }
+
+    fn relocate(&mut self, from: &Path, to: PathBuf) -> io::Result<PathBuf> {
         // shortcut: an entry created at `to` between this check and the move is replaced, and a
         // change of letter case alone is refused; use a no-replace rename to lift both.
         if self.root.symlink_metadata(&to).is_ok() {
@@ -160,10 +179,15 @@ impl Explorer {
                 doc.path = path;
             }
         }
-        // A renamed folder closes in the tree and is read again when it opens.
+        // A moved folder closes in the tree and is read again when it opens; the folders it
+        // left and arrived in are read again when they are open.
         self.folders.retain(|open, _| !open.starts_with(from));
-        let listing = self.read(directory)?;
-        self.folders.insert(directory.to_owned(), listing);
+        for directory in [from.parent(), to.parent()].into_iter().flatten() {
+            if self.folders.contains_key(directory) {
+                let listing = self.read(directory)?;
+                self.folders.insert(directory.to_owned(), listing);
+            }
+        }
         Ok(to)
     }
 
@@ -388,8 +412,41 @@ mod tests {
         e.save()?;
         assert_eq!(fs::read_to_string(root.join("lib/c.rs"))?, "kept!");
 
-        // A copy takes the first free name beside the file; a folder is not copied.
+        // An entry moves into another folder under its own name, never out of the workspace,
+        // onto a taken name or into itself.
+        e.create(Path::new(""), "docs", true)?;
+        let copy = e.create(&lib, "note.md", false)?;
+        assert_eq!(
+            e.move_into(&copy, Path::new("docs"))?,
+            Path::new("docs/note.md")
+        );
+        assert!(root.join("docs/note.md").is_file() && !root.join("lib/note.md").exists());
+        assert_eq!(
+            e.move_into(Path::new("docs/note.md"), Path::new(""))?,
+            Path::new("note.md")
+        );
+        assert!(e.move_into(Path::new("note.md"), Path::new("..")).is_err());
+        assert!(
+            e.move_into(Path::new("note.md"), Path::new("missing"))
+                .is_err()
+        );
+        assert!(e.move_into(Path::new("docs"), Path::new("docs")).is_err());
+        fs::write(root.join("docs/note.md"), "there")?;
+        assert!(
+            e.move_into(Path::new("note.md"), Path::new("docs"))
+                .is_err()
+        );
+        assert_eq!(e.move_into(&lib, Path::new("docs"))?, Path::new("docs/lib"));
+        assert_eq!(e.documents[0].path, Path::new("docs/lib/c.rs"));
+        let lib = e.move_into(Path::new("docs/lib"), Path::new(""))?;
         let file = lib.join("c.rs");
+        for path in ["note.md", "docs/note.md"] {
+            fs::remove_file(root.join(path))?;
+        }
+        fs::remove_dir(root.join("docs"))?;
+        e.refresh()?;
+
+        // A copy takes the first free name beside the file; a folder is not copied.
         assert_eq!(e.duplicate(&file)?, Path::new("lib/c copy.rs"));
         assert_eq!(e.duplicate(&file)?, Path::new("lib/c copy 2.rs"));
         assert_eq!(fs::read_to_string(root.join("lib/c copy 2.rs"))?, "kept!");
