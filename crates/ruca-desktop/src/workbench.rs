@@ -11,7 +11,7 @@ use crate::split::Action;
 use crate::tabs::Tab;
 use crate::terminal::{Link, Terminal};
 use crate::theme::{self, HEADER_HEIGHT};
-use crate::{Desktop, Launch};
+use crate::{Desktop, Form, Launch};
 use eframe::egui::{
     self, Align, Color32, Frame, Label, Layout, Margin, Rect, RichText, Sense, Ui, WidgetInfo,
     WidgetType, pos2, vec2,
@@ -191,7 +191,7 @@ impl Desktop {
         let documents = self.explorer.as_ref().map_or(&[][..], |e| &e.documents);
         tabs.retain(|tab| match tab {
             Tab::File(path) => documents.iter().any(|d| &d.path == path),
-            Tab::Changes => git,
+            Tab::Changes | Tab::Issues => git,
             _ => true,
         });
         for document in documents {
@@ -341,6 +341,9 @@ impl Desktop {
         if self.is_git() && ui.button("Changes").clicked() {
             reveal = Some(Tab::Changes);
         }
+        if self.is_git() && ui.button("Issues").clicked() {
+            reveal = Some(Tab::Issues);
+        }
         ui.separator();
         if ui.button("Session history…").clicked() {
             reveal = Some(Tab::NewSession);
@@ -465,6 +468,7 @@ impl Desktop {
                 Tab::Chat => (Icon::Chat, "Chat".to_owned(), "Close tab"),
                 Tab::Browser => (Icon::Globe, "Browser".to_owned(), "Close tab"),
                 Tab::Changes => (Icon::Diff, "Changes".to_owned(), "Close tab"),
+                Tab::Issues => (Icon::GitPullRequest, "Issues".to_owned(), "Close tab"),
                 Tab::Settings => (Icon::Settings, "Settings".to_owned(), "Close tab"),
                 Tab::File(path) | Tab::Image(path) => (
                     Icon::File,
@@ -678,6 +682,29 @@ impl Desktop {
                         }
                     }
                     None => {}
+                }
+            }
+            Some(Tab::Issues) => {
+                // What was read for another workspace is not this one's.
+                if self.issues.as_ref().is_none_or(|pane| pane.path != path) {
+                    self.issues = Some(crate::issues::Issues::open(&path, ui.ctx()));
+                }
+                let pane = self.issues.as_mut().unwrap();
+                if let Some(start) = pane.show(ui, &mut self.markdown) {
+                    self.open_worktree_form();
+                    // The form opens only when a worktree can be created now.
+                    if let Some(Form::Worktree {
+                        branch,
+                        agent,
+                        prompt,
+                        ..
+                    }) = &mut self.form
+                    {
+                        *branch = start.branch;
+                        *prompt = start.prompt;
+                        let prompted = self.agents.iter().find(|a| a.accepts_prompt_argument);
+                        *agent = prompted.map(|a| a.id);
+                    }
                 }
             }
             Some(Tab::File(_)) => self.editor(ui),

@@ -10,6 +10,7 @@ mod explorer;
 mod find;
 mod history;
 mod icons;
+mod issues;
 mod job;
 use ruca_workspace::file_metadata;
 mod navigation;
@@ -198,6 +199,8 @@ struct Desktop {
     zoom_pending: bool,
     activity: right_sidebar::Activity,
     review: review::Review,
+    /// The issues pane, read for the workspace it was last shown in.
+    issues: Option<issues::Issues>,
     /// The editor's find bar while it is open.
     find: Option<find::Find>,
     quick_open: Option<search::QuickOpen>,
@@ -284,6 +287,7 @@ impl Desktop {
             saved,
             saved_at: std::time::Instant::now(),
             review: review::Review::default(),
+            issues: None,
             find: None,
             quick_open: None,
             search: search::Search::default(),
@@ -477,6 +481,7 @@ impl Desktop {
                 SavedTab::Chat => list.push(Tab::Chat),
                 SavedTab::Browser => list.push(Tab::Browser),
                 SavedTab::Changes => list.push(Tab::Changes),
+                SavedTab::Issues => list.push(Tab::Issues),
                 SavedTab::Settings => list.push(Tab::Settings),
             }
         }
@@ -524,6 +529,7 @@ impl Desktop {
                     Tab::Chat => Some(SavedTab::Chat),
                     Tab::Browser => Some(SavedTab::Browser),
                     Tab::Changes => Some(SavedTab::Changes),
+                    Tab::Issues => Some(SavedTab::Issues),
                     Tab::Settings => Some(SavedTab::Settings),
                     Tab::File(path) => path.to_str().map(|p| SavedTab::File(p.to_owned())),
                     Tab::Image(path) => path.to_str().map(|p| SavedTab::Image(p.to_owned())),
@@ -1369,6 +1375,39 @@ mod tests {
         harness.get_by_label("One column").click();
         harness.run_steps(3);
         assert_eq!(holding(&harness, "-one"), holding(&harness, "+two"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_issues_tab_opens_from_the_new_tab_menu_and_says_what_it_needs() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("file"), "one\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        harness.get_by_label("New tab").click();
+        harness.run_steps(2);
+        harness.get_by_label("Issues").click();
+        harness.run_steps(2);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Issues)));
+        // Without a GitHub remote nothing is asked of the network.
+        wait_for(
+            &mut harness,
+            "This project needs a GitHub.com origin remote",
+        );
+        // The tab is one of a kind and is remembered with the rest of the strip.
+        let saved = harness.state().snapshot(&harness.ctx);
+        let strip = &saved.workspaces[repo.canonicalize()?.to_str().unwrap()];
+        assert!(strip.tabs.contains(&state::SavedTab::Issues));
         Ok(())
     }
 

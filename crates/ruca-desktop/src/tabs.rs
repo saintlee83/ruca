@@ -16,6 +16,8 @@ pub enum Tab {
     Chat,
     Browser,
     Changes,
+    /// The open issues of the project's repository.
+    Issues,
     Settings,
     /// A document of the explorer, by its path in the workspace.
     File(PathBuf),

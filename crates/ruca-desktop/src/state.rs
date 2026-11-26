@@ -66,6 +66,7 @@ pub enum SavedTab {
     Chat,
     Browser,
     Changes,
+    Issues,
     Settings,
     File(String),
     Image(String),
