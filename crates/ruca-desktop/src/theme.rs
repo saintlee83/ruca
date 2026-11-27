@@ -1,0 +1,410 @@
+//! Orca's design tokens for the egui shell.
+//!
+//! Values mirror `src/renderer/src/assets/main.css` at the pinned upstream commit. A theme pack
+//! overrides the eight tokens Ruca stores; every other role is derived from those so light, dark
+//! and themed palettes stay in step.
+
+use eframe::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle};
+use ruca_workspace::Theme;
+
+/// `--app-header-height`: sidebar header, tab strip and right sidebar activity bar.
+pub const HEADER_HEIGHT: f32 = 36.0;
+pub const STATUS_BAR_HEIGHT: f32 = 24.0;
+/// Sub-header under the tab strip (editor path row, changes view switch).
+pub const TOOLBAR_HEIGHT: f32 = 32.0;
+/// `rounded-md` at `--radius: 0.625rem`.
+pub const RADIUS: u8 = 6;
+
+pub fn sans(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
+pub fn mono(size: f32) -> FontId {
+    FontId::monospace(size)
+}
+
+/// `color-mix(in srgb, top amount, base)`.
+pub fn mix(top: Color32, amount: f32, base: Color32) -> Color32 {
+    let channel = |a: u8, b: u8| (f32::from(a) * amount + f32::from(b) * (1.0 - amount)).round();
+    Color32::from_rgb(
+        channel(top.r(), base.r()) as u8,
+        channel(top.g(), base.g()) as u8,
+        channel(top.b(), base.b()) as u8,
+    )
+}
+
+const fn hex(rgb: u32) -> Color32 {
+    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Palette {
+    pub dark: bool,
+    /// App canvas behind the workbench.
+    pub background: Color32,
+    pub foreground: Color32,
+    /// Tab strip, status bar and panels lifted off the canvas.
+    pub card: Color32,
+    pub popover: Color32,
+    /// The single affirmative action in a flow.
+    pub primary: Color32,
+    pub primary_foreground: Color32,
+    pub secondary: Color32,
+    pub muted_foreground: Color32,
+    /// Hover and current-row fill on `card`, `popover` and `sidebar` surfaces.
+    pub accent: Color32,
+    pub border: Color32,
+    /// Outline of fields and outline buttons.
+    pub input: Color32,
+    pub ring: Color32,
+    pub destructive: Color32,
+    pub editor_surface: Color32,
+    /// Left project and worktree list.
+    pub worktree_sidebar: Color32,
+    pub worktree_sidebar_accent: Color32,
+    /// Right sidebar.
+    pub sidebar: Color32,
+    pub sidebar_accent: Color32,
+    pub tab_active: Color32,
+    pub tab_inactive: Color32,
+    pub unread: Color32,
+    pub link: Color32,
+    pub status_success: Color32,
+    pub status_warning: Color32,
+    pub git_added: Color32,
+    pub git_modified: Color32,
+    pub git_deleted: Color32,
+    pub git_untracked: Color32,
+}
+
+impl Palette {
+    pub fn resolve(dark: bool, theme: Option<&Theme>) -> Self {
+        let token = |name: &str| {
+            theme
+                .and_then(|t| t.colors.get(name))
+                .map(|c| Color32::from_rgb(c[0], c[1], c[2]))
+        };
+        let pick =
+            |dark_value: u32, light_value: u32| hex(if dark { dark_value } else { light_value });
+        let themed = theme.is_some();
+
+        let background = token("--background").unwrap_or(pick(0x0a0a0a, 0xffffff));
+        let foreground = token("--foreground").unwrap_or(pick(0xf0f0f0, 0x0a0a0a));
+        let lift = |dark_amount: f32, light_amount: f32, base: Color32| {
+            mix(
+                foreground,
+                if dark { dark_amount } else { light_amount },
+                base,
+            )
+        };
+        // A themed canvas needs surfaces mixed from its own colors; the stock grays would clash.
+        let card = token("--popover").unwrap_or(if themed {
+            lift(0.05, 0.0, background)
+        } else {
+            pick(0x171717, 0xffffff)
+        });
+        let sidebar = token("--sidebar").unwrap_or(if themed {
+            card
+        } else {
+            pick(0x171717, 0xfafafa)
+        });
+        let worktree_sidebar = if themed {
+            token("--sidebar").unwrap_or(lift(0.14, 0.04, background))
+        } else {
+            pick(0x2a2a2a, 0xf5f5f5)
+        };
+        let accent = token("--accent").unwrap_or(if themed {
+            lift(0.22, 0.04, background)
+        } else {
+            pick(0x404040, 0xf5f5f5)
+        });
+        let primary = token("--primary").unwrap_or(pick(0xe5e5e5, 0x171717));
+        let luminance = 0.299 * f32::from(primary.r())
+            + 0.587 * f32::from(primary.g())
+            + 0.114 * f32::from(primary.b());
+        let border = token("--border").unwrap_or(if dark {
+            Color32::from_white_alpha(18)
+        } else {
+            hex(0xe5e5e5)
+        });
+        Self {
+            dark,
+            background,
+            foreground,
+            card,
+            popover: token("--popover").unwrap_or(card),
+            primary,
+            primary_foreground: hex(if luminance > 140.0 {
+                0x171717
+            } else {
+                0xfafafa
+            }),
+            secondary: if themed {
+                lift(0.1, 0.04, background)
+            } else {
+                pick(0x262626, 0xf5f5f5)
+            },
+            muted_foreground: if themed {
+                lift(0.7, 0.62, background)
+            } else {
+                pick(0xacacac, 0x696969)
+            },
+            accent,
+            border,
+            input: if dark {
+                Color32::from_white_alpha(38)
+            } else {
+                border
+            },
+            ring: pick(0x737373, 0xa1a1a1),
+            destructive: pick(0xff6568, 0xe40014),
+            editor_surface: token("--editor-surface").unwrap_or(if themed {
+                background
+            } else {
+                pick(0x1e1e1e, 0xffffff)
+            }),
+            worktree_sidebar,
+            worktree_sidebar_accent: if themed {
+                lift(0.06, 0.05, worktree_sidebar)
+            } else {
+                pick(0x353535, 0xeaeaea)
+            },
+            sidebar,
+            sidebar_accent: if themed {
+                lift(0.07, 0.04, sidebar)
+            } else {
+                pick(0x262626, 0xf5f5f5)
+            },
+            // Dark lifts the active tab; a white light card cannot lift, so it recesses the rest.
+            tab_active: if dark {
+                mix(foreground, 0.11, card)
+            } else {
+                card
+            },
+            tab_inactive: if dark {
+                card
+            } else {
+                mix(foreground, 0.08, card)
+            },
+            unread: pick(0x51a2ff, 0x2b7fff),
+            link: pick(0x4493f8, 0x0969da),
+            status_success: pick(0x86efac, 0x147638),
+            status_warning: pick(0xeab308, 0xa16207),
+            git_added: pick(0x81b88b, 0x587c0c),
+            git_modified: pick(0xe2c08d, 0x895503),
+            git_deleted: pick(0xc74e39, 0xad0707),
+            git_untracked: pick(0x73c991, 0x007100),
+        }
+    }
+
+    /// Hairline between regions and rows.
+    pub fn hairline(&self) -> Stroke {
+        Stroke {
+            width: 1.0,
+            color: self.border,
+        }
+    }
+
+    /// Stronger seam for a split the eye has to find, such as a selected card's edge.
+    pub fn divider(&self, surface: Color32) -> Color32 {
+        mix(self.foreground, 0.15, surface)
+    }
+
+    /// A translucent wash of the foreground, for a tint that has to work on any surface.
+    pub fn wash(&self, amount: f32) -> Color32 {
+        self.foreground.gamma_multiply(amount)
+    }
+
+    /// Hover fill for a row or ghost button on `surface`, softer than the current-row fill.
+    pub fn hover(&self, surface: Color32) -> Color32 {
+        mix(
+            self.foreground,
+            if self.dark { 0.07 } else { 0.05 },
+            surface,
+        )
+    }
+}
+
+fn terminal_font_id() -> egui::Id {
+    egui::Id::new("ruca-terminal-font")
+}
+
+/// The terminal font, at the size chosen in settings.
+pub fn terminal_font(ctx: &egui::Context) -> FontId {
+    mono(
+        ctx.data(|data| data.get_temp(terminal_font_id()))
+            .unwrap_or(14.0),
+    )
+}
+
+pub fn set_terminal_font_size(ctx: &egui::Context, size: f32) {
+    ctx.data_mut(|data| data.insert_temp(terminal_font_id(), size));
+}
+
+fn palettes_id() -> egui::Id {
+    egui::Id::new("ruca-palettes")
+}
+
+/// The palette for the style egui is painting with, so a system theme switch needs no reload.
+pub fn palette(ctx: &egui::Context) -> Palette {
+    let dark = ctx.style().visuals.dark_mode;
+    ctx.data(|data| data.get_temp::<[Palette; 2]>(palettes_id()))
+        .map_or_else(
+            || Palette::resolve(dark, None),
+            |both| both[usize::from(dark)],
+        )
+}
+
+pub fn apply(ctx: &egui::Context, theme: Option<&Theme>) {
+    ctx.set_theme(match theme.map(|t| t.dark) {
+        Some(true) => egui::ThemePreference::Dark,
+        Some(false) => egui::ThemePreference::Light,
+        None => egui::ThemePreference::System,
+    });
+    let palettes = [
+        Palette::resolve(false, theme),
+        Palette::resolve(true, theme),
+    ];
+    ctx.data_mut(|data| data.insert_temp(palettes_id(), palettes));
+    ctx.all_styles_mut(|style| {
+        let p = palettes[usize::from(style.visuals.dark_mode)];
+        style.text_styles = [
+            (TextStyle::Small, sans(11.0)),
+            (TextStyle::Body, sans(14.0)),
+            (TextStyle::Button, sans(13.0)),
+            (TextStyle::Heading, sans(16.0)),
+            (TextStyle::Monospace, mono(13.0)),
+        ]
+        .into();
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        style.spacing.button_padding = egui::vec2(10.0, 4.0);
+        style.spacing.interact_size.y = 28.0;
+        style.spacing.window_margin = egui::Margin::same(14);
+        style.spacing.menu_margin = egui::Margin::same(6);
+
+        let v = &mut style.visuals;
+        *v = if p.dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
+        v.panel_fill = p.background;
+        v.window_fill = p.popover;
+        v.window_stroke = p.hairline();
+        v.window_corner_radius = CornerRadius::same(10);
+        v.menu_corner_radius = CornerRadius::same(8);
+        // `--shadow-floating`, the one elevation above a hairline.
+        let floating = egui::Shadow {
+            offset: [0, 10],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(46),
+        };
+        v.window_shadow = floating;
+        v.popup_shadow = floating;
+        v.extreme_bg_color = p.editor_surface;
+        v.faint_bg_color = p.hover(p.background);
+        v.code_bg_color = p.secondary;
+        v.hyperlink_color = p.link;
+        v.error_fg_color = p.destructive;
+        v.warn_fg_color = p.status_warning;
+        v.weak_text_color = Some(p.muted_foreground);
+        v.text_cursor.stroke.color = p.foreground;
+        // Text selection, and the fill behind a selected combo box entry.
+        v.selection.bg_fill = mix(p.ring, if p.dark { 0.45 } else { 0.35 }, p.popover);
+        v.selection.stroke = Stroke {
+            width: 1.0,
+            color: p.foreground,
+        };
+        v.striped = false;
+        v.indent_has_left_vline = false;
+        v.collapsing_header_frame = false;
+
+        // Framed buttons and fields follow the outline variant: a faint fill inside an `input` edge.
+        let (idle, hot, pressed) = if p.dark {
+            (
+                Color32::from_white_alpha(11),
+                Color32::from_white_alpha(22),
+                Color32::from_white_alpha(32),
+            )
+        } else {
+            (
+                p.background,
+                p.accent,
+                mix(p.foreground, 0.08, p.background),
+            )
+        };
+        v.text_edit_bg_color = Some(idle);
+        let radius = CornerRadius::same(RADIUS);
+        let text = Stroke {
+            width: 1.0,
+            color: p.foreground,
+        };
+        let w = &mut v.widgets;
+        w.noninteractive.bg_fill = p.card;
+        w.noninteractive.weak_bg_fill = p.card;
+        w.noninteractive.bg_stroke = p.hairline();
+        w.noninteractive.fg_stroke = text;
+        w.noninteractive.corner_radius = radius;
+        for (state, fill) in [
+            (&mut w.inactive, idle),
+            (&mut w.hovered, hot),
+            (&mut w.active, pressed),
+            (&mut w.open, hot),
+        ] {
+            state.bg_fill = fill;
+            state.weak_bg_fill = fill;
+            state.bg_stroke = Stroke {
+                width: 1.0,
+                color: p.input,
+            };
+            state.fg_stroke = text;
+            state.corner_radius = radius;
+            // Hover must not resize a control: its neighbors would shift.
+            state.expansion = 0.0;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn stock_palettes_match_upstream_tokens() {
+        let dark = Palette::resolve(true, None);
+        assert_eq!(dark.background, hex(0x0a0a0a));
+        assert_eq!(dark.card, hex(0x171717));
+        assert_eq!(dark.worktree_sidebar, hex(0x2a2a2a));
+        assert_eq!(dark.tab_inactive, dark.card);
+        assert_ne!(dark.tab_active, dark.card);
+        let light = Palette::resolve(false, None);
+        assert_eq!(light.worktree_sidebar, hex(0xf5f5f5));
+        assert_eq!(light.tab_active, light.card);
+        assert_ne!(light.tab_inactive, light.card);
+        assert_eq!(light.primary_foreground, hex(0xfafafa));
+        assert_eq!(dark.primary_foreground, hex(0x171717));
+    }
+
+    #[test]
+    fn theme_tokens_override_and_derive_the_remaining_surfaces() {
+        let theme = Theme {
+            title: "Navy".into(),
+            dark: true,
+            colors: BTreeMap::from([
+                ("--background".to_owned(), [0x0b, 0x10, 0x20]),
+                ("--foreground".to_owned(), [0xe6, 0xea, 0xf2]),
+                ("--primary".to_owned(), [0x20, 0x40, 0xa0]),
+            ]),
+        };
+        let p = Palette::resolve(true, Some(&theme));
+        assert_eq!(p.background, hex(0x0b1020));
+        assert_eq!(p.foreground, hex(0xe6eaf2));
+        // No stock gray may survive on a themed canvas.
+        for surface in [p.card, p.sidebar, p.worktree_sidebar, p.secondary] {
+            assert!(surface.b() > surface.r(), "{surface:?} lost the theme tint");
+        }
+        assert_eq!(p.primary_foreground, hex(0xfafafa));
+    }
+}

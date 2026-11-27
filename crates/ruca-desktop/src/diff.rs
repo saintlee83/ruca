@@ -1,0 +1,529 @@
+//! A unified diff in one galley: colored ink per line and a full-width tint behind changes.
+
+use crate::theme::{self, Palette};
+use eframe::egui::{self, Color32, Galley, Rect, Shape, TextFormat, Ui, text::LayoutJob};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Line {
+    Context,
+    Added,
+    Removed,
+    Hunk,
+    Meta,
+}
+
+/// `@@ -start,old +start,new @@`: the line counts the hunk body still owes.
+fn hunk_counts(header: &str) -> Option<(u32, u32)> {
+    let mut ranges = header.strip_prefix("@@ ")?.split(' ');
+    let mut count = |sign: char| {
+        let range = ranges.next()?.strip_prefix(sign)?;
+        match range.split_once(',') {
+            Some((_, count)) => count.parse().ok(),
+            None => Some(1),
+        }
+    };
+    Some((count('-')?, count('+')?))
+}
+
+/// A remark on one line of a diff, for whoever made the change.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub path: String,
+    /// The line in the file as it is now.
+    pub line: u32,
+    pub text: String,
+}
+
+/// The file a diff line belongs to and its line there, on the new side: a removed line is
+/// where it used to stand. File headers and hunk headers are no line of a file.
+fn locate(text: &str, lines: &[Line], index: usize) -> Option<(String, u32)> {
+    let (mut path, mut next) = (None, 0);
+    for (at, (line, kind)) in text.lines().zip(lines).enumerate() {
+        match kind {
+            Line::Meta => {
+                // A deleted file only has an old name.
+                if let Some(name) = line.strip_prefix("+++ b/") {
+                    path = Some(name);
+                } else if let Some(name) = line.strip_prefix("--- a/") {
+                    path = Some(name);
+                }
+            }
+            Line::Hunk => {
+                let start = line.split(' ').nth(2)?.strip_prefix('+')?;
+                next = start.split(',').next()?.parse().ok()?;
+            }
+            _ if at == index => return Some((path?.to_owned(), next)),
+            Line::Removed => {}
+            _ => next += 1,
+        }
+        if at == index {
+            return None;
+        }
+    }
+    None
+}
+
+/// Classifies by hunk position, not prefix alone: a removed `-- comment` line also starts `---`.
+fn classify(text: &str) -> Vec<Line> {
+    let (mut old, mut new) = (0u32, 0u32);
+    // The marker columns of a combined diff, as a conflicted file has: one per parent.
+    let mut parents = 0;
+    text.split_inclusive('\n')
+        .map(|line| {
+            if parents > 0 {
+                // Every line of a combined hunk leads with a marker, so the first line that
+                // does not is past it.
+                let markers = line.get(..parents).unwrap_or(line);
+                if line.starts_with([' ', '+', '-']) {
+                    return if markers.contains('+') {
+                        Line::Added
+                    } else if markers.contains('-') {
+                        Line::Removed
+                    } else {
+                        Line::Context
+                    };
+                }
+                parents = 0;
+            }
+            if old == 0 && new == 0 {
+                return match hunk_counts(line) {
+                    Some(counts) => {
+                        (old, new) = counts;
+                        Line::Hunk
+                    }
+                    None if line.starts_with("@@@") => {
+                        parents = line.bytes().take_while(|b| *b == b'@').count() - 1;
+                        Line::Hunk
+                    }
+                    None => Line::Meta,
+                };
+            }
+            match line.as_bytes().first() {
+                Some(b'+') => {
+                    new = new.saturating_sub(1);
+                    Line::Added
+                }
+                Some(b'-') => {
+                    old = old.saturating_sub(1);
+                    Line::Removed
+                }
+                // "\ No newline at end of file" belongs to the line before it.
+                Some(b'\\') => Line::Meta,
+                _ => {
+                    old = old.saturating_sub(1);
+                    new = new.saturating_sub(1);
+                    Line::Context
+                }
+            }
+        })
+        .collect()
+}
+
+/// The patch as two columns of equal height: what was there, and what is there now.
+#[derive(Default)]
+struct Sides {
+    left: String,
+    right: String,
+    left_kinds: Vec<Line>,
+    right_kinds: Vec<Line>,
+    /// The row each line of the patch landed on.
+    rows: Vec<usize>,
+}
+
+/// Sets removed lines beside the added lines that follow them; the shorter run is padded
+/// with empty rows. Every other line stands on both sides.
+fn sides(text: &str, lines: &[Line]) -> Sides {
+    fn push(text: &mut String, kinds: &mut Vec<Line>, line: Option<&str>, kind: Line) {
+        text.push_str(line.unwrap_or_default().trim_end_matches('\n'));
+        text.push('\n');
+        kinds.push(if line.is_some() { kind } else { Line::Meta });
+    }
+    let mut out = Sides {
+        rows: vec![0; lines.len()],
+        ..Default::default()
+    };
+    let (mut removed, mut added) = (Vec::new(), Vec::new());
+    let flush =
+        |out: &mut Sides, removed: &mut Vec<(usize, &str)>, added: &mut Vec<(usize, &str)>| {
+            for row in 0..removed.len().max(added.len()) {
+                for (at, _) in removed.get(row).into_iter().chain(added.get(row)) {
+                    out.rows[*at] = out.left_kinds.len();
+                }
+                let old = removed.get(row).map(|(_, line)| *line);
+                push(&mut out.left, &mut out.left_kinds, old, Line::Removed);
+                let new = added.get(row).map(|(_, line)| *line);
+                push(&mut out.right, &mut out.right_kinds, new, Line::Added);
+            }
+            removed.clear();
+            added.clear();
+        };
+    for (at, (line, kind)) in text.split_inclusive('\n').zip(lines).enumerate() {
+        match kind {
+            Line::Removed => removed.push((at, line)),
+            Line::Added => added.push((at, line)),
+            _ => {
+                flush(&mut out, &mut removed, &mut added);
+                out.rows[at] = out.left_kinds.len();
+                push(&mut out.left, &mut out.left_kinds, Some(line), *kind);
+                push(&mut out.right, &mut out.right_kinds, Some(line), *kind);
+            }
+        }
+    }
+    flush(&mut out, &mut removed, &mut added);
+    out
+}
+
+/// A laid-out text, kept for the palette and the scale it was laid out with.
+type Laid = (Palette, u32, Arc<Galley>);
+
+fn laid(cache: &mut Option<Laid>, ui: &Ui, p: Palette, text: &str, kinds: &[Line]) -> Arc<Galley> {
+    let scale = ui.ctx().pixels_per_point().to_bits();
+    if let Some((palette, at, galley)) = cache
+        && *palette == p
+        && *at == scale
+    {
+        return galley.clone();
+    }
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    for (line, kind) in text.split_inclusive('\n').zip(kinds) {
+        let color = match kind {
+            // Placeholder ink takes the label's text color at paint time.
+            Line::Context => Color32::PLACEHOLDER,
+            Line::Added => p.git_added,
+            Line::Removed => p.git_deleted,
+            Line::Hunk => p.link,
+            Line::Meta => p.muted_foreground,
+        };
+        job.append(
+            line,
+            0.0,
+            TextFormat {
+                font_id: theme::mono(12.5),
+                color,
+                ..Default::default()
+            },
+        );
+    }
+    let galley = ui.fonts(|fonts| fonts.layout_job(job));
+    *cache = Some((p, scale, galley.clone()));
+    galley
+}
+
+/// The tint behind a changed line.
+fn tint(kind: Option<&Line>, p: &Palette) -> Option<Color32> {
+    match kind {
+        Some(Line::Added) => Some(p.git_added.gamma_multiply(if p.dark { 0.16 } else { 0.13 })),
+        Some(Line::Removed) => Some(
+            p.git_deleted
+                .gamma_multiply(if p.dark { 0.18 } else { 0.11 }),
+        ),
+        _ => None,
+    }
+}
+
+pub struct DiffView {
+    text: String,
+    lines: Vec<Line>,
+    /// Laid out once per palette and scale; a 256 KiB patch is too large to lay out per frame.
+    galley: Option<Laid>,
+    /// Old and new side by side instead of one column.
+    pub split: bool,
+    /// The two columns, built the first time they are shown.
+    sides: Option<(Sides, Option<Laid>, Option<Laid>)>,
+    /// The line to bring to the top the next time the diff is drawn.
+    reveal: Option<usize>,
+    /// Whether a line's menu offers to note something about it.
+    pub notes: bool,
+    /// The line whose menu is open and the note being written for it.
+    noting: Option<(usize, String)>,
+}
+
+impl DiffView {
+    pub fn new(text: String) -> Self {
+        Self {
+            lines: classify(&text),
+            text,
+            galley: None,
+            split: false,
+            sides: None,
+            reveal: None,
+            notes: false,
+            noting: None,
+        }
+    }
+
+    /// Scrolls to the diff of `path` the next time this is drawn. Reports whether it has one.
+    pub fn reveal(&mut self, path: &str) -> bool {
+        let ending = format!(" b/{path}");
+        self.reveal = self
+            .text
+            .lines()
+            .position(|line| line.starts_with("diff --git ") && line.ends_with(&ending));
+        self.reveal.is_some()
+    }
+
+    /// Draws the diff. Reports a note the user wrote for one of its lines.
+    pub fn show(&mut self, ui: &mut Ui) -> Option<Note> {
+        let p = theme::palette(ui.ctx());
+        if self.split {
+            self.show_sides(ui, p);
+            return None;
+        }
+        let galley = laid(&mut self.galley, ui, p, &self.text, &self.lines);
+        let mut note = None;
+        egui::ScrollArea::both()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    // Reserved before the text so the tints paint behind it.
+                    let tints = ui.painter().add(Shape::Noop);
+                    let response = ui.add(egui::Label::new(galley.clone()).selectable(true));
+                    let origin = response.rect.min;
+                    let clip = ui.clip_rect();
+                    // The line a secondary click lands on is the one its menu is about.
+                    let asked = response
+                        .secondary_clicked()
+                        .then(|| response.interact_pointer_pos())
+                        .flatten()
+                        .filter(|_| self.notes);
+                    let mut shapes = Vec::new();
+                    let mut index = 0;
+                    let mut reveal = self.reveal.take();
+                    for placed in &galley.rows {
+                        let top = origin.y + placed.pos.y;
+                        let bottom = top + placed.row.size.y;
+                        if asked.is_some_and(|pos| (top..bottom).contains(&pos.y)) {
+                            self.noting = Some((index, String::new()));
+                        }
+                        if reveal == Some(index) {
+                            reveal = None;
+                            ui.scroll_to_rect(
+                                Rect::from_x_y_ranges(clip.x_range(), top..=bottom),
+                                Some(egui::Align::TOP),
+                            );
+                        }
+                        if let Some(tint) = tint(self.lines.get(index), &p)
+                            && bottom >= clip.top()
+                            && top <= clip.bottom()
+                        {
+                            shapes.push(Shape::rect_filled(
+                                Rect::from_x_y_ranges(clip.x_range(), top..=bottom),
+                                0,
+                                tint,
+                            ));
+                        }
+                        if placed.row.ends_with_newline {
+                            index += 1;
+                        }
+                    }
+                    ui.painter().set(tints, Shape::Vec(shapes));
+                    if self.notes {
+                        // The menu holds a text field, so a click inside must not close it.
+                        egui::Popup::context_menu(&response)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .show(|ui| note = self.note_menu(ui));
+                    }
+                    ui.add_space(12.0);
+                });
+                ui.add_space(8.0);
+            });
+        note
+    }
+
+    /// Draws the old side and the new side in two columns that scroll down together. A
+    /// line longer than its column is reached by scrolling that column sideways.
+    fn show_sides(&mut self, ui: &mut Ui, p: Palette) {
+        let (sides, left, right) = self
+            .sides
+            .get_or_insert_with(|| (sides(&self.text, &self.lines), None, None));
+        let columns = [
+            (
+                laid(left, ui, p, &sides.left, &sides.left_kinds),
+                &sides.left_kinds,
+            ),
+            (
+                laid(right, ui, p, &sides.right, &sides.right_kinds),
+                &sides.right_kinds,
+            ),
+        ];
+        let reveal = self.reveal.take().map(|line| sides.rows[line]);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(8.0);
+                let width = (ui.available_width() / 2.0).floor();
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for (side, (galley, kinds)) in columns.into_iter().enumerate() {
+                        let size = egui::vec2(width, galley.size().y);
+                        ui.allocate_ui_with_layout(
+                            size,
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_min_size(size);
+                                egui::ScrollArea::horizontal()
+                                    .id_salt(("side", side))
+                                    .auto_shrink([false, true])
+                                    .scroll_bar_visibility(
+                                        egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                    )
+                                    .show(ui, |ui| {
+                                        let clip = ui.clip_rect();
+                                        let tints = ui.painter().add(Shape::Noop);
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(12.0);
+                                            let label = egui::Label::new(galley.clone());
+                                            let origin = ui.add(label.selectable(true)).rect.min;
+                                            let mut shapes = Vec::new();
+                                            for (row, placed) in galley.rows.iter().enumerate() {
+                                                let top = origin.y + placed.pos.y;
+                                                let span = top..=top + placed.row.size.y;
+                                                let band =
+                                                    Rect::from_x_y_ranges(clip.x_range(), span);
+                                                if reveal == Some(row) && side == 0 {
+                                                    ui.scroll_to_rect(band, Some(egui::Align::TOP));
+                                                }
+                                                if let Some(tint) = tint(kinds.get(row), &p)
+                                                    && band.intersects(clip)
+                                                {
+                                                    shapes.push(Shape::rect_filled(band, 0, tint));
+                                                }
+                                            }
+                                            ui.painter().set(tints, Shape::Vec(shapes));
+                                            ui.add_space(12.0);
+                                        });
+                                    });
+                            },
+                        );
+                    }
+                    // Drawn last, over the tints that reach it from both sides.
+                    let drawn = ui.min_rect();
+                    ui.painter()
+                        .vline(drawn.left() + width, drawn.y_range(), (1.0, p.border));
+                });
+                ui.add_space(8.0);
+            });
+    }
+
+    fn note_menu(&mut self, ui: &mut Ui) -> Option<Note> {
+        let (index, text) = self.noting.as_mut()?;
+        let Some((path, line)) = locate(&self.text, &self.lines, *index) else {
+            ui.label("Notes go on a line of a file.");
+            return None;
+        };
+        ui.set_width(300.0);
+        ui.label(egui::RichText::new(format!("{path}:{line}")).font(theme::mono(12.0)));
+        let field = ui.add(
+            egui::TextEdit::singleline(text)
+                .hint_text("Note for the agent")
+                .desired_width(f32::INFINITY),
+        );
+        if ui.memory(|memory| memory.focused().is_none()) {
+            field.request_focus();
+        }
+        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let ready = !text.trim().is_empty();
+        if (crate::controls::ghost_button(ui, ready, "Add note").clicked() || entered) && ready {
+            let text = text.trim().to_owned();
+            self.noting = None;
+            ui.close();
+            return Some(Note { path, line, text });
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hunk_position_decides_the_line_kind() {
+        // Joined line by line: a `\` continuation would eat the space that marks context.
+        let patch = [
+            "diff --git a/q.sql b/q.sql",
+            "--- a/q.sql",
+            "+++ b/q.sql",
+            "@@ -1,3 +1,3 @@ select",
+            " select 1;",
+            "--- old comment",
+            "+++ new comment",
+            " select 2;",
+            "\\ No newline at end of file",
+            "@@ -9 +9,2 @@",
+            "-gone",
+            "+kept",
+            "+added",
+            "diff --git a/next b/next",
+            "",
+        ]
+        .join("\n");
+        use Line::{Added, Context, Hunk, Meta, Removed};
+        assert_eq!(
+            classify(&patch),
+            [
+                Meta, Meta, Meta, Hunk, Context, Removed, Added, Context, Meta, Hunk, Removed,
+                Added, Added, Meta
+            ]
+        );
+        let mut view = DiffView::new(patch);
+        assert!(view.reveal("next"));
+        assert_eq!(view.reveal, Some(13));
+        assert!(!view.reveal("q"));
+        // Notes name the file and the line on its new side.
+        let at = |index| locate(&view.text, &view.lines, index);
+        assert_eq!(at(0), None);
+        assert_eq!(at(3), None);
+        assert_eq!(at(4), Some(("q.sql".into(), 1)));
+        assert_eq!(at(5), Some(("q.sql".into(), 2)));
+        assert_eq!(at(6), Some(("q.sql".into(), 2)));
+        assert_eq!(at(7), Some(("q.sql".into(), 3)));
+        assert_eq!(at(10), Some(("q.sql".into(), 9)));
+        assert_eq!(at(12), Some(("q.sql".into(), 10)));
+        assert_eq!(at(99), None);
+        // Side by side, a removed line faces the added one, and the longer run faces blanks.
+        let columns = sides(&view.text, &view.lines);
+        let left: Vec<_> = columns.left.lines().collect();
+        let right: Vec<_> = columns.right.lines().collect();
+        assert_eq!(left.len(), right.len());
+        assert_eq!((left[5], right[5]), ("--- old comment", "+++ new comment"));
+        assert_eq!((left[9], right[9]), ("-gone", "+kept"));
+        assert_eq!((left[10], right[10]), ("", "+added"));
+        assert_eq!(columns.left_kinds[10], Meta);
+        assert_eq!(columns.right_kinds[10], Added);
+        // The file after it starts on the row both of its columns share.
+        assert_eq!(columns.rows[13], 11);
+        assert_eq!(
+            (left[11], right[11]),
+            ("diff --git a/next b/next", "diff --git a/next b/next")
+        );
+        assert_eq!(hunk_counts("@@ -0,0 +1 @@\n"), Some((0, 1)));
+        assert_eq!(hunk_counts("@@@ -1,2 -1,2 +1,3 @@@\n"), None);
+
+        // A conflicted file's diff has a marker column per side.
+        let combined = [
+            "diff --cc file",
+            "--- a/file",
+            "+++ b/file",
+            "@@@ -1,3 -1,3 +1,7 @@@",
+            "  kept",
+            "++<<<<<<< HEAD",
+            " +ours",
+            "+ theirs",
+            "--gone",
+            "diff --cc next",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(
+            classify(&combined),
+            [
+                Meta, Meta, Meta, Hunk, Context, Added, Added, Added, Removed, Meta
+            ]
+        );
+    }
+}

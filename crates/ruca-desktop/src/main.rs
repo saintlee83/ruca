@@ -1,28 +1,51 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod blame;
+mod board;
 mod browser;
 mod chat;
+mod controls;
+mod diff;
 mod document;
 mod explorer;
+mod find;
+mod history;
+mod icons;
+mod issues;
+mod job;
 use ruca_workspace::file_metadata;
 mod navigation;
+mod ports;
 mod pulls;
 mod remote;
 mod review;
+mod right_sidebar;
+mod search;
+mod settings;
+mod shortcuts;
+mod sidebar;
+mod split;
+mod state;
+mod status_bar;
+mod tabs;
 mod terminal;
 mod terminal_session;
+mod theme;
 mod updates;
+mod watch;
+mod workbench;
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui;
 use explorer::Explorer;
 use navigation::Navigation;
 use ruca_terminal::agents::{Agent, installed};
+use ruca_workspace::agent_preferences::Preferences;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::{Project, ProjectKind, Store, Workspace};
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use tabs::Tab;
 use terminal::Terminal;
 
 fn main() -> eframe::Result {
@@ -42,8 +65,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("ruca")
             .with_icon(icon)
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([680.0, 450.0]),
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([760.0, 480.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -51,7 +74,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             configure_style(&cc.egui_ctx);
-            Ok(Box::new(Desktop::new(Store::open_default()?)))
+            Ok(Box::new(Desktop::new(Store::open_default()?)?))
         }),
     )
 }
@@ -98,66 +121,95 @@ fn configure_style(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
-    configure_colors(ctx, None);
-}
-
-fn configure_colors(ctx: &egui::Context, palette: Option<&ruca_workspace::Theme>) {
-    ctx.set_theme(match palette.map(|p| p.dark) {
-        Some(true) => egui::ThemePreference::Dark,
-        Some(false) => egui::ThemePreference::Light,
-        None => egui::ThemePreference::System,
-    });
-    ctx.all_styles_mut(|style| {
-        let v = &mut style.visuals;
-        let (canvas, sidebar, accent, text) = if v.dark_mode {
-            (10, 23, 64, 240)
-        } else {
-            (255, 250, 245, 10)
-        };
-        *v = if v.dark_mode {
-            egui::Visuals::dark()
-        } else {
-            egui::Visuals::light()
-        };
-        let rgb = |name: &str, default: Color32| {
-            palette
-                .and_then(|p| p.colors.get(name))
-                .map_or(default, |c| Color32::from_rgb(c[0], c[1], c[2]))
-        };
-        v.window_fill = rgb("--background", Color32::from_gray(canvas));
-        v.panel_fill = rgb("--sidebar", rgb("--popover", Color32::from_gray(sidebar)));
-        v.extreme_bg_color = rgb("--editor-surface", v.extreme_bg_color);
-        v.window_stroke.color = rgb("--border", v.window_stroke.color);
-        v.selection.bg_fill = rgb("--primary", rgb("--accent", Color32::from_gray(accent)));
-        v.widgets.hovered.weak_bg_fill = Color32::from_gray(accent);
-        v.override_text_color = Some(rgb("--foreground", Color32::from_gray(text)));
-        v.striped = false;
-        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    });
-}
-
-#[derive(Default, PartialEq)]
-enum Pane {
-    Browser,
-    Chat,
-    #[default]
-    Files,
-    Terminal,
-    Changes,
+    egui_extras::install_image_loaders(ctx);
+    theme::apply(ctx, None);
 }
 
 enum Form {
-    Project { path: String },
-    Worktree { branch: String, path: String },
+    Project {
+        /// A folder to add, or the folder a clone goes under.
+        path: String,
+        /// A repository to clone; empty adds or creates `path` itself.
+        url: String,
+    },
+    Worktree {
+        branch: String,
+        path: String,
+        /// The agent the first terminal runs; `None` is a shell.
+        agent: Option<&'static str>,
+        /// The ref the branch starts from; empty is the project's default.
+        base: String,
+        /// What the agent is asked first; empty starts it idle.
+        prompt: String,
+        /// The project's setup script as it was shown, and whether to run it first.
+        setup: Option<(String, bool)>,
+    },
+}
+
+/// A command that runs the project's setup script and then becomes `argv`, or the user's
+/// shell when there is none. The script runs as it was shown; a script that exits ends the
+/// session, where what it printed stays to be read.
+fn after_setup(script: &str, argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let then = if argv.is_empty() {
+        "exec \"${SHELL:-/bin/sh}\""
+    } else {
+        "exec \"$@\""
+    };
+    let script = format!("{script}\n{then}");
+    let mut command: Vec<std::ffi::OsString> =
+        ["/bin/sh", "-c", &script, "sh"].map(Into::into).into();
+    command.extend(argv);
+    command
+}
+
+/// The directory a clone of `url` is named after: its last segment without `.git`.
+fn clone_name(url: &str) -> Option<&str> {
+    let name = url.trim().trim_end_matches('/').rsplit(['/', ':']).next()?;
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    (!name.is_empty() && name != "." && name != "..").then_some(name)
+}
+
+/// The installed agents the menus offer: without the hidden ones, the default first.
+fn offered(installed: &[Agent], preferences: &Preferences) -> Vec<Agent> {
+    let shown = |agent: &&Agent| !preferences.disabled_tui_agents.contains(agent.id);
+    let mut list: Vec<Agent> = installed.iter().filter(shown).cloned().collect();
+    list.sort_by_key(|agent| preferences.default_tui_agent.as_deref() != Some(agent.id));
+    list
 }
 
 struct Creation {
     project: Project,
-    result: mpsc::Receiver<io::Result<Workspace>>,
+    /// What the first terminal of the new worktree runs; empty is a shell.
+    argv: Vec<std::ffi::OsString>,
+    /// What that terminal is called when its command does not say: a setup script runs
+    /// under a shell's name.
+    title: Option<String>,
+    result: job::Job<Workspace>,
+}
+
+/// The running sessions of `cwd`, oldest first: the tabs a workspace reopens with.
+fn running_in(mut sessions: Vec<ruca_sessions::Info>, cwd: &Path) -> Vec<ruca_sessions::Uuid> {
+    sessions.retain(|s| s.cwd == cwd && s.state == ruca_sessions::State::Running);
+    sessions.sort_by_key(|s| s.created_ms);
+    sessions.iter().map(|s| s.id).collect()
+}
+
+/// A session being started on a worker thread.
+struct Launch {
+    workspace: PathBuf,
+    /// The pane to split and whether the new one goes below it; `None` opens a tab.
+    beside: Option<(ruca_sessions::Uuid, bool)>,
+    /// The new pane takes the place of the one it is started beside, whose session ended.
+    replaces: bool,
+    /// The name the pane goes by instead of its program's.
+    title: Option<String>,
+    result: job::Job<Terminal>,
 }
 
 struct Desktop {
     store: Store,
+    /// Sessions and chats of the same profile as `store`.
+    sessions: ruca_sessions::Store,
     appearance: Option<ruca_workspace::Appearance>,
     projects: Vec<Project>,
     project: Option<Project>,
@@ -166,26 +218,94 @@ struct Desktop {
     archived: Vec<Workspace>,
     workspace: Option<PathBuf>,
     explorer: Option<Explorer>,
-    pane: Pane,
+    /// The tab strip of each workspace opened in this window.
+    benches: HashMap<PathBuf, tabs::Tabs>,
+    sidebar_open: bool,
+    right_sidebar_open: bool,
+    /// The front tab the strip last showed, to scroll to it when it changes.
+    revealed: Option<(PathBuf, usize)>,
+    /// The window state as last read from or written to the profile.
+    saved: state::Saved,
+    saved_at: std::time::Instant,
+    settings: state::Settings,
+    /// The saved zoom still has to be applied: that takes a frame.
+    zoom_pending: bool,
+    activity: right_sidebar::Activity,
     review: review::Review,
+    /// The issues pane, read for the workspace it was last shown in.
+    issues: Option<issues::Issues>,
+    /// The editor's find bar while it is open.
+    find: Option<find::Find>,
+    quick_open: Option<search::QuickOpen>,
+    search: search::Search,
+    ports: ports::Ports,
+    /// A file and the line the editor shows once that file is in front.
+    reveal_line: Option<(PathBuf, usize)>,
+    /// When the editor's text last changed, until those edits are saved by themselves.
+    edited_at: Option<std::time::Instant>,
+    /// The saved file the editor last drew and the line its cursor was on.
+    caret: Option<(PathBuf, u32)>,
+    blame: blame::Blame,
+    usage: status_bar::Usage,
+    /// The activity totals the settings page shows, and when they were read.
+    stats: Option<(std::time::Instant, ruca_workspace::activity_stats::Summary)>,
+    /// The workspaces in the order they were opened, and the one that is open among them.
+    visited: Vec<(Project, PathBuf)>,
+    visited_at: usize,
+    /// When every terminal was last looked at, and whether any was still running then.
+    polled_at: std::time::Instant,
+    sessions_live: bool,
+    /// Whether the window follows changes made on disk; flow tests change files themselves
+    /// and turn it on only to check this.
+    follows_disk: bool,
+    /// The workspace a watch was last asked for, the watch if it started, and when its
+    /// changes were last taken in.
+    watched: Option<PathBuf>,
+    watch: Option<watch::Watch>,
+    watched_at: std::time::Instant,
+    /// The Markdown files shown rendered instead of as source.
+    previews: std::collections::HashSet<PathBuf>,
+    /// The pictures read so far, by the address the image cache knows them under.
+    pictures: HashMap<String, Result<egui::load::Bytes, String>>,
+    markdown: egui_commonmark::CommonMarkCache,
     browser: browser::Browser,
     updates: updates::Updates,
     remote: remote::Remote,
     next: Option<Navigation>,
     chat_panes: HashMap<PathBuf, chat::Chat>,
-    terminals: HashMap<PathBuf, Terminal>,
     history: terminal_session::History,
-    session_start: Option<(PathBuf, mpsc::Receiver<io::Result<Terminal>>)>,
+    session_start: Option<Launch>,
+    /// The agents the menus offer, and every agent found installed.
     agents: Vec<Agent>,
-    selected_agent: Option<&'static str>,
+    installed_agents: Vec<Agent>,
+    agent_preferences: Preferences,
     form: Option<Form>,
+    prompt: Option<sidebar::Prompt>,
+    /// The worktrees of every project, by project path, as last read in the background.
+    listings: HashMap<PathBuf, sidebar::Listing>,
+    listings_job: Option<job::Job<HashMap<PathBuf, sidebar::Listing>>>,
+    listings_stale: bool,
+    /// Projects folded in the sidebar.
+    collapsed: std::collections::BTreeSet<PathBuf>,
+    filter: String,
+    /// The workspaces the sidebar listed last frame, in order.
+    card_order: Vec<(Project, PathBuf)>,
+    /// The jump palette's text while it is open.
+    palette: Option<String>,
     creation: Option<Creation>,
+    /// A repository being cloned or created.
+    provision: Option<job::Job<Project>>,
     error: Option<String>,
 }
 
 impl Desktop {
-    fn new(store: Store) -> Self {
+    fn new(store: Store) -> io::Result<Self> {
+        let saved = state::Saved::load(store.profile_dir());
+        let collapsed = saved.collapsed.iter().map(PathBuf::from).collect();
+        let agent_preferences = store.agent_preferences().unwrap_or_default();
+        let installed_agents = installed();
         let mut app = Self {
+            sessions: ruca_sessions::Store::at(store.profile_dir())?,
             store,
             appearance: None,
             projects: vec![],
@@ -195,20 +315,63 @@ impl Desktop {
             archived: vec![],
             workspace: None,
             explorer: None,
-            pane: Pane::Files,
+            benches: HashMap::new(),
+            sidebar_open: !saved.sidebar_hidden,
+            right_sidebar_open: !saved.right_sidebar_hidden,
+            revealed: None,
+            activity: if saved.source_control {
+                right_sidebar::Activity::SourceControl
+            } else {
+                right_sidebar::Activity::Explorer
+            },
+            settings: saved.settings.clone(),
+            zoom_pending: true,
+            saved,
+            saved_at: std::time::Instant::now(),
             review: review::Review::default(),
+            issues: None,
+            find: None,
+            quick_open: None,
+            search: search::Search::default(),
+            ports: ports::Ports::default(),
+            reveal_line: None,
+            edited_at: None,
+            caret: None,
+            blame: Default::default(),
+            usage: Default::default(),
+            stats: None,
+            visited: vec![],
+            visited_at: 0,
+            polled_at: std::time::Instant::now(),
+            sessions_live: false,
+            follows_disk: !cfg!(test),
+            watched: None,
+            watch: None,
+            watched_at: std::time::Instant::now(),
+            previews: Default::default(),
+            pictures: HashMap::new(),
+            markdown: Default::default(),
             remote: remote::Remote::default(),
             browser: browser::Browser::default(),
             updates: Default::default(),
             next: None,
-            terminals: HashMap::new(),
             chat_panes: HashMap::new(),
             history: terminal_session::History::default(),
             session_start: None,
-            agents: installed(),
-            selected_agent: None,
+            agents: offered(&installed_agents, &agent_preferences),
+            installed_agents,
+            agent_preferences,
             form: None,
+            prompt: None,
+            listings: HashMap::new(),
+            listings_job: None,
+            listings_stale: true,
+            collapsed,
+            filter: String::new(),
+            card_order: vec![],
+            palette: None,
             creation: None,
+            provision: None,
             error: None,
         };
         if let Ok((p, w)) = app.store.selected_workspace() {
@@ -217,7 +380,7 @@ impl Desktop {
         } else {
             app.refresh(None);
         }
-        app
+        Ok(app)
     }
 
     fn refresh(&mut self, preferred: Option<&Path>) {
@@ -235,6 +398,7 @@ impl Desktop {
             .or_else(|| projects.first())
             .cloned();
         self.projects = projects;
+        self.listings_stale = true;
         self.select_project(project, self.workspace.clone());
     }
 
@@ -247,9 +411,6 @@ impl Desktop {
         self.workspace = None;
         self.error = None;
         let Some(project) = &self.project else { return };
-        if project.kind == ProjectKind::Folder && self.pane == Pane::Changes {
-            self.pane = Pane::Files;
-        }
         match self.store.partition_workspaces(project) {
             Ok((active, archived)) => (self.workspaces, self.archived) = (active, archived),
             Err(e) => {
@@ -284,7 +445,189 @@ impl Desktop {
                 None
             }
         };
+        // Opening a workspace is seeing its result: the unread mark goes.
+        if self.metadata.get(&path).is_some_and(|m| m.unread)
+            && let Some(project) = &self.project
+            && let Some(workspace) = self.workspaces.iter().find(|w| w.path == path)
+        {
+            let patch = ruca_workspace::workspace_meta::Patch {
+                unread: Some(false),
+                ..Default::default()
+            };
+            match self.store.workspace_metadata(project, workspace, patch) {
+                Ok(seen) => drop(self.metadata.insert(path.clone(), seen)),
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        if self.explorer.is_some() {
+            // The next run opens on the workspace opened last.
+            let selected = match (
+                &self.project,
+                self.workspaces.iter().find(|w| w.path == path),
+            ) {
+                (Some(project), Some(workspace)) => self.store.select_workspace(project, workspace),
+                _ => Ok(()),
+            };
+            if let Err(e) = selected.and_then(|()| self.restore_sessions(&path)) {
+                self.error = Some(e.to_string());
+            }
+            // A visit that is not a step back or forward drops what lay ahead.
+            if let Some(project) = &self.project {
+                let visit = (project.clone(), path.clone());
+                // Compared by path: the project may have been renamed since.
+                if self.visited.get(self.visited_at).map(|(_, p)| p) != Some(&visit.1) {
+                    self.visited.truncate(self.visited_at + 1);
+                    self.visited.push(visit);
+                    self.visited_at = self.visited.len() - 1;
+                }
+            }
+        }
         self.workspace = Some(path);
+    }
+
+    /// Builds the workspace's tab strip the first time it is opened: the strip of the last run
+    /// without what is gone since, then sessions started elsewhere, then any missing tool.
+    fn restore_sessions(&mut self, workspace: &Path) -> io::Result<()> {
+        use state::SavedTab;
+        if let Some(tabs) = self.benches.get(workspace) {
+            // The explorer is new on every visit: the files of the tabs open in it again.
+            // One that is gone loses its tab when the strip settles.
+            for tab in &tabs.list {
+                if let (Tab::File(path), Some(explorer)) = (tab, &mut self.explorer) {
+                    let _ = explorer.preview(path.clone());
+                }
+            }
+            return Ok(());
+        }
+        let mut running = running_in(self.sessions.list()?, &workspace.canonicalize()?);
+        let saved = workspace
+            .to_str()
+            .and_then(|key| self.saved.workspaces.get(key))
+            .cloned();
+        let first_visit = saved.is_none();
+        let saved = saved.unwrap_or_default();
+        let mut list = Vec::new();
+        let mut front = 0;
+        let mut side = None;
+        for (index, tab) in saved.tabs.into_iter().enumerate() {
+            if index == saved.front {
+                front = list.len();
+            }
+            let before = list.len();
+            match tab {
+                SavedTab::Terminal(shape) => {
+                    let split = shape.filter_map(&mut |id| {
+                        let at = running.iter().position(|r| *r == id)?;
+                        running.remove(at);
+                        Terminal::attach(self.sessions.open(id).ok()?).ok()
+                    });
+                    list.extend(split.map(Tab::Terminal));
+                }
+                SavedTab::File(path) => {
+                    // A file that is gone or no longer opens simply has no tab.
+                    if let Some(explorer) = &mut self.explorer
+                        && explorer.preview(PathBuf::from(&path)).is_ok()
+                    {
+                        list.push(Tab::File(path.into()));
+                    }
+                }
+                SavedTab::Image(path) => list.push(Tab::Image(path.into())),
+                SavedTab::NewSession => list.push(Tab::NewSession),
+                SavedTab::Chat => list.push(Tab::Chat),
+                SavedTab::Browser => list.push(Tab::Browser),
+                SavedTab::Changes => list.push(Tab::Changes),
+                SavedTab::Issues => list.push(Tab::Issues),
+                SavedTab::Board => list.push(Tab::Board),
+                SavedTab::Settings => list.push(Tab::Settings),
+            }
+            // Only a tab that came back can be the one beside the front.
+            if Some(index) == saved.side && list.len() > before {
+                side = Some(before);
+            }
+        }
+        for id in running {
+            list.push(Tab::Terminal(split::Split::Leaf(Terminal::attach(
+                self.sessions.open(id)?,
+            )?)));
+        }
+        // A workspace seen for the first time opens with the page that starts a session and
+        // its tools; after that the strip is whatever the user left.
+        if first_visit {
+            if list.is_empty() {
+                list.push(Tab::NewSession);
+            }
+            list.extend([Tab::Chat, Tab::Browser]);
+            if self.is_git() {
+                list.push(Tab::Changes);
+            }
+        }
+        let front = front.min(list.len().saturating_sub(1));
+        let mut strip = tabs::Tabs::new(list, front);
+        // A tab that did not come back leaves the side empty; `beside` checks the rest.
+        strip.side = side;
+        self.benches.insert(workspace.to_owned(), strip);
+        Ok(())
+    }
+
+    /// The window state worth keeping: sidebars and the tab strip of every workspace opened.
+    fn snapshot(&self, ctx: &egui::Context) -> state::Saved {
+        use state::{SavedTab, SavedTabs};
+        let width = |panel: &str| {
+            egui::containers::panel::PanelState::load(ctx, egui::Id::new(panel))
+                .map(|state| state.rect.width())
+        };
+        // Workspaces not opened in this run keep the strip they had.
+        let mut workspaces = self.saved.workspaces.clone();
+        for (path, tabs) in &self.benches {
+            let Some(key) = path.to_str() else { continue };
+            let mut saved = SavedTabs::default();
+            for (index, tab) in tabs.list.iter().enumerate() {
+                if index == tabs.front {
+                    saved.front = saved.tabs.len();
+                }
+                if tabs.beside() == Some(index) {
+                    saved.side = Some(saved.tabs.len());
+                }
+                saved.tabs.extend(match tab {
+                    Tab::Terminal(split) => Some(SavedTab::Terminal(split.map(&Terminal::id))),
+                    Tab::NewSession => Some(SavedTab::NewSession),
+                    Tab::Chat => Some(SavedTab::Chat),
+                    Tab::Browser => Some(SavedTab::Browser),
+                    Tab::Changes => Some(SavedTab::Changes),
+                    Tab::Issues => Some(SavedTab::Issues),
+                    Tab::Board => Some(SavedTab::Board),
+                    Tab::Settings => Some(SavedTab::Settings),
+                    Tab::File(path) => path.to_str().map(|p| SavedTab::File(p.to_owned())),
+                    Tab::Image(path) => path.to_str().map(|p| SavedTab::Image(p.to_owned())),
+                });
+            }
+            workspaces.insert(key.to_owned(), saved);
+        }
+        state::Saved {
+            sidebar_hidden: !self.sidebar_open,
+            right_sidebar_hidden: !self.right_sidebar_open,
+            source_control: self.activity == right_sidebar::Activity::SourceControl,
+            sidebar_width: width("project-navigation").or(self.saved.sidebar_width),
+            right_sidebar_width: width("right-sidebar").or(self.saved.right_sidebar_width),
+            zoom: Some(ctx.zoom_factor()),
+            collapsed: self
+                .collapsed
+                .iter()
+                .filter_map(|path| path.to_str().map(str::to_owned))
+                .collect(),
+            settings: self.settings.clone(),
+            workspaces,
+        }
+    }
+
+    /// Writes the window state to the profile when it changed.
+    fn save_state(&mut self, ctx: &egui::Context) {
+        let now = self.snapshot(ctx);
+        if now != self.saved {
+            // Best effort: the window works the same without a remembered layout.
+            let _ = now.store(self.store.profile_dir());
+            self.saved = now;
+        }
     }
 
     fn add_project(&mut self, path: &Path) {
@@ -297,281 +640,403 @@ impl Desktop {
         }
     }
 
-    fn start_creation(&mut self, ctx: &egui::Context, branch: String, path: Option<PathBuf>) {
+    /// Clones `url` under `parent`, or creates an empty repository at `parent` without one.
+    fn start_provision(&mut self, ctx: &egui::Context, parent: String, url: String) {
+        let store = self.store.clone();
+        self.provision = Some(job::Job::start(ctx, move || {
+            let (target, source) = match clone_name(&url) {
+                Some(name) if parent.is_empty() => {
+                    let parent = store.default_create_parent()?;
+                    std::fs::create_dir_all(&parent)?;
+                    (parent.join(name), Some(url.trim()))
+                }
+                Some(name) => (Path::new(&parent).join(name), Some(url.trim())),
+                None if url.trim().is_empty() => (PathBuf::from(&parent), None),
+                None => return Err(io::Error::other("The URL does not name a repository.")),
+            };
+            store.provision(&target, ProjectKind::Git, source)
+        }));
+        self.error = None;
+        self.form = None;
+    }
+
+    fn finish_provision(&mut self) {
+        let Some(result) = self.provision.as_ref().and_then(|job| job.poll()) else {
+            return;
+        };
+        self.provision = None;
+        match result {
+            // Opened the way an added folder is, once unsaved edits allow it.
+            Ok(project) => self.next = Some(Navigation::AddProject(project.path)),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn start_creation(
+        &mut self,
+        ctx: &egui::Context,
+        branch: String,
+        path: Option<PathBuf>,
+        base: Option<String>,
+        argv: Vec<std::ffi::OsString>,
+        title: Option<String>,
+    ) {
         let Some(project) = self.project.clone() else {
             return;
         };
-        let (tx, result) = mpsc::channel();
+        let store = self.store.clone();
+        let target = project.clone();
         self.creation = Some(Creation {
-            project: project.clone(),
-            result,
+            project,
+            argv,
+            title,
+            result: job::Job::start(ctx, move || {
+                store.create_worktree_with(&target, &branch, path.as_deref(), base.as_deref(), None)
+            }),
         });
         self.error = None;
         self.form = None;
-        let ctx = ctx.clone();
-        let store = self.store.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(store.create_worktree(&project, &branch, path.as_deref()));
-            ctx.request_repaint();
-        });
     }
 
-    fn finish_creation(&mut self) {
+    fn finish_creation(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.creation else { return };
-        match job.result.try_recv() {
-            Ok(Ok(workspace)) => {
+        let Some(result) = job.result.poll() else {
+            return;
+        };
+        match result {
+            Ok(workspace) => {
                 if self.project.as_ref() == Some(&job.project) {
                     match self.store.workspaces(&job.project, false) {
                         Ok(list) => {
                             self.workspaces = list;
                             if !self.has_edits() && self.next.is_none() {
-                                self.select_workspace(workspace.path);
+                                // A new worktree opens on its first terminal.
+                                let (argv, title) = (job.argv.clone(), job.title.clone());
+                                self.select_workspace(workspace.path.clone());
+                                self.start_session(ctx, workspace.path, argv, None);
+                                if let Some(launch) = &mut self.session_start {
+                                    launch.title = title;
+                                }
                             }
                         }
                         Err(e) => self.error = Some(e.to_string()),
                     }
                 }
             }
-            Ok(Err(e)) => self.error = Some(e.to_string()),
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.error = Some("Worktree creation stopped unexpectedly.".into())
-            }
-            Err(mpsc::TryRecvError::Empty) => return,
+            Err(e) => self.error = Some(e.to_string()),
         }
         self.creation = None;
     }
 
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        if self.appearance.is_none() {
-            match self.store.appearance() {
-                Ok(data) => {
-                    configure_colors(ui.ctx(), data.selected_theme());
-                    self.appearance = Some(data);
-                }
-                Err(e) => {
-                    self.error = Some(e.to_string());
-                    self.appearance = Some(Default::default());
-                }
+    /// Reads the theme selection once, and again after a pack is installed.
+    fn load_appearance(&mut self, ctx: &egui::Context) {
+        if self.appearance.is_some() {
+            return;
+        }
+        match self.store.appearance() {
+            Ok(data) => {
+                theme::apply(ctx, data.selected_theme());
+                self.appearance = Some(data);
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                self.appearance = Some(Default::default());
             }
         }
-        ui.menu_button("Appearance", |ui| {
-            let mut selection = None;
-            if ui.button("System default").clicked() {
-                selection = Some(None);
+    }
+
+    /// A terminal tab of this window shows a session of the workspace that still runs.
+    fn has_sessions(&self, workspace: &Path) -> bool {
+        let tabs = self.benches.get(workspace).into_iter();
+        tabs.flat_map(|tabs| tabs.terminals())
+            .flat_map(|split| split.leaves())
+            .any(|terminal| !terminal.ended)
+    }
+
+    /// Whether a terminal of the workspace is at work, and whether one holds output that
+    /// nobody has looked at.
+    fn session_marks(&self, workspace: &Path) -> (bool, bool) {
+        let terminals = || {
+            let tabs = self.benches.get(workspace).into_iter();
+            tabs.flat_map(|tabs| tabs.terminals())
+                .flat_map(|split| split.leaves())
+        };
+        (
+            terminals().any(|terminal| terminal.working),
+            terminals().any(|terminal| terminal.unseen),
+        )
+    }
+
+    /// Looks at every terminal about once a second, shown or not, so that tabs and cards can
+    /// say which are at work and which finished out of sight.
+    fn poll_sessions(&mut self, ctx: &egui::Context) {
+        let second = std::time::Duration::from_secs(1);
+        let wait = second.saturating_sub(self.polled_at.elapsed());
+        if !wait.is_zero() {
+            if self.sessions_live {
+                ctx.request_repaint_after(wait);
             }
-            for (pack, data) in &self.appearance.as_ref().unwrap().packs {
-                for (id, theme) in &data.themes {
-                    let key = format!("{pack}/{id}");
-                    let selected =
-                        self.appearance.as_ref().unwrap().selected.as_ref() == Some(&key);
-                    if ui.selectable_label(selected, &theme.title).clicked() {
-                        selection = Some(Some(key));
-                    }
-                }
-            }
-            if let Some(choice) = selection {
-                match self.store.select_theme(choice.as_deref()) {
-                    Ok(data) => {
-                        configure_colors(ui.ctx(), data.selected_theme());
-                        self.appearance = Some(data);
-                    }
-                    Err(e) => self.error = Some(e.to_string()),
-                }
-                ui.close();
-            }
-            if ui.button("Install theme pack…").clicked() {
-                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                    match self.store.install_theme_pack(&dir) {
-                        Ok(_) => self.appearance = None,
-                        Err(e) => self.error = Some(e.to_string()),
-                    }
-                }
-                ui.close();
-            }
-        });
-        self.updates.button(ui);
-        if ui.button("Remote runtime…").clicked() {
-            self.remote.open(&self.store);
+            return;
         }
-        ui.separator();
-        ui.heading("Projects");
-        ui.horizontal(|ui| {
-            if ui.button("Add project").clicked() {
-                self.error = None;
-                self.form = Some(Form::Project {
-                    path: String::new(),
-                });
-            }
-            if ui.button("Refresh").clicked() {
-                self.next = Some(Navigation::Refresh);
-            }
-        });
-        ui.add_space(4.0);
-        let mut selected = None;
-        for project in &self.projects {
-            if ui
-                .selectable_label(self.project.as_ref() == Some(project), &project.name)
-                .on_hover_text(project.path.display().to_string())
-                .clicked()
-            {
-                selected = Some(project.clone());
+        self.polled_at = std::time::Instant::now();
+        let (mut live, mut finished) = (false, false);
+        for tab in self.benches.values_mut().flat_map(|tabs| &mut tabs.list) {
+            let Tab::Terminal(split) = tab else { continue };
+            for terminal in split.leaves_mut() {
+                finished |= terminal.poll();
+                live |= !terminal.ended;
             }
         }
-        if let Some(project) = selected {
-            self.next = Some(Navigation::Project(project));
+        self.sessions_live = live;
+        if live {
+            ctx.request_repaint_after(second);
         }
-        let Some(project) = &self.project else { return };
-        ui.add_space(12.0);
-        ui.separator();
-        ui.heading("Workspaces");
-        if project.kind == ProjectKind::Git {
-            if self.creation.is_some() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Creating worktree…");
-                });
-            } else if ui.button("New worktree").clicked() {
-                self.error = None;
-                self.form = Some(Form::Worktree {
-                    branch: String::new(),
-                    path: String::new(),
-                });
-            }
+        // A program that finished while the window was in the background asks for a look.
+        if finished && !ctx.input(|i| i.focused) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
         }
-        let mut path = None;
-        let mut archive_change = None;
-        for w in &self.workspaces {
-            let meta = self.metadata.get(&w.path);
-            let name = meta
-                .and_then(|m| m.name.as_deref())
-                .or(w.branch.as_deref())
-                .unwrap_or_else(|| {
-                    w.path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("Workspace")
-                });
-            let mut title = RichText::new(name);
-            if meta.is_some_and(|m| m.unread || m.pinned) {
-                title = title.strong();
-            }
-            let row = ui
-                .selectable_label(self.workspace.as_ref() == Some(&w.path), title)
-                .on_hover_ui(|ui| {
-                    ui.label(w.path.display().to_string());
-                    if let Some(m) = meta {
-                        if m.pinned {
-                            ui.label("Pinned");
-                        }
-                        if let Some(status) = &m.status {
-                            ui.label(status);
-                        }
-                        if !m.comment.is_empty() {
-                            ui.label(&m.comment);
-                        }
-                    }
-                });
-            if row.clicked() {
-                path = Some(w.path.clone());
-            }
-            if !w.is_main || project.kind == ProjectKind::Folder {
-                row.context_menu(|ui| {
-                    if ui.button("Archive worktree").clicked() {
-                        archive_change = Some((w.path.clone(), true));
-                        ui.close();
-                    }
-                });
-            }
-        }
-        if !self.archived.is_empty() {
-            ui.menu_button("Restore archived worktree", |ui| {
-                for w in &self.archived {
-                    if ui.button(w.path.display().to_string()).clicked() {
-                        archive_change = Some((w.path.clone(), false));
-                        ui.close();
-                    }
-                }
-            });
-        }
-        if let Some((target, archived)) = archive_change {
-            match self.store.set_archived(project, &target, archived) {
-                Ok(_) => self.next = Some(Navigation::Refresh),
-                Err(e) => self.error = Some(e.to_string()),
-            }
-        }
-        if let Some(path) = path {
-            self.next = Some(Navigation::Workspace(path));
-        }
+    }
+
+    /// The tab in front in the open workspace.
+    fn front_tab(&self) -> Option<&Tab> {
+        self.benches.get(self.workspace.as_ref()?)?.front()
+    }
+
+    fn is_git(&self) -> bool {
+        self.project
+            .as_ref()
+            .is_some_and(|p| p.kind == ProjectKind::Git)
     }
 
     fn dialog(&mut self, ctx: &egui::Context) {
         let Some(form) = &mut self.form else { return };
         let mut add = None;
+        let mut provision = None;
         let mut create = None;
-        let modal = egui::Modal::new("project_dialog".into()).show(ctx, |ui| {
-            ui.set_min_width(350.0);
-            let (submittable, submitted_field) = match form {
-                Form::Project { path } => {
-                    ui.heading("Add project");
-                    let label = ui.label("Project directory");
-                    let field = ui
-                        .add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY))
-                        .labelled_by(label.id);
-                    if ui.memory(|m| m.focused().is_none()) {
-                        field.request_focus();
-                    }
-                    if ui.button("Choose folder…").clicked() {
-                        add = rfd::FileDialog::new().pick_folder();
-                    }
-                    (!path.is_empty(), field.lost_focus())
-                }
-                Form::Worktree { branch, path } => {
-                    ui.heading("New worktree");
-                    let label = ui.label("New branch");
-                    let field = ui.text_edit_singleline(branch).labelled_by(label.id);
-                    if ui.memory(|m| m.focused().is_none()) {
-                        field.request_focus();
-                    }
-                    let label = ui.label("Destination directory (optional)");
-                    let destination = ui
-                        .add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY))
-                        .labelled_by(label.id);
-                    (
-                        !branch.is_empty(),
-                        field.lost_focus() || destination.lost_focus(),
-                    )
-                }
-            };
-            if let Some(error) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-            ui.horizontal(|ui| {
-                let label = if matches!(form, Form::Project { .. }) {
-                    "Add project"
-                } else {
-                    "Create worktree"
-                };
-                let submit = ui.add_enabled(submittable, egui::Button::new(label));
-                if submit.clicked()
-                    || (submittable
-                        && submitted_field
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                {
-                    match form {
-                        Form::Project { path } => add = Some(PathBuf::from(path.as_str())),
-                        Form::Worktree { branch, path } => {
-                            create = Some((
-                                branch.clone(),
-                                (!path.is_empty()).then(|| PathBuf::from(path.as_str())),
-                            ))
+        let field_label = |ui: &mut egui::Ui, text: &str| {
+            ui.add(egui::Label::new(egui::RichText::new(text).size(13.0)).selectable(false))
+        };
+        let modal = egui::Modal::new("project_dialog".into())
+            .frame(controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let (submittable, submitted_field) = match form {
+                    Form::Project { path, url } => {
+                        ui.heading("Add project");
+                        ui.add_space(4.0);
+                        let cloning = !url.trim().is_empty();
+                        let label = field_label(
+                            ui,
+                            if cloning {
+                                "Clone into (optional)"
+                            } else {
+                                "Project directory"
+                            },
+                        );
+                        let field = ui
+                            .add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY))
+                            .labelled_by(label.id);
+                        if ui.memory(|m| m.focused().is_none()) {
+                            field.request_focus();
                         }
+                        if ui.button("Choose folder…").clicked()
+                            && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                        {
+                            if cloning {
+                                *path = folder.display().to_string();
+                            } else {
+                                add = Some(folder);
+                            }
+                        }
+                        ui.add_space(4.0);
+                        let label = field_label(ui, "Or clone a Git repository");
+                        let source = ui
+                            .add(
+                                egui::TextEdit::singleline(url)
+                                    .hint_text("https://… or git@host:owner/name.git")
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .labelled_by(label.id);
+                        (
+                            !path.is_empty() || clone_name(url).is_some(),
+                            field.lost_focus() || source.lost_focus(),
+                        )
                     }
+                    Form::Worktree {
+                        branch,
+                        path,
+                        agent,
+                        base,
+                        prompt,
+                        setup,
+                    } => {
+                        ui.heading("New worktree");
+                        ui.add_space(4.0);
+                        let label = field_label(ui, "New branch");
+                        let field = ui
+                            .add(egui::TextEdit::singleline(branch).desired_width(f32::INFINITY))
+                            .labelled_by(label.id);
+                        if ui.memory(|m| m.focused().is_none()) {
+                            field.request_focus();
+                        }
+                        ui.add_space(4.0);
+                        let label = field_label(ui, "Destination directory (optional)");
+                        let destination = ui
+                            .add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY))
+                            .labelled_by(label.id);
+                        ui.add_space(4.0);
+                        let label = field_label(ui, "First terminal");
+                        egui::ComboBox::from_id_salt("first-terminal")
+                            .selected_text(agent.unwrap_or("Shell"))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(agent, None, "Shell");
+                                for installed in &self.agents {
+                                    ui.selectable_value(agent, Some(installed.id), installed.id);
+                                }
+                            })
+                            .response
+                            .labelled_by(label.id);
+                        // Only an agent that takes its prompt as an argument can be given one.
+                        let prompted = self
+                            .agents
+                            .iter()
+                            .any(|a| Some(a.id) == *agent && a.accepts_prompt_argument);
+                        if prompted {
+                            ui.add_space(4.0);
+                            let label = field_label(ui, "First prompt (optional)");
+                            ui.add(
+                                egui::TextEdit::multiline(prompt)
+                                    .desired_rows(3)
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .labelled_by(label.id);
+                        }
+                        ui.add_space(4.0);
+                        let label = field_label(ui, "Start from (optional)");
+                        let start = ui
+                            .add(
+                                egui::TextEdit::singleline(base)
+                                    .hint_text("the project's base branch")
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .labelled_by(label.id);
+                        if let Some((script, run)) = setup {
+                            ui.add_space(4.0);
+                            ui.checkbox(run, "Run the project's setup script first");
+                            // Shown whole: it runs with the user's rights.
+                            egui::ScrollArea::vertical()
+                                .id_salt("setup-script")
+                                .max_height(96.0)
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(script.as_str())
+                                                .font(theme::mono(12.0))
+                                                .weak(),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                        }
+                        (
+                            !branch.is_empty(),
+                            field.lost_focus() || destination.lost_focus() || start.lost_focus(),
+                        )
+                    }
+                };
+                if let Some(error) = &self.error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
                 }
-                if ui.button("Cancel").clicked() {
-                    ui.close();
-                }
+                ui.add_space(8.0);
+                // The affirmative action sits at the trailing edge; the way out stays quiet.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 28.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        let label = match form {
+                            Form::Project { url, .. } if !url.trim().is_empty() => "Clone",
+                            // A directory that does not exist yet becomes a new repository.
+                            Form::Project { path, .. }
+                                if !path.is_empty() && !Path::new(path.as_str()).exists() =>
+                            {
+                                "Create repository"
+                            }
+                            Form::Project { .. } => "Add project",
+                            Form::Worktree { .. } => "Create worktree",
+                        };
+                        let submit = controls::primary_button(ui, submittable, label);
+                        if submit.clicked()
+                            || (submittable
+                                && submitted_field
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        {
+                            match form {
+                                Form::Project { path, url } => {
+                                    if label == "Add project" {
+                                        add = Some(PathBuf::from(path.as_str()));
+                                    } else {
+                                        provision = Some((path.clone(), url.clone()));
+                                    }
+                                }
+                                Form::Worktree {
+                                    branch,
+                                    path,
+                                    agent,
+                                    base,
+                                    prompt,
+                                    setup,
+                                } => {
+                                    // The first terminal's command, refused here while the
+                                    // dialog can still say why.
+                                    let argv =
+                                        match self.agents.iter().find(|a| Some(a.id) == *agent) {
+                                            Some(agent) => agent.argv(Some(prompt.as_str())),
+                                            None => Ok(vec![]),
+                                        };
+                                    match argv {
+                                        Ok(argv) => {
+                                            // The choice is kept for the project's next worktree.
+                                            let run = setup.as_ref().is_some_and(|(_, run)| *run);
+                                            let key = self.project.as_ref();
+                                            let key = key.and_then(|p| p.path.to_str());
+                                            if let (Some(key), Some((script, _))) = (key, &setup) {
+                                                let kept = &mut self.settings.setup_scripts;
+                                                kept.remove(key);
+                                                if run {
+                                                    kept.insert(key.to_owned(), script.clone());
+                                                }
+                                            }
+                                            let (argv, title) = match setup {
+                                                Some((script, true)) => (
+                                                    after_setup(script, argv),
+                                                    Some(agent.unwrap_or("Shell").to_owned()),
+                                                ),
+                                                _ => (argv, None),
+                                            };
+                                            create = Some((
+                                                branch.clone(),
+                                                (!path.is_empty())
+                                                    .then(|| PathBuf::from(path.as_str())),
+                                                (!base.trim().is_empty())
+                                                    .then(|| base.trim().to_owned()),
+                                                argv,
+                                                title,
+                                            ))
+                                        }
+                                        Err(e) => self.error = Some(e.to_string()),
+                                    }
+                                }
+                            }
+                        }
+                        if controls::ghost_button(ui, true, "Cancel").clicked() {
+                            ui.close();
+                        }
+                    },
+                );
             });
-        });
         if modal.should_close() {
             self.form = None;
             self.error = None;
@@ -580,299 +1045,106 @@ impl Desktop {
             self.form = None;
             self.next = Some(Navigation::AddProject(path));
         }
-        if let Some((branch, path)) = create {
-            self.start_creation(ctx, branch, path);
+        if let Some((parent, url)) = provision {
+            self.start_provision(ctx, parent, url);
+        }
+        if let Some((branch, path, base, argv, title)) = create {
+            self.start_creation(ctx, branch, path, base, argv, title);
         }
     }
 
-    fn files(&mut self, ui: &mut egui::Ui) {
-        let Some(explorer) = &mut self.explorer else {
+    /// Follows what other programs, an agent in a terminal first of all, change in the open
+    /// workspace: the tree, the documents without edits and the source control panel.
+    fn follow_disk(&mut self, ctx: &egui::Context) {
+        if !self.follows_disk {
             return;
-        };
-        let mut directory = None;
-        let mut file = None;
-        egui::SidePanel::left("directory")
-            .resizable(true)
-            .default_width(210.0)
-            .show_inside(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if let Some(parent) = explorer.directory.parent()
-                        && ui.button("Up").clicked()
-                    {
-                        directory = Some(parent.to_owned());
-                    }
-                    ui.label(
-                        RichText::new(if explorer.directory.as_os_str().is_empty() {
-                            ".".into()
-                        } else {
-                            explorer.directory.display().to_string()
-                        })
-                        .monospace(),
-                    );
-                });
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt("entries")
-                    .show(ui, |ui| {
-                        if explorer.entries.is_empty() {
-                            ui.weak("Empty directory");
-                        }
-                        for entry in &explorer.entries {
-                            let name = entry.name.to_string_lossy();
-                            let label = if entry.is_dir {
-                                format!("{name}/")
-                            } else {
-                                name.into_owned()
-                            };
-                            let path = explorer.directory.join(&entry.name);
-                            let selected = explorer
-                                .documents
-                                .get(explorer.active)
-                                .is_some_and(|doc| doc.path == path);
-                            if ui
-                                .add_enabled(
-                                    entry.can_open,
-                                    egui::Button::selectable(selected, label),
-                                )
-                                .clicked()
-                            {
-                                if entry.is_dir {
-                                    directory = Some(path);
-                                } else {
-                                    file = Some(path);
-                                }
-                            }
-                        }
-                        if explorer.truncated {
-                            ui.weak("Showing the first 512 entries.");
-                        }
-                    });
-            });
-        if let Some(path) = directory {
-            self.next = Some(Navigation::Directory(path));
         }
-        if let Some(path) = file {
-            self.next = Some(Navigation::File(path));
-        }
-        let mut save = false;
-        egui::CentralPanel::default().show_inside(ui, |ui| {
-            egui::ScrollArea::horizontal()
-                .id_salt("open-files")
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for (i, d) in explorer.documents.iter().enumerate() {
-                            let name = d
-                                .path
-                                .file_name()
-                                .unwrap_or(d.path.as_os_str())
-                                .to_string_lossy();
-                            let label = if d.dirty() {
-                                format!("{name} *")
-                            } else {
-                                name.into_owned()
-                            };
-                            if ui
-                                .selectable_label(explorer.active == i, label)
-                                .on_hover_text(d.path.display().to_string())
-                                .clicked()
-                            {
-                                explorer.active = i;
-                            }
-                        }
-                    });
-                });
-            if let Some(doc) = explorer.documents.get_mut(explorer.active) {
-                let title = ui
-                    .horizontal_wrapped(|ui| {
-                        let name = ui.monospace(doc.path.display().to_string());
-                        if doc.dirty() {
-                            ui.weak("Unsaved");
-                        }
-                        save = ui
-                            .add_enabled(doc.dirty(), egui::Button::new("Save"))
-                            .clicked();
-                        if ui.small_button("Close tab").clicked() {
-                            self.next = Some(Navigation::CloseTab);
-                        }
-                        if ui.small_button("Reload").clicked() {
-                            self.next = Some(Navigation::Reload);
-                        }
-                        name.id
-                    })
-                    .inner;
-                ui.separator();
-                egui::ScrollArea::both()
-                    .id_salt((&self.workspace, &doc.path))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut doc.text)
-                                .id_salt((&self.workspace, &doc.path))
-                                .code_editor()
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(16),
-                        )
-                        .labelled_by(title);
-                    });
-                save |= ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
-            } else {
-                ui.weak("Select a file to edit.");
-            }
-        });
-        if save {
-            self.save_file();
-        }
-    }
-
-    fn contents(&mut self, ui: &mut egui::Ui) {
-        let Some(path) = self.workspace.clone() else {
-            if self.project.is_none() {
-                ui.label("Add a project to open a workspace.");
-            }
-            return;
-        };
-        ui.label(RichText::new(path.display().to_string()).monospace());
-        ui.horizontal(|ui| {
-            let files = if self.has_edits() { "Files *" } else { "Files" };
-            ui.selectable_value(&mut self.pane, Pane::Files, files);
-            if self
-                .project
+        if self.watched != self.workspace {
+            // Asked once per workspace: one that cannot be watched is refreshed by hand.
+            self.watched.clone_from(&self.workspace);
+            self.watch = self
+                .workspace
                 .as_ref()
-                .is_some_and(|p| p.kind == ProjectKind::Git)
-            {
-                ui.selectable_value(&mut self.pane, Pane::Changes, "Changes");
+                .and_then(|root| watch::Watch::start(ctx, root).ok());
+        }
+        let Some(watch) = &self.watch else { return };
+        // At most once a second, however many files change.
+        let wait = std::time::Duration::from_secs(1).saturating_sub(self.watched_at.elapsed());
+        if !wait.is_zero() {
+            if watch.pending() {
+                ctx.request_repaint_after(wait);
             }
-            ui.selectable_value(&mut self.pane, Pane::Terminal, "Terminal");
-            ui.selectable_value(&mut self.pane, Pane::Chat, "Chat");
-            ui.selectable_value(&mut self.pane, Pane::Browser, "Browser");
-        });
-        ui.separator();
-        match self.pane {
-            Pane::Chat => self
-                .chat_panes
-                .entry(path.clone())
-                .or_default()
-                .show(ui, &path),
-            Pane::Files => self.files(ui),
-            Pane::Browser => self.browser.show(ui),
-            Pane::Changes => self.review.show(ui, &path),
-            Pane::Terminal => {
-                if let Some((_, pending)) = &self.session_start {
-                    match pending.try_recv() {
-                        Ok(result) => {
-                            let (started, _) = self.session_start.take().unwrap();
-                            match result {
-                                Ok(terminal) => {
-                                    self.terminals.insert(started, terminal);
-                                    self.error = None;
-                                    self.history.refresh();
-                                }
-                                Err(e) => self.error = Some(e.to_string()),
-                            }
-                        }
-                        Err(mpsc::TryRecvError::Disconnected) => {
-                            self.session_start = None;
-                            self.error = Some("Session launcher ended unexpectedly".into());
-                        }
-                        Err(mpsc::TryRecvError::Empty) => {}
-                    }
-                }
-                if let Some(terminal) = self.terminals.get_mut(&path) {
-                    let (detach, stop) = ui
-                        .horizontal(|ui| {
-                            (
-                                ui.button("Detach").clicked(),
-                                ui.button("Stop session").clicked(),
-                            )
-                        })
-                        .inner;
-                    if stop && let Err(e) = terminal.stop() {
-                        self.error = Some(e.to_string());
-                    }
-                    if detach || stop {
-                        self.terminals.remove(&path);
-                        self.history.refresh();
-                    } else {
-                        terminal.show(ui);
-                    }
-                } else {
-                    if self.session_start.is_some() {
-                        ui.label("Starting session…");
-                    } else {
-                        self.terminal_launcher(ui, path.clone());
-                    }
-                    match self.history.show(ui, &path) {
-                        Ok(Some(terminal)) => {
-                            self.terminals.insert(path, terminal);
-                            self.error = None;
-                        }
-                        Ok(None) => {}
-                        Err(e) => self.error = Some(e.to_string()),
-                    }
-                }
+        } else if watch.take() {
+            self.watched_at = std::time::Instant::now();
+            self.review.invalidate();
+            // A picture may be one of the files that changed: each is read again when shown.
+            for (uri, _) in self.pictures.drain() {
+                ctx.forget_image(&uri);
+            }
+            if let Some(explorer) = &mut self.explorer {
+                // A failed read shows when the tree is refreshed by hand.
+                let _ = explorer.refresh();
             }
         }
     }
 
-    fn terminal_launcher(&mut self, ui: &mut egui::Ui, path: PathBuf) {
-        ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_label("Program")
-                .selected_text(self.selected_agent.unwrap_or("Shell"))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.selected_agent, None, "Shell");
-                    for agent in &self.agents {
-                        ui.selectable_value(&mut self.selected_agent, Some(agent.id), agent.id)
-                            .on_hover_text(agent.executable.display().to_string());
-                    }
-                });
-            if ui.button("Start").clicked() {
-                let argv = self
-                    .agents
-                    .iter()
-                    .find(|a| Some(a.id) == self.selected_agent)
-                    .map(Agent::command)
-                    .unwrap_or_default();
-                let (tx, rx) = mpsc::channel();
-                self.session_start = Some((path.clone(), rx));
-                let ctx = ui.ctx().clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(Terminal::open(&path, &argv));
-                    ctx.request_repaint();
-                });
+    /// With the setting on, saves every edited file once the editor has been still for a
+    /// second. A file that cannot be saved keeps its edits and says why.
+    fn autosave(&mut self, ctx: &egui::Context) {
+        const STILL: std::time::Duration = std::time::Duration::from_secs(1);
+        let Some(edited) = self.edited_at.filter(|_| self.settings.autosave) else {
+            return;
+        };
+        if edited.elapsed() < STILL {
+            ctx.request_repaint_after(STILL - edited.elapsed());
+            return;
+        }
+        self.edited_at = None;
+        if let Some(explorer) = &mut self.explorer {
+            match explorer.save_all() {
+                Ok(()) => self.review.invalidate(),
+                Err(e) => self.error = Some(e.to_string()),
             }
-            if ui.button("Refresh programs").clicked() {
-                self.agents = installed();
-                if !self
-                    .agents
-                    .iter()
-                    .any(|a| Some(a.id) == self.selected_agent)
-                {
-                    self.selected_agent = None;
-                }
-            }
-        });
+        }
     }
 
     fn show(&mut self, ctx: &egui::Context) {
-        self.finish_creation();
-        egui::SidePanel::left("project-navigation")
-            .default_width(215.0)
-            .width_range(160.0..=380.0)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("workspace-list")
-                    .show(ui, |ui| self.sidebar(ui));
-            });
-        if let Some(error) = self.error.as_deref().filter(|_| self.form.is_none()) {
-            egui::TopBottomPanel::bottom("error").show(ctx, |ui| {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            });
+        self.autosave(ctx);
+        self.follow_disk(ctx);
+        self.poll_sessions(ctx);
+        self.finish_creation(ctx);
+        self.finish_provision();
+        self.load_appearance(ctx);
+        if std::mem::take(&mut self.zoom_pending)
+            && let Some(zoom) = self.saved.zoom
+        {
+            ctx.set_zoom_factor(zoom);
         }
-        egui::CentralPanel::default().show(ctx, |ui| self.contents(ui));
+        theme::set_terminal_font_size(ctx, self.settings.terminal_font_size);
+        // Outermost first: the status bar spans the window, the sidebars span the height above
+        // it, and the tab strip belongs to the workbench column between them.
+        self.status_bar(ctx);
+        if self.sidebar_open {
+            self.sidebar(ctx);
+        }
+        if self.right_sidebar_open && self.workspace.is_some() {
+            self.right_sidebar(ctx);
+        }
+        self.workbench(ctx);
         self.remote.show(ctx);
         self.updates.show(ctx);
         self.dialog(ctx);
+        self.prompt_dialog(ctx);
+        self.jump_palette(ctx);
+        self.quick_open(ctx);
         self.finish_navigation(ctx);
+        // At most once a second: a sidebar drag changes the state on every frame. A window
+        // about to close has no later frame to save in.
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        if closing || self.saved_at.elapsed() >= std::time::Duration::from_secs(1) {
+            self.saved_at = std::time::Instant::now();
+            self.save_state(ctx);
+        }
     }
 }
 
@@ -885,6 +1157,1739 @@ impl eframe::App for Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    /// A window over a folder project holding one file, driven by label like a user would.
+    fn window(root: &Path) -> io::Result<egui_kittest::Harness<'static, Desktop>> {
+        let folder = root.join("project");
+        std::fs::create_dir(&folder)?;
+        std::fs::write(folder.join("notes"), "local-only")?;
+        let store = Store::new(root.join("state"));
+        store.add(&folder)?;
+        let app = Desktop::new(store)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        Ok(harness)
+    }
+
+    /// Git runs off the UI thread: keeps drawing until the window shows `label`.
+    fn wait_for(harness: &mut egui_kittest::Harness<'_, Desktop>, label: &str) {
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if harness.query_by_label(label).is_some() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the window never showed {label:?}");
+    }
+
+    /// Runs Git in `repo` with an identity for commits and returns what it printed.
+    fn git(repo: &Path, args: &[&str]) -> io::Result<String> {
+        let out = std::process::Command::new("git")
+            .current_dir(repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .output()?;
+        assert!(out.status.success(), "git {args:?}");
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    #[test]
+    fn the_branch_menu_switches_and_creates_a_branch() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("readme"), "hi")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        git(&repo, &["branch", "feature"])?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+
+        wait_for(&mut harness, "Branch main");
+        harness.get_by_label("Branch main").click();
+        wait_for(&mut harness, "feature");
+        harness.get_by_label("feature").click();
+        wait_for(&mut harness, "Branch feature");
+        assert_eq!(git(&repo, &["branch", "--show-current"])?, "feature\n");
+        // The status bar reads the branch from the workspace.
+        let shown = harness.state().workspaces[0].branch.clone();
+        assert_eq!(shown.as_deref(), Some("feature"));
+
+        // A new branch starts at the checked-out commit and is switched to.
+        harness.get_by_label("Branch feature").click();
+        harness.run_steps(2);
+        harness
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .find(|node| node.rect().left() > 900.0)
+            .unwrap()
+            .click();
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("topic/new".into()));
+        harness.run_steps(2);
+        harness.get_by_label("Create").click();
+        wait_for(&mut harness, "Branch topic/new");
+        assert_eq!(git(&repo, &["branch", "--show-current"])?, "topic/new\n");
+        let head = git(&repo, &["rev-parse", "main"])?;
+        assert_eq!(git(&repo, &["rev-parse", "topic/new"])?, head);
+
+        // The history lists the commit, and choosing it shows what it changed.
+        let workspace = harness.state().workspace.clone().unwrap();
+        let tabs = harness.state_mut().benches.get_mut(&workspace).unwrap();
+        tabs.reveal(Tab::Changes);
+        harness.run_steps(2);
+        harness.get_by_label("History").click();
+        let row = format!("{} t init", &head[..8]);
+        wait_for(&mut harness, &row);
+        harness.get_by_label(&row).click();
+        wait_for(&mut harness, &head[..10]);
+        assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_stopped_merge_is_aborted_and_a_stopped_rebase_continued() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        let file = repo.join("file");
+        std::fs::write(&file, "base\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        // The window's own merge and rebase commit as the repository's user.
+        git(&repo, &["config", "user.name", "t"])?;
+        git(&repo, &["config", "user.email", "t@example.invalid"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "base"])?;
+        git(&repo, &["switch", "-q", "-c", "feature"])?;
+        std::fs::write(&file, "feature\n")?;
+        git(&repo, &["commit", "-q", "-am", "feature"])?;
+        git(&repo, &["switch", "-q", "main"])?;
+        std::fs::write(&file, "main\n")?;
+        git(&repo, &["commit", "-q", "-am", "main"])?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        let pick = |harness: &mut egui_kittest::Harness<'_, Desktop>, how: &str| {
+            wait_for(harness, "Branch main");
+            harness.get_by_label("Branch main").click();
+            wait_for(harness, "feature");
+            harness.get_by_label(how).click();
+            harness.run_steps(2);
+            harness.get_by_label("feature").click();
+        };
+
+        // Both branches changed the same line: the merge stops, and aborting puts main back.
+        pick(&mut harness, "Merge");
+        wait_for(&mut harness, "Abort merge");
+        assert!(std::fs::read_to_string(&file)?.contains("<<<<<<<"));
+        harness.get_by_label("Abort merge").click();
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if harness.query_by_label("Abort merge").is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(&file)?, "main\n");
+
+        // The rebase stops the same way and goes on once the file is settled and staged.
+        pick(&mut harness, "Rebase onto");
+        wait_for(&mut harness, "Continue rebase");
+        std::fs::write(&file, "both\n")?;
+        git(&repo, &["add", "file"])?;
+        harness.get_by_label("Continue rebase").click();
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if harness.query_by_label("Continue rebase").is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            git(&repo, &["log", "--format=%s"])?,
+            "main\nfeature\nbase\n"
+        );
+        assert_eq!(std::fs::read_to_string(&file)?, "both\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_note_is_written_on_a_line_of_the_diff() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::new(root.path().join("state"));
+        for name in ["repo", "other"] {
+            let repo = root.path().join(name);
+            std::fs::create_dir(&repo)?;
+            std::fs::write(repo.join("file"), "one\n")?;
+            git(&repo, &["init", "-q", "-b", "main"])?;
+            git(&repo, &["add", "."])?;
+            git(&repo, &["commit", "-q", "-m", "init"])?;
+            std::fs::write(repo.join("file"), "two\n")?;
+            store.add(&repo)?;
+        }
+        let mut app = Desktop::new(store)?;
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        wait_for(&mut harness, "file");
+        harness.get_by_label("file").click();
+        let mut patch = None;
+        for _ in 0..200 {
+            harness.run_steps(2);
+            patch = harness
+                .query_by_label_contains("+two")
+                .map(|node| node.rect());
+            if patch.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // The patch has seven lines and an empty row after the last, which is the added one.
+        let patch = patch.expect("the diff");
+        let pos = egui::pos2(
+            patch.left() + 20.0,
+            patch.top() + patch.height() * 6.5 / 8.0,
+        );
+        for pressed in [true, false] {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(pos));
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(2);
+        }
+        harness.get_by_label("file:1");
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("Name the unit".into()));
+        harness.run_steps(2);
+        harness.get_by_label("Add note").click();
+        harness.run_steps(3);
+        let workspace = harness.state().workspace.clone().unwrap();
+        let notes = &harness.state().review.notes[&workspace];
+        assert_eq!(notes.len(), 1);
+        assert_eq!((notes[0].path.as_str(), notes[0].line), ("file", 1));
+        assert_eq!(notes[0].text, "Name the unit");
+        // Without a running session there is nowhere to send it yet.
+        harness.get_by_label("Start an agent in a terminal to send these.");
+
+        // The note is about this workspace: another one's changes tab does not show it.
+        let projects = harness.state().projects.clone();
+        let other = projects[1].clone();
+        harness.state_mut().next = Some(Navigation::Open(other.clone(), other.path));
+        wait_for(&mut harness, "file");
+        harness.get_by_label("file").click();
+        harness.run_steps(3);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Changes)));
+        assert!(harness.query_by_label("Remove note 1").is_none());
+        let first = projects[0].clone();
+        harness.state_mut().next = Some(Navigation::Open(first.clone(), first.path));
+        harness.run_steps(3);
+        harness.get_by_label("Remove note 1").click();
+        harness.run_steps(2);
+        assert!(harness.state().review.notes[&workspace].is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_pull_request_is_drafted_from_the_branch_and_its_last_commit() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("file"), "one\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        git(&repo, &["switch", "-q", "-c", "feature"])?;
+        std::fs::write(repo.join("file"), "two\n")?;
+        git(&repo, &["commit", "-q", "-am", "Count to two"])?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        let workspace = app.workspace.clone().unwrap();
+        app.benches
+            .get_mut(&workspace)
+            .unwrap()
+            .reveal(Tab::Changes);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        harness.get_by_label("Pull requests").click();
+        // The repository has no GitHub remote: the list says so, and a draft can still start.
+        wait_for(&mut harness, "New pull request");
+        harness.get_by_label("New pull request").click();
+        wait_for(&mut harness, "Create pull request");
+        let value = |harness: &egui_kittest::Harness<'_, Desktop>, label: &str| {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::TextInput, label)
+                .value()
+        };
+        assert_eq!(value(&harness, "Title").as_deref(), Some("Count to two"));
+        assert_eq!(value(&harness, "Into branch").as_deref(), Some("main"));
+        harness.get_by_label_contains("Offers feature");
+
+        // Creating it is refused before anything is sent, and the draft stays to be fixed.
+        harness.get_by_label("Create pull request").click();
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if harness.query_by_label("Create pull request").is_some()
+                && harness
+                    .query_by_label("This project needs a GitHub.com origin remote")
+                    .is_some()
+            {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the refusal never showed");
+    }
+
+    #[test]
+    fn a_diff_is_shown_in_one_column_or_side_by_side() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("file"), "one\nsame\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        std::fs::write(repo.join("file"), "two\nsame\n")?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        let workspace = app.workspace.clone().unwrap();
+        app.benches
+            .get_mut(&workspace)
+            .unwrap()
+            .reveal(Tab::Changes);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        // The texts that hold the changed lines: one in a column, one per side in two.
+        let holding = |harness: &egui_kittest::Harness<'_, Desktop>, line: &str| {
+            let texts = harness.query_all_by_role(egui::accesskit::Role::Label);
+            texts
+                .filter(|node| node.value().is_some_and(|text| text.contains(line)))
+                .map(|node| node.rect())
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if !holding(&harness, "+two").is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(holding(&harness, "-one"), holding(&harness, "+two"));
+
+        harness.get_by_label("Side by side").click();
+        harness.run_steps(3);
+        let (old, new) = (holding(&harness, "-one"), holding(&harness, "+two"));
+        assert_eq!((old.len(), new.len()), (1, 1));
+        assert!(old[0].right() < new[0].left(), "{old:?} {new:?}");
+        // The line both sides share stands in both, on the same row.
+        let shared = holding(&harness, " same");
+        assert_eq!(shared.len(), 2);
+        assert_eq!(old[0].height(), new[0].height());
+        assert!(harness.state().settings.split_diff);
+
+        harness.get_by_label("One column").click();
+        harness.run_steps(3);
+        assert_eq!(holding(&harness, "-one"), holding(&harness, "+two"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_issues_tab_opens_from_the_new_tab_menu_and_says_what_it_needs() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("file"), "one\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        harness.get_by_label("New tab").click();
+        harness.run_steps(2);
+        harness.get_by_label("Issues").click();
+        harness.run_steps(2);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Issues)));
+        // Without a GitHub remote nothing is asked of the network.
+        wait_for(
+            &mut harness,
+            "This project needs a GitHub.com origin remote",
+        );
+        // The tab is one of a kind and is remembered with the rest of the strip.
+        let saved = harness.state().snapshot(&harness.ctx);
+        let strip = &saved.workspaces[repo.canonicalize()?.to_str().unwrap()];
+        assert!(strip.tabs.contains(&state::SavedTab::Issues));
+        Ok(())
+    }
+
+    #[test]
+    fn a_closing_window_saves_what_changed_in_its_last_second() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let workspace = harness.state().workspace.clone().unwrap();
+        let saved = |root: &Path| std::fs::read_to_string(root.join("state/desktop.json"));
+        harness
+            .state_mut()
+            .benches
+            .get_mut(&workspace)
+            .unwrap()
+            .reveal(Tab::Settings);
+        // The once-a-second save has just run, so it is not the one that writes this.
+        harness.state_mut().saved_at = std::time::Instant::now();
+        let viewport = harness
+            .input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default();
+        viewport.events.push(egui::ViewportEvent::Close);
+        harness.run_steps(1);
+        assert!(saved(root.path())?.contains("Settings"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_choose_the_agents_the_menus_offer_and_the_default() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir()?;
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin)?;
+        for name in ["claude", "codex"] {
+            std::fs::write(bin.join(name), "#!/bin/sh\n")?;
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))?;
+        }
+        let mut harness = window(root.path())?;
+        let app = harness.state_mut();
+        // Only the two programs made here, whatever this machine has installed.
+        app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
+        app.agents = offered(&app.installed_agents, &app.agent_preferences);
+        let listed = |app: &Desktop| app.agents.iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(listed(app), ["claude", "codex"]);
+        let workspace = app.workspace.clone().unwrap();
+        app.benches
+            .get_mut(&workspace)
+            .unwrap()
+            .reveal(Tab::Settings);
+        harness.run_steps(3);
+        // One row per agent, in the order they are installed.
+        let nth = |harness: &egui_kittest::Harness<'_, Desktop>, label: &str, row: usize| {
+            let mut found: Vec<_> = harness
+                .get_all_by_label(label)
+                .map(|node| node.rect())
+                .collect();
+            found.sort_by(|a, b| a.top().total_cmp(&b.top()));
+            found[row].center()
+        };
+        let click = |harness: &mut egui_kittest::Harness<'_, Desktop>, pos: egui::Pos2| {
+            for pressed in [true, false] {
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerMoved(pos));
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(2);
+            }
+        };
+
+        let pos = nth(&harness, "Default", 1);
+        click(&mut harness, pos);
+        assert_eq!(listed(harness.state()), ["codex", "claude"]);
+        let pos = nth(&harness, "In menus", 0);
+        click(&mut harness, pos);
+        assert_eq!(listed(harness.state()), ["codex"]);
+        // Hiding the default takes the default away with it.
+        let pos = nth(&harness, "In menus", 1);
+        click(&mut harness, pos);
+        assert!(listed(harness.state()).is_empty());
+        let saved = harness.state().store.agent_preferences()?;
+        assert_eq!(saved.default_tui_agent, None);
+        assert_eq!(saved.disabled_tui_agents.len(), 2);
+        assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_worktree_runs_the_setup_script_only_when_asked() -> io::Result<()> {
+        let script = "echo ready > marker\n";
+        let wrapped = after_setup(script, vec!["claude".into(), "fix it".into()]);
+        let text = |argv: &[std::ffi::OsString]| {
+            argv.iter()
+                .map(|part| part.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        // The agent's own arguments follow untouched: the script never quotes them.
+        assert_eq!(
+            text(&wrapped),
+            [
+                "/bin/sh",
+                "-c",
+                "echo ready > marker\n\nexec \"$@\"",
+                "sh",
+                "claude",
+                "fix it"
+            ]
+        );
+        assert!(text(&after_setup(script, vec![]))[2].ends_with("exec \"${SHELL:-/bin/sh}\""));
+
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(
+            repo.join("orca.yaml"),
+            "scripts:\n  setup: |\n    echo ready > marker\n",
+        )?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        // A shell, whatever agent this machine prefers.
+        app.agents.clear();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        let key = harness.state().project.as_ref().unwrap().path.clone();
+        let key = key.to_str().unwrap().to_owned();
+        // One frame after the click: the creation is taken before its worktree can open a
+        // terminal, which a test must never start.
+        let create = |harness: &mut egui_kittest::Harness<'_, Desktop>, branch: &str, run: bool| {
+            harness.state_mut().open_worktree_form();
+            if let Some(Form::Worktree { branch: name, .. }) = &mut harness.state_mut().form {
+                *name = branch.to_owned();
+            }
+            harness.run_steps(2);
+            // The script is shown before anything runs.
+            harness.get_by_label_contains("echo ready > marker");
+            let offered = harness.get_by_label("Run the project's setup script first");
+            if run {
+                offered.click();
+                harness.run_steps(2);
+            }
+            harness.get_by_label("Create worktree").click();
+            harness.step();
+            harness.state_mut().creation.take().expect("a creation")
+        };
+
+        let plain = create(&mut harness, "plain", false);
+        assert!(plain.argv.is_empty());
+        assert!(harness.state().settings.setup_scripts.is_empty());
+        let prepared = create(&mut harness, "prepared", true);
+        assert_eq!(text(&prepared.argv)[..2], ["/bin/sh", "-c"]);
+        assert!(text(&prepared.argv)[2].starts_with("echo ready > marker"));
+        assert_eq!(prepared.title.as_deref(), Some("Shell"));
+        // The choice is remembered for the project's next worktree.
+        let kept = &harness.state().settings.setup_scripts;
+        assert!(kept[&key].starts_with("echo ready > marker"));
+        harness.state_mut().open_worktree_form();
+        let form = harness.state().form.as_ref();
+        assert!(matches!(
+            form,
+            Some(Form::Worktree {
+                setup: Some((_, true)),
+                ..
+            })
+        ));
+        // The choice was for the script as it was shown: another one is asked about again.
+        std::fs::write(
+            repo.join("orca.yaml"),
+            "scripts:\n  setup: |\n    echo other > marker\n",
+        )?;
+        harness.state_mut().open_worktree_form();
+        let form = harness.state().form.as_ref();
+        assert!(matches!(
+            form,
+            Some(Form::Worktree { setup: Some((script, false)), .. })
+                if script.starts_with("echo other")
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn the_board_moves_a_workspace_between_statuses() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        harness.get_by_label("New tab").click();
+        harness.run_steps(2);
+        harness.get_by_label("Board").click();
+        harness.run_steps(3);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Board)));
+        harness.get_by_label("No status  1");
+        let status = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            let noted = harness.state().metadata.values().next();
+            noted.and_then(|meta| meta.status.clone())
+        };
+        let pointer = |harness: &mut egui_kittest::Harness<'_, Desktop>,
+                       pos: egui::Pos2,
+                       button: Option<(egui::PointerButton, bool)>| {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(pos));
+            if let Some((button, pressed)) = button {
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+            }
+            harness.run_steps(2);
+        };
+        let card = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness.get_by_label("project, project").rect().center()
+        };
+
+        // From the card's menu.
+        let pos = card(&harness);
+        pointer(
+            &mut harness,
+            pos,
+            Some((egui::PointerButton::Secondary, true)),
+        );
+        pointer(
+            &mut harness,
+            pos,
+            Some((egui::PointerButton::Secondary, false)),
+        );
+        harness.get_by_label("Move to In progress").click();
+        harness.run_steps(3);
+        assert_eq!(status(&harness).as_deref(), Some("in-progress"));
+        harness.get_by_label("In progress  1");
+        harness.get_by_label("No status  0");
+
+        // By dragging it onto another column, one that is in view at this width.
+        let from = card(&harness);
+        let to = harness.get_by_label("Todo  0").rect().center() + egui::vec2(0.0, 120.0);
+        pointer(
+            &mut harness,
+            from,
+            Some((egui::PointerButton::Primary, true)),
+        );
+        pointer(&mut harness, from + egui::vec2(30.0, 10.0), None);
+        pointer(&mut harness, to, None);
+        pointer(
+            &mut harness,
+            to,
+            Some((egui::PointerButton::Primary, false)),
+        );
+        harness.run_steps(2);
+        assert_eq!(status(&harness).as_deref(), Some("todo"));
+        harness.get_by_label("Todo  1");
+
+        // Back to none: the status is cleared, not stored as an empty name.
+        let pos = card(&harness);
+        pointer(
+            &mut harness,
+            pos,
+            Some((egui::PointerButton::Secondary, true)),
+        );
+        pointer(
+            &mut harness,
+            pos,
+            Some((egui::PointerButton::Secondary, false)),
+        );
+        harness.get_by_label("Move to No status").click();
+        harness.run_steps(3);
+        assert_eq!(status(&harness), None);
+        assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn edits_are_saved_by_themselves_only_with_the_setting_on() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let file = root.path().join("project/notes");
+        harness.state_mut().next = Some(Navigation::File("notes".into()));
+        harness.run_steps(3);
+        let pos = harness
+            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .rect()
+            .center();
+        let typed = |harness: &mut egui_kittest::Harness<'_, Desktop>, text: &str| {
+            for pressed in [true, false] {
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerMoved(pos));
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(2);
+            }
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::Text(text.into()));
+            harness.run_steps(2);
+            // As if the editor had been still for a while.
+            let long_ago = std::time::Instant::now() - std::time::Duration::from_secs(5);
+            let edited = &mut harness.state_mut().edited_at;
+            assert!(edited.is_some(), "typing marks the edit");
+            *edited = Some(long_ago);
+            harness.run_steps(2);
+        };
+
+        typed(&mut harness, "A");
+        assert_eq!(std::fs::read_to_string(&file)?, "local-only");
+        harness.state_mut().settings.autosave = true;
+        typed(&mut harness, "B");
+        let saved = std::fs::read_to_string(&file)?;
+        assert!(saved.contains('A') && saved.contains('B'), "{saved}");
+        assert_eq!(harness.state().edited_at, None);
+        let dirty = |app: &Desktop| app.explorer.as_ref().unwrap().documents[0].dirty();
+        assert!(!dirty(harness.state()));
+
+        // A file that changed on disk is not written over: the edits stay and the bar says why.
+        std::fs::remove_file(&file)?;
+        std::fs::write(&file, "theirs")?;
+        typed(&mut harness, "C");
+        assert_eq!(std::fs::read_to_string(&file)?, "theirs");
+        assert!(dirty(harness.state()));
+        assert!(harness.state().error.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_tab_is_shown_beside_the_front_one_and_remembered() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        harness.state_mut().next = Some(Navigation::File("notes".into()));
+        harness.run_steps(3);
+        // The file is in front and alone: the chat's composer is not drawn.
+        harness.get_by_label("Save");
+        assert!(harness.query_by_label("Send").is_none());
+        let pos = harness.get_by_label("Chat").rect().center();
+        let secondary = |harness: &mut egui_kittest::Harness<'_, Desktop>, pos: egui::Pos2| {
+            for pressed in [true, false] {
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerMoved(pos));
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(2);
+            }
+        };
+        secondary(&mut harness, pos);
+        harness.get_by_label("Show beside").click();
+        harness.run_steps(3);
+        // Both are in view, the file on the left of the chat.
+        let editor = harness.get_by_label("Save").rect();
+        let chat = harness.get_by_label("Send").rect();
+        assert!(editor.right() < chat.left(), "{editor:?} {chat:?}");
+        assert!(matches!(harness.state().front_tab(), Some(Tab::File(_))));
+        let workspace = root.path().join("project").canonicalize()?;
+        let saved = harness.state().snapshot(&harness.ctx);
+        let strip = &saved.workspaces[workspace.to_str().unwrap()];
+        assert!(matches!(
+            strip.side.map(|side| &strip.tabs[side]),
+            Some(state::SavedTab::Chat)
+        ));
+
+        // Chosen in the strip, the tab beside takes the front and the split ends.
+        harness.get_by_label("Chat").click();
+        harness.run_steps(3);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Chat)));
+        assert!(harness.query_by_label("Save").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_moves_into_another_folder_and_its_tab_follows() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let folder = root.path().join("project");
+        std::fs::create_dir(folder.join("docs"))?;
+        harness.state_mut().next = Some(Navigation::File("notes".into()));
+        harness.run_steps(3);
+        for (into, moved) in [("missing", false), (" docs/ ", true)] {
+            harness.state_mut().prompt = Some(sidebar::Prompt::Move {
+                path: "notes".into(),
+                folder: into.into(),
+            });
+            harness.run_steps(2);
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::Button, "Move")
+                .click();
+            harness.run_steps(3);
+            // A refusal keeps the dialog and what was typed.
+            assert_eq!(harness.state().prompt.is_none(), moved, "{into}");
+            assert_eq!(folder.join("docs/notes").is_file(), moved);
+        }
+        assert!(!folder.join("notes").exists());
+        let app = harness.state();
+        assert!(matches!(app.front_tab(), Some(Tab::File(path)) if path.ends_with("docs/notes")));
+        assert_eq!(app.error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn source_control_stages_commits_and_discards() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("kept"), "one\n")?;
+        std::fs::write(repo.join("reverted"), "one\n")?;
+        let git = |args: &[&str]| -> io::Result<String> {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()?;
+            assert!(out.status.success(), "git {args:?}");
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        git(&["init", "-q", "-b", "main"])?;
+        // The commit made from the panel needs an identity of its own.
+        git(&["config", "user.name", "t"])?;
+        git(&["config", "user.email", "t@example.invalid"])?;
+        git(&["add", "."])?;
+        git(&["commit", "-q", "-m", "init"])?;
+        std::fs::write(repo.join("kept"), "two\n")?;
+        std::fs::write(repo.join("reverted"), "two\n")?;
+
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        let hover = |harness: &mut egui_kittest::Harness<'_, Desktop>, row: &str| {
+            let pos = harness.get_by_label(row).rect().center();
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(pos));
+            harness.run_steps(2);
+        };
+
+        // A changed file's row shows its diff in the changes tab.
+        wait_for(&mut harness, "kept");
+        harness.get_by_label("kept").click();
+        harness.run_steps(2);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Changes)));
+        hover(&mut harness, "kept");
+        harness.get_by_label("Stage kept").click();
+        wait_for(&mut harness, "Staged changes, 1 files, view diff");
+        assert_eq!(git(&["diff", "--cached", "--name-only"])?, "kept\n");
+
+        // Commit takes what is staged and leaves the rest of the work alone.
+        harness
+            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click();
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("Keep the second value".into()));
+        harness.run_steps(2);
+        harness.get_by_label("Commit").click();
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if git(&["log", "-1", "--format=%s"])? == "Keep the second value\n" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            git(&["log", "-1", "--format=%s"])?,
+            "Keep the second value\n"
+        );
+        assert_eq!(std::fs::read_to_string(repo.join("reverted"))?, "two\n");
+
+        // Discard asks first, then puts the committed content back. The list is read again
+        // after the commit: until then the row's actions are off and the row is yet to move.
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if harness.query_by_label_contains("Staged changes").is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        wait_for(&mut harness, "Changes, 1 files, view diff");
+        hover(&mut harness, "reverted");
+        harness.get_by_label("Discard reverted").click();
+        harness.run_steps(2);
+        assert_eq!(std::fs::read_to_string(repo.join("reverted"))?, "two\n");
+        harness.get_by_label("Discard").click();
+        for _ in 0..200 {
+            harness.run_steps(2);
+            // Git takes the file away for a moment while it puts the old content back.
+            if std::fs::read_to_string(repo.join("reverted")).unwrap_or_default() == "one\n" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(repo.join("reverted"))?, "one\n");
+        assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_clean_worktree_is_deleted_and_one_with_changes_is_refused() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("readme"), "hi")?;
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "."],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        ] {
+            let done = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()?;
+            assert!(done.success(), "git {args:?}");
+        }
+        let store = Store::new(root.path().join("state"));
+        let project = store.add(&repo)?;
+        let clean =
+            store.create_worktree(&project, "feature/clean", Some(&root.path().join("clean")))?;
+        let changed = store.create_worktree(
+            &project,
+            "feature/changed",
+            Some(&root.path().join("changed")),
+        )?;
+        std::fs::write(changed.path.join("untracked"), "work in progress")?;
+
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        let ask_to_delete = |harness: &mut egui_kittest::Harness<'_, Desktop>, card: &str| {
+            let pos = harness.get_by_label(card).rect().center();
+            for pressed in [true, false] {
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerMoved(pos));
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(2);
+            }
+            harness.get_by_label("Delete worktree…").click();
+            harness.run_steps(2);
+        };
+
+        // Work that is not committed is never deleted: the dialog only explains.
+        ask_to_delete(&mut harness, "feature/changed");
+        assert!(harness.query_by_label("Delete worktree").is_none());
+        harness.get_by_label("Close").click();
+        harness.run_steps(2);
+        assert!(changed.path.join("untracked").is_file());
+
+        ask_to_delete(&mut harness, "feature/clean");
+        harness.get_by_label("Delete worktree").click();
+        harness.run_steps(4);
+        let app = harness.state();
+        assert_eq!(app.error, None);
+        assert!(!clean.path.exists());
+        let left: Vec<_> = app
+            .workspaces
+            .iter()
+            .filter_map(|w| w.branch.as_deref())
+            .collect();
+        assert_eq!(left, ["main", "feature/changed"]);
+        Ok(())
+    }
+
+    #[test]
+    fn every_project_lists_its_workspaces_and_any_of_them_opens() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::new(root.path().join("state"));
+        for name in ["alpha", "beta"] {
+            std::fs::create_dir(root.path().join(name))?;
+            store.add(&root.path().join(name))?;
+        }
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        let open = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness.state().project.as_ref().map(|p| p.name.clone())
+        };
+        // The other project's worktrees are read off the UI thread.
+        for _ in 0..50 {
+            harness.run_steps(2);
+            if harness.state().listings.len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        harness.run_steps(2);
+        assert_eq!(open(&harness).as_deref(), Some("alpha"));
+
+        // Each project shows a row and its workspace card; the card is the lower of the two.
+        let card = harness
+            .get_all_by_label("beta")
+            .map(|node| node.rect())
+            .filter(|rect| rect.right() < 500.0)
+            .max_by(|a, b| a.top().total_cmp(&b.top()))
+            .unwrap()
+            .center();
+        for pressed in [true, false] {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(card));
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: card,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(2);
+        }
+        harness.run_steps(2);
+        assert_eq!(open(&harness).as_deref(), Some("beta"));
+
+        // The palette finds a workspace of any project by part of its name.
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+        harness.run_steps(3);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("alp".into()));
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(4);
+        assert_eq!(open(&harness).as_deref(), Some("alpha"));
+        assert!(harness.state().palette.is_none());
+
+        // Stepping walks the sidebar's order and wraps.
+        harness.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::ArrowDown,
+        );
+        harness.run_steps(4);
+        assert_eq!(open(&harness).as_deref(), Some("beta"));
+
+        // History goes back through the workspaces as they were opened, and forward again.
+        let alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+        for (key, expected) in [
+            (egui::Key::ArrowLeft, "alpha"),
+            (egui::Key::ArrowLeft, "beta"),
+            (egui::Key::ArrowRight, "alpha"),
+            (egui::Key::ArrowRight, "beta"),
+            (egui::Key::ArrowRight, "beta"),
+        ] {
+            harness.key_press_modifiers(alt, key);
+            harness.run_steps(4);
+            assert_eq!(open(&harness).as_deref(), Some(expected));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_sidebar_edits_a_workspace_and_removes_a_project() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let card = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            // The project row and its workspace card carry the same name; the card is lower.
+            harness
+                .get_all_by_label("project")
+                .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+                .unwrap()
+                .rect()
+                .center()
+        };
+        let secondary = |harness: &mut egui_kittest::Harness<'_, Desktop>, pos: egui::Pos2| {
+            for pressed in [true, false] {
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerMoved(pos));
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(2);
+            }
+        };
+
+        let pos = card(&harness);
+        secondary(&mut harness, pos);
+        harness.get_by_label("Edit details…").click();
+        harness.run_steps(2);
+        // The field takes the keyboard a frame after it is clicked.
+        let name = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::TextInput, "Name")
+                .rect()
+                .center()
+        };
+        let pos = name(&harness);
+        for pressed in [true, false] {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(pos));
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(2);
+        }
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("Scratch".into()));
+        harness.run_steps(2);
+        harness.get_by_label("Save").click();
+        harness.run_steps(3);
+        let app = harness.state();
+        assert!(app.prompt.is_none());
+        let named: Vec<_> = app
+            .metadata
+            .values()
+            .filter_map(|m| m.name.as_deref())
+            .collect();
+        assert_eq!(named, ["Scratch"]);
+
+        // Removing the project only forgets it: the folder and its file stay.
+        // The explorer names the folder too; the project row is the one in the left sidebar.
+        let row = harness
+            .get_all_by_label("project")
+            .map(|node| node.rect())
+            .find(|rect| rect.right() < 500.0)
+            .unwrap()
+            .center();
+        secondary(&mut harness, row);
+        harness.get_by_label("Remove project…").click();
+        harness.run_steps(2);
+        harness.get_by_label("Remove project").click();
+        harness.run_steps(3);
+        assert!(harness.state().projects.is_empty());
+        assert!(root.path().join("project/notes").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn a_repository_is_cloned_created_and_given_a_name_and_a_base() -> io::Result<()> {
+        // Creating a repository commits as whoever Git takes the user for, and a test cannot
+        // name one for its own process: the flow runs in a child that is given a name.
+        if std::env::var_os("GIT_COMMITTER_NAME").is_none() {
+            let name = "tests::a_repository_is_cloned_created_and_given_a_name_and_a_base";
+            let child = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", name])
+                .envs([
+                    ("GIT_AUTHOR_NAME", "t"),
+                    ("GIT_AUTHOR_EMAIL", "t@example.invalid"),
+                    ("GIT_COMMITTER_NAME", "t"),
+                    ("GIT_COMMITTER_EMAIL", "t@example.invalid"),
+                ])
+                .status()?;
+            assert!(child.success());
+            return Ok(());
+        }
+        assert_eq!(clone_name("https://host/owner/name.git"), Some("name"));
+        assert_eq!(clone_name("git@host:owner/name"), Some("name"));
+        assert_eq!(clone_name("git@host:name.git/"), Some("name"));
+        assert_eq!(clone_name(" "), None);
+        assert_eq!(clone_name("https://host/.."), None);
+
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("source");
+        std::fs::create_dir(&source)?;
+        std::fs::write(source.join("readme"), "hi")?;
+        git(&source, &["init", "-q", "-b", "main"])?;
+        git(&source, &["add", "."])?;
+        git(&source, &["commit", "-qm", "first"])?;
+        let mut harness = window(root.path())?;
+        let parent = root.path().join("clones");
+        std::fs::create_dir(&parent)?;
+        let finished = |harness: &mut egui_kittest::Harness<'_, Desktop>, count: usize| {
+            for _ in 0..400 {
+                harness.run_steps(2);
+                if harness.state().projects.len() == count {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("{:?}", harness.state().error);
+        };
+
+        // A URL makes the directory the place the clone goes under.
+        harness.state_mut().form = Some(Form::Project {
+            path: parent.display().to_string(),
+            url: source.display().to_string(),
+        });
+        harness.run_steps(2);
+        harness.get_by_label("Clone").click();
+        finished(&mut harness, 2);
+        let clone = parent.canonicalize()?.join("source");
+        assert_eq!(std::fs::read_to_string(clone.join("readme"))?, "hi");
+        let app = harness.state();
+        assert_eq!(app.project.as_ref().map(|p| p.path.clone()), Some(clone));
+        assert_eq!(app.error, None);
+
+        // A directory that does not exist yet becomes an empty repository.
+        harness.state_mut().form = Some(Form::Project {
+            path: parent.join("fresh").display().to_string(),
+            url: String::new(),
+        });
+        harness.run_steps(2);
+        harness.get_by_label("Create repository").click();
+        finished(&mut harness, 3);
+        assert!(parent.join("fresh/.git").exists());
+
+        // The cloned project takes another name and a base branch; a branch it lacks is refused.
+        let project = harness.state().projects[1].clone();
+        assert_eq!(project.name, "source");
+        for (base, accepted) in [("no-such-branch", false), ("main", true)] {
+            harness.state_mut().prompt = Some(sidebar::Prompt::Project {
+                project: project.clone(),
+                name: "Renamed".into(),
+                base: base.into(),
+            });
+            harness.run_steps(2);
+            harness.get_by_label("Save").click();
+            harness.run_steps(3);
+            assert_eq!(harness.state().prompt.is_none(), accepted, "{base}");
+        }
+        let app = harness.state();
+        assert!(app.projects.iter().any(|p| p.name == "Renamed"));
+        let settings = app.store.repo_settings(&project.path)?;
+        assert_eq!(settings.base_ref.as_deref(), Some("main"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_status_bar_names_who_changed_the_line_under_the_cursor() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("readme"), "one\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        std::fs::write(repo.join("readme"), "one\ntwo\n")?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        let shown = |harness: &mut egui_kittest::Harness<'_, Desktop>, line: usize| {
+            harness.state_mut().reveal_line = Some(("readme".into(), line));
+            for _ in 0..200 {
+                harness.run_steps(2);
+                // The bar is drawn before the editor: the line shows a frame after the cursor.
+                if harness.query_by_label(&format!("Ln {line}")).is_some()
+                    && let Some(answer) = harness.state().blame.answer.clone()
+                {
+                    harness.get_by_label(&answer);
+                    return answer;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("no blame for line {line}");
+        };
+
+        harness.state_mut().next = Some(Navigation::File("readme".into()));
+        harness.run_steps(3);
+        let committed = shown(&mut harness, 1);
+        assert!(committed.starts_with("t, 20"), "{committed}");
+        assert_eq!(shown(&mut harness, 2), "Not committed yet");
+        Ok(())
+    }
+
+    #[test]
+    fn a_picture_opens_in_a_tab_of_its_own() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let folder = root.path().join("project");
+        image::RgbaImage::from_pixel(4, 3, image::Rgba([200, 30, 30, 255]))
+            .save(folder.join("dot.PNG"))
+            .map_err(io::Error::other)?;
+        std::fs::write(folder.join("broken.jpg"), "not a picture")?;
+        harness.state_mut().next = Some(Navigation::File("dot.PNG".into()));
+        harness.run_steps(4);
+        let app = harness.state();
+        assert!(matches!(app.front_tab(), Some(Tab::Image(path)) if path.ends_with("dot.PNG")));
+        // It is no document: nothing to save, and the editor holds only text.
+        assert!(app.explorer.as_ref().unwrap().documents.is_empty());
+        assert!(app.pictures.values().all(|read| read.is_ok()));
+        assert_eq!(app.pictures.len(), 1);
+        assert_eq!(app.error, None);
+
+        // The same picture is one tab, and the strip remembers it like a file.
+        harness.state_mut().next = Some(Navigation::File("dot.PNG".into()));
+        harness.run_steps(3);
+        let saved = harness.state().snapshot(&harness.ctx);
+        let strip = &saved.workspaces[folder.canonicalize()?.to_str().unwrap()];
+        let pictures = |tab: &&state::SavedTab| matches!(tab, state::SavedTab::Image(_));
+        assert_eq!(strip.tabs.iter().filter(pictures).count(), 1);
+
+        // A file that only carries the name still gets its tab, which says what is wrong.
+        harness.state_mut().next = Some(Navigation::File("broken.jpg".into()));
+        harness.run_steps(4);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Image(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn the_explorer_creates_and_renames_a_file_and_its_tab_follows() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let folder = root.path().join("project");
+        let front = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness.state().front_tab().and_then(|tab| match tab {
+                Tab::File(path) => Some(path.clone()),
+                _ => None,
+            })
+        };
+
+        // The dialog's field has the keyboard, and Enter confirms.
+        harness.get_by_label("New file").click();
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("todo.md".into()));
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert!(folder.join("todo.md").is_file());
+        assert_eq!(front(&harness), Some("todo.md".into()));
+
+        // The tab carries the name too; the tree's row is the one in the right sidebar.
+        harness
+            .get_all_by_label("todo.md")
+            .find(|node| node.rect().left() > 900.0)
+            .unwrap()
+            .click_secondary();
+        harness.run_steps(2);
+        harness.get_by_label("Rename…").click();
+        harness.run_steps(2);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(1);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("plan.md".into()));
+        harness.run_steps(2);
+        // The heading says "Rename" as well.
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Rename")
+            .click();
+        harness.run_steps(3);
+        assert!(folder.join("plan.md").is_file());
+        assert!(!folder.join("todo.md").exists());
+        assert_eq!(front(&harness), Some("plan.md".into()));
+
+        // A name that is taken is refused and the dialog stays with what was typed.
+        harness.get_by_label("New folder").click();
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("notes".into()));
+        harness.run_steps(2);
+        harness.get_by_label("Create").click();
+        harness.run_steps(3);
+        assert!(folder.join("notes").is_file());
+        assert!(harness.state().prompt.is_some());
+        assert!(harness.state().error.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn the_editor_finds_replaces_and_jumps_to_a_line() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        std::fs::write(root.path().join("project/notes"), "one\ntwo one\nONE\n")?;
+        harness.state_mut().next = Some(Navigation::File("notes".into()));
+        harness.run_steps(3);
+        let text = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness.state().explorer.as_ref().unwrap().documents[0]
+                .text
+                .clone()
+        };
+        // The find and replace fields sit in the workbench, in that order.
+        let field = |harness: &egui_kittest::Harness<'_, Desktop>, index: usize| {
+            let mut fields: Vec<_> = harness
+                .get_all_by_role(egui::accesskit::Role::TextInput)
+                .map(|node| node.rect())
+                .filter(|rect| rect.left() > 200.0 && rect.right() < 950.0)
+                .collect();
+            fields.sort_by(|a, b| a.left().total_cmp(&b.left()));
+            fields[index].center()
+        };
+        let click = |harness: &mut egui_kittest::Harness<'_, Desktop>, pos: egui::Pos2| {
+            for pressed in [true, false] {
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerMoved(pos));
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(2);
+            }
+        };
+        let type_text = |harness: &mut egui_kittest::Harness<'_, Desktop>, text: &str| {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::Text(text.into()));
+            harness.run_steps(2);
+        };
+
+        // The bar opens with the keyboard in it. Case is ignored.
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+        harness.run_steps(2);
+        type_text(&mut harness, "one");
+        assert!(harness.query_by_label("3 found").is_some());
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(2);
+        assert!(harness.query_by_label("1 of 3").is_some());
+
+        let replace = field(&harness, 1);
+        click(&mut harness, replace);
+        type_text(&mut harness, "1");
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Replace")
+            .click();
+        harness.run_steps(2);
+        assert_eq!(text(&harness), "1\ntwo one\nONE\n");
+        assert!(harness.query_by_label("1 of 2").is_some());
+        harness.get_by_label("Replace all").click();
+        harness.run_steps(2);
+        assert_eq!(text(&harness), "1\ntwo 1\n1\n");
+
+        // `:3` puts the cursor at the start of the third line.
+        let find = field(&harness, 0);
+        click(&mut harness, find);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(1);
+        type_text(&mut harness, ":3");
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert_eq!(harness.state().find.as_ref().unwrap().cursor, 8);
+
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(2);
+        assert!(harness.state().find.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_is_found_by_name_and_by_content() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let folder = root.path().join("project");
+        std::fs::create_dir(folder.join("deep"))?;
+        std::fs::write(folder.join("deep/log.txt"), "one\ntwo\nneedle here\n")?;
+        let type_text = |harness: &mut egui_kittest::Harness<'_, Desktop>, text: &str| {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::Text(text.into()));
+            harness.run_steps(2);
+        };
+
+        // Go to File lists the workspace off the UI thread and takes letters in order.
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+        harness.run_steps(2);
+        type_text(&mut harness, "dlog");
+        wait_for(&mut harness, "log.txt");
+        // The palette stays quiet once its listing has arrived.
+        harness.run_steps(3);
+        assert_eq!(harness.state().error, None);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert!(harness.state().quick_open.is_none());
+        assert!(
+            matches!(harness.state().front_tab(), Some(Tab::File(path)) if path == Path::new("deep/log.txt"))
+        );
+
+        // A search result opens its file with the cursor on the line found.
+        harness.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::F,
+        );
+        harness.run_steps(2);
+        type_text(&mut harness, "NEEDLE");
+        harness.key_press(egui::Key::Enter);
+        wait_for(&mut harness, "deep/log.txt:3 needle here");
+        harness.get_by_label("deep/log.txt:3 needle here").click();
+        harness.run_steps(4);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+        harness.run_steps(3);
+        assert_eq!(harness.state().find.as_ref().unwrap().cursor, 8);
+        assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn the_window_follows_changes_made_on_disk() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        harness.state_mut().follows_disk = true;
+        harness.state_mut().next = Some(Navigation::File("notes".into()));
+        harness.run_steps(3);
+        let folder = root.path().join("project");
+        // An agent in a terminal edits the open file and adds another.
+        std::fs::write(folder.join("notes"), "changed elsewhere")?;
+        std::fs::write(folder.join("added"), "")?;
+        wait_for(&mut harness, "added");
+        let explorer = harness.state().explorer.as_ref().unwrap();
+        assert_eq!(explorer.documents[0].text, "changed elsewhere");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_ports_panel_lists_what_listens_from_inside_the_workspace() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        // A free port, taken again by a process that runs inside the workspace.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port();
+        let listener = std::process::Command::new("nc")
+            .args(["-l", "127.0.0.1", &port.to_string()])
+            .current_dir(root.path().join("project"))
+            .spawn();
+        // Without netcat there is nothing to list.
+        let Ok(mut listener) = listener else {
+            return Ok(());
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        harness.state_mut().activity = right_sidebar::Activity::Ports;
+        let label = format!("Port {port}");
+        // The list is read off the UI thread, and again every few seconds.
+        let found = (0..400).any(|_| {
+            harness.run_steps(2);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            harness.query_by_label(&label).is_some()
+        });
+        let _ = listener.kill();
+        let _ = listener.wait();
+        assert!(found, "the panel never listed {label}");
+        assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_markdown_file_switches_between_source_and_preview() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        std::fs::write(
+            root.path().join("project/guide.md"),
+            "# Getting started\n\nRun `make`.\n",
+        )?;
+        harness.state_mut().next = Some(Navigation::File("guide.md".into()));
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Getting started").is_none());
+        harness.get_by_label("Preview").click();
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Getting started").is_some());
+        harness.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::V,
+        );
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Getting started").is_none());
+
+        // Only Markdown has a preview.
+        harness.state_mut().next = Some(Navigation::File("notes".into()));
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Preview").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_opens_in_a_tab_in_front_and_closes_onto_its_neighbor() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        assert!(matches!(harness.state().front_tab(), Some(Tab::NewSession)));
+
+        // Dragging a tab onto another moves it there and leaves the front tab in front.
+        let (from, to) = (
+            harness.get_by_label("Chat").rect().center(),
+            harness.get_by_label("Browser").rect().center(),
+        );
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for event in [
+            egui::Event::PointerMoved(from),
+            button(from, true),
+            egui::Event::PointerMoved(to),
+            button(to, false),
+        ] {
+            harness.input_mut().events.push(event);
+            harness.run_steps(2);
+        }
+        let app = harness.state();
+        let tabs = &app.benches[app.workspace.as_ref().unwrap()];
+        assert!(matches!(
+            tabs.list[..],
+            [Tab::NewSession, Tab::Browser, Tab::Chat]
+        ));
+        assert!(matches!(app.front_tab(), Some(Tab::NewSession)));
+
+        harness.get_by_label("notes").click();
+        harness.run_steps(3);
+        let app = harness.state();
+        assert!(matches!(app.front_tab(), Some(Tab::File(_))));
+        assert_eq!(app.explorer.as_ref().unwrap().documents.len(), 1);
+
+        harness.get_by_label("Close notes").click();
+        harness.run_steps(3);
+        let app = harness.state();
+        assert!(app.explorer.as_ref().unwrap().documents.is_empty());
+        // A closed tab returns to the tab used before it, and comes back on request.
+        assert!(matches!(app.front_tab(), Some(Tab::NewSession)));
+        harness.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::T,
+        );
+        harness.run_steps(3);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::File(_))));
+        harness.get_by_label("Close notes").click();
+        harness.run_steps(3);
+
+        // The plus menu opens a workspace tool; the tab menu closes everything else.
+        harness.get_by_label("Close Chat").click();
+        harness.run_steps(2);
+        harness.get_by_label("New tab").click();
+        harness.run_steps(2);
+        harness.get_by_label("Chat").click();
+        harness.run_steps(2);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Chat)));
+        harness.get_by_label("Chat").click_secondary();
+        harness.run_steps(2);
+        harness.get_by_label("Close others").click();
+        harness.run_steps(2);
+        let app = harness.state();
+        let tabs = &app.benches[app.workspace.as_ref().unwrap()];
+        assert!(matches!(tabs.list[..], [Tab::Chat]));
+
+        // A second window on the same profile opens with the strip the first one left.
+        harness.get_by_label("notes").click();
+        harness.run_steps(3);
+        harness.get_by_label("Hide sidebar").click();
+        harness.run_steps(2);
+        let ctx = harness.ctx.clone();
+        harness.state_mut().save_state(&ctx);
+        let reopened = Desktop::new(Store::new(root.path().join("state")))?;
+        assert!(!reopened.right_sidebar_open);
+        assert!(
+            matches!(reopened.front_tab(), Some(Tab::File(path)) if path.as_os_str() == "notes")
+        );
+        assert_eq!(reopened.explorer.as_ref().unwrap().documents.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_workspace_reopens_with_its_running_sessions_in_start_order() {
+        let session = |cwd: &str, state, created_ms| ruca_sessions::Info {
+            id: ruca_sessions::Uuid::new_v4(),
+            cwd: cwd.into(),
+            title: "sh".into(),
+            state,
+            exit_code: None,
+            created_ms,
+            error: None,
+        };
+        use ruca_sessions::State::{Exited, Running};
+        let list = vec![
+            session("/w", Running, 30),
+            session("/other", Running, 10),
+            session("/w", Exited, 5),
+            session("/w", Running, 20),
+        ];
+        let expected = vec![list[3].id, list[0].id];
+        assert_eq!(running_in(list, Path::new("/w")), expected);
+    }
 
     #[test]
     fn navigation_waits_for_edits_and_clears_stale_file_after_switch() -> io::Result<()> {
@@ -894,7 +2899,7 @@ mod tests {
         std::fs::write(folder.join("notes"), "local-only")?;
         let store = Store::new(root.path().join("state"));
         store.add(&folder)?;
-        let mut app = Desktop::new(store);
+        let mut app = Desktop::new(store)?;
         app.explorer.as_mut().unwrap().preview("notes".into())?;
         let ctx = egui::Context::default();
         configure_style(&ctx);
@@ -931,6 +2936,200 @@ mod tests {
         );
         assert!(app.explorer.is_none());
         assert!(app.error.is_some());
+        Ok(())
+    }
+
+    /// A window on two folders, "alpha" in front and "beta", each with a file "notes".
+    fn pair(root: &Path) -> io::Result<egui_kittest::Harness<'static, Desktop>> {
+        let store = Store::new(root.join("state"));
+        for name in ["alpha", "beta"] {
+            std::fs::create_dir(root.join(name))?;
+            std::fs::write(root.join(name).join("notes"), format!("needle in {name}\n"))?;
+            store.add(&root.join(name))?;
+        }
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        Ok(harness)
+    }
+
+    /// Opens the workspace of the project at `index`, the way a card of the sidebar does.
+    fn visit(harness: &mut egui_kittest::Harness<'_, Desktop>, index: usize) {
+        let project = harness.state().projects[index].clone();
+        harness.state_mut().next = Some(Navigation::Open(project.clone(), project.path));
+        harness.run_steps(3);
+    }
+
+    #[test]
+    fn a_workspace_left_and_come_back_to_keeps_its_file_tabs() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        harness.state_mut().next = Some(Navigation::File("notes".into()));
+        harness.run_steps(3);
+        visit(&mut harness, 1);
+        assert_eq!(harness.state().project.as_ref().unwrap().name, "beta");
+        visit(&mut harness, 0);
+        let app = harness.state();
+        assert!(matches!(app.front_tab(), Some(Tab::File(path)) if path == Path::new("notes")));
+        let documents = &app.explorer.as_ref().unwrap().documents;
+        assert_eq!(documents.len(), 1);
+        assert_eq!(documents[0].text, "needle in alpha\n");
+        assert_eq!(app.error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_search_that_ends_in_another_workspace_is_dropped() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        harness.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::F,
+        );
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("alpha".into()));
+        harness.run_steps(2);
+        // The search starts in the frame that ends in the other workspace, where it is read.
+        harness.key_press(egui::Key::Enter);
+        let beta = harness.state().projects[1].clone();
+        harness.state_mut().next = Some(Navigation::Open(beta.clone(), beta.path));
+        wait_for(&mut harness, "Type, then press Enter.");
+        assert_eq!(harness.state().project.as_ref().unwrap().name, "beta");
+        assert!(harness.query_by_label_contains("needle in alpha").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn text_deleted_while_finding_leaves_no_match_past_its_end() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        std::fs::write(root.path().join("project/notes"), "abc x")?;
+        harness.state_mut().next = Some(Navigation::File("notes".into()));
+        harness.run_steps(3);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("x".into()));
+        harness.run_steps(2);
+        harness.get_by_label("1 found");
+        // The editor takes the keyboard and loses all its text while the match is marked.
+        harness
+            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click();
+        harness.run_steps(2);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.key_press(egui::Key::Backspace);
+        harness.run_steps(3);
+        let documents = &harness.state().explorer.as_ref().unwrap().documents;
+        assert_eq!(documents[0].text, "");
+        Ok(())
+    }
+
+    #[test]
+    fn a_question_about_one_workspace_is_not_asked_in_the_next() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::new(root.path().join("state"));
+        for name in ["repo", "other"] {
+            let repo = root.path().join(name);
+            std::fs::create_dir(&repo)?;
+            std::fs::write(repo.join("file"), "one\n")?;
+            git(&repo, &["init", "-q", "-b", "main"])?;
+            git(&repo, &["add", "."])?;
+            git(&repo, &["commit", "-q", "-m", "init"])?;
+            std::fs::write(repo.join("file"), "two\n")?;
+            store.add(&repo)?;
+        }
+        let mut app = Desktop::new(store)?;
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        wait_for(&mut harness, "file");
+        let row = harness.get_by_label("file").rect().center();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(row));
+        harness.run_steps(2);
+        harness.get_by_label("Discard file").click();
+        harness.run_steps(2);
+        harness.get_by_label("Discard changes?");
+
+        // The other workspace has a file of the same name: the answer would discard that one.
+        visit(&mut harness, 1);
+        assert!(harness.query_by_label("Discard changes?").is_none());
+        wait_for(&mut harness, "file");
+        for name in ["repo", "other"] {
+            let file = root.path().join(name).join("file");
+            assert_eq!(std::fs::read_to_string(file)?, "two\n");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_staged_rename_is_unstaged_whole_and_everything_at_once() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("old"), "one\ntwo\nthree\n")?;
+        std::fs::write(repo.join("kept"), "one\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        git(&repo, &["mv", "old", "new"])?;
+        std::fs::write(repo.join("kept"), "two\n")?;
+        git(&repo, &["add", "-A"])?;
+        let staged = || {
+            git(
+                &repo,
+                &["diff", "--cached", "--name-status", "--no-renames"],
+            )
+        };
+        assert_eq!(staged()?, "M\tkept\nA\tnew\nD\told\n");
+
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        let settled = |harness: &mut egui_kittest::Harness<'_, Desktop>, want: &str| {
+            for _ in 0..200 {
+                harness.run_steps(2);
+                if staged().unwrap_or_default() == want {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("staged: {:?}, {:?}", staged(), harness.state().error);
+        };
+
+        // The row of a rename gives back both of its names, not only the new one.
+        wait_for(&mut harness, "Staged changes, 2 files, view diff");
+        let row = harness.get_by_label("old -> new").rect().center();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(row));
+        harness.run_steps(2);
+        harness.get_by_label("Unstage old -> new").click();
+        settled(&mut harness, "M\tkept\n");
+
+        // Everything staged goes back at once.
+        wait_for(&mut harness, "Staged changes, 1 files, view diff");
+        harness.get_by_label("Unstage all").click();
+        settled(&mut harness, "");
+        assert_eq!(harness.state().error, None);
         Ok(())
     }
 }

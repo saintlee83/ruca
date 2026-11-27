@@ -1,4 +1,3 @@
-use crate::terminal::Terminal;
 use eframe::egui;
 use ruca_sessions::{Info, Session, State, Store, Uuid};
 use ruca_terminal::{Parser, Screen};
@@ -15,6 +14,9 @@ pub(super) struct Attachment {
     position: u64,
     revision: u64,
     requested_size: Option<(u16, u16)>,
+    /// When the session last printed something that was not the echo of typing.
+    pub output_at: Option<Instant>,
+    input_at: Option<Instant>,
 }
 
 impl Attachment {
@@ -29,6 +31,8 @@ impl Attachment {
             position: 0,
             revision: u64::MAX,
             requested_size: None,
+            output_at: None,
+            input_at: None,
         };
         view.update()?;
         Ok(view)
@@ -58,6 +62,14 @@ impl Attachment {
             self.parser.process(&s.bytes);
         }
         self.parser.screen_mut().set_scrollback(scroll);
+        // What is printed right after a key press is mostly its echo, not a program at work,
+        // and what was printed before this window attached is not news.
+        let typed = self
+            .input_at
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(1));
+        if self.revision != u64::MAX && s.position != self.position && !typed {
+            self.output_at = Some(Instant::now());
+        }
         self.revision = s.revision;
         self.position = s.position;
         Ok(())
@@ -88,6 +100,7 @@ impl Attachment {
         s.set_scrollback(s.scrollback().saturating_add_signed(lines));
     }
     pub(super) fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.input_at = Some(Instant::now());
         self.session.send(bytes)
     }
 }
@@ -103,7 +116,13 @@ impl History {
     pub(super) fn refresh(&mut self) {
         self.last = None;
     }
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, path: &Path) -> io::Result<Option<Terminal>> {
+    /// Lists the workspace's sessions; returns the one the user asked to attach.
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        sessions: &Store,
+        path: &Path,
+    ) -> io::Result<Option<Uuid>> {
         if self.path.as_deref() != Some(path) {
             self.path = Some(path.into());
             self.last = None;
@@ -114,7 +133,7 @@ impl History {
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
         {
             let canonical = path.canonicalize()?;
-            self.entries = Store::open_default()?
+            self.entries = sessions
                 .list()?
                 .into_iter()
                 .filter(|i| i.cwd == canonical)
@@ -124,10 +143,11 @@ impl History {
         if self.entries.is_empty() {
             return Ok(None);
         }
-        ui.separator();
-        ui.heading("Sessions");
+        ui.add_space(16.0);
+        crate::controls::category(ui, "Sessions");
         let mut attach = None;
         let mut read = None;
+        let mut stop = None;
         for info in &self.entries {
             ui.push_id(info.id, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -137,8 +157,13 @@ impl History {
                         &info.id.to_string()[..8],
                         info.state
                     ));
-                    if info.state == State::Running && ui.button("Attach").clicked() {
-                        attach = Some(info.id);
+                    if info.state == State::Running {
+                        if ui.button("Attach").clicked() {
+                            attach = Some(info.id);
+                        }
+                        if ui.button("Stop").clicked() {
+                            stop = Some(info.id);
+                        }
                     }
                     if ui.button("Transcript").clicked() {
                         read = Some(info.id);
@@ -146,10 +171,14 @@ impl History {
                 })
             });
         }
+        if let Some(id) = stop {
+            sessions.open(id)?.stop()?;
+            self.last = None;
+        }
         if let Some(id) = read {
             self.transcript = Some((
                 id,
-                ruca_sessions::plain_transcript(&Store::open_default()?.open(id)?.transcript()?),
+                ruca_sessions::plain_transcript(&sessions.open(id)?.transcript()?),
             ));
         }
         if let Some((id, text)) = &self.transcript {
@@ -166,8 +195,6 @@ impl History {
                 });
         }
         ui.ctx().request_repaint_after(Duration::from_secs(2));
-        attach
-            .map(|id| Terminal::attach(Store::open_default()?.open(id)?))
-            .transpose()
+        Ok(attach)
     }
 }

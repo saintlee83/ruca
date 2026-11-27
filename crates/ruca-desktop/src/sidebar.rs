@@ -1,0 +1,1372 @@
+//! The left sidebar: app header, navigation, projects with their worktree cards, and the toolbar.
+
+use crate::controls::{self, RowFill};
+use crate::icons::{self, Icon};
+use crate::job::Job;
+use crate::navigation::Navigation;
+use crate::tabs::Tab;
+use crate::theme::{self, HEADER_HEIGHT, Palette};
+use crate::{Desktop, Form};
+use eframe::egui::{
+    self, Align, Frame, Label, Layout, Margin, Rect, Response, RichText, Sense, Ui, WidgetInfo,
+    WidgetType, pos2, vec2,
+};
+use ruca_workspace::github::PullRequest;
+use ruca_workspace::lineage::Removal;
+use ruca_workspace::workspace_meta::Metadata;
+use ruca_workspace::workspace_meta::Patch;
+use ruca_workspace::{Project, ProjectKind, Workspace};
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// A question the sidebar asks before it changes a workspace or a project.
+pub(crate) enum Prompt {
+    Details {
+        workspace: Workspace,
+        name: String,
+        status: String,
+        comment: String,
+    },
+    /// The removal as planned by the store; a plan that is not removable only explains why.
+    Delete(Removal),
+    RemoveProject(Project),
+    /// A project's name and, for a repository, the branch new worktrees start from.
+    Project {
+        project: Project,
+        name: String,
+        base: String,
+    },
+    /// A file or a folder to create in `directory` of the open workspace.
+    Create {
+        directory: PathBuf,
+        folder: bool,
+        name: String,
+    },
+    /// An entry of the open workspace to give another name.
+    Rename {
+        path: PathBuf,
+        name: String,
+    },
+    /// An entry of the open workspace to move into another of its folders.
+    Move {
+        path: PathBuf,
+        folder: String,
+    },
+    /// An entry of the open workspace to move to the system trash.
+    Trash(PathBuf),
+}
+
+/// What a card's or a project's menu asked for, carried out after the list is drawn.
+enum Request {
+    Details(Workspace),
+    Delete(PathBuf),
+    RemoveProject(Project),
+    Settings(Project),
+}
+
+const REVEAL: &str = if cfg!(target_os = "macos") {
+    "Reveal in Finder"
+} else {
+    "Show in file manager"
+};
+
+/// Shows the folder, or the file in its folder, in the system's file manager.
+fn reveal(path: &Path) {
+    let file = path.is_file();
+    let mut command;
+    if cfg!(target_os = "macos") {
+        command = std::process::Command::new("open");
+        if file {
+            command.arg("-R");
+        }
+        command.arg(path);
+    } else if cfg!(windows) {
+        command = std::process::Command::new("explorer");
+        if file {
+            command.arg(format!("/select,{}", path.display()));
+        } else {
+            command.arg(path);
+        }
+    } else {
+        // Nothing portable selects a file there: its folder opens.
+        command = std::process::Command::new("xdg-open");
+        command.arg(path.parent().filter(|_| file).unwrap_or(path));
+    }
+    // Waited for off the UI thread so the helper process is reaped.
+    std::thread::spawn(move || drop(command.status()));
+}
+
+/// The entries every card, project row and file shares.
+pub(crate) fn location_menu(ui: &mut Ui, path: &Path) {
+    if ui.button(REVEAL).clicked() {
+        reveal(path);
+        ui.close();
+    }
+    if ui.button("Copy path").clicked() {
+        ui.ctx().copy_text(path.display().to_string());
+        ui.close();
+    }
+}
+
+/// How long a project's open pull requests are taken as read.
+const PULLS_FRESH: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The worktrees of a project other than the open one, read in the background.
+pub(crate) struct Listing {
+    workspaces: Vec<Workspace>,
+    metadata: BTreeMap<PathBuf, Metadata>,
+    /// The open pull requests of the project's GitHub repository and when they were read.
+    /// A project without one, or one that could not be asked, has none.
+    pub(crate) pulls: std::sync::Arc<Vec<PullRequest>>,
+    pub(crate) pulls_at: std::time::Instant,
+}
+
+/// The open pull request that offers `branch`. One from a fork's branch of the same name as
+/// its target, `main` into `main`, is not this checkout's.
+fn pull_for<'a>(pulls: &'a [PullRequest], branch: Option<&str>) -> Option<&'a PullRequest> {
+    let branch = branch?;
+    pulls
+        .iter()
+        .find(|pull| pull.head_ref_name == branch && pull.base_ref_name != branch)
+}
+
+static NO_METADATA: BTreeMap<PathBuf, Metadata> = BTreeMap::new();
+
+/// Whether a card belongs in a list narrowed to `filter`.
+fn matches(filter: &str, project: &Project, card: &Card) -> bool {
+    let filter = filter.trim().to_lowercase();
+    filter.is_empty()
+        || [Some(project.name.as_str()), Some(card.title), card.detail]
+            .into_iter()
+            .flatten()
+            .any(|text| text.to_lowercase().contains(&filter))
+}
+
+/// Pinned cards lead; the rest keep the listed order, or go by name when asked.
+fn arrange<T>(cards: &mut [(T, Card)], by_name: bool) {
+    cards.sort_by(|(_, a), (_, b)| {
+        let pins = b.pinned.cmp(&a.pinned);
+        if by_name {
+            pins.then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        } else {
+            pins
+        }
+    });
+}
+
+struct Card<'a> {
+    title: &'a str,
+    /// The branch under a custom name, or the directory the checkout lives in.
+    detail: Option<&'a str>,
+    note: Option<String>,
+    main: bool,
+    pinned: bool,
+    unread: bool,
+    /// A terminal session of this window is attached.
+    live: bool,
+    /// A program is at work in one of those sessions.
+    working: bool,
+    current: bool,
+    /// The open pull request of the branch, as `#12` or `Draft #12`.
+    pull: Option<String>,
+}
+
+/// What a workspace goes by: the name it was given, its branch, or its directory.
+pub(crate) fn card_title<'a>(w: &'a Workspace, meta: Option<&'a Metadata>) -> &'a str {
+    let directory = w.path.file_name().and_then(|n| n.to_str());
+    let custom = meta.and_then(|m| m.name.as_deref());
+    custom
+        .or(w.branch.as_deref())
+        .or(directory)
+        .unwrap_or("Workspace")
+}
+
+impl<'a> Card<'a> {
+    /// What the card says about a workspace; `live` and `current` are the caller's to set.
+    fn of(w: &'a Workspace, meta: Option<&'a Metadata>, git: bool) -> Self {
+        let directory = w.path.file_name().and_then(|n| n.to_str());
+        let custom = meta.and_then(|m| m.name.as_deref());
+        let title = card_title(w, meta);
+        let detail = match (custom, w.branch.as_deref()) {
+            (Some(_), Some(branch)) => Some(branch),
+            _ => directory.filter(|d| *d != title),
+        };
+        let note = meta.and_then(|m| {
+            let comment = m.comment.lines().next().unwrap_or_default().trim();
+            let status = m.status.as_deref().map(crate::board::status_label);
+            match (status, comment.is_empty()) {
+                (Some(status), true) => Some(status.to_owned()),
+                (Some(status), false) => Some(format!("{status} · {comment}")),
+                (None, false) => Some(comment.to_owned()),
+                (None, true) => None,
+            }
+        });
+        Self {
+            title,
+            detail,
+            note,
+            main: w.is_main && git,
+            pinned: meta.is_some_and(|m| m.pinned),
+            unread: meta.is_some_and(|m| m.unread),
+            live: false,
+            working: false,
+            current: false,
+            pull: None,
+        }
+    }
+}
+
+fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> Response {
+    let height = 32.0
+        + if card.detail.is_some() { 17.0 } else { 0.0 }
+        + if card.note.is_some() { 17.0 } else { 0.0 };
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    response.widget_info(|| {
+        WidgetInfo::selected(WidgetType::SelectableLabel, true, card.current, card.title)
+    });
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let painter = ui.painter();
+    if card.current {
+        painter.rect(
+            rect,
+            8,
+            p.worktree_sidebar_accent,
+            (1.0, p.divider(p.worktree_sidebar_accent)),
+            egui::StrokeKind::Inside,
+        );
+    } else if response.hovered() || response.has_focus() {
+        painter.rect_filled(rect, 8, p.hover(p.worktree_sidebar));
+    }
+    let left = rect.left() + 26.0;
+    let mut right = rect.right() - 10.0;
+    let mut y = rect.top() + 16.0;
+
+    let dot = pos2(rect.left() + 14.0, y);
+    if card.unread {
+        painter.circle_filled(dot, 3.5, p.unread);
+    } else if card.working {
+        painter.circle_filled(dot, 3.5, p.status_warning);
+    } else if card.live {
+        painter.circle_filled(dot, 3.5, p.status_success);
+    } else {
+        painter.circle_stroke(dot, 3.0, (1.2, p.wash(0.35)));
+    }
+    if let Some(pull) = &card.pull {
+        let text = controls::truncated(ui, pull, theme::mono(11.0), p.link, f32::INFINITY);
+        right -= text.size().x;
+        painter.galley(pos2(right, y - text.size().y / 2.0), text, p.link);
+        right -= 8.0;
+    }
+    if card.pinned {
+        icons::paint(
+            painter,
+            Rect::from_center_size(pos2(right - 6.0, y), vec2(12.0, 12.0)),
+            Icon::Pin,
+            p.muted_foreground,
+        );
+        right -= 18.0;
+    }
+    let badge = card.main.then(|| {
+        controls::truncated(
+            ui,
+            "primary",
+            theme::sans(10.5),
+            p.muted_foreground,
+            f32::INFINITY,
+        )
+    });
+    let badge_width = badge.as_ref().map_or(0.0, |b| b.size().x + 18.0);
+    let used = controls::text(
+        ui,
+        pos2(left, y),
+        right - left - badge_width,
+        card.title,
+        theme::sans(13.5),
+        p.foreground,
+    );
+    if let Some(badge) = badge {
+        let size = badge.size() + vec2(10.0, 3.0);
+        let frame = Rect::from_min_size(pos2(left + used + 8.0, y - size.y / 2.0), size);
+        painter.rect_filled(frame, 4, p.wash(0.09));
+        painter.galley(
+            frame.center() - badge.size() / 2.0,
+            badge,
+            p.muted_foreground,
+        );
+    }
+    let width = rect.right() - 10.0 - left;
+    if let Some(detail) = card.detail {
+        y += 18.0;
+        controls::text(
+            ui,
+            pos2(left, y),
+            width,
+            detail,
+            theme::sans(12.0),
+            p.muted_foreground,
+        );
+    }
+    if let Some(note) = &card.note {
+        y += 17.0;
+        controls::text(
+            ui,
+            pos2(left, y),
+            width,
+            note,
+            theme::sans(12.0),
+            p.muted_foreground,
+        );
+    }
+    response
+}
+
+impl Desktop {
+    pub(crate) fn sidebar(&mut self, ctx: &egui::Context) {
+        let p = theme::palette(ctx);
+        egui::SidePanel::left("project-navigation")
+            .frame(controls::surface(p.worktree_sidebar))
+            .default_width(self.saved.sidebar_width.unwrap_or(280.0))
+            .width_range(220.0..=500.0)
+            .show(ctx, |ui| {
+                egui::TopBottomPanel::top("sidebar-header")
+                    .frame(Frame::NONE)
+                    .exact_height(HEADER_HEIGHT)
+                    .show_inside(ui, |ui| self.sidebar_header(ui));
+                egui::TopBottomPanel::bottom("sidebar-toolbar")
+                    .frame(Frame::NONE)
+                    .exact_height(HEADER_HEIGHT)
+                    .show_inside(ui, |ui| self.sidebar_toolbar(ui));
+                egui::CentralPanel::default()
+                    .frame(Frame::NONE)
+                    .show_inside(ui, |ui| self.sidebar_body(ui));
+            });
+    }
+
+    fn sidebar_header(&mut self, ui: &mut Ui) {
+        let p = theme::palette(ui.ctx());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(6.0);
+            if controls::icon_button(ui, Icon::PanelLeft, "Hide projects").clicked() {
+                self.sidebar_open = false;
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add_space(14.0);
+                ui.add(
+                    Label::new(RichText::new("Ruca").size(12.5).color(p.foreground))
+                        .selectable(false),
+                );
+            });
+        });
+    }
+
+    fn sidebar_toolbar(&mut self, ui: &mut Ui) {
+        ui.horizontal_centered(|ui| {
+            ui.add_space(8.0);
+            if controls::icon_button(ui, Icon::Settings, "Settings").clicked()
+                && let Some(workspace) = &self.workspace
+            {
+                self.benches
+                    .entry(workspace.clone())
+                    .or_default()
+                    .reveal(Tab::Settings);
+            }
+        });
+    }
+
+    fn sidebar_body(&mut self, ui: &mut Ui) {
+        let p = theme::palette(ui.ctx());
+        // A folder dropped on the sidebar is added as a project.
+        let over = ui
+            .ctx()
+            .pointer_latest_pos()
+            .is_some_and(|pos| ui.max_rect().contains(pos));
+        if over
+            && let Some(folder) = ui.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|file| file.path.clone())
+                    .find(|path| path.is_dir())
+            })
+        {
+            self.next = Some(Navigation::AddProject(folder));
+        }
+        let fill = RowFill {
+            hover: p.hover(p.worktree_sidebar),
+            current: p.worktree_sidebar_accent,
+        };
+        ui.spacing_mut().item_spacing.y = 0.0;
+
+        Frame::new()
+            .inner_margin(Margin {
+                left: 8,
+                right: 8,
+                top: 8,
+                bottom: 4,
+            })
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .hint_text("Filter workspaces")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(4.0);
+                let (rect, response) = controls::row(ui, 30.0, false, true, fill, "Remote runtime");
+                let middle = rect.center().y;
+                icons::paint(
+                    ui.painter(),
+                    Rect::from_center_size(pos2(rect.left() + 16.0, middle), vec2(16.0, 16.0)),
+                    Icon::Server,
+                    p.muted_foreground,
+                );
+                controls::text(
+                    ui,
+                    pos2(rect.left() + 32.0, middle),
+                    rect.width() - 40.0,
+                    "Remote runtime",
+                    theme::sans(13.0),
+                    p.foreground,
+                );
+                if response.clicked() {
+                    self.remote.open(&self.store);
+                }
+            });
+
+        ui.add_space(8.0);
+        let can_branch = self.is_git() && self.creation.is_none();
+        controls::strip(ui, 32.0, 8.0, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let new_worktree = ui
+                    .add_enabled_ui(can_branch, |ui| {
+                        controls::icon_button(ui, Icon::Plus, "New worktree")
+                    })
+                    .inner;
+                if new_worktree.clicked() {
+                    self.open_worktree_form();
+                }
+                if controls::icon_button(ui, Icon::FolderPlus, "Add project").clicked() {
+                    self.open_project_form();
+                }
+                if controls::icon_button(ui, Icon::Refresh, "Refresh projects").clicked() {
+                    self.next = Some(Navigation::Refresh);
+                }
+                let sort = controls::icon_button(ui, Icon::Sort, "Sort workspaces");
+                egui::Popup::menu(&sort).show(|ui| {
+                    let by_name = &mut self.settings.sort_by_name;
+                    if ui.selectable_label(!*by_name, "Listed order").clicked() {
+                        *by_name = false;
+                    }
+                    if ui.selectable_label(*by_name, "By name").clicked() {
+                        *by_name = true;
+                    }
+                });
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add_space(8.0);
+                    ui.add(
+                        Label::new(
+                            RichText::new("Projects")
+                                .size(12.0)
+                                .color(p.muted_foreground),
+                        )
+                        .selectable(false),
+                    );
+                });
+            });
+        });
+
+        if self.provision.is_some() {
+            controls::strip(ui, 28.0, 8.0, |ui| {
+                ui.add_space(8.0);
+                ui.add(egui::Spinner::new().size(12.0));
+                ui.add(
+                    Label::new(RichText::new("Setting up repository…").size(12.0).weak())
+                        .selectable(false),
+                );
+            });
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("workspace-list")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                Frame::new()
+                    .inner_margin(Margin {
+                        left: 8,
+                        right: 8,
+                        top: 2,
+                        bottom: 8,
+                    })
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        self.project_list(ui, &p, fill);
+                    });
+            });
+    }
+
+    pub(crate) fn open_project_form(&mut self) {
+        self.error = None;
+        self.form = Some(Form::Project {
+            path: String::new(),
+            url: String::new(),
+        });
+    }
+
+    /// A project's workspaces and what is noted about them: the live ones for the open
+    /// project, the last read for any other.
+    pub(crate) fn listed(&self, project: &Project) -> (&[Workspace], &BTreeMap<PathBuf, Metadata>) {
+        match self.listings.get(&project.path) {
+            _ if self.project.as_ref() == Some(project) => (&self.workspaces[..], &self.metadata),
+            Some(listing) => (&listing.workspaces[..], &listing.metadata),
+            None => (&[][..], &NO_METADATA),
+        }
+    }
+
+    /// Takes in what changed in a project's notes: at once for the open project, with the
+    /// next read for any other.
+    pub(crate) fn reload_metadata(&mut self, project: &Project) {
+        if self.project.as_ref() != Some(project) {
+            self.listings_stale = true;
+            return;
+        }
+        match self.store.project_metadata(project) {
+            Ok(entries) => self.metadata = entries,
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    /// Reads every project's worktrees off the UI thread, so the list can show them all.
+    fn load_listings(&mut self, ctx: &egui::Context) {
+        if let Some(job) = &self.listings_job
+            && let Some(result) = job.poll()
+        {
+            self.listings_job = None;
+            match result {
+                Ok(listings) => self.listings = listings,
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        if std::mem::take(&mut self.listings_stale) {
+            let (store, projects) = (self.store.clone(), self.projects.clone());
+            // The lists on screen stay until the new ones arrive.
+            let mut known: std::collections::HashMap<_, _> = self
+                .listings
+                .iter()
+                .filter(|(_, listing)| listing.pulls_at.elapsed() < PULLS_FRESH)
+                .map(|(path, listing)| (path.clone(), (listing.pulls.clone(), listing.pulls_at)))
+                .collect();
+            self.listings_job = Some(Job::start(ctx, move || {
+                Ok(projects
+                    .into_iter()
+                    .filter_map(|project| {
+                        // A project that cannot be read right now simply lists nothing.
+                        let (workspaces, _) = store.partition_workspaces(&project).ok()?;
+                        let metadata = store.project_metadata(&project).unwrap_or_default();
+                        // Asked again only when the last answer has aged.
+                        let (pulls, pulls_at) = match known.remove(&project.path) {
+                            Some(read) => read,
+                            None if project.kind == ProjectKind::Git => (
+                                ruca_workspace::github::pulls(&project.path)
+                                    .unwrap_or_default()
+                                    .into(),
+                                std::time::Instant::now(),
+                            ),
+                            None => (Default::default(), std::time::Instant::now()),
+                        };
+                        Some((
+                            project.path,
+                            Listing {
+                                workspaces,
+                                metadata,
+                                pulls,
+                                pulls_at,
+                            },
+                        ))
+                    })
+                    .collect())
+            }));
+        }
+    }
+
+    fn project_list(&mut self, ui: &mut Ui, p: &Palette, fill: RowFill) {
+        self.load_listings(ui.ctx());
+        if self.projects.is_empty() {
+            controls::empty_state(ui, "No projects yet.");
+            ui.add_space(10.0);
+            ui.vertical_centered(|ui| {
+                if controls::primary_button(ui, true, "Add project").clicked() {
+                    self.open_project_form();
+                }
+            });
+            return;
+        }
+        let mut open = None;
+        let mut toggle = None;
+        let mut order = Vec::new();
+        let mut open_workspace = None;
+        let mut archive_change = None;
+        let mut meta_change = None;
+        let mut request = None;
+        for project in &self.projects {
+            let current = self.project.as_ref() == Some(project);
+            let git = project.kind == ProjectKind::Git;
+            // The open project's list is the live one; the others come from the last read.
+            let (workspaces, metadata) = self.listed(project);
+            let mut cards: Vec<(&Workspace, Card)> = workspaces
+                .iter()
+                .map(|w| (w, Card::of(w, metadata.get(&w.path), git)))
+                .filter(|(_, card)| matches(&self.filter, project, card))
+                .collect();
+            arrange(&mut cards, self.settings.sort_by_name);
+            if cards.is_empty() && !self.filter.trim().is_empty() {
+                continue;
+            }
+            let pulls = self.listings.get(&project.path).map(|l| &l.pulls[..]);
+            let expanded = !self.collapsed.contains(&project.path);
+            let (rect, response) = controls::row(ui, 30.0, false, true, fill, &project.name);
+            let middle = rect.center().y;
+            // The fold arrow leads the title, so every arrow sits in one column.
+            icons::paint(
+                ui.painter(),
+                Rect::from_center_size(pos2(rect.left() + 12.0, middle), vec2(12.0, 12.0)),
+                if expanded {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                },
+                p.muted_foreground,
+            );
+            icons::paint(
+                ui.painter(),
+                Rect::from_center_size(pos2(rect.left() + 31.0, middle), vec2(14.0, 14.0)),
+                if project.kind == ProjectKind::Git {
+                    Icon::GitBranch
+                } else {
+                    Icon::Folder
+                },
+                p.muted_foreground,
+            );
+            controls::text(
+                ui,
+                pos2(rect.left() + 46.0, middle),
+                rect.width() - 54.0,
+                &project.name,
+                theme::sans(13.5),
+                if current {
+                    p.foreground
+                } else {
+                    theme::mix(p.foreground, 0.8, p.worktree_sidebar)
+                },
+            );
+            let response = response.on_hover_text(project.path.display().to_string());
+            if response.clicked() {
+                toggle = Some(project.path.clone());
+            }
+            response.context_menu(|ui| {
+                location_menu(ui, &project.path);
+                ui.separator();
+                if ui.button("Project settings…").clicked() {
+                    request = Some(Request::Settings(project.clone()));
+                    ui.close();
+                }
+                if ui.button("Remove project…").clicked() {
+                    request = Some(Request::RemoveProject(project.clone()));
+                    ui.close();
+                }
+            });
+            if !expanded {
+                continue;
+            }
+
+            for (w, mut card) in cards {
+                let meta = metadata.get(&w.path);
+                order.push((project.clone(), w.path.clone()));
+                let selected = self.workspace.as_ref() == Some(&w.path);
+                card.live = self.has_sessions(&w.path);
+                // Output nobody has looked at marks the card like an unread result does.
+                let (working, unseen) = self.session_marks(&w.path);
+                card.working = working;
+                card.unread |= unseen;
+                card.current = selected;
+                let pull = pull_for(pulls.unwrap_or_default(), w.branch.as_deref());
+                card.pull = pull.map(|pull| match pull.is_draft {
+                    true => format!("Draft #{}", pull.number),
+                    false => format!("#{}", pull.number),
+                });
+                let card = worktree_card(ui, p, &card).on_hover_ui(|ui| {
+                    ui.label(w.path.display().to_string());
+                    if let Some(pull) = pull {
+                        ui.label(format!("#{} {}", pull.number, pull.title));
+                    }
+                    if let Some(m) = meta {
+                        if m.pinned {
+                            ui.label("Pinned");
+                        }
+                        if let Some(status) = &m.status {
+                            ui.label(status);
+                        }
+                        if !m.comment.is_empty() {
+                            ui.label(&m.comment);
+                        }
+                    }
+                });
+                // Reopening the current workspace would drop its open editor tabs.
+                if card.clicked() && !selected {
+                    if current {
+                        open_workspace = Some(w.path.clone());
+                    } else {
+                        open = Some((project.clone(), w.path.clone()));
+                    }
+                }
+                if !current {
+                    // The other actions go through the open project.
+                    card.context_menu(|ui| location_menu(ui, &w.path));
+                    continue;
+                }
+                let (pinned, unread) = meta.map_or((false, false), |m| (m.pinned, m.unread));
+                card.context_menu(|ui| {
+                    if ui.button(if pinned { "Unpin" } else { "Pin" }).clicked() {
+                        meta_change = Some((
+                            w.clone(),
+                            Patch {
+                                pinned: Some(!pinned),
+                                ..Default::default()
+                            },
+                        ));
+                        ui.close();
+                    }
+                    let label = if unread {
+                        "Mark as read"
+                    } else {
+                        "Mark as unread"
+                    };
+                    if ui.button(label).clicked() {
+                        meta_change = Some((
+                            w.clone(),
+                            Patch {
+                                unread: Some(!unread),
+                                ..Default::default()
+                            },
+                        ));
+                        ui.close();
+                    }
+                    if ui.button("Edit details…").clicked() {
+                        request = Some(Request::Details(w.clone()));
+                        ui.close();
+                    }
+                    ui.separator();
+                    location_menu(ui, &w.path);
+                    if !w.is_main || project.kind == ProjectKind::Folder {
+                        ui.separator();
+                        if ui.button("Archive worktree").clicked() {
+                            archive_change = Some((w.path.clone(), true));
+                            ui.close();
+                        }
+                    }
+                    if !w.is_main
+                        && project.kind == ProjectKind::Git
+                        && ui.button("Delete worktree…").clicked()
+                    {
+                        request = Some(Request::Delete(w.path.clone()));
+                        ui.close();
+                    }
+                });
+            }
+            if self
+                .creation
+                .as_ref()
+                .is_some_and(|c| &c.project == project)
+            {
+                controls::strip(ui, 28.0, 0.0, |ui| {
+                    ui.add_space(8.0);
+                    ui.add(egui::Spinner::new().size(12.0));
+                    ui.add(
+                        Label::new(RichText::new("Creating worktree…").size(12.0).weak())
+                            .selectable(false),
+                    );
+                });
+            }
+            if current && !self.archived.is_empty() {
+                let label = format!("Archived, {} worktrees", self.archived.len());
+                let (rect, response) = controls::row(ui, 28.0, false, true, fill, &label);
+                let middle = rect.center().y;
+                let used = controls::text(
+                    ui,
+                    pos2(rect.left() + 26.0, middle),
+                    rect.width() - 34.0,
+                    "Archived",
+                    theme::sans(12.0),
+                    p.muted_foreground,
+                );
+                controls::text(
+                    ui,
+                    pos2(rect.left() + 34.0 + used, middle),
+                    rect.width() - 42.0 - used,
+                    &self.archived.len().to_string(),
+                    theme::sans(11.0),
+                    p.muted_foreground,
+                );
+                egui::Popup::menu(&response).show(|ui| {
+                    ui.add(
+                        Label::new(RichText::new("Restore archived worktree").size(12.0).weak())
+                            .selectable(false),
+                    );
+                    for w in &self.archived {
+                        if ui.button(w.path.display().to_string()).clicked() {
+                            archive_change = Some((w.path.clone(), false));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+        }
+        match request {
+            Some(Request::Details(workspace)) => {
+                let meta = self.metadata.get(&workspace.path);
+                self.error = None;
+                self.prompt = Some(Prompt::Details {
+                    name: meta.and_then(|m| m.name.clone()).unwrap_or_default(),
+                    status: meta.and_then(|m| m.status.clone()).unwrap_or_default(),
+                    comment: meta.map(|m| m.comment.clone()).unwrap_or_default(),
+                    workspace,
+                });
+            }
+            Some(Request::Delete(path)) => {
+                if let Some(project) = &self.project {
+                    match self.store.preview_removal(project, &path) {
+                        Ok(plan) => {
+                            self.error = None;
+                            self.prompt = Some(Prompt::Delete(plan));
+                        }
+                        Err(e) => self.error = Some(e.to_string()),
+                    }
+                }
+            }
+            Some(Request::RemoveProject(project)) => {
+                self.error = None;
+                self.prompt = Some(Prompt::RemoveProject(project));
+            }
+            Some(Request::Settings(project)) => {
+                self.error = None;
+                // A folder has no base branch, and reading one's settings is refused.
+                let base = self.store.repo_settings(&project.path).ok();
+                self.prompt = Some(Prompt::Project {
+                    name: project.name.clone(),
+                    base: base.and_then(|s| s.base_ref).unwrap_or_default(),
+                    project,
+                });
+            }
+            None => {}
+        }
+        if let Some((workspace, patch)) = meta_change
+            && let Some(project) = &self.project
+        {
+            // Only the card changes; a full refresh would reopen the workspace and its tabs.
+            let saved = self
+                .store
+                .workspace_metadata(project, &workspace, patch)
+                .and_then(|_| self.store.project_metadata(project));
+            match saved {
+                Ok(entries) => self.metadata = entries,
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        if let Some((target, archived)) = archive_change
+            && let Some(project) = &self.project
+        {
+            match self.store.set_archived(project, &target, archived) {
+                Ok(_) => self.next = Some(Navigation::Refresh),
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        if let Some(path) = toggle
+            && !self.collapsed.remove(&path)
+        {
+            self.collapsed.insert(path);
+        }
+        if let Some((project, path)) = open {
+            self.next = Some(Navigation::Open(project, path));
+        }
+        if let Some(path) = open_workspace {
+            self.next = Some(Navigation::Workspace(path));
+        }
+        self.card_order = order;
+    }
+
+    /// Opens the workspace before or after the open one, in the order the sidebar lists them.
+    /// Asks for a new worktree of the open project, which has to be a Git repository.
+    pub(crate) fn open_worktree_form(&mut self) {
+        // One worktree is created at a time.
+        if !self.is_git() || self.creation.is_some() {
+            return;
+        }
+        self.error = None;
+        // The default agent leads the offered ones; without one a shell starts.
+        let default = self.agent_preferences.default_tui_agent.as_deref();
+        let first = self
+            .agents
+            .first()
+            .filter(|agent| Some(agent.id) == default);
+        // A setup script is a shell script, read here so that what runs is what was shown.
+        let project = self.project.as_ref().filter(|_| cfg!(unix));
+        let hooks = project.and_then(|project| self.store.repo_hooks(project, None).ok());
+        let setup = hooks.and_then(|hooks| hooks.setup).map(|script| {
+            let key = project.and_then(|project| project.path.to_str());
+            // The choice holds for the script it was made for, not for one changed since.
+            let kept = &self.settings.setup_scripts;
+            let run = key.is_some_and(|key| kept.get(key) == Some(&script.content));
+            (script.content, run)
+        });
+        self.form = Some(Form::Worktree {
+            branch: String::new(),
+            path: String::new(),
+            agent: first.map(|agent| agent.id),
+            base: String::new(),
+            prompt: String::new(),
+            setup,
+        });
+    }
+
+    /// `worktree.history.back` and `.forward`: the workspaces in the order they were opened.
+    pub(crate) fn step_history(&mut self, back: bool) {
+        let to = if back {
+            self.visited_at.checked_sub(1)
+        } else {
+            Some(self.visited_at + 1)
+        };
+        if let Some((project, path)) = to.and_then(|to| self.visited.get(to)).cloned() {
+            // Moved first, so opening the workspace is not taken for a new visit.
+            self.visited_at = to.unwrap_or_default();
+            // The project as it is listed now: it may have been renamed since the visit.
+            let listed = self.projects.iter().find(|p| p.path == project.path);
+            self.next = Some(Navigation::Open(listed.cloned().unwrap_or(project), path));
+        }
+    }
+
+    pub(crate) fn step_workspace(&mut self, forward: bool) {
+        let count = self.card_order.len();
+        let Some(at) = self
+            .card_order
+            .iter()
+            .position(|(_, path)| Some(path) == self.workspace.as_ref())
+        else {
+            return;
+        };
+        if count > 1 {
+            let (project, path) =
+                self.card_order[(at + if forward { 1 } else { count - 1 }) % count].clone();
+            self.next = Some(Navigation::Open(project, path));
+        }
+    }
+
+    /// `worktree.palette`: type part of a name, pick a workspace of any project.
+    pub(crate) fn jump_palette(&mut self, ctx: &egui::Context) {
+        let Some(query) = &mut self.palette else {
+            return;
+        };
+        let git = |project: &Project| project.kind == ProjectKind::Git;
+        let mut found: Vec<(&Project, &Workspace)> = vec![];
+        let (chosen, closed) = controls::palette(
+            ctx,
+            "jump-palette",
+            "Jump to a workspace",
+            "No workspace matches.",
+            query,
+            |query| {
+                // Every project's worktrees: the open project's are live, the rest as last read.
+                let entries: Vec<(&Project, &Workspace, Card)> = self
+                    .projects
+                    .iter()
+                    .flat_map(|project| {
+                        // Spelled out: the palette's text is borrowed from the window too.
+                        let (workspaces, metadata) = match self.listings.get(&project.path) {
+                            _ if self.project.as_ref() == Some(project) => {
+                                (&self.workspaces[..], &self.metadata)
+                            }
+                            Some(listing) => (&listing.workspaces[..], &listing.metadata),
+                            None => (&[][..], &NO_METADATA),
+                        };
+                        workspaces.iter().map(move |w| {
+                            (project, w, Card::of(w, metadata.get(&w.path), git(project)))
+                        })
+                    })
+                    .filter(|(project, _, card)| matches(query, project, card))
+                    .take(12)
+                    .collect();
+                found = entries
+                    .iter()
+                    .map(|(project, w, _)| (*project, *w))
+                    .collect();
+                entries
+                    .iter()
+                    .map(|(project, _, card)| (card.title.to_owned(), project.name.clone()))
+                    .collect()
+            },
+        );
+        let chosen = chosen.map(|index| (found[index].0.clone(), found[index].1.path.clone()));
+        if let Some((project, path)) = chosen {
+            self.palette = None;
+            if self.workspace.as_ref() != Some(&path) {
+                self.next = Some(Navigation::Open(project, path));
+            }
+        } else if closed {
+            self.palette = None;
+        }
+    }
+
+    /// Shows the open prompt and carries out its answer.
+    pub(crate) fn prompt_dialog(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = &mut self.prompt else {
+            return;
+        };
+        let p = theme::palette(ctx);
+        let mut confirmed = false;
+        let modal = egui::Modal::new("sidebar-prompt".into())
+            .frame(controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let quiet = |ui: &mut Ui, text: String| {
+                    ui.label(RichText::new(text).size(13.0).color(p.muted_foreground));
+                };
+                let field = |ui: &mut Ui, label: &str, text: &mut String, hint: &str| {
+                    let label =
+                        ui.add(Label::new(RichText::new(label).size(13.0)).selectable(false));
+                    ui.add(
+                        egui::TextEdit::singleline(text)
+                            .hint_text(hint)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .labelled_by(label.id)
+                };
+                // A dialog that asks for one name takes the keyboard and confirms on Enter.
+                let name_field = |ui: &mut Ui, name: &mut String| {
+                    let field = field(ui, "Name", name, "");
+                    if ui.memory(|memory| memory.focused().is_none()) {
+                        field.request_focus();
+                    }
+                    ui.input(|i| i.key_pressed(egui::Key::Enter))
+                };
+                // What the affirmative button says, and whether it deletes.
+                let (action, destructive) = match prompt {
+                    Prompt::Details {
+                        workspace,
+                        name,
+                        status,
+                        comment,
+                    } => {
+                        ui.heading("Workspace details");
+                        ui.monospace(workspace.path.display().to_string());
+                        field(
+                            ui,
+                            "Name",
+                            name,
+                            workspace.branch.as_deref().unwrap_or_default(),
+                        );
+                        // The board's statuses, and the one in use when it is another.
+                        let label = ui
+                            .add(Label::new(RichText::new("Status").size(13.0)).selectable(false));
+                        let shown = match status.as_str() {
+                            "" => "No status",
+                            id => crate::board::status_label(id),
+                        };
+                        egui::ComboBox::from_id_salt("workspace-status")
+                            .selected_text(shown.to_owned())
+                            .show_ui(ui, |ui| {
+                                let known = crate::board::STATUSES;
+                                let other = (!status.is_empty()
+                                    && !known.iter().any(|(id, _)| id == status))
+                                .then(|| status.clone());
+                                ui.selectable_value(status, String::new(), "No status");
+                                for (id, name) in known {
+                                    ui.selectable_value(status, id.to_owned(), name);
+                                }
+                                if let Some(other) = other {
+                                    ui.selectable_value(status, other.clone(), other);
+                                }
+                            })
+                            .response
+                            .labelled_by(label.id);
+                        let label = ui
+                            .add(Label::new(RichText::new("Comment").size(13.0)).selectable(false));
+                        ui.add(
+                            egui::TextEdit::multiline(comment)
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .labelled_by(label.id);
+                        (Some("Save"), false)
+                    }
+                    Prompt::Delete(plan) => {
+                        ui.heading("Delete worktree?");
+                        ui.monospace(plan.workspace.path.display().to_string());
+                        if plan.removable {
+                            quiet(
+                                ui,
+                                "The checkout is removed from disk. Its branch and commits stay \
+                                 in the repository."
+                                    .into(),
+                            );
+                            (Some("Delete worktree"), true)
+                        } else {
+                            if plan.dirty_or_ignored {
+                                quiet(ui, "It holds uncommitted or ignored files.".into());
+                            }
+                            if plan.locked {
+                                quiet(ui, "It is locked.".into());
+                            }
+                            if !plan.children.is_empty() {
+                                quiet(
+                                    ui,
+                                    format!(
+                                        "{} workspaces are nested under it.",
+                                        plan.children.len()
+                                    ),
+                                );
+                            }
+                            if !plan.nested.is_empty() {
+                                quiet(
+                                    ui,
+                                    format!("It contains {} other checkouts.", plan.nested.len()),
+                                );
+                            }
+                            quiet(ui, "Resolve this, then delete it.".into());
+                            (None, false)
+                        }
+                    }
+                    Prompt::Create {
+                        directory,
+                        folder,
+                        name,
+                    } => {
+                        ui.heading(if *folder { "New folder" } else { "New file" });
+                        if !directory.as_os_str().is_empty() {
+                            ui.monospace(directory.display().to_string());
+                        }
+                        confirmed |= name_field(ui, name);
+                        (Some("Create"), false)
+                    }
+                    Prompt::Rename { path, name } => {
+                        ui.heading("Rename");
+                        ui.monospace(path.display().to_string());
+                        confirmed |= name_field(ui, name);
+                        (Some("Rename"), false)
+                    }
+                    Prompt::Move { path, folder } => {
+                        ui.heading("Move");
+                        ui.monospace(path.display().to_string());
+                        let into = field(ui, "Into folder", folder, "the top of the workspace");
+                        if ui.memory(|memory| memory.focused().is_none()) {
+                            into.request_focus();
+                        }
+                        confirmed |= ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        (Some("Move"), false)
+                    }
+                    Prompt::Trash(path) => {
+                        ui.heading("Move to trash?");
+                        ui.monospace(path.display().to_string());
+                        quiet(ui, "It can be put back from the system trash.".into());
+                        (Some("Move to trash"), true)
+                    }
+                    Prompt::Project {
+                        project,
+                        name,
+                        base,
+                    } => {
+                        ui.heading("Project settings");
+                        ui.monospace(project.path.display().to_string());
+                        field(ui, "Name", name, "");
+                        if project.kind == ProjectKind::Git {
+                            field(ui, "Base branch", base, "the repository's default branch");
+                            quiet(ui, "New worktrees start from this branch.".into());
+                        }
+                        (Some("Save"), false)
+                    }
+                    Prompt::RemoveProject(project) => {
+                        ui.heading("Remove project?");
+                        ui.monospace(project.path.display().to_string());
+                        quiet(
+                            ui,
+                            "Ruca forgets the project. Its files and branches stay on disk.".into(),
+                        );
+                        (Some("Remove project"), false)
+                    }
+                };
+                if let Some(error) = &self.error {
+                    ui.colored_label(p.destructive, error);
+                }
+                ui.add_space(8.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 28.0),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        if let Some(action) = action {
+                            confirmed |= if destructive {
+                                controls::destructive_button(ui, true, action).clicked()
+                            } else {
+                                controls::primary_button(ui, true, action).clicked()
+                            };
+                        }
+                        let back = if action.is_some() { "Cancel" } else { "Close" };
+                        if controls::ghost_button(ui, true, back).clicked() {
+                            ui.close();
+                        }
+                    },
+                );
+            });
+        if modal.should_close() {
+            self.prompt = None;
+            self.error = None;
+            return;
+        }
+        if !confirmed {
+            return;
+        }
+        let result = match self.prompt.take() {
+            Some(Prompt::Details {
+                workspace,
+                name,
+                status,
+                comment,
+            }) => {
+                let patch = Patch {
+                    name: Some(name.clone()),
+                    status: Some(status.clone()),
+                    comment: Some(comment.clone()),
+                    ..Default::default()
+                };
+                let saved = self.project.as_ref().map_or(Ok(()), |project| {
+                    self.store
+                        .workspace_metadata(project, &workspace, patch)
+                        .and_then(|_| self.store.project_metadata(project))
+                        .map(|entries| self.metadata = entries)
+                });
+                // A refused edit keeps the dialog and what was typed.
+                saved.inspect_err(|_| {
+                    self.prompt = Some(Prompt::Details {
+                        workspace,
+                        name,
+                        status,
+                        comment,
+                    });
+                })
+            }
+            Some(Prompt::Delete(plan)) => self.delete_worktree(plan),
+            Some(Prompt::Project {
+                project,
+                name,
+                base,
+            }) => {
+                let saved = self.save_project(&project, &name, base.trim());
+                saved.inspect_err(|_| {
+                    self.prompt = Some(Prompt::Project {
+                        project,
+                        name,
+                        base,
+                    });
+                })
+            }
+            Some(Prompt::RemoveProject(project)) => self.store.remove(&project.path).map(|_| {
+                self.next = Some(Navigation::Refresh);
+            }),
+            Some(prompt) => self.change_entry(prompt),
+            None => Ok(()),
+        };
+        self.error = result.err().map(|e| e.to_string());
+    }
+
+    fn save_project(&mut self, project: &Project, name: &str, base: &str) -> io::Result<()> {
+        if name.trim() != project.name {
+            self.store.rename_project(&project.path, name)?;
+        }
+        if project.kind == ProjectKind::Git {
+            self.store
+                .set_base(&project.path, (!base.is_empty()).then_some(base))?;
+        }
+        self.next = Some(Navigation::Refresh);
+        Ok(())
+    }
+
+    /// Stops the worktree's sessions and removes its checkout.
+    fn delete_worktree(&mut self, plan: Removal) -> io::Result<()> {
+        let path = &plan.workspace.path;
+        if self.workspace.as_ref() == Some(path) && self.has_edits() {
+            let refused = io::Error::other("Save or discard your edits in this worktree first.");
+            self.prompt = Some(Prompt::Delete(plan));
+            return Err(refused);
+        }
+        let (Some(project), Some(head)) = (&self.project, &plan.workspace.head) else {
+            return Err(io::Error::other(
+                "The worktree has no commit to check against.",
+            ));
+        };
+        self.store.remove_linked_worktree(project, path, head)?;
+        // Only after the checkout is gone: a refused removal leaves its sessions running.
+        if let Some(tabs) = self.benches.remove(path) {
+            for terminal in tabs.terminals().flat_map(|split| split.leaves()) {
+                if !terminal.ended {
+                    let _ = terminal.stop();
+                }
+            }
+        }
+        self.next = Some(Navigation::Refresh);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_branch_finds_its_pull_request_but_not_a_forks_trunk() {
+        let pull = |number, head: &str, base: &str| PullRequest {
+            number,
+            title: String::new(),
+            head_ref_name: head.into(),
+            base_ref_name: base.into(),
+            is_draft: false,
+        };
+        // A fork offers its own `main`; it is not the pull request of this `main`.
+        let pulls = [pull(7, "main", "main"), pull(8, "feature", "main")];
+        assert_eq!(pull_for(&pulls, Some("feature")).map(|p| p.number), Some(8));
+        assert!(pull_for(&pulls, Some("main")).is_none());
+        assert!(pull_for(&pulls, Some("other")).is_none());
+        assert!(pull_for(&pulls, None).is_none());
+    }
+
+    #[test]
+    fn pinned_cards_lead_and_the_rest_go_by_name_when_asked() {
+        let card = |title: &'static str, pinned| Card {
+            title,
+            detail: None,
+            note: None,
+            main: false,
+            pinned,
+            unread: false,
+            live: false,
+            working: false,
+            current: false,
+            pull: None,
+        };
+        let listed = || {
+            vec![
+                ((), card("main", false)),
+                ((), card("Beta", false)),
+                ((), card("zeta", true)),
+                ((), card("alpha", false)),
+            ]
+        };
+        fn titles(cards: &[((), Card<'static>)]) -> Vec<&'static str> {
+            cards.iter().map(|(_, c)| c.title).collect()
+        }
+        let mut cards = listed();
+        arrange(&mut cards, false);
+        assert_eq!(titles(&cards), ["zeta", "main", "Beta", "alpha"]);
+        arrange(&mut cards, true);
+        assert_eq!(titles(&cards), ["zeta", "alpha", "Beta", "main"]);
+    }
+}

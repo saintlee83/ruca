@@ -63,6 +63,11 @@ impl Browser {
         });
         Ok(())
     }
+    /// Opens a browser window on an address that came from elsewhere, such as a terminal link.
+    pub fn open(&mut self, url: &str, ctx: &egui::Context) -> io::Result<()> {
+        self.launch(address(url)?, ctx.clone())
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.windows.retain(|rx| match rx.try_recv() {
             Ok(Err(e)) => {
@@ -72,24 +77,38 @@ impl Browser {
             Err(mpsc::TryRecvError::Empty) => true,
             _ => false,
         });
-        let label = ui.label("Web address");
-        let field = ui
-            .add(
-                egui::TextEdit::singleline(&mut self.url)
-                    .hint_text("http://localhost:3000")
-                    .desired_width(f32::INFINITY),
-            )
-            .labelled_by(label.id);
-        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if enter || ui.button("Open browser window").clicked() {
-            self.error = address(&self.url)
-                .and_then(|url| self.launch(url, ui.ctx().clone()))
-                .err()
-                .map(|e| e.to_string());
-        }
-        if let Some(err) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, err);
-        }
+        egui::Frame::new().inner_margin(24).show(ui, |ui| {
+            // Clamped: a bare maximum would widen the pane past the space it has.
+            ui.set_max_width(ui.available_width().min(720.0));
+            ui.heading("Open a browser window");
+            ui.label(
+                egui::RichText::new("Pages open in a separate window with a private session.")
+                    .size(13.0)
+                    .weak(),
+            );
+            ui.add_space(8.0);
+            let label = ui.add(
+                egui::Label::new(egui::RichText::new("Web address").size(13.0)).selectable(false),
+            );
+            let field = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.url)
+                        .hint_text("http://localhost:3000")
+                        .desired_width(f32::INFINITY),
+                )
+                .labelled_by(label.id);
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let open = crate::controls::primary_button(ui, true, "Open browser window").clicked();
+            if enter || open {
+                self.error = address(&self.url)
+                    .and_then(|url| self.launch(url, ui.ctx().clone()))
+                    .err()
+                    .map(|e| e.to_string());
+            }
+            if let Some(err) = &self.error {
+                ui.colored_label(ui.visuals().error_fg_color, err);
+            }
+        });
     }
 }
 

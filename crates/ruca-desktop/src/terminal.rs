@@ -1,32 +1,73 @@
 use crate::terminal_session::Attachment;
+use crate::theme;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
-use ruca_terminal::{Color, Screen};
+use ruca_terminal::agents::Agent;
+use ruca_terminal::{Color, MouseProtocolEncoding, MouseProtocolMode, Screen};
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// A session that printed this recently counts as at work.
+const WORKING: Duration = Duration::from_millis(2500);
 
 type CellPos = (u16, u16);
 pub struct Terminal {
     session: Attachment,
+    /// The program the session was started with.
+    pub title: String,
+    /// Where the session runs: relative paths it prints resolve against this.
+    cwd: std::path::PathBuf,
+    /// The find bar's text while the bar is open.
+    pub find: Option<String>,
+    /// The command the session was started with here; `None` for one found running.
+    argv: Option<Vec<OsString>>,
+    /// As of the last frame it was shown.
+    pub ended: bool,
+    /// The session is printing: a program is at work in it.
+    pub working: bool,
+    /// It went quiet while out of sight: it holds output nobody has looked at.
+    pub unseen: bool,
+    shown_at: Option<Instant>,
+    pub focused: bool,
     focus: bool,
     selection: Option<(CellPos, CellPos)>,
+    /// The cell last reported to a program that follows a drag.
+    dragged: Option<CellPos>,
     preedit: String,
     error: Option<String>,
 }
 
 impl Terminal {
-    pub fn open(cwd: &Path, argv: &[std::ffi::OsString]) -> io::Result<Self> {
-        Self::attach(ruca_sessions::Store::open_default()?.start(
-            cwd,
-            argv,
-            &std::env::current_exe()?,
-        )?)
+    pub fn open(
+        sessions: &ruca_sessions::Store,
+        cwd: &Path,
+        argv: &[OsString],
+    ) -> io::Result<Self> {
+        let mut terminal = Self::attach(sessions.start(cwd, argv, &std::env::current_exe()?)?)?;
+        terminal.argv = Some(argv.to_vec());
+        Ok(terminal)
+    }
+
+    /// The command that starts the session again.
+    pub fn restart_argv(&self, agents: &[Agent]) -> Vec<OsString> {
+        restart_argv(self.argv.as_deref(), &self.title, agents)
     }
     pub(super) fn attach(session: ruca_sessions::Session) -> io::Result<Self> {
         Ok(Self {
+            cwd: session.info()?.cwd,
+            find: None,
+            title: session.info()?.title,
             session: Attachment::new(session)?,
+            argv: None,
+            ended: false,
+            working: false,
+            unseen: false,
+            shown_at: None,
+            focused: false,
             focus: true,
             selection: None,
+            dragged: None,
             preedit: String::new(),
             error: None,
         })
@@ -34,11 +75,82 @@ impl Terminal {
     pub(super) fn stop(&self) -> io::Result<()> {
         self.session.session.stop()
     }
+    /// Takes the keyboard the next time the terminal is shown.
+    pub fn grab_focus(&mut self) {
+        self.focus = true;
+    }
 
-    pub fn show(&mut self, ui: &mut Ui) {
+    /// Scrolls toward older output, or back toward newer, until the line that comes into
+    /// view holds the find text.
+    pub fn find_step(&mut self, older: bool) {
+        let Some(text) = self.find.as_deref().filter(|text| !text.is_empty()) else {
+            return;
+        };
+        let text = text.to_ascii_lowercase();
+        loop {
+            let before = self.session.with_screen(Screen::scrollback);
+            self.session.scroll(if older { 1 } else { -1 });
+            let (now, line) = self.session.with_screen(|s| {
+                let (rows, cols) = s.size();
+                let row = if older { 0 } else { rows.get() - 1 };
+                (s.scrollback(), s.contents_between(row, 0, row, cols.get()))
+            });
+            // The scrollback does not move past either end.
+            if now == before || line.to_ascii_lowercase().contains(&text) {
+                break;
+            }
+        }
+    }
+
+    /// Types a command into the session and runs it.
+    pub fn run(&mut self, command: &str) {
+        match self.session.send(format!("{command}\r").as_bytes()) {
+            // Back to the newest output, where the command's result appears.
+            Ok(()) => self.session.scroll(isize::MIN),
+            Err(err) => self.error = Some(err.to_string()),
+        }
+    }
+    /// Pastes text at the program's prompt without running it.
+    pub fn paste(&mut self, text: &str) {
+        let bracketed = self.session.with_screen(|s| s.bracketed_paste());
+        if let Err(err) = self.session.send(&paste(text, bracketed)) {
+            self.error = Some(err.to_string());
+        }
+    }
+
+    pub fn id(&self) -> ruca_sessions::Uuid {
+        self.session.session.id()
+    }
+
+    /// Reads what the session printed since the last look, shown or not, and tells whether a
+    /// program is at work in it. Reports a session that just went quiet out of sight.
+    pub fn poll(&mut self) -> bool {
+        match self.session.status() {
+            Ok(exit) => self.ended = exit.is_some(),
+            Err(err) => self.error = Some(err.to_string()),
+        }
+        let working = !self.ended
+            && self
+                .session
+                .output_at
+                .is_some_and(|at| at.elapsed() < WORKING);
+        let seen = self.shown_at.is_some_and(|at| at.elapsed() < WORKING);
+        let finished = self.working && !working && !seen;
+        self.working = working;
+        self.unseen |= finished;
+        finished
+    }
+
+    /// Paints the terminal and handles its input. Returns the link the user opened, if any.
+    pub fn show(&mut self, ui: &mut Ui) -> Option<Link> {
+        self.shown_at = Some(Instant::now());
+        self.unseen = false;
         let running = match self.session.status() {
             Ok(Some(exit)) => {
-                ui.label(format!("Shell ended · {exit}"));
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    ui.label(format!("Session ended · {exit}"));
+                });
                 false
             }
             Ok(None) => true,
@@ -47,15 +159,23 @@ impl Terminal {
                 false
             }
         };
+        self.ended = !running;
         if let Some(err) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, err);
         }
-        let font = FontId::monospace(14.0);
+        let font = theme::terminal_font(ui.ctx());
+        // Default colors follow the app theme; colors a program sets explicitly are its own.
+        let p = theme::palette(ui.ctx());
+        let colors = Colors {
+            background: p.background,
+            foreground: p.foreground,
+            selection: ui.visuals().selection.bg_fill,
+        };
         let cell = ui.fonts(|f| egui::vec2(f.glyph_width(&font, 'M'), f.row_height(&font)));
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0, BACKGROUND);
+        painter.rect_filled(rect, 0, colors.background);
         let area = rect.shrink(4.0);
         let rows = ((area.height() / cell.y) as u16).clamp(1, 200);
         let cols = ((area.width() / cell.x) as u16).clamp(1, 400);
@@ -66,7 +186,15 @@ impl Terminal {
             response.request_focus();
             self.selection = None;
         }
-        if response.dragged() {
+        // A program that follows the pointer while a button is held gets the drag itself; Shift
+        // keeps it for a selection in this pane.
+        let drags = self.session.with_screen(|s| {
+            matches!(
+                s.mouse_protocol_mode(),
+                MouseProtocolMode::ButtonMotion | MouseProtocolMode::AnyMotion
+            )
+        }) && !ui.input(|i| i.modifiers.shift);
+        if response.dragged() && !drags {
             let pos = |point: Pos2| {
                 (
                     ((point.y - area.top()) / cell.y) as u16,
@@ -82,15 +210,112 @@ impl Terminal {
                 self.selection = Some((a.min(b), a.max(b)));
             }
         }
+        // A full-screen program gets the wheel and plain clicks itself: as mouse reports when it
+        // asked for them, the wheel otherwise as arrow keys. Shift keeps both for this pane.
+        let (mouse, sgr, alternate, application_cursor) = self.session.with_screen(|s| {
+            (
+                s.mouse_protocol_mode() != MouseProtocolMode::None,
+                s.mouse_protocol_encoding() == MouseProtocolEncoding::Sgr,
+                s.alternate_screen(),
+                s.application_cursor(),
+            )
+        });
+        let shift = ui.input(|i| i.modifiers.shift);
+        let cell_at = |point: Pos2| {
+            (
+                (((point.x - area.left()) / cell.x) as u16).min(cols - 1),
+                (((point.y - area.top()) / cell.y) as u16).min(rows - 1),
+            )
+        };
+        let mut report = Vec::new();
         if response.hovered() {
             let delta = ui.input(|i| i.raw_scroll_delta.y);
-            if delta != 0.0 {
+            let lines = (delta.abs() / cell.y).ceil() as usize;
+            if delta == 0.0 {
+            } else if running && mouse && !shift {
+                let at = cell_at(response.hover_pos().unwrap_or(area.min));
+                let wheel = if delta > 0.0 { 64 } else { 65 };
+                for _ in 0..lines {
+                    report.extend(mouse_report(sgr, wheel, at, true));
+                }
+            } else if running && alternate && !shift {
+                let key = if delta > 0.0 {
+                    Key::ArrowUp
+                } else {
+                    Key::ArrowDown
+                };
+                for _ in 0..lines {
+                    report.extend(key_input(key, Modifiers::NONE, application_cursor));
+                }
+            } else {
                 self.session
-                    .scroll((delta.abs() / cell.y).ceil() as isize * delta.signum() as isize);
+                    .scroll(lines as isize * delta.signum() as isize);
                 self.selection = None;
             }
         }
+        if running
+            && mouse
+            && !shift
+            && response.clicked()
+            && !ui.input(|i| i.modifiers.command)
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            report.extend(mouse_report(sgr, 0, cell_at(pos), true));
+            report.extend(mouse_report(sgr, 0, cell_at(pos), false));
+        }
+        // A drag is a press where it starts, a move for every cell it crosses, and a release.
+        if running && drags {
+            let origin = ui.input(|i| i.pointer.press_origin());
+            if response.drag_started()
+                && let Some(start) = origin
+            {
+                self.dragged = Some(cell_at(start));
+                report.extend(mouse_report(sgr, 0, cell_at(start), true));
+            }
+            let at = response.interact_pointer_pos().map(cell_at);
+            if let (Some(last), Some(at)) = (self.dragged, at) {
+                if response.dragged() && at != last {
+                    self.dragged = Some(at);
+                    report.extend(mouse_report(sgr, 32, at, true));
+                }
+                if response.drag_stopped() {
+                    self.dragged = None;
+                    report.extend(mouse_report(sgr, 0, at, false));
+                }
+            }
+        }
+        if !report.is_empty()
+            && let Err(err) = self.session.send(&report)
+        {
+            self.error = Some(err.to_string());
+        }
         let focused = response.has_focus();
+        self.focused = focused;
+        let dropped = ui.input(|i| i.raw.dropped_files.clone());
+        // The pointer stands still during a drop from another app, so the last known place decides.
+        let here = ui
+            .ctx()
+            .pointer_latest_pos()
+            .map_or(focused, |pos| rect.contains(pos));
+        if running && here && !dropped.is_empty() {
+            let paths = dropped.iter().filter_map(|file| file.path.as_deref());
+            let words: Vec<String> = paths.clone().filter_map(shell_word).collect();
+            if words.len() < paths.count() {
+                self.error = Some(
+                    "A dropped path was not typed: its name holds characters a shell reads \
+                     however the path is quoted."
+                        .into(),
+                );
+            }
+            let bracketed = self.session.with_screen(|s| s.bracketed_paste());
+            if !words.is_empty()
+                && let Err(err) = self
+                    .session
+                    .send(&paste(&(words.join(" ") + " "), bracketed))
+            {
+                self.error = Some(err.to_string());
+            }
+        }
         if focused {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
@@ -141,6 +366,17 @@ impl Terminal {
                         response.surrender_focus();
                         continue;
                     }
+                    // `terminal.selectAll`: Cmd+A on macOS, Ctrl+Shift+A elsewhere, where
+                    // plain Ctrl+A belongs to the shell.
+                    Event::Key {
+                        key: Key::A,
+                        modifiers,
+                        pressed: true,
+                        ..
+                    } if modifiers.mac_cmd || (modifiers.ctrl && modifiers.shift) => {
+                        self.selection = Some(((0, 0), (rows - 1, cols - 1)));
+                        continue;
+                    }
                     Event::Key {
                         key,
                         modifiers,
@@ -162,13 +398,17 @@ impl Terminal {
             }
         }
         self.session.with_screen(|s| {
-            paint(&painter, area.min, cell, &font, s, self.selection);
+            let marks = Marks {
+                selection: self.selection,
+                find: self.find.as_deref().unwrap_or_default(),
+            };
+            paint(&painter, area.min, cell, &font, s, &marks, &colors);
             let (r, c) = s.cursor_position();
             let cursor = area.min + egui::vec2(f32::from(c) * cell.x, f32::from(r) * cell.y);
             if focused && running && s.scrollback() == 0 {
                 let cursor_rect = Rect::from_min_size(cursor, egui::vec2(2.0, cell.y));
                 if !s.hide_cursor() {
-                    painter.rect_filled(cursor_rect, 0, Color32::WHITE);
+                    painter.rect_filled(cursor_rect, 0, colors.foreground);
                 }
                 if !self.preedit.is_empty() {
                     painter.text(
@@ -176,12 +416,40 @@ impl Terminal {
                         egui::Align2::LEFT_TOP,
                         &self.preedit,
                         font.clone(),
-                        Color32::WHITE,
+                        colors.foreground,
                     );
                 }
                 ui.output_mut(|o| o.ime = Some(egui::output::IMEOutput { rect, cursor_rect }));
             }
         });
+        // `terminal.links`: with the command key held, a URL or a path of this workspace under
+        // the pointer is a link.
+        let mut opened = None;
+        if ui.input(|i| i.modifiers.command)
+            && let Some(pos) = response.hover_pos()
+            && area.contains(pos)
+        {
+            let row = (((pos.y - area.top()) / cell.y) as u16).min(rows - 1);
+            let column = ((pos.x - area.left()) / cell.x) as usize;
+            let line = self
+                .session
+                .with_screen(|s| s.contents_between(row, 0, row, cols));
+            if let Some((start, word)) = word_at(&line, column)
+                && let Some(link) = resolve(word, &self.cwd)
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                let y = area.top() + f32::from(row + 1) * cell.y - 1.0;
+                let left = area.left() + start as f32 * cell.x;
+                painter.hline(
+                    left..=left + word.chars().count() as f32 * cell.x,
+                    y,
+                    (1.0, colors.foreground),
+                );
+                if response.clicked() {
+                    opened = Some(link);
+                }
+            }
+        }
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Terminal"));
         ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -192,7 +460,91 @@ impl Terminal {
         if running {
             ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
+        opened
     }
+}
+
+/// Something a terminal printed that the workbench can open.
+#[derive(Debug, PartialEq)]
+pub enum Link {
+    Url(String),
+    /// A file of the workspace, relative to its root.
+    File(std::path::PathBuf),
+}
+
+/// The word at `column` of a screen line and the column it starts at. Brackets and quotes end
+/// a word, so `(src/main.rs:3)` and `"https://example.org"` yield what is inside.
+// shortcut: one character per column, so a line with wide characters before the word misses; map cells when that matters.
+fn word_at(line: &str, column: usize) -> Option<(usize, &str)> {
+    let ends = |c: char| c.is_whitespace() || "\"'`<>()[]{}".contains(c);
+    let chars: Vec<(usize, char)> = line.char_indices().collect();
+    if ends(chars.get(column)?.1) {
+        return None;
+    }
+    let start = chars[..column]
+        .iter()
+        .rposition(|(_, c)| ends(*c))
+        .map_or(0, |i| i + 1);
+    let end = chars[column..]
+        .iter()
+        .position(|(_, c)| ends(*c))
+        .map_or(chars.len(), |i| column + i);
+    let bytes = chars[start].0..chars.get(end).map_or(line.len(), |(byte, _)| *byte);
+    let word = line[bytes].trim_end_matches(['.', ',', ';', ':']);
+    (!word.is_empty()).then_some((start, word))
+}
+
+/// A web address, or a file under `cwd`, optionally followed by `:line` or `:line:column` as
+/// compilers print it.
+fn resolve(word: &str, cwd: &Path) -> Option<Link> {
+    if word.starts_with("http://") || word.starts_with("https://") {
+        return Some(Link::Url(word.to_owned()));
+    }
+    let mut path = word;
+    for _ in 0..2 {
+        if let Some((head, tail)) = path.rsplit_once(':')
+            && !tail.is_empty()
+            && tail.bytes().all(|b| b.is_ascii_digit())
+        {
+            path = head;
+        }
+    }
+    let path = Path::new(path);
+    let relative = if path.is_absolute() {
+        path.strip_prefix(cwd).ok()?
+    } else {
+        path
+    };
+    (!relative.as_os_str().is_empty() && cwd.join(relative).is_file())
+        .then(|| Link::File(relative.to_owned()))
+}
+
+/// One mouse event as the program asked to be told: `button` is 0 for the left button and
+/// 64 or 65 for the wheel, `at` is the column and row from zero.
+fn mouse_report(sgr: bool, button: u8, (column, row): CellPos, pressed: bool) -> Vec<u8> {
+    if sgr {
+        let end = if pressed { 'M' } else { 'm' };
+        return format!("\x1b[<{button};{};{}{end}", column + 1, row + 1).into_bytes();
+    }
+    // The older form holds each number in one byte, so it stops at column and row 223, and a
+    // release does not say which button it was.
+    let byte = |value: u16| (value.min(222) + 33) as u8;
+    let button = if pressed { button } else { 3 };
+    vec![0x1b, b'[', b'M', button + 32, byte(column), byte(row)]
+}
+
+/// The command a session is started with again. One found running only has its title: an
+/// agent's name starts that agent, anything else a shell.
+fn restart_argv(argv: Option<&[OsString]>, title: &str, agents: &[Agent]) -> Vec<OsString> {
+    if let Some(argv) = argv {
+        return argv.to_vec();
+    }
+    let named = |agent: &&Agent| agent.executable.file_name() == Some(OsStr::new(title));
+    agents
+        .iter()
+        .find(named)
+        .map(Agent::command)
+        .unwrap_or_default()
 }
 
 fn paste(text: &str, bracketed: bool) -> Vec<u8> {
@@ -279,7 +631,56 @@ fn key_input(key: Key, m: Modifiers, application_cursor: bool) -> Vec<u8> {
     }
 }
 
-const BACKGROUND: Color32 = Color32::from_rgb(0x28, 0x2c, 0x34);
+/// What is highlighted on the screen: the selected cells and the find text.
+struct Marks<'a> {
+    selection: Option<(CellPos, CellPos)>,
+    find: &'a str,
+}
+
+/// The colors a cell falls back to when the program set none.
+struct Colors {
+    background: Color32,
+    foreground: Color32,
+    selection: Color32,
+}
+
+/// The column ranges where `text` occurs in a screen line, ignoring ASCII case.
+fn occurrences(line: &str, text: &str) -> Vec<std::ops::Range<usize>> {
+    let (line, text) = (line.to_ascii_lowercase(), text.to_ascii_lowercase());
+    let width = text.chars().count();
+    line.match_indices(&text)
+        .map(|(byte, _)| {
+            let column = line[..byte].chars().count();
+            column..column + width
+        })
+        .collect()
+}
+
+/// A path as a shell would need it typed: quoted when it holds anything a shell reads.
+/// Nothing for a path no quoting makes safe to type.
+fn shell_word(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        return windows_word(&text);
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:@%+=,".contains(c);
+    Some(if !text.is_empty() && text.chars().all(plain) {
+        text.into_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    })
+}
+
+/// A path for a pane that may run PowerShell or cmd. Neither has a quoting the other reads
+/// as literal, and a file's name comes with the repository: double quotes are literal in
+/// both, short of what PowerShell expands (`$`, a backtick), what cmd expands (`%`, `!`) and
+/// the curly quotes PowerShell ends a string at.
+fn windows_word(path: &str) -> Option<String> {
+    let read = ['$', '`', '%', '!', '"', '\u{201c}', '\u{201d}', '\u{201e}'];
+    (!path.contains(read)).then(|| format!("\"{path}\""))
+}
+
+// shortcut: the 16 named colors are tuned for a dark background, add a light set when a light theme needs readable "white".
 const ANSI: [u32; 16] = [
     0x1d1f21, 0xcc6666, 0xb5bd68, 0xf0c674, 0x81a2be, 0xb294bb, 0x8abeb7, 0xc5c8c6, 0x666666,
     0xd54e53, 0xb9ca4a, 0xe7c547, 0x7aa6da, 0xc397d8, 0x70c0b1, 0xeaeaea,
@@ -308,10 +709,17 @@ fn paint(
     size: Vec2,
     font: &FontId,
     screen: &Screen,
-    selection: Option<(CellPos, CellPos)>,
+    marks: &Marks,
+    colors: &Colors,
 ) {
+    let Marks { selection, find } = *marks;
     let (rows, cols) = screen.size();
     for r in 0..rows.get() {
+        let found = if find.is_empty() {
+            vec![]
+        } else {
+            occurrences(&screen.contents_between(r, 0, r, cols.get()), find)
+        };
         for c in 0..cols.get() {
             let Some(cell) = screen.cell(r, c) else {
                 continue;
@@ -319,34 +727,49 @@ fn paint(
             if cell.is_wide_continuation() {
                 continue;
             }
-            let mut fg = color(cell.fgcolor(), Color32::WHITE);
-            let mut bg = color(cell.bgcolor(), BACKGROUND);
+            let mut fg = color(cell.fgcolor(), colors.foreground);
+            let mut bg = color(cell.bgcolor(), colors.background);
             if cell.inverse() {
                 std::mem::swap(&mut fg, &mut bg);
             }
             if cell.dim() {
                 fg = fg.gamma_multiply(0.65);
             }
+            if found
+                .iter()
+                .any(|columns| columns.contains(&usize::from(c)))
+            {
+                // `--markdown-search-match`, with ink that reads on it in either theme.
+                bg = Color32::from_rgb(0xfa, 0xcc, 0x15);
+                fg = Color32::from_rgb(0x17, 0x17, 0x17);
+            }
             if selection.is_some_and(|(a, b)| a <= (r, c) && (r, c) <= b) {
-                bg = Color32::from_rgb(0x5a, 0x78, 0x98);
-                fg = Color32::WHITE;
+                bg = colors.selection;
+                fg = colors.foreground;
             }
             let pos = origin + egui::vec2(f32::from(c) * size.x, f32::from(r) * size.y);
             let rect = Rect::from_min_size(
                 pos,
                 egui::vec2(if cell.is_wide() { size.x * 2.0 } else { size.x }, size.y),
             );
-            if bg != BACKGROUND {
+            if bg != colors.background {
                 painter.rect_filled(rect, 0, bg);
             }
             if cell.has_contents() {
-                painter.text(
-                    pos,
-                    egui::Align2::LEFT_TOP,
-                    cell.contents(),
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    cell.contents().to_owned(),
                     font.clone(),
                     fg,
                 );
+                job.sections[0].format.italics = cell.italic();
+                let galley = painter.layout_job(job);
+                // No bold face ships with the app: a second strike one pixel over thickens
+                // the first.
+                if cell.bold() {
+                    let pixel = 1.0 / painter.ctx().pixels_per_point();
+                    painter.galley(pos + egui::vec2(pixel, 0.0), galley.clone(), fg);
+                }
+                painter.galley(pos, galley, fg);
             }
             if cell.underline() {
                 painter.line_segment([rect.left_bottom(), rect.right_bottom()], (1.0, fg));
@@ -358,6 +781,109 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn a_session_restarts_with_its_command_or_the_agent_its_title_names() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir()?;
+        let claude = bin.path().join("claude");
+        std::fs::write(&claude, "#!/bin/sh\n")?;
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755))?;
+        let agents = ruca_terminal::agents::installed_on(bin.path().as_os_str());
+        assert_eq!(agents.len(), 1);
+        // Started here: the same command. Found running: the agent it is titled after.
+        let started = [OsString::from("htop")];
+        assert_eq!(restart_argv(Some(&started), "claude", &agents), started);
+        assert_eq!(restart_argv(None, "claude", &agents), agents[0].command());
+        assert!(restart_argv(None, "Shell", &agents).is_empty());
+        assert!(restart_argv(Some(&[]), "Shell", &agents).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn find_marks_every_occurrence_by_column() {
+        assert_eq!(occurrences("한글 Error: error", "ERR"), [3..6, 10..13]);
+        assert!(occurrences("nothing here", "error").is_empty());
+    }
+
+    #[test]
+    fn printed_paths_and_addresses_resolve_to_links() -> io::Result<()> {
+        let line = "error at (src/한 a.rs) src/lib.rs:12:5, see \"https://example.org/x\".";
+        // Columns count characters: the wide character before the path must not shift it.
+        let word = |text: &str| {
+            let column = line[..line.find(text).unwrap()].chars().count();
+            word_at(line, column).map(|(_, word)| word)
+        };
+        assert_eq!(word("src/lib.rs"), Some("src/lib.rs:12:5"));
+        assert_eq!(word("https://"), Some("https://example.org/x"));
+        assert_eq!(word("see"), Some("see"));
+        assert_eq!(word_at(line, 5), None);
+        assert_eq!(word_at(line, 500), None);
+
+        let root = tempfile::tempdir()?;
+        let cwd = root.path().canonicalize()?;
+        std::fs::create_dir(cwd.join("src"))?;
+        std::fs::write(cwd.join("src/lib.rs"), "")?;
+        let file = Some(Link::File("src/lib.rs".into()));
+        assert_eq!(resolve("src/lib.rs:12:5", &cwd), file);
+        assert_eq!(
+            resolve(&format!("{}:7", cwd.join("src/lib.rs").display()), &cwd),
+            file
+        );
+        assert_eq!(resolve("src/missing.rs", &cwd), None);
+        assert_eq!(resolve("src", &cwd), None);
+        assert_eq!(resolve("/etc/hosts", &cwd), None);
+        assert_eq!(
+            resolve("https://example.org/x", &cwd),
+            Some(Link::Url("https://example.org/x".into()))
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn dropped_paths_are_quoted_for_the_shell() {
+        let word = |path: &str| shell_word(Path::new(path)).unwrap();
+        assert_eq!(word("/tmp/a-b_c.rs"), "/tmp/a-b_c.rs");
+        assert_eq!(word("/tmp/my file.rs"), "'/tmp/my file.rs'");
+        assert_eq!(word("it's $HOME"), "'it'\\''s $HOME'");
+        assert_eq!(word("한글/경로"), "'한글/경로'");
+    }
+
+    #[test]
+    fn a_windows_path_a_shell_would_expand_is_not_typed() {
+        // Spaces, parentheses and separators are literal between double quotes in both shells.
+        let path = r"C:\Users\A B\repo\a & b (1); 'c'.txt";
+        assert_eq!(windows_word(path), Some(format!("\"{path}\"")));
+        assert_eq!(
+            windows_word(r"C:\한글\경로.txt").unwrap(),
+            "\"C:\\한글\\경로.txt\""
+        );
+        for name in [
+            "$(powershell -e YwBhAGwAYwA=).txt",
+            "$env:TEMP.txt",
+            "a`n.txt",
+            "%COMSPEC%.txt",
+            "!x!.txt",
+            "a\u{201d};calc;\u{201c}.txt",
+        ] {
+            assert_eq!(windows_word(&format!(r"C:\repo\{name}")), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn mouse_reports_follow_the_encoding_the_program_asked_for() {
+        assert_eq!(mouse_report(true, 0, (4, 9), true), b"\x1b[<0;5;10M");
+        assert_eq!(mouse_report(true, 0, (4, 9), false), b"\x1b[<0;5;10m");
+        assert_eq!(mouse_report(true, 65, (0, 0), true), b"\x1b[<65;1;1M");
+        assert_eq!(mouse_report(false, 0, (4, 9), true), b"\x1b[M\x20\x25\x2a");
+        assert_eq!(mouse_report(false, 0, (4, 9), false), b"\x1b[M\x23\x25\x2a");
+        assert_eq!(
+            mouse_report(false, 64, (900, 0), true),
+            b"\x1b[M\x60\xff\x21"
+        );
+    }
+
     #[test]
     fn paste_frames_remain_intact_with_control_bytes_and_unicode() {
         assert_eq!(

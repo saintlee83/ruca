@@ -1,0 +1,1412 @@
+//! The workbench column: the tab strip and the pane of the tab in front.
+
+use crate::controls;
+use crate::find::{self, Step};
+use crate::icons::{self, Icon};
+use crate::job::Job;
+use crate::navigation::Navigation;
+use crate::right_sidebar::Activity;
+use crate::shortcuts::{self, Command};
+use crate::split::Action;
+use crate::tabs::Tab;
+use crate::terminal::{Link, Terminal};
+use crate::theme::{self, HEADER_HEIGHT};
+use crate::{Desktop, Form, Launch};
+use eframe::egui::{
+    self, Align, Color32, Frame, Label, Layout, Margin, Rect, RichText, Sense, Ui, WidgetInfo,
+    WidgetType, pos2, vec2,
+};
+use ruca_sessions::Uuid;
+use ruca_terminal::agents::installed;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+/// The largest file the editor colors.
+const HIGHLIGHT_LIMIT: usize = 64 * 1024;
+
+/// Whether the path names a picture the window can show instead of opening it as text.
+pub(crate) fn is_picture(path: &Path) -> bool {
+    path.extension().is_some_and(|e| {
+        ["png", "jpg", "jpeg"]
+            .iter()
+            .any(|known| e.eq_ignore_ascii_case(known))
+    })
+}
+
+struct TabButton<'a> {
+    icon: Icon,
+    title: &'a str,
+    tooltip: Option<String>,
+    active: bool,
+    /// What the close button does, for its tooltip. The tools of a workspace have none and stay.
+    close: Option<&'a str>,
+    dirty: bool,
+    /// A program is at work in the tab's sessions.
+    working: bool,
+    /// A session of the tab holds output nobody has looked at.
+    unseen: bool,
+    /// Scroll the strip to this tab: it just came to the front.
+    reveal: bool,
+}
+
+#[derive(PartialEq)]
+enum TabEvent {
+    None,
+    Select,
+    Close,
+}
+
+fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
+    let p = theme::palette(ui.ctx());
+    // Placeholder ink: the state color is chosen after the hit test.
+    let title = controls::truncated(
+        ui,
+        tab.title,
+        theme::sans(13.0),
+        Color32::PLACEHOLDER,
+        200.0,
+    );
+    let width = 12.0 + 14.0 + 7.0 + title.size().x + if tab.close.is_some() { 28.0 } else { 14.0 };
+    // Dragging reorders the strip, so a tab senses drags as well as clicks.
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width, HEADER_HEIGHT), Sense::click_and_drag());
+    response.widget_info(|| {
+        WidgetInfo::selected(WidgetType::SelectableLabel, true, tab.active, tab.title)
+    });
+    let close_rect =
+        Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), vec2(18.0, 18.0));
+    // Added after the tab so it sits on top and takes its own clicks.
+    let close = tab.close.map(|hint| {
+        ui.interact(close_rect, response.id.with("close"), Sense::click())
+            .on_hover_text(hint)
+    });
+    let over_tab = response.contains_pointer() || close.as_ref().is_some_and(|c| c.hovered());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let fill = if tab.active {
+            p.tab_active
+        } else if over_tab {
+            p.hover(p.tab_inactive)
+        } else {
+            p.tab_inactive
+        };
+        painter.rect_filled(rect, 0, fill);
+        painter.vline(rect.right() - 0.5, rect.y_range(), p.hairline());
+        let ink = if tab.active || over_tab {
+            p.foreground
+        } else {
+            p.muted_foreground
+        };
+        icons::paint(
+            painter,
+            Rect::from_center_size(pos2(rect.left() + 19.0, rect.center().y), vec2(14.0, 14.0)),
+            tab.icon,
+            if tab.active {
+                p.foreground
+            } else {
+                p.muted_foreground
+            },
+        );
+        // A mark on the icon's corner: unseen output outranks work still going on.
+        let mark = match (tab.unseen, tab.working) {
+            (true, _) => Some(p.unread),
+            (_, true) => Some(p.status_warning),
+            _ => None,
+        };
+        if let Some(color) = mark {
+            let center = pos2(rect.left() + 26.0, rect.center().y - 6.0);
+            painter.circle_filled(center, 4.5, fill);
+            painter.circle_filled(center, 3.0, color);
+        }
+        let size = title.size();
+        painter.galley(
+            pos2(rect.left() + 33.0, rect.center().y - size.y / 2.0),
+            title,
+            ink,
+        );
+        if let Some(close) = &close {
+            if close.hovered() {
+                painter.rect_filled(close_rect, 4, p.wash(0.12));
+            }
+            // An unsaved tab shows its dot until the pointer reaches for the close button.
+            if tab.dirty && !close.hovered() {
+                painter.circle_filled(close_rect.center(), 3.5, p.foreground);
+            } else if tab.active || over_tab {
+                icons::paint(
+                    painter,
+                    Rect::from_center_size(close_rect.center(), vec2(12.0, 12.0)),
+                    Icon::Close,
+                    if close.hovered() {
+                        p.foreground
+                    } else {
+                        p.muted_foreground
+                    },
+                );
+            }
+        }
+    }
+    let closed = close.is_some_and(|c| {
+        // Named after its tab: several close buttons sit in one strip.
+        c.widget_info(|| {
+            WidgetInfo::labeled(WidgetType::Button, true, format!("Close {}", tab.title))
+        });
+        c.clicked()
+    }) || (tab.close.is_some() && response.middle_clicked());
+    let selected = response.clicked();
+    if tab.reveal {
+        response.scroll_to_me(None);
+    }
+    let response = match &tab.tooltip {
+        Some(tooltip) => response.on_hover_text(tooltip),
+        None => response,
+    };
+    let event = if closed {
+        TabEvent::Close
+    } else if selected {
+        TabEvent::Select
+    } else {
+        TabEvent::None
+    };
+    (event, response)
+}
+
+/// Drops keyboard focus, so the next widget that asks for it gets it.
+fn ui_focus_release(ctx: &egui::Context) {
+    ctx.memory_mut(|memory| {
+        if let Some(focused) = memory.focused() {
+            memory.surrender_focus(focused);
+        }
+    });
+}
+
+impl Desktop {
+    /// Keeps the tab list true to what is open: every document has a tab, tabs whose content is
+    /// gone leave, and the editor follows the file tab in front.
+    fn settle_tabs(&mut self) {
+        let Some(workspace) = &self.workspace else {
+            return;
+        };
+        let git = self.is_git();
+        let tabs = self.benches.entry(workspace.clone()).or_default();
+        let documents = self.explorer.as_ref().map_or(&[][..], |e| &e.documents);
+        tabs.retain(|tab| match tab {
+            Tab::File(path) => documents.iter().any(|d| &d.path == path),
+            Tab::Changes | Tab::Issues => git,
+            _ => true,
+        });
+        for document in documents {
+            if !tabs
+                .list
+                .iter()
+                .any(|t| matches!(t, Tab::File(p) if p == &document.path))
+            {
+                tabs.list.push(Tab::File(document.path.clone()));
+            }
+        }
+        // The one editor follows the file tab in view: the front one, or else the one beside.
+        let beside = tabs.beside().and_then(|side| tabs.list.get(side));
+        let shown = [tabs.front(), beside].into_iter().flatten();
+        let file = shown.filter_map(|tab| match tab {
+            Tab::File(path) => Some(path),
+            _ => None,
+        });
+        if let Some(path) = { file }.next()
+            && let Some(explorer) = &mut self.explorer
+            && let Some(active) = explorer.documents.iter().position(|d| &d.path == path)
+        {
+            explorer.active = active;
+        }
+    }
+
+    /// Brings the tab of the explorer's active document to the front.
+    pub(crate) fn front_active_document(&mut self) {
+        let (Some(workspace), Some(explorer)) = (&self.workspace, &self.explorer) else {
+            return;
+        };
+        let Some(document) = explorer.documents.get(explorer.active) else {
+            return;
+        };
+        self.benches
+            .entry(workspace.clone())
+            .or_default()
+            .reveal(Tab::File(document.path.clone()));
+    }
+
+    /// Closes a tab the way its kind requires: sessions stop, files pass the unsaved prompt.
+    fn close_tab(&mut self, workspace: &Path, index: usize) {
+        let Some(tabs) = self.benches.get_mut(workspace) else {
+            return;
+        };
+        match tabs.list.get(index) {
+            Some(Tab::File(path)) => {
+                // Navigation closes the explorer's active document, so point it at this one.
+                if let Some(explorer) = &mut self.explorer
+                    && let Some(active) = explorer.documents.iter().position(|d| &d.path == path)
+                {
+                    explorer.active = active;
+                }
+                tabs.focus(index);
+                self.next = Some(Navigation::CloseTab);
+            }
+            Some(Tab::Terminal(_)) => {
+                if let Tab::Terminal(split) = tabs.close(index) {
+                    for terminal in split.leaves() {
+                        if !terminal.ended
+                            && let Err(e) = terminal.stop()
+                        {
+                            self.error = Some(e.to_string());
+                        }
+                    }
+                }
+                self.history.refresh();
+            }
+            Some(_) => {
+                let closed = tabs.close(index);
+                tabs.closed.push(closed);
+            }
+            None => {}
+        }
+    }
+
+    /// Closes every tab `keep` does not spare. A file with unsaved edits stays open: several
+    /// prompts in a row would hide which file each one is about.
+    fn close_tabs(&mut self, workspace: &Path, keep: impl Fn(usize) -> bool) {
+        let count = self
+            .benches
+            .get(workspace)
+            .map_or(0, |tabs| tabs.list.len());
+        // From the end, so the positions `keep` is asked about are the ones on screen.
+        for index in (0..count).rev() {
+            if keep(index) {
+                continue;
+            }
+            let unsaved = match self.benches.get(workspace).and_then(|t| t.list.get(index)) {
+                Some(Tab::File(path)) => !self
+                    .explorer
+                    .as_mut()
+                    .is_some_and(|explorer| explorer.close_saved(path)),
+                _ => false,
+            };
+            if unsaved {
+                continue;
+            }
+            let Some(tabs) = self.benches.get_mut(workspace) else {
+                return;
+            };
+            match tabs.close(index) {
+                Tab::Terminal(split) => {
+                    for terminal in split.leaves() {
+                        if !terminal.ended
+                            && let Err(e) = terminal.stop()
+                        {
+                            self.error = Some(e.to_string());
+                        }
+                    }
+                }
+                closed => tabs.closed.push(closed),
+            }
+        }
+        self.history.refresh();
+    }
+
+    /// Brings back the tab closed last.
+    fn reopen_closed(&mut self, workspace: &Path) {
+        let Some(tabs) = self.benches.get_mut(workspace) else {
+            return;
+        };
+        match tabs.closed.pop() {
+            // The explorer has to read the file again, which can fail and then says why.
+            Some(Tab::File(path)) => self.next = Some(Navigation::File(path)),
+            Some(tab) => tabs.reveal(tab),
+            None => {}
+        }
+    }
+
+    /// The menu behind the strip's plus button: start a session or open a workspace tool.
+    fn new_tab_menu(&mut self, ui: &mut Ui, workspace: &Path) {
+        ui.set_min_width(180.0);
+        let mut launch = None;
+        let mut reveal = None;
+        // One session starts at a time.
+        ui.add_enabled_ui(self.session_start.is_none(), |ui| {
+            if ui.button("Shell").clicked() {
+                launch = Some(vec![]);
+            }
+            for agent in &self.agents {
+                if ui.button(agent.id).clicked() {
+                    launch = Some(agent.command());
+                }
+            }
+        });
+        ui.separator();
+        if ui.button("Chat").clicked() {
+            reveal = Some(Tab::Chat);
+        }
+        if ui.button("Browser").clicked() {
+            reveal = Some(Tab::Browser);
+        }
+        if self.is_git() && ui.button("Changes").clicked() {
+            reveal = Some(Tab::Changes);
+        }
+        if self.is_git() && ui.button("Issues").clicked() {
+            reveal = Some(Tab::Issues);
+        }
+        if ui.button("Board").clicked() {
+            reveal = Some(Tab::Board);
+        }
+        ui.separator();
+        if ui.button("Session history…").clicked() {
+            reveal = Some(Tab::NewSession);
+        }
+        if let Some(argv) = launch {
+            self.start_session(ui.ctx(), workspace.to_owned(), argv, None);
+            ui.close();
+        }
+        if let Some(tab) = reveal {
+            self.benches
+                .entry(workspace.to_owned())
+                .or_default()
+                .reveal(tab);
+            ui.close();
+        }
+    }
+
+    pub(crate) fn workbench(&mut self, ctx: &egui::Context) {
+        let p = theme::palette(ctx);
+        self.finish_session_start();
+        self.shortcuts(ctx);
+        self.settle_tabs();
+        egui::TopBottomPanel::top("tab-strip")
+            .frame(controls::surface(p.card))
+            .exact_height(HEADER_HEIGHT)
+            .show(ctx, |ui| self.tab_strip(ui));
+        if self.form.is_none()
+            && let Some(error) = self.error.clone()
+        {
+            egui::TopBottomPanel::bottom("error")
+                .frame(
+                    Frame::new()
+                        .fill(theme::mix(p.destructive, 0.1, p.card))
+                        .inner_margin(Margin::symmetric(12, 6)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        if controls::small_icon_button(ui, Icon::Close, "Dismiss").clicked() {
+                            self.error = None;
+                        }
+                        ui.add(
+                            Label::new(RichText::new(error).size(13.0).color(p.destructive)).wrap(),
+                        );
+                    });
+                });
+        }
+        let fill = match self.front_tab() {
+            Some(Tab::File(_) | Tab::Changes) => p.editor_surface,
+            _ => p.background,
+        };
+        egui::CentralPanel::default()
+            .frame(controls::surface(fill))
+            .show(ctx, |ui| self.contents(ui));
+    }
+
+    fn tab_strip(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if !self.right_sidebar_open && self.workspace.is_some() {
+                ui.add_space(6.0);
+                if controls::icon_button(ui, Icon::PanelRight, "Show files and changes").clicked() {
+                    self.right_sidebar_open = true;
+                }
+                ui.add_space(6.0);
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                if !self.sidebar_open {
+                    ui.add_space(8.0);
+                    if controls::icon_button(ui, Icon::PanelLeft, "Show projects").clicked() {
+                        self.sidebar_open = true;
+                    }
+                    ui.add_space(8.0);
+                    let p = theme::palette(ui.ctx());
+                    let edge = ui.cursor().min.x - 0.5;
+                    ui.painter()
+                        .vline(edge, ui.max_rect().y_range(), p.hairline());
+                }
+                if self.workspace.is_none() {
+                    return;
+                }
+                egui::ScrollArea::horizontal()
+                    .id_salt("tabs")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        // A fixed-height row: `horizontal` would center tabs on a shorter one.
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), HEADER_HEIGHT),
+                            Layout::left_to_right(Align::Min),
+                            |ui| self.tab_buttons(ui),
+                        );
+                    });
+            });
+        });
+    }
+
+    fn tab_buttons(&mut self, ui: &mut Ui) {
+        let Some(workspace) = self.workspace.clone() else {
+            return;
+        };
+        let Some(tabs) = self.benches.get(&workspace) else {
+            return;
+        };
+        let p = theme::palette(ui.ctx());
+        // A file opened from a sidebar may land on a tab scrolled out of the strip.
+        let shown = (workspace.clone(), tabs.front);
+        let reveal = self.revealed.as_ref() != Some(&shown);
+        let count = tabs.list.len();
+        let mut select = None;
+        let mut close = None;
+        let mut spare: Option<Box<dyn Fn(usize) -> bool>> = None;
+        let mut rects = Vec::with_capacity(count);
+        let mut dragged = None;
+        let mut dropped = false;
+        // A tab to show beside the front one, or `None` to stop showing one there.
+        let mut beside: Option<Option<usize>> = None;
+        for (i, tab) in tabs.list.iter().enumerate() {
+            let (icon, title, close_hint) = match tab {
+                Tab::Terminal(split) => (
+                    Icon::Terminal,
+                    split.title(),
+                    "Close tab and stop its sessions",
+                ),
+                Tab::NewSession => (Icon::Plus, "New session".to_owned(), "Close tab"),
+                Tab::Chat => (Icon::Chat, "Chat".to_owned(), "Close tab"),
+                Tab::Browser => (Icon::Globe, "Browser".to_owned(), "Close tab"),
+                Tab::Changes => (Icon::Diff, "Changes".to_owned(), "Close tab"),
+                Tab::Issues => (Icon::GitPullRequest, "Issues".to_owned(), "Close tab"),
+                Tab::Board => (Icon::Files, "Board".to_owned(), "Close tab"),
+                Tab::Settings => (Icon::Settings, "Settings".to_owned(), "Close tab"),
+                Tab::File(path) | Tab::Image(path) => (
+                    Icon::File,
+                    path.file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned(),
+                    "Close tab",
+                ),
+            };
+            let file = match tab {
+                Tab::File(path) | Tab::Image(path) => Some(path),
+                _ => None,
+            };
+            let (working, unseen) = match tab {
+                Tab::Terminal(split) => (
+                    split.leaves().iter().any(|terminal| terminal.working),
+                    split.leaves().iter().any(|terminal| terminal.unseen),
+                ),
+                _ => (false, false),
+            };
+            let state = match (unseen, working) {
+                (true, _) => Some("New output".to_owned()),
+                (_, true) => Some("At work".to_owned()),
+                _ => None,
+            };
+            let (event, response) = tab_button(
+                ui,
+                &TabButton {
+                    icon,
+                    title: &title,
+                    tooltip: file.map(|path| path.display().to_string()).or(state),
+                    working,
+                    unseen,
+                    active: i == tabs.front || tabs.beside() == Some(i),
+                    close: Some(close_hint),
+                    dirty: file.is_some_and(|path| {
+                        self.explorer.as_ref().is_some_and(|e| {
+                            e.documents.iter().any(|d| &d.path == path && d.dirty())
+                        })
+                    }),
+                    reveal: reveal && i == tabs.front,
+                },
+            );
+            match event {
+                TabEvent::Select => select = Some(i),
+                TabEvent::Close => close = Some(i),
+                TabEvent::None => {}
+            }
+            rects.push(response.rect);
+            if response.dragged() || response.drag_stopped() {
+                dragged = Some(i);
+                dropped = response.drag_stopped();
+            }
+            response.context_menu(|ui| {
+                if tabs.beside() == Some(i) {
+                    if ui.button("Stop showing beside").clicked() {
+                        beside = Some(None);
+                        ui.close();
+                    }
+                } else if ui
+                    .add_enabled(count > 1, egui::Button::new("Show beside"))
+                    .clicked()
+                {
+                    beside = Some(Some(i));
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Close").clicked() {
+                    close = Some(i);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(count > 1, egui::Button::new("Close others"))
+                    .clicked()
+                {
+                    spare = Some(Box::new(move |other| other == i));
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(i + 1 < count, egui::Button::new("Close to the right"))
+                    .clicked()
+                {
+                    spare = Some(Box::new(move |other| other <= i));
+                    ui.close();
+                }
+            });
+        }
+        // A dragged tab lands where the pointer is; a line shows the place while it moves.
+        let target = dragged.and_then(|from| {
+            let pointer = ui.ctx().pointer_latest_pos()?;
+            let to = rects
+                .iter()
+                .position(|rect| pointer.x < rect.right())
+                .unwrap_or(count - 1);
+            (to != from).then_some((from, to))
+        });
+        if let Some((from, to)) = target
+            && !dropped
+        {
+            let x = if to < from {
+                rects[to].left()
+            } else {
+                rects[to].right()
+            };
+            ui.painter()
+                .vline(x, rects[to].y_range(), (2.0, p.foreground));
+        }
+
+        let (rect, _) = ui.allocate_exact_size(vec2(36.0, HEADER_HEIGHT), Sense::hover());
+        let mut button = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+        );
+        let new_tab = controls::icon_button(&mut button, Icon::Plus, "New tab");
+        egui::Popup::menu(&new_tab).show(|ui| self.new_tab_menu(ui, &workspace));
+        self.revealed = Some(shown);
+
+        if let Some(index) = select
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            tabs.focus(index);
+        }
+        if let Some((from, to)) = target
+            && dropped
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            tabs.move_tab(from, to);
+        }
+        if let Some(side) = beside
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            match side {
+                Some(index) => tabs.show_beside(index),
+                None => tabs.side = None,
+            }
+        }
+        if let Some(index) = close {
+            self.close_tab(&workspace, index);
+        }
+        if let Some(spare) = spare {
+            self.close_tabs(&workspace, spare);
+        }
+    }
+
+    fn contents(&mut self, ui: &mut Ui) {
+        let Some(path) = self.workspace.clone() else {
+            ui.add_space((ui.available_height() * 0.3).max(24.0));
+            ui.vertical_centered(|ui| {
+                if self.project.is_none() {
+                    ui.label(RichText::new("Add a project to open a workspace.").weak());
+                    ui.add_space(8.0);
+                    if controls::primary_button(ui, true, "Add project").clicked() {
+                        self.open_project_form();
+                    }
+                } else {
+                    ui.label(RichText::new("No workspace is open in this project.").weak());
+                }
+            });
+            return;
+        };
+        let shown = self.benches.get(&path);
+        let (front, beside) = shown.map_or((0, None), |tabs| (tabs.front, tabs.beside()));
+        let Some(beside) = beside else {
+            self.tab_contents(ui, path, front);
+            return;
+        };
+        // The front tab keeps the left; the tab shown beside it takes the right.
+        let space = ui.available_width();
+        let p = theme::palette(ui.ctx());
+        let tab = self
+            .benches
+            .get(&path)
+            .and_then(|tabs| tabs.list.get(beside));
+        let fill = match tab {
+            Some(Tab::File(_) | Tab::Changes) => p.editor_surface,
+            _ => p.background,
+        };
+        egui::SidePanel::right("tab-beside")
+            .frame(egui::Frame::NONE.fill(fill))
+            .resizable(true)
+            .default_width(space / 2.0)
+            .width_range(200.0..=(space - 200.0).max(200.0))
+            .show_inside(ui, |ui| self.tab_contents(ui, path.clone(), beside));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show_inside(ui, |ui| self.tab_contents(ui, path, front));
+    }
+
+    /// Draws the tab at `index` of the workspace's strip.
+    fn tab_contents(&mut self, ui: &mut Ui, path: PathBuf, index: usize) {
+        // The sessions review notes can go to, read before the tab is borrowed.
+        let running: Vec<(Uuid, String)> = self
+            .benches
+            .get(&path)
+            .into_iter()
+            .flat_map(|tabs| tabs.terminals())
+            .flat_map(|split| split.leaves())
+            .filter(|terminal| !terminal.ended)
+            .map(|terminal| (terminal.id(), terminal.title.clone()))
+            .collect();
+        // One editor serves the workspace: a second file in view waits for its turn.
+        let active = self
+            .explorer
+            .as_ref()
+            .and_then(|e| e.documents.get(e.active));
+        let active = active.map(|document| document.path.clone());
+        let front = self
+            .benches
+            .get_mut(&path)
+            .and_then(|tabs| tabs.list.get_mut(index));
+        match front {
+            // shortcut: one file is edited at a time, give each file tab its own editor state to show two.
+            Some(Tab::File(file)) if Some(&*file) != active.as_ref() => {
+                controls::empty_state(ui, "The other file in view is the one being edited.");
+            }
+            Some(Tab::Terminal(split)) => match split.show(ui, &self.settings.quick_commands) {
+                Some((pane, Action::Split { down })) => {
+                    self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
+                }
+                Some((pane, Action::Stop)) => self.close_pane(&path, pane),
+                Some((pane, Action::Restart)) => {
+                    let ended = split.leaves().into_iter().find(|t| t.id() == pane);
+                    if let Some(argv) = ended.map(|t| t.restart_argv(&self.installed_agents)) {
+                        self.start_session(ui.ctx(), path, argv, Some((pane, false)));
+                        if let Some(launch) = &mut self.session_start {
+                            launch.replaces = true;
+                        }
+                    }
+                }
+                Some((_, Action::Open(Link::File(file)))) => {
+                    self.next = Some(Navigation::File(file));
+                }
+                Some((_, Action::Open(Link::Url(url)))) => {
+                    if let Err(e) = self.browser.open(&url, ui.ctx()) {
+                        self.error = Some(e.to_string());
+                    }
+                }
+                None => {}
+            },
+            Some(Tab::Chat) => {
+                self.chat_panes
+                    .entry(path.clone())
+                    .or_default()
+                    .show(ui, &self.sessions, &path)
+            }
+            Some(Tab::Browser) => self.browser.show(ui),
+            Some(Tab::Changes) => {
+                // The choice of columns is a setting: it outlives the window.
+                self.review.split = self.settings.split_diff;
+                let ask = self.review.show(ui, &path, &running);
+                self.settings.split_diff = self.review.split;
+                match ask {
+                    Some(crate::review::Ask::Paste(id, text)) => {
+                        // The agent reads the notes in its prompt; sending them stays with
+                        // the user.
+                        let tabs = self.benches.get_mut(&path).into_iter();
+                        let panes =
+                            tabs.flat_map(|tabs| &mut tabs.list)
+                                .filter_map(|tab| match tab {
+                                    Tab::Terminal(split) => Some(split.leaves_mut()),
+                                    _ => None,
+                                });
+                        if let Some(terminal) = panes.flatten().find(|t| t.id() == id) {
+                            terminal.paste(&text);
+                        }
+                    }
+                    Some(crate::review::Ask::Browse(url)) => {
+                        if let Err(e) = self.browser.open(&url, ui.ctx()) {
+                            self.error = Some(e.to_string());
+                        }
+                    }
+                    None => {}
+                }
+            }
+            Some(Tab::Issues) => {
+                // What was read for another workspace is not this one's.
+                if self.issues.as_ref().is_none_or(|pane| pane.path != path) {
+                    self.issues = Some(crate::issues::Issues::open(&path, ui.ctx()));
+                }
+                let pane = self.issues.as_mut().unwrap();
+                if let Some(start) = pane.show(ui, &mut self.markdown) {
+                    self.open_worktree_form();
+                    // The form opens only when a worktree can be created now.
+                    if let Some(Form::Worktree {
+                        branch,
+                        agent,
+                        prompt,
+                        ..
+                    }) = &mut self.form
+                    {
+                        *branch = start.branch;
+                        *prompt = start.prompt;
+                        let prompted = self.agents.iter().find(|a| a.accepts_prompt_argument);
+                        *agent = prompted.map(|a| a.id);
+                    }
+                }
+            }
+            Some(Tab::File(_)) => self.editor(ui),
+            Some(Tab::Image(file)) => {
+                let file = file.clone();
+                self.picture(ui, &path, &file);
+            }
+            Some(Tab::Settings) => self.settings_page(ui),
+            Some(Tab::Board) => self.board(ui),
+            // A workspace with no tab left offers the same page.
+            Some(Tab::NewSession) | None => self.session_page(ui, path),
+        }
+    }
+
+    fn editor(&mut self, ui: &mut Ui) {
+        let p = theme::palette(ui.ctx());
+        let Some(explorer) = &mut self.explorer else {
+            return;
+        };
+        let Some(doc) = explorer.documents.get_mut(explorer.active) else {
+            return;
+        };
+        let mut save = false;
+        let markdown = doc
+            .path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
+        let mut preview = markdown && self.previews.contains(&doc.path);
+        // `editor.markdownPreview`, read here so a terminal keeps the same keys for paste.
+        let mut toggle = markdown
+            && ui.input_mut(|i| {
+                i.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::V,
+                )
+            });
+        let title = controls::toolbar(ui, p.card, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                save = controls::primary_button(ui, doc.dirty(), "Save").clicked();
+                if controls::ghost_button(ui, true, "Reload").clicked() {
+                    self.next = Some(Navigation::Reload);
+                }
+                let label = if preview { "Source" } else { "Preview" };
+                toggle |= markdown && controls::ghost_button(ui, true, label).clicked();
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let path = ui.add(
+                        Label::new(
+                            RichText::new(doc.path.display().to_string())
+                                .font(theme::mono(12.0))
+                                .color(p.muted_foreground),
+                        )
+                        .truncate(),
+                    );
+                    if doc.dirty() {
+                        ui.add(
+                            Label::new(RichText::new("Unsaved").size(12.0).color(p.foreground))
+                                .selectable(false),
+                        );
+                    }
+                    path.id
+                })
+                .inner
+            })
+            .inner
+        });
+        if toggle {
+            preview = !preview;
+            if !self.previews.remove(&doc.path) {
+                self.previews.insert(doc.path.clone());
+            }
+        }
+        if preview {
+            egui::ScrollArea::vertical()
+                .id_salt(("preview", &self.workspace, &doc.path))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(24, 16))
+                        .show(ui, |ui| {
+                            ui.set_max_width(ui.available_width().min(820.0));
+                            egui_commonmark::CommonMarkViewer::new().show(
+                                ui,
+                                &mut self.markdown,
+                                &doc.text,
+                            );
+                        });
+                });
+            if save | ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+                self.save_file();
+            }
+            return;
+        }
+        // The find bar changes the text before it is laid out, and names what to show.
+        let mut edited = false;
+        let mut found = vec![];
+        let mut reveal = None;
+        let mut closed = false;
+        if let Some(find) = &mut self.find {
+            let step = find.bar(ui, &find::occurrences(&doc.text, &find.query));
+            match step {
+                Some(Step::Next | Step::Previous) => {
+                    reveal = match find::line_query(&find.query) {
+                        Some(line) => {
+                            let at = find::line_start(&doc.text, line);
+                            Some(at..at)
+                        }
+                        None => find.step(
+                            &find::occurrences(&doc.text, &find.query),
+                            step == Some(Step::Next),
+                        ),
+                    };
+                }
+                Some(Step::Replace) => {
+                    reveal = find.replace(&mut doc.text);
+                    edited = true;
+                }
+                Some(Step::ReplaceAll) => {
+                    find.replace_all(&mut doc.text);
+                    edited = true;
+                }
+                Some(Step::Close) => closed = true,
+                None => {}
+            }
+            found = find::occurrences(&doc.text, &find.query);
+        }
+        let current = self.find.as_ref().and_then(|find| find.current.clone());
+        if closed {
+            self.find = None;
+        }
+        // Closing the bar gives the editor the keyboard back.
+        let mut focus = closed;
+        // A line asked for from a search result, once its file is the one shown.
+        if self
+            .reveal_line
+            .as_ref()
+            .is_some_and(|(path, _)| path == &doc.path)
+            && let Some((_, line)) = self.reveal_line.take()
+        {
+            let at = find::line_start(&doc.text, line);
+            reveal = Some(at..at);
+            focus = true;
+        }
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+        let rows = ((ui.available_height() - 20.0) / row_height).max(16.0) as usize;
+        // The gutter is as wide as the last line's number.
+        let lines = doc.text.bytes().filter(|byte| *byte == b'\n').count() + 1;
+        let digits = lines.to_string().len().max(2) as f32;
+        let gutter = digits * ui.fonts(|fonts| fonts.glyph_width(&font, '0')) + 16.0;
+        // Colors follow the file's extension. Every edit highlights the whole text again.
+        // shortcut: larger files stay plain to keep typing responsive, highlight incrementally to lift the limit.
+        let language = doc
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|_| doc.text.len() <= HIGHLIGHT_LIMIT)
+            .map(str::to_owned);
+        // Wrapped, the text is as wide as the pane; otherwise as wide as its lines. Measured
+        // here: inside an area that scrolls sideways there is no edge to wrap at.
+        let width = if self.settings.word_wrap {
+            ui.available_width()
+        } else {
+            f32::INFINITY
+        };
+        let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+            let mut job = match &language {
+                Some(language) => egui_extras::syntax_highlighting::highlight(
+                    ui.ctx(),
+                    ui.style(),
+                    &egui_extras::syntax_highlighting::CodeTheme::from_style(ui.style()),
+                    text.as_str(),
+                    language,
+                ),
+                None => egui::text::LayoutJob::simple(
+                    text.as_str().to_owned(),
+                    egui::TextStyle::Monospace.resolve(ui.style()),
+                    ui.visuals().text_color(),
+                    wrap_width,
+                ),
+            };
+            job.wrap.max_width = wrap_width;
+            ui.fonts(|fonts| fonts.layout_job(job))
+        };
+        let cursor = egui::ScrollArea::both()
+            .id_salt((&self.workspace, &doc.path))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // Matches are painted under the text, once the text says where they are.
+                let marks = ui.painter().add(egui::Shape::Noop);
+
+                let output = egui::TextEdit::multiline(&mut doc.text)
+                    .id_salt((&self.workspace, &doc.path))
+                    .code_editor()
+                    .frame(false)
+                    .margin(Margin {
+                        left: (12.0 + gutter) as i8,
+                        right: 12,
+                        top: 8,
+                        bottom: 8,
+                    })
+                    .desired_width(width)
+                    .desired_rows(rows)
+                    .layouter(&mut layouter)
+                    .show(ui);
+                let response = output.response.labelled_by(title);
+                if response.changed() {
+                    edited = true;
+                    // The matches were found in the text this edit replaced.
+                    found = match &self.find {
+                        Some(find) => find::occurrences(&doc.text, &find.query),
+                        None => vec![],
+                    };
+                }
+                if focus {
+                    response.request_focus();
+                }
+                let text = doc.text.as_str();
+                let origin = output.galley_pos.to_vec2();
+                let clip = ui.clip_rect();
+                // The galley counts characters, the matches bytes.
+                let (mut byte, mut chars) = (0, 0);
+                let ranges: Vec<_> = found
+                    .iter()
+                    .map(|m| {
+                        chars += text[byte..m.start].chars().count();
+                        byte = m.start;
+                        (
+                            chars..chars + text[m.clone()].chars().count(),
+                            current.as_ref() == Some(m),
+                        )
+                    })
+                    .collect();
+                let highlight = Color32::from_rgb(0xfa, 0xcc, 0x15);
+                let mut shapes = vec![];
+                let (mut start, mut line, mut numbered) = (0, 1, true);
+                for row in &output.galley.rows {
+                    let count = row.char_count_including_newline();
+                    let rect = row.rect().translate(origin);
+                    if rect.bottom() >= clip.top() && rect.top() <= clip.bottom() {
+                        if numbered {
+                            ui.painter().text(
+                                pos2(output.galley_pos.x - 12.0, rect.center().y),
+                                egui::Align2::RIGHT_CENTER,
+                                line,
+                                font.clone(),
+                                p.muted_foreground.gamma_multiply(0.7),
+                            );
+                        }
+                        let first = ranges.partition_point(|(m, _)| m.end <= start);
+                        for (m, current) in ranges[first..]
+                            .iter()
+                            .take_while(|(m, _)| m.start < start + count)
+                        {
+                            let left = rect.left() + row.x_offset(m.start.saturating_sub(start));
+                            let right = rect.left() + row.x_offset(m.end - start);
+                            let mark = Rect::from_x_y_ranges(left..=right, rect.y_range());
+                            shapes.push(egui::Shape::rect_filled(
+                                mark,
+                                2.0,
+                                highlight.gamma_multiply(0.25),
+                            ));
+                            // The current match is outlined: a stronger fill would hide it.
+                            if *current {
+                                shapes.push(egui::Shape::rect_stroke(
+                                    mark,
+                                    2.0,
+                                    (1.0, highlight),
+                                    egui::StrokeKind::Outside,
+                                ));
+                            }
+                        }
+                    }
+                    start += count;
+                    numbered = row.ends_with_newline;
+                    line += usize::from(numbered);
+                }
+                ui.painter().set(marks, egui::Shape::Vec(shapes));
+                if let Some(range) = reveal.filter(|range| text.get(range.clone()).is_some()) {
+                    use egui::text::{CCursor, CCursorRange};
+                    let from = text[..range.start].chars().count();
+                    let to = from + text[range].chars().count();
+                    let mut state = output.state.clone();
+                    state.cursor.set_char_range(Some(CCursorRange::two(
+                        CCursor::new(from),
+                        CCursor::new(to),
+                    )));
+                    state.store(ui.ctx(), response.id);
+                    let at = output.galley.pos_from_cursor(CCursor::new(from));
+                    ui.scroll_to_rect(at.translate(origin), Some(Align::Center));
+                }
+                // The next step starts from where the cursor is, focused or not.
+                output.state.cursor.char_range().map(|range| {
+                    text.char_indices()
+                        .nth(range.primary.index)
+                        .map_or(text.len(), |(byte, _)| byte)
+                })
+            })
+            .inner;
+        if let (Some(find), Some(cursor)) = (&mut self.find, cursor) {
+            find.cursor = cursor;
+        }
+        if edited {
+            self.edited_at = Some(std::time::Instant::now());
+        }
+        // Lines of a file with edits no longer match the ones Git would blame.
+        self.caret = cursor.filter(|_| !doc.dirty()).map(|byte| {
+            let line = doc.text.as_bytes()[..byte]
+                .iter()
+                .filter(|b| **b == b'\n')
+                .count();
+            (doc.path.clone(), line as u32 + 1)
+        });
+        save |= ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
+        if save {
+            self.save_file();
+        }
+    }
+
+    /// Shows a picture of the workspace, scaled down to fit when it is larger than the pane.
+    fn picture(&mut self, ui: &mut Ui, workspace: &Path, file: &Path) {
+        let p = theme::palette(ui.ctx());
+        let Some(explorer) = &self.explorer else {
+            return;
+        };
+        let uri = format!("bytes://{}", workspace.join(file).display());
+        controls::toolbar(ui, p.card, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if controls::ghost_button(ui, true, "Reload").clicked() {
+                    self.pictures.remove(&uri);
+                    ui.ctx().forget_image(&uri);
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(
+                        Label::new(
+                            RichText::new(file.display().to_string())
+                                .font(theme::mono(12.0))
+                                .color(p.muted_foreground),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
+        });
+        let read = self.pictures.entry(uri.clone()).or_insert_with(|| {
+            let bytes = explorer.picture(file).map_err(|e| e.to_string())?;
+            Ok(bytes.into())
+        });
+        match read {
+            Ok(bytes) => {
+                egui::ScrollArea::both()
+                    .id_salt(&uri)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.centered_and_justified(|ui| {
+                            ui.add(
+                                egui::Image::from_bytes(uri.clone(), bytes.clone())
+                                    .alt_text(file.display().to_string())
+                                    .fit_to_original_size(1.0)
+                                    .max_size(ui.available_size()),
+                            );
+                        });
+                    });
+            }
+            Err(error) => controls::empty_state(ui, error),
+        }
+    }
+
+    /// Starts a session on a worker thread; one start runs at a time.
+    pub(crate) fn start_session(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: PathBuf,
+        argv: Vec<OsString>,
+        beside: Option<(Uuid, bool)>,
+    ) {
+        if self.session_start.is_some() {
+            return;
+        }
+        let sessions = self.sessions.clone();
+        let cwd = workspace.clone();
+        self.session_start = Some(Launch {
+            workspace,
+            beside,
+            replaces: false,
+            title: None,
+            result: Job::start(ctx, move || Terminal::open(&sessions, &cwd, &argv)),
+        });
+    }
+
+    /// Places a started session beside the pane it was split from, or in a tab of its own.
+    fn finish_session_start(&mut self) {
+        let Some(launch) = &self.session_start else {
+            return;
+        };
+        let Some(result) = launch.result.poll() else {
+            return;
+        };
+        let launch = self.session_start.take().unwrap();
+        let mut terminal = match result {
+            Ok(mut terminal) => {
+                if let Some(title) = launch.title {
+                    terminal.title = title;
+                }
+                Some(terminal)
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
+        };
+        let tabs = self.benches.entry(launch.workspace).or_default();
+        if let Some((pane, down)) = launch.beside
+            && let Some(tab) = tabs.list.iter_mut().find(|tab| tab.has_session(pane))
+            && let Tab::Terminal(split) = std::mem::replace(tab, Tab::NewSession)
+        {
+            let (split, rest) = split.insert(
+                &|t: &Terminal| t.id() == pane,
+                down,
+                terminal.take().unwrap(),
+            );
+            terminal = rest;
+            // A restart leaves the new pane where the ended one was.
+            let split = if launch.replaces && terminal.is_none() {
+                split.remove(&|t: &Terminal| t.id() == pane).0
+            } else {
+                Some(split)
+            };
+            if let Some(split) = split {
+                *tab = Tab::Terminal(split);
+            }
+        }
+        // No pane to split, or it closed while the session started: the session gets a tab.
+        if let Some(terminal) = terminal {
+            tabs.open_terminal(terminal);
+        }
+        self.error = None;
+        self.history.refresh();
+    }
+
+    /// Stops one terminal pane; its tab goes with the last pane.
+    fn close_pane(&mut self, workspace: &Path, pane: Uuid) {
+        let Some(tabs) = self.benches.get_mut(workspace) else {
+            return;
+        };
+        let Some(index) = tabs.list.iter().position(|tab| tab.has_session(pane)) else {
+            return;
+        };
+        let Tab::Terminal(split) = std::mem::replace(&mut tabs.list[index], Tab::NewSession) else {
+            return;
+        };
+        let (rest, removed) = split.remove(&|t: &Terminal| t.id() == pane);
+        match rest {
+            Some(rest) => tabs.list[index] = Tab::Terminal(rest),
+            None => drop(tabs.close(index)),
+        }
+        if let Some(terminal) = removed
+            && !terminal.ended
+            && let Err(e) = terminal.stop()
+        {
+            self.error = Some(e.to_string());
+        }
+        self.history.refresh();
+    }
+
+    /// Runs the keyboard command pressed this frame.
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.form.is_some()
+            || self.prompt.is_some()
+            || self.palette.is_some()
+            || self.quick_open.is_some()
+        {
+            return;
+        }
+        let Some(command) = shortcuts::pressed(ctx) else {
+            return;
+        };
+        let git = self.is_git();
+        match command {
+            Command::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
+            Command::ToggleRightSidebar => self.right_sidebar_open = !self.right_sidebar_open,
+            Command::Explorer => self.toggle_activity(Activity::Explorer),
+            Command::SourceControl if git => self.toggle_activity(Activity::SourceControl),
+            Command::PreviousWorkspace => self.step_workspace(false),
+            Command::NextWorkspace => self.step_workspace(true),
+            Command::JumpPalette => self.palette = Some(String::new()),
+            Command::HistoryBack => self.step_history(true),
+            Command::HistoryForward => self.step_history(false),
+            Command::NewWorkspace => self.open_worktree_form(),
+            Command::Search => {
+                // The panel opens with the keyboard in its field.
+                self.right_sidebar_open = true;
+                self.activity = Activity::Search;
+                self.search.focus = true;
+            }
+            _ => {}
+        }
+        let Some(workspace) = self.workspace.clone() else {
+            return;
+        };
+        if command == Command::QuickOpen {
+            self.quick_open = Some(crate::search::QuickOpen::start(ctx, workspace));
+            return;
+        }
+        let tabs = self.benches.entry(workspace.clone()).or_default();
+        let front = tabs.front;
+        let pane = match tabs.front() {
+            Some(Tab::Terminal(split)) => Some(split.focused()),
+            _ => None,
+        };
+        match (command, pane) {
+            (Command::NewTerminal, _) => tabs.reveal(Tab::NewSession),
+            (Command::NewBrowser, _) => tabs.reveal(Tab::Browser),
+            (Command::Settings, _) => tabs.reveal(Tab::Settings),
+            (Command::CloseTab, Some(pane)) => self.close_pane(&workspace, pane),
+            (Command::CloseTab, None) => self.close_tab(&workspace, front),
+            (Command::CloseAllTabs, _) => self.close_tabs(&workspace, |_| false),
+            (Command::ReopenClosedTab, _) => self.reopen_closed(&workspace),
+            (Command::NextTab, _) => tabs.step(true),
+            (Command::PreviousTab, _) => tabs.step(false),
+            (Command::RecentTab, _) => tabs.recent(),
+            (Command::SelectTab(number), _) => tabs.focus(number - 1),
+            (Command::SplitRight | Command::SplitDown, Some(pane)) => {
+                let down = command == Command::SplitDown;
+                self.start_session(ctx, workspace, vec![], Some((pane, down)));
+            }
+            (Command::Find, None) if matches!(tabs.front(), Some(Tab::File(_))) => {
+                // Opening takes the keyboard from the editor so the bar can claim it.
+                self.find.get_or_insert_default();
+                ui_focus_release(ctx);
+            }
+            (Command::Find, Some(_)) => {
+                if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {
+                    // Opening takes the keyboard from the terminal so the bar can claim it.
+                    let pane = split.focused_mut();
+                    pane.find.get_or_insert_default();
+                    ui_focus_release(ctx);
+                }
+            }
+            (Command::NextPane | Command::PreviousPane, Some(_)) => {
+                if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {
+                    split.focus_step(command == Command::NextPane);
+                }
+            }
+            // Only a terminal pane splits or passes the keyboard on; the rest ran above.
+            _ => {}
+        }
+    }
+
+    /// Shows the right sidebar on `activity`, or hides it when it already shows that.
+    fn toggle_activity(&mut self, activity: Activity) {
+        if self.right_sidebar_open && self.activity == activity {
+            self.right_sidebar_open = false;
+        } else {
+            self.right_sidebar_open = true;
+            self.activity = activity;
+        }
+    }
+
+    /// The page that starts a session and lists the workspace's sessions.
+    fn session_page(&mut self, ui: &mut Ui, path: PathBuf) {
+        egui::ScrollArea::vertical()
+            .id_salt("sessions")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                Frame::new().inner_margin(24).show(ui, |ui| {
+                    ui.set_max_width(ui.available_width().min(720.0));
+                    ui.heading("Start a session");
+                    ui.label(
+                        RichText::new("Run a shell or an installed agent in this workspace.")
+                            .size(13.0)
+                            .weak(),
+                    );
+                    ui.add_space(8.0);
+                    if self.session_start.is_some() {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Starting session…");
+                        });
+                    } else {
+                        self.terminal_launcher(ui, path.clone());
+                    }
+                    match self.history.show(ui, &self.sessions, &path) {
+                        Ok(Some(id)) => self.attach_session(path, id),
+                        Ok(None) => {}
+                        Err(e) => self.error = Some(e.to_string()),
+                    }
+                });
+            });
+    }
+
+    /// Brings the tab that shows the session to the front, or attaches it in a new tab.
+    fn attach_session(&mut self, workspace: PathBuf, id: Uuid) {
+        let tabs = self.benches.entry(workspace).or_default();
+        if let Some(open) = tabs.list.iter().position(|tab| tab.has_session(id)) {
+            tabs.focus(open);
+            return;
+        }
+        match self.sessions.open(id).and_then(Terminal::attach) {
+            Ok(terminal) => {
+                tabs.open_terminal(terminal);
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn terminal_launcher(&mut self, ui: &mut Ui, path: PathBuf) {
+        let mut launch = None;
+        ui.horizontal_wrapped(|ui| {
+            if controls::primary_button(ui, true, "Shell").clicked() {
+                launch = Some(vec![]);
+            }
+            for agent in &self.agents {
+                if ui
+                    .button(agent.id)
+                    .on_hover_text(agent.executable.display().to_string())
+                    .clicked()
+                {
+                    launch = Some(agent.command());
+                }
+            }
+            if controls::ghost_button(ui, true, "Refresh programs").clicked() {
+                self.installed_agents = installed();
+                self.agents = crate::offered(&self.installed_agents, &self.agent_preferences);
+            }
+        });
+        if let Some(argv) = launch {
+            self.start_session(ui.ctx(), path, argv, None);
+        }
+    }
+}

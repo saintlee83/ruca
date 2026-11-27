@@ -1,99 +1,1308 @@
+use crate::controls::{self, RowFill};
+use crate::diff::{DiffView, Note};
+use crate::history::History;
+use crate::icons::{self, Icon};
+use crate::job::Job;
 use crate::pulls::Pulls;
-use eframe::egui::{self, Ui};
-use ruca_workspace::{ChangeView, Changes, read_changes};
+use crate::theme::{self, Palette};
+use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
+use ruca_sessions::Uuid;
+use ruca_workspace::index::remote::{Operation, transfer};
+use ruca_workspace::index::{
+    BranchAction, GitInspect, SequenceOperation, change_branch, inspect_git,
+};
+use ruca_workspace::{ChangeView, Changes, Store, commit_staged, read_changes, stage_paths};
 use std::{
+    collections::HashMap,
     io,
     path::{Path, PathBuf},
-    sync::mpsc,
-    thread,
 };
 
+/// Rows painted per section; a larger change set is summarized instead of laid out every frame.
+const MAX_ROWS: usize = 400;
+
 #[derive(Default)]
-pub struct Review {
-    github: Option<Pulls>,
-    view: ChangeView,
+struct Load {
     requested: Option<(PathBuf, ChangeView)>,
-    pending: Option<mpsc::Receiver<io::Result<Changes>>>,
+    pending: Option<Job<Changes>>,
     result: Option<io::Result<Changes>>,
+    /// Counts finished reads, so a view built from a result knows when it was replaced.
+    generation: u64,
+    stale: bool,
+}
+
+impl Load {
+    fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn poll(&mut self, ctx: &egui::Context, worktree: &Path, view: ChangeView) {
+        let current = (worktree.to_owned(), view);
+        let moved = self.requested.as_ref() != Some(&current);
+        // A refresh keeps the last result on screen. Another worktree's or view's result
+        // must go at once, and with it a read still running: its rows would act on this one.
+        if moved {
+            self.result = None;
+            self.pending = None;
+        }
+        if let Some(job) = &self.pending {
+            let Some(result) = job.poll() else { return };
+            self.result = Some(result);
+            self.pending = None;
+            self.generation += 1;
+        }
+        if std::mem::take(&mut self.stale) || moved {
+            self.requested = Some(current.clone());
+            self.pending = Some(Job::start(ctx, move || read_changes(&current.0, current.1)));
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Entry {
+    code: char,
+    path: String,
+    /// A regular file that still exists, so the editor can open it.
+    openable: bool,
+}
+
+impl Entry {
+    /// The path as Git takes it literally: the new name of a rename, and nothing for a
+    /// path Git had to quote.
+    fn target(&self) -> Option<PathBuf> {
+        let path = self
+            .path
+            .rsplit_once(" -> ")
+            .map_or(&*self.path, |(_, new)| new);
+        (!path.starts_with('"')).then(|| PathBuf::from(path))
+    }
+
+    /// Every path of the entry as Git takes them literally: both names of a rename, since
+    /// unstaging only the new one leaves the removal of the old one staged. Nothing when
+    /// Git had to quote either.
+    fn paths(&self) -> Vec<PathBuf> {
+        if self.path.contains('"') {
+            return vec![];
+        }
+        self.path.split(" -> ").map(PathBuf::from).collect()
+    }
+}
+
+/// A change to the repository asked for from the panel.
+enum Op {
+    Stage(Vec<PathBuf>),
+    Unstage(Vec<PathBuf>),
+    StageAll,
+    Discard(Vec<PathBuf>),
+    Commit,
+    Sync(Operation),
+    Switch(String),
+    /// Starts a branch at the checked-out commit and switches to it.
+    CreateBranch(String),
+    /// Merges the named branch, given with its commit, into the checked-out one.
+    Merge(String, String),
+    /// Replays the checked-out branch onto the named one.
+    Rebase(String, String),
+    Continue(SequenceOperation),
+    Abort(SequenceOperation),
+}
+
+/// What choosing a branch in the branch menu does.
+#[derive(Clone, Copy, PartialEq)]
+enum Pick {
+    Switch,
+    Merge,
+    Rebase,
+}
+
+/// The merge, rebase, cherry-pick or revert Git stopped in the middle of, as
+/// `conflict_operation` names it.
+fn sequence(name: &str) -> Option<(&'static str, SequenceOperation)> {
+    match name {
+        "merge" => Some(("Merge", SequenceOperation::Merge)),
+        "rebase" => Some(("Rebase", SequenceOperation::Rebase)),
+        "cherry-pick" => Some(("Cherry-pick", SequenceOperation::CherryPick)),
+        "revert" => Some(("Revert", SequenceOperation::Revert)),
+        _ => None,
+    }
+}
+
+/// What the panel does once a change to the repository has worked.
+enum After {
+    Nothing,
+    ClearMessage,
+    Branch(String),
+}
+
+#[derive(Debug, PartialEq)]
+struct Branch {
+    name: String,
+    /// The commit the branch points at.
+    head: String,
+    current: bool,
+    /// Checked out in another worktree, where Git refuses a second checkout.
+    elsewhere: bool,
+}
+
+/// Reads `git branch --list --verbose`. A detached HEAD is not a branch.
+fn parse_branches(text: &str) -> Vec<Branch> {
+    text.lines()
+        .filter_map(|line| {
+            let (mark, rest) = (line.get(..1)?, line.get(2..)?);
+            let mut fields = rest.split_whitespace();
+            let (name, head) = (fields.next()?, fields.next()?);
+            (!name.starts_with('(')).then(|| Branch {
+                name: name.to_owned(),
+                head: head.to_owned(),
+                current: mark == "*",
+                elsewhere: mark == "+",
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Status {
+    branch: String,
+    tracking: String,
+    staged: Vec<Entry>,
+    unstaged: Vec<Entry>,
+}
+
+/// Reads `git status --short --branch`.
+fn parse_status(text: &str) -> Status {
+    let mut status = Status::default();
+    for line in text.lines() {
+        if let Some(head) = line.strip_prefix("## ") {
+            let (branch, tracking) = head.split_once("...").unwrap_or((head, ""));
+            status.branch = branch.to_owned();
+            status.tracking = tracking.to_owned();
+            continue;
+        }
+        let bytes = line.as_bytes();
+        if bytes.len() < 4 || !bytes[..2].is_ascii() || bytes[2] != b' ' {
+            continue;
+        }
+        let (index, tree) = (bytes[0] as char, bytes[1] as char);
+        let path = &line[3..];
+        let entry = |code: char| Entry {
+            code,
+            path: path.to_owned(),
+            // Quoted, renamed and directory entries do not name one file to open.
+            openable: index != 'D'
+                && tree != 'D'
+                && !path.starts_with('"')
+                && !path.contains(" -> ")
+                && !path.ends_with('/'),
+        };
+        let conflict = index == 'U' || tree == 'U' || (index == tree && matches!(index, 'A' | 'D'));
+        if index == '?' {
+            status.unstaged.push(entry('U'));
+        } else if conflict {
+            status.unstaged.push(entry('!'));
+        } else {
+            if index != ' ' {
+                status.staged.push(entry(index));
+            }
+            if tree != ' ' {
+                status.unstaged.push(entry(tree));
+            }
+        }
+    }
+    status
+}
+
+fn code_color(p: &Palette, code: char) -> Color32 {
+    match code {
+        'A' => p.git_added,
+        'D' => p.git_deleted,
+        'U' | 'R' | 'C' => p.git_untracked,
+        '!' => p.destructive,
+        _ => p.git_modified,
+    }
+}
+
+/// What a click in the source control panel asks the workbench to show.
+pub enum Activation {
+    Changes,
+    File(PathBuf),
+    /// The checkout moved to this branch.
+    Branch(String),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Unstaged,
+    Staged,
+    History,
+    Pulls,
+}
+
+pub struct Review {
+    /// The worktree everything below was read, chosen or asked for.
+    worktree: Option<PathBuf>,
+    github: Option<Pulls>,
+    history: Option<History>,
+    view: ChangeView,
+    status: Load,
+    parsed: Option<(u64, Status)>,
+    diff: Load,
+    patch: Option<(u64, DiffView)>,
+    /// The commit message being written.
+    message: String,
+    /// The repository change in flight.
+    op: Option<(Job<String>, After)>,
+    /// How the last change ended.
+    notice: Option<Result<String, String>>,
+    /// Paths waiting for the user to confirm a discard.
+    discarding: Option<Vec<PathBuf>>,
+    /// The local branches, read when the branch menu opens.
+    branches: Option<Job<Changes>>,
+    branch_list: Result<Vec<Branch>, String>,
+    new_branch: String,
+    pick: Pick,
+    /// The operation Git stopped in the middle of, read after every status.
+    sequence: Option<Job<&'static str>>,
+    stopped: Option<(&'static str, SequenceOperation)>,
+    /// The file whose diff the changes tab scrolls to once it is loaded.
+    focus: Option<String>,
+    /// Remarks on lines of the diff by worktree, kept until they are sent to an agent or
+    /// cleared. Another worktree's lines and sessions are not theirs.
+    pub notes: HashMap<PathBuf, Vec<Note>>,
+    /// Diffs show the old and the new side in two columns.
+    pub split: bool,
+}
+
+/// What the changes tab asks the window for.
+pub enum Ask {
+    /// Text to paste at the prompt of a session.
+    Paste(Uuid, String),
+    /// A page to open in the browser.
+    Browse(String),
+}
+
+/// The notes as one message for an agent's prompt.
+fn message(notes: &[Note]) -> String {
+    let mut text = String::from("Review notes on the current changes:\n");
+    for note in notes {
+        text += &format!("- {}:{}: {}\n", note.path, note.line, note.text);
+    }
+    text
+}
+
+impl Default for Review {
+    fn default() -> Self {
+        Self {
+            worktree: None,
+            github: None,
+            history: None,
+            view: ChangeView::Unstaged,
+            status: Load::default(),
+            parsed: None,
+            diff: Load::default(),
+            patch: None,
+            message: String::new(),
+            op: None,
+            notice: None,
+            discarding: None,
+            branches: None,
+            branch_list: Ok(vec![]),
+            new_branch: String::new(),
+            pick: Pick::Switch,
+            sequence: None,
+            stopped: None,
+            focus: None,
+            notes: HashMap::new(),
+            split: false,
+        }
+    }
 }
 
 impl Review {
-    pub fn show(&mut self, ui: &mut Ui, worktree: &Path) {
-        if self.github.as_ref().is_some_and(|p| p.path != worktree) {
-            self.github = None;
+    /// Forgets what belongs to another worktree: left on screen, its rows, buttons and
+    /// questions would act on this one.
+    fn enter(&mut self, worktree: &Path) {
+        if self.worktree.as_deref() == Some(worktree) {
+            return;
+        }
+        *self = Self {
+            worktree: Some(worktree.to_owned()),
+            // What the user wrote or set stays. A change still running says how it ended,
+            // and does nothing more here.
+            message: std::mem::take(&mut self.message),
+            notes: std::mem::take(&mut self.notes),
+            split: self.split,
+            op: self.op.take().map(|(job, _)| (job, After::Nothing)),
+            ..Self::default()
+        };
+    }
+
+    /// Marks both reads out of date, for a change this app made to the worktree.
+    pub fn invalidate(&mut self) {
+        self.status.stale = true;
+        self.diff.stale = true;
+    }
+
+    /// The right sidebar panel: branch, pull requests and the changed files.
+    /// Starts a change to the repository on a worker thread.
+    fn start(&mut self, ctx: &egui::Context, worktree: &Path, store: &Store, op: Op) {
+        let (path, store, message) = (worktree.to_owned(), store.clone(), self.message.clone());
+        let after = match &op {
+            Op::Commit => After::ClearMessage,
+            Op::Switch(name) | Op::CreateBranch(name) => After::Branch(name.clone()),
+            _ => After::Nothing,
+        };
+        self.notice = None;
+        let job = Job::start(ctx, move || match op {
+            Op::Stage(paths) => stage_paths(&path, &paths, true).map(|()| String::new()),
+            Op::Unstage(paths) => stage_paths(&path, &paths, false).map(|()| String::new()),
+            Op::StageAll => {
+                ruca_workspace::index::stage_worktree(&path, true).map(|()| String::new())
+            }
+            Op::Discard(paths) => {
+                ruca_workspace::index::local_files::discard(&store, &path, &paths)
+                    .map(|()| String::new())
+            }
+            Op::Commit => commit_staged(&path, &message),
+            Op::Sync(operation) => {
+                let verb = match operation {
+                    Operation::Fetch => "Fetched",
+                    Operation::Pull { .. } => "Pulled",
+                    Operation::Push { .. } => "Pushed",
+                };
+                transfer(&path, operation, None, None).map(|target| match target.branch {
+                    Some(branch) => format!("{verb} {}/{branch}.", target.remote),
+                    None => format!("{verb} {}.", target.remote),
+                })
+            }
+            Op::Switch(name) => change_branch(&path, BranchAction::Switch { name: &name })
+                .map(|_| format!("Switched to {name}.")),
+            Op::CreateBranch(name) => {
+                let head = GitInspect::History {
+                    limit: 1,
+                    skip: 0,
+                    path: None,
+                };
+                let log = inspect_git(&path, head)?;
+                let start = log.text.split(' ').next().unwrap_or_default();
+                change_branch(&path, BranchAction::Create { name: &name, start })?;
+                change_branch(&path, BranchAction::Switch { name: &name })?;
+                Ok(format!("Created {name}."))
+            }
+            Op::Merge(name, head) => change_branch(&path, BranchAction::Merge { commit: &head })
+                .map(|_| format!("Merged {name}.")),
+            Op::Rebase(name, head) => change_branch(&path, BranchAction::Rebase { base: &head })
+                .map(|_| format!("Rebased onto {name}.")),
+            Op::Continue(kind) => {
+                change_branch(&path, BranchAction::Continue(kind)).map(|_| "Continued.".into())
+            }
+            Op::Abort(kind) => {
+                change_branch(&path, BranchAction::Abort(kind)).map(|_| "Aborted.".into())
+            }
+        });
+        self.op = Some((job, after));
+    }
+
+    /// Asks before changes are thrown away.
+    fn discard_dialog(&mut self, ctx: &egui::Context, worktree: &Path, store: &Store) {
+        let Some(paths) = &self.discarding else {
+            return;
+        };
+        let p = theme::palette(ctx);
+        let mut confirmed = false;
+        let modal = egui::Modal::new("discard-changes".into())
+            .frame(controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.heading("Discard changes?");
+                for path in paths.iter().take(8) {
+                    ui.monospace(path.display().to_string());
+                }
+                if paths.len() > 8 {
+                    ui.label(format!("and {} more", paths.len() - 8));
+                }
+                ui.label(
+                    egui::RichText::new(
+                        "Edits to tracked files are reverted and untracked files are deleted. \
+                         This cannot be undone.",
+                    )
+                    .size(13.0)
+                    .color(p.muted_foreground),
+                );
+                ui.add_space(8.0);
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 28.0),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        confirmed = controls::destructive_button(ui, true, "Discard").clicked();
+                        if controls::ghost_button(ui, true, "Cancel").clicked() {
+                            ui.close();
+                        }
+                    },
+                );
+            });
+        if confirmed && let Some(paths) = self.discarding.take() {
+            self.start(ctx, worktree, store, Op::Discard(paths));
+        } else if modal.should_close() {
+            self.discarding = None;
+        }
+    }
+
+    pub fn panel(&mut self, ui: &mut Ui, worktree: &Path, store: &Store) -> Option<Activation> {
+        self.enter(worktree);
+        let p = theme::palette(ui.ctx());
+        let mut switched = None;
+        if let Some((job, after)) = &self.op
+            && let Some(result) = job.poll()
+        {
+            match (after, &result) {
+                // The committed message is done with; a failed one stays to be sent again.
+                (After::ClearMessage, Ok(_)) => self.message.clear(),
+                (After::Branch(name), Ok(_)) => {
+                    self.new_branch.clear();
+                    switched = Some(Activation::Branch(name.clone()));
+                }
+                _ => {}
+            }
+            self.notice = Some(result.map_err(|e| e.to_string()));
+            self.op = None;
+            self.invalidate();
+        }
+        let working = self.op.is_some();
+        let mut request = None;
+        let busy = self.status.busy();
+        let refresh = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
+            controls::category(ui, "Source control");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    controls::small_icon_button(ui, Icon::Refresh, "Refresh changes").clicked()
+                })
+                .inner
+            })
+            .inner
+        });
+        if refresh {
+            self.status.stale = true;
+        }
+        self.status.poll(ui.ctx(), worktree, ChangeView::Summary);
+        if self.parsed.as_ref().map(|(at, _)| *at) != Some(self.status.generation) {
+            self.parsed = match &self.status.result {
+                Some(Ok(data)) => Some((self.status.generation, parse_status(&data.text))),
+                _ => None,
+            };
+            // A status that changed may mean a merge or a rebase stopped, or went on.
+            let path = worktree.to_owned();
+            self.sequence = Some(Job::start(ui.ctx(), move || {
+                ruca_workspace::index::activity::conflict_operation(&path)
+            }));
+        }
+        if let Some(result) = self.sequence.as_ref().and_then(|job| job.poll()) {
+            self.sequence = None;
+            self.stopped = result.ok().and_then(sequence);
+        }
+
+        // Committing and syncing sit above the list, where they stay in view.
+        let staged = self
+            .parsed
+            .as_ref()
+            .is_some_and(|(_, status)| !status.staged.is_empty());
+        egui::Frame::new()
+            .inner_margin(Margin {
+                left: 8,
+                right: 8,
+                top: 8,
+                bottom: 0,
+            })
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.message)
+                        .hint_text("Commit message")
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_enabled_ui(!working, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let ready = staged && !self.message.trim().is_empty();
+                        if controls::primary_button(ui, ready, "Commit").clicked() {
+                            request = Some(Op::Commit);
+                        }
+                        if controls::ghost_button(ui, true, "Fetch").clicked() {
+                            request = Some(Op::Sync(Operation::Fetch));
+                        }
+                        // Fast-forward only: a pull that needs a merge is the user's call.
+                        if controls::ghost_button(ui, true, "Pull").clicked() {
+                            request = Some(Op::Sync(Operation::Pull { ff_only: true }));
+                        }
+                        if controls::ghost_button(ui, true, "Push").clicked() {
+                            request = Some(Op::Sync(Operation::Push {
+                                force_with_lease: false,
+                            }));
+                        }
+                        if working {
+                            ui.add(egui::Spinner::new().size(12.0));
+                        }
+                    });
+                });
+                if let Some((name, kind)) = self.stopped {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{name} in progress. Resolve the conflicts and stage the files, \
+                             then continue."
+                        ))
+                        .size(12.0),
+                    );
+                    ui.add_enabled_ui(!working, |ui| {
+                        ui.horizontal(|ui| {
+                            let label = format!("Continue {}", name.to_lowercase());
+                            if controls::ghost_button(ui, true, &label).clicked() {
+                                request = Some(Op::Continue(kind));
+                            }
+                            let label = format!("Abort {}", name.to_lowercase());
+                            if controls::ghost_button(ui, true, &label).clicked() {
+                                request = Some(Op::Abort(kind));
+                            }
+                        });
+                    });
+                }
+                match &self.notice {
+                    Some(Ok(text)) if !text.is_empty() => {
+                        ui.label(egui::RichText::new(text).size(12.0).weak());
+                    }
+                    Some(Err(error)) => {
+                        ui.colored_label(p.destructive, egui::RichText::new(error).size(12.0));
+                    }
+                    _ => {}
+                }
+            });
+
+        let fill = RowFill {
+            hover: p.hover(p.sidebar),
+            current: p.sidebar_accent,
+        };
+        let mut activation = None;
+        let mut open_pulls = false;
+        let mut open_view = None;
+        egui::ScrollArea::vertical()
+            .id_salt("source-control")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        let status = match (&self.status.result, &self.parsed) {
+                            (Some(Ok(data)), Some((_, status))) => {
+                                if data.truncated {
+                                    ui.label(
+                                        egui::RichText::new("Showing the first 256 KiB.")
+                                            .size(12.0)
+                                            .weak(),
+                                    );
+                                }
+                                status
+                            }
+                            (Some(Err(error)), _) => {
+                                ui.colored_label(p.destructive, error.to_string());
+                                return;
+                            }
+                            _ => {
+                                ui.add_space(8.0);
+                                ui.vertical_centered(|ui| ui.spinner());
+                                return;
+                            }
+                        };
+
+                        let label = format!("Branch {}", status.branch);
+                        let (rect, branch_row) = controls::row(ui, 26.0, false, true, fill, &label);
+                        if branch_row.clicked() {
+                            let path = worktree.to_owned();
+                            self.branches = Some(Job::start(ui.ctx(), move || {
+                                inspect_git(&path, GitInspect::Branches)
+                            }));
+                        }
+                        // The menu holds a text field, so a click inside must not close it.
+                        egui::Popup::menu(&branch_row)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .show(|ui| {
+                                ui.set_min_width(240.0);
+                                if let Some(job) = &self.branches
+                                    && let Some(result) = job.poll()
+                                {
+                                    self.branch_list = result
+                                        .map(|data| parse_branches(&data.text))
+                                        .map_err(|e| e.to_string());
+                                    self.branches = None;
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.new_branch)
+                                            .hint_text("New branch")
+                                            .desired_width(150.0),
+                                    );
+                                    let name = self.new_branch.trim();
+                                    let ready = !working && !name.is_empty();
+                                    if controls::ghost_button(ui, ready, "Create").clicked() {
+                                        request = Some(Op::CreateBranch(name.to_owned()));
+                                        ui.close();
+                                    }
+                                });
+                                // What choosing a branch below does.
+                                let picks = [
+                                    (Pick::Switch, "Switch"),
+                                    (Pick::Merge, "Merge"),
+                                    (Pick::Rebase, "Rebase onto"),
+                                ];
+                                if let Some(pick) = controls::segmented(ui, self.pick, &picks) {
+                                    self.pick = pick;
+                                }
+                                ui.separator();
+                                let branches = match &self.branch_list {
+                                    Ok(branches) => branches,
+                                    Err(error) => {
+                                        ui.colored_label(p.destructive, error);
+                                        return;
+                                    }
+                                };
+                                // A menu sizes itself from the frame before, so the list says
+                                // how tall it may get before it scrolls.
+                                egui::ScrollArea::vertical()
+                                    .max_height(280.0)
+                                    .min_scrolled_height(280.0)
+                                    .show(ui, |ui| {
+                                        for branch in branches {
+                                            // Only a switch needs the branch to be free:
+                                            // Git refuses a second checkout of it.
+                                            let taken =
+                                                branch.elsewhere && self.pick == Pick::Switch;
+                                            let free = !working && !branch.current && !taken;
+                                            let button = egui::Button::new(&branch.name)
+                                                .selected(branch.current);
+                                            let chosen = ui.add_enabled(free, button);
+                                            if taken {
+                                                chosen.on_disabled_hover_text(
+                                                    "Checked out in another worktree",
+                                                );
+                                            } else if chosen.clicked() {
+                                                let (name, head) =
+                                                    (branch.name.clone(), branch.head.clone());
+                                                request = Some(match self.pick {
+                                                    Pick::Switch => Op::Switch(name),
+                                                    Pick::Merge => Op::Merge(name, head),
+                                                    Pick::Rebase => Op::Rebase(name, head),
+                                                });
+                                                self.pick = Pick::Switch;
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                            });
+                        let mut x = rect.left() + 8.0;
+                        icons::paint(
+                            ui.painter(),
+                            Rect::from_center_size(
+                                pos2(x + 7.0, rect.center().y),
+                                vec2(14.0, 14.0),
+                            ),
+                            Icon::GitBranch,
+                            p.muted_foreground,
+                        );
+                        x += 22.0;
+                        x += controls::text(
+                            ui,
+                            pos2(x, rect.center().y),
+                            rect.right() - x,
+                            &status.branch,
+                            theme::sans(13.0),
+                            p.foreground,
+                        ) + 8.0;
+                        controls::text(
+                            ui,
+                            pos2(x, rect.center().y),
+                            rect.right() - x,
+                            &status.tracking,
+                            theme::sans(12.0),
+                            p.muted_foreground,
+                        );
+
+                        let (rect, response) =
+                            controls::row(ui, 26.0, false, true, fill, "Pull requests");
+                        icons::paint(
+                            ui.painter(),
+                            Rect::from_center_size(
+                                pos2(rect.left() + 15.0, rect.center().y),
+                                vec2(14.0, 14.0),
+                            ),
+                            Icon::GitPullRequest,
+                            p.muted_foreground,
+                        );
+                        controls::text(
+                            ui,
+                            pos2(rect.left() + 30.0, rect.center().y),
+                            rect.width() - 38.0,
+                            "Pull requests",
+                            theme::sans(13.0),
+                            p.foreground,
+                        );
+                        open_pulls = response.clicked();
+
+                        if status.staged.is_empty() && status.unstaged.is_empty() {
+                            controls::empty_state(ui, "No changes.");
+                            return;
+                        }
+                        for (title, view, entries) in [
+                            ("Staged changes", ChangeView::Staged, &status.staged),
+                            ("Changes", ChangeView::Unstaged, &status.unstaged),
+                        ] {
+                            if entries.is_empty() {
+                                continue;
+                            }
+                            ui.add_space(8.0);
+                            let label = format!("{title}, {} files, view diff", entries.len());
+                            let (rect, response) =
+                                controls::row(ui, 26.0, false, true, fill, &label);
+                            let mut header = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(rect.shrink2(vec2(8.0, 0.0)))
+                                    .layout(Layout::left_to_right(Align::Center)),
+                            );
+                            controls::category(&mut header, title);
+                            header.label(
+                                egui::RichText::new(entries.len().to_string())
+                                    .size(11.0)
+                                    .weak(),
+                            );
+                            let staged_section = view == ChangeView::Staged;
+                            let mut actions = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(Rect::from_min_max(
+                                        pos2(rect.right() - 52.0, rect.top()),
+                                        pos2(rect.right() - 28.0, rect.bottom()),
+                                    ))
+                                    .layout(Layout::right_to_left(Align::Center)),
+                            );
+                            if working {
+                                actions.disable();
+                            }
+                            if staged_section {
+                                if controls::small_icon_button(
+                                    &mut actions,
+                                    Icon::Minus,
+                                    "Unstage all",
+                                )
+                                .clicked()
+                                {
+                                    // Path by path: a reset of the whole index would also
+                                    // end a merge that is under way.
+                                    let paths = entries.iter().flat_map(Entry::paths);
+                                    request = Some(Op::Unstage(paths.collect()));
+                                }
+                            } else if controls::small_icon_button(
+                                &mut actions,
+                                Icon::Plus,
+                                "Stage all",
+                            )
+                            .clicked()
+                            {
+                                request = Some(Op::StageAll);
+                            }
+                            icons::paint(
+                                ui.painter(),
+                                Rect::from_center_size(
+                                    pos2(rect.right() - 15.0, rect.center().y),
+                                    vec2(14.0, 14.0),
+                                ),
+                                Icon::Diff,
+                                if response.hovered() {
+                                    p.foreground
+                                } else {
+                                    p.muted_foreground
+                                },
+                            );
+                            if response.on_hover_text("View diff").clicked() {
+                                open_view = Some(view);
+                            }
+                            for entry in entries.iter().take(MAX_ROWS) {
+                                // A tracked change has a diff to show even when its file is gone.
+                                let (rect, response) = controls::row(
+                                    ui,
+                                    24.0,
+                                    false,
+                                    entry.openable || entry.code != 'U',
+                                    fill,
+                                    &entry.path,
+                                );
+                                let middle = rect.center().y;
+                                ui.painter().text(
+                                    pos2(rect.right() - 14.0, middle),
+                                    egui::Align2::CENTER_CENTER,
+                                    entry.code,
+                                    theme::mono(12.0),
+                                    code_color(&p, entry.code),
+                                );
+                                let (directory, name) = match entry.path.rsplit_once('/') {
+                                    Some((directory, name)) if !name.is_empty() => {
+                                        (directory, name)
+                                    }
+                                    _ => ("", entry.path.as_str()),
+                                };
+                                let left = rect.left() + 8.0;
+                                // The row's own actions appear while the pointer is on it.
+                                let hot = ui.rect_contains_pointer(rect);
+                                let limit = rect.right() - if hot { 94.0 } else { 28.0 };
+                                if hot && let Some(target) = entry.target() {
+                                    let mut actions = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(Rect::from_min_max(
+                                                pos2(rect.right() - 92.0, rect.top()),
+                                                pos2(rect.right() - 26.0, rect.bottom()),
+                                            ))
+                                            .layout(Layout::right_to_left(Align::Center)),
+                                    );
+                                    actions.spacing_mut().item_spacing.x = 2.0;
+                                    let name = &entry.path;
+                                    // Opening a file changes nothing, so it stays available.
+                                    if entry.openable
+                                        && controls::small_icon_button(
+                                            &mut actions,
+                                            Icon::File,
+                                            &format!("Open {name}"),
+                                        )
+                                        .clicked()
+                                    {
+                                        activation = Some(Activation::File(target.clone()));
+                                    }
+                                    if working {
+                                        actions.disable();
+                                    }
+                                    if staged_section {
+                                        let label = format!("Unstage {name}");
+                                        if controls::small_icon_button(
+                                            &mut actions,
+                                            Icon::Minus,
+                                            &label,
+                                        )
+                                        .clicked()
+                                        {
+                                            request = Some(Op::Unstage(entry.paths()));
+                                        }
+                                    } else {
+                                        let label = format!("Stage {name}");
+                                        if controls::small_icon_button(
+                                            &mut actions,
+                                            Icon::Plus,
+                                            &label,
+                                        )
+                                        .clicked()
+                                        {
+                                            request = Some(Op::Stage(vec![target.clone()]));
+                                        }
+                                        let label = format!("Discard {name}");
+                                        if controls::small_icon_button(
+                                            &mut actions,
+                                            Icon::Undo,
+                                            &label,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.discarding = Some(vec![target]);
+                                        }
+                                    }
+                                }
+                                let used = controls::text(
+                                    ui,
+                                    pos2(left, middle),
+                                    limit - left,
+                                    name,
+                                    theme::sans(13.0),
+                                    code_color(&p, entry.code),
+                                );
+                                controls::text(
+                                    ui,
+                                    pos2(left + used + 8.0, middle),
+                                    limit - left - used - 8.0,
+                                    directory,
+                                    theme::sans(12.0),
+                                    p.muted_foreground,
+                                );
+                                if response.on_hover_text(&entry.path).clicked() {
+                                    // An untracked file has no diff to show: it opens instead.
+                                    if entry.code == 'U' {
+                                        activation =
+                                            Some(Activation::File(PathBuf::from(&entry.path)));
+                                    } else {
+                                        open_view = Some(view);
+                                        self.focus = entry
+                                            .target()
+                                            .map(|path| path.to_string_lossy().into_owned());
+                                    }
+                                }
+                            }
+                            if entries.len() > MAX_ROWS {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} more files. View the diff for the full list.",
+                                        entries.len() - MAX_ROWS
+                                    ))
+                                    .size(12.0)
+                                    .weak(),
+                                );
+                            }
+                        }
+                    });
+            });
+        if let Some(op) = request {
+            self.start(ui.ctx(), worktree, store, op);
+        }
+        self.discard_dialog(ui.ctx(), worktree, store);
+        if open_pulls {
+            self.history = None;
+            self.github = Some(Pulls::open(worktree, ui.ctx()));
+            activation = Some(Activation::Changes);
+        }
+        if let Some(view) = open_view {
+            (self.github, self.history) = (None, None);
+            self.view = view;
+            activation = Some(Activation::Changes);
+        }
+        // The moved checkout is reported even when a click landed in the same frame.
+        switched.or(activation)
+    }
+
+    /// The workbench tab: one diff at a time, or the pull requests of the origin.
+    /// The changes tab. `terminals` are the running sessions notes can be sent to; a send is
+    /// reported as the session and the text to paste into it.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        worktree: &Path,
+        terminals: &[(Uuid, String)],
+    ) -> Option<Ask> {
+        self.enter(worktree);
+        let p = theme::palette(ui.ctx());
+        let current = match (&self.github, &self.history, self.view) {
+            (Some(_), ..) => Tab::Pulls,
+            (_, Some(_), _) => Tab::History,
+            (.., ChangeView::Staged) => Tab::Staged,
+            _ => Tab::Unstaged,
+        };
+        let busy = match (&self.github, &self.history) {
+            (Some(pulls), _) => pulls.busy(),
+            (_, Some(history)) => history.busy(),
+            _ => self.diff.busy(),
+        };
+        let (chosen, refresh) = controls::toolbar(ui, p.card, |ui| {
+            let chosen = controls::segmented(
+                ui,
+                current,
+                &[
+                    (Tab::Unstaged, "Unstaged"),
+                    (Tab::Staged, "Staged"),
+                    (Tab::History, "History"),
+                    (Tab::Pulls, "Pull requests"),
+                ],
+            );
+            let refresh = ui
+                .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let refresh = ui
+                        .add_enabled_ui(!busy, |ui| {
+                            controls::icon_button(ui, Icon::Refresh, "Refresh").clicked()
+                        })
+                        .inner;
+                    let label = if self.split {
+                        "One column"
+                    } else {
+                        "Side by side"
+                    };
+                    if controls::ghost_button(ui, true, label).clicked() {
+                        self.split = !self.split;
+                    }
+                    refresh
+                })
+                .inner;
+            (chosen, refresh)
+        });
+        if chosen.is_some() {
+            (self.github, self.history) = (None, None);
+        }
+        match chosen {
+            Some(Tab::Pulls) => self.github = Some(Pulls::open(worktree, ui.ctx())),
+            Some(Tab::History) => self.history = Some(History::open(worktree, ui.ctx())),
+            Some(Tab::Staged) => self.view = ChangeView::Staged,
+            Some(Tab::Unstaged) => self.view = ChangeView::Unstaged,
+            None => {}
         }
         if let Some(pulls) = &mut self.github {
-            if ui.button("Back to local changes").clicked() {
-                self.github = None;
-            } else {
-                pulls.show(ui);
+            if refresh {
+                pulls.reload(ui.ctx());
             }
-            return;
+            return pulls.show(ui, self.split).map(Ask::Browse);
         }
-        if ui.button("GitHub pull requests").clicked() {
-            self.github = Some(Pulls::open(worktree, ui.ctx()));
-            return;
-        }
-        let refresh = ui
-            .horizontal(|ui| {
-                ui.selectable_value(&mut self.view, ChangeView::Summary, "Summary");
-                ui.selectable_value(&mut self.view, ChangeView::Unstaged, "Unstaged");
-                ui.selectable_value(&mut self.view, ChangeView::Staged, "Staged");
-                ui.add_enabled(self.pending.is_none(), egui::Button::new("Refresh"))
-                    .clicked()
-            })
-            .inner;
-        if let Some(receiver) = &self.pending {
-            match receiver.try_recv() {
-                Ok(result) => {
-                    self.result = Some(result);
-                    self.pending = None;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.result = Some(Err(io::Error::other("Git reader stopped")));
-                    self.pending = None;
-                }
-                Err(mpsc::TryRecvError::Empty) => {
-                    ui.spinner();
-                    return;
-                }
+        if let Some(history) = &mut self.history {
+            if refresh {
+                history.reload(ui.ctx());
             }
+            history.show(ui, self.split);
+            return None;
         }
-        let current = (worktree.to_owned(), self.view);
-        if refresh || self.requested.as_ref() != Some(&current) {
-            self.requested = Some(current.clone());
-            self.result = None;
-            let (tx, rx) = mpsc::channel();
-            self.pending = Some(rx);
-            let ctx = ui.ctx().clone();
-            thread::spawn(move || {
-                let _ = tx.send(read_changes(&current.0, current.1));
-                ctx.request_repaint();
-            });
-            ui.spinner();
-            return;
+        let sent = self
+            .notes
+            .get_mut(worktree)
+            .and_then(|notes| Self::notes_strip(ui, notes, terminals))
+            .map(|(id, text)| Ask::Paste(id, text));
+        if refresh {
+            self.diff.stale = true;
         }
-        match &self.result {
+        self.diff.poll(ui.ctx(), worktree, self.view);
+        match &self.diff.result {
             Some(Ok(data)) => {
+                if self.patch.as_ref().map(|(at, _)| *at) != Some(self.diff.generation) {
+                    let mut view = DiffView::new(data.text.clone());
+                    view.notes = true;
+                    self.patch = Some((self.diff.generation, view));
+                }
+                // A file chosen in the panel waits for the diff of its section to arrive.
+                if !self.diff.busy()
+                    && let Some(path) = self.focus.take()
+                    && let Some((_, patch)) = &mut self.patch
+                {
+                    patch.reveal(&path);
+                }
                 if data.truncated {
-                    ui.label("Showing the first 256 KiB.");
+                    notice(ui, "Showing the first 256 KiB.");
                 }
                 if data.text.is_empty() {
-                    ui.weak("No changes.");
-                    return;
-                }
-                egui::ScrollArea::both().show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(&data.text).monospace())
-                            .extend()
-                            .selectable(true),
+                    controls::empty_state(
+                        ui,
+                        if self.view == ChangeView::Staged {
+                            "No staged changes."
+                        } else {
+                            "No unstaged changes."
+                        },
                     );
+                } else if let Some((_, patch)) = &mut self.patch {
+                    patch.split = self.split;
+                    if let Some(note) = patch.show(ui) {
+                        self.notes
+                            .entry(worktree.to_owned())
+                            .or_default()
+                            .push(note);
+                    }
+                }
+            }
+            Some(Err(error)) => {
+                egui::Frame::new().inner_margin(12).show(ui, |ui| {
+                    ui.colored_label(p.destructive, error.to_string());
                 });
             }
-            Some(Err(e)) => {
-                ui.colored_label(ui.visuals().error_fg_color, e.to_string());
+            None => {
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| ui.spinner());
             }
-            None => (),
         }
+        sent
+    }
+
+    /// The notes written so far, above the diff, with where to send them.
+    fn notes_strip(
+        ui: &mut Ui,
+        notes: &mut Vec<Note>,
+        terminals: &[(Uuid, String)],
+    ) -> Option<(Uuid, String)> {
+        if notes.is_empty() {
+            return None;
+        }
+        let p = theme::palette(ui.ctx());
+        let mut sent = None;
+        let mut removed = None;
+        egui::Frame::new()
+            .fill(p.card)
+            .inner_margin(Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                for (index, note) in notes.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let label = format!("Remove note {}", index + 1);
+                        if controls::small_icon_button(ui, Icon::Close, &label).clicked() {
+                            removed = Some(index);
+                        }
+                        ui.label(
+                            egui::RichText::new(format!("{}:{}", note.path, note.line))
+                                .font(theme::mono(12.0))
+                                .color(p.muted_foreground),
+                        );
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&note.text).size(12.5)).truncate(),
+                        );
+                    });
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if terminals.is_empty() {
+                        ui.label(
+                            egui::RichText::new("Start an agent in a terminal to send these.")
+                                .size(12.0)
+                                .weak(),
+                        );
+                    }
+                    for (id, title) in terminals {
+                        if controls::ghost_button(ui, true, &format!("Send to {title}")).clicked() {
+                            sent = Some((*id, message(notes)));
+                        }
+                    }
+                    if controls::ghost_button(ui, true, "Clear notes").clicked() {
+                        notes.clear();
+                    }
+                });
+            });
+        if let Some(index) = removed {
+            notes.remove(index);
+        }
+        // Sent notes are done with.
+        if sent.is_some() {
+            notes.clear();
+        }
+        sent
+    }
+}
+
+/// A one-line note above a pane's content.
+pub(crate) fn notice(ui: &mut Ui, message: &str) {
+    egui::Frame::new()
+        .inner_margin(Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(message).size(12.0).weak());
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_for_another_worktree_or_view_drops_what_is_shown_and_what_is_running() {
+        let ctx = egui::Context::default();
+        let shown = Changes {
+            text: "M  file".into(),
+            truncated: false,
+        };
+        let mut load = Load {
+            requested: Some(("/a".into(), ChangeView::Summary)),
+            // A refresh of the first worktree that is still running.
+            pending: Some(Job::start(&ctx, || {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                Ok(Changes {
+                    text: "M  late".into(),
+                    truncated: false,
+                })
+            })),
+            result: Some(Ok(shown)),
+            ..Default::default()
+        };
+        // The same worktree keeps its last result on screen while the refresh runs.
+        load.poll(&ctx, Path::new("/a"), ChangeView::Summary);
+        assert!(load.result.is_some());
+        // Another one must not: its rows would act on this worktree.
+        load.poll(&ctx, Path::new("/b"), ChangeView::Summary);
+        assert!(load.result.is_none());
+        assert_eq!(load.requested, Some(("/b".into(), ChangeView::Summary)));
+        // The read of "/b" fails at once, there being no such worktree, and is what arrives.
+        for _ in 0..200 {
+            load.poll(&ctx, Path::new("/b"), ChangeView::Summary);
+            if load.result.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(matches!(load.result, Some(Err(_))));
+    }
+
+    #[test]
+    fn short_status_splits_index_and_worktree_changes() {
+        // Joined line by line: a `\` continuation would eat the leading space of " M".
+        let status = parse_status(
+            &[
+                "## feature/x...origin/feature/x [ahead 2]",
+                "M  staged.rs",
+                " M src/tree.rs",
+                "MM both.rs",
+                "D  gone.rs",
+                "R  old.rs -> new.rs",
+                "UU conflict.rs",
+                "?? notes/",
+                "?? \"sp ace.txt\"",
+                "?? 한글.md",
+                "",
+            ]
+            .join("\n"),
+        );
+        assert_eq!(status.branch, "feature/x");
+        assert_eq!(status.tracking, "origin/feature/x [ahead 2]");
+        let staged: Vec<_> = status
+            .staged
+            .iter()
+            .map(|e| (e.code, e.path.as_str(), e.openable))
+            .collect();
+        assert_eq!(
+            staged,
+            [
+                ('M', "staged.rs", true),
+                ('M', "both.rs", true),
+                ('D', "gone.rs", false),
+                ('R', "old.rs -> new.rs", false),
+            ]
+        );
+        let unstaged: Vec<_> = status
+            .unstaged
+            .iter()
+            .map(|e| (e.code, e.path.as_str(), e.openable))
+            .collect();
+        assert_eq!(
+            unstaged,
+            [
+                ('M', "src/tree.rs", true),
+                ('M', "both.rs", true),
+                ('!', "conflict.rs", true),
+                ('U', "notes/", false),
+                ('U', "\"sp ace.txt\"", false),
+                ('U', "한글.md", true),
+            ]
+        );
+        assert_eq!(
+            parse_status("## No commits yet on main\n").branch,
+            "No commits yet on main"
+        );
+    }
+
+    #[test]
+    fn the_branch_list_marks_the_current_branch_and_skips_a_detached_head() {
+        let branches = parse_branches(
+            &[
+                "* (HEAD detached at 1a2b3c4) 1a2b3c4d5e6f init",
+                "  feature/x 1a2b3c4d5e6f [ahead 1] work",
+                "* main      1a2b3c4d5e6f init",
+                "+ other     1a2b3c4d5e6f (/tmp/other) init",
+            ]
+            .join("\n"),
+        );
+        assert!(branches.iter().all(|b| b.head == "1a2b3c4d5e6f"));
+        assert!(sequence("unknown").is_none());
+        assert_eq!(
+            sequence("cherry-pick").map(|(name, _)| name),
+            Some("Cherry-pick")
+        );
+        let seen: Vec<_> = branches
+            .iter()
+            .map(|b| (b.name.as_str(), b.current, b.elsewhere))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("feature/x", false, false),
+                ("main", true, false),
+                ("other", false, true),
+            ]
+        );
     }
 }

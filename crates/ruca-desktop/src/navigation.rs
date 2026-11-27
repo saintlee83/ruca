@@ -1,11 +1,12 @@
-use super::{Desktop, Project, egui};
+use super::{Desktop, Project, Tab, controls, egui};
 use std::path::PathBuf;
 
 pub enum Navigation {
     Refresh,
     AddProject(PathBuf),
-    Project(Project),
     Workspace(PathBuf),
+    /// A workspace of any project.
+    Open(Project, PathBuf),
     Directory(PathBuf),
     File(PathBuf),
     Reload,
@@ -26,6 +27,9 @@ impl Desktop {
             .as_mut()
             .and_then(|e| e.save().err())
             .map(|e| e.to_string());
+        if self.error.is_none() {
+            self.review.invalidate();
+        }
         self.error.is_none()
     }
 
@@ -49,25 +53,36 @@ impl Desktop {
         });
         if let Some(i) = discard_index {
             self.explorer.as_mut().unwrap().active = i;
-            let modal = egui::Modal::new("unsaved-changes".into()).show(ctx, |ui| {
-                let doc = &self.explorer.as_ref().unwrap().documents[i];
-                ui.heading("Save your changes?");
-                ui.monospace(doc.path.display().to_string());
-                if let Some(error) = &self.error {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
-                        self.save_file();
+            // The document in question comes to the front behind the prompt.
+            self.front_active_document();
+            let modal = egui::Modal::new("unsaved-changes".into())
+                .frame(controls::dialog_frame(ctx))
+                .show(ctx, |ui| {
+                    ui.set_width(400.0);
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    let doc = &self.explorer.as_ref().unwrap().documents[i];
+                    ui.heading("Save your changes?");
+                    ui.monospace(doc.path.display().to_string());
+                    if let Some(error) = &self.error {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
                     }
-                    if ui.button("Discard edits").clicked() {
-                        self.explorer.as_mut().unwrap().documents[i].discard();
-                    }
-                    if ui.button("Keep editing").clicked() {
-                        ui.close();
-                    }
+                    ui.add_space(8.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 28.0),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if controls::primary_button(ui, true, "Save").clicked() {
+                                self.save_file();
+                            }
+                            if ui.button("Discard edits").clicked() {
+                                self.explorer.as_mut().unwrap().documents[i].discard();
+                            }
+                            if controls::ghost_button(ui, true, "Keep editing").clicked() {
+                                ui.close();
+                            }
+                        },
+                    );
                 });
-            });
             if modal.should_close() {
                 self.next = None;
                 return;
@@ -78,16 +93,25 @@ impl Desktop {
         match self.next.take().unwrap() {
             Navigation::AddProject(path) => self.add_project(&path),
             Navigation::Refresh => self.refresh(None),
-            Navigation::Project(project) => self.select_project(Some(project), None),
             Navigation::Workspace(path) => self.select_workspace(path),
+            Navigation::Open(project, path) => self.select_project(Some(project), Some(path)),
             Navigation::Directory(path) => {
                 if let Some(e) = &mut self.explorer {
-                    self.error = e.list(path).err().map(|e| e.to_string());
+                    self.error = e.toggle(path).err().map(|e| e.to_string());
+                }
+            }
+            Navigation::File(path) if crate::workbench::is_picture(&path) => {
+                if let Some(workspace) = &self.workspace {
+                    let tabs = self.benches.entry(workspace.clone()).or_default();
+                    tabs.reveal(Tab::Image(path));
                 }
             }
             Navigation::File(path) => {
                 if let Some(e) = &mut self.explorer {
                     self.error = e.preview(path).err().map(|e| e.to_string());
+                    if self.error.is_none() {
+                        self.front_active_document();
+                    }
                 }
             }
             Navigation::Reload => {
@@ -97,7 +121,13 @@ impl Desktop {
             }
             Navigation::CloseTab => {
                 if let Some(e) = &mut self.explorer {
+                    let closed = e.documents.get(e.active).map(|d| d.path.clone());
                     e.close_active();
+                    if let (Some(path), Some(workspace)) = (closed, &self.workspace)
+                        && let Some(tabs) = self.benches.get_mut(workspace)
+                    {
+                        tabs.closed.push(Tab::File(path));
+                    }
                 }
             }
             Navigation::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),

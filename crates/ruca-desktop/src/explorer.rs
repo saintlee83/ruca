@@ -1,8 +1,9 @@
 use crate::document::Document;
-use cap_std::fs::Dir;
+use cap_std::fs::{Dir, OpenOptions};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 const MAX_ENTRIES: usize = 512;
 
@@ -12,11 +13,46 @@ pub struct Entry {
     pub can_open: bool,
 }
 
+/// The entries of one listed folder.
+pub struct Folder {
+    pub entries: Vec<Entry>,
+    /// The folder holds more entries than are listed.
+    pub truncated: bool,
+}
+
+/// One line of the file tree as it is shown.
+pub struct Row<'a> {
+    /// The path in the workspace.
+    pub path: PathBuf,
+    pub entry: &'a Entry,
+    pub depth: usize,
+    pub expanded: bool,
+}
+
+/// The path of the entry called `name` in `directory`. A name is one plain component.
+fn child(directory: &Path, name: &str) -> io::Result<PathBuf> {
+    let mut parts = Path::new(name).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(_)), None) => Ok(directory.join(name)),
+        _ => Err(io::Error::other("Enter one name without a path separator.")),
+    }
+}
+
+/// Where `path` is after the entry at `from` moved to `to`, if it was at or under it.
+pub fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let rest = path.strip_prefix(from).ok()?;
+    Some(if rest.as_os_str().is_empty() {
+        to.to_owned()
+    } else {
+        to.join(rest)
+    })
+}
+
 pub struct Explorer {
     root: Dir,
-    pub directory: PathBuf,
-    pub entries: Vec<Entry>,
-    pub truncated: bool,
+    /// The folders that are open in the tree, by path in the workspace. The workspace root
+    /// is the empty path and is always open.
+    folders: BTreeMap<PathBuf, Folder>,
     pub documents: Vec<Document>,
     pub active: usize,
 }
@@ -25,23 +61,24 @@ impl Explorer {
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut explorer = Self {
             root: Dir::open_ambient_dir(path, cap_std::ambient_authority())?,
-            directory: PathBuf::new(),
-            entries: Vec::new(),
-            truncated: false,
+            folders: BTreeMap::new(),
             documents: vec![],
             active: 0,
         };
-        explorer.list(PathBuf::new())?;
+        let root = explorer.read(Path::new(""))?;
+        explorer.folders.insert(PathBuf::new(), root);
         Ok(explorer)
     }
 
-    pub fn list(&mut self, directory: PathBuf) -> io::Result<()> {
-        let mut items = if directory.as_os_str().is_empty() {
+    fn read(&self, directory: &Path) -> io::Result<Folder> {
+        let items = if directory.as_os_str().is_empty() {
             self.root.entries()?
         } else {
-            self.root.read_dir(&directory)?
+            self.root.read_dir(directory)?
         };
         let mut entries = Vec::new();
+        // Git's own directory is not part of the work, and its files are not for editing.
+        let mut items = items.filter(|item| !item.as_ref().is_ok_and(|i| i.file_name() == ".git"));
         for item in items.by_ref().take(MAX_ENTRIES) {
             let item = item?;
             let kind = item.file_type()?;
@@ -53,10 +90,191 @@ impl Explorer {
         }
         let truncated = items.next().transpose()?.is_some();
         entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
-        self.directory = directory;
-        self.entries = entries;
-        self.truncated = truncated;
+        Ok(Folder { entries, truncated })
+    }
+
+    /// Opens a folder in the tree, or closes it together with the folders open inside it.
+    pub fn toggle(&mut self, directory: PathBuf) -> io::Result<()> {
+        if directory.as_os_str().is_empty() {
+            return Ok(());
+        }
+        if self.folders.contains_key(&directory) {
+            self.folders.retain(|open, _| !open.starts_with(&directory));
+        } else {
+            let folder = self.read(&directory)?;
+            self.folders.insert(directory, folder);
+        }
         Ok(())
+    }
+
+    /// Reads every open folder again. A folder that is gone closes. A document without
+    /// edits follows the disk; one whose file is gone stays as it was.
+    pub fn refresh(&mut self) -> io::Result<()> {
+        for doc in &mut self.documents {
+            if !doc.dirty()
+                && let Ok(fresh) = Document::open(&self.root, doc.path.clone())
+            {
+                *doc = fresh;
+            }
+        }
+        let open: Vec<PathBuf> = self.folders.keys().cloned().collect();
+        for directory in open {
+            match self.read(&directory) {
+                Ok(folder) => drop(self.folders.insert(directory, folder)),
+                Err(_) if !directory.as_os_str().is_empty() => {
+                    self.folders.remove(&directory);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Creates an empty file or a folder called `name` in `directory` and lists it.
+    pub fn create(&mut self, directory: &Path, name: &str, folder: bool) -> io::Result<PathBuf> {
+        let path = child(directory, name)?;
+        if folder {
+            self.root.create_dir(&path)?;
+        } else {
+            let mut options = OpenOptions::new();
+            self.root
+                .open_with(&path, options.write(true).create_new(true))?;
+        }
+        let listing = self.read(directory)?;
+        self.folders.insert(directory.to_owned(), listing);
+        Ok(path)
+    }
+
+    /// Renames an entry within its folder. Documents open at or under it follow.
+    pub fn rename(&mut self, from: &Path, name: &str) -> io::Result<PathBuf> {
+        let to = child(from.parent().unwrap_or(Path::new("")), name)?;
+        self.relocate(from, to)
+    }
+
+    /// Moves an entry into another folder of the workspace under the name it has. The folder
+    /// is a path from the workspace's top; the top itself is the empty path.
+    pub fn move_into(&mut self, from: &Path, folder: &Path) -> io::Result<PathBuf> {
+        let plain = |path: &Path| path.components().all(|c| matches!(c, Component::Normal(_)));
+        let name = from.file_name().filter(|_| plain(from) && plain(folder));
+        let name = name.ok_or_else(|| io::Error::other("Name a folder inside the workspace."))?;
+        if folder.starts_with(from) {
+            return Err(io::Error::other("A folder cannot move into itself."));
+        }
+        let inside = folder.as_os_str().is_empty() || self.root.metadata(folder)?.is_dir();
+        if !inside {
+            return Err(io::Error::other("That is not a folder."));
+        }
+        self.relocate(from, folder.join(name))
+    }
+
+    fn relocate(&mut self, from: &Path, to: PathBuf) -> io::Result<PathBuf> {
+        // shortcut: an entry created at `to` between this check and the move is replaced, and a
+        // change of letter case alone is refused; use a no-replace rename to lift both.
+        if self.root.symlink_metadata(&to).is_ok() {
+            return Err(io::Error::other("That name is taken in this folder."));
+        }
+        self.root.rename(from, &self.root, &to)?;
+        for doc in &mut self.documents {
+            if let Some(path) = moved(&doc.path, from, &to) {
+                doc.path = path;
+            }
+        }
+        // A moved folder closes in the tree and is read again when it opens; the folders it
+        // left and arrived in are read again when they are open.
+        self.folders.retain(|open, _| !open.starts_with(from));
+        for directory in [from.parent(), to.parent()].into_iter().flatten() {
+            if self.folders.contains_key(directory) {
+                let listing = self.read(directory)?;
+                self.folders.insert(directory.to_owned(), listing);
+            }
+        }
+        Ok(to)
+    }
+
+    /// Copies a file next to itself as `name copy.ext`, or `name copy 2.ext` and so on when
+    /// that is taken.
+    pub fn duplicate(&mut self, path: &Path) -> io::Result<PathBuf> {
+        if !self.root.symlink_metadata(path)?.is_file() {
+            return Err(io::Error::other("Only a file can be duplicated."));
+        }
+        let directory = path.parent().unwrap_or(Path::new(""));
+        let stem = path.file_stem().and_then(|stem| stem.to_str());
+        let stem = stem.ok_or_else(|| io::Error::other("Unreadable name."))?;
+        let extension = path.extension().and_then(|e| e.to_str());
+        let extension = extension.map_or(String::new(), |e| format!(".{e}"));
+        let free = (1..100).find_map(|n| {
+            let count = if n == 1 {
+                String::new()
+            } else {
+                format!(" {n}")
+            };
+            let to = child(directory, &format!("{stem} copy{count}{extension}")).ok()?;
+            self.root.symlink_metadata(&to).is_err().then_some(to)
+        });
+        let to = free.ok_or_else(|| io::Error::other("Too many copies of this file."))?;
+        self.root.copy(path, &self.root, &to)?;
+        let listing = self.read(directory)?;
+        self.folders.insert(directory.to_owned(), listing);
+        Ok(to)
+    }
+
+    /// Whether the entry may be removed: it lies inside the workspace, and no document open
+    /// at or under it has unsaved edits.
+    pub fn removable(&self, path: &Path) -> io::Result<()> {
+        let plain = path.components().next().is_some()
+            && path.components().all(|c| matches!(c, Component::Normal(_)));
+        if !plain {
+            return Err(io::Error::other("Select an entry inside the workspace."));
+        }
+        if self
+            .documents
+            .iter()
+            .any(|d| d.dirty() && d.path.starts_with(path))
+        {
+            return Err(io::Error::other(
+                "Save or discard your edits inside it first.",
+            ));
+        }
+        self.root.symlink_metadata(path).map(drop)
+    }
+
+    /// Forgets an entry that was removed: its documents close and its folders leave the tree.
+    pub fn removed(&mut self, path: &Path) -> io::Result<()> {
+        self.documents.retain(|d| !d.path.starts_with(path));
+        self.active = self.active.min(self.documents.len().saturating_sub(1));
+        self.folders.retain(|open, _| !open.starts_with(path));
+        self.refresh()
+    }
+
+    /// The tree as shown: each open folder's entries under it, folders first.
+    pub fn rows(&self) -> Vec<Row<'_>> {
+        let mut rows = Vec::new();
+        self.push_rows(Path::new(""), 0, &mut rows);
+        rows
+    }
+
+    fn push_rows<'a>(&'a self, directory: &Path, depth: usize, rows: &mut Vec<Row<'a>>) {
+        let Some(folder) = self.folders.get(directory) else {
+            return;
+        };
+        for entry in &folder.entries {
+            let path = directory.join(&entry.name);
+            let expanded = entry.is_dir && self.folders.contains_key(&path);
+            rows.push(Row {
+                path: path.clone(),
+                entry,
+                depth,
+                expanded,
+            });
+            if expanded {
+                self.push_rows(&path, depth + 1, rows);
+            }
+        }
+    }
+
+    /// Whether any open folder lists only part of its entries.
+    pub fn truncated(&self) -> bool {
+        self.folders.values().any(|folder| folder.truncated)
     }
 
     pub fn preview(&mut self, path: PathBuf) -> io::Result<()> {
@@ -75,11 +293,32 @@ impl Explorer {
         Ok(())
     }
 
+    /// A picture's bytes, read through the same sandbox as the documents.
+    pub fn picture(&self, path: &Path) -> io::Result<Vec<u8>> {
+        crate::document::read_file(&self.root, path, 16 * 1024 * 1024)
+    }
+
     pub fn close_active(&mut self) {
         if !self.documents.is_empty() {
             self.documents.remove(self.active);
             self.active = self.active.min(self.documents.len().saturating_sub(1));
         }
+    }
+
+    /// Closes the document at `path` unless it has unsaved edits. Reports whether it closed.
+    pub fn close_saved(&mut self, path: &Path) -> bool {
+        let Some(index) = self
+            .documents
+            .iter()
+            .position(|d| d.path == path && !d.dirty())
+        else {
+            return false;
+        };
+        self.documents.remove(index);
+        if index < self.active || self.active == self.documents.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        true
     }
 
     pub fn reload(&mut self) -> io::Result<()> {
@@ -95,6 +334,20 @@ impl Explorer {
         }
         Ok(())
     }
+
+    /// Saves every document with edits. One that cannot be saved keeps its edits and does
+    /// not stop the others; the first refusal is reported.
+    pub fn save_all(&mut self) -> io::Result<()> {
+        let mut first = Ok(());
+        for doc in &mut self.documents {
+            if let Err(refused) = doc.save(&self.root)
+                && first.is_ok()
+            {
+                first = Err(refused);
+            }
+        }
+        first
+    }
 }
 
 #[cfg(test)]
@@ -109,19 +362,109 @@ mod tests {
         fs::create_dir(&root)?;
         fs::write(root.join("readme"), "Hi\n")?;
         fs::write(base.path().join("outside"), "private")?;
+        fs::create_dir(root.join(".git"))?;
         let mut explorer = Explorer::open(&root)?;
+        // Git's own directory is left out of the tree.
+        let names: Vec<_> = explorer
+            .rows()
+            .iter()
+            .map(|row| row.entry.name.clone())
+            .collect();
+        assert_eq!(names, ["readme"]);
         explorer.preview("readme".into())?;
         assert_eq!(explorer.documents[explorer.active].text, "Hi\n");
         assert!(explorer.preview("../outside".into()).is_err());
-        assert!(explorer.list("..".into()).is_err());
+        assert!(explorer.toggle("..".into()).is_err());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(base.path(), root.join("outside-link"))?;
-            assert!(explorer.list("outside-link".into()).is_err());
+            assert!(explorer.toggle("outside-link".into()).is_err());
             assert!(explorer.preview("outside-link/outside".into()).is_err());
         }
         Ok(())
     }
+    #[test]
+    fn entries_are_created_renamed_and_removed_inside_the_workspace() -> io::Result<()> {
+        let base = tempfile::tempdir()?;
+        let root = base.path().join("project");
+        fs::create_dir(&root)?;
+        let mut e = Explorer::open(&root)?;
+        let src = e.create(Path::new(""), "src", true)?;
+        let file = e.create(&src, "a.rs", false)?;
+        assert_eq!(file, Path::new("src/a.rs"));
+        // An existing name is never replaced, and a name is one component.
+        fs::write(root.join("src/a.rs"), "kept")?;
+        assert!(e.create(&src, "a.rs", false).is_err());
+        assert!(e.create(&src, "../escape", false).is_err());
+        assert!(e.create(&src, "deep/er", true).is_err());
+        assert_eq!(fs::read_to_string(root.join("src/a.rs"))?, "kept");
+
+        // An open document follows its file and its folder, and still saves.
+        e.preview(file.clone())?;
+        fs::write(root.join("src/b.rs"), "other")?;
+        assert!(e.rename(&file, "b.rs").is_err());
+        let file = e.rename(&file, "c.rs")?;
+        let lib = e.rename(&src, "lib")?;
+        assert_eq!(e.documents[0].path, Path::new("lib/c.rs"));
+        assert_eq!(moved(&file, &src, &lib), Some("lib/c.rs".into()));
+        e.documents[0].text.push('!');
+        assert!(e.removable(&lib).is_err());
+        e.save()?;
+        assert_eq!(fs::read_to_string(root.join("lib/c.rs"))?, "kept!");
+
+        // An entry moves into another folder under its own name, never out of the workspace,
+        // onto a taken name or into itself.
+        e.create(Path::new(""), "docs", true)?;
+        let copy = e.create(&lib, "note.md", false)?;
+        assert_eq!(
+            e.move_into(&copy, Path::new("docs"))?,
+            Path::new("docs/note.md")
+        );
+        assert!(root.join("docs/note.md").is_file() && !root.join("lib/note.md").exists());
+        assert_eq!(
+            e.move_into(Path::new("docs/note.md"), Path::new(""))?,
+            Path::new("note.md")
+        );
+        assert!(e.move_into(Path::new("note.md"), Path::new("..")).is_err());
+        assert!(
+            e.move_into(Path::new("note.md"), Path::new("missing"))
+                .is_err()
+        );
+        assert!(e.move_into(Path::new("docs"), Path::new("docs")).is_err());
+        fs::write(root.join("docs/note.md"), "there")?;
+        assert!(
+            e.move_into(Path::new("note.md"), Path::new("docs"))
+                .is_err()
+        );
+        assert_eq!(e.move_into(&lib, Path::new("docs"))?, Path::new("docs/lib"));
+        assert_eq!(e.documents[0].path, Path::new("docs/lib/c.rs"));
+        let lib = e.move_into(Path::new("docs/lib"), Path::new(""))?;
+        let file = lib.join("c.rs");
+        for path in ["note.md", "docs/note.md"] {
+            fs::remove_file(root.join(path))?;
+        }
+        fs::remove_dir(root.join("docs"))?;
+        e.refresh()?;
+
+        // A copy takes the first free name beside the file; a folder is not copied.
+        assert_eq!(e.duplicate(&file)?, Path::new("lib/c copy.rs"));
+        assert_eq!(e.duplicate(&file)?, Path::new("lib/c copy 2.rs"));
+        assert_eq!(fs::read_to_string(root.join("lib/c copy 2.rs"))?, "kept!");
+        assert!(e.duplicate(&lib).is_err());
+        assert!(e.duplicate(Path::new("../outside")).is_err());
+
+        // The workspace itself and paths outside it are never removable.
+        assert!(e.removable(Path::new("")).is_err());
+        assert!(e.removable(Path::new("..")).is_err());
+        assert!(e.removable(Path::new("gone")).is_err());
+        e.removable(&lib)?;
+        fs::remove_dir_all(root.join("lib"))?;
+        e.removed(&lib)?;
+        assert!(e.documents.is_empty());
+        assert!(e.rows().is_empty());
+        Ok(())
+    }
+
     #[test]
     fn file_tabs_retain_each_buffer_while_browsing_and_reopening() -> io::Result<()> {
         let root = tempfile::tempdir()?;
@@ -131,7 +474,17 @@ mod tests {
         let mut e = Explorer::open(root.path())?;
         e.preview("one".into())?;
         e.documents[e.active].text.push('!');
-        e.list("sub".into())?;
+        e.toggle("sub".into())?;
+        let tree: Vec<(String, usize)> = e
+            .rows()
+            .iter()
+            .map(|row| (row.path.display().to_string(), row.depth))
+            .collect();
+        // Folders come first, and an open folder's entries sit one level under it.
+        assert_eq!(
+            tree,
+            [("sub".into(), 0), ("sub/two".into(), 1), ("one".into(), 0)]
+        );
         e.preview("sub/two".into())?;
         e.documents[e.active].text.push('?');
         e.preview("one".into())?;
@@ -141,6 +494,23 @@ mod tests {
         e.close_active();
         assert_eq!(e.documents[e.active].text, "second?");
         assert_eq!(fs::read_to_string(root.path().join("sub/two"))?, "second");
+        // A new file shows after a refresh, and closing a folder closes what is inside it.
+        fs::create_dir(root.path().join("sub/deep"))?;
+        e.preview("one".into())?;
+        fs::write(root.path().join("one"), "changed on disk")?;
+        fs::write(root.path().join("sub/two"), "changed on disk")?;
+        e.refresh()?;
+        // The saved document follows the disk; the one with edits keeps them.
+        let texts: Vec<&str> = e.documents.iter().map(|d| d.text.as_str()).collect();
+        assert_eq!(texts, ["second?", "changed on disk"]);
+        e.close_active();
+        e.toggle("sub/deep".into())?;
+        assert_eq!(e.rows().len(), 4);
+        e.toggle("sub".into())?;
+        assert_eq!(e.rows().len(), 2);
+        fs::remove_dir_all(root.path().join("sub"))?;
+        e.refresh()?;
+        assert_eq!(e.rows().len(), 1);
         Ok(())
     }
 }

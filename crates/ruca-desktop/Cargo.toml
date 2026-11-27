@@ -16,9 +16,10 @@ wry = "0.57"
 url = "2"
 ruca-sessions = { path = "../ruca-sessions" }
 ruca-remote = { path = "../ruca-remote" }
+serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1", features = ["rt", "sync", "macros"] }
-ruca-workspace.workspace = true
+ruca-workspace = { workspace = true, features = ["ports"] }
 ruca-terminal = { workspace = true, features = ["pty"] }
 cap-std = "4"
 cap-fs-ext = "4"
@@ -26,6 +27,12 @@ cap-tempfile = "4"
 same-file = "1"
 eframe = { version = "0.32.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
 rfd = "0.15"
+egui_extras = { version = "0.32", default-features = false, features = ["image", "syntect"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+trash = "5"
+ignore = "0.4"
+notify = "8.2.0"
+egui_commonmark = { version = "0.21", default-features = false, features = ["pulldown_cmark"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -35,3 +42,4 @@ xattr = "1"
 
 [dev-dependencies]
 tempfile.workspace = true
+egui_kittest = "0.32"
