@@ -489,7 +489,14 @@ impl Desktop {
     /// without what is gone since, then sessions started elsewhere, then any missing tool.
     fn restore_sessions(&mut self, workspace: &Path) -> io::Result<()> {
         use state::SavedTab;
-        if self.benches.contains_key(workspace) {
+        if let Some(tabs) = self.benches.get(workspace) {
+            // The explorer is new on every visit: the files of the tabs open in it again.
+            // One that is gone loses its tab when the strip settles.
+            for tab in &tabs.list {
+                if let (Tab::File(path), Some(explorer)) = (tab, &mut self.explorer) {
+                    let _ = explorer.preview(path.clone());
+                }
+            }
             return Ok(());
         }
         let mut running = running_in(self.sessions.list()?, &workspace.canonicalize()?);
@@ -1328,15 +1335,17 @@ mod tests {
     #[test]
     fn a_note_is_written_on_a_line_of_the_diff() -> io::Result<()> {
         let root = tempfile::tempdir()?;
-        let repo = root.path().join("repo");
-        std::fs::create_dir(&repo)?;
-        std::fs::write(repo.join("file"), "one\n")?;
-        git(&repo, &["init", "-q", "-b", "main"])?;
-        git(&repo, &["add", "."])?;
-        git(&repo, &["commit", "-q", "-m", "init"])?;
-        std::fs::write(repo.join("file"), "two\n")?;
         let store = Store::new(root.path().join("state"));
-        store.add(&repo)?;
+        for name in ["repo", "other"] {
+            let repo = root.path().join(name);
+            std::fs::create_dir(&repo)?;
+            std::fs::write(repo.join("file"), "one\n")?;
+            git(&repo, &["init", "-q", "-b", "main"])?;
+            git(&repo, &["add", "."])?;
+            git(&repo, &["commit", "-q", "-m", "init"])?;
+            std::fs::write(repo.join("file"), "two\n")?;
+            store.add(&repo)?;
+        }
         let mut app = Desktop::new(store)?;
         app.activity = right_sidebar::Activity::SourceControl;
         let mut harness = egui_kittest::Harness::builder()
@@ -1384,15 +1393,29 @@ mod tests {
         harness.run_steps(2);
         harness.get_by_label("Add note").click();
         harness.run_steps(3);
-        let notes = &harness.state().review.notes;
+        let workspace = harness.state().workspace.clone().unwrap();
+        let notes = &harness.state().review.notes[&workspace];
         assert_eq!(notes.len(), 1);
         assert_eq!((notes[0].path.as_str(), notes[0].line), ("file", 1));
         assert_eq!(notes[0].text, "Name the unit");
         // Without a running session there is nowhere to send it yet.
         harness.get_by_label("Start an agent in a terminal to send these.");
+
+        // The note is about this workspace: another one's changes tab does not show it.
+        let projects = harness.state().projects.clone();
+        let other = projects[1].clone();
+        harness.state_mut().next = Some(Navigation::Open(other.clone(), other.path));
+        wait_for(&mut harness, "file");
+        harness.get_by_label("file").click();
+        harness.run_steps(3);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Changes)));
+        assert!(harness.query_by_label("Remove note 1").is_none());
+        let first = projects[0].clone();
+        harness.state_mut().next = Some(Navigation::Open(first.clone(), first.path));
+        harness.run_steps(3);
         harness.get_by_label("Remove note 1").click();
         harness.run_steps(2);
-        assert!(harness.state().review.notes.is_empty());
+        assert!(harness.state().review.notes[&workspace].is_empty());
         Ok(())
     }
 
@@ -2900,6 +2923,158 @@ mod tests {
         );
         assert!(app.explorer.is_none());
         assert!(app.error.is_some());
+        Ok(())
+    }
+
+    /// A window on two folders, "alpha" in front and "beta", each with a file "notes".
+    fn pair(root: &Path) -> io::Result<egui_kittest::Harness<'static, Desktop>> {
+        let store = Store::new(root.join("state"));
+        for name in ["alpha", "beta"] {
+            std::fs::create_dir(root.join(name))?;
+            std::fs::write(root.join(name).join("notes"), format!("needle in {name}\n"))?;
+            store.add(&root.join(name))?;
+        }
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        Ok(harness)
+    }
+
+    /// Opens the workspace of the project at `index`, the way a card of the sidebar does.
+    fn visit(harness: &mut egui_kittest::Harness<'_, Desktop>, index: usize) {
+        let project = harness.state().projects[index].clone();
+        harness.state_mut().next = Some(Navigation::Open(project.clone(), project.path));
+        harness.run_steps(3);
+    }
+
+    #[test]
+    fn a_workspace_left_and_come_back_to_keeps_its_file_tabs() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        harness.state_mut().next = Some(Navigation::File("notes".into()));
+        harness.run_steps(3);
+        visit(&mut harness, 1);
+        assert_eq!(harness.state().project.as_ref().unwrap().name, "beta");
+        visit(&mut harness, 0);
+        let app = harness.state();
+        assert!(matches!(app.front_tab(), Some(Tab::File(path)) if path == Path::new("notes")));
+        let documents = &app.explorer.as_ref().unwrap().documents;
+        assert_eq!(documents.len(), 1);
+        assert_eq!(documents[0].text, "needle in alpha\n");
+        assert_eq!(app.error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_search_that_ends_in_another_workspace_is_dropped() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        harness.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::F,
+        );
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("alpha".into()));
+        harness.run_steps(2);
+        // The search starts in the frame that ends in the other workspace, where it is read.
+        harness.key_press(egui::Key::Enter);
+        let beta = harness.state().projects[1].clone();
+        harness.state_mut().next = Some(Navigation::Open(beta.clone(), beta.path));
+        wait_for(&mut harness, "Type, then press Enter.");
+        assert_eq!(harness.state().project.as_ref().unwrap().name, "beta");
+        assert!(harness.query_by_label_contains("needle in alpha").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn text_deleted_while_finding_leaves_no_match_past_its_end() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        std::fs::write(root.path().join("project/notes"), "abc x")?;
+        harness.state_mut().next = Some(Navigation::File("notes".into()));
+        harness.run_steps(3);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("x".into()));
+        harness.run_steps(2);
+        harness.get_by_label("1 found");
+        // The editor takes the keyboard and loses all its text while the match is marked.
+        harness
+            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click();
+        harness.run_steps(2);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.key_press(egui::Key::Backspace);
+        harness.run_steps(3);
+        let documents = &harness.state().explorer.as_ref().unwrap().documents;
+        assert_eq!(documents[0].text, "");
+        Ok(())
+    }
+
+    #[test]
+    fn a_staged_rename_is_unstaged_whole_and_everything_at_once() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("old"), "one\ntwo\nthree\n")?;
+        std::fs::write(repo.join("kept"), "one\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        git(&repo, &["mv", "old", "new"])?;
+        std::fs::write(repo.join("kept"), "two\n")?;
+        git(&repo, &["add", "-A"])?;
+        let staged = || {
+            git(
+                &repo,
+                &["diff", "--cached", "--name-status", "--no-renames"],
+            )
+        };
+        assert_eq!(staged()?, "M\tkept\nA\tnew\nD\told\n");
+
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        let settled = |harness: &mut egui_kittest::Harness<'_, Desktop>, want: &str| {
+            for _ in 0..200 {
+                harness.run_steps(2);
+                if staged().unwrap_or_default() == want {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("staged: {:?}, {:?}", staged(), harness.state().error);
+        };
+
+        // The row of a rename gives back both of its names, not only the new one.
+        wait_for(&mut harness, "Staged changes, 2 files, view diff");
+        let row = harness.get_by_label("old -> new").rect().center();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(row));
+        harness.run_steps(2);
+        harness.get_by_label("Unstage old -> new").click();
+        settled(&mut harness, "M\tkept\n");
+
+        // Everything staged goes back at once.
+        wait_for(&mut harness, "Staged changes, 1 files, view diff");
+        harness.get_by_label("Unstage all").click();
+        settled(&mut harness, "");
+        assert_eq!(harness.state().error, None);
         Ok(())
     }
 }

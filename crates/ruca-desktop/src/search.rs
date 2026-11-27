@@ -142,7 +142,7 @@ impl QuickOpen {
 #[derive(Default)]
 pub struct Search {
     query: String,
-    job: Option<Job<(Vec<Hit>, bool)>>,
+    job: Option<Job<(PathBuf, Vec<Hit>, bool)>>,
     /// The workspace searched, what was found, and whether the search stopped early.
     result: Option<(PathBuf, Vec<Hit>, bool)>,
     /// The field takes the keyboard the next time the panel is drawn.
@@ -228,7 +228,10 @@ impl Desktop {
                     && !query.is_empty()
                 {
                     let (root, query) = (workspace.clone(), query.to_owned());
-                    search.job = Some(Job::start(ui.ctx(), move || Ok(grep(&root, &query))));
+                    search.job = Some(Job::start(ui.ctx(), move || {
+                        let (hits, partial) = grep(&root, &query);
+                        Ok((root, hits, partial))
+                    }));
                     field.request_focus();
                 }
             });
@@ -237,7 +240,8 @@ impl Desktop {
         {
             search.job = None;
             match result {
-                Ok((hits, partial)) => search.result = Some((workspace.clone(), hits, partial)),
+                // The search may have started in another workspace than the one open now.
+                Ok(found) => search.result = Some(found),
                 Err(e) => self.error = Some(e.to_string()),
             }
         }

@@ -13,6 +13,7 @@ use ruca_workspace::index::{
 };
 use ruca_workspace::{ChangeView, Changes, Store, commit_staged, read_changes, stage_paths};
 use std::{
+    collections::HashMap,
     io,
     path::{Path, PathBuf},
 };
@@ -72,6 +73,16 @@ impl Entry {
             .rsplit_once(" -> ")
             .map_or(&*self.path, |(_, new)| new);
         (!path.starts_with('"')).then(|| PathBuf::from(path))
+    }
+
+    /// Every path of the entry as Git takes them literally: both names of a rename, since
+    /// unstaging only the new one leaves the removal of the old one staged. Nothing when
+    /// Git had to quote either.
+    fn paths(&self) -> Vec<PathBuf> {
+        if self.path.contains('"') {
+            return vec![];
+        }
+        self.path.split(" -> ").map(PathBuf::from).collect()
     }
 }
 
@@ -251,8 +262,9 @@ pub struct Review {
     stopped: Option<(&'static str, SequenceOperation)>,
     /// The file whose diff the changes tab scrolls to once it is loaded.
     focus: Option<String>,
-    /// Remarks on lines of the diff, kept until they are sent to an agent or cleared.
-    pub notes: Vec<Note>,
+    /// Remarks on lines of the diff by worktree, kept until they are sent to an agent or
+    /// cleared. Another worktree's lines and sessions are not theirs.
+    pub notes: HashMap<PathBuf, Vec<Note>>,
     /// Diffs show the old and the new side in two columns.
     pub split: bool,
 }
@@ -295,7 +307,7 @@ impl Default for Review {
             sequence: None,
             stopped: None,
             focus: None,
-            notes: vec![],
+            notes: HashMap::new(),
             split: false,
         }
     }
@@ -757,7 +769,10 @@ impl Review {
                                 )
                                 .clicked()
                                 {
-                                    request = Some(Op::Unstage(vec![".".into()]));
+                                    // Path by path: a reset of the whole index would also
+                                    // end a merge that is under way.
+                                    let paths = entries.iter().flat_map(Entry::paths);
+                                    request = Some(Op::Unstage(paths.collect()));
                                 }
                             } else if controls::small_icon_button(
                                 &mut actions,
@@ -846,7 +861,7 @@ impl Review {
                                         )
                                         .clicked()
                                         {
-                                            request = Some(Op::Unstage(vec![target]));
+                                            request = Some(Op::Unstage(entry.paths()));
                                         }
                                     } else {
                                         let label = format!("Stage {name}");
@@ -1014,7 +1029,9 @@ impl Review {
             return None;
         }
         let sent = self
-            .notes_strip(ui, terminals)
+            .notes
+            .get_mut(worktree)
+            .and_then(|notes| Self::notes_strip(ui, notes, terminals))
             .map(|(id, text)| Ask::Paste(id, text));
         if refresh {
             self.diff.stale = true;
@@ -1048,7 +1065,12 @@ impl Review {
                     );
                 } else if let Some((_, patch)) = &mut self.patch {
                     patch.split = self.split;
-                    self.notes.extend(patch.show(ui));
+                    if let Some(note) = patch.show(ui) {
+                        self.notes
+                            .entry(worktree.to_owned())
+                            .or_default()
+                            .push(note);
+                    }
                 }
             }
             Some(Err(error)) => {
@@ -1065,8 +1087,12 @@ impl Review {
     }
 
     /// The notes written so far, above the diff, with where to send them.
-    fn notes_strip(&mut self, ui: &mut Ui, terminals: &[(Uuid, String)]) -> Option<(Uuid, String)> {
-        if self.notes.is_empty() {
+    fn notes_strip(
+        ui: &mut Ui,
+        notes: &mut Vec<Note>,
+        terminals: &[(Uuid, String)],
+    ) -> Option<(Uuid, String)> {
+        if notes.is_empty() {
             return None;
         }
         let p = theme::palette(ui.ctx());
@@ -1078,7 +1104,7 @@ impl Review {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                for (index, note) in self.notes.iter().enumerate() {
+                for (index, note) in notes.iter().enumerate() {
                     ui.horizontal(|ui| {
                         let label = format!("Remove note {}", index + 1);
                         if controls::small_icon_button(ui, Icon::Close, &label).clicked() {
@@ -1104,20 +1130,20 @@ impl Review {
                     }
                     for (id, title) in terminals {
                         if controls::ghost_button(ui, true, &format!("Send to {title}")).clicked() {
-                            sent = Some((*id, message(&self.notes)));
+                            sent = Some((*id, message(notes)));
                         }
                     }
                     if controls::ghost_button(ui, true, "Clear notes").clicked() {
-                        self.notes.clear();
+                        notes.clear();
                     }
                 });
             });
         if let Some(index) = removed {
-            self.notes.remove(index);
+            notes.remove(index);
         }
         // Sent notes are done with.
         if sent.is_some() {
-            self.notes.clear();
+            notes.clear();
         }
         sent
     }

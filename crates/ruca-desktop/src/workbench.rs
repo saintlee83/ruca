@@ -986,6 +986,11 @@ impl Desktop {
                 let response = output.response.labelled_by(title);
                 if response.changed() {
                     edited = true;
+                    // The matches were found in the text this edit replaced.
+                    found = match &self.find {
+                        Some(find) => find::occurrences(&doc.text, &find.query),
+                        None => vec![],
+                    };
                 }
                 if focus {
                     response.request_focus();
@@ -1051,7 +1056,7 @@ impl Desktop {
                     line += usize::from(numbered);
                 }
                 ui.painter().set(marks, egui::Shape::Vec(shapes));
-                if let Some(range) = reveal {
+                if let Some(range) = reveal.filter(|range| text.get(range.clone()).is_some()) {
                     use egui::text::{CCursor, CCursorRange};
                     let from = text[..range.start].chars().count();
                     let to = from + text[range].chars().count();
