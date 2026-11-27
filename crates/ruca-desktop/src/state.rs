@@ -39,8 +39,9 @@ pub struct Settings {
     pub sort_by_name: bool,
     /// Diffs show the old and the new side in two columns.
     pub split_diff: bool,
-    /// The projects whose setup script a new worktree runs first, by path.
-    pub setup_projects: Vec<String>,
+    /// The setup script a new worktree runs first, by project path: the script as it was
+    /// when the user chose to run it, so that a changed one is asked about again.
+    pub setup_scripts: BTreeMap<String, String>,
     /// Edited files are saved a moment after the last edit.
     pub autosave: bool,
     /// The editor breaks a long line at the pane's edge instead of scrolling sideways.
@@ -54,7 +55,7 @@ impl Default for Settings {
             quick_commands: vec![],
             sort_by_name: false,
             split_diff: false,
-            setup_projects: vec![],
+            setup_scripts: BTreeMap::new(),
             autosave: false,
             word_wrap: false,
         }

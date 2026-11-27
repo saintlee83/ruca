@@ -1002,11 +1002,11 @@ impl Desktop {
                                             let run = setup.as_ref().is_some_and(|(_, run)| *run);
                                             let key = self.project.as_ref();
                                             let key = key.and_then(|p| p.path.to_str());
-                                            if let (Some(key), Some(_)) = (key, &setup) {
-                                                let kept = &mut self.settings.setup_projects;
-                                                kept.retain(|path| path != key);
+                                            if let (Some(key), Some((script, _))) = (key, &setup) {
+                                                let kept = &mut self.settings.setup_scripts;
+                                                kept.remove(key);
                                                 if run {
-                                                    kept.push(key.to_owned());
+                                                    kept.insert(key.to_owned(), script.clone());
                                                 }
                                             }
                                             let (argv, title) = match setup {
@@ -1722,13 +1722,14 @@ mod tests {
 
         let plain = create(&mut harness, "plain", false);
         assert!(plain.argv.is_empty());
-        assert!(harness.state().settings.setup_projects.is_empty());
+        assert!(harness.state().settings.setup_scripts.is_empty());
         let prepared = create(&mut harness, "prepared", true);
         assert_eq!(text(&prepared.argv)[..2], ["/bin/sh", "-c"]);
         assert!(text(&prepared.argv)[2].starts_with("echo ready > marker"));
         assert_eq!(prepared.title.as_deref(), Some("Shell"));
         // The choice is remembered for the project's next worktree.
-        assert_eq!(harness.state().settings.setup_projects, [key]);
+        let kept = &harness.state().settings.setup_scripts;
+        assert!(kept[&key].starts_with("echo ready > marker"));
         harness.state_mut().open_worktree_form();
         let form = harness.state().form.as_ref();
         assert!(matches!(
@@ -1737,6 +1738,18 @@ mod tests {
                 setup: Some((_, true)),
                 ..
             })
+        ));
+        // The choice was for the script as it was shown: another one is asked about again.
+        std::fs::write(
+            repo.join("orca.yaml"),
+            "scripts:\n  setup: |\n    echo other > marker\n",
+        )?;
+        harness.state_mut().open_worktree_form();
+        let form = harness.state().form.as_ref();
+        assert!(matches!(
+            form,
+            Some(Form::Worktree { setup: Some((script, false)), .. })
+                if script.starts_with("echo other")
         ));
         Ok(())
     }

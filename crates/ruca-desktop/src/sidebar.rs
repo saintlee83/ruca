@@ -915,8 +915,9 @@ impl Desktop {
         let hooks = project.and_then(|project| self.store.repo_hooks(project, None).ok());
         let setup = hooks.and_then(|hooks| hooks.setup).map(|script| {
             let key = project.and_then(|project| project.path.to_str());
-            let kept = &self.settings.setup_projects;
-            let run = key.is_some_and(|key| kept.iter().any(|path| path == key));
+            // The choice holds for the script it was made for, not for one changed since.
+            let kept = &self.settings.setup_scripts;
+            let run = key.is_some_and(|key| kept.get(key) == Some(&script.content));
             (script.content, run)
         });
         self.form = Some(Form::Worktree {
