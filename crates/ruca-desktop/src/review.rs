@@ -37,19 +37,21 @@ impl Load {
     }
 
     fn poll(&mut self, ctx: &egui::Context, worktree: &Path, view: ChangeView) {
+        let current = (worktree.to_owned(), view);
+        let moved = self.requested.as_ref() != Some(&current);
+        // A refresh keeps the last result on screen. Another worktree's or view's result
+        // must go at once, and with it a read still running: its rows would act on this one.
+        if moved {
+            self.result = None;
+            self.pending = None;
+        }
         if let Some(job) = &self.pending {
             let Some(result) = job.poll() else { return };
             self.result = Some(result);
             self.pending = None;
             self.generation += 1;
         }
-        let current = (worktree.to_owned(), view);
-        let moved = self.requested.as_ref() != Some(&current);
         if std::mem::take(&mut self.stale) || moved {
-            // A refresh keeps the last result on screen; another worktree's result must go.
-            if moved {
-                self.result = None;
-            }
             self.requested = Some(current.clone());
             self.pending = Some(Job::start(ctx, move || read_changes(&current.0, current.1)));
         }
@@ -237,6 +239,8 @@ enum Tab {
 }
 
 pub struct Review {
+    /// The worktree everything below was read, chosen or asked for.
+    worktree: Option<PathBuf>,
     github: Option<Pulls>,
     history: Option<History>,
     view: ChangeView,
@@ -289,6 +293,7 @@ fn message(notes: &[Note]) -> String {
 impl Default for Review {
     fn default() -> Self {
         Self {
+            worktree: None,
             github: None,
             history: None,
             view: ChangeView::Unstaged,
@@ -314,6 +319,24 @@ impl Default for Review {
 }
 
 impl Review {
+    /// Forgets what belongs to another worktree: left on screen, its rows, buttons and
+    /// questions would act on this one.
+    fn enter(&mut self, worktree: &Path) {
+        if self.worktree.as_deref() == Some(worktree) {
+            return;
+        }
+        *self = Self {
+            worktree: Some(worktree.to_owned()),
+            // What the user wrote or set stays. A change still running says how it ended,
+            // and does nothing more here.
+            message: std::mem::take(&mut self.message),
+            notes: std::mem::take(&mut self.notes),
+            split: self.split,
+            op: self.op.take().map(|(job, _)| (job, After::Nothing)),
+            ..Self::default()
+        };
+    }
+
     /// Marks both reads out of date, for a change this app made to the worktree.
     pub fn invalidate(&mut self) {
         self.status.stale = true;
@@ -427,6 +450,7 @@ impl Review {
     }
 
     pub fn panel(&mut self, ui: &mut Ui, worktree: &Path, store: &Store) -> Option<Activation> {
+        self.enter(worktree);
         let p = theme::palette(ui.ctx());
         let mut switched = None;
         if let Some((job, after)) = &self.op
@@ -955,14 +979,8 @@ impl Review {
         worktree: &Path,
         terminals: &[(Uuid, String)],
     ) -> Option<Ask> {
+        self.enter(worktree);
         let p = theme::palette(ui.ctx());
-        // What was read in another worktree is not this one's.
-        if self.github.as_ref().is_some_and(|p| p.path != worktree) {
-            self.github = None;
-        }
-        if self.history.as_ref().is_some_and(|h| h.path != worktree) {
-            self.history = None;
-        }
         let current = match (&self.github, &self.history, self.view) {
             (Some(_), ..) => Tab::Pulls,
             (_, Some(_), _) => Tab::History,
@@ -1161,6 +1179,44 @@ pub(crate) fn notice(ui: &mut Ui, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_for_another_worktree_or_view_drops_what_is_shown_and_what_is_running() {
+        let ctx = egui::Context::default();
+        let shown = Changes {
+            text: "M  file".into(),
+            truncated: false,
+        };
+        let mut load = Load {
+            requested: Some(("/a".into(), ChangeView::Summary)),
+            // A refresh of the first worktree that is still running.
+            pending: Some(Job::start(&ctx, || {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                Ok(Changes {
+                    text: "M  late".into(),
+                    truncated: false,
+                })
+            })),
+            result: Some(Ok(shown)),
+            ..Default::default()
+        };
+        // The same worktree keeps its last result on screen while the refresh runs.
+        load.poll(&ctx, Path::new("/a"), ChangeView::Summary);
+        assert!(load.result.is_some());
+        // Another one must not: its rows would act on this worktree.
+        load.poll(&ctx, Path::new("/b"), ChangeView::Summary);
+        assert!(load.result.is_none());
+        assert_eq!(load.requested, Some(("/b".into(), ChangeView::Summary)));
+        // The read of "/b" fails at once, there being no such worktree, and is what arrives.
+        for _ in 0..200 {
+            load.poll(&ctx, Path::new("/b"), ChangeView::Summary);
+            if load.result.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(matches!(load.result, Some(Err(_))));
+    }
 
     #[test]
     fn short_status_splits_index_and_worktree_changes() {

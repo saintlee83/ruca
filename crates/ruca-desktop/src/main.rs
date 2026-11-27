@@ -3020,6 +3020,48 @@ mod tests {
     }
 
     #[test]
+    fn a_question_about_one_workspace_is_not_asked_in_the_next() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::new(root.path().join("state"));
+        for name in ["repo", "other"] {
+            let repo = root.path().join(name);
+            std::fs::create_dir(&repo)?;
+            std::fs::write(repo.join("file"), "one\n")?;
+            git(&repo, &["init", "-q", "-b", "main"])?;
+            git(&repo, &["add", "."])?;
+            git(&repo, &["commit", "-q", "-m", "init"])?;
+            std::fs::write(repo.join("file"), "two\n")?;
+            store.add(&repo)?;
+        }
+        let mut app = Desktop::new(store)?;
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        wait_for(&mut harness, "file");
+        let row = harness.get_by_label("file").rect().center();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(row));
+        harness.run_steps(2);
+        harness.get_by_label("Discard file").click();
+        harness.run_steps(2);
+        harness.get_by_label("Discard changes?");
+
+        // The other workspace has a file of the same name: the answer would discard that one.
+        visit(&mut harness, 1);
+        assert!(harness.query_by_label("Discard changes?").is_none());
+        wait_for(&mut harness, "file");
+        for name in ["repo", "other"] {
+            let file = root.path().join(name).join("file");
+            assert_eq!(std::fs::read_to_string(file)?, "two\n");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_staged_rename_is_unstaged_whole_and_everything_at_once() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let repo = root.path().join("repo");
