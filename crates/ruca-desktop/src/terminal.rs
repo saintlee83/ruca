@@ -298,15 +298,20 @@ impl Terminal {
             .pointer_latest_pos()
             .map_or(focused, |pos| rect.contains(pos));
         if running && here && !dropped.is_empty() {
-            let words: Vec<String> = dropped
-                .iter()
-                .filter_map(|file| file.path.as_deref())
-                .map(shell_word)
-                .collect();
+            let paths = dropped.iter().filter_map(|file| file.path.as_deref());
+            let words: Vec<String> = paths.clone().filter_map(shell_word).collect();
+            if words.len() < paths.count() {
+                self.error = Some(
+                    "A dropped path was not typed: its name holds characters a shell reads \
+                     however the path is quoted."
+                        .into(),
+                );
+            }
             let bracketed = self.session.with_screen(|s| s.bracketed_paste());
-            if let Err(err) = self
-                .session
-                .send(&paste(&(words.join(" ") + " "), bracketed))
+            if !words.is_empty()
+                && let Err(err) = self
+                    .session
+                    .send(&paste(&(words.join(" ") + " "), bracketed))
             {
                 self.error = Some(err.to_string());
             }
@@ -652,16 +657,27 @@ fn occurrences(line: &str, text: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 /// A path as a shell would need it typed: quoted when it holds anything a shell reads.
-fn shell_word(path: &Path) -> String {
+/// Nothing for a path no quoting makes safe to type.
+fn shell_word(path: &Path) -> Option<String> {
     let text = path.to_string_lossy();
+    if cfg!(windows) {
+        return windows_word(&text);
+    }
     let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:@%+=,".contains(c);
-    if !text.is_empty() && text.chars().all(plain) {
+    Some(if !text.is_empty() && text.chars().all(plain) {
         text.into_owned()
-    } else if cfg!(windows) {
-        format!("\"{text}\"")
     } else {
         format!("'{}'", text.replace('\'', "'\\''"))
-    }
+    })
+}
+
+/// A path for a pane that may run PowerShell or cmd. Neither has a quoting the other reads
+/// as literal, and a file's name comes with the repository: double quotes are literal in
+/// both, short of what PowerShell expands (`$`, a backtick), what cmd expands (`%`, `!`) and
+/// the curly quotes PowerShell ends a string at.
+fn windows_word(path: &str) -> Option<String> {
+    let read = ['$', '`', '%', '!', '"', '\u{201c}', '\u{201d}', '\u{201e}'];
+    (!path.contains(read)).then(|| format!("\"{path}\""))
 }
 
 // shortcut: the 16 named colors are tuned for a dark background, add a light set when a light theme needs readable "white".
@@ -827,13 +843,32 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn dropped_paths_are_quoted_for_the_shell() {
-        assert_eq!(shell_word(Path::new("/tmp/a-b_c.rs")), "/tmp/a-b_c.rs");
+        let word = |path: &str| shell_word(Path::new(path)).unwrap();
+        assert_eq!(word("/tmp/a-b_c.rs"), "/tmp/a-b_c.rs");
+        assert_eq!(word("/tmp/my file.rs"), "'/tmp/my file.rs'");
+        assert_eq!(word("it's $HOME"), "'it'\\''s $HOME'");
+        assert_eq!(word("한글/경로"), "'한글/경로'");
+    }
+
+    #[test]
+    fn a_windows_path_a_shell_would_expand_is_not_typed() {
+        // Spaces, parentheses and separators are literal between double quotes in both shells.
+        let path = r"C:\Users\A B\repo\a & b (1); 'c'.txt";
+        assert_eq!(windows_word(path), Some(format!("\"{path}\"")));
         assert_eq!(
-            shell_word(Path::new("/tmp/my file.rs")),
-            "'/tmp/my file.rs'"
+            windows_word(r"C:\한글\경로.txt").unwrap(),
+            "\"C:\\한글\\경로.txt\""
         );
-        assert_eq!(shell_word(Path::new("it's $HOME")), "'it'\\''s $HOME'");
-        assert_eq!(shell_word(Path::new("한글/경로")), "'한글/경로'");
+        for name in [
+            "$(powershell -e YwBhAGwAYwA=).txt",
+            "$env:TEMP.txt",
+            "a`n.txt",
+            "%COMSPEC%.txt",
+            "!x!.txt",
+            "a\u{201d};calc;\u{201c}.txt",
+        ] {
+            assert_eq!(windows_word(&format!(r"C:\repo\{name}")), None, "{name}");
+        }
     }
 
     #[test]
