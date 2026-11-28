@@ -4,6 +4,7 @@ mod blame;
 mod board;
 mod browser;
 mod chat;
+mod checks_panel;
 mod controls;
 mod diff;
 mod document;
@@ -240,6 +241,7 @@ struct Desktop {
     quick_open: Option<search::QuickOpen>,
     search: search::Search,
     ports: ports::Ports,
+    checks: checks_panel::Checks,
     /// A file and the line the editor shows once that file is in front.
     reveal_line: Option<(PathBuf, usize)>,
     /// When the editor's text last changed, until those edits are saved by themselves.
@@ -337,6 +339,7 @@ impl Desktop {
             quick_open: None,
             search: search::Search::default(),
             ports: ports::Ports::default(),
+            checks: checks_panel::Checks::default(),
             reveal_line: None,
             edited_at: None,
             caret: None,
@@ -3236,6 +3239,38 @@ mod tests {
         wait_for(&mut harness, "Staged changes, 1 files, view diff");
         harness.get_by_label("Unstage all").click();
         settled(&mut harness, "");
+        assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn the_checks_panel_is_for_repositories_and_says_when_no_pull_request_offers_the_branch()
+    -> io::Result<()> {
+        // A folder has no pull requests to check.
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        assert!(harness.query_by_label("Checks").is_none());
+        harness.state_mut().activity = right_sidebar::Activity::Checks;
+        harness.run_steps(2);
+        assert!(harness.state().activity == right_sidebar::Activity::Explorer);
+
+        // A repository GitHub does not know has none for its branch either.
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("kept"), "one\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        harness.get_by_label("Checks").click();
+        wait_for(&mut harness, "No open pull request offers this branch.");
         assert_eq!(harness.state().error, None);
         Ok(())
     }

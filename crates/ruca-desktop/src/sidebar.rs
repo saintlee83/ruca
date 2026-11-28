@@ -124,7 +124,10 @@ pub(crate) struct Listing {
 
 /// The open pull request that offers `branch`. One from a fork's branch of the same name as
 /// its target, `main` into `main`, is not this checkout's.
-fn pull_for<'a>(pulls: &'a [PullRequest], branch: Option<&str>) -> Option<&'a PullRequest> {
+pub(crate) fn pull_for<'a>(
+    pulls: &'a [PullRequest],
+    branch: Option<&str>,
+) -> Option<&'a PullRequest> {
     let branch = branch?;
     pulls
         .iter()

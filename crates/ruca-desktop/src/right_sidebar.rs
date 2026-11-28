@@ -21,6 +21,8 @@ pub enum Activity {
     Explorer,
     Search,
     SourceControl,
+    /// `sidebar.checks.toggle`
+    Checks,
     Ports,
 }
 
@@ -68,7 +70,7 @@ impl Desktop {
         };
         let p = theme::palette(ctx);
         let git = self.is_git();
-        if !git && self.activity == Activity::SourceControl {
+        if !git && matches!(self.activity, Activity::SourceControl | Activity::Checks) {
             self.activity = Activity::Explorer;
         }
         egui::SidePanel::right("right-sidebar")
@@ -100,6 +102,9 @@ impl Desktop {
                                         "Source control",
                                     ));
                                 }
+                                if git {
+                                    items.push((Activity::Checks, Icon::GitPullRequest, "Checks"));
+                                }
                                 items.push((Activity::Ports, Icon::Server, "Ports"));
                                 for (activity, icon, label) in items {
                                     if activity_button(ui, icon, label, self.activity == activity)
@@ -119,6 +124,7 @@ impl Desktop {
                             Activity::Explorer => self.explorer_panel(ui),
                             Activity::Search => self.search_panel(ui),
                             Activity::Ports => self.ports_panel(ui),
+                            Activity::Checks => self.checks_panel(ui),
                             Activity::SourceControl => {
                                 match self.review.panel(ui, &path, &self.store) {
                                     Some(Activation::Changes) => self
