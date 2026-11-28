@@ -32,6 +32,8 @@ pub enum Command {
     PreviousPane,
     /// `terminal.expandPane`
     ExpandPane,
+    /// `tab.rename`: a terminal tab goes by the pane in focus
+    RenameTab,
     /// `terminal.search`
     Find,
     /// `sidebar.left.toggle`
@@ -86,6 +88,7 @@ impl Command {
             Self::NextPane => "Next pane",
             Self::PreviousPane => "Previous pane",
             Self::ExpandPane => "Expand or restore pane",
+            Self::RenameTab => "Rename terminal",
             Self::Find => "Find in terminal or file",
             Self::ToggleSidebar => "Toggle left sidebar",
             Self::ToggleRightSidebar => "Toggle right sidebar",
@@ -177,8 +180,9 @@ fn bindings() -> Vec<(Command, Modifiers, Key)> {
     // Only macOS has a convention for this key; elsewhere a terminal program may want it.
     if mac {
         bindings.push((Command::Settings, command, Key::Comma));
-        // Upstream binds these two on macOS alone: the other platforms have no free chord.
+        // Upstream binds these on macOS alone: the other platforms have no free chord.
         bindings.push((Command::RenameWorkspace, command | alt, Key::R));
+        bindings.push((Command::RenameTab, command, Key::R));
         bindings.push((Command::Ports, command | shift, Key::I));
     }
     for (index, key) in digits.into_iter().enumerate() {

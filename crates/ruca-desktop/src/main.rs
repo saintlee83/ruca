@@ -2883,6 +2883,22 @@ mod tests {
         harness.get_by_label("Chat").click();
         harness.run_steps(2);
         assert!(matches!(harness.state().front_tab(), Some(Tab::Chat)));
+        // The tab's menu moves it one place, as a drag does; only a terminal tab is named.
+        let place = |app: &Desktop| {
+            let tabs = &app.benches[app.workspace.as_ref().unwrap()];
+            let chat = tabs.list.iter().position(|tab| matches!(tab, Tab::Chat));
+            (chat.unwrap(), tabs.list.len())
+        };
+        let (at, count) = place(harness.state());
+        assert!(at == count - 1 && at > 0, "{at} of {count}");
+        harness.get_by_label("Chat").click_secondary();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Rename…").is_none());
+        assert!(harness.query_by_label("Move right").is_some());
+        harness.get_by_label("Move left").click();
+        harness.run_steps(2);
+        assert_eq!(place(harness.state()).0, at - 1);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Chat)));
         harness.get_by_label("Chat").click_secondary();
         harness.run_steps(2);
         harness.get_by_label("Close others").click();

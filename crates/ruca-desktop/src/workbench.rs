@@ -469,6 +469,8 @@ impl Desktop {
         let mut dropped = false;
         // A tab to show beside the front one, or `None` to stop showing one there.
         let mut beside: Option<Option<usize>> = None;
+        // A tab to move one place, and a terminal tab to name.
+        let (mut moved, mut rename) = (None, None);
         for (i, tab) in tabs.list.iter().enumerate() {
             let (icon, title, close_hint) = match tab {
                 Tab::Terminal(split) => (
@@ -549,6 +551,26 @@ impl Desktop {
                     beside = Some(Some(i));
                     ui.close();
                 }
+                // `tab.moveLeft` and `tab.moveRight`: what dragging does, one place at a time.
+                if ui
+                    .add_enabled(i > 0, egui::Button::new("Move left"))
+                    .clicked()
+                {
+                    moved = Some((i, i - 1));
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(i + 1 < count, egui::Button::new("Move right"))
+                    .clicked()
+                {
+                    moved = Some((i, i + 1));
+                    ui.close();
+                }
+                // `tab.rename`: a terminal tab goes by its first pane.
+                if matches!(tab, Tab::Terminal(_)) && ui.button("Rename…").clicked() {
+                    rename = Some(i);
+                    ui.close();
+                }
                 ui.separator();
                 if ui.button("Close").clicked() {
                     close = Some(i);
@@ -606,11 +628,19 @@ impl Desktop {
         {
             tabs.focus(index);
         }
-        if let Some((from, to)) = target
-            && dropped
+        if let Some((from, to)) = target.filter(|_| dropped).or(moved)
             && let Some(tabs) = self.benches.get_mut(&workspace)
         {
             tabs.move_tab(from, to);
+        }
+        if let Some(index) = rename
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            tabs.focus(index);
+            if let Some(Tab::Terminal(split)) = tabs.list.get_mut(index) {
+                let pane = split.leaves_mut().swap_remove(0);
+                pane.naming = Some(pane.label().to_owned());
+            }
         }
         if let Some(side) = beside
             && let Some(tabs) = self.benches.get_mut(&workspace)
@@ -1325,6 +1355,12 @@ impl Desktop {
                     let pane = split.focused_mut();
                     pane.find.get_or_insert_default();
                     ui_focus_release(ctx);
+                }
+            }
+            (Command::RenameTab, Some(_)) => {
+                if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {
+                    let pane = split.focused_mut();
+                    pane.naming = Some(pane.label().to_owned());
                 }
             }
             (Command::ExpandPane, Some(_)) => {
