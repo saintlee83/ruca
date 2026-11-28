@@ -94,6 +94,14 @@ impl Desktop {
                                         "Send chat message",
                                         (egui::Modifiers::COMMAND, egui::Key::Enter),
                                     ),
+                                    (
+                                        "Next change in a diff",
+                                        (egui::Modifiers::NONE, egui::Key::F7),
+                                    ),
+                                    (
+                                        "Previous change in a diff",
+                                        (egui::Modifiers::SHIFT, egui::Key::F7),
+                                    ),
                                 ] {
                                     ui.label(RichText::new(title).size(13.5));
                                     let keys = egui::KeyboardShortcut::new(keys.0, keys.1);
