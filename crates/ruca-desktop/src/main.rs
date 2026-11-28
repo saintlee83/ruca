@@ -435,6 +435,8 @@ impl Desktop {
     }
 
     fn select_workspace(&mut self, path: PathBuf) {
+        // The file palette lists the workspace it was opened in.
+        self.quick_open = None;
         self.explorer = match Explorer::open(&path) {
             Ok(explorer) => {
                 self.error = None;
@@ -2977,6 +2979,20 @@ mod tests {
         assert_eq!(documents.len(), 1);
         assert_eq!(documents[0].text, "needle in alpha\n");
         assert_eq!(app.error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn the_file_palette_of_one_workspace_closes_in_the_next() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+        harness.run_steps(2);
+        assert!(harness.state().quick_open.is_some());
+        // Its rows are files of the workspace it was opened in.
+        visit(&mut harness, 1);
+        assert_eq!(harness.state().project.as_ref().unwrap().name, "beta");
+        assert!(harness.state().quick_open.is_none());
         Ok(())
     }
 
