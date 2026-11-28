@@ -10,6 +10,7 @@ mod diff;
 mod document;
 mod explorer;
 mod find;
+mod format;
 mod history;
 mod icons;
 mod issues;
@@ -1732,6 +1733,74 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_file_saved_by_hand_is_formatted_by_its_project_s_program() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let folder = root.path().join("project");
+        std::fs::write(folder.join("plain.md"), "as typed")?;
+        let program = root.path().join("upper");
+        std::fs::write(&program, "#!/bin/sh\ntr a-z A-Z\n")?;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+        let project = harness.state().projects[0].clone();
+
+        // The dialog's Save chooses the program; one with no files to format is refused.
+        for (include, accepted) in [("", false), ("notes *.txt", true)] {
+            harness.state_mut().prompt = Some(sidebar::Prompt::Project {
+                project: project.clone(),
+                name: project.name.clone(),
+                base: String::new(),
+                formatter: sidebar::FormatterFields {
+                    program: program.display().to_string(),
+                    include: include.into(),
+                    ..Default::default()
+                },
+            });
+            harness.run_steps(2);
+            harness.get_by_label("Files it formats");
+            harness.get_by_label("Save").click();
+            harness.run_steps(3);
+            assert_eq!(harness.state().prompt.is_none(), accepted, "{include:?}");
+            let chosen = harness.state().store.formatter(&project.path)?;
+            assert_eq!(chosen.is_some(), accepted);
+        }
+        assert_eq!(harness.state().error, None);
+
+        let edit = |harness: &mut egui_kittest::Harness<'_, Desktop>, file: &str| {
+            harness.state_mut().next = Some(Navigation::File(file.into()));
+            harness.run_steps(3);
+            let explorer = harness.state_mut().explorer.as_mut().unwrap();
+            let doc = &mut explorer.documents[explorer.active];
+            doc.text.push_str(" and more");
+            harness.state_mut().save_file()
+        };
+        let read = |file: &str| std::fs::read_to_string(folder.join(file));
+        // A file the program is for is saved as the program leaves it, another as typed.
+        assert!(edit(&mut harness, "notes"));
+        assert_eq!(read("notes")?, "LOCAL-ONLY AND MORE");
+        let explorer = harness.state().explorer.as_ref().unwrap();
+        assert_eq!(
+            explorer.documents[explorer.active].text,
+            "LOCAL-ONLY AND MORE"
+        );
+        assert!(edit(&mut harness, "plain.md"));
+        assert_eq!(read("plain.md")?, "as typed and more");
+        assert_eq!(harness.state().error, None);
+
+        // A program replaced since is not run: the file is saved as typed, and the window
+        // says why. The dialog then shows that saving chooses the program again.
+        std::fs::write(&program, "#!/bin/sh\ntr a-z A-Z | tr -d ' '\n")?;
+        assert!(edit(&mut harness, "notes"));
+        assert_eq!(read("notes")?, "LOCAL-ONLY AND MORE and more");
+        let said = harness.state_mut().error.take().unwrap_or_default();
+        assert!(said.starts_with("Saved without formatting: "), "{said}");
+        let chosen = harness.state().store.formatter(&project.path)?.unwrap();
+        assert!(sidebar::FormatterFields::of(chosen).changed);
+        Ok(())
+    }
+
     #[test]
     fn a_command_takes_the_keys_pressed_for_it_in_settings() -> io::Result<()> {
         use egui::{Key, Modifiers};
@@ -2569,6 +2638,7 @@ mod tests {
                 project: project.clone(),
                 name: "Renamed".into(),
                 base: base.into(),
+                formatter: Default::default(),
             });
             harness.run_steps(2);
             harness.get_by_label("Save").click();

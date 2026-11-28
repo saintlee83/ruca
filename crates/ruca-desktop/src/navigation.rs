@@ -22,15 +22,40 @@ impl Desktop {
     }
 
     pub fn save_file(&mut self) -> bool {
+        let unformatted = self.format_file().err();
         self.error = self
             .explorer
             .as_mut()
             .and_then(|e| e.save().err())
             .map(|e| e.to_string());
-        if self.error.is_none() {
+        let saved = self.error.is_none();
+        if saved {
             self.review.invalidate();
+            // A file its formatter refuses is saved as typed, and the window says why.
+            self.error = unformatted.map(|e| format!("Saved without formatting: {e}."));
         }
-        self.error.is_none()
+        saved
+    }
+
+    /// Runs the project's formatter, when it has one, over the file in front. Only a save
+    /// by hand does this: text that changes under the cursor while typing is worse than
+    /// text that waits for its formatting.
+    fn format_file(&mut self) -> std::io::Result<()> {
+        let (Some(project), Some(workspace), Some(explorer)) =
+            (&self.project, &self.workspace, &mut self.explorer)
+        else {
+            return Ok(());
+        };
+        let Some(doc) = explorer.documents.get_mut(explorer.active) else {
+            return Ok(());
+        };
+        let Some(config) = self.store.formatter(&project.path)? else {
+            return Ok(());
+        };
+        if let Some(text) = crate::format::format(&config, workspace, &doc.path, &doc.text)? {
+            doc.text = text;
+        }
+        Ok(())
     }
 
     pub fn finish_navigation(&mut self, ctx: &egui::Context) {

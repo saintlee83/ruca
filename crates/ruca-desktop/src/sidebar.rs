@@ -11,6 +11,7 @@ use eframe::egui::{
     self, Align, Frame, Label, Layout, Margin, Rect, Response, RichText, Sense, Ui, WidgetInfo,
     WidgetType, pos2, vec2,
 };
+use ruca_workspace::formatter::Formatter;
 use ruca_workspace::github::PullRequest;
 use ruca_workspace::lineage::Removal;
 use ruca_workspace::workspace_meta::Metadata;
@@ -19,6 +20,49 @@ use ruca_workspace::{Project, ProjectKind, Workspace};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+
+/// A project's formatter as its settings dialog edits it. The arguments and the patterns
+/// of the files it is for are separated by spaces.
+#[derive(Default)]
+pub(crate) struct FormatterFields {
+    pub program: String,
+    pub arguments: String,
+    pub include: String,
+    /// The program on disk is not the one that was chosen.
+    pub changed: bool,
+}
+
+impl FormatterFields {
+    pub(crate) fn of(chosen: Formatter) -> Self {
+        let now = std::fs::File::open(&chosen.program).and_then(|file| Formatter::hash(&file));
+        Self {
+            program: chosen.program.display().to_string(),
+            arguments: chosen.args.join(" "),
+            include: chosen.include.join(" "),
+            changed: now.ok().as_ref() != Some(&chosen.sha256),
+        }
+    }
+
+    /// The formatter the fields ask for, with the program as it is on disk now.
+    // shortcut: arguments and patterns are split at spaces, give them quoting when one needs a space.
+    fn chosen(&self) -> io::Result<Option<Formatter>> {
+        let words = |text: &str| {
+            text.split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let (program, include) = (self.program.trim(), words(&self.include));
+        if program.is_empty() {
+            return Ok(None);
+        }
+        if include.is_empty() {
+            return Err(io::Error::other(
+                "Name the files the formatter is for, such as **/*.rs.",
+            ));
+        }
+        Formatter::selected(Path::new(program), words(&self.arguments), include).map(Some)
+    }
+}
 
 /// A question the sidebar asks before it changes a workspace or a project.
 pub(crate) enum Prompt {
@@ -31,11 +75,13 @@ pub(crate) enum Prompt {
     /// The removal as planned by the store; a plan that is not removable only explains why.
     Delete(Removal),
     RemoveProject(Project),
-    /// A project's name and, for a repository, the branch new worktrees start from.
+    /// A project's name, its formatter and, for a repository, the branch new worktrees
+    /// start from.
     Project {
         project: Project,
         name: String,
         base: String,
+        formatter: FormatterFields,
     },
     /// A file or a folder to create in `directory` of the open workspace.
     Create {
@@ -885,9 +931,11 @@ impl Desktop {
                 self.error = None;
                 // A folder has no base branch, and reading one's settings is refused.
                 let base = self.store.repo_settings(&project.path).ok();
+                let formatter = self.store.formatter(&project.path).ok().flatten();
                 self.prompt = Some(Prompt::Project {
                     name: project.name.clone(),
                     base: base.and_then(|s| s.base_ref).unwrap_or_default(),
+                    formatter: formatter.map(FormatterFields::of).unwrap_or_default(),
                     project,
                 });
             }
@@ -1234,6 +1282,7 @@ impl Desktop {
                         project,
                         name,
                         base,
+                        formatter,
                     } => {
                         ui.heading("Project settings");
                         ui.monospace(project.path.display().to_string());
@@ -1241,6 +1290,26 @@ impl Desktop {
                         if project.kind == ProjectKind::Git {
                             field(ui, "Base branch", base, "the repository's default branch");
                             quiet(ui, "New worktrees start from this branch.".into());
+                        }
+                        let hint = "the full path of a program that formats what it reads";
+                        field(ui, "Formatter", &mut formatter.program, hint);
+                        let hint = "such as --stdin-filepath ${relativeFile}";
+                        field(ui, "Formatter arguments", &mut formatter.arguments, hint);
+                        field(
+                            ui,
+                            "Files it formats",
+                            &mut formatter.include,
+                            "such as **/*.rs",
+                        );
+                        quiet(
+                            ui,
+                            "A file of these patterns is formatted when it is saved by hand."
+                                .into(),
+                        );
+                        if formatter.changed {
+                            let changed = "The program is not the one that was chosen. \
+                                           Saving chooses it as it is now.";
+                            ui.colored_label(p.status_warning, changed);
                         }
                         (Some("Save"), false)
                     }
@@ -1318,13 +1387,15 @@ impl Desktop {
                 project,
                 name,
                 base,
+                formatter,
             }) => {
-                let saved = self.save_project(&project, &name, base.trim());
+                let saved = self.save_project(&project, &name, base.trim(), &formatter);
                 saved.inspect_err(|_| {
                     self.prompt = Some(Prompt::Project {
                         project,
                         name,
                         base,
+                        formatter,
                     });
                 })
             }
@@ -1337,7 +1408,18 @@ impl Desktop {
         self.error = result.err().map(|e| e.to_string());
     }
 
-    fn save_project(&mut self, project: &Project, name: &str, base: &str) -> io::Result<()> {
+    fn save_project(
+        &mut self,
+        project: &Project,
+        name: &str,
+        base: &str,
+        formatter: &FormatterFields,
+    ) -> io::Result<()> {
+        // Checked before anything is written: a refused program changes nothing.
+        let formatter = formatter.chosen()?;
+        if self.store.formatter(&project.path)? != formatter {
+            self.store.set_formatter(&project.path, formatter)?;
+        }
         if name.trim() != project.name {
             self.store.rename_project(&project.path, name)?;
         }
