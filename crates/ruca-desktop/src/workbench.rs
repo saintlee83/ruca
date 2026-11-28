@@ -1268,6 +1268,15 @@ impl Desktop {
             Command::HistoryBack => self.step_history(true),
             Command::HistoryForward => self.step_history(false),
             Command::NewWorkspace => self.open_worktree_form(),
+            Command::RenameWorkspace => {
+                let open = self.workspace.as_ref();
+                let open = open.and_then(|path| self.workspaces.iter().find(|w| w.path == *path));
+                if let Some(workspace) = open.cloned() {
+                    self.open_details(workspace);
+                }
+            }
+            Command::CollapseProjects => self.collapse_projects(),
+            Command::Ports => self.toggle_activity(Activity::Ports),
             Command::Search => {
                 // The panel opens with the keyboard in its field.
                 self.right_sidebar_open = true;

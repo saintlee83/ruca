@@ -3001,6 +3001,45 @@ mod tests {
     }
 
     #[test]
+    fn keys_fold_every_project_and_ask_for_the_workspace_s_name() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        let (command, alt, shift) = (
+            egui::Modifiers::COMMAND,
+            egui::Modifiers::ALT,
+            egui::Modifiers::SHIFT,
+        );
+        let fold = |harness: &mut egui_kittest::Harness<'_, Desktop>| {
+            if cfg!(target_os = "macos") {
+                harness.key_press_modifiers(command | alt, egui::Key::P);
+            } else {
+                harness.key_press_modifiers(command | shift, egui::Key::H);
+            }
+            harness.run_steps(2);
+        };
+        // With one project folded by hand, the key folds the rest; again, and all are open.
+        let alpha = harness.state().projects[0].path.clone();
+        harness.state_mut().collapsed.insert(alpha);
+        fold(&mut harness);
+        assert_eq!(harness.state().collapsed.len(), 2);
+        assert!(harness.state().quick_open.is_none());
+        fold(&mut harness);
+        assert!(harness.state().collapsed.is_empty());
+
+        if cfg!(target_os = "macos") {
+            harness.key_press_modifiers(command | alt, egui::Key::R);
+            harness.run_steps(2);
+            harness.get_by_label("Workspace details");
+            harness.key_press(egui::Key::Escape);
+            harness.run_steps(2);
+            harness.key_press_modifiers(command | shift, egui::Key::I);
+            harness.run_steps(2);
+            assert!(harness.state().activity == right_sidebar::Activity::Ports);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn the_file_palette_of_one_workspace_closes_in_the_next() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = pair(root.path())?;

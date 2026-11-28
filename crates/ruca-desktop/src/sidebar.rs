@@ -824,16 +824,7 @@ impl Desktop {
             }
         }
         match request {
-            Some(Request::Details(workspace)) => {
-                let meta = self.metadata.get(&workspace.path);
-                self.error = None;
-                self.prompt = Some(Prompt::Details {
-                    name: meta.and_then(|m| m.name.clone()).unwrap_or_default(),
-                    status: meta.and_then(|m| m.status.clone()).unwrap_or_default(),
-                    comment: meta.map(|m| m.comment.clone()).unwrap_or_default(),
-                    workspace,
-                });
-            }
+            Some(Request::Details(workspace)) => self.open_details(workspace),
             Some(Request::Delete(path)) => {
                 if let Some(project) = &self.project {
                     match self.store.preview_removal(project, &path) {
@@ -896,7 +887,33 @@ impl Desktop {
         self.card_order = order;
     }
 
-    /// Opens the workspace before or after the open one, in the order the sidebar lists them.
+    /// `workspace.rename`: asks for the workspace's name, status and comment.
+    pub(crate) fn open_details(&mut self, workspace: Workspace) {
+        let meta = self.metadata.get(&workspace.path);
+        self.error = None;
+        self.prompt = Some(Prompt::Details {
+            name: meta.and_then(|m| m.name.clone()).unwrap_or_default(),
+            status: meta.and_then(|m| m.status.clone()).unwrap_or_default(),
+            comment: meta.map(|m| m.comment.clone()).unwrap_or_default(),
+            workspace,
+        });
+    }
+
+    /// `sidebar.projects.toggleCollapse`: folds every project, or unfolds them all when
+    /// none is open.
+    pub(crate) fn collapse_projects(&mut self) {
+        let all = self.projects.iter().map(|project| project.path.clone());
+        if self
+            .projects
+            .iter()
+            .all(|p| self.collapsed.contains(&p.path))
+        {
+            self.collapsed.clear();
+        } else {
+            self.collapsed.extend(all);
+        }
+    }
+
     /// Asks for a new worktree of the open project, which has to be a Git repository.
     pub(crate) fn open_worktree_form(&mut self) {
         // One worktree is created at a time.
@@ -946,6 +963,7 @@ impl Desktop {
         }
     }
 
+    /// Opens the workspace before or after the open one, in the order the sidebar lists them.
     pub(crate) fn step_workspace(&mut self, forward: bool) {
         let count = self.card_order.len();
         let Some(at) = self

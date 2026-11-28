@@ -60,6 +60,12 @@ pub enum Command {
     HistoryForward,
     /// `workspace.create`
     NewWorkspace,
+    /// `workspace.rename`
+    RenameWorkspace,
+    /// `sidebar.projects.toggleCollapse`
+    CollapseProjects,
+    /// `sidebar.ports.toggle`
+    Ports,
 }
 
 impl Command {
@@ -94,6 +100,9 @@ impl Command {
             Self::HistoryBack => "Back to the workspace before",
             Self::HistoryForward => "Forward to the workspace after",
             Self::NewWorkspace => "New worktree",
+            Self::RenameWorkspace => "Rename workspace",
+            Self::CollapseProjects => "Collapse or expand all projects",
+            Self::Ports => "Show ports",
         }
     }
 }
@@ -136,6 +145,11 @@ fn bindings() -> Vec<(Command, Modifiers, Key)> {
         (Command::RecentTab, Modifiers::CTRL, Key::Tab),
         (Command::Search, command | shift, Key::F),
         (Command::Find, command, Key::F),
+        (
+            Command::CollapseProjects,
+            if mac { command | alt } else { command | shift },
+            if mac { Key::P } else { Key::H },
+        ),
         (Command::QuickOpen, command, Key::P),
         (Command::NewBrowser, command | shift, Key::B),
         (Command::ToggleSidebar, command, Key::B),
@@ -163,6 +177,9 @@ fn bindings() -> Vec<(Command, Modifiers, Key)> {
     // Only macOS has a convention for this key; elsewhere a terminal program may want it.
     if mac {
         bindings.push((Command::Settings, command, Key::Comma));
+        // Upstream binds these two on macOS alone: the other platforms have no free chord.
+        bindings.push((Command::RenameWorkspace, command | alt, Key::R));
+        bindings.push((Command::Ports, command | shift, Key::I));
     }
     for (index, key) in digits.into_iter().enumerate() {
         let modifiers = if mac { Modifiers::CTRL } else { alt };
