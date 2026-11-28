@@ -15,6 +15,7 @@ mod issues;
 mod job;
 use ruca_workspace::file_metadata;
 mod navigation;
+mod notify;
 mod ports;
 mod pulls;
 mod remote;
@@ -802,12 +803,19 @@ impl Desktop {
             return;
         }
         self.polled_at = std::time::Instant::now();
-        let (mut live, mut finished) = (false, false);
-        for tab in self.benches.values_mut().flat_map(|tabs| &mut tabs.list) {
-            let Tab::Terminal(split) = tab else { continue };
-            for terminal in split.leaves_mut() {
-                finished |= terminal.poll();
-                live |= !terminal.ended;
+        let mut live = false;
+        // The panes that went quiet since the last look, and the workspace each is in.
+        let mut quiet = Vec::new();
+        for (path, tabs) in &mut self.benches {
+            for tab in &mut tabs.list {
+                let Tab::Terminal(split) = tab else { continue };
+                for terminal in split.leaves_mut() {
+                    if terminal.poll() {
+                        let place = path.file_name().unwrap_or(path.as_os_str());
+                        quiet.push((terminal.label().to_owned(), place.to_owned()));
+                    }
+                    live |= !terminal.ended;
+                }
             }
         }
         self.sessions_live = live;
@@ -815,10 +823,14 @@ impl Desktop {
             ctx.request_repaint_after(second);
         }
         // A program that finished while the window was in the background asks for a look.
-        if finished && !ctx.input(|i| i.focused) {
+        if !quiet.is_empty() && !ctx.input(|i| i.focused) {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                 egui::UserAttentionType::Informational,
             ));
+            for (pane, place) in quiet.iter().filter(|_| self.settings.notifications) {
+                let place = place.to_string_lossy();
+                notify::send("Ruca", &format!("{pane} in {place} is waiting for you."));
+            }
         }
     }
 

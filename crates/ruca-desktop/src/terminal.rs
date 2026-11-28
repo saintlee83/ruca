@@ -158,9 +158,11 @@ impl Terminal {
                 .is_some_and(|at| at.elapsed() < WORKING);
         let seen = self.shown_at.is_some_and(|at| at.elapsed() < WORKING);
         let finished = self.working && !working && !seen;
+        // Told once: the pane stays unseen until someone looks at it.
+        let news = finished && !self.unseen;
         self.working = working;
         self.unseen |= finished;
-        finished
+        news
     }
 
     /// Paints the terminal and handles its input. Returns the link the user opened, if any.

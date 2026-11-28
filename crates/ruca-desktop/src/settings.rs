@@ -87,6 +87,10 @@ impl Desktop {
                                 .step_by(1.0),
                             );
                         });
+                        ui.checkbox(
+                            &mut self.settings.notifications,
+                            "Notify when a terminal goes quiet while the window is in the background",
+                        );
                         section(ui, "Editor");
                         ui.checkbox(
                             &mut self.settings.autosave,

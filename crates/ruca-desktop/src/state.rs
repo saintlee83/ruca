@@ -49,6 +49,9 @@ pub struct Settings {
     pub autosave: bool,
     /// The editor breaks a long line at the pane's edge instead of scrolling sideways.
     pub word_wrap: bool,
+    /// A terminal that goes quiet out of sight is announced while the window is in the
+    /// background.
+    pub notifications: bool,
 }
 
 impl Default for Settings {
@@ -61,6 +64,7 @@ impl Default for Settings {
             setup_scripts: BTreeMap::new(),
             autosave: false,
             word_wrap: false,
+            notifications: true,
         }
     }
 }
