@@ -1325,6 +1325,64 @@ mod tests {
         Ok(())
     }
 
+    /// A repository whose `main` merged `feature`, with one commit more on `side`.
+    fn branched(repo: &Path) -> io::Result<()> {
+        std::fs::create_dir(repo)?;
+        let commit = |file: &str, subject: &str| {
+            std::fs::write(repo.join(file), subject)?;
+            git(repo, &["add", "."])?;
+            git(repo, &["commit", "-q", "-m", subject])
+        };
+        git(repo, &["init", "-q", "-b", "main"])?;
+        commit("base", "base")?;
+        git(repo, &["switch", "-q", "-c", "feature"])?;
+        commit("feature", "on feature")?;
+        git(repo, &["switch", "-q", "main"])?;
+        commit("main", "on main")?;
+        git(repo, &["merge", "-q", "--no-ff", "-m", "merged", "feature"])?;
+        git(repo, &["switch", "-q", "-c", "side"])?;
+        commit("side", "on side")?;
+        git(repo, &["switch", "-q", "main"])?;
+        Ok(())
+    }
+
+    #[test]
+    fn the_history_draws_every_branch_as_a_graph() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        branched(&repo)?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        let workspace = harness.state().workspace.clone().unwrap();
+        let tabs = harness.state_mut().benches.get_mut(&workspace).unwrap();
+        tabs.reveal(Tab::Changes);
+        harness.run_steps(2);
+        harness.get_by_label("History").click();
+        let row = |branch: &str, subject: &str| -> io::Result<String> {
+            let id = git(&repo, &["rev-parse", branch])?;
+            Ok(format!("{} t {subject}", &id[..8]))
+        };
+        let (merged, side) = (row("main", "merged")?, row("side", "on side")?);
+
+        // The list is the checked-out branch alone; the graph adds the others and their names.
+        wait_for(&mut harness, &merged);
+        assert!(harness.query_by_label(&side).is_none());
+        harness.get_by_label("Graph of every branch").click();
+        wait_for(&mut harness, &side);
+        harness.get_by_label(&merged);
+        harness.get_by_label(&row("feature", "on feature")?);
+        // A commit of the graph opens as one of the list does.
+        harness.get_by_label(&side).click();
+        wait_for(&mut harness, &git(&repo, &["rev-parse", "side"])?[..10]);
+        assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
     #[test]
     fn a_stopped_merge_is_aborted_and_a_stopped_rebase_continued() -> io::Result<()> {
         let root = tempfile::tempdir()?;

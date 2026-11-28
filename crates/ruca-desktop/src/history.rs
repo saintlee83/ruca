@@ -12,14 +12,24 @@ use std::path::{Path, PathBuf};
 /// The commits listed; older ones are a terminal's `git log` away.
 const LIMIT: u16 = 200;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 struct Commit {
+    /// Empty on a line of the graph that only joins lanes.
     id: String,
     /// The author's day, as `2026-01-31`.
     day: String,
     /// The author's name followed by the subject: the log line does not mark where one ends.
     summary: String,
+    /// The lanes `git log --graph` draws before the commit. The plain list has none.
+    graph: String,
+    /// The branches and tags that point at the commit, as the graph names them.
+    refs: String,
 }
+
+/// The width of one character of the graph's drawing: a lane takes two.
+const LANE: f32 = 7.0;
+/// The widest drawing given room: lanes beyond it run under the text.
+const LANES: usize = 40;
 
 /// Reads the log lines `inspect_git` prints: commit, author date, author and subject.
 fn parse(text: &str) -> Vec<Commit> {
@@ -31,9 +41,78 @@ fn parse(text: &str) -> Vec<Commit> {
                 id: id.to_owned(),
                 day: date.get(..10)?.to_owned(),
                 summary: parts.next().unwrap_or_default().to_owned(),
+                ..Default::default()
             })
         })
         .collect()
+}
+
+/// Reads the lines of `GitInspect::Graph`: the drawing, then the commit when the line has one.
+fn parse_graph(text: &str) -> Vec<Commit> {
+    text.lines()
+        .map(|line| {
+            let mut parts = line.splitn(4, '\t');
+            let lead = parts.next().unwrap_or_default();
+            let mut part = || parts.next().unwrap_or_default();
+            let (date, refs, summary) = (part(), part(), part());
+            // The commit is the last word before the first tab.
+            let cut = match date {
+                "" => lead.len(),
+                _ => lead.rfind(' ').map_or(0, |space| space + 1),
+            };
+            Commit {
+                id: lead[cut..].to_owned(),
+                day: date.get(..10).unwrap_or_default().to_owned(),
+                summary: summary.to_owned(),
+                graph: lead[..cut].to_owned(),
+                refs: refs.to_owned(),
+            }
+        })
+        .collect()
+}
+
+/// Paints one line of the graph's drawing from `left`, with the lines above and below it to
+/// tell whether a lane reaches the commit or leaves it.
+fn lanes(ui: &egui::Ui, left: f32, rect: egui::Rect, [above, line, below]: [&str; 3]) {
+    let p = theme::palette(ui.ctx());
+    let stroke = egui::Stroke::new(1.5_f32, p.muted_foreground);
+    let (top, middle, bottom) = (rect.top(), rect.center().y, rect.bottom());
+    let sign = |row: &str, column: Option<usize>| {
+        let sign = column.and_then(|column| row.as_bytes().get(column));
+        sign.copied().unwrap_or(b' ')
+    };
+    for (column, drawn) in line.bytes().enumerate() {
+        let here = left + (column as f32 + 0.5) * LANE;
+        let (before, after) = (here - LANE, here + LANE);
+        let (left, right) = (column.checked_sub(1), Some(column + 1));
+        let join = |from, to| {
+            ui.painter().line_segment([from, to], stroke);
+        };
+        match drawn {
+            b'|' => join(pos2(here, top), pos2(here, bottom)),
+            // A slanted lane runs between the middles of its two neighbours.
+            b'/' => join(pos2(before, bottom), pos2(after, top)),
+            b'\\' => join(pos2(before, top), pos2(after, bottom)),
+            b'_' => join(pos2(before, bottom), pos2(after, bottom)),
+            b'-' | b'.' => join(pos2(before, middle), pos2(after, middle)),
+            b'*' => {
+                let up = matches!(sign(above, Some(column)), b'|' | b'*')
+                    || sign(above, left) == b'\\'
+                    || sign(above, right) == b'/';
+                let down = matches!(sign(below, Some(column)), b'|' | b'*')
+                    || sign(below, left) == b'/'
+                    || sign(below, right) == b'\\';
+                if up {
+                    join(pos2(here, top), pos2(here, middle));
+                }
+                if down {
+                    join(pos2(here, middle), pos2(here, bottom));
+                }
+                ui.painter().circle_filled(pos2(here, middle), 3.5, p.link);
+            }
+            _ => {}
+        }
+    }
 }
 
 struct Patch {
@@ -49,6 +128,9 @@ enum Reply {
 
 pub(super) struct History {
     pub path: PathBuf,
+    /// Every branch as a graph, instead of the checked-out one as a list.
+    // shortcut: the choice lasts as long as the view, keep it in the settings if that annoys.
+    graph: bool,
     rows: Vec<Commit>,
     patch: Option<Patch>,
     pending: Option<Job<Reply>>,
@@ -59,6 +141,7 @@ impl History {
     pub fn open(path: &Path, ctx: &egui::Context) -> Self {
         let mut pane = Self {
             path: path.to_owned(),
+            graph: false,
             rows: vec![],
             patch: None,
             pending: None,
@@ -71,7 +154,12 @@ impl History {
     fn load(&mut self, commit: Option<String>, ctx: &egui::Context) {
         self.error = None;
         let path = self.path.clone();
+        let graph = self.graph;
         self.pending = Some(Job::start(ctx, move || match commit {
+            None if graph => {
+                let log = GitInspect::Graph { limit: LIMIT };
+                inspect_git(&path, log).map(|log| Reply::List(parse_graph(&log.text)))
+            }
             None => {
                 let log = GitInspect::History {
                     limit: LIMIT,
@@ -142,9 +230,16 @@ impl History {
             patch.view.show(ui);
             return;
         }
+        let label = "Graph of every branch";
+        if controls::toolbar(ui, p.card, |ui| ui.checkbox(&mut self.graph, label)).changed() {
+            self.load(None, ui.ctx());
+            return;
+        }
         if self.rows.is_empty() && self.error.is_none() {
             controls::empty_state(ui, "No commits yet.");
         }
+        let drawn = self.rows.iter().map(|row| row.graph.len()).max();
+        let drawn = drawn.unwrap_or(0).min(LANES) as f32 * LANE;
         let fill = RowFill {
             hover: p.hover(p.background),
             current: p.accent,
@@ -156,19 +251,35 @@ impl History {
                 egui::Frame::new()
                     .inner_margin(Margin::symmetric(8, 8))
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        for row in &self.rows {
+                        // The graph's lanes run from row to row without a gap.
+                        let (gap, height) = if self.graph { (0.0, 24.0) } else { (1.0, 28.0) };
+                        ui.spacing_mut().item_spacing.y = gap;
+                        let line = |index: usize| self.rows.get(index).map_or("", |row| &row.graph);
+                        for (index, row) in self.rows.iter().enumerate() {
+                            let around = [line(index.wrapping_sub(1)), &row.graph, line(index + 1)];
+                            if row.id.is_empty() {
+                                // A line that only joins lanes needs half the room.
+                                let size = egui::vec2(ui.available_width(), height / 2.0);
+                                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                                lanes(ui, rect.left() + 10.0, rect, around);
+                                continue;
+                            }
                             let short = &row.id[..row.id.len().min(8)];
                             let label = format!("{short} {}", row.summary);
                             let (rect, response) =
-                                controls::row(ui, 28.0, false, true, fill, &label);
+                                controls::row(ui, height, false, true, fill, &label);
+                            lanes(ui, rect.left() + 10.0, rect, around);
                             let middle = rect.center().y;
-                            let mut x = rect.left() + 10.0;
+                            let mut x = rect.left() + 10.0 + drawn;
                             for (text, font, color) in [
                                 (short, theme::mono(12.0), p.link),
                                 (row.day.as_str(), theme::mono(12.0), p.muted_foreground),
+                                (row.refs.as_str(), theme::sans(12.0), p.git_added),
                                 (row.summary.as_str(), theme::sans(13.0), p.foreground),
                             ] {
+                                if text.is_empty() {
+                                    continue;
+                                }
                                 let width = rect.right() - x - 10.0;
                                 x += controls::text(ui, pos2(x, middle), width, text, font, color)
                                     + 12.0;
@@ -177,7 +288,8 @@ impl History {
                                 selection = Some(row.id.clone());
                             }
                         }
-                        if self.rows.len() == usize::from(LIMIT) {
+                        let commits = self.rows.iter().filter(|row| !row.id.is_empty());
+                        if commits.count() == usize::from(LIMIT) {
                             crate::review::notice(ui, "The last 200 commits.");
                         }
                     });
@@ -201,7 +313,35 @@ mod tests {
                 id: "0123456789abcdef".into(),
                 day: "2026-01-31".into(),
                 summary: "Jay Lee Add the thing".into(),
+                ..Default::default()
             }]
+        );
+    }
+
+    #[test]
+    fn a_graph_line_gives_the_lanes_and_the_commit_when_it_has_one() {
+        let log = "* | ab12\t2026-01-31T09:30:00Z\tHEAD -> main, tag: v1\tAn Author Fix\ta tab\n|/  \n* cd34\t2026-01-30T09:30:00Z\t\tAn Author Start\n";
+        let rows = parse_graph(log);
+        let commit = |id: &str, day: &str, summary: &str, graph: &str, refs: &str| Commit {
+            id: id.into(),
+            day: day.into(),
+            summary: summary.into(),
+            graph: graph.into(),
+            refs: refs.into(),
+        };
+        assert_eq!(
+            rows,
+            [
+                commit(
+                    "ab12",
+                    "2026-01-31",
+                    "An Author Fix\ta tab",
+                    "* | ",
+                    "HEAD -> main, tag: v1"
+                ),
+                commit("", "", "", "|/  ", ""),
+                commit("cd34", "2026-01-30", "An Author Start", "* ", ""),
+            ]
         );
     }
 }
