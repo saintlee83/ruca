@@ -552,6 +552,14 @@ impl Desktop {
                 self.sessions.open(id)?,
             )?)));
         }
+        // A pane comes back under the name it was given.
+        for tab in &mut list {
+            if let Tab::Terminal(split) = tab {
+                for terminal in split.leaves_mut() {
+                    terminal.name = self.saved.pane_names.get(&terminal.id()).cloned();
+                }
+            }
+        }
         // A workspace seen for the first time opens with the page that starts a session and
         // its tools; after that the strip is whatever the user left.
         if first_visit {
@@ -605,6 +613,15 @@ impl Desktop {
             }
             workspaces.insert(key.to_owned(), saved);
         }
+        // Panes of workspaces not opened in this run keep the names they had.
+        let mut pane_names = self.saved.pane_names.clone();
+        let strips = self.benches.values().flat_map(|tabs| tabs.terminals());
+        for terminal in strips.flat_map(|split| split.leaves()) {
+            match &terminal.name {
+                Some(name) => drop(pane_names.insert(terminal.id(), name.clone())),
+                None => drop(pane_names.remove(&terminal.id())),
+            }
+        }
         state::Saved {
             sidebar_hidden: !self.sidebar_open,
             right_sidebar_hidden: !self.right_sidebar_open,
@@ -619,6 +636,7 @@ impl Desktop {
                 .collect(),
             settings: self.settings.clone(),
             workspaces,
+            pane_names,
         }
     }
 

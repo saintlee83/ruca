@@ -99,6 +99,13 @@ impl Attachment {
         let s = self.parser.screen_mut();
         s.set_scrollback(s.scrollback().saturating_add_signed(lines));
     }
+    /// Drops the output kept here and has the program draw its screen again.
+    pub(super) fn clear(&mut self) -> io::Result<()> {
+        // The scrollback and the screen are erased and the cursor goes home; a form feed
+        // then asks a shell for its prompt and a full-screen program for its screen.
+        self.parser.process(b"\x1b[3J\x1b[2J\x1b[H");
+        self.send(b"\x0c")
+    }
     pub(super) fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.input_at = Some(Instant::now());
         self.session.send(bytes)

@@ -30,6 +30,8 @@ pub enum Command {
     NextPane,
     /// `terminal.focusPreviousPane`
     PreviousPane,
+    /// `terminal.expandPane`
+    ExpandPane,
     /// `terminal.search`
     Find,
     /// `sidebar.left.toggle`
@@ -77,6 +79,7 @@ impl Command {
             Self::SplitDown => "Split pane down",
             Self::NextPane => "Next pane",
             Self::PreviousPane => "Previous pane",
+            Self::ExpandPane => "Expand or restore pane",
             Self::Find => "Find in terminal or file",
             Self::ToggleSidebar => "Toggle left sidebar",
             Self::ToggleRightSidebar => "Toggle right sidebar",
@@ -121,6 +124,7 @@ fn bindings() -> Vec<(Command, Modifiers, Key)> {
             if mac { command } else { command | shift },
             Key::D,
         ),
+        (Command::ExpandPane, command | shift, Key::Enter),
         (Command::ReopenClosedTab, command | shift, Key::T),
         (Command::NewTerminal, command, Key::T),
         (Command::CloseAllTabs, command | alt, Key::W),

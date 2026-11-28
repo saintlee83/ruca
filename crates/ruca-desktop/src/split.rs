@@ -76,6 +76,18 @@ impl<T> Split<T> {
         }
     }
 
+    /// How many panes share the row this tree starts, or the column when `down`.
+    fn span(&self, down: bool) -> usize {
+        match self {
+            Self::Branch {
+                down: direction,
+                first,
+                second,
+            } if *direction == down => first.span(down) + second.span(down),
+            _ => 1,
+        }
+    }
+
     /// Splits the leaf `at` matches and puts `new` beside it. Hands `new` back when no leaf matches.
     pub fn insert(self, at: &impl Fn(&T) -> bool, down: bool, new: T) -> (Self, Option<T>) {
         match self {
@@ -152,14 +164,16 @@ pub enum Action {
     Restart,
     /// Opens a link the pane's program printed.
     Open(Link),
+    /// Gives the panes of a row or a column the same size again.
+    Equalize,
 }
 
 impl Split<Terminal> {
     pub fn title(&self) -> String {
         let leaves = self.leaves();
         match leaves.len() {
-            1 => leaves[0].title.clone(),
-            panes => format!("{} +{}", leaves[0].title, panes - 1),
+            1 => leaves[0].label().to_owned(),
+            panes => format!("{} +{}", leaves[0].label(), panes - 1),
         }
     }
 
@@ -186,37 +200,84 @@ impl Split<Terminal> {
 
     /// Shows the panes. `commands` are the quick commands every pane offers.
     pub fn show(&mut self, ui: &mut Ui, commands: &[String]) -> Option<(Uuid, Action)> {
+        let split = matches!(self, Self::Branch { .. });
+        if !split {
+            // The last pane left has nothing to stand in front of.
+            self.leaves_mut()
+                .iter_mut()
+                .for_each(|t| t.expanded = false);
+        }
+        // `terminal.expandPane`: one pane takes the tab, the others wait behind it.
+        let action = match self.leaves_mut().into_iter().find(|t| t.expanded) {
+            Some(terminal) => pane(ui, terminal, commands, split),
+            None => self.panes(ui, commands, split),
+        };
+        match action {
+            Some((_, Action::Equalize)) => {
+                self.equalize(ui.ctx());
+                None
+            }
+            Some((_, Action::Split { .. })) => {
+                // The new pane has to be seen.
+                self.leaves_mut()
+                    .iter_mut()
+                    .for_each(|t| t.expanded = false);
+                action
+            }
+            action => action,
+        }
+    }
+
+    /// The divider before `second`, keyed by that pane so sizes survive other splits.
+    fn divider(second: &Self) -> egui::Id {
+        egui::Id::new(("split", second.leaves()[0].id()))
+    }
+
+    /// `terminal.equalizePaneSizes`: forgets where the dividers were dragged to. They fall
+    /// back to their defaults, which give the panes of a row or a column the same size.
+    fn equalize(&self, ctx: &egui::Context) {
+        if let Self::Branch { first, second, .. } = self {
+            let id = Self::divider(second);
+            ctx.data_mut(|data| data.remove::<egui::containers::panel::PanelState>(id));
+            first.equalize(ctx);
+            second.equalize(ctx);
+        }
+    }
+
+    fn panes(&mut self, ui: &mut Ui, commands: &[String], split: bool) -> Option<(Uuid, Action)> {
         match self {
-            Self::Leaf(terminal) => pane(ui, terminal, commands),
+            Self::Leaf(terminal) => pane(ui, terminal, commands, split),
             Self::Branch {
                 down,
                 first,
                 second,
             } => {
-                // Keyed by the pane that follows the divider, so sizes survive other splits.
-                let id = egui::Id::new(("split", second.leaves()[0].id()));
+                let id = Self::divider(second);
+                // The first side's share of the row or the column, by the panes in it.
+                let (before, after) = (first.span(*down), second.span(*down));
+                let share = before as f32 / (before + after) as f32;
                 let a = if *down {
                     let space = ui.available_height();
                     egui::TopBottomPanel::top(id)
                         .frame(Frame::NONE)
                         .resizable(true)
-                        .default_height(space / 2.0)
+                        .default_height(space * share)
                         .height_range(60.0..=(space - 60.0).max(60.0))
-                        .show_inside(ui, |ui| first.show(ui, commands))
+                        .show_inside(ui, |ui| first.panes(ui, commands, split))
                         .inner
                 } else {
                     let space = ui.available_width();
                     egui::SidePanel::left(id)
                         .frame(Frame::NONE)
                         .resizable(true)
-                        .default_width(space / 2.0)
+                        .default_width(space * share)
                         .width_range(120.0..=(space - 120.0).max(120.0))
-                        .show_inside(ui, |ui| first.show(ui, commands))
+                        .show_inside(ui, |ui| first.panes(ui, commands, split))
                         .inner
                 };
                 let b = egui::CentralPanel::default()
                     .frame(Frame::NONE)
-                    .show_inside(ui, |ui| second.show(ui, commands))
+                    .show_inside(ui, |ui| second.panes(ui, commands, split))
                     .inner;
                 a.or(b)
             }
@@ -224,7 +285,13 @@ impl Split<Terminal> {
     }
 }
 
-fn pane(ui: &mut Ui, terminal: &mut Terminal, commands: &[String]) -> Option<(Uuid, Action)> {
+/// One pane: its bar and its terminal. `split` tells whether the tab holds other panes.
+fn pane(
+    ui: &mut Ui,
+    terminal: &mut Terminal,
+    commands: &[String],
+    split: bool,
+) -> Option<(Uuid, Action)> {
     let p = theme::palette(ui.ctx());
     let mut action = None;
     // The terminal surface starts right under its bar.
@@ -263,19 +330,71 @@ fn pane(ui: &mut Ui, terminal: &mut Terminal, commands: &[String]) -> Option<(Uu
                 });
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(
-                    Label::new(
-                        RichText::new(&terminal.title)
+                if let Some(name) = &mut terminal.naming {
+                    let field = ui.add(
+                        egui::TextEdit::singleline(name)
                             .font(theme::mono(12.0))
-                            .color(if terminal.focused {
-                                p.foreground
-                            } else {
-                                p.muted_foreground
-                            }),
-                    )
-                    .selectable(false)
-                    .truncate(),
-                );
+                            .hint_text(&terminal.title)
+                            .desired_width(200.0),
+                    );
+                    if field.lost_focus() {
+                        // Escape leaves the name as it was; an empty one is the program's again.
+                        let name = terminal.naming.take().unwrap_or_default();
+                        if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            let name = name.trim();
+                            terminal.name = (!name.is_empty()).then(|| name.to_owned());
+                        }
+                        terminal.grab_focus();
+                    } else if !field.has_focus() {
+                        field.request_focus();
+                    }
+                    return;
+                }
+                let color = if terminal.focused {
+                    p.foreground
+                } else {
+                    p.muted_foreground
+                };
+                let title = RichText::new(terminal.label())
+                    .font(theme::mono(12.0))
+                    .color(color);
+                let label = ui.add(Label::new(title).selectable(false).truncate());
+                // The rest of the bar belongs to the title: its menu opens anywhere on it.
+                let rest = ui.allocate_response(ui.available_size(), egui::Sense::click());
+                let bar = label | rest;
+                if bar.double_clicked() {
+                    terminal.naming = Some(terminal.label().to_owned());
+                }
+                bar.context_menu(|ui| {
+                    if split {
+                        let expand = if terminal.expanded {
+                            "Restore panes"
+                        } else {
+                            "Expand pane"
+                        };
+                        if ui.button(expand).clicked() {
+                            terminal.expanded = !terminal.expanded;
+                            ui.close();
+                        }
+                        if ui.button("Equalize pane sizes").clicked() {
+                            action = Some(Action::Equalize);
+                            ui.close();
+                        }
+                        ui.separator();
+                    }
+                    if !terminal.ended && ui.button("Clear").clicked() {
+                        terminal.clear();
+                        ui.close();
+                    }
+                    if ui.button("Set title…").clicked() {
+                        terminal.naming = Some(terminal.label().to_owned());
+                        ui.close();
+                    }
+                    if terminal.name.is_some() && ui.button("Clear title").clicked() {
+                        terminal.name = None;
+                        ui.close();
+                    }
+                });
             });
         });
     });
@@ -373,6 +492,13 @@ mod tests {
         let (tree, _) = tree.unwrap().remove(&is(3));
         let tree = tree.unwrap();
         assert_eq!(shape(&tree), "4");
+
+        // Panes in one row count together; a column inside the row counts as one of them.
+        let (row, _) = Split::Leaf(1).insert(&is(1), false, 2);
+        let (row, _) = row.insert(&is(2), false, 3);
+        let (row, _) = row.insert(&is(3), true, 4);
+        assert_eq!(shape(&row), "(1|(2|(3/4)))");
+        assert_eq!((row.span(false), row.span(true)), (3, 1));
 
         // A saved shape comes back without the panes that are gone.
         let (saved, _) = Split::Leaf(1).insert(&is(1), false, 2);

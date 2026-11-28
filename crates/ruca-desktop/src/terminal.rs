@@ -16,6 +16,12 @@ pub struct Terminal {
     session: Attachment,
     /// The program the session was started with.
     pub title: String,
+    /// The name the user gave the pane, shown in place of the program's.
+    pub name: Option<String>,
+    /// The name while it is typed in the pane's bar.
+    pub naming: Option<String>,
+    /// The pane takes the whole tab; the others of its split wait behind it.
+    pub expanded: bool,
     /// Where the session runs: relative paths it prints resolve against this.
     cwd: std::path::PathBuf,
     /// The find bar's text while the bar is open.
@@ -58,6 +64,9 @@ impl Terminal {
             cwd: session.info()?.cwd,
             find: None,
             title: session.info()?.title,
+            name: None,
+            naming: None,
+            expanded: false,
             session: Attachment::new(session)?,
             argv: None,
             ended: false,
@@ -99,6 +108,19 @@ impl Terminal {
             if now == before || line.to_ascii_lowercase().contains(&text) {
                 break;
             }
+        }
+    }
+
+    /// What the pane is called: the name it was given, or else its program.
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.title)
+    }
+
+    /// `terminal.clear`: drops the output kept in the pane; the program draws its screen again.
+    pub fn clear(&mut self) {
+        self.selection = None;
+        if let Err(err) = self.session.clear() {
+            self.error = Some(err.to_string());
         }
     }
 

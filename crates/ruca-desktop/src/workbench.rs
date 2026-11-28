@@ -682,7 +682,7 @@ impl Desktop {
             .flat_map(|tabs| tabs.terminals())
             .flat_map(|split| split.leaves())
             .filter(|terminal| !terminal.ended)
-            .map(|terminal| (terminal.id(), terminal.title.clone()))
+            .map(|terminal| (terminal.id(), terminal.label().to_owned()))
             .collect();
         // One editor serves the workspace: a second file in view waits for its turn.
         let active = self
@@ -721,7 +721,8 @@ impl Desktop {
                         self.error = Some(e.to_string());
                     }
                 }
-                None => {}
+                // The split settles its own sizes.
+                Some((_, Action::Equalize)) | None => {}
             },
             Some(Tab::Chat) => {
                 self.chat_panes
@@ -1315,6 +1316,12 @@ impl Desktop {
                     let pane = split.focused_mut();
                     pane.find.get_or_insert_default();
                     ui_focus_release(ctx);
+                }
+            }
+            (Command::ExpandPane, Some(_)) => {
+                if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {
+                    let pane = split.focused_mut();
+                    pane.expanded = !pane.expanded;
                 }
             }
             (Command::NextPane | Command::PreviousPane, Some(_)) => {
