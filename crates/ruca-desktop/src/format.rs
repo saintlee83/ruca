@@ -41,9 +41,14 @@ pub fn format(
         ));
     }
     let absolute = workspace.join(file);
+    // A file named like an option or a response file is not read as one.
+    let relative = match parts.join("/") {
+        path if path.starts_with(['-', '@']) => format!("./{path}"),
+        path => path,
+    };
     let args = config.args.iter().map(|arg| {
         arg.replace("${file}", &absolute.to_string_lossy())
-            .replace("${relativeFile}", &parts.join("/"))
+            .replace("${relativeFile}", &relative)
     });
     let mut child = Command::new(&config.program)
         .args(args)
@@ -124,6 +129,12 @@ mod tests {
         let config = chosen(&upper, &["in ${relativeFile}"])?;
         let formatted = run(&config, "src/notes.txt");
         assert_eq!(formatted, Ok(Some("HELLO\nin src/notes.txt\n".into())));
+        // A name that starts like an option reaches the program as a path.
+        let config = chosen(&upper, &["${relativeFile}"])?;
+        assert_eq!(
+            run(&config, "-rf.txt"),
+            Ok(Some("HELLO\n./-rf.txt\n".into()))
+        );
         // Another kind of file, and a hidden one, are left alone.
         assert_eq!(run(&config, "src/notes.md"), Ok(None));
         assert_eq!(run(&config, ".git/notes.txt"), Ok(None));
