@@ -7,6 +7,7 @@ use crate::pulls::Pulls;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
 use ruca_sessions::Uuid;
+use ruca_workspace::index::conflict::Resolution;
 use ruca_workspace::index::remote::{Operation, transfer};
 use ruca_workspace::index::{
     BranchAction, GitInspect, SequenceOperation, change_branch, inspect_git,
@@ -64,6 +65,8 @@ struct Entry {
     path: String,
     /// A regular file that still exists, so the editor can open it.
     openable: bool,
+    /// The two letters Git gives an unmerged path, such as `UU` or `UD`.
+    conflict: Option<String>,
 }
 
 impl Entry {
@@ -93,6 +96,8 @@ enum Op {
     Stage(Vec<PathBuf>),
     Unstage(Vec<PathBuf>),
     StageAll,
+    /// Settles the conflict of one path by what is kept of it.
+    Resolve(PathBuf, Resolution),
     Discard(Vec<PathBuf>),
     Commit,
     Sync(Operation),
@@ -185,6 +190,7 @@ fn parse_status(text: &str) -> Status {
         }
         let (index, tree) = (bytes[0] as char, bytes[1] as char);
         let path = &line[3..];
+        let conflict = index == 'U' || tree == 'U' || (index == tree && matches!(index, 'A' | 'D'));
         let entry = |code: char| Entry {
             code,
             path: path.to_owned(),
@@ -194,8 +200,8 @@ fn parse_status(text: &str) -> Status {
                 && !path.starts_with('"')
                 && !path.contains(" -> ")
                 && !path.ends_with('/'),
+            conflict: conflict.then(|| line[..2].to_owned()),
         };
-        let conflict = index == 'U' || tree == 'U' || (index == tree && matches!(index, 'A' | 'D'));
         if index == '?' {
             status.unstaged.push(entry('U'));
         } else if conflict {
@@ -358,6 +364,10 @@ impl Review {
             Op::Unstage(paths) => stage_paths(&path, &paths, false).map(|()| String::new()),
             Op::StageAll => {
                 ruca_workspace::index::stage_worktree(&path, true).map(|()| String::new())
+            }
+            Op::Resolve(file, resolution) => {
+                ruca_workspace::index::conflict::resolve(&store, &path, &file, resolution)
+                    .map(|()| String::new())
             }
             Op::Discard(paths) => {
                 ruca_workspace::index::local_files::discard(&store, &path, &paths)
@@ -886,6 +896,40 @@ impl Review {
                                         .clicked()
                                         {
                                             request = Some(Op::Unstage(entry.paths()));
+                                        }
+                                    } else if let Some(letters) = &entry.conflict {
+                                        // A conflict is settled by what is kept: the file as
+                                        // it stands now, or its removal.
+                                        let present =
+                                            worktree.join(&target).symlink_metadata().is_ok();
+                                        let choices = [
+                                            (
+                                                Resolution::MarkResolved,
+                                                Icon::Plus,
+                                                "Mark",
+                                                "resolved",
+                                            ),
+                                            (Resolution::KeepFile, Icon::Plus, "Keep", "as it is"),
+                                            (
+                                                Resolution::KeepDeletion,
+                                                Icon::Minus,
+                                                "Keep",
+                                                "deleted",
+                                            ),
+                                        ];
+                                        for (resolution, icon, verb, how) in choices {
+                                            let label = format!("{verb} {name} {how}");
+                                            if resolution.allowed_for(letters, present)
+                                                && controls::small_icon_button(
+                                                    &mut actions,
+                                                    icon,
+                                                    &label,
+                                                )
+                                                .clicked()
+                                            {
+                                                request =
+                                                    Some(Op::Resolve(target.clone(), resolution));
+                                            }
                                         }
                                     } else {
                                         let label = format!("Stage {name}");

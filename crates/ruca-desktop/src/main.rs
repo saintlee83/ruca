@@ -3225,6 +3225,104 @@ mod tests {
     }
 
     #[test]
+    fn a_conflict_is_settled_from_its_row_by_what_is_kept() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        let write = |name: &str, text: &str| std::fs::write(repo.join(name), text);
+        write("both", "one\n")?;
+        write("gone", "one\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        git(&repo, &["switch", "-q", "-c", "other"])?;
+        write("both", "theirs\n")?;
+        git(&repo, &["rm", "-q", "gone"])?;
+        git(&repo, &["commit", "-q", "-am", "theirs"])?;
+        git(&repo, &["switch", "-q", "main"])?;
+        write("both", "ours\n")?;
+        write("gone", "ours\n")?;
+        git(&repo, &["commit", "-q", "-am", "ours"])?;
+        // The merge stops: one file changed on both sides, one changed here and deleted there.
+        let merge = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["merge", "-q", "other"])
+            .output()?;
+        assert!(!merge.status.success());
+        let status = || git(&repo, &["status", "--short"]);
+        assert_eq!(status()?, "UU both\nUD gone\n");
+
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        let hover = |harness: &mut egui_kittest::Harness<'_, Desktop>, row: &str| {
+            // Off the panel first: a row the pointer rested on shows its path a second time.
+            harness.input_mut().events.push(egui::Event::PointerGone);
+            harness.run_steps(2);
+            wait_for(harness, row);
+            let at = harness.get_by_label(row).rect().center();
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(at));
+            harness.run_steps(2);
+        };
+        // The rows move when the notice of the stopped merge arrives, and a row's actions
+        // are off while the change before is under way: a click that lands on neither is
+        // made again.
+        let settle = |harness: &mut egui_kittest::Harness<'_, Desktop>,
+                      row: &str,
+                      action: &str,
+                      want: &str| {
+            for _ in 0..40 {
+                hover(harness, row);
+                if let Some(button) = harness.query_by_label(action) {
+                    button.click();
+                }
+                for _ in 0..10 {
+                    harness.run_steps(2);
+                    if status().unwrap_or_default() == want {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+            panic!("status: {:?}, {:?}", status(), harness.state().error);
+        };
+
+        // A file both sides changed is resolved as it stands; it has no other way out here.
+        hover(&mut harness, "both");
+        assert!(harness.query_by_label("Stage both").is_none());
+        assert!(harness.query_by_label("Keep both deleted").is_none());
+        settle(
+            &mut harness,
+            "both",
+            "Mark both resolved",
+            "M  both\nUD gone\n",
+        );
+
+        // One side deleted the other file: it is kept as it is, or the deletion is.
+        wait_for(&mut harness, "Staged changes, 1 files, view diff");
+        hover(&mut harness, "gone");
+        harness.get_by_label("Keep gone as it is");
+        settle(
+            &mut harness,
+            "gone",
+            "Keep gone deleted",
+            "M  both\nD  gone\n",
+        );
+        assert!(!repo.join("gone").exists());
+        assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
+    #[test]
     fn a_file_named_outside_ascii_is_staged_from_its_row() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let repo = root.path().join("repo");
