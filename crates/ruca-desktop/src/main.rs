@@ -257,6 +257,8 @@ struct Desktop {
     search: search::Search,
     ports: ports::Ports,
     checks: checks_panel::Checks,
+    /// The file the explorer last opened its folders for.
+    shown_file: Option<PathBuf>,
     /// A file and the line the editor shows once that file is in front.
     reveal_line: Option<(PathBuf, usize)>,
     /// When the editor's text last changed, until those edits are saved by themselves.
@@ -355,6 +357,7 @@ impl Desktop {
             search: search::Search::default(),
             ports: ports::Ports::default(),
             checks: checks_panel::Checks::default(),
+            shown_file: None,
             reveal_line: None,
             edited_at: None,
             caret: None,
@@ -2757,6 +2760,9 @@ mod tests {
         assert!(
             matches!(harness.state().front_tab(), Some(Tab::File(path)) if path == Path::new("deep/log.txt"))
         );
+        // The tree opens the folder of the file that came to the front: its row is listed
+        // beside its tab.
+        assert_eq!(harness.query_all_by_label("log.txt").count(), 2);
 
         // A search result opens its file with the cursor on the line found.
         harness.key_press_modifiers(

@@ -107,6 +107,20 @@ impl Explorer {
         Ok(())
     }
 
+    /// Opens the folders that lead to `path`, so that its row is listed. One that cannot be
+    /// read stays closed.
+    pub fn reveal(&mut self, path: &Path) {
+        // The outermost first: a folder is listed under an open one.
+        let mut leading: Vec<&Path> = path.ancestors().skip(1).collect();
+        leading.reverse();
+        for directory in leading {
+            // Read again even when open: the file may be newer than the listing.
+            if let Ok(folder) = self.read(directory) {
+                self.folders.insert(directory.to_owned(), folder);
+            }
+        }
+    }
+
     /// Reads every open folder again. A folder that is gone closes. A document without
     /// edits follows the disk; one whose file is gone stays as it was.
     pub fn refresh(&mut self) -> io::Result<()> {

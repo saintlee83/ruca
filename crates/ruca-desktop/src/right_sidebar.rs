@@ -244,17 +244,20 @@ impl Desktop {
         if refresh && let Err(e) = explorer.refresh() {
             self.error = Some(e.to_string());
         }
-        let explorer = &*explorer;
-        let current = match self
-            .benches
-            .get(self.workspace.as_ref().unwrap_or(&PathBuf::new()))
-        {
-            Some(tabs) => match tabs.front() {
-                Some(Tab::File(path)) => Some(path.as_path()),
-                _ => None,
-            },
-            None => None,
+        let current = match self.benches.get(&workspace).and_then(|tabs| tabs.front()) {
+            Some(Tab::File(path)) => Some(path.as_path()),
+            _ => None,
         };
+        // A file that came to the front is shown in the tree once: its folders open and its
+        // row scrolls into view. Folded away after that, it stays folded.
+        let arrived = current.filter(|path| self.shown_file.as_deref() != Some(*path));
+        if let Some(path) = arrived {
+            explorer.reveal(path);
+        }
+        if self.shown_file.as_deref() != current {
+            self.shown_file = current.map(Path::to_owned);
+        }
+        let explorer = &*explorer;
         let fill = RowFill {
             hover: p.hover(p.sidebar),
             current: p.sidebar_accent,
@@ -282,6 +285,9 @@ impl Desktop {
                                 fill,
                                 &name,
                             );
+                            if arrived == Some(row.path.as_path()) {
+                                response.scroll_to_me(Some(Align::Center));
+                            }
                             let middle = rect.center().y;
                             // Entries that cannot be opened stay listed, dimmed.
                             let fade = if entry.can_open { 1.0 } else { 0.45 };
