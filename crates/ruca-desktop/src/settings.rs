@@ -5,6 +5,60 @@ use crate::controls;
 use crate::theme;
 use crate::updates::Updates;
 use eframe::egui::{self, Frame, RichText, Ui};
+use std::path::Path;
+
+/// One line of the diagnostics: `pass`, `warn` or `fail`, and what was found.
+pub(crate) type Check = (String, String);
+
+/// Checks this machine and the open workspace, as `ruca doctor` does.
+pub(crate) fn diagnose(workspace: Option<&Path>) -> Vec<Check> {
+    use ruca_workspace::diagnostics;
+    let search = diagnostics::search_path().unwrap_or_default();
+    let line = |status: &str, message: String| (status.to_owned(), message);
+    let mut checks = vec![match diagnostics::locate("git", &search) {
+        Some(path) => line("pass", format!("git found at {}.", path.display())),
+        None => line(
+            "fail",
+            "git is missing on PATH: repositories cannot be read.".into(),
+        ),
+    }];
+    let token = ["GH_TOKEN", "GITHUB_TOKEN"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+    checks.push(if token {
+        line("pass", "A GitHub token is set.".into())
+    } else {
+        line(
+            "warn",
+            "Neither GH_TOKEN nor GITHUB_TOKEN is set: GitHub allows 60 requests an hour without one."
+                .into(),
+        )
+    });
+    let Some(path) = workspace else {
+        return checks;
+    };
+    let report =
+        cap_std::fs::Dir::open_ambient_dir(path, cap_std::ambient_authority()).and_then(|dir| {
+            diagnostics::inspect(&dir, path, |tool| {
+                diagnostics::locate(tool, &search).is_some()
+            })
+        });
+    match report {
+        Ok(report) => {
+            for check in report.checks {
+                let text = |key: &str| check[key].as_str().unwrap_or_default().to_owned();
+                // What to do about a failed check follows what failed.
+                let message = [text("message"), text("remediation")].join(" ");
+                checks.push((text("status"), message.trim().to_owned()));
+            }
+        }
+        Err(e) => checks.push(line(
+            "warn",
+            format!("The workspace could not be checked: {e}"),
+        )),
+    }
+    checks
+}
 
 fn section(ui: &mut Ui, title: &str) {
     ui.add_space(16.0);
@@ -147,6 +201,28 @@ impl Desktop {
                                     }
                                 });
                         }
+                        section(ui, "Diagnostics");
+                        // The same now-and-then reading, and again for another workspace.
+                        let read = |(at, path, _): &(std::time::Instant, Option<_>, _)| {
+                            at.elapsed().as_secs() < 5 && *path == self.workspace
+                        };
+                        if !self.diagnostics.as_ref().is_some_and(read) {
+                            let checks = diagnose(self.workspace.as_deref());
+                            let now = std::time::Instant::now();
+                            self.diagnostics = Some((now, self.workspace.clone(), checks));
+                        }
+                        let p = theme::palette(ui.ctx());
+                        for (status, message) in self.diagnostics.iter().flat_map(|d| &d.2) {
+                            let (mark, color) = match status.as_str() {
+                                "pass" => ("OK", p.git_added),
+                                "fail" => ("Failed", p.destructive),
+                                _ => ("Check", p.status_warning),
+                            };
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(mark).size(12.5).color(color));
+                                ui.label(RichText::new(message).size(13.5));
+                            });
+                        }
                         if Updates::configured() {
                             section(ui, "Updates");
                             if ui.button("Check for updates…").clicked() {
@@ -272,5 +348,32 @@ impl Desktop {
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_cover_the_machine_and_what_the_workspace_needs() -> std::io::Result<()> {
+        // Without a workspace: Git and the GitHub token.
+        let machine = diagnose(None);
+        assert_eq!(machine.len(), 2);
+        assert!(machine[0].1.starts_with("git "));
+
+        let folder = tempfile::tempdir()?;
+        std::fs::write(folder.path().join("Cargo.toml"), "[package]\n")?;
+        let checks = diagnose(Some(folder.path()));
+        let said = |part: &str| checks.iter().any(|(_, message)| message.contains(part));
+        assert!(said("(required by Cargo.toml)"), "{checks:?}");
+        assert!(said("available on the workspace volume"), "{checks:?}");
+        let known = |status: &str| ["pass", "warn", "fail"].contains(&status);
+        assert!(checks.iter().all(|(status, _)| known(status)));
+
+        // A workspace that is gone is reported, not hidden.
+        let gone = diagnose(Some(&folder.path().join("gone")));
+        assert!(gone[2].1.starts_with("The workspace could not be checked"));
+        Ok(())
     }
 }

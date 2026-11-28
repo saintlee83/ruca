@@ -249,6 +249,8 @@ struct Desktop {
     usage: status_bar::Usage,
     /// The activity totals the settings page shows, and when they were read.
     stats: Option<(std::time::Instant, ruca_workspace::activity_stats::Summary)>,
+    /// The settings page's diagnostics: when they were read, for which workspace.
+    diagnostics: Option<(std::time::Instant, Option<PathBuf>, Vec<settings::Check>)>,
     /// The workspaces in the order they were opened, and the one that is open among them.
     visited: Vec<(Project, PathBuf)>,
     visited_at: usize,
@@ -340,6 +342,7 @@ impl Desktop {
             blame: Default::default(),
             usage: Default::default(),
             stats: None,
+            diagnostics: None,
             visited: vec![],
             visited_at: 0,
             polled_at: std::time::Instant::now(),
@@ -1632,6 +1635,9 @@ mod tests {
             .unwrap()
             .reveal(Tab::Settings);
         harness.run_steps(3);
+        // The page reports on the machine and on the open workspace.
+        harness.get_by_label("Diagnostics");
+        harness.get_by_label_contains("available on the workspace volume");
         // One row per agent, in the order they are installed.
         let nth = |harness: &egui_kittest::Harness<'_, Desktop>, label: &str, row: usize| {
             let mut found: Vec<_> = harness
