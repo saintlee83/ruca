@@ -3132,4 +3132,49 @@ mod tests {
         assert_eq!(harness.state().error, None);
         Ok(())
     }
+
+    #[test]
+    fn a_file_named_outside_ascii_is_staged_from_its_row() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("kept"), "one\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        std::fs::write(repo.join("메모.txt"), "하나\n")?;
+
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+
+        // The row reads as the file is named, and its actions are there.
+        wait_for(&mut harness, "메모.txt");
+        let row = harness.get_by_label("메모.txt").rect().center();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(row));
+        harness.run_steps(2);
+        harness.get_by_label("Stage 메모.txt").click();
+        wait_for(&mut harness, "Staged changes, 1 files, view diff");
+        let staged = git(
+            &repo,
+            &[
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--cached",
+                "--name-only",
+            ],
+        )?;
+        assert_eq!(staged, "메모.txt\n");
+        assert_eq!(harness.state().error, None);
+        Ok(())
+    }
 }

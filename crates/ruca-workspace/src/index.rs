@@ -53,6 +53,8 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
         "--no-pager",
         "-c",
         "color.ui=false",
+        "-c",
+        "core.quotePath=false",
     ]);
     let path = match view {
         GitInspect::Branches => {
