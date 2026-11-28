@@ -21,6 +21,8 @@ pub enum Activity {
     Explorer,
     Search,
     SourceControl,
+    /// `sidebar.checks.toggle`
+    Checks,
     Ports,
 }
 
@@ -68,7 +70,7 @@ impl Desktop {
         };
         let p = theme::palette(ctx);
         let git = self.is_git();
-        if !git && self.activity == Activity::SourceControl {
+        if !git && matches!(self.activity, Activity::SourceControl | Activity::Checks) {
             self.activity = Activity::Explorer;
         }
         egui::SidePanel::right("right-sidebar")
@@ -100,6 +102,9 @@ impl Desktop {
                                         "Source control",
                                     ));
                                 }
+                                if git {
+                                    items.push((Activity::Checks, Icon::GitPullRequest, "Checks"));
+                                }
                                 items.push((Activity::Ports, Icon::Server, "Ports"));
                                 for (activity, icon, label) in items {
                                     if activity_button(ui, icon, label, self.activity == activity)
@@ -119,6 +124,7 @@ impl Desktop {
                             Activity::Explorer => self.explorer_panel(ui),
                             Activity::Search => self.search_panel(ui),
                             Activity::Ports => self.ports_panel(ui),
+                            Activity::Checks => self.checks_panel(ui),
                             Activity::SourceControl => {
                                 match self.review.panel(ui, &path, &self.store) {
                                     Some(Activation::Changes) => self
@@ -238,17 +244,20 @@ impl Desktop {
         if refresh && let Err(e) = explorer.refresh() {
             self.error = Some(e.to_string());
         }
-        let explorer = &*explorer;
-        let current = match self
-            .benches
-            .get(self.workspace.as_ref().unwrap_or(&PathBuf::new()))
-        {
-            Some(tabs) => match tabs.front() {
-                Some(Tab::File(path)) => Some(path.as_path()),
-                _ => None,
-            },
-            None => None,
+        let current = match self.benches.get(&workspace).and_then(|tabs| tabs.front()) {
+            Some(Tab::File(path)) => Some(path.as_path()),
+            _ => None,
         };
+        // A file that came to the front is shown in the tree once: its folders open and its
+        // row scrolls into view. Folded away after that, it stays folded.
+        let arrived = current.filter(|path| self.shown_file.as_deref() != Some(*path));
+        if let Some(path) = arrived {
+            explorer.reveal(path);
+        }
+        if self.shown_file.as_deref() != current {
+            self.shown_file = current.map(Path::to_owned);
+        }
+        let explorer = &*explorer;
         let fill = RowFill {
             hover: p.hover(p.sidebar),
             current: p.sidebar_accent,
@@ -276,6 +285,9 @@ impl Desktop {
                                 fill,
                                 &name,
                             );
+                            if arrived == Some(row.path.as_path()) {
+                                response.scroll_to_me(Some(Align::Center));
+                            }
                             let middle = rect.center().y;
                             // Entries that cannot be opened stay listed, dimmed.
                             let fade = if entry.can_open { 1.0 } else { 0.45 };

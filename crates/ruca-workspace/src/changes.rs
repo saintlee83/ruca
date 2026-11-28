@@ -26,8 +26,14 @@ pub fn read_changes(worktree: &Path, view: ChangeView) -> io::Result<Changes> {
         return Err(io::Error::other("Changes requires a Git workspace"));
     }
     let mut git = git::git(&path);
-    git.env("GIT_OPTIONAL_LOCKS", "0")
-        .args(["--no-pager", "-c", "core.fsmonitor=false"]);
+    // Names outside ASCII are printed as they are, not as escapes between quotes.
+    git.env("GIT_OPTIONAL_LOCKS", "0").args([
+        "--no-pager",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.quotePath=false",
+    ]);
     match view {
         ChangeView::Summary => {
             git.args(["status", "--short", "--branch", "--untracked-files=normal"])

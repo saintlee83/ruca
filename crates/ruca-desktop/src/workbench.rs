@@ -334,7 +334,7 @@ impl Desktop {
             }
             for agent in &self.agents {
                 if ui.button(agent.id).clicked() {
-                    launch = Some(agent.command());
+                    launch = crate::agent_argv(agent, &self.settings.agent_arguments, None).ok();
                 }
             }
         });
@@ -469,6 +469,8 @@ impl Desktop {
         let mut dropped = false;
         // A tab to show beside the front one, or `None` to stop showing one there.
         let mut beside: Option<Option<usize>> = None;
+        // A tab to move one place, and a terminal tab to name.
+        let (mut moved, mut rename) = (None, None);
         for (i, tab) in tabs.list.iter().enumerate() {
             let (icon, title, close_hint) = match tab {
                 Tab::Terminal(split) => (
@@ -549,6 +551,26 @@ impl Desktop {
                     beside = Some(Some(i));
                     ui.close();
                 }
+                // `tab.moveLeft` and `tab.moveRight`: what dragging does, one place at a time.
+                if ui
+                    .add_enabled(i > 0, egui::Button::new("Move left"))
+                    .clicked()
+                {
+                    moved = Some((i, i - 1));
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(i + 1 < count, egui::Button::new("Move right"))
+                    .clicked()
+                {
+                    moved = Some((i, i + 1));
+                    ui.close();
+                }
+                // `tab.rename`: a terminal tab goes by its first pane.
+                if matches!(tab, Tab::Terminal(_)) && ui.button("Rename…").clicked() {
+                    rename = Some(i);
+                    ui.close();
+                }
                 ui.separator();
                 if ui.button("Close").clicked() {
                     close = Some(i);
@@ -606,11 +628,19 @@ impl Desktop {
         {
             tabs.focus(index);
         }
-        if let Some((from, to)) = target
-            && dropped
+        if let Some((from, to)) = target.filter(|_| dropped).or(moved)
             && let Some(tabs) = self.benches.get_mut(&workspace)
         {
             tabs.move_tab(from, to);
+        }
+        if let Some(index) = rename
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            tabs.focus(index);
+            if let Some(Tab::Terminal(split)) = tabs.list.get_mut(index) {
+                let pane = split.leaves_mut().swap_remove(0);
+                pane.naming = Some(pane.label().to_owned());
+            }
         }
         if let Some(side) = beside
             && let Some(tabs) = self.benches.get_mut(&workspace)
@@ -682,7 +712,7 @@ impl Desktop {
             .flat_map(|tabs| tabs.terminals())
             .flat_map(|split| split.leaves())
             .filter(|terminal| !terminal.ended)
-            .map(|terminal| (terminal.id(), terminal.title.clone()))
+            .map(|terminal| (terminal.id(), terminal.label().to_owned()))
             .collect();
         // One editor serves the workspace: a second file in view waits for its turn.
         let active = self
@@ -721,7 +751,8 @@ impl Desktop {
                         self.error = Some(e.to_string());
                     }
                 }
-                None => {}
+                // The split settles its own sizes.
+                Some((_, Action::Equalize)) | None => {}
             },
             Some(Tab::Chat) => {
                 self.chat_panes
@@ -1249,10 +1280,12 @@ impl Desktop {
             || self.prompt.is_some()
             || self.palette.is_some()
             || self.quick_open.is_some()
+            // The keys pressed next are a command's new ones, not a command.
+            || self.rebinding.is_some()
         {
             return;
         }
-        let Some(command) = shortcuts::pressed(ctx) else {
+        let Some(command) = shortcuts::pressed(ctx, &self.settings.shortcuts) else {
             return;
         };
         let git = self.is_git();
@@ -1267,6 +1300,15 @@ impl Desktop {
             Command::HistoryBack => self.step_history(true),
             Command::HistoryForward => self.step_history(false),
             Command::NewWorkspace => self.open_worktree_form(),
+            Command::RenameWorkspace => {
+                let open = self.workspace.as_ref();
+                let open = open.and_then(|path| self.workspaces.iter().find(|w| w.path == *path));
+                if let Some(workspace) = open.cloned() {
+                    self.open_details(workspace);
+                }
+            }
+            Command::CollapseProjects => self.collapse_projects(),
+            Command::Ports => self.toggle_activity(Activity::Ports),
             Command::Search => {
                 // The panel opens with the keyboard in its field.
                 self.right_sidebar_open = true;
@@ -1315,6 +1357,18 @@ impl Desktop {
                     let pane = split.focused_mut();
                     pane.find.get_or_insert_default();
                     ui_focus_release(ctx);
+                }
+            }
+            (Command::RenameTab, Some(_)) => {
+                if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {
+                    let pane = split.focused_mut();
+                    pane.naming = Some(pane.label().to_owned());
+                }
+            }
+            (Command::ExpandPane, Some(_)) => {
+                if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {
+                    let pane = split.focused_mut();
+                    pane.expanded = !pane.expanded;
                 }
             }
             (Command::NextPane | Command::PreviousPane, Some(_)) => {
@@ -1397,7 +1451,7 @@ impl Desktop {
                     .on_hover_text(agent.executable.display().to_string())
                     .clicked()
                 {
-                    launch = Some(agent.command());
+                    launch = crate::agent_argv(agent, &self.settings.agent_arguments, None).ok();
                 }
             }
             if controls::ghost_button(ui, true, "Refresh programs").clicked() {

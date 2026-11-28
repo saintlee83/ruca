@@ -26,6 +26,9 @@ pub struct Saved {
     /// Tab strips by workspace path.
     // shortcut: strips of removed workspaces stay in the file, prune once every project's worktrees are loaded.
     pub workspaces: BTreeMap<String, SavedTabs>,
+    /// The names the user gave terminal panes, by session.
+    // shortcut: the name of a session long gone stays in the file, prune with the strips above.
+    pub pane_names: BTreeMap<Uuid, String>,
 }
 
 /// What the settings tab edits.
@@ -46,6 +49,14 @@ pub struct Settings {
     pub autosave: bool,
     /// The editor breaks a long line at the pane's edge instead of scrolling sideways.
     pub word_wrap: bool,
+    /// A terminal that goes quiet out of sight is announced while the window is in the
+    /// background.
+    pub notifications: bool,
+    /// Command-line arguments an agent is started with, by agent, such as a model or a
+    /// permission mode.
+    pub agent_arguments: BTreeMap<String, String>,
+    /// The keys the user chose for commands, in place of the usual ones.
+    pub shortcuts: crate::shortcuts::Chords,
 }
 
 impl Default for Settings {
@@ -58,6 +69,9 @@ impl Default for Settings {
             setup_scripts: BTreeMap::new(),
             autosave: false,
             word_wrap: false,
+            notifications: true,
+            agent_arguments: BTreeMap::new(),
+            shortcuts: BTreeMap::new(),
         }
     }
 }
@@ -130,6 +144,7 @@ mod tests {
                     side: Some(0),
                 },
             )]),
+            pane_names: BTreeMap::from([(pane, "server".to_owned())]),
             ..Default::default()
         };
         saved.store(profile.path())?;

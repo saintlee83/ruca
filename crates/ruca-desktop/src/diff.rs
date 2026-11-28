@@ -120,6 +120,14 @@ fn classify(text: &str) -> Vec<Line> {
         .collect()
 }
 
+/// Where each run of added and removed lines starts.
+fn changes(lines: &[Line]) -> Vec<usize> {
+    let changed = |at: usize| matches!(lines[at], Line::Added | Line::Removed);
+    (0..lines.len())
+        .filter(|&at| changed(at) && (at == 0 || !changed(at - 1)))
+        .collect()
+}
+
 /// The patch as two columns of equal height: what was there, and what is there now.
 #[derive(Default)]
 struct Sides {
@@ -234,6 +242,8 @@ pub struct DiffView {
     sides: Option<(Sides, Option<Laid>, Option<Laid>)>,
     /// The line to bring to the top the next time the diff is drawn.
     reveal: Option<usize>,
+    /// Where the last step between changes went, or the file last gone to.
+    at: Option<usize>,
     /// Whether a line's menu offers to note something about it.
     pub notes: bool,
     /// The line whose menu is open and the note being written for it.
@@ -249,6 +259,7 @@ impl DiffView {
             split: false,
             sides: None,
             reveal: None,
+            at: None,
             notes: false,
             noting: None,
         }
@@ -261,12 +272,39 @@ impl DiffView {
             .text
             .lines()
             .position(|line| line.starts_with("diff --git ") && line.ends_with(&ending));
+        self.at = self.reveal;
         self.reveal.is_some()
+    }
+
+    /// `editor.nextChange` and `editor.previousChange`: brings the run of changed lines after
+    /// the one last gone to, or the one before it, into view. Past either end it starts over.
+    pub fn step(&mut self, forward: bool) {
+        let starts = changes(&self.lines);
+        let next = match (self.at, forward) {
+            (Some(at), true) => starts.iter().find(|start| **start > at),
+            (Some(at), false) => starts.iter().rev().find(|start| **start < at),
+            (None, _) => None,
+        };
+        let ends = if forward {
+            starts.first()
+        } else {
+            starts.last()
+        };
+        self.at = next.or(ends).copied();
+        // Two lines above stay in view: a change is read with what leads up to it.
+        self.reveal = self.at.map(|at| at.saturating_sub(2));
     }
 
     /// Draws the diff. Reports a note the user wrote for one of its lines.
     pub fn show(&mut self, ui: &mut Ui) -> Option<Note> {
         let p = theme::palette(ui.ctx());
+        // Read here, where a diff is in view, and only while nothing else has the keyboard:
+        // a program in a terminal beside the diff has its own use for the key.
+        let step = ui.memory(|memory| memory.focused().is_none())
+            && ui.input(|i| i.key_pressed(egui::Key::F7));
+        if step {
+            self.step(!ui.input(|i| i.modifiers.shift));
+        }
         if self.split {
             self.show_sides(ui, p);
             return None;
@@ -440,6 +478,70 @@ impl DiffView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_go_from_change_to_change_and_start_over_at_the_ends() {
+        let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,5 +1,5 @@\n one\n-two\n+TWO\n three\n-four\n+FOUR\n five\n";
+        let mut view = DiffView::new(patch.into());
+        assert_eq!(changes(&view.lines), [5, 8]);
+        let mut went = vec![];
+        for forward in [true, true, true, false, false] {
+            view.step(forward);
+            went.push((view.at, view.reveal));
+        }
+        let at = |line: usize| (Some(line), Some(line - 2));
+        assert_eq!(went, [at(5), at(8), at(5), at(8), at(5)]);
+        // Backward from nowhere is the last change; a file gone to is where steps go on from.
+        let mut view = DiffView::new(patch.into());
+        view.step(false);
+        assert_eq!(view.at, Some(8));
+        assert!(view.reveal("f"));
+        view.step(true);
+        assert_eq!(view.at, Some(5));
+        // The keys reach a diff in view, unless something else has the keyboard.
+        let press = |view: &mut DiffView, shift: bool, typing: bool| {
+            let ctx = egui::Context::default();
+            let modifiers = egui::Modifiers {
+                shift,
+                ..Default::default()
+            };
+            let key = egui::Event::Key {
+                key: egui::Key::F7,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            let draw = |ctx: &egui::Context, view: &mut DiffView| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut text = String::new();
+                    let field = ui.text_edit_singleline(&mut text);
+                    if typing {
+                        field.request_focus();
+                    }
+                    view.show(ui);
+                });
+            };
+            let _ = ctx.run(Default::default(), |ctx| draw(ctx, view));
+            let input = egui::RawInput {
+                modifiers,
+                events: vec![key],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| draw(ctx, view));
+            view.at
+        };
+        let mut view = DiffView::new(patch.into());
+        assert_eq!(press(&mut view, false, true), None);
+        assert_eq!(press(&mut view, false, false), Some(5));
+        assert_eq!(press(&mut view, false, false), Some(8));
+        assert_eq!(press(&mut view, true, false), Some(5));
+        // A patch without a changed line has nowhere to go.
+        let mut none =
+            DiffView::new("diff --git a/f b/f\nold mode 100644\nnew mode 100755\n".into());
+        none.step(true);
+        assert_eq!((none.at, none.reveal), (None, None));
+    }
 
     #[test]
     fn hunk_position_decides_the_line_kind() {

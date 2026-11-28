@@ -11,6 +11,7 @@ use eframe::egui::{
     self, Align, Frame, Label, Layout, Margin, Rect, Response, RichText, Sense, Ui, WidgetInfo,
     WidgetType, pos2, vec2,
 };
+use ruca_workspace::formatter::Formatter;
 use ruca_workspace::github::PullRequest;
 use ruca_workspace::lineage::Removal;
 use ruca_workspace::workspace_meta::Metadata;
@@ -19,6 +20,49 @@ use ruca_workspace::{Project, ProjectKind, Workspace};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+
+/// A project's formatter as its settings dialog edits it. The arguments and the patterns
+/// of the files it is for are separated by spaces.
+#[derive(Default)]
+pub(crate) struct FormatterFields {
+    pub program: String,
+    pub arguments: String,
+    pub include: String,
+    /// The program on disk is not the one that was chosen.
+    pub changed: bool,
+}
+
+impl FormatterFields {
+    pub(crate) fn of(chosen: Formatter) -> Self {
+        let now = std::fs::File::open(&chosen.program).and_then(|file| Formatter::hash(&file));
+        Self {
+            program: chosen.program.display().to_string(),
+            arguments: chosen.args.join(" "),
+            include: chosen.include.join(" "),
+            changed: now.ok().as_ref() != Some(&chosen.sha256),
+        }
+    }
+
+    /// The formatter the fields ask for, with the program as it is on disk now.
+    // shortcut: arguments and patterns are split at spaces, give them quoting when one needs a space.
+    fn chosen(&self) -> io::Result<Option<Formatter>> {
+        let words = |text: &str| {
+            text.split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let (program, include) = (self.program.trim(), words(&self.include));
+        if program.is_empty() {
+            return Ok(None);
+        }
+        if include.is_empty() {
+            return Err(io::Error::other(
+                "Name the files the formatter is for, such as **/*.rs.",
+            ));
+        }
+        Formatter::selected(Path::new(program), words(&self.arguments), include).map(Some)
+    }
+}
 
 /// A question the sidebar asks before it changes a workspace or a project.
 pub(crate) enum Prompt {
@@ -31,11 +75,13 @@ pub(crate) enum Prompt {
     /// The removal as planned by the store; a plan that is not removable only explains why.
     Delete(Removal),
     RemoveProject(Project),
-    /// A project's name and, for a repository, the branch new worktrees start from.
+    /// A project's name, its formatter and, for a repository, the branch new worktrees
+    /// start from.
     Project {
         project: Project,
         name: String,
         base: String,
+        formatter: FormatterFields,
     },
     /// A file or a folder to create in `directory` of the open workspace.
     Create {
@@ -97,11 +143,38 @@ fn reveal(path: &Path) {
     std::thread::spawn(move || drop(command.status()));
 }
 
+/// The editors a location can be opened in, each by the name of its command-line launcher.
+const EDITORS: [(&str, &str); 3] = [("VS Code", "code"), ("Cursor", "cursor"), ("Zed", "zed")];
+
+/// The editors whose launcher is on `search`.
+fn editors_on(search: &std::ffi::OsStr) -> Vec<(&'static str, PathBuf)> {
+    let found = |(name, tool): &(&'static str, &str)| {
+        Some((*name, ruca_workspace::diagnostics::locate(tool, search)?))
+    };
+    EDITORS.iter().filter_map(found).collect()
+}
+
+/// The editors installed on this machine. Looked up once: a running app's PATH stays as it is.
+fn editors() -> &'static [(&'static str, PathBuf)] {
+    static FOUND: std::sync::OnceLock<Vec<(&'static str, PathBuf)>> = std::sync::OnceLock::new();
+    FOUND
+        .get_or_init(|| editors_on(&ruca_workspace::diagnostics::search_path().unwrap_or_default()))
+}
+
 /// The entries every card, project row and file shares.
 pub(crate) fn location_menu(ui: &mut Ui, path: &Path) {
     if ui.button(REVEAL).clicked() {
         reveal(path);
         ui.close();
+    }
+    for (name, launcher) in editors() {
+        if ui.button(format!("Open in {name}")).clicked() {
+            let mut command = std::process::Command::new(launcher);
+            command.arg(path);
+            // Waited for off the UI thread so the launcher is reaped.
+            std::thread::spawn(move || drop(command.status()));
+            ui.close();
+        }
     }
     if ui.button("Copy path").clicked() {
         ui.ctx().copy_text(path.display().to_string());
@@ -124,7 +197,10 @@ pub(crate) struct Listing {
 
 /// The open pull request that offers `branch`. One from a fork's branch of the same name as
 /// its target, `main` into `main`, is not this checkout's.
-fn pull_for<'a>(pulls: &'a [PullRequest], branch: Option<&str>) -> Option<&'a PullRequest> {
+pub(crate) fn pull_for<'a>(
+    pulls: &'a [PullRequest],
+    branch: Option<&str>,
+) -> Option<&'a PullRequest> {
     let branch = branch?;
     pulls
         .iter()
@@ -327,7 +403,7 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> Response {
 impl Desktop {
     pub(crate) fn sidebar(&mut self, ctx: &egui::Context) {
         let p = theme::palette(ctx);
-        egui::SidePanel::left("project-navigation")
+        let panel = egui::SidePanel::left("project-navigation")
             .frame(controls::surface(p.worktree_sidebar))
             .default_width(self.saved.sidebar_width.unwrap_or(280.0))
             .width_range(220.0..=500.0)
@@ -344,6 +420,17 @@ impl Desktop {
                     .frame(Frame::NONE)
                     .show_inside(ui, |ui| self.sidebar_body(ui));
             });
+        // A folder dropped on the sidebar becomes a project. The pointer stands still
+        // during a drop from another app, so the last known place decides.
+        let here = ctx
+            .pointer_latest_pos()
+            .is_some_and(|pos| panel.response.rect.contains(pos));
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        for folder in dropped.iter().filter_map(|file| file.path.as_deref()) {
+            if here && folder.is_dir() {
+                self.add_project(folder);
+            }
+        }
     }
 
     fn sidebar_header(&mut self, ui: &mut Ui) {
@@ -824,16 +911,7 @@ impl Desktop {
             }
         }
         match request {
-            Some(Request::Details(workspace)) => {
-                let meta = self.metadata.get(&workspace.path);
-                self.error = None;
-                self.prompt = Some(Prompt::Details {
-                    name: meta.and_then(|m| m.name.clone()).unwrap_or_default(),
-                    status: meta.and_then(|m| m.status.clone()).unwrap_or_default(),
-                    comment: meta.map(|m| m.comment.clone()).unwrap_or_default(),
-                    workspace,
-                });
-            }
+            Some(Request::Details(workspace)) => self.open_details(workspace),
             Some(Request::Delete(path)) => {
                 if let Some(project) = &self.project {
                     match self.store.preview_removal(project, &path) {
@@ -853,9 +931,11 @@ impl Desktop {
                 self.error = None;
                 // A folder has no base branch, and reading one's settings is refused.
                 let base = self.store.repo_settings(&project.path).ok();
+                let formatter = self.store.formatter(&project.path).ok().flatten();
                 self.prompt = Some(Prompt::Project {
                     name: project.name.clone(),
                     base: base.and_then(|s| s.base_ref).unwrap_or_default(),
+                    formatter: formatter.map(FormatterFields::of).unwrap_or_default(),
                     project,
                 });
             }
@@ -896,7 +976,33 @@ impl Desktop {
         self.card_order = order;
     }
 
-    /// Opens the workspace before or after the open one, in the order the sidebar lists them.
+    /// `workspace.rename`: asks for the workspace's name, status and comment.
+    pub(crate) fn open_details(&mut self, workspace: Workspace) {
+        let meta = self.metadata.get(&workspace.path);
+        self.error = None;
+        self.prompt = Some(Prompt::Details {
+            name: meta.and_then(|m| m.name.clone()).unwrap_or_default(),
+            status: meta.and_then(|m| m.status.clone()).unwrap_or_default(),
+            comment: meta.map(|m| m.comment.clone()).unwrap_or_default(),
+            workspace,
+        });
+    }
+
+    /// `sidebar.projects.toggleCollapse`: folds every project, or unfolds them all when
+    /// none is open.
+    pub(crate) fn collapse_projects(&mut self) {
+        let all = self.projects.iter().map(|project| project.path.clone());
+        if self
+            .projects
+            .iter()
+            .all(|p| self.collapsed.contains(&p.path))
+        {
+            self.collapsed.clear();
+        } else {
+            self.collapsed.extend(all);
+        }
+    }
+
     /// Asks for a new worktree of the open project, which has to be a Git repository.
     pub(crate) fn open_worktree_form(&mut self) {
         // One worktree is created at a time.
@@ -946,6 +1052,7 @@ impl Desktop {
         }
     }
 
+    /// Opens the workspace before or after the open one, in the order the sidebar lists them.
     pub(crate) fn step_workspace(&mut self, forward: bool) {
         let count = self.card_order.len();
         let Some(at) = self
@@ -1175,6 +1282,7 @@ impl Desktop {
                         project,
                         name,
                         base,
+                        formatter,
                     } => {
                         ui.heading("Project settings");
                         ui.monospace(project.path.display().to_string());
@@ -1182,6 +1290,26 @@ impl Desktop {
                         if project.kind == ProjectKind::Git {
                             field(ui, "Base branch", base, "the repository's default branch");
                             quiet(ui, "New worktrees start from this branch.".into());
+                        }
+                        let hint = "the full path of a program that formats what it reads";
+                        field(ui, "Formatter", &mut formatter.program, hint);
+                        let hint = "such as --stdin-filepath ${relativeFile}";
+                        field(ui, "Formatter arguments", &mut formatter.arguments, hint);
+                        field(
+                            ui,
+                            "Files it formats",
+                            &mut formatter.include,
+                            "such as **/*.rs",
+                        );
+                        quiet(
+                            ui,
+                            "A file of these patterns is formatted when it is saved by hand."
+                                .into(),
+                        );
+                        if formatter.changed {
+                            let changed = "The program is not the one that was chosen. \
+                                           Saving chooses it as it is now.";
+                            ui.colored_label(p.status_warning, changed);
                         }
                         (Some("Save"), false)
                     }
@@ -1259,13 +1387,15 @@ impl Desktop {
                 project,
                 name,
                 base,
+                formatter,
             }) => {
-                let saved = self.save_project(&project, &name, base.trim());
+                let saved = self.save_project(&project, &name, base.trim(), &formatter);
                 saved.inspect_err(|_| {
                     self.prompt = Some(Prompt::Project {
                         project,
                         name,
                         base,
+                        formatter,
                     });
                 })
             }
@@ -1278,7 +1408,18 @@ impl Desktop {
         self.error = result.err().map(|e| e.to_string());
     }
 
-    fn save_project(&mut self, project: &Project, name: &str, base: &str) -> io::Result<()> {
+    fn save_project(
+        &mut self,
+        project: &Project,
+        name: &str,
+        base: &str,
+        formatter: &FormatterFields,
+    ) -> io::Result<()> {
+        // Checked before anything is written: a refused program changes nothing.
+        let formatter = formatter.chosen()?;
+        if self.store.formatter(&project.path)? != formatter {
+            self.store.set_formatter(&project.path, formatter)?;
+        }
         if name.trim() != project.name {
             self.store.rename_project(&project.path, name)?;
         }
@@ -1320,6 +1461,25 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_editors_with_a_launcher_on_the_path_are_offered() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir()?;
+        for tool in ["zed", "code", "vim"] {
+            let launcher = bin.path().join(tool);
+            std::fs::write(&launcher, "#!/bin/sh\n")?;
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755))?;
+        }
+        // In the order they are offered, each with the launcher found.
+        let found = editors_on(bin.path().as_os_str());
+        let names: Vec<_> = found.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["VS Code", "Zed"]);
+        assert_eq!(found[0].1, bin.path().join("code"));
+        assert!(editors_on(std::ffi::OsStr::new("")).is_empty());
+        Ok(())
+    }
 
     #[test]
     fn a_branch_finds_its_pull_request_but_not_a_forks_trunk() {

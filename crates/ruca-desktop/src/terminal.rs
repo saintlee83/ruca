@@ -16,6 +16,12 @@ pub struct Terminal {
     session: Attachment,
     /// The program the session was started with.
     pub title: String,
+    /// The name the user gave the pane, shown in place of the program's.
+    pub name: Option<String>,
+    /// The name while it is typed in the pane's bar.
+    pub naming: Option<String>,
+    /// The pane takes the whole tab; the others of its split wait behind it.
+    pub expanded: bool,
     /// Where the session runs: relative paths it prints resolve against this.
     cwd: std::path::PathBuf,
     /// The find bar's text while the bar is open.
@@ -58,6 +64,9 @@ impl Terminal {
             cwd: session.info()?.cwd,
             find: None,
             title: session.info()?.title,
+            name: None,
+            naming: None,
+            expanded: false,
             session: Attachment::new(session)?,
             argv: None,
             ended: false,
@@ -102,6 +111,19 @@ impl Terminal {
         }
     }
 
+    /// What the pane is called: the name it was given, or else its program.
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.title)
+    }
+
+    /// `terminal.clear`: drops the output kept in the pane; the program draws its screen again.
+    pub fn clear(&mut self) {
+        self.selection = None;
+        if let Err(err) = self.session.clear() {
+            self.error = Some(err.to_string());
+        }
+    }
+
     /// Types a command into the session and runs it.
     pub fn run(&mut self, command: &str) {
         match self.session.send(format!("{command}\r").as_bytes()) {
@@ -136,13 +158,31 @@ impl Terminal {
                 .is_some_and(|at| at.elapsed() < WORKING);
         let seen = self.shown_at.is_some_and(|at| at.elapsed() < WORKING);
         let finished = self.working && !working && !seen;
+        // Told once: the pane stays unseen until someone looks at it.
+        let news = finished && !self.unseen;
         self.working = working;
         self.unseen |= finished;
-        finished
+        news
     }
 
-    /// Paints the terminal and handles its input. Returns the link the user opened, if any.
-    pub fn show(&mut self, ui: &mut Ui) -> Option<Link> {
+    /// The text of the selection, when there is one.
+    pub fn selected_text(&self) -> Option<String> {
+        let (a, b) = self.selection?;
+        Some(self.session.with_screen(|s| {
+            let cols = s.size().1.get();
+            s.contents_between(a.0, a.1.min(cols - 1), b.0, (b.1 + 1).min(cols))
+        }))
+    }
+
+    /// `terminal.selectAll`: everything on the screen.
+    pub fn select_all(&mut self) {
+        let (rows, cols) = self.session.with_screen(|s| s.size());
+        self.selection = Some(((0, 0), (rows.get() - 1, cols.get() - 1)));
+    }
+
+    /// Paints the terminal and handles its input. Returns the link the user opened, if any,
+    /// and the response of the terminal's surface.
+    pub fn show(&mut self, ui: &mut Ui) -> (Option<Link>, egui::Response) {
         self.shown_at = Some(Instant::now());
         self.unseen = false;
         let running = match self.session.status() {
@@ -334,11 +374,7 @@ impl Terminal {
             for event in ui.input(|i| i.events.clone()) {
                 let bytes = match event {
                     Event::Copy if self.selection.is_some() => {
-                        let (a, b) = self.selection.unwrap();
-                        let text = self.session.with_screen(|s| {
-                            s.contents_between(a.0, a.1.min(cols - 1), b.0, (b.1 + 1).min(cols))
-                        });
-                        ui.ctx().copy_text(text);
+                        ui.ctx().copy_text(self.selected_text().unwrap_or_default());
                         continue;
                     }
                     Event::Copy if !cfg!(target_os = "macos") => vec![3],
@@ -374,7 +410,7 @@ impl Terminal {
                         pressed: true,
                         ..
                     } if modifiers.mac_cmd || (modifiers.ctrl && modifiers.shift) => {
-                        self.selection = Some(((0, 0), (rows - 1, cols - 1)));
+                        self.select_all();
                         continue;
                     }
                     Event::Key {
@@ -460,7 +496,7 @@ impl Terminal {
         if running {
             ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
-        opened
+        (opened, response)
     }
 }
 

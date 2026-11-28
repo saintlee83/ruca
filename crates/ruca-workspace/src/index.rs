@@ -36,6 +36,12 @@ pub enum GitInspect<'a> {
         skip: u32,
         path: Option<&'a Path>,
     },
+    /// The commits of every branch and tag as `git log --graph` draws them: the drawing, then
+    /// the commit, its date, the names that point at it, and its author and subject, with a
+    /// tab between each. A line that only joins lanes holds the drawing alone.
+    Graph {
+        limit: u16,
+    },
     CommitDiff {
         commit: &'a str,
         path: Option<&'a Path>,
@@ -53,6 +59,8 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
         "--no-pager",
         "-c",
         "color.ui=false",
+        "-c",
+        "core.quotePath=false",
     ]);
     let path = match view {
         GitInspect::Branches => {
@@ -67,6 +75,16 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
                 .arg(format!("--max-count={limit}"))
                 .arg(format!("--skip={skip}"));
             path
+        }
+        GitInspect::Graph { limit } => {
+            if !(1..=1000).contains(&limit) {
+                return Err(invalid("Choose a history limit of 1 to 1000 commits"));
+            }
+            cmd.args(["log", "--no-show-signature", "--graph", "--date-order"])
+                .arg("--format=%H%x09%aI%x09%D%x09%an %s")
+                .arg(format!("--max-count={limit}"))
+                .args(["--branches", "--remotes", "--tags", "HEAD"]);
+            None
         }
         GitInspect::CommitDiff { commit, path } => {
             let commit = pinned_commit(worktree, commit)?;

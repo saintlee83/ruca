@@ -109,8 +109,55 @@ fn check_state(check: &checks::Check) -> &'static str {
     check.conclusion.unwrap_or(check.status)
 }
 
+/// One row per check with its state. A click reports the check's page, which holds its log.
+pub(crate) fn check_rows(
+    ui: &mut egui::Ui,
+    report: &checks::Report,
+    fill: RowFill,
+) -> Option<String> {
+    let p = theme::palette(ui.ctx());
+    let mut ask = None;
+    ui.spacing_mut().item_spacing.y = 1.0;
+    for check in &report.checks {
+        let state = check_state(check);
+        let label = format!("{}, {state}", check.name);
+        let (rect, row) = controls::row(ui, 24.0, false, true, fill, &label);
+        let middle = rect.center().y;
+        let color = match state {
+            "success" => p.status_success,
+            "failure" | "timed_out" | "startup_failure" => p.destructive,
+            "queued" | "in_progress" | "pending" | "waiting" | "requested" => p.status_warning,
+            _ => p.muted_foreground,
+        };
+        ui.painter()
+            .circle_filled(pos2(rect.left() + 18.0, middle), 3.5, color);
+        let used = controls::text(
+            ui,
+            pos2(rect.left() + 30.0, middle),
+            rect.width() - 140.0,
+            &check.name,
+            theme::sans(12.5),
+            p.foreground,
+        );
+        controls::text(
+            ui,
+            pos2(rect.left() + 40.0 + used, middle),
+            100.0,
+            &state.replace('_', " "),
+            theme::sans(12.0),
+            p.muted_foreground,
+        );
+        if row.clicked()
+            && let Some(url) = &check.url
+        {
+            ask = Some(url.clone());
+        }
+    }
+    ask
+}
+
 /// "3 passed, 1 failed, 2 pending" for the counts that are not zero.
-fn summarize(summary: &checks::Summary) -> String {
+pub(crate) fn summarize(summary: &checks::Summary) -> String {
     // A check that waits for someone is counted as pending too.
     let pending = summary.pending.saturating_sub(summary.action_required);
     let counts = [
@@ -324,52 +371,7 @@ impl Pulls {
                         egui::ScrollArea::vertical()
                             .id_salt("checks")
                             .max_height(200.0)
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                for check in &report.checks {
-                                    let state = check_state(check);
-                                    let label = format!("{}, {state}", check.name);
-                                    let (rect, row) =
-                                        controls::row(ui, 24.0, false, true, fill, &label);
-                                    let middle = rect.center().y;
-                                    let color = match state {
-                                        "success" => p.status_success,
-                                        "failure" | "timed_out" | "startup_failure" => {
-                                            p.destructive
-                                        }
-                                        "queued" | "in_progress" | "pending" | "waiting"
-                                        | "requested" => p.status_warning,
-                                        _ => p.muted_foreground,
-                                    };
-                                    ui.painter().circle_filled(
-                                        pos2(rect.left() + 18.0, middle),
-                                        3.5,
-                                        color,
-                                    );
-                                    let used = controls::text(
-                                        ui,
-                                        pos2(rect.left() + 30.0, middle),
-                                        rect.width() - 140.0,
-                                        &check.name,
-                                        theme::sans(12.5),
-                                        p.foreground,
-                                    );
-                                    controls::text(
-                                        ui,
-                                        pos2(rect.left() + 40.0 + used, middle),
-                                        100.0,
-                                        &state.replace('_', " "),
-                                        theme::sans(12.0),
-                                        p.muted_foreground,
-                                    );
-                                    // A check's page holds its log.
-                                    if row.clicked()
-                                        && let Some(url) = &check.url
-                                    {
-                                        ask = Some(url.clone());
-                                    }
-                                }
-                            });
+                            .show(ui, |ui| ask = check_rows(ui, report, fill));
                     }
                 }
                 Err(error) => crate::review::notice(ui, &format!("Checks: {error}")),

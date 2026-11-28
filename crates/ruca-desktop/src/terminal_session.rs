@@ -8,6 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The lines a pane keeps above its screen, upstream's default.
+// shortcut: one size for every pane, make it a setting when someone needs another.
+const SCROLLBACK: usize = 5_000;
+
 pub(super) struct Attachment {
     pub session: Session,
     parser: Parser,
@@ -26,7 +30,7 @@ impl Attachment {
             parser: Parser::new(
                 NonZeroU16::new(24).unwrap(),
                 NonZeroU16::new(80).unwrap(),
-                500,
+                SCROLLBACK,
             ),
             position: 0,
             revision: u64::MAX,
@@ -98,6 +102,13 @@ impl Attachment {
     pub(super) fn scroll(&mut self, lines: isize) {
         let s = self.parser.screen_mut();
         s.set_scrollback(s.scrollback().saturating_add_signed(lines));
+    }
+    /// Drops the output kept here and has the program draw its screen again.
+    pub(super) fn clear(&mut self) -> io::Result<()> {
+        // The scrollback and the screen are erased and the cursor goes home; a form feed
+        // then asks a shell for its prompt and a full-screen program for its screen.
+        self.parser.process(b"\x1b[3J\x1b[2J\x1b[H");
+        self.send(b"\x0c")
     }
     pub(super) fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.input_at = Some(Instant::now());
