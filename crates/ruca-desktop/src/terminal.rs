@@ -165,8 +165,24 @@ impl Terminal {
         news
     }
 
-    /// Paints the terminal and handles its input. Returns the link the user opened, if any.
-    pub fn show(&mut self, ui: &mut Ui) -> Option<Link> {
+    /// The text of the selection, when there is one.
+    pub fn selected_text(&self) -> Option<String> {
+        let (a, b) = self.selection?;
+        Some(self.session.with_screen(|s| {
+            let cols = s.size().1.get();
+            s.contents_between(a.0, a.1.min(cols - 1), b.0, (b.1 + 1).min(cols))
+        }))
+    }
+
+    /// `terminal.selectAll`: everything on the screen.
+    pub fn select_all(&mut self) {
+        let (rows, cols) = self.session.with_screen(|s| s.size());
+        self.selection = Some(((0, 0), (rows.get() - 1, cols.get() - 1)));
+    }
+
+    /// Paints the terminal and handles its input. Returns the link the user opened, if any,
+    /// and the response of the terminal's surface.
+    pub fn show(&mut self, ui: &mut Ui) -> (Option<Link>, egui::Response) {
         self.shown_at = Some(Instant::now());
         self.unseen = false;
         let running = match self.session.status() {
@@ -358,11 +374,7 @@ impl Terminal {
             for event in ui.input(|i| i.events.clone()) {
                 let bytes = match event {
                     Event::Copy if self.selection.is_some() => {
-                        let (a, b) = self.selection.unwrap();
-                        let text = self.session.with_screen(|s| {
-                            s.contents_between(a.0, a.1.min(cols - 1), b.0, (b.1 + 1).min(cols))
-                        });
-                        ui.ctx().copy_text(text);
+                        ui.ctx().copy_text(self.selected_text().unwrap_or_default());
                         continue;
                     }
                     Event::Copy if !cfg!(target_os = "macos") => vec![3],
@@ -398,7 +410,7 @@ impl Terminal {
                         pressed: true,
                         ..
                     } if modifiers.mac_cmd || (modifiers.ctrl && modifiers.shift) => {
-                        self.selection = Some(((0, 0), (rows - 1, cols - 1)));
+                        self.select_all();
                         continue;
                     }
                     Event::Key {
@@ -484,7 +496,7 @@ impl Terminal {
         if running {
             ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
-        opened
+        (opened, response)
     }
 }
 

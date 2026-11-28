@@ -365,46 +365,84 @@ fn pane(
                 if bar.double_clicked() {
                     terminal.naming = Some(terminal.label().to_owned());
                 }
-                bar.context_menu(|ui| {
-                    if split {
-                        let expand = if terminal.expanded {
-                            "Restore panes"
-                        } else {
-                            "Expand pane"
-                        };
-                        if ui.button(expand).clicked() {
-                            terminal.expanded = !terminal.expanded;
-                            ui.close();
-                        }
-                        if ui.button("Equalize pane sizes").clicked() {
-                            action = Some(Action::Equalize);
-                            ui.close();
-                        }
-                        ui.separator();
-                    }
-                    if !terminal.ended && ui.button("Clear").clicked() {
-                        terminal.clear();
-                        ui.close();
-                    }
-                    if ui.button("Set title…").clicked() {
-                        terminal.naming = Some(terminal.label().to_owned());
-                        ui.close();
-                    }
-                    if terminal.name.is_some() && ui.button("Clear title").clicked() {
-                        terminal.name = None;
-                        ui.close();
-                    }
-                });
+                bar.context_menu(|ui| pane_menu(ui, terminal, split, &mut action));
             });
         });
     });
     if terminal.find.is_some() {
         find_bar(ui, terminal);
     }
-    if let Some(link) = terminal.show(ui) {
+    let (link, surface) = terminal.show(ui);
+    if let Some(link) = link {
         action = Some(Action::Open(link));
     }
+    // The terminal's own menu, as Orca has it: what the clipboard does here, then the pane.
+    surface.context_menu(|ui| {
+        let copied = terminal.selected_text();
+        if ui
+            .add_enabled(copied.is_some(), egui::Button::new("Copy"))
+            .clicked()
+        {
+            ui.ctx().copy_text(copied.unwrap_or_default());
+            ui.close();
+        }
+        if ui
+            .add_enabled(!terminal.ended, egui::Button::new("Paste"))
+            .clicked()
+        {
+            // The platform answers with a paste, which goes to the pane with the keyboard.
+            terminal.grab_focus();
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            ui.close();
+        }
+        if ui.button("Select all").clicked() {
+            terminal.select_all();
+            ui.close();
+        }
+        ui.separator();
+        for (label, down) in [("Split right", false), ("Split down", true)] {
+            if ui.button(label).clicked() {
+                action = Some(Action::Split { down });
+                ui.close();
+            }
+        }
+        pane_menu(ui, terminal, split, &mut action);
+    });
     action.map(|action| (terminal.id(), action))
+}
+
+/// What a pane's menu does to the pane: on its bar and, under the clipboard's entries, on
+/// the terminal itself.
+fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Option<Action>) {
+    if split {
+        let expand = if terminal.expanded {
+            "Restore panes"
+        } else {
+            "Expand pane"
+        };
+        if ui.button(expand).clicked() {
+            terminal.expanded = !terminal.expanded;
+            ui.close();
+        }
+        if ui.button("Equalize pane sizes").clicked() {
+            *action = Some(Action::Equalize);
+            ui.close();
+        }
+        ui.separator();
+    }
+    if !terminal.ended && ui.button("Clear").clicked() {
+        terminal.clear();
+        ui.close();
+    }
+    if ui.button("Set title…").clicked() {
+        terminal.naming = Some(terminal.label().to_owned());
+        ui.close();
+    }
+    if terminal.name.is_some() && ui.button("Clear title").clicked() {
+        terminal.name = None;
+        ui.close();
+    }
 }
 
 /// `terminal.search`: a line under the pane bar that steps through output holding the text.
