@@ -97,11 +97,38 @@ fn reveal(path: &Path) {
     std::thread::spawn(move || drop(command.status()));
 }
 
+/// The editors a location can be opened in, each by the name of its command-line launcher.
+const EDITORS: [(&str, &str); 3] = [("VS Code", "code"), ("Cursor", "cursor"), ("Zed", "zed")];
+
+/// The editors whose launcher is on `search`.
+fn editors_on(search: &std::ffi::OsStr) -> Vec<(&'static str, PathBuf)> {
+    let found = |(name, tool): &(&'static str, &str)| {
+        Some((*name, ruca_workspace::diagnostics::locate(tool, search)?))
+    };
+    EDITORS.iter().filter_map(found).collect()
+}
+
+/// The editors installed on this machine. Looked up once: a running app's PATH stays as it is.
+fn editors() -> &'static [(&'static str, PathBuf)] {
+    static FOUND: std::sync::OnceLock<Vec<(&'static str, PathBuf)>> = std::sync::OnceLock::new();
+    FOUND
+        .get_or_init(|| editors_on(&ruca_workspace::diagnostics::search_path().unwrap_or_default()))
+}
+
 /// The entries every card, project row and file shares.
 pub(crate) fn location_menu(ui: &mut Ui, path: &Path) {
     if ui.button(REVEAL).clicked() {
         reveal(path);
         ui.close();
+    }
+    for (name, launcher) in editors() {
+        if ui.button(format!("Open in {name}")).clicked() {
+            let mut command = std::process::Command::new(launcher);
+            command.arg(path);
+            // Waited for off the UI thread so the launcher is reaped.
+            std::thread::spawn(move || drop(command.status()));
+            ui.close();
+        }
     }
     if ui.button("Copy path").clicked() {
         ui.ctx().copy_text(path.display().to_string());
@@ -1341,6 +1368,25 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_editors_with_a_launcher_on_the_path_are_offered() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir()?;
+        for tool in ["zed", "code", "vim"] {
+            let launcher = bin.path().join(tool);
+            std::fs::write(&launcher, "#!/bin/sh\n")?;
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755))?;
+        }
+        // In the order they are offered, each with the launcher found.
+        let found = editors_on(bin.path().as_os_str());
+        let names: Vec<_> = found.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["VS Code", "Zed"]);
+        assert_eq!(found[0].1, bin.path().join("code"));
+        assert!(editors_on(std::ffi::OsStr::new("")).is_empty());
+        Ok(())
+    }
 
     #[test]
     fn a_branch_finds_its_pull_request_but_not_a_forks_trunk() {
