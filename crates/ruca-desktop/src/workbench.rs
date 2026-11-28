@@ -1280,10 +1280,12 @@ impl Desktop {
             || self.prompt.is_some()
             || self.palette.is_some()
             || self.quick_open.is_some()
+            // The keys pressed next are a command's new ones, not a command.
+            || self.rebinding.is_some()
         {
             return;
         }
-        let Some(command) = shortcuts::pressed(ctx) else {
+        let Some(command) = shortcuts::pressed(ctx, &self.settings.shortcuts) else {
             return;
         };
         let git = self.is_git();

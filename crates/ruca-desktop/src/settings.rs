@@ -2,6 +2,7 @@
 
 use crate::Desktop;
 use crate::controls;
+use crate::shortcuts::{self, Command};
 use crate::theme;
 use crate::updates::Updates;
 use eframe::egui::{self, Frame, RichText, Ui};
@@ -125,17 +126,33 @@ impl Desktop {
                             commands.push(String::new());
                         }
                         section(ui, "Keyboard shortcuts");
+                        ui.label(
+                            RichText::new("Click a command's keys, then press the new ones.")
+                                .size(12.5)
+                                .weak(),
+                        );
+                        self.rebind(ui);
                         egui::Grid::new("shortcuts")
                             .num_columns(2)
                             .spacing([32.0, 6.0])
                             .show(ui, |ui| {
-                                for (command, keys) in crate::shortcuts::listed() {
+                                for (command, keys) in shortcuts::listed(&self.settings.shortcuts) {
                                     ui.label(RichText::new(command.title()).size(13.5));
-                                    let mut keys = ui.ctx().format_shortcut(&keys);
-                                    if matches!(command, crate::shortcuts::Command::SelectTab(_)) {
-                                        keys += " to 9";
+                                    let keys = ui.ctx().format_shortcut(&keys);
+                                    if matches!(command, Command::SelectTab(_)) {
+                                        let keys = RichText::new(keys + " to 9");
+                                        ui.label(keys.monospace().weak());
+                                        ui.end_row();
+                                        continue;
                                     }
-                                    ui.label(RichText::new(keys).monospace().weak());
+                                    let waiting = self.rebinding == Some(command);
+                                    let keys = if waiting { "Press keys…".into() } else { keys };
+                                    let keys = ui
+                                        .button(RichText::new(keys).monospace())
+                                        .on_hover_text(format!("Keys for {}", command.title()));
+                                    if keys.clicked() {
+                                        self.rebinding = (!waiting).then_some(command);
+                                    }
                                     ui.end_row();
                                 }
                                 // Bound where they apply, so a terminal keeps the same keys.
@@ -171,6 +188,11 @@ impl Desktop {
                                     ui.end_row();
                                 }
                             });
+                        if !self.settings.shortcuts.is_empty()
+                            && ui.button("Reset shortcuts").clicked()
+                        {
+                            self.settings.shortcuts.clear();
+                        }
                         section(ui, "Activity");
                         // Read now and then: the page is redrawn far more often than this
                         // changes.
@@ -236,6 +258,47 @@ impl Desktop {
                     });
                 });
             });
+    }
+
+    /// Gives the command that waits for them the keys pressed this frame. Escape leaves it
+    /// as it was.
+    fn rebind(&mut self, ui: &mut Ui) {
+        let Some(command) = self.rebinding else {
+            return;
+        };
+        let pressed = ui.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => Some((*modifiers, *key)),
+                _ => None,
+            })
+        });
+        let Some((modifiers, key)) = pressed else {
+            return;
+        };
+        // Whatever is drawn after this does not take the keys for its own.
+        ui.input_mut(|input| input.consume_key(modifiers, key));
+        self.rebinding = None;
+        if key == egui::Key::Escape {
+            return;
+        }
+        let chords = &mut self.settings.shortcuts;
+        let chord = shortcuts::Chord::of(modifiers, key).map_err(str::to_owned);
+        let chord =
+            chord.and_then(
+                |chord| match shortcuts::taken(chords, modifiers, key, command) {
+                    Some(other) => Err(format!("Those keys are for \"{}\".", other.title())),
+                    None => Ok(chord),
+                },
+            );
+        match chord {
+            Ok(chord) => drop(chords.insert(shortcuts::name(command), chord)),
+            Err(e) => self.error = Some(e),
+        }
     }
 
     /// Which installed agents the menus offer, and which one a new worktree starts with.

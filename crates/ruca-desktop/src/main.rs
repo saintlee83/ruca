@@ -269,6 +269,8 @@ struct Desktop {
     usage: status_bar::Usage,
     /// The activity totals the settings page shows, and when they were read.
     stats: Option<(std::time::Instant, ruca_workspace::activity_stats::Summary)>,
+    /// The command whose new keys the settings page is waiting for.
+    rebinding: Option<shortcuts::Command>,
     /// The settings page's diagnostics: when they were read, for which workspace.
     diagnostics: Option<(std::time::Instant, Option<PathBuf>, Vec<settings::Check>)>,
     /// The workspaces in the order they were opened, and the one that is open among them.
@@ -364,6 +366,7 @@ impl Desktop {
             blame: Default::default(),
             usage: Default::default(),
             stats: None,
+            rebinding: None,
             diagnostics: None,
             visited: vec![],
             visited_at: 0,
@@ -1725,6 +1728,77 @@ mod tests {
         let saved = harness.state().store.agent_preferences()?;
         assert_eq!(saved.default_tui_agent, None);
         assert_eq!(saved.disabled_tui_agents.len(), 2);
+        assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_command_takes_the_keys_pressed_for_it_in_settings() -> io::Result<()> {
+        use egui::{Key, Modifiers};
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let workspace = harness.state().workspace.clone().unwrap();
+        let app = harness.state_mut();
+        app.benches
+            .get_mut(&workspace)
+            .unwrap()
+            .reveal(Tab::Settings);
+        harness.run_steps(3);
+        let shown = |harness: &egui_kittest::Harness<'_, Desktop>, modifiers, key| {
+            let keys = egui::KeyboardShortcut::new(modifiers, key);
+            harness.ctx.format_shortcut(&keys)
+        };
+        // The list is long: a row is brought into view before it is clicked.
+        let click = |harness: &mut egui_kittest::Harness<'_, Desktop>, label: &str| {
+            harness.get_by_label(label).scroll_to_me();
+            harness.run_steps(3);
+            harness.get_by_label(label).click();
+            harness.run_steps(2);
+        };
+        let (command, shift) = (Modifiers::COMMAND, Modifiers::SHIFT);
+        let sidebar = shown(&harness, command, Key::B);
+
+        // Keys another command has are refused, and that command does not run meanwhile.
+        click(&mut harness, &sidebar);
+        harness.get_by_label("Press keys…");
+        harness.key_press_modifiers(command, Key::L);
+        harness.run_steps(2);
+        let app = harness.state_mut();
+        assert!(app.right_sidebar_open);
+        assert!(app.settings.shortcuts.is_empty());
+        let refused = app.error.take();
+        assert_eq!(
+            refused.as_deref(),
+            Some("Those keys are for \"Toggle right sidebar\".")
+        );
+
+        // Escape leaves the keys as they were.
+        click(&mut harness, &sidebar);
+        harness.key_press(Key::Escape);
+        harness.run_steps(2);
+        assert_eq!(harness.state().rebinding, None);
+        assert!(harness.state().settings.shortcuts.is_empty());
+
+        click(&mut harness, &sidebar);
+        harness.key_press_modifiers(command | shift, Key::Y);
+        harness.run_steps(2);
+        let chosen = shown(&harness, command | shift, Key::Y);
+        harness.get_by_label(&chosen);
+        assert!(harness.query_by_label(&sidebar).is_none());
+        // The new keys do it from now on, the old ones no more, and the choice is saved.
+        assert!(harness.state().sidebar_open);
+        harness.key_press_modifiers(command, Key::B);
+        harness.run_steps(2);
+        assert!(harness.state().sidebar_open);
+        harness.key_press_modifiers(command | shift, Key::Y);
+        harness.run_steps(2);
+        assert!(!harness.state().sidebar_open);
+        let kept = harness.state().snapshot(&harness.ctx).settings.shortcuts;
+        assert_eq!(kept.keys().collect::<Vec<_>>(), ["ToggleSidebar"]);
+
+        click(&mut harness, "Reset shortcuts");
+        harness.get_by_label(&sidebar);
+        assert!(harness.state().settings.shortcuts.is_empty());
         assert_eq!(harness.state().error, None);
         Ok(())
     }
