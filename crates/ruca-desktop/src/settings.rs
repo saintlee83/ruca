@@ -249,8 +249,9 @@ impl Desktop {
         let mut default = None;
         let mut shown = None;
         let preferences = &self.agent_preferences;
+        let arguments = &mut self.settings.agent_arguments;
         egui::Grid::new("agents")
-            .num_columns(3)
+            .num_columns(4)
             .spacing([32.0, 6.0])
             .show(ui, |ui| {
                 for agent in &self.installed_agents {
@@ -270,6 +271,23 @@ impl Desktop {
                     let radio = egui::RadioButton::new(leads, "Default");
                     if ui.add_enabled(offered, radio).clicked() {
                         default = Some(if leads { "auto" } else { agent.id });
+                    }
+                    // What the agent is started with every time: a model, a permission mode.
+                    let mut extra = arguments.get(agent.id).cloned().unwrap_or_default();
+                    let field = egui::TextEdit::singleline(&mut extra)
+                        .font(egui::TextStyle::Monospace)
+                        .hint_text("arguments")
+                        .desired_width(240.0);
+                    let field = ui.add(field).on_hover_text(format!(
+                        "Arguments {} is started with, separated by spaces",
+                        agent.id
+                    ));
+                    if field.changed() {
+                        if extra.trim().is_empty() {
+                            arguments.remove(agent.id);
+                        } else {
+                            arguments.insert(agent.id.to_owned(), extra);
+                        }
                     }
                     ui.end_row();
                 }

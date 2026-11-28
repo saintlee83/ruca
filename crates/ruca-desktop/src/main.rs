@@ -179,6 +179,21 @@ fn offered(installed: &[Agent], preferences: &Preferences) -> Vec<Agent> {
     list
 }
 
+/// The agent's command with the arguments the user set for it, and then its prompt.
+// shortcut: the arguments are split at spaces, give them quoting when one needs a space.
+fn agent_argv(
+    agent: &Agent,
+    arguments: &std::collections::BTreeMap<String, String>,
+    prompt: Option<&str>,
+) -> io::Result<Vec<std::ffi::OsString>> {
+    let mut argv = agent.argv(prompt)?;
+    // After the agent's own arguments, before what carries the prompt.
+    let at = agent.command().len();
+    let extra = arguments.get(agent.id).map_or("", String::as_str);
+    argv.splice(at..at, extra.split_whitespace().map(Into::into));
+    Ok(argv)
+}
+
 struct Creation {
     project: Project,
     /// What the first terminal of the new worktree runs; empty is a shell.
@@ -1031,7 +1046,11 @@ impl Desktop {
                                     // dialog can still say why.
                                     let argv =
                                         match self.agents.iter().find(|a| Some(a.id) == *agent) {
-                                            Some(agent) => agent.argv(Some(prompt.as_str())),
+                                            Some(agent) => agent_argv(
+                                                agent,
+                                                &self.settings.agent_arguments,
+                                                Some(prompt.as_str()),
+                                            ),
                                             None => Ok(vec![]),
                                         };
                                     match argv {
@@ -1644,6 +1663,18 @@ mod tests {
         app.agents = offered(&app.installed_agents, &app.agent_preferences);
         let listed = |app: &Desktop| app.agents.iter().map(|a| a.id).collect::<Vec<_>>();
         assert_eq!(listed(app), ["claude", "codex"]);
+        // An agent starts with the arguments the settings give it, set before its prompt.
+        let extra = " --model  opus --dangerously-skip-permissions ";
+        let arguments = &mut app.settings.agent_arguments;
+        arguments.insert("claude".into(), extra.into());
+        let (claude, codex) = (&app.agents[0], &app.agents[1]);
+        let started = agent_argv(claude, arguments, Some("fix it"))?;
+        let own = claude.command().len();
+        assert_eq!(started[..own], claude.command());
+        let given = ["--model", "opus", "--dangerously-skip-permissions"];
+        assert_eq!(started[own..own + 3], given.map(std::ffi::OsString::from));
+        assert_eq!(started[own + 3..], claude.argv(Some("fix it"))?[own..]);
+        assert_eq!(agent_argv(codex, arguments, None)?, codex.command());
         let workspace = app.workspace.clone().unwrap();
         app.benches
             .get_mut(&workspace)

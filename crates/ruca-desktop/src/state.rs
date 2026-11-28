@@ -52,6 +52,9 @@ pub struct Settings {
     /// A terminal that goes quiet out of sight is announced while the window is in the
     /// background.
     pub notifications: bool,
+    /// Command-line arguments an agent is started with, by agent, such as a model or a
+    /// permission mode.
+    pub agent_arguments: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -65,6 +68,7 @@ impl Default for Settings {
             autosave: false,
             word_wrap: false,
             notifications: true,
+            agent_arguments: BTreeMap::new(),
         }
     }
 }

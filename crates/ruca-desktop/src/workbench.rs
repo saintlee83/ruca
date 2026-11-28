@@ -334,7 +334,7 @@ impl Desktop {
             }
             for agent in &self.agents {
                 if ui.button(agent.id).clicked() {
-                    launch = Some(agent.command());
+                    launch = crate::agent_argv(agent, &self.settings.agent_arguments, None).ok();
                 }
             }
         });
@@ -1449,7 +1449,7 @@ impl Desktop {
                     .on_hover_text(agent.executable.display().to_string())
                     .clicked()
                 {
-                    launch = Some(agent.command());
+                    launch = crate::agent_argv(agent, &self.settings.agent_arguments, None).ok();
                 }
             }
             if controls::ghost_button(ui, true, "Refresh programs").clicked() {
