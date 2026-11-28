@@ -8,6 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The lines a pane keeps above its screen, upstream's default.
+// shortcut: one size for every pane, make it a setting when someone needs another.
+const SCROLLBACK: usize = 5_000;
+
 pub(super) struct Attachment {
     pub session: Session,
     parser: Parser,
@@ -26,7 +30,7 @@ impl Attachment {
             parser: Parser::new(
                 NonZeroU16::new(24).unwrap(),
                 NonZeroU16::new(80).unwrap(),
-                500,
+                SCROLLBACK,
             ),
             position: 0,
             revision: u64::MAX,
