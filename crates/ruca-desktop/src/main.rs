@@ -3038,6 +3038,45 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_dropped_on_the_sidebar_becomes_a_project() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let extra = root.path().join("extra");
+        std::fs::create_dir(&extra)?;
+        std::fs::write(extra.join("readme"), "hi")?;
+        let drop =
+            |harness: &mut egui_kittest::Harness<'_, Desktop>, path: &Path, at: egui::Pos2| {
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerMoved(at));
+                harness.input_mut().dropped_files.push(egui::DroppedFile {
+                    path: Some(path.to_owned()),
+                    ..Default::default()
+                });
+                harness.run_steps(3);
+            };
+        // Over the workbench the drop is not the sidebar's; neither is a file anywhere.
+        drop(&mut harness, &extra, egui::pos2(700.0, 400.0));
+        drop(
+            &mut harness,
+            &extra.join("readme"),
+            egui::pos2(100.0, 400.0),
+        );
+        assert_eq!(harness.state().projects.len(), 1);
+        drop(&mut harness, &extra, egui::pos2(100.0, 400.0));
+        let names: Vec<_> = harness
+            .state()
+            .projects
+            .iter()
+            .map(|p| p.name.clone())
+            .collect();
+        assert!(names.contains(&"extra".to_owned()), "{names:?}");
+        assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
+    #[test]
     fn keys_fold_every_project_and_ask_for_the_workspace_s_name() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = pair(root.path())?;

@@ -357,7 +357,7 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> Response {
 impl Desktop {
     pub(crate) fn sidebar(&mut self, ctx: &egui::Context) {
         let p = theme::palette(ctx);
-        egui::SidePanel::left("project-navigation")
+        let panel = egui::SidePanel::left("project-navigation")
             .frame(controls::surface(p.worktree_sidebar))
             .default_width(self.saved.sidebar_width.unwrap_or(280.0))
             .width_range(220.0..=500.0)
@@ -374,6 +374,17 @@ impl Desktop {
                     .frame(Frame::NONE)
                     .show_inside(ui, |ui| self.sidebar_body(ui));
             });
+        // A folder dropped on the sidebar becomes a project. The pointer stands still
+        // during a drop from another app, so the last known place decides.
+        let here = ctx
+            .pointer_latest_pos()
+            .is_some_and(|pos| panel.response.rect.contains(pos));
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        for folder in dropped.iter().filter_map(|file| file.path.as_deref()) {
+            if here && folder.is_dir() {
+                self.add_project(folder);
+            }
+        }
     }
 
     fn sidebar_header(&mut self, ui: &mut Ui) {
