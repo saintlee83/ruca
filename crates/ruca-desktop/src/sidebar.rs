@@ -16,6 +16,7 @@ use ruca_workspace::github::PullRequest;
 use ruca_workspace::lineage::Removal;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::workspace_meta::Patch;
+use ruca_workspace::worktree_order::Target;
 use ruca_workspace::{Project, ProjectKind, Workspace};
 use std::collections::BTreeMap;
 use std::io;
@@ -219,6 +220,21 @@ fn matches(filter: &str, project: &Project, card: &Card) -> bool {
             .any(|text| text.to_lowercase().contains(&filter))
 }
 
+/// Where a card dragged from `from` lands among `rows`, the cards' rectangles from the top,
+/// with the pointer at height `y`: the place it takes once it is out of its own, and the
+/// height of the line that shows the place. None while it would stay where it is.
+fn landing(rows: &[Rect], from: usize, y: f32) -> Option<(usize, f32)> {
+    // The cards whose middle is above the pointer stay above the dragged one.
+    let above = rows.iter().filter(|row| row.center().y < y).count();
+    let line = match rows.get(above) {
+        Some(row) => row.top(),
+        None => rows.last()?.bottom(),
+    };
+    // Its own place and the one right below it are the same place.
+    let to = if above > from { above - 1 } else { above };
+    (to != from).then_some((to, line))
+}
+
 /// Pinned cards lead; the rest keep the listed order, or go by name when asked.
 fn arrange<T>(cards: &mut [(T, Card)], by_name: bool) {
     cards.sort_by(|(_, a), (_, b)| {
@@ -297,8 +313,9 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> Response {
     let height = 32.0
         + if card.detail.is_some() { 17.0 } else { 0.0 }
         + if card.note.is_some() { 17.0 } else { 0.0 };
+    // Dragging gives the open project's cards their order, so a card senses drags too.
     let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
     response.widget_info(|| {
         WidgetInfo::selected(WidgetType::SelectableLabel, true, card.current, card.title)
     });
@@ -693,6 +710,7 @@ impl Desktop {
         let mut open = None;
         let mut toggle = None;
         let mut order = Vec::new();
+        let mut moved = None;
         let mut open_workspace = None;
         let mut archive_change = None;
         let mut meta_change = None;
@@ -768,6 +786,15 @@ impl Desktop {
                 continue;
             }
 
+            // The open project's cards take the order they are dragged into. A list in the
+            // order of its names, or narrowed to some of its cards, has no places to give.
+            let movable = current
+                && git
+                && !self.settings.sort_by_name
+                && self.filter.trim().is_empty()
+                && self.ordering.is_none();
+            let mut rows = Vec::new();
+            let mut dragged = None;
             for (w, mut card) in cards {
                 let meta = metadata.get(&w.path);
                 order.push((project.clone(), w.path.clone()));
@@ -800,6 +827,12 @@ impl Desktop {
                         }
                     }
                 });
+                if movable {
+                    if card.dragged() || card.drag_stopped() {
+                        dragged = Some((rows.len(), card.drag_stopped()));
+                    }
+                    rows.push((w.path.clone(), card.rect));
+                }
                 // Reopening the current workspace would drop its open editor tabs.
                 if card.clicked() && !selected {
                     if current {
@@ -861,6 +894,21 @@ impl Desktop {
                         ui.close();
                     }
                 });
+            }
+            let rects: Vec<Rect> = rows.iter().map(|(_, rect)| *rect).collect();
+            if let Some((from, dropped)) = dragged
+                && let Some(pointer) = ui.ctx().pointer_latest_pos()
+                && let Some((to, line)) = landing(&rects, from, pointer.y)
+            {
+                if dropped {
+                    let mut paths: Vec<PathBuf> = rows.into_iter().map(|(path, _)| path).collect();
+                    let path = paths.remove(from);
+                    paths.insert(to, path);
+                    moved = Some(paths);
+                } else {
+                    ui.painter()
+                        .hline(rects[from].x_range(), line, (2.0, p.foreground));
+                }
             }
             if self
                 .creation
@@ -953,6 +1001,30 @@ impl Desktop {
                 Ok(entries) => self.metadata = entries,
                 Err(e) => self.error = Some(e.to_string()),
             }
+        }
+        if let Some(job) = &self.ordering
+            && let Some(result) = job.poll()
+        {
+            self.ordering = None;
+            self.error = result.err().map(|e| e.to_string());
+        }
+        if let Some(paths) = moved
+            && let Some(project) = self.project.clone()
+        {
+            // The cards move at once; the store, which reads Git for each, learns of it off
+            // the UI thread and lists them in this order from then on.
+            let place = |w: &Workspace| paths.iter().position(|path| path == &w.path);
+            self.workspaces
+                .sort_by_key(|w| place(w).unwrap_or(usize::MAX));
+            let store = self.store.clone();
+            self.ordering = Some(Job::start(ui.ctx(), move || {
+                let targets = paths
+                    .iter()
+                    .map(|path| Target::capture(&store, &project, path));
+                let targets = targets.collect::<io::Result<Vec<_>>>()?;
+                store.persist_worktree_order(&targets.iter().collect::<Vec<_>>())?;
+                Ok(())
+            }));
         }
         if let Some((target, archived)) = archive_change
             && let Some(project) = &self.project
@@ -1461,6 +1533,32 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dragged_card_lands_between_the_cards_around_the_pointer() {
+        let rows: Vec<Rect> = [0.0, 30.0, 60.0]
+            .into_iter()
+            .map(|top| Rect::from_min_size(pos2(0.0, top), vec2(200.0, 30.0)))
+            .collect();
+        // Over its own half, or the half of a neighbor that faces it, a card stays put.
+        for (from, y) in [
+            (0, 10.0),
+            (0, 20.0),
+            (0, 40.0),
+            (2, 50.0),
+            (2, 70.0),
+            (2, 99.0),
+        ] {
+            assert_eq!(landing(&rows, from, y), None, "{from} at {y}");
+        }
+        // Past a neighbor's middle it takes that place, and the line is drawn at the gap.
+        assert_eq!(landing(&rows, 0, 50.0), Some((1, 60.0)));
+        assert_eq!(landing(&rows, 0, 99.0), Some((2, 90.0)));
+        assert_eq!(landing(&rows, 2, 40.0), Some((1, 30.0)));
+        assert_eq!(landing(&rows, 1, -5.0), Some((0, 0.0)));
+        assert_eq!(landing(&rows, 1, 80.0), Some((2, 90.0)));
+        assert_eq!(landing(&[], 0, 10.0), None);
+    }
 
     #[cfg(unix)]
     #[test]

@@ -309,6 +309,8 @@ struct Desktop {
     /// The worktrees of every project, by project path, as last read in the background.
     listings: HashMap<PathBuf, sidebar::Listing>,
     listings_job: Option<job::Job<HashMap<PathBuf, sidebar::Listing>>>,
+    /// The store is taking in the order the open project's cards were dragged into.
+    ordering: Option<job::Job<()>>,
     listings_stale: bool,
     /// Projects folded in the sidebar.
     collapsed: std::collections::BTreeSet<PathBuf>,
@@ -394,6 +396,7 @@ impl Desktop {
             prompt: None,
             listings: HashMap::new(),
             listings_job: None,
+            ordering: None,
             listings_stale: true,
             collapsed,
             filter: String::new(),
@@ -1351,6 +1354,107 @@ mod tests {
         git(repo, &["switch", "-q", "-c", "side"])?;
         commit("side", "on side")?;
         git(repo, &["switch", "-q", "main"])?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_card_dragged_in_the_sidebar_keeps_its_place_in_the_store() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        branched(&repo)?;
+        // Worktrees Git already has: none is created here, so no session starts in one.
+        git(
+            &repo,
+            &["worktree", "add", "-q", "../feature-tree", "feature"],
+        )?;
+        git(&repo, &["worktree", "add", "-q", "../side-tree", "side"])?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        let branches = |workspaces: &[Workspace]| {
+            let branches = workspaces.iter().map(|w| w.branch.clone().unwrap());
+            branches.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            branches(&harness.state().workspaces),
+            ["main", "feature", "side"]
+        );
+
+        // The card is the leftmost thing that goes by the branch's name.
+        let card = |harness: &egui_kittest::Harness<'_, Desktop>, branch: &str| {
+            let named = harness.get_all_by_label(branch);
+            let card = named.min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+            card.unwrap().rect()
+        };
+        let drag = |harness: &mut egui_kittest::Harness<'_, Desktop>, from, to| {
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            for event in [
+                egui::Event::PointerMoved(from),
+                button(from, true),
+                egui::Event::PointerMoved(to),
+                button(to, false),
+            ] {
+                harness.input_mut().events.push(event);
+                harness.run_steps(2);
+            }
+            // The cards move at once; the store takes the order in off the UI thread.
+            for _ in 0..200 {
+                harness.run_steps(2);
+                if harness.state().ordering.is_none() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(harness.state().ordering.is_none());
+        };
+
+        // Up, to the top of the list.
+        let (from, to) = (card(&harness, "side"), card(&harness, "main"));
+        drag(
+            &mut harness,
+            from.center(),
+            to.center_top() + egui::vec2(0.0, 2.0),
+        );
+        let app = harness.state();
+        assert_eq!(app.error, None);
+        assert_eq!(branches(&app.workspaces), ["side", "main", "feature"]);
+        let project = app.project.clone().unwrap();
+        let listed = app.store.workspaces(&project, false)?;
+        assert_eq!(branches(&listed), ["side", "main", "feature"]);
+
+        // Down, past the last card.
+        let (from, to) = (card(&harness, "side"), card(&harness, "feature"));
+        drag(
+            &mut harness,
+            from.center(),
+            to.center_bottom() - egui::vec2(0.0, 2.0),
+        );
+        let app = harness.state();
+        assert_eq!(app.error, None);
+        assert_eq!(branches(&app.workspaces), ["main", "feature", "side"]);
+        let listed = app.store.workspaces(&project, false)?;
+        assert_eq!(branches(&listed), ["main", "feature", "side"]);
+
+        // A list in the order of its names has no places to give.
+        harness.state_mut().settings.sort_by_name = true;
+        harness.run_steps(2);
+        let (from, to) = (card(&harness, "side"), card(&harness, "feature"));
+        drag(
+            &mut harness,
+            from.center(),
+            to.center_top() + egui::vec2(0.0, 2.0),
+        );
+        let listed = harness.state().store.workspaces(&project, false)?;
+        assert_eq!(branches(&listed), ["main", "feature", "side"]);
         Ok(())
     }
 
