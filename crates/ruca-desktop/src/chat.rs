@@ -4,7 +4,7 @@ use crate::theme;
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText};
 use ruca_sessions::{
     Store, Uuid,
-    chat::{Conversation, Provider, Turn, bots::Bot},
+    chat::{Conversation, Provider, Turn, bots::Bot, queued::Queued},
 };
 use std::{
     io,
@@ -38,8 +38,13 @@ pub(super) struct Chat {
     bots: Vec<Bot>,
     list: Vec<Conversation>,
     turns: Vec<Turn>,
+    /// The prompts written while a turn ran, oldest first: each is sent when its turn comes.
+    queued: Vec<Queued>,
+    /// A queued prompt could not be sent, so the rest wait for the user.
+    stalled: bool,
     prompt: String,
-    pending: Option<Job<Uuid>>,
+    /// The conversation a turn was sent to, and whether the prompt was the composer's.
+    pending: Option<Job<(Uuid, bool)>>,
     updated: Option<Instant>,
     loaded: bool,
     before: Option<u64>,
@@ -57,6 +62,8 @@ impl Default for Chat {
             bots: vec![],
             list: vec![],
             turns: vec![],
+            queued: vec![],
+            stalled: false,
             prompt: String::new(),
             pending: None,
             updated: None,
@@ -85,11 +92,46 @@ impl Chat {
             self.current = self.list.first().map(|c| c.id);
             self.loaded = true;
         }
-        self.turns = match self.current {
-            Some(id) => chats.history(id, self.before, 25)?,
-            None => vec![],
+        (self.turns, self.queued) = match self.current {
+            Some(id) => (chats.history(id, self.before, 25)?, chats.queue_list(id)?),
+            None => (vec![], vec![]),
         };
         Ok(())
+    }
+
+    /// Keeps the composer's prompt for after the turn that is running.
+    fn enqueue(&mut self, sessions: &Store) -> io::Result<()> {
+        let chat = self
+            .current
+            .ok_or_else(|| io::Error::other("no conversation is open"))?;
+        let prompt = std::mem::take(&mut self.prompt);
+        match sessions
+            .chats()
+            .and_then(|c| c.queue_add(chat, prompt.clone()))
+        {
+            Ok(queued) => self.queued.push(queued),
+            Err(e) => {
+                // What was written is not lost to a prompt that could not be kept.
+                self.prompt = prompt;
+                return Err(e);
+            }
+        }
+        self.stalled = false;
+        Ok(())
+    }
+
+    /// Takes the prompt at `index` out of the queue.
+    fn unqueue(&mut self, sessions: &Store, index: usize) -> io::Result<()> {
+        let chat = self
+            .current
+            .ok_or_else(|| io::Error::other("no conversation is open"))?;
+        let queued = self.queued.remove(index);
+        self.stalled = false;
+        // The list is read again either way: a prompt already sent is no longer in it.
+        self.updated = None;
+        sessions
+            .chats()?
+            .queue_edit(chat, queued.id, queued.revision, None)
     }
     pub(super) fn show(&mut self, ui: &mut egui::Ui, sessions: &Store, cwd: &Path) {
         if let Some(job) = &self.pending
@@ -98,13 +140,19 @@ impl Chat {
             self.pending = None;
             self.updated = None;
             match result {
-                Ok(id) => {
+                Ok((id, typed)) => {
                     self.current = Some(id);
-                    self.prompt.clear();
+                    if typed {
+                        self.prompt.clear();
+                    }
                     self.error = None;
                     self.before = None;
                 }
-                Err(e) => self.error = Some(e.to_string()),
+                Err(e) => {
+                    // Whichever prompt failed, the queue waits rather than try it again.
+                    self.stalled = true;
+                    self.error = Some(e.to_string());
+                }
             }
         }
         if self
@@ -197,6 +245,7 @@ impl Chat {
             });
         });
         if previous != self.current {
+            self.stalled = false;
             self.before = None;
             self.updated = None;
             self.turns.clear();
@@ -205,8 +254,11 @@ impl Chat {
             return;
         }
 
-        let editable = self.pending.is_none() && !active && self.before.is_none();
+        // While a turn runs the composer stays open: what is written waits in the queue.
+        let queues = active && self.current.is_some();
+        let editable = self.pending.is_none() && (!active || queues) && self.before.is_none();
         let mut send = false;
+        let mut removed = None;
         // The composer stays at the bottom edge; the conversation scrolls above it.
         egui::TopBottomPanel::bottom("chat-composer")
             .frame(Frame::new().inner_margin(Margin {
@@ -220,6 +272,22 @@ impl Chat {
                 controls::column(ui, CONTENT_WIDTH, |ui| {
                     if let Some(e) = &self.error {
                         ui.colored_label(p.destructive, e);
+                    }
+                    for (index, queued) in self.queued.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if controls::ghost_button(ui, true, "Remove").clicked() {
+                                removed = Some(index);
+                            }
+                            let line = queued.prompt.split_whitespace().collect::<Vec<_>>();
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("Queued: {}", line.join(" ")))
+                                        .size(13.0)
+                                        .weak(),
+                                )
+                                .truncate(),
+                            );
+                        });
                     }
                     Frame::new()
                         .fill(p.wash(0.04))
@@ -245,7 +313,8 @@ impl Chat {
                                 egui::vec2(ui.available_width(), 28.0),
                                 Layout::right_to_left(Align::Center),
                                 |ui| {
-                                    send |= controls::primary_button(ui, ready, "Send")
+                                    let label = if queues { "Queue" } else { "Send" };
+                                    send |= controls::primary_button(ui, ready, label)
                                         .on_hover_text("Command+Enter")
                                         .clicked();
                                     if active
@@ -333,7 +402,29 @@ impl Chat {
                     });
             });
 
-        if send {
+        if let Some(index) = removed
+            && let Err(e) = self.unqueue(sessions, index)
+        {
+            self.error = Some(e.to_string());
+        }
+        if send && queues {
+            self.error = self.enqueue(sessions).err().map(|e| e.to_string());
+        } else if !active
+            && !send
+            && !self.stalled
+            && self.pending.is_none()
+            && self.before.is_none()
+            && let (Some(chat), Some(next)) = (self.current, self.queued.first())
+        {
+            // shortcut: the queue moves only while its chat is on screen, send from the store's side once chats run without a window.
+            let (id, revision) = (next.id, next.revision);
+            let sessions = sessions.clone();
+            self.pending = Some(Job::start(ui.ctx(), move || {
+                let worker = std::env::current_exe()?;
+                sessions.chats()?.queue_send(chat, id, revision, &worker)?;
+                Ok((chat, false))
+            }));
+        } else if send {
             let prompt = self.prompt.clone();
             let provider = self.provider;
             let bot = self.bot;
@@ -345,9 +436,8 @@ impl Chat {
                 if current.is_none()
                     && let Some(id) = bot
                 {
-                    return Ok(chats
-                        .run_task(id, &prompt, false, &std::env::current_exe()?)?
-                        .0);
+                    let work = chats.run_task(id, &prompt, false, &std::env::current_exe()?)?;
+                    return Ok((work.0, true));
                 }
                 if current.is_none() {
                     provider.executable()?;
@@ -357,7 +447,7 @@ impl Chat {
                     None => chats.create(&cwd, provider)?,
                 };
                 chats.send(id, &prompt, &std::env::current_exe()?)?;
-                Ok(id)
+                Ok((id, true))
             }));
         }
         ui.ctx().request_repaint_after(Duration::from_millis(700));
@@ -379,5 +469,48 @@ mod tests {
             [Provider::Codex, Provider::Gemini]
         );
         assert!(available(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_prompt_written_while_a_turn_runs_waits_in_the_queue_until_removed() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let sessions = Store::at(root.path())?;
+        let prompts = |chat: &Chat| {
+            let prompts = chat.queued.iter().map(|queued| queued.prompt.clone());
+            prompts.collect::<Vec<_>>()
+        };
+        let mut chat = Chat {
+            prompt: "first".into(),
+            ..Default::default()
+        };
+        // Without a conversation there is no queue: the prompt stays in the composer.
+        assert!(chat.enqueue(&sessions).is_err());
+        assert_eq!(chat.prompt, "first");
+
+        chat.current = Some(sessions.chats()?.create(root.path(), Provider::Codex)?);
+        chat.enqueue(&sessions)?;
+        assert_eq!(chat.prompt, "");
+        chat.prompt = "second".into();
+        chat.enqueue(&sessions)?;
+        // A prompt the store refuses is still the composer's.
+        chat.prompt = " ".into();
+        assert!(chat.enqueue(&sessions).is_err());
+        assert_eq!(chat.prompt, " ");
+
+        // The store keeps them in the order written, for a pane opened later too.
+        let mut later = Chat {
+            current: chat.current,
+            loaded: true,
+            ..Default::default()
+        };
+        later.load(&sessions, root.path())?;
+        assert_eq!(prompts(&later), ["first", "second"]);
+
+        // One taken out elsewhere is reported here rather than removed twice.
+        later.unqueue(&sessions, 0)?;
+        assert!(chat.unqueue(&sessions, 0).is_err());
+        chat.load(&sessions, root.path())?;
+        assert_eq!(prompts(&chat), ["second"]);
+        Ok(())
     }
 }
