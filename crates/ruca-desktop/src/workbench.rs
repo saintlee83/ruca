@@ -375,6 +375,13 @@ impl Desktop {
         let p = theme::palette(ctx);
         self.finish_session_start();
         self.shortcuts(ctx);
+        // An address opened from a link shows in the browser tab.
+        if self.browser.wants_front()
+            && let Some(workspace) = &self.workspace
+        {
+            let tabs = self.benches.entry(workspace.clone()).or_default();
+            tabs.reveal(Tab::Browser);
+        }
         self.settle_tabs();
         egui::TopBottomPanel::top("tab-strip")
             .frame(controls::surface(p.card))

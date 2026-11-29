@@ -1213,8 +1213,16 @@ impl Desktop {
 }
 
 impl eframe::App for Desktop {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.show(ctx);
+        #[cfg(target_os = "macos")]
+        {
+            let mut tabs = self.benches.values().flat_map(|tabs| &tabs.list);
+            let open = tabs.any(|tab| matches!(tab, Tab::Browser));
+            self.browser.embed(ctx, frame, open);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = frame;
     }
 }
 
@@ -3059,6 +3067,80 @@ mod tests {
         harness.state_mut().next = Some(Navigation::File("notes".into()));
         harness.run_steps(3);
         assert!(harness.query_by_label("Preview").is_none());
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_address_waits_in_the_browser_tab_and_its_page_steps_aside_for_a_menu() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let waiting = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            let wanted = harness.state().browser.page.wanted.as_ref();
+            wanted.map(|url| url.to_string())
+        };
+
+        // A link from elsewhere brings the tab to the front with its address in the field.
+        // No page is made here: the test has no window to put one in.
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        assert!(app.browser.open("file:///etc/passwd", &ctx).is_err());
+        app.browser.open("http://localhost:3000/a", &ctx)?;
+        harness.run_steps(3);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Browser)));
+        assert_eq!(
+            waiting(&harness).as_deref(),
+            Some("http://localhost:3000/a")
+        );
+
+        // An address typed without a scheme is an HTTP one.
+        let field = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            let mut fields = harness.get_all_by_role(egui::accesskit::Role::TextInput);
+            let field = fields.find(|f| f.value().is_some_and(|v| v.contains("localhost")));
+            field.expect("the address field").rect().center()
+        };
+        let at = field(&harness);
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(2);
+        }
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("127.0.0.1:8080/b".into()));
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert_eq!(
+            waiting(&harness).as_deref(),
+            Some("http://127.0.0.1:8080/b")
+        );
+
+        // The page is a native view over the tab's space: a menu that drops onto that space
+        // has to hide it, and the space is free again once the menu closes.
+        let place = harness
+            .state()
+            .browser
+            .page
+            .place
+            .expect("the page's space");
+        assert!(place.width() > 300.0 && place.height() > 300.0);
+        assert!(!browser::covered(&harness.ctx, place));
+        harness.get_by_label("New tab").click();
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Session history…").is_some());
+        assert!(browser::covered(&harness.ctx, place));
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Session history…").is_none());
+        assert!(!browser::covered(&harness.ctx, place));
         Ok(())
     }
 
