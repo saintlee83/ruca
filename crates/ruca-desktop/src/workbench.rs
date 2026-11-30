@@ -2449,7 +2449,16 @@ impl Desktop {
                     self.next = Some(Navigation::File(file));
                 }
             }
-            Some(Tab::Browser) => self.browser.show(ui),
+            Some(Tab::Browser) => {
+                self.browser.engine = self.settings.search_engine.clone();
+                // shortcut: the ports as the Ports panel last read them, scan here too if the page should list them unasked.
+                self.browser.servers = self.ports.live(&path).iter().map(|l| l.port).collect();
+                self.browser.show(ui);
+                if std::mem::take(&mut self.browser.wants_settings) {
+                    self.page = crate::Page::Settings;
+                    self.settings_pane = crate::settings::Pane::General;
+                }
+            }
             Some(Tab::Conflicts) => {
                 let review = self
                     .conflict_reviews

@@ -30,15 +30,61 @@ fn address(input: &str) -> io::Result<Url> {
     Ok(parsed)
 }
 
-/// The address a user typed: one without a scheme, such as `localhost:3000`, is an HTTP one.
-fn typed(input: &str) -> io::Result<Url> {
+/// What a user typed, read as Orca's address bar does: an address, with HTTP for a local
+/// one such as `localhost:3000` and HTTPS for a domain such as `example.org`, or else words
+/// searched with `engine`. Another scheme, such as `javascript:`, is refused.
+fn typed(input: &str, engine: &str) -> io::Result<Url> {
     let input = input.trim();
-    if input.contains("://") {
-        address(input)
-    } else {
-        address(&format!("http://{input}"))
+    let host = input.split(['/', '?', '#']).next().unwrap_or_default();
+    let (name, port) = match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+            (name, true)
+        }
+        _ => (host, false),
+    };
+    let scheme = !port && host.contains(':') && !host.starts_with('[');
+    if input.is_empty() || input.contains("://") || scheme {
+        return address(input);
     }
+    let spaced = input.contains(char::is_whitespace);
+    let local = matches!(name, "localhost" | "0.0.0.0")
+        || name.starts_with('[')
+        || name.ends_with(".localhost")
+        || name.ends_with(".local")
+        || name.parse::<std::net::Ipv4Addr>().is_ok();
+    let dotted = name.contains('.')
+        && name
+            .rsplit('.')
+            .next()
+            .is_some_and(|tld| tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()));
+    // `intranet/docs`: a single name with a path still navigates.
+    let named = !name.is_empty()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && (input.len() > host.len() || port);
+    if !spaced && (local || named) {
+        return address(&format!("http://{input}"));
+    }
+    if !spaced && dotted {
+        return address(&format!("https://{input}"));
+    }
+    let base = match engine {
+        "duckduckgo" => "https://duckduckgo.com/",
+        "bing" => "https://www.bing.com/search",
+        "kagi" => "https://kagi.com/search",
+        _ => "https://www.google.com/search",
+    };
+    let mut url = Url::parse(base).map_err(io::Error::other)?;
+    url.query_pairs_mut().append_pair("q", input);
+    Ok(url)
 }
+
+/// Orca's search engines, by the key the settings keep, with their names.
+pub(crate) const ENGINES: [(&str, &str); 4] = [
+    ("google", "Google"),
+    ("duckduckgo", "DuckDuckGo"),
+    ("bing", "Bing"),
+    ("kagi", "Kagi"),
+];
 
 /// A private page that stays on web addresses and saves nothing to disk.
 fn private<'a>(url: &Url) -> WebViewBuilder<'a> {
@@ -56,14 +102,23 @@ fn private<'a>(url: &Url) -> WebViewBuilder<'a> {
 #[derive(Default)]
 pub(crate) struct Page {
     view: Option<wry::WebView>,
-    /// What the page reports: the address it is at, or with `true` one that asked for a window.
-    told: Option<mpsc::Receiver<(bool, String)>>,
+    /// What the page reports.
+    told: Option<mpsc::Receiver<Told>>,
     /// The address to load once the page has a place in the window.
     pub(crate) wanted: Option<Url>,
     /// Where the tab drew the page's space in this frame.
     pub(crate) place: Option<egui::Rect>,
     /// Where the page was last put; none while it is hidden.
     shown: Option<egui::Rect>,
+}
+
+/// What the page reports: a link that asked for a window, or an address starting or done
+/// loading.
+#[cfg(target_os = "macos")]
+enum Told {
+    Window(String),
+    Started(String),
+    Finished(String),
 }
 
 /// Whether a menu, a dialog or a floating window lies over `place`. The page is a native view
@@ -113,12 +168,15 @@ impl Page {
                     let view = private(&url)
                         .with_bounds(bounds(rect))
                         .with_new_window_req_handler(move |url, _| {
-                            let _ = at.send((true, url));
+                            let _ = at.send(Told::Window(url));
                             wakes.request_repaint();
                             NewWindowResponse::Deny
                         })
-                        .with_on_page_load_handler(move |_, url| {
-                            let _ = loaded.send((false, url));
+                        .with_on_page_load_handler(move |event, url| {
+                            let _ = loaded.send(match event {
+                                wry::PageLoadEvent::Started => Told::Started(url),
+                                wry::PageLoadEvent::Finished => Told::Finished(url),
+                            });
                             woken.request_repaint();
                         })
                         .build_as_child(window)?;
@@ -155,6 +213,15 @@ pub struct Browser {
     windows: Vec<mpsc::Receiver<io::Result<()>>>,
     /// An address opened from elsewhere waits in the tab, which has to come to the front.
     reveal: bool,
+    /// Orca's Default search engine, for words typed in the address bar.
+    pub(crate) engine: String,
+    /// The ports the workspace serves, for the New Tab page.
+    pub(crate) servers: Vec<u16>,
+    /// Browser Settings… was chosen from the menu.
+    pub(crate) wants_settings: bool,
+    /// The page is loading; each site's zoom, by host.
+    loading: bool,
+    zooms: std::collections::HashMap<String, f64>,
     #[cfg(target_os = "macos")]
     pub(crate) page: Page,
 }
@@ -204,6 +271,21 @@ impl Browser {
         self.launch(url, ctx.clone())
     }
 
+    /// The address the tab is at, as kept for the next launch.
+    pub fn address(&self) -> Option<&str> {
+        (!self.url.trim().is_empty()).then_some(self.url.as_str())
+    }
+
+    /// Brings back the address of the last launch, loaded when the tab shows.
+    pub fn restore(&mut self, url: &str) {
+        let Ok(url) = address(url) else { return };
+        self.url = url.to_string();
+        #[cfg(target_os = "macos")]
+        {
+            self.page.wanted = Some(url);
+        }
+    }
+
     /// Whether the tab was asked to the front since the last call.
     pub fn wants_front(&mut self) -> bool {
         std::mem::take(&mut self.reveal)
@@ -251,45 +333,164 @@ impl Browser {
         let (mut go, mut window, mut editing) = (false, false, false);
         let mut failed = None;
         let p = crate::theme::palette(ui.ctx());
+        use crate::icons::Icon;
+        let host = Url::parse(&self.url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned));
+        let zoom = host
+            .as_ref()
+            .and_then(|h| self.zooms.get(h))
+            .copied()
+            .unwrap_or(1.0);
+        let mut zoomed = None;
         controls::toolbar(ui, p.card, |ui| {
-            for (label, script) in [("Back", "history.back()"), ("Forward", "history.forward()")] {
-                if controls::ghost_button(ui, view.is_some(), label).clicked()
-                    && let Some(view) = view
-                {
+            // Orca's arrows, and Reload that turns Stop while the page loads.
+            for (icon, label, script) in [
+                (Icon::ArrowLeft, "Back", "history.back()"),
+                (Icon::ArrowRight, "Forward", "history.forward()"),
+            ] {
+                let pressed = ui
+                    .add_enabled_ui(view.is_some(), |ui| {
+                        controls::small_icon_button(ui, icon, label)
+                    })
+                    .inner
+                    .clicked();
+                if pressed && let Some(view) = view {
                     failed = view.evaluate_script(script).err();
                 }
             }
-            if controls::small_icon_button(ui, crate::icons::Icon::Refresh, "Reload").clicked()
+            let (icon, label) = if self.loading {
+                (Icon::Close, "Stop")
+            } else {
+                (Icon::Refresh, "Reload")
+            };
+            if controls::small_icon_button(ui, icon, label).clicked()
                 && let Some(view) = view
             {
-                failed = view.reload().err();
+                failed = if self.loading {
+                    self.loading = false;
+                    view.evaluate_script("window.stop()").err()
+                } else {
+                    view.reload().err()
+                };
             }
             // A narrow tab keeps its width for the address.
             let roomy = ui.available_width() >= 320.0;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                window = roomy && controls::ghost_button(ui, true, "Open in a window").clicked();
+                // Orca's Browser menu.
+                let menu = controls::small_icon_button(ui, Icon::Ellipsis, "Browser menu");
+                egui::Popup::menu(&menu)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        if ui
+                            .add_enabled(view.is_some(), egui::Button::new("Hard Reload"))
+                            .clicked()
+                            && let Some(view) = view
+                        {
+                            failed = view.evaluate_script("location.reload()").err();
+                            ui.close();
+                        }
+                        ui.separator();
+                        for (label, to) in [
+                            ("Zoom in", zoom + 0.1),
+                            ("Zoom out", zoom - 0.1),
+                            ("Reset zoom", 1.0),
+                        ] {
+                            if ui
+                                .add_enabled(view.is_some(), egui::Button::new(label))
+                                .clicked()
+                            {
+                                zoomed = Some(to.clamp(0.3, 3.0));
+                            }
+                        }
+                        ui.separator();
+                        if ui
+                            .add_enabled(roomy, egui::Button::new("Open in a window"))
+                            .clicked()
+                        {
+                            window = true;
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(
+                                !self.url.trim().is_empty(),
+                                egui::Button::new("Open Page In Default Browser"),
+                            )
+                            .clicked()
+                        {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(self.url.clone()));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Browser Settings…").clicked() {
+                            self.wants_settings = true;
+                            ui.close();
+                        }
+                    });
+                // Orca's zoom chip: the site's zoom, reset on a click.
+                if (zoom - 1.0).abs() > 0.01
+                    && controls::ghost_button(ui, true, &format!("{:.0}%", zoom * 100.0))
+                        .on_hover_text("Reset zoom")
+                        .clicked()
+                {
+                    zoomed = Some(1.0);
+                }
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut self.url)
-                        .hint_text("localhost:3000")
+                        .hint_text("Search or enter address")
                         .desired_width(f32::INFINITY),
                 );
                 go = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 editing = field.has_focus();
             });
         });
-        for (asked, url) in self.page.told.iter().flat_map(|told| told.try_iter()) {
-            if asked {
+        if let (Some(to), Some(host)) = (zoomed, &host) {
+            self.zooms.insert(host.clone(), to);
+            if let Some(view) = &self.page.view {
+                failed = view.zoom(to).err();
+            }
+        }
+        let told: Vec<Told> = self
+            .page
+            .told
+            .iter()
+            .flat_map(|told| told.try_iter())
+            .collect();
+        for told in told {
+            match told {
                 // A link that asks for a window of its own opens here instead.
-                self.page.wanted = address(&url).ok().or(self.page.wanted.take());
-            } else if !editing {
-                self.url = url;
+                Told::Window(url) => {
+                    self.page.wanted = address(&url).ok().or(self.page.wanted.take());
+                }
+                Told::Started(url) => {
+                    self.loading = true;
+                    if !editing {
+                        self.url = url;
+                    }
+                }
+                Told::Finished(url) => {
+                    self.loading = false;
+                    // Each site keeps the zoom it was given.
+                    let site = Url::parse(&url)
+                        .ok()
+                        .and_then(|u| u.host_str().map(str::to_owned));
+                    let kept = site
+                        .and_then(|h| self.zooms.get(&h).copied())
+                        .unwrap_or(1.0);
+                    if let Some(view) = &self.page.view {
+                        failed = view.zoom(kept).err();
+                    }
+                    if !editing {
+                        self.url = url;
+                    }
+                }
             }
         }
         if let Some(e) = failed {
             self.error = Some(e.to_string());
         }
         if go || window {
-            self.error = match typed(&self.url) {
+            self.error = match typed(&self.url, &self.engine) {
                 Ok(url) if window => self.launch(url, ui.ctx().clone()).err(),
                 Ok(url) => {
                     self.page.wanted = Some(url);
@@ -302,9 +503,39 @@ impl Browser {
         if let Some(err) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, err);
         }
-        self.page.place = Some(ui.available_rect_before_wrap());
+        // Orca's load progress: a line running along the page's top edge.
+        let place = ui.available_rect_before_wrap();
+        if self.loading {
+            let run = (ui.input(|i| i.time) * 0.8).fract() as f32;
+            let line = egui::Rect::from_min_size(
+                egui::pos2(place.left() + place.width() * run * 0.7, place.top()),
+                egui::vec2(place.width() * 0.3, 2.0),
+            );
+            ui.painter().rect_filled(line, 0, p.link);
+            ui.ctx().request_repaint();
+        }
+        self.page.place = Some(place);
         if self.page.view.is_none() && self.page.wanted.is_none() {
-            controls::empty_state(ui, "Enter a web address to open its page here.");
+            // Orca's New Tab page, with what the workspace serves.
+            ui.vertical_centered(|ui| {
+                ui.add_space(48.0);
+                ui.heading("New Tab");
+                ui.label(
+                    egui::RichText::new("Search or enter a web address to open its page here.")
+                        .weak(),
+                );
+                if !self.servers.is_empty() {
+                    ui.add_space(16.0);
+                    ui.label(egui::RichText::new("Dev servers").size(12.0).weak());
+                    for port in &self.servers {
+                        let at = format!("localhost:{port}");
+                        if ui.link(&at).clicked() {
+                            self.url = format!("http://{at}");
+                            self.page.wanted = address(&self.url).ok();
+                        }
+                    }
+                }
+            });
         }
     }
 
@@ -334,7 +565,7 @@ impl Browser {
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let open = crate::controls::primary_button(ui, true, "Open browser window").clicked();
             if enter || open {
-                self.error = typed(&self.url)
+                self.error = typed(&self.url, &self.engine)
                     .and_then(|url| self.launch(url, ui.ctx().clone()))
                     .err()
                     .map(|e| e.to_string());
@@ -402,17 +633,22 @@ mod tests {
             "orca://pair",
         ] {
             assert!(address(url).is_err());
-            assert!(typed(url).is_err());
+            assert!(typed(url, "google").is_err());
         }
         // A typed address may leave the scheme out; one that names another scheme may not.
+        let at = |input: &str| typed(input, "duckduckgo").unwrap().to_string();
+        assert_eq!(at(" localhost:3000/a "), "http://localhost:3000/a");
+        assert_eq!(at("127.0.0.1:8080"), "http://127.0.0.1:8080/");
+        assert_eq!(at("intranet/docs"), "http://intranet/docs");
+        assert_eq!(at("example.org"), "https://example.org/");
+        assert_eq!(at("https://example.org"), "https://example.org/");
+        // Words are searched with the engine chosen.
+        assert_eq!(at("react hooks"), "https://duckduckgo.com/?q=react+hooks");
+        assert_eq!(at("rust"), "https://duckduckgo.com/?q=rust");
         assert_eq!(
-            typed(" localhost:3000/a ").unwrap().as_str(),
-            "http://localhost:3000/a"
+            typed("a & b", "google").unwrap().as_str(),
+            "https://www.google.com/search?q=a+%26+b"
         );
-        assert_eq!(
-            typed("https://example.org").unwrap().as_str(),
-            "https://example.org/"
-        );
-        assert!(typed("").is_err());
+        assert!(typed("", "google").is_err());
     }
 }

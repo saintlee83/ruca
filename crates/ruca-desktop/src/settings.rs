@@ -1021,6 +1021,26 @@ impl Desktop {
         }
         match self.settings_pane {
             Pane::General => {
+                // Orca's Browser settings: the engine for words typed in the address bar.
+                section(ui, "Browser");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Default search engine").size(14.0));
+                    let current: &'static str = crate::browser::ENGINES
+                        .iter()
+                        .find(|(e, _)| *e == self.settings.search_engine)
+                        .map_or("google", |(e, _)| e);
+                    if let Some(engine) = controls::segmented(ui, current, &crate::browser::ENGINES)
+                    {
+                        self.settings.search_engine = engine.to_owned();
+                    }
+                });
+                ui.label(
+                    RichText::new(
+                        "Search engine used when typing non-URL text in the address bar.",
+                    )
+                    .size(12.5)
+                    .weak(),
+                );
                 section(ui, "Workspaces");
                 // Orca's Workspace folder, a page of its own.
                 let place = match self.settings.workspace_directory.trim() {

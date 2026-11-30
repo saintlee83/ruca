@@ -822,6 +822,7 @@ struct Desktop {
 impl Desktop {
     fn new(store: Store) -> io::Result<Self> {
         let saved = state::Saved::load(store.profile_dir());
+        let browser_url = saved.browser_url.clone();
         // The review notes written before the window closed come back with it.
         let notes = saved
             .review_notes
@@ -893,7 +894,14 @@ impl Desktop {
             pictures: HashMap::new(),
             markdown: Default::default(),
             remote: remote::Remote::default(),
-            browser: browser::Browser::default(),
+            browser: {
+                // The address of the last launch comes back with the tab.
+                let mut browser = browser::Browser::default();
+                if let Some(url) = &browser_url {
+                    browser.restore(url);
+                }
+                browser
+            },
             updates: Default::default(),
             next: None,
             chat_panes: HashMap::new(),
@@ -1453,6 +1461,7 @@ impl Desktop {
         state::Saved {
             sidebar_hidden: !self.sidebar_open,
             right_sidebar_hidden: !self.right_sidebar_open,
+            browser_url: self.browser.address().map(str::to_owned),
             source_control: self.activity == right_sidebar::Activity::SourceControl,
             sidebar_width: width("project-navigation").or(self.saved.sidebar_width),
             right_sidebar_width: width("right-sidebar").or(self.saved.right_sidebar_width),

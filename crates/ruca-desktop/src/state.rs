@@ -14,6 +14,9 @@ const FILE: &str = "desktop.json";
 pub struct Saved {
     pub sidebar_hidden: bool,
     pub right_sidebar_hidden: bool,
+    /// The browser tab's address, brought back on the next launch.
+    #[serde(default)]
+    pub browser_url: Option<String>,
     /// The right sidebar shows source control instead of the explorer.
     pub source_control: bool,
     pub sidebar_width: Option<f32>,
@@ -114,6 +117,8 @@ pub struct Settings {
     /// Orca's onboarding was finished or put off; its Getting started row was hidden.
     pub onboarded: bool,
     pub checklist_hidden: bool,
+    /// Orca's Default search engine for the browser's address bar.
+    pub search_engine: String,
     /// Orca's action recipes: a command template per Source Control AI action, by its key,
     /// with `{basePrompt}` where Orca's prompt goes.
     pub action_recipes: BTreeMap<String, String>,
@@ -366,6 +371,7 @@ impl Default for Settings {
             status_hidden: Vec::new(),
             onboarded: false,
             checklist_hidden: false,
+            search_engine: "google".to_owned(),
             terminal_first: false,
             activity_order: vec![],
             activity_hidden: vec![],
@@ -524,6 +530,7 @@ mod tests {
         let pane = Uuid::new_v4();
         let saved = Saved {
             right_sidebar_hidden: true,
+            browser_url: None,
             sidebar_width: Some(312.0),
             workspaces: BTreeMap::from([(
                 "/w".to_owned(),
