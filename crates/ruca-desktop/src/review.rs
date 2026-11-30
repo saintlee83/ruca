@@ -219,7 +219,7 @@ fn write_message(worktree: &Path, agent: &CommitAgent) -> io::Result<String> {
     Ok(message)
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Entry {
     code: char,
     path: String,
@@ -435,6 +435,8 @@ pub struct Review {
     /// Fix with AI asks an agent about.
     attempt: Option<Attempt>,
     failed: Option<(Attempt, String)>,
+    /// Orca's folded sections, by title.
+    folded: std::collections::HashSet<&'static str>,
     /// The repository change in flight.
     op: Option<(Job<String>, After)>,
     /// How the last change ended.
@@ -511,6 +513,7 @@ impl Default for Review {
             drafting: None,
             attempt: None,
             failed: None,
+            folded: Default::default(),
         }
     }
 }
@@ -868,6 +871,7 @@ impl Review {
         };
         let mut activation = None;
         let mut open_pulls = false;
+        let mut retry = false;
         let mut open_view = None;
         egui::ScrollArea::vertical()
             .id_salt("source-control")
@@ -880,16 +884,27 @@ impl Review {
                         let status = match (&self.status.result, &self.parsed) {
                             (Some(Ok(data)), Some((_, status))) => {
                                 if data.truncated {
+                                    // Orca's banner for a status too long to read whole.
+                                    let shown = status.staged.len() + status.unstaged.len();
                                     ui.label(
-                                        egui::RichText::new("Showing the first 256 KiB.")
-                                            .size(12.0)
-                                            .weak(),
+                                        egui::RichText::new(format!(
+                                            "Too many changes detected. Only the first {shown} changes are shown."
+                                        ))
+                                        .size(12.0)
+                                        .weak(),
                                     );
+                                    if ui.add_enabled(!working, egui::Button::new("Stage All")).clicked() {
+                                        request = Some(Op::StageAll);
+                                    }
                                 }
                                 status
                             }
                             (Some(Err(error)), _) => {
-                                ui.colored_label(p.destructive, error.to_string());
+                                ui.colored_label(p.destructive, "Could not refresh Source Control. Try again.");
+                                ui.label(egui::RichText::new(error.to_string()).size(12.0).weak());
+                                if ui.button("Retry").clicked() {
+                                    retry = true;
+                                }
                                 return;
                             }
                             _ => {
@@ -1033,28 +1048,56 @@ impl Review {
                         open_pulls = response.clicked();
 
                         if status.staged.is_empty() && status.unstaged.is_empty() {
-                            controls::empty_state(ui, "No changes.");
+                            controls::empty_state(ui, "No uncommitted changes.");
                             return;
                         }
-                        let mut groups = [
-                            ("Staged changes", ChangeView::Staged, &status.staged),
-                            ("Changes", ChangeView::Unstaged, &status.unstaged),
+                        // Orca's Conflicts lead; the files in them leave the other sections.
+                        let conflicted: Vec<Entry> = status
+                            .staged
+                            .iter()
+                            .chain(&status.unstaged)
+                            .filter(|e| e.conflict.is_some())
+                            .cloned()
+                            .collect();
+                        let rest = |list: &[Entry]| -> Vec<Entry> {
+                            list.iter().filter(|e| e.conflict.is_none()).cloned().collect()
+                        };
+                        let (staged_rest, unstaged_rest) = (rest(&status.staged), rest(&status.unstaged));
+                        let mut groups = vec![
+                            ("Staged changes", ChangeView::Staged, &staged_rest),
+                            ("Changes", ChangeView::Unstaged, &unstaged_rest),
                         ];
                         // Orca's order puts Changes first unless the settings say otherwise.
                         if !self.staged_first {
                             groups.reverse();
                         }
+                        groups.insert(0, ("Conflicts", ChangeView::Unstaged, &conflicted));
                         for (title, view, entries) in groups {
                             if entries.is_empty() {
                                 continue;
                             }
                             ui.add_space(8.0);
-                            let label = format!("{title}, {} files, view diff", entries.len());
+                            let label = format!("{title}, {} files", entries.len());
                             let (rect, response) =
                                 controls::row(ui, 26.0, false, true, fill, &label);
+                            // Orca's sections fold from their header.
+                            let folded = self.folded.contains(title);
+                            if response.clicked() {
+                                if folded {
+                                    self.folded.remove(title);
+                                } else {
+                                    self.folded.insert(title);
+                                }
+                            }
+                            icons::paint(
+                                ui.painter(),
+                                Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), vec2(10.0, 10.0)),
+                                if folded { Icon::ChevronRight } else { Icon::ChevronDown },
+                                p.muted_foreground,
+                            );
                             let mut header = ui.new_child(
                                 egui::UiBuilder::new()
-                                    .max_rect(rect.shrink2(vec2(8.0, 0.0)))
+                                    .max_rect(rect.shrink2(vec2(8.0, 0.0)).with_min_x(rect.left() + 16.0))
                                     .layout(Layout::left_to_right(Align::Center)),
                             );
                             controls::category(&mut header, title);
@@ -1067,15 +1110,21 @@ impl Review {
                             let mut actions = ui.new_child(
                                 egui::UiBuilder::new()
                                     .max_rect(Rect::from_min_max(
-                                        pos2(rect.right() - 52.0, rect.top()),
-                                        pos2(rect.right() - 28.0, rect.bottom()),
+                                        pos2(rect.right() - 76.0, rect.top()),
+                                        pos2(rect.right() - 4.0, rect.bottom()),
                                     ))
                                     .layout(Layout::right_to_left(Align::Center)),
                             );
+                            // Orca's View all: the section's diff.
+                            if controls::small_icon_button(&mut actions, Icon::Diff, "View all").clicked() {
+                                open_view = Some(view);
+                            }
                             if working {
                                 actions.disable();
                             }
-                            if staged_section {
+                            if title == "Conflicts" {
+                                // Settled row by row.
+                            } else if staged_section {
                                 if controls::small_icon_button(
                                     &mut actions,
                                     Icon::Minus,
@@ -1088,30 +1137,22 @@ impl Review {
                                     let paths = entries.iter().flat_map(Entry::paths);
                                     request = Some(Op::Unstage(paths.collect()));
                                 }
-                            } else if controls::small_icon_button(
-                                &mut actions,
-                                Icon::Plus,
-                                "Stage all",
-                            )
-                            .clicked()
-                            {
-                                request = Some(Op::StageAll);
+                            } else {
+                                if controls::small_icon_button(&mut actions, Icon::Plus, "Stage all")
+                                    .clicked()
+                                {
+                                    request = Some(Op::StageAll);
+                                }
+                                // Orca's Discard all, asked first.
+                                if controls::small_icon_button(&mut actions, Icon::Undo, "Discard all")
+                                    .clicked()
+                                {
+                                    let paths = entries.iter().flat_map(Entry::paths);
+                                    self.discarding = Some(paths.collect());
+                                }
                             }
-                            icons::paint(
-                                ui.painter(),
-                                Rect::from_center_size(
-                                    pos2(rect.right() - 15.0, rect.center().y),
-                                    vec2(14.0, 14.0),
-                                ),
-                                Icon::Diff,
-                                if response.hovered() {
-                                    p.foreground
-                                } else {
-                                    p.muted_foreground
-                                },
-                            );
-                            if response.on_hover_text("View diff").clicked() {
-                                open_view = Some(view);
+                            if folded {
+                                continue;
                             }
                             for entry in entries.iter().take(MAX_ROWS) {
                                 // A tracked change has a diff to show even when its file is gone.
@@ -1276,6 +1317,9 @@ impl Review {
                         }
                     });
             });
+        if retry {
+            self.invalidate();
+        }
         if let Some(op) = request {
             self.start(ui.ctx(), worktree, store, op);
         }

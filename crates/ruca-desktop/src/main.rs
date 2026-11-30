@@ -4413,7 +4413,7 @@ mod tests {
             .with_size(egui::vec2(1280.0, 800.0))
             .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
         configure_style(&harness.ctx);
-        wait_for(&mut harness, "Staged changes, 1 files, view diff");
+        wait_for(&mut harness, "Staged changes, 1 files");
         harness.get_by_label("Generate commit message").click();
         // The commit box is the multi-line field that holds text.
         let message = |harness: &egui_kittest::Harness<'_, Desktop>| {
@@ -4482,7 +4482,7 @@ mod tests {
         assert!(matches!(harness.state().front_tab(), Some(Tab::Changes)));
         hover(&mut harness, "kept");
         harness.get_by_label("Stage kept").click();
-        wait_for(&mut harness, "Staged changes, 1 files, view diff");
+        wait_for(&mut harness, "Staged changes, 1 files");
         assert_eq!(git(&["diff", "--cached", "--name-only"])?, "kept\n");
 
         // Commit takes what is staged and leaves the rest of the work alone.
@@ -4518,7 +4518,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        wait_for(&mut harness, "Changes, 1 files, view diff");
+        wait_for(&mut harness, "Changes, 1 files");
         hover(&mut harness, "reverted");
         harness.get_by_label("Discard reverted").click();
         harness.run_steps(2);
@@ -6532,7 +6532,7 @@ mod tests {
         };
 
         // The row of a rename gives back both of its names, not only the new one.
-        wait_for(&mut harness, "Staged changes, 2 files, view diff");
+        wait_for(&mut harness, "Staged changes, 2 files");
         let row = harness.get_by_label("old -> new").rect().center();
         harness
             .input_mut()
@@ -6543,7 +6543,7 @@ mod tests {
         settled(&mut harness, "M\tkept\n");
 
         // Everything staged goes back at once.
-        wait_for(&mut harness, "Staged changes, 1 files, view diff");
+        wait_for(&mut harness, "Staged changes, 1 files");
         harness.get_by_label("Unstage all").click();
         settled(&mut harness, "");
         assert_eq!(harness.state().error, None);
@@ -6682,7 +6682,7 @@ mod tests {
         );
 
         // One side deleted the other file: it is kept as it is, or the deletion is.
-        wait_for(&mut harness, "Staged changes, 1 files, view diff");
+        wait_for(&mut harness, "Staged changes, 1 files");
         hover(&mut harness, "gone");
         harness.get_by_label("Keep gone as it is");
         settle(
@@ -6725,7 +6725,7 @@ mod tests {
             .push(egui::Event::PointerMoved(row));
         harness.run_steps(2);
         harness.get_by_label("Stage 메모.txt").click();
-        wait_for(&mut harness, "Staged changes, 1 files, view diff");
+        wait_for(&mut harness, "Staged changes, 1 files");
         let staged = git(
             &repo,
             &[
