@@ -120,7 +120,7 @@ impl Pane {
     /// Whether the section's name or the settings it holds mention `wanted`, in lower case.
     fn matches(self, wanted: &str) -> bool {
         let words = match self {
-            Self::General => "updates check",
+            Self::General => "updates check workspace directory folder per project",
             Self::Agents => "agent default arguments model claude codex installed",
             Self::Git => "branch prefix diff side by side split",
             Self::Terminal => {
@@ -320,6 +320,27 @@ impl Desktop {
     fn settings_pane_body(&mut self, ui: &mut Ui) {
         match self.settings_pane {
             Pane::General => {
+                section(ui, "Workspaces");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Workspace directory").size(14.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.workspace_directory)
+                            .hint_text("Ruca's data directory")
+                            .desired_width(320.0),
+                    );
+                    if ui.button("Browse").clicked()
+                        && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                    {
+                        self.settings.workspace_directory = folder.display().to_string();
+                    }
+                });
+                ui.label(
+                    RichText::new("Root directory where workspace folders are created.")
+                        .size(12.5)
+                        .weak(),
+                );
+                ui.checkbox(&mut self.settings.folder_per_project, "Folder per project")
+                    .on_hover_text("Create workspaces inside a repo-named subfolder.");
                 if Updates::configured() {
                     section(ui, "Updates");
                     if ui.button("Check for updates…").clicked() {

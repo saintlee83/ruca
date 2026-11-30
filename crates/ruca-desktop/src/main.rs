@@ -160,6 +160,30 @@ enum Form {
     },
 }
 
+/// Where a new worktree goes under Orca's workspace directory: in a folder named after the
+/// project when asked, then one named after the branch, with its slashes as dashes. None
+/// without a directory set, which leaves the place to the store.
+fn workspace_destination(
+    settings: &state::Settings,
+    project: &Project,
+    branch: &str,
+) -> Option<PathBuf> {
+    let root = settings.workspace_directory.trim();
+    if root.is_empty() {
+        return None;
+    }
+    let mut place = PathBuf::from(root);
+    if settings.folder_per_project {
+        place.push(&project.name);
+    }
+    let name: String = branch
+        .chars()
+        .map(|c| if c == '/' || c == '\\' { '-' } else { c })
+        .collect();
+    place.push(name.trim_matches('-'));
+    Some(place)
+}
+
 /// A command that runs the project's setup script and then becomes `argv`, or the user's
 /// shell when there is none. The script runs as it was shown; a script that exits ends the
 /// session, where what it printed stays to be read.
@@ -1238,7 +1262,14 @@ impl Desktop {
                                             create = Some((
                                                 branch.clone(),
                                                 (!path.is_empty())
-                                                    .then(|| PathBuf::from(path.as_str())),
+                                                    .then(|| PathBuf::from(path.as_str()))
+                                                    .or_else(|| {
+                                                        workspace_destination(
+                                                            &self.settings,
+                                                            self.project.as_ref()?,
+                                                            branch,
+                                                        )
+                                                    }),
                                                 (!base.trim().is_empty())
                                                     .then(|| base.trim().to_owned()),
                                                 argv,
@@ -2225,6 +2256,27 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_workspace_directory_places_new_worktrees_by_project_and_branch() {
+        let project = Project {
+            path: "/src/app".into(),
+            name: "app".into(),
+            kind: ruca_workspace::ProjectKind::Git,
+        };
+        let mut settings = state::Settings::default();
+        assert_eq!(workspace_destination(&settings, &project, "x"), None);
+        settings.workspace_directory = "/w".into();
+        assert_eq!(
+            workspace_destination(&settings, &project, "feature/login"),
+            Some(PathBuf::from("/w/app/feature-login"))
+        );
+        settings.folder_per_project = false;
+        assert_eq!(
+            workspace_destination(&settings, &project, "fix"),
+            Some(PathBuf::from("/w/fix"))
+        );
+    }
+
     #[test]
     fn a_new_worktree_runs_the_setup_script_only_when_asked() -> io::Result<()> {
         let script = "echo ready > marker\n";

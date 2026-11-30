@@ -78,6 +78,11 @@ pub struct Settings {
     pub notify_complete: bool,
     /// Orca's Terminal bell: a bell rung in the background notifies.
     pub notify_bell: bool,
+    /// Orca's workspace directory: where new worktrees go when none is given; empty leaves
+    /// it to the store.
+    pub workspace_directory: String,
+    /// New worktrees go in a folder named after their project under that directory.
+    pub folder_per_project: bool,
 }
 
 impl Default for Settings {
@@ -103,6 +108,8 @@ impl Default for Settings {
             scrollback_rows: 5_000,
             notify_complete: true,
             notify_bell: true,
+            workspace_directory: String::new(),
+            folder_per_project: true,
         }
     }
 }
