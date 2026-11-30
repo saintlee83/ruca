@@ -398,6 +398,8 @@ struct Card<'a> {
     deletable: bool,
     /// Why its deletion failed, shown on the card with Retry and Dismiss.
     notice: Option<&'a str>,
+    /// Its agent rows are folded under their summary.
+    agents_folded: bool,
 }
 
 /// What a click on one of a card's own controls asked for.
@@ -410,6 +412,8 @@ enum CardHit {
     /// The notice's Retry and Dismiss.
     Retry,
     Dismiss,
+    /// The summary that folds its agents.
+    Agents,
 }
 
 /// For cards in nested order, given their depths and which are folded: each card's direct
@@ -447,6 +451,11 @@ fn descends_from(path: &Path, ancestor: &Path, parents: &BTreeMap<&Path, &Path>)
     false
 }
 
+/// Where the fold of a workspace's agent rows is kept among the folded rows.
+fn agents_key(path: &Path) -> PathBuf {
+    PathBuf::from(format!("agents:{}", path.display()))
+}
+
 /// Where the fold of a workspace's children is kept among the folded rows.
 fn children_key(path: &Path) -> PathBuf {
     PathBuf::from(format!("children:{}", path.display()))
@@ -462,6 +471,26 @@ struct AgentLine {
 }
 
 const AGENT_LINE: f32 = 22.0;
+
+/// The lines a card's agents take: their rows unless folded, and a summary when several.
+fn agent_lines(card: &Card) -> usize {
+    let rows = if card.agents_folded {
+        0
+    } else {
+        card.agents.len()
+    };
+    rows + usize::from(card.agents.len() >= 2)
+}
+
+/// Orca's summary of a card's agents: all in one state, or how many are in each.
+fn agents_summary(working: usize, done: usize) -> String {
+    let total = working + done;
+    match (working, done) {
+        (_, 0) => format!("All {total} agents working"),
+        (0, _) => format!("All {total} agents done"),
+        _ => format!("{total} agents: {working} working, {done} done"),
+    }
+}
 
 /// A row of the project list: a group's header, or a project by its place in the list.
 enum ProjectRow {
@@ -741,6 +770,7 @@ impl<'a> Card<'a> {
             folded: false,
             deletable: false,
             notice: None,
+            agents_folded: false,
         }
     }
 }
@@ -752,7 +782,7 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<Car
         + if card.note.is_some() { 17.0 } else { 0.0 }
         + if card.notice.is_some() { 20.0 } else { 0.0 }
         + if card.agents.is_empty() { 0.0 } else { 4.0 }
-        + AGENT_LINE * card.agents.len() as f32;
+        + AGENT_LINE * agent_lines(card) as f32;
     // Dragging gives the open project's cards their order, so a card senses drags too.
     let (whole, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
@@ -774,9 +804,36 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<Car
     }
     // Added after the card so they sit on top and take their own clicks.
     let mut chosen = None;
-    let lines_top = rect.bottom() - 4.0 - AGENT_LINE * card.agents.len() as f32;
-    for (index, line) in card.agents.iter().enumerate() {
-        let top = lines_top + AGENT_LINE * index as f32;
+    let lines_top = rect.bottom() - 4.0 - AGENT_LINE * agent_lines(card) as f32;
+    // Orca's summary of several agents, which folds their rows, leads them.
+    let summary = (card.agents.len() >= 2).then(|| {
+        let working = card.agents.iter().filter(|a| a.working).count();
+        agents_summary(working, card.agents.len() - working)
+    });
+    let summary_hit = summary.as_ref().map(|text| {
+        let row = Rect::from_min_max(
+            pos2(rect.left() + 18.0, lines_top),
+            pos2(rect.right() - 4.0, lines_top + AGENT_LINE),
+        );
+        let hit = ui.interact(row, response.id.with("agents"), Sense::click());
+        hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, text));
+        if hit.hovered() {
+            ui.painter()
+                .rect_filled(row, 4, p.hover(p.worktree_sidebar_accent));
+        }
+        if hit.clicked() {
+            chosen = Some(CardHit::Agents);
+        }
+        hit
+    });
+    let rows_top = lines_top + if summary.is_some() { AGENT_LINE } else { 0.0 };
+    let shown = if card.agents_folded {
+        0
+    } else {
+        card.agents.len()
+    };
+    for (index, line) in card.agents.iter().take(shown).enumerate() {
+        let top = rows_top + AGENT_LINE * index as f32;
         let row = Rect::from_min_max(
             pos2(rect.left() + 18.0, top),
             pos2(rect.right() - 4.0, top + AGENT_LINE),
@@ -1029,8 +1086,26 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<Car
             );
         }
     }
-    for (index, line) in card.agents.iter().enumerate() {
-        let middle = lines_top + AGENT_LINE * (index as f32 + 0.5);
+    if let (Some(text), Some(hit)) = (&summary, &summary_hit) {
+        let middle = hit.rect.center().y;
+        let arrow = if card.agents_folded {
+            Icon::ChevronRight
+        } else {
+            Icon::ChevronDown
+        };
+        let mark = Rect::from_center_size(pos2(left + 2.0, middle), vec2(12.0, 12.0));
+        icons::paint(painter, mark, arrow, p.muted_foreground);
+        controls::text(
+            ui,
+            pos2(left + 12.0, middle),
+            rect.right() - 10.0 - left - 12.0,
+            text,
+            theme::sans(12.0),
+            p.muted_foreground,
+        );
+    }
+    for (index, line) in card.agents.iter().take(shown).enumerate() {
+        let middle = rows_top + AGENT_LINE * (index as f32 + 0.5);
         let status = Rect::from_center_size(pos2(left + 2.0, middle), vec2(10.0, 10.0));
         if line.working {
             // A turning arc, as Orca's spinner.
@@ -1931,6 +2006,7 @@ impl Desktop {
                 card.folded = children > 0 && self.collapsed.contains(&children_key(&w.path));
                 card.deletable = git && !w.is_main;
                 card.notice = self.card_notices.get(&w.path).map(String::as_str);
+                card.agents_folded = self.collapsed.contains(&agents_key(&w.path));
                 let meta = metadata.get(&w.path);
                 order.push((project.clone(), w.path.clone()));
                 let selected = self.workspace.as_ref() == Some(&w.path);
@@ -1984,6 +2060,7 @@ impl Desktop {
                         dismissed = Some(w.path.clone());
                     }
                     Some(CardHit::Dismiss) => dismissed = Some(w.path.clone()),
+                    Some(CardHit::Agents) => fold_children = Some(agents_key(&w.path)),
                     None => {}
                 }
                 // Orca's rename in place: a double-click on the open project's card edits its
@@ -3255,6 +3332,9 @@ mod tests {
         assert!(descends_from(Path::new("/c"), Path::new("/a"), &parents));
         assert!(!descends_from(Path::new("/a"), Path::new("/c"), &parents));
         assert!(!descends_from(Path::new("/x"), Path::new("/a"), &parents));
+        assert_eq!(agents_summary(3, 0), "All 3 agents working");
+        assert_eq!(agents_summary(0, 2), "All 2 agents done");
+        assert_eq!(agents_summary(2, 1), "3 agents: 2 working, 1 done");
         // A folded parent hides its whole line of descendants and nothing after it.
         let depths = [0, 1, 2, 1, 0];
         let shown = |folded: [bool; 5]| lineage_rows(&depths, &folded);
@@ -3298,6 +3378,7 @@ mod tests {
             folded: false,
             deletable: false,
             notice: None,
+            agents_folded: false,
         };
         let paths = ["/a", "/b", "/c", "/d", "/x", "/y"].map(Path::new);
         let cards: Vec<_> = paths
@@ -3414,6 +3495,7 @@ mod tests {
             folded: false,
             deletable: false,
             notice: None,
+            agents_folded: false,
         };
         let listed = || {
             vec![
