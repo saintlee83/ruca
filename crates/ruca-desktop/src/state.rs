@@ -96,6 +96,8 @@ pub struct Settings {
     pub show_app_name: bool,
     /// Projects, by path, that Orca's Hide from Sidebar keeps out of the list.
     pub hidden_projects: Vec<String>,
+    /// The projects, by path, Orca's Projects filter shows; empty shows all of them.
+    pub project_filter: Vec<String>,
 }
 
 impl Default for Settings {
@@ -130,6 +132,7 @@ impl Default for Settings {
             skipped_confirmations: vec![],
             show_app_name: true,
             hidden_projects: vec![],
+            project_filter: vec![],
         }
     }
 }

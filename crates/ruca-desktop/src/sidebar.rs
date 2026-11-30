@@ -1208,7 +1208,8 @@ impl Desktop {
                 });
                 let filtering = !self.filter.trim().is_empty()
                     || self.settings.sort_by_name
-                    || self.settings.sort_by_activity;
+                    || self.settings.sort_by_activity
+                    || !self.settings.project_filter.is_empty();
                 let options = controls::small_icon_button(ui, Icon::Sliders, "Workspace options");
                 if filtering {
                     ui.painter().circle_filled(
@@ -1251,12 +1252,47 @@ impl Desktop {
                         {
                             (settings.sort_by_name, settings.sort_by_activity) = (false, false);
                         }
+                        // Orca's Projects filter: which projects the list shows.
+                        ui.separator();
+                        ui.label(
+                            RichText::new("Projects")
+                                .size(11.0)
+                                .color(p.muted_foreground),
+                        );
+                        let shown = &mut self.settings.project_filter;
+                        let mut all = shown.is_empty();
+                        if ui.checkbox(&mut all, "All projects").changed() && all {
+                            shown.clear();
+                        }
+                        for project in &self.projects {
+                            let key = project.path.to_string_lossy().into_owned();
+                            let mut on = shown.is_empty() || shown.contains(&key);
+                            if ui.checkbox(&mut on, &project.name).changed() {
+                                if shown.is_empty() {
+                                    // From all of them to all but this one.
+                                    shown.extend(
+                                        self.projects
+                                            .iter()
+                                            .map(|p| p.path.to_string_lossy().into_owned()),
+                                    );
+                                }
+                                shown.retain(|k| *k != key);
+                                if on {
+                                    shown.push(key);
+                                }
+                                // Every project picked is the same as no filter.
+                                if shown.len() == self.projects.len() {
+                                    shown.clear();
+                                }
+                            }
+                        }
                         if filtering {
                             ui.separator();
                             if ui.button("Reset filters").clicked() {
                                 self.filter.clear();
                                 self.settings.sort_by_name = false;
                                 self.settings.sort_by_activity = false;
+                                self.settings.project_filter.clear();
                             }
                         }
                     });
@@ -1432,7 +1468,18 @@ impl Desktop {
         let mut unhide: Option<String> = None;
         let mut any_card = false;
         let hidden = self.settings.hidden_projects.clone();
-        for row in project_rows(&self.projects, &self.groups, &self.collapsed, &hidden) {
+        // Left out of the rows: hidden projects, and those the Projects filter does not pick.
+        let mut excluded = hidden.clone();
+        let picked = &self.settings.project_filter;
+        if !picked.is_empty() {
+            excluded.extend(
+                self.projects
+                    .iter()
+                    .map(|p| p.path.to_string_lossy().into_owned())
+                    .filter(|key| !picked.contains(key)),
+            );
+        }
+        for row in project_rows(&self.projects, &self.groups, &self.collapsed, &excluded) {
             let index = match row {
                 ProjectRow::Group(group) => {
                     let group = &self.groups[group];
@@ -1864,12 +1911,14 @@ impl Desktop {
             }
         }
         // Orca's empty result: nothing matched the filter, with the way back.
-        if !any_card && !self.filter.trim().is_empty() {
+        if !any_card && (!self.filter.trim().is_empty() || !self.settings.project_filter.is_empty())
+        {
             ui.add_space(16.0);
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new("No workspaces found").size(13.0));
                 if ui.button("Clear Filters").clicked() {
                     self.filter.clear();
+                    self.settings.project_filter.clear();
                 }
             });
         }
