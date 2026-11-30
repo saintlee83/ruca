@@ -157,16 +157,6 @@ impl Desktop {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn memory_reads_in_megabytes_until_it_takes_gigabytes() {
-        assert_eq!(super::megabytes(0), "0 MB");
-        assert_eq!(super::megabytes(412 * 1024 * 1024 + 5), "412 MB");
-        assert_eq!(super::megabytes(1536 * 1024 * 1024), "1.5 GB");
-    }
-}
-
 /// Orca's keep-awake modes with their words.
 const AWAKE: [(&str, &str, &str); 3] = [
     ("on", "On", "Keep this computer awake continuously"),
@@ -241,5 +231,15 @@ impl Desktop {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn memory_reads_in_megabytes_until_it_takes_gigabytes() {
+        assert_eq!(super::megabytes(0), "0 MB");
+        assert_eq!(super::megabytes(412 * 1024 * 1024 + 5), "412 MB");
+        assert_eq!(super::megabytes(1536 * 1024 * 1024), "1.5 GB");
     }
 }

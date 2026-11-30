@@ -160,6 +160,21 @@ enum Form {
     },
 }
 
+/// A worktree the dialog asked for, with the terminal it opens on.
+struct NewWorktree {
+    branch: String,
+    /// Where it goes; none leaves the place to the store.
+    path: Option<PathBuf>,
+    /// The ref it starts from; none is the project's base.
+    base: Option<String>,
+    /// The first terminal's command, and the title it is given.
+    argv: Vec<std::ffi::OsString>,
+    title: Option<String>,
+    /// The worktree it is a child of, and the sparse checkout preset it uses.
+    parent: Option<PathBuf>,
+    sparse: Option<String>,
+}
+
 /// Where a new worktree goes under Orca's workspace directory: in a folder named after the
 /// project when asked, then one named after the branch, with its slashes as dashes. None
 /// without a directory set, which leaves the place to the store.
@@ -797,17 +812,16 @@ impl Desktop {
         }
     }
 
-    fn start_creation(
-        &mut self,
-        ctx: &egui::Context,
-        branch: String,
-        path: Option<PathBuf>,
-        base: Option<String>,
-        argv: Vec<std::ffi::OsString>,
-        title: Option<String>,
-        parent: Option<PathBuf>,
-        sparse: Option<String>,
-    ) {
+    fn start_creation(&mut self, ctx: &egui::Context, asked: NewWorktree) {
+        let NewWorktree {
+            branch,
+            path,
+            base,
+            argv,
+            title,
+            parent,
+            sparse,
+        } = asked;
         let Some(project) = self.project.clone() else {
             return;
         };
@@ -1259,9 +1273,9 @@ impl Desktop {
                                                 ),
                                                 _ => (argv, None),
                                             };
-                                            create = Some((
-                                                branch.clone(),
-                                                (!path.is_empty())
+                                            create = Some(NewWorktree {
+                                                branch: branch.clone(),
+                                                path: (!path.is_empty())
                                                     .then(|| PathBuf::from(path.as_str()))
                                                     .or_else(|| {
                                                         workspace_destination(
@@ -1270,13 +1284,13 @@ impl Desktop {
                                                             branch,
                                                         )
                                                     }),
-                                                (!base.trim().is_empty())
+                                                base: (!base.trim().is_empty())
                                                     .then(|| base.trim().to_owned()),
                                                 argv,
                                                 title,
-                                                parent.clone(),
-                                                sparse.clone(),
-                                            ))
+                                                parent: parent.clone(),
+                                                sparse: sparse.clone(),
+                                            })
                                         }
                                         Err(e) => self.error = Some(e.to_string()),
                                     }
@@ -1300,8 +1314,8 @@ impl Desktop {
         if let Some((parent, url)) = provision {
             self.start_provision(ctx, parent, url);
         }
-        if let Some((branch, path, base, argv, title, parent, sparse)) = create {
-            self.start_creation(ctx, branch, path, base, argv, title, parent, sparse);
+        if let Some(asked) = create {
+            self.start_creation(ctx, asked);
         }
     }
 

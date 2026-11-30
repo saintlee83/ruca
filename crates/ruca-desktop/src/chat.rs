@@ -690,104 +690,6 @@ impl Chat {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_picked_picture_is_stored_whole_with_its_conversation() -> io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let sessions = Store::at(&root.path().join("profile"))?;
-        let chats = sessions.chats()?;
-        let chat = chats.create(root.path(), Provider::Claude)?;
-        let picture = root.path().join("dot.png");
-        image::RgbaImage::new(3, 2)
-            .save(&picture)
-            .map_err(io::Error::other)?;
-        let id = upload(&chats, chat, &picture)?;
-        let stored = chats.attachments(chat)?;
-        assert_eq!(stored.len(), 1);
-        assert_eq!(stored[0].id, id);
-        assert!(stored[0].ready);
-        assert_eq!(stored[0].name, "dot.png");
-        assert_eq!(stored[0].size, std::fs::metadata(&picture)?.len());
-        Ok(())
-    }
-
-    #[test]
-    fn a_session_says_how_long_ago_as_orca_does() {
-        let now = 10 * 86_400_000;
-        assert_eq!(ago(now - 30_000, now), "now");
-        assert_eq!(ago(now - 49 * 60_000, now), "49m");
-        assert_eq!(ago(now - 3 * 3_600_000, now), "3h");
-        assert_eq!(ago(now - 2 * 86_400_000, now), "2d");
-        assert_eq!(ago(now + 5, now), "now");
-    }
-
-    #[test]
-    fn a_turn_says_how_long_it_worked_as_orca_does() {
-        assert_eq!(span(4_400), "4s");
-        assert_eq!(span(72_000), "1m 12s");
-        assert_eq!(span(7_380_000), "2h 3m");
-    }
-
-    #[test]
-    fn a_conversation_is_offered_only_the_providers_that_are_installed() {
-        assert_eq!(
-            available(&["cursor", "opencode2", "claude"]),
-            [Provider::Claude, Provider::OpenCode]
-        );
-        assert_eq!(
-            available(&["gemini", "codex"]),
-            [Provider::Codex, Provider::Gemini]
-        );
-        assert!(available(&[]).is_empty());
-    }
-
-    #[test]
-    fn a_prompt_written_while_a_turn_runs_waits_in_the_queue_until_removed() -> io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let sessions = Store::at(root.path())?;
-        let prompts = |chat: &Chat| {
-            let prompts = chat.queued.iter().map(|queued| queued.prompt.clone());
-            prompts.collect::<Vec<_>>()
-        };
-        let mut chat = Chat {
-            prompt: "first".into(),
-            ..Default::default()
-        };
-        // Without a conversation there is no queue: the prompt stays in the composer.
-        assert!(chat.enqueue(&sessions).is_err());
-        assert_eq!(chat.prompt, "first");
-
-        chat.current = Some(sessions.chats()?.create(root.path(), Provider::Codex)?);
-        chat.enqueue(&sessions)?;
-        assert_eq!(chat.prompt, "");
-        chat.prompt = "second".into();
-        chat.enqueue(&sessions)?;
-        // A prompt the store refuses is still the composer's.
-        chat.prompt = " ".into();
-        assert!(chat.enqueue(&sessions).is_err());
-        assert_eq!(chat.prompt, " ");
-
-        // The store keeps them in the order written, for a pane opened later too.
-        let mut later = Chat {
-            current: chat.current,
-            loaded: true,
-            ..Default::default()
-        };
-        later.load(&sessions, root.path())?;
-        assert_eq!(prompts(&later), ["first", "second"]);
-
-        // One taken out elsewhere is reported here rather than removed twice.
-        later.unqueue(&sessions, 0)?;
-        assert!(chat.unqueue(&sessions, 0).is_err());
-        chat.load(&sessions, root.path())?;
-        assert_eq!(prompts(&chat), ["second"]);
-        Ok(())
-    }
-}
-
 /// Orca's round composer button: filled while it can act.
 fn round_button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool) -> egui::Response {
     let p = theme::palette(ui.ctx());
@@ -979,4 +881,102 @@ fn permission_label(permission: Option<&str>) -> &'static str {
         .iter()
         .find(|(mode, ..)| Some(*mode) == permission)
         .map_or("Agent settings", |(_, label, _)| label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picked_picture_is_stored_whole_with_its_conversation() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let sessions = Store::at(&root.path().join("profile"))?;
+        let chats = sessions.chats()?;
+        let chat = chats.create(root.path(), Provider::Claude)?;
+        let picture = root.path().join("dot.png");
+        image::RgbaImage::new(3, 2)
+            .save(&picture)
+            .map_err(io::Error::other)?;
+        let id = upload(&chats, chat, &picture)?;
+        let stored = chats.attachments(chat)?;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id, id);
+        assert!(stored[0].ready);
+        assert_eq!(stored[0].name, "dot.png");
+        assert_eq!(stored[0].size, std::fs::metadata(&picture)?.len());
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_says_how_long_ago_as_orca_does() {
+        let now = 10 * 86_400_000;
+        assert_eq!(ago(now - 30_000, now), "now");
+        assert_eq!(ago(now - 49 * 60_000, now), "49m");
+        assert_eq!(ago(now - 3 * 3_600_000, now), "3h");
+        assert_eq!(ago(now - 2 * 86_400_000, now), "2d");
+        assert_eq!(ago(now + 5, now), "now");
+    }
+
+    #[test]
+    fn a_turn_says_how_long_it_worked_as_orca_does() {
+        assert_eq!(span(4_400), "4s");
+        assert_eq!(span(72_000), "1m 12s");
+        assert_eq!(span(7_380_000), "2h 3m");
+    }
+
+    #[test]
+    fn a_conversation_is_offered_only_the_providers_that_are_installed() {
+        assert_eq!(
+            available(&["cursor", "opencode2", "claude"]),
+            [Provider::Claude, Provider::OpenCode]
+        );
+        assert_eq!(
+            available(&["gemini", "codex"]),
+            [Provider::Codex, Provider::Gemini]
+        );
+        assert!(available(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_prompt_written_while_a_turn_runs_waits_in_the_queue_until_removed() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let sessions = Store::at(root.path())?;
+        let prompts = |chat: &Chat| {
+            let prompts = chat.queued.iter().map(|queued| queued.prompt.clone());
+            prompts.collect::<Vec<_>>()
+        };
+        let mut chat = Chat {
+            prompt: "first".into(),
+            ..Default::default()
+        };
+        // Without a conversation there is no queue: the prompt stays in the composer.
+        assert!(chat.enqueue(&sessions).is_err());
+        assert_eq!(chat.prompt, "first");
+
+        chat.current = Some(sessions.chats()?.create(root.path(), Provider::Codex)?);
+        chat.enqueue(&sessions)?;
+        assert_eq!(chat.prompt, "");
+        chat.prompt = "second".into();
+        chat.enqueue(&sessions)?;
+        // A prompt the store refuses is still the composer's.
+        chat.prompt = " ".into();
+        assert!(chat.enqueue(&sessions).is_err());
+        assert_eq!(chat.prompt, " ");
+
+        // The store keeps them in the order written, for a pane opened later too.
+        let mut later = Chat {
+            current: chat.current,
+            loaded: true,
+            ..Default::default()
+        };
+        later.load(&sessions, root.path())?;
+        assert_eq!(prompts(&later), ["first", "second"]);
+
+        // One taken out elsewhere is reported here rather than removed twice.
+        later.unqueue(&sessions, 0)?;
+        assert!(chat.unqueue(&sessions, 0).is_err());
+        chat.load(&sessions, root.path())?;
+        assert_eq!(prompts(&chat), ["second"]);
+        Ok(())
+    }
 }
