@@ -226,17 +226,17 @@ Visible panel; tree data and file ops already exist — 작업 10개 (S 2 · M 8
 
 Editor surfaces that are visible by default and UI-only — 작업 11개 (S 5 · M 5 · L 1)
 
-- [L] Add folding, bracket matching and higher limits to the code editor — `workbench.rs editor, document.rs`
-- [M] Add the path menu, click-to-rename and File actions menu to the editor header — `workbench.rs`
-- [S] Add case, word, regex and preserve-case to find — `find.rs`
-- [S] Add Copy Path to Line, relative and remote URL copies — `workbench.rs`
-- [M] Reload clean files on disk change and show a banner for edited ones — `main.rs follow_disk, document.rs`
-- [S] Add Retry, Open with default app, Open anyway and non-UTF-8 opening — `document.rs`
-- [M] Add a default Markdown view menu and preview to the side — `workbench.rs`
-- [M] Render front matter, code copy, find, callouts and local images in Markdown — `workbench.rs, chat.rs, pulls.rs`
-- [M] Add the Markdown table of contents panel — `workbench.rs`
-- [S] Add zoom, pan, actual size, Copy as PNG and more formats to the image viewer — `workbench.rs picture`
-- [S] Offer Open with default app for audio and video — `workbench.rs`
+- ◐ [L] Add folding, bracket matching and higher limits to the code editor — `workbench.rs editor, document.rs` — (접기: egui TextEdit 위에선 줄을 숨길 수 없음)
+- ◐ [M] Add the path menu, click-to-rename and File actions menu to the editor header — `workbench.rs` — (Front Matter 토글, Export as PDF)
+- ✓ [S] Add case, word, regex and preserve-case to find — `find.rs`
+- ✓ [S] Add Copy Path to Line, relative and remote URL copies — `workbench.rs`
+- ◐ [M] Reload clean files on disk change and show a banner for edited ones — `main.rs follow_disk, document.rs` — (Compare 대화상자)
+- ◐ [S] Add Retry, Open with default app, Open anyway and non-UTF-8 opening — `document.rs` — (UTF-16 등 다른 인코딩 해석)
+- ✓ [M] Add a default Markdown view menu and preview to the side — `workbench.rs`
+- ◐ [M] Render front matter, code copy, find, callouts and local images in Markdown — `workbench.rs, chat.rs, pulls.rs` — (미리보기 안 찾기)
+- ✓ [M] Add the Markdown table of contents panel — `workbench.rs`
+- ◐ [S] Add zoom, pan, actual size, Copy as PNG and more formats to the image viewer — `workbench.rs picture` — (GIF·WebP: 잠금 파일에 없는 디코더)
+- ✓ [S] Offer Open with default app for audio and video — `workbench.rs`
 
 ### 14. Source Control panel
 
