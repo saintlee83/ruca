@@ -211,16 +211,16 @@ Agent configuration is visible by default and the backend (agent_preferences, gi
 
 Visible panel; tree data and file ops already exist — 작업 10개 (S 2 · M 8 · L 0)
 
-- [S] Order activity tabs as Orca's, fold Search into Explorer, add shortcut tooltips — `right_sidebar.rs`
-- [M] Add the activity bar menu, drag reorder and overflow menu — `right_sidebar.rs, state.rs`
-- [M] Colour tree rows by Git status, dim ignored files, page large folders, add error states — `explorer.rs, right_sidebar.rs`
-- [S] Add More Explorer Actions and an empty-area New File/Folder menu — `right_sidebar.rs`
-- [M] Add the Names filter to the tree — `explorer.rs`
-- [M] Add Contents mode with case, word, regex and include/exclude globs — `search.rs grep`
-- [M] Complete the explorer row menu and edit names inline — `right_sidebar.rs, sidebar.rs open_in_menu`
-- [M] Add multi-select, keyboard navigation, batch delete and undo — `explorer.rs, right_sidebar.rs`
-- [M] Drag rows onto folders and import dropped OS files — `explorer.rs`
-- [M] Group ports, show processes, Stop Process and details as Orca's — `ports.rs`
+- ✓ [S] Order activity tabs as Orca's, fold Search into Explorer, add shortcut tooltips — `right_sidebar.rs`
+- ◐ [M] Add the activity bar menu, drag reorder and overflow menu — `right_sidebar.rs, state.rs` — (Activity Bar Position: Top/Side)
+- ✓ [M] Colour tree rows by Git status, dim ignored files, page large folders, add error states — `explorer.rs, right_sidebar.rs`
+- ✓ [S] Add More Explorer Actions and an empty-area New File/Folder menu — `right_sidebar.rs`
+- ✓ [M] Add the Names filter to the tree — `explorer.rs`
+- ✓ [M] Add Contents mode with case, word, regex and include/exclude globs — `search.rs grep`
+- ◐ [M] Complete the explorer row menu and edit names inline — `right_sidebar.rs, sidebar.rs open_in_menu` — (Copy/붙여넣기, View File, Download)
+- ◐ [M] Add multi-select, keyboard navigation, batch delete and undo — `explorer.rs, right_sidebar.rs` — (휴지통으로 보낸 항목은 되돌리기 없음)
+- ✓ [M] Drag rows onto folders and import dropped OS files — `explorer.rs`
+- ◐ [M] Group ports, show processes, Stop Process and details as Orca's — `ports.rs` — (SSH 포워딩은 보류된 원격 범위)
 
 ### 13. Editor and Markdown
 
