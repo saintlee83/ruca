@@ -285,6 +285,116 @@ struct AgentLine {
 
 const AGENT_LINE: f32 = 22.0;
 
+/// Orca's colors for project marks, after its neutral gray, in the order it hands them out.
+const MARK_COLORS: [u32; 7] = [
+    0xef4444, 0xf97316, 0xeab308, 0x22c55e, 0x14b8a6, 0x8b5cf6, 0xec4899,
+];
+
+/// Words Orca leaves out of a project's letters.
+const FILLER: [&str; 18] = [
+    "the", "a", "an", "of", "and", "js", "ts", "jsx", "tsx", "py", "rb", "rs", "io", "com", "org",
+    "net", "dev", "git",
+];
+
+/// The two letters Orca marks a project with, unlike those of the projects before it.
+fn monogram(name: &str, taken: &[String]) -> String {
+    // Words split at separators, at a capital after a small letter or digit, and between
+    // letters and digits.
+    let mut words: Vec<Vec<char>> = vec![];
+    let mut previous: Option<char> = None;
+    for c in name.chars() {
+        if !c.is_alphanumeric() {
+            previous = None;
+            continue;
+        }
+        let split = previous.is_some_and(|p| {
+            ((p.is_lowercase() || p.is_numeric()) && c.is_uppercase())
+                || (p.is_alphabetic() && c.is_numeric())
+                || (p.is_numeric() && c.is_alphabetic())
+        });
+        if previous.is_none() || split {
+            words.push(vec![]);
+        }
+        words.last_mut().expect("pushed").push(c);
+        previous = Some(c);
+    }
+    let meaningful: Vec<_> = words
+        .iter()
+        .filter(|w| !FILLER.contains(&w.iter().collect::<String>().to_lowercase().as_str()))
+        .cloned()
+        .collect();
+    let words: Vec<Vec<char>> = if meaningful.is_empty() {
+        words
+    } else {
+        meaningful
+    }
+    .into_iter()
+    .map(|w| w.into_iter().flat_map(char::to_uppercase).collect())
+    .collect();
+    let Some((first, rest)) = words.split_first() else {
+        return "?".to_owned();
+    };
+    let lead = first[0];
+    let later = &first[1..];
+    let consonant = |c: &&char| c.is_alphabetic() && !"AEIOUY".contains(**c);
+    let pair = |a: char, b: Option<char>| -> String { std::iter::once(a).chain(b).collect() };
+    let candidates: Vec<String> = rest
+        .iter()
+        .map(|w| pair(lead, w.first().copied()))
+        .chain([pair(lead, later.first().copied())])
+        .chain(later.iter().filter(consonant).map(|c| pair(lead, Some(*c))))
+        .chain(later.iter().map(|c| pair(lead, Some(*c))))
+        .chain(rest.iter().map(|w| pair(w[0], w.get(1).copied())))
+        .chain([lead.to_string()])
+        .collect();
+    candidates
+        .iter()
+        .find(|c| !taken.contains(c))
+        .unwrap_or(&candidates[0])
+        .clone()
+}
+
+/// Each project's letters and color, in the projects' order, as Orca hands them out.
+fn project_marks(projects: &[Project]) -> Vec<(String, Color32)> {
+    let mut taken = vec![];
+    projects
+        .iter()
+        .enumerate()
+        .map(|(index, project)| {
+            let letters = monogram(&project.name, &taken);
+            taken.push(letters.clone());
+            let rgb = MARK_COLORS[index % MARK_COLORS.len()];
+            let color = Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+            (letters, color)
+        })
+        .collect()
+}
+
+/// A project's letters on a soft tile of its color.
+fn mark(ui: &Ui, rect: Rect, letters: &str, color: Color32) {
+    let dark = ui.visuals().dark_mode;
+    let toward = if dark { Color32::WHITE } else { Color32::BLACK };
+    let surface = if dark {
+        Color32::from_rgb(53, 53, 53)
+    } else {
+        Color32::from_rgb(234, 234, 234)
+    };
+    ui.painter()
+        .rect_filled(rect, 4, theme::mix(color, 0.2, surface));
+    let size = if letters.chars().count() > 1 {
+        8.5
+    } else {
+        10.0
+    };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        letters,
+        theme::sans(size),
+        theme::mix(toward, 0.6, color),
+    );
+}
+
 /// What a workspace goes by: the name it was given, its branch, or its directory.
 pub(crate) fn card_title<'a>(w: &'a Workspace, meta: Option<&'a Metadata>) -> &'a str {
     let directory = w.path.file_name().and_then(|n| n.to_str());
@@ -936,7 +1046,8 @@ impl Desktop {
         let mut archive_change = None;
         let mut meta_change = None;
         let mut request = None;
-        for project in &self.projects {
+        let marks = project_marks(&self.projects);
+        for (index, project) in self.projects.iter().enumerate() {
             let current = self.project.as_ref() == Some(project);
             let git = project.kind == ProjectKind::Git;
             // The open project's list is the live one; the others come from the last read.
@@ -952,40 +1063,37 @@ impl Desktop {
             }
             let pulls = self.listings.get(&project.path).map(|l| &l.pulls[..]);
             let expanded = !self.collapsed.contains(&project.path);
-            let (rect, response) = controls::row(ui, 30.0, false, true, fill, &project.name);
+            let (rect, response) = controls::row(ui, 28.0, false, true, fill, &project.name);
             let middle = rect.center().y;
-            // The fold arrow leads the title, so every arrow sits in one column.
+            let (letters, color) = &marks[index];
+            mark(
+                ui,
+                Rect::from_center_size(pos2(rect.left() + 14.0, middle), vec2(16.0, 16.0)),
+                letters,
+                *color,
+            );
+            controls::text(
+                ui,
+                pos2(rect.left() + 28.0, middle),
+                rect.width() - 56.0,
+                &project.name,
+                theme::sans(13.0),
+                if current {
+                    p.foreground
+                } else {
+                    theme::mix(p.foreground, 0.85, p.worktree_sidebar)
+                },
+            );
+            // The fold arrow sits at the trailing edge, turned while the project is folded.
             icons::paint(
                 ui.painter(),
-                Rect::from_center_size(pos2(rect.left() + 12.0, middle), vec2(12.0, 12.0)),
+                Rect::from_center_size(pos2(rect.right() - 14.0, middle), vec2(14.0, 14.0)),
                 if expanded {
                     Icon::ChevronDown
                 } else {
                     Icon::ChevronRight
                 },
                 p.muted_foreground,
-            );
-            icons::paint(
-                ui.painter(),
-                Rect::from_center_size(pos2(rect.left() + 31.0, middle), vec2(14.0, 14.0)),
-                if project.kind == ProjectKind::Git {
-                    Icon::GitBranch
-                } else {
-                    Icon::Folder
-                },
-                p.muted_foreground,
-            );
-            controls::text(
-                ui,
-                pos2(rect.left() + 46.0, middle),
-                rect.width() - 54.0,
-                &project.name,
-                theme::sans(13.5),
-                if current {
-                    p.foreground
-                } else {
-                    theme::mix(p.foreground, 0.8, p.worktree_sidebar)
-                },
             );
             let response = response.on_hover_text(project.path.display().to_string());
             if response.clicked() {
@@ -1795,6 +1903,17 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projects_get_orcas_letters_unlike_those_before_them() {
+        assert_eq!(monogram("acme-web", &[]), "AW");
+        assert_eq!(monogram("checkoutFlow", &[]), "CF");
+        assert_eq!(monogram("ruca", &[]), "RU");
+        assert_eq!(monogram("ruca", &["RU".into()]), "RC");
+        assert_eq!(monogram("the-git", &[]), "TG");
+        assert_eq!(monogram("v2", &[]), "V2");
+        assert_eq!(monogram("--", &[]), "?");
+    }
 
     #[test]
     fn a_dragged_card_lands_between_the_cards_around_the_pointer() {
