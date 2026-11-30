@@ -27,8 +27,10 @@ pub struct Row {
 /// The list as last read, the read under way, and Orca's view options.
 pub struct AgentList {
     pub rows: Vec<Row>,
+    /// Orca's index status: whether search is on, and how many messages it holds.
+    pub search: Option<(bool, u64)>,
     read: Option<(Instant, PathBuf, bool)>,
-    job: Option<Job<Vec<Row>>>,
+    job: Option<Job<(Vec<Row>, (bool, u64))>>,
     /// How many rows are shown; Show more sessions adds a page.
     pub shown: usize,
     /// Orca's Sort sessions: by creation instead of last activity.
@@ -43,6 +45,7 @@ impl Default for AgentList {
     fn default() -> Self {
         Self {
             rows: vec![],
+            search: None,
             read: None,
             job: None,
             shown: PAGE,
@@ -66,7 +69,10 @@ impl AgentList {
         if let Some(result) = self.job.as_ref().and_then(Job::poll) {
             self.job = None;
             match result {
-                Ok(rows) => self.rows = rows,
+                Ok((rows, search)) => {
+                    self.rows = rows;
+                    self.search = Some(search);
+                }
                 Err(e) => failed = Some(e),
             }
         }
@@ -94,7 +100,13 @@ impl AgentList {
                     }
                     None => json!({"limit": 2000}),
                 };
-                Ok(rows(&sessions.chats()?.vault_list(args, None)?))
+                let chats = sessions.chats()?;
+                let status = chats.vault_search_status()?;
+                let search = (
+                    status["enabled"].as_bool().unwrap_or(false),
+                    status["messagesIndexed"].as_u64().unwrap_or(0),
+                );
+                Ok((rows(&chats.vault_list(args, None)?), search))
             }));
         }
         ctx.request_repaint_after(Duration::from_secs(10));

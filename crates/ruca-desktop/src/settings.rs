@@ -151,7 +151,13 @@ impl Pane {
                 "Confirmations",
                 "Check for updates…",
             ],
-            Self::Agents => &["Open agents as", "Installed", "Refresh"],
+            Self::Agents => &[
+                "Open agents as",
+                "Installed",
+                "Refresh",
+                "Search inside sessions",
+                "Clear search data",
+            ],
             Self::Git => &[
                 "Branch prefix",
                 "Source Control agent",
@@ -2241,6 +2247,59 @@ impl Desktop {
                 self.agent_preferences = saved;
             }
             Err(e) => self.error = Some(e.to_string()),
+        }
+        // Orca's Session Search: the index that searches inside sessions, on this computer.
+        section(ui, "Session Search");
+        if self.agent_list.search.is_none() {
+            let status = self.sessions.chats().and_then(|c| c.vault_search_status());
+            self.agent_list.search = status.ok().map(|s| {
+                (
+                    s["enabled"].as_bool().unwrap_or(false),
+                    s["messagesIndexed"].as_u64().unwrap_or(0),
+                )
+            });
+        }
+        let (mut on, messages) = self.agent_list.search.unwrap_or((false, 0));
+        if controls::switch_row(ui, &mut on, "Search inside sessions").changed() {
+            match self
+                .sessions
+                .chats()
+                .and_then(|c| c.configure_vault_search(on))
+            {
+                Ok(_) => self.agent_list.search = None,
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        quiet(ui, &format!("This computer · {messages} msgs indexed"));
+        if ui.button("Clear search data").clicked() {
+            self.clearing_search = true;
+        }
+        if self.clearing_search {
+            let answer =
+                egui::Modal::new(egui::Id::new("clear-search-data")).show(ui.ctx(), |ui| {
+                    ui.label(RichText::new("Clear search data on this computer?").strong());
+                    ui.horizontal(|ui| {
+                        if ui.button("Clear").clicked() {
+                            return Some(true);
+                        }
+                        ui.button("Cancel").clicked().then_some(false)
+                    })
+                    .inner
+                });
+            if answer.inner.is_some() || answer.should_close() {
+                self.clearing_search = false;
+            }
+            if answer.inner == Some(true) {
+                match self.sessions.chats().and_then(|c| c.clear_search_index()) {
+                    Ok(()) => {
+                        self.agent_list.search = None;
+                        crate::toast::info(ui.ctx(), "Search data cleared.");
+                    }
+                    Err(_) => {
+                        self.error = Some("Could not clear search data. Try again.".to_owned())
+                    }
+                }
+            }
         }
     }
 

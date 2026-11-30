@@ -786,6 +786,10 @@ struct Desktop {
     /// The text searched for in the workspace's sessions, and the turns that hold it.
     agent_search: String,
     agent_hits: Option<(String, Vec<ruca_sessions::chat::vault::Hit>)>,
+    /// Where the next page of search hits starts, when there is one.
+    agent_more: Option<u64>,
+    /// Orca's Clear search data, waiting for its confirmation.
+    clearing_search: bool,
     /// The Automations page's state.
     automations: automations::Automations,
     /// Due automations being started, and when that was last asked.
@@ -954,6 +958,8 @@ impl Desktop {
             agent_list: Default::default(),
             agent_search: String::new(),
             agent_hits: None,
+            agent_more: None,
+            clearing_search: false,
             automations: Default::default(),
             dispatching: None,
             dispatched_at: None,

@@ -1213,6 +1213,7 @@ impl Desktop {
     fn agents_panel(&mut self, ui: &mut Ui, workspace: &Path) {
         let p = theme::palette(ui.ctx());
         let mut now = false;
+        let mut enable_search = false;
         controls::strip(ui, 32.0, 12.0, |ui| {
             ui.label(
                 egui::RichText::new("Agents")
@@ -1240,12 +1241,6 @@ impl Desktop {
                 }
             });
         });
-        if let Some(e) = self
-            .agent_list
-            .refresh(ui.ctx(), &self.sessions, workspace, now)
-        {
-            self.error = Some(e.to_string());
-        }
         Frame::new()
             .inner_margin(Margin::symmetric(8, 4))
             .show(ui, |ui| {
@@ -1254,7 +1249,46 @@ impl Desktop {
                         .hint_text("Search inside sessions")
                         .desired_width(f32::INFINITY),
                 );
+                // Orca's index status, and Enable while search is off.
+                match self.agent_list.search {
+                    Some((true, messages)) => {
+                        ui.label(
+                            egui::RichText::new(format!("Indexed history · {messages} msgs"))
+                                .size(11.5)
+                                .color(p.muted_foreground),
+                        );
+                    }
+                    Some((false, _)) => {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("search off")
+                                    .size(11.5)
+                                    .color(p.muted_foreground),
+                            );
+                            if ui.small_button("Enable").clicked() {
+                                enable_search = true;
+                            }
+                        });
+                    }
+                    None => {}
+                }
             });
+        if enable_search {
+            match self
+                .sessions
+                .chats()
+                .and_then(|c| c.configure_vault_search(true))
+            {
+                Ok(_) => now = true,
+                Err(_) => self.error = Some("Could not enable search. Try again.".to_owned()),
+            }
+        }
+        if let Some(e) = self
+            .agent_list
+            .refresh(ui.ctx(), &self.sessions, workspace, now)
+        {
+            self.error = Some(e.to_string());
+        }
         let query = self.agent_search.trim().to_owned();
         if query.chars().any(char::is_alphanumeric) {
             if self
@@ -1267,7 +1301,10 @@ impl Desktop {
                     .chats()
                     .and_then(|chats| chats.search(&query, None, Some(workspace), None, 50));
                 match found {
-                    Ok(page) => self.agent_hits = Some((query, page.hits)),
+                    Ok(page) => {
+                        self.agent_hits = Some((query, page.hits));
+                        self.agent_more = page.next_before;
+                    }
                     Err(e) => self.error = Some(e.to_string()),
                 }
             }
@@ -1458,9 +1495,10 @@ impl Desktop {
             return;
         };
         if hits.is_empty() {
-            controls::empty_state(ui, "No session holds that text.");
+            controls::empty_state(ui, "No matching sessions to show.");
             return;
         }
+        let mut more = false;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
@@ -1472,6 +1510,11 @@ impl Desktop {
                 Frame::new()
                     .inner_margin(Margin::symmetric(8, 2))
                     .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("{} results", hits.len()))
+                                .size(11.5)
+                                .color(p.muted_foreground),
+                        );
                         for hit in hits {
                             let excerpt =
                                 hit.excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1497,8 +1540,28 @@ impl Desktop {
                                 chosen = Some(hit.chat);
                             }
                         }
+                        // Orca's Load more matches: the page of older ones.
+                        if self.agent_more.is_some()
+                            && ui.small_button("Load more matches").clicked()
+                        {
+                            more = true;
+                        }
                     });
             });
+        if more && let Some((query, hits)) = &mut self.agent_hits {
+            let before = self.agent_more;
+            match self
+                .sessions
+                .chats()
+                .and_then(|chats| chats.search(query, None, Some(workspace), before, 50))
+            {
+                Ok(page) => {
+                    hits.extend(page.hits);
+                    self.agent_more = page.next_before;
+                }
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
         if let Some(id) = chosen {
             self.chat_panes
                 .entry(workspace.to_owned())
