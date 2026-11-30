@@ -87,6 +87,15 @@ pub struct Settings {
     pub notify_complete: bool,
     /// Orca's Terminal bell: a bell rung in the background notifies.
     pub notify_bell: bool,
+    /// Orca's Suppress while focused: nothing is told of the workspace in front of a focused
+    /// window.
+    pub notify_suppress_focused: bool,
+    /// Orca's Notify about hidden workspaces: those of projects hidden from the sidebar.
+    pub notify_hidden: bool,
+    /// Orca's notification sound: `system`, `none`, or a sound file's path, and its volume
+    /// out of 100.
+    pub notify_sound: String,
+    pub notify_volume: u8,
     /// Orca's workspace directory: where new worktrees go when none is given; empty leaves
     /// it to the store.
     pub workspace_directory: String,
@@ -281,7 +290,11 @@ impl Default for Settings {
             appearance: "system".to_owned(),
             scrollback_rows: 5_000,
             notify_complete: true,
-            notify_bell: true,
+            notify_bell: false,
+            notify_suppress_focused: true,
+            notify_hidden: false,
+            notify_sound: "system".to_owned(),
+            notify_volume: 100,
             workspace_directory: String::new(),
             folder_per_project: true,
             preview_tabs: true,

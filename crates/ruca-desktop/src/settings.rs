@@ -200,6 +200,9 @@ impl Pane {
                 "Enable notifications",
                 "Agent task complete",
                 "Terminal bell",
+                "Notify about hidden workspaces",
+                "Suppress while focused",
+                "Notification sound",
                 "Send test notification",
             ],
             Self::Shortcuts => &["Reset shortcuts"],
@@ -1408,25 +1411,90 @@ impl Desktop {
                 controls::switch_row(ui, &mut self.settings.word_wrap, "Wrap long lines");
             }
             Pane::Notifications => {
+                let quiet = |ui: &mut Ui, text: &str| {
+                    ui.label(RichText::new(text).size(12.5).weak());
+                };
                 controls::switch_row(ui, &mut self.settings.notifications, "Enable notifications");
-                ui.label(
-                    RichText::new("Shown while the window is in the background.")
-                        .size(12.5)
-                        .weak(),
-                );
+                quiet(ui, "Native system notifications for background events.");
                 ui.add_enabled_ui(self.settings.notifications, |ui| {
-                    controls::switch_row(
+                    let s = &mut self.settings;
+                    for (on, title, about) in [
+                        (
+                            &mut s.notify_complete,
+                            "Agent task complete",
+                            "A coding agent finishes and becomes idle.",
+                        ),
+                        (
+                            &mut s.notify_bell,
+                            "Terminal bell",
+                            "A background terminal emits a bell character.",
+                        ),
+                        (
+                            &mut s.notify_hidden,
+                            "Notify about hidden workspaces",
+                            "Workspaces of projects hidden from the sidebar.",
+                        ),
+                        (
+                            &mut s.notify_suppress_focused,
+                            "Suppress while focused",
+                            "Skip notifications when the triggering worktree is already visible.",
+                        ),
+                    ] {
+                        controls::switch_row(ui, on, title);
+                        quiet(ui, about);
+                    }
+                    // Orca's Notification sound.
+                    section(ui, "Notification sound");
+                    quiet(
                         ui,
-                        &mut self.settings.notify_complete,
-                        "Agent task complete",
-                    )
-                    .on_hover_text("A terminal that was at work goes quiet.");
-                    controls::switch_row(ui, &mut self.settings.notify_bell, "Terminal bell")
-                        .on_hover_text("A program rings the terminal bell.");
+                        "Choose the alert Ruca plays when a desktop notification is delivered.",
+                    );
+                    let sound = &mut self.settings.notify_sound;
+                    let shown = match sound.as_str() {
+                        "system" => "System Default".to_owned(),
+                        "none" => "Silent".to_owned(),
+                        file => format!(
+                            "Custom: {}",
+                            std::path::Path::new(file)
+                                .file_name()
+                                .map_or_else(|| file.into(), |n| n.to_string_lossy())
+                        ),
+                    };
+                    let mut choose_file = false;
+                    egui::ComboBox::from_id_salt("notification-sound")
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(sound, "system".to_owned(), "System Default");
+                            ui.selectable_value(sound, "none".to_owned(), "Silent");
+                            choose_file =
+                                ui.selectable_label(false, "Choose custom file").clicked();
+                        });
+                    if choose_file
+                        && let Some(file) = rfd::FileDialog::new()
+                            .add_filter("Sound", &["aiff", "aif", "wav", "mp3", "m4a", "caf"])
+                            .pick_file()
+                    {
+                        *sound = file.display().to_string();
+                    }
+                    if !matches!(sound.as_str(), "system" | "none") {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Notification sound volume").size(14.0));
+                            ui.add(
+                                egui::Slider::new(&mut self.settings.notify_volume, 0..=100)
+                                    .suffix("%"),
+                            );
+                        });
+                    }
                 });
                 ui.add_space(8.0);
                 if ui.button("Send test notification").clicked() {
-                    crate::notify::send("Ruca", "Notifications are on.");
+                    let s = &self.settings;
+                    crate::notify::send(
+                        "Ruca",
+                        "Notifications are on.",
+                        &s.notify_sound,
+                        s.notify_volume,
+                    );
                 }
             }
             Pane::Shortcuts => {

@@ -1485,12 +1485,14 @@ impl Desktop {
                         quiet.push((
                             format!("{} is waiting for you.", terminal.label()),
                             place.to_owned(),
+                            path.clone(),
                         ));
                     }
                     if terminal.rang() && !muted && self.settings.notify_bell {
                         quiet.push((
                             format!("{} rang the bell.", terminal.label()),
                             place.to_owned(),
+                            path.clone(),
                         ));
                     }
                     live |= !terminal.ended;
@@ -1501,16 +1503,42 @@ impl Desktop {
         if live {
             ctx.request_repaint_after(second);
         }
+        let focused = ctx.input(|i| i.focused);
         // A program that finished while the window was in the background asks for a look.
-        if !quiet.is_empty() && !ctx.input(|i| i.focused) {
+        if !quiet.is_empty() && !focused {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                 egui::UserAttentionType::Informational,
             ));
-            for (pane, place) in quiet.iter().filter(|_| self.settings.notifications) {
-                let place = place.to_string_lossy();
-                notify::send(&format!("Ruca · {place}"), pane);
-            }
         }
+        for (pane, place, path) in quiet.iter().filter(|_| self.settings.notifications) {
+            // Orca's Suppress while focused: the workspace in front is already seen.
+            let seen = focused && self.workspace.as_ref() == Some(path);
+            if (seen && self.settings.notify_suppress_focused)
+                || (!self.settings.notify_hidden && self.in_hidden_project(path))
+            {
+                continue;
+            }
+            let place = place.to_string_lossy();
+            let s = &self.settings;
+            notify::send(
+                &format!("Ruca · {place}"),
+                pane,
+                &s.notify_sound,
+                s.notify_volume,
+            );
+        }
+    }
+
+    /// Whether the workspace is one of a project hidden from the sidebar.
+    fn in_hidden_project(&self, workspace: &Path) -> bool {
+        self.settings.hidden_projects.iter().any(|hidden| {
+            let hidden = Path::new(hidden);
+            workspace.starts_with(hidden)
+                || self
+                    .listings
+                    .get(hidden)
+                    .is_some_and(|l| l.workspaces.iter().any(|w| w.path == workspace))
+        })
     }
 
     /// The tab in front in the open workspace.
@@ -5593,6 +5621,18 @@ mod tests {
         assert!(app.app_theme(false).is_none());
         app.settings.light_theme = "no-pack/theme".into();
         assert!(app.app_theme(false).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_workspace_of_a_hidden_project_is_known_as_hidden() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut app = Desktop::new(Store::new(root.path().join("state")))?;
+        let inside = Path::new("/src/app/.ruca/worktrees/fix");
+        assert!(!app.in_hidden_project(inside));
+        app.settings.hidden_projects = vec!["/src/app".into()];
+        assert!(app.in_hidden_project(inside));
+        assert!(!app.in_hidden_project(Path::new("/src/other")));
         Ok(())
     }
 
