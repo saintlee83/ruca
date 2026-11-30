@@ -97,6 +97,8 @@ pub(super) struct Issues {
     error: Option<String>,
     /// Narrows the list to issues whose number, title, author or labels hold it.
     search: String,
+    /// Orca's Pull requests mode, the pane the Changes tab also shows.
+    pulls: Option<crate::pulls::Pulls>,
 }
 
 impl Issues {
@@ -108,6 +110,7 @@ impl Issues {
             pending: None,
             error: None,
             search: String::new(),
+            pulls: None,
         };
         pane.reload(ctx);
         pane
@@ -126,8 +129,35 @@ impl Issues {
         }));
     }
 
-    /// Draws the list or the open issue. Reports a worktree to start from one.
+    /// Draws the list or the open issue, or the pull requests. Reports a worktree to start
+    /// from an issue, or a page to open in the browser.
     pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        markdown: &mut egui_commonmark::CommonMarkCache,
+    ) -> (Option<Start>, Option<String>) {
+        let p = theme::palette(ui.ctx());
+        // Orca's mode switch: Issues or Pull requests.
+        let mut mode = self.pulls.is_some();
+        controls::toolbar(ui, p.card, |ui| {
+            if let Some(chosen) =
+                controls::segmented(ui, mode, &[(false, "Issues"), (true, "Pull requests")])
+            {
+                mode = chosen;
+            }
+        });
+        match (mode, self.pulls.is_some()) {
+            (true, false) => self.pulls = Some(crate::pulls::Pulls::open(&self.path, ui.ctx())),
+            (false, true) => self.pulls = None,
+            _ => {}
+        }
+        if let Some(pulls) = &mut self.pulls {
+            return (None, pulls.show(ui, false));
+        }
+        (self.issue_list(ui, markdown), None)
+    }
+
+    fn issue_list(
         &mut self,
         ui: &mut egui::Ui,
         markdown: &mut egui_commonmark::CommonMarkCache,

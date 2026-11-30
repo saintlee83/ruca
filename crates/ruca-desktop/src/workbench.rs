@@ -863,7 +863,13 @@ impl Desktop {
                     self.issues = Some(crate::issues::Issues::open(&path, ui.ctx()));
                 }
                 let pane = self.issues.as_mut().unwrap();
-                if let Some(start) = pane.show(ui, &mut self.markdown) {
+                let (start, page) = pane.show(ui, &mut self.markdown);
+                if let Some(url) = page
+                    && let Err(e) = self.browser.open(&url, ui.ctx())
+                {
+                    self.error = Some(e.to_string());
+                }
+                if let Some(start) = start {
                     self.open_worktree_form();
                     // The form opens only when a worktree can be created now.
                     if let Some(Form::Worktree {
