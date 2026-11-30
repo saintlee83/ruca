@@ -819,7 +819,13 @@ impl Desktop {
                 .selectable(false),
             );
             ui.add_space(2.0);
-            if controls::icon_button(ui, Icon::PanelLeft, "Toggle sidebar").clicked() {
+            let tip = shortcuts::tip(
+                ui.ctx(),
+                &self.settings.shortcuts,
+                "Toggle sidebar",
+                Command::ToggleSidebar,
+            );
+            if controls::icon_button_tip(ui, Icon::PanelLeft, "Toggle sidebar", &tip).clicked() {
                 self.sidebar_open = false;
             }
         });
@@ -1027,7 +1033,13 @@ impl Desktop {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let new_worktree = ui
                     .add_enabled_ui(can_branch, |ui| {
-                        controls::small_icon_button(ui, Icon::Plus, "New workspace")
+                        let tip = shortcuts::tip(
+                            ui.ctx(),
+                            &self.settings.shortcuts,
+                            "New workspace",
+                            Command::NewWorkspace,
+                        );
+                        controls::small_icon_button_tip(ui, Icon::Plus, "New workspace", &tip)
                     })
                     .inner;
                 if new_worktree.clicked() {

@@ -71,7 +71,14 @@ pub fn category(ui: &mut Ui, label: &str) -> Response {
     response
 }
 
-fn icon_button_sized(ui: &mut Ui, icon: Icon, label: &str, size: f32, glyph: f32) -> Response {
+fn icon_button_sized(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    tooltip: &str,
+    size: f32,
+    glyph: f32,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
@@ -107,7 +114,7 @@ fn icon_button_sized(ui: &mut Ui, icon: Icon, label: &str, size: f32, glyph: f32
         );
     }
     // The tooltip names the control; an icon alone is not a label.
-    response.on_hover_text(label)
+    response.on_hover_text(tooltip)
 }
 
 /// Lets the empty part of a top bar move the window and maximize it on a double click, as a
@@ -130,12 +137,22 @@ pub fn window_drag(ui: &Ui) {
 
 /// A ghost icon button: muted until hovered, no frame.
 pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
-    icon_button_sized(ui, icon, label, 24.0, 16.0)
+    icon_button_sized(ui, icon, label, label, 24.0, 16.0)
+}
+
+/// An icon button whose tooltip says more than its name, such as its keys.
+pub fn icon_button_tip(ui: &mut Ui, icon: Icon, label: &str, tooltip: &str) -> Response {
+    icon_button_sized(ui, icon, label, tooltip, 24.0, 16.0)
 }
 
 /// The denser variant for rows that already carry text.
 pub fn small_icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
-    icon_button_sized(ui, icon, label, 20.0, 14.0)
+    icon_button_sized(ui, icon, label, label, 20.0, 14.0)
+}
+
+/// The small icon button with a tooltip that says more than its name.
+pub fn small_icon_button_tip(ui: &mut Ui, icon: Icon, label: &str, tooltip: &str) -> Response {
+    icon_button_sized(ui, icon, label, tooltip, 20.0, 14.0)
 }
 
 #[derive(Clone, Copy)]

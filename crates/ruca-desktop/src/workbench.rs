@@ -365,7 +365,11 @@ impl Desktop {
         let mut reveal = None;
         // One session starts at a time.
         ui.add_enabled_ui(self.session_start.is_none(), |ui| {
-            if ui.button("New Terminal").clicked() {
+            let keys = shortcuts::keys(ui.ctx(), &self.settings.shortcuts, Command::NewTerminal);
+            if ui
+                .add(egui::Button::new("New Terminal").shortcut_text(keys.unwrap_or_default()))
+                .clicked()
+            {
                 launch = Some(vec![]);
             }
             for agent in &self.agents {
@@ -378,7 +382,11 @@ impl Desktop {
         if ui.button("Chat").clicked() {
             reveal = Some(Tab::Chat);
         }
-        if ui.button("New Browser Tab").clicked() {
+        let keys = shortcuts::keys(ui.ctx(), &self.settings.shortcuts, Command::NewBrowser);
+        if ui
+            .add(egui::Button::new("New Browser Tab").shortcut_text(keys.unwrap_or_default()))
+            .clicked()
+        {
             reveal = Some(Tab::Browser);
         }
         // Tasks and the workspace board are reached from the sidebar, as in Orca.
@@ -527,7 +535,15 @@ impl Desktop {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if !self.right_sidebar_open && self.workspace.is_some() {
                 ui.add_space(6.0);
-                if controls::icon_button(ui, Icon::PanelRight, "Toggle right sidebar").clicked() {
+                let tip = shortcuts::tip(
+                    ui.ctx(),
+                    &self.settings.shortcuts,
+                    "Toggle right sidebar",
+                    Command::ToggleRightSidebar,
+                );
+                if controls::icon_button_tip(ui, Icon::PanelRight, "Toggle right sidebar", &tip)
+                    .clicked()
+                {
                     self.right_sidebar_open = true;
                 }
                 ui.add_space(6.0);
@@ -540,7 +556,15 @@ impl Desktop {
                         0.0
                     };
                     ui.add_space((theme::TRAFFIC_LIGHTS - rail).max(0.0) + 8.0);
-                    if controls::icon_button(ui, Icon::PanelLeft, "Toggle sidebar").clicked() {
+                    let tip = shortcuts::tip(
+                        ui.ctx(),
+                        &self.settings.shortcuts,
+                        "Toggle sidebar",
+                        Command::ToggleSidebar,
+                    );
+                    if controls::icon_button_tip(ui, Icon::PanelLeft, "Toggle sidebar", &tip)
+                        .clicked()
+                    {
                         self.sidebar_open = true;
                     }
                     ui.add_space(8.0);
@@ -705,7 +729,11 @@ impl Desktop {
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Close").clicked() {
+                let keys = shortcuts::keys(ui.ctx(), &self.settings.shortcuts, Command::CloseTab);
+                if ui
+                    .add(egui::Button::new("Close").shortcut_text(keys.unwrap_or_default()))
+                    .clicked()
+                {
                     close = Some(i);
                     ui.close();
                 }

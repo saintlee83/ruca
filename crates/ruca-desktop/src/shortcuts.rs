@@ -188,6 +188,22 @@ impl Command {
     }
 }
 
+/// The keys of `command` as the platform writes them, such as `⌘B`, for tooltips and menus.
+pub fn keys(ctx: &egui::Context, chords: &Chords, command: Command) -> Option<String> {
+    bindings(chords)
+        .into_iter()
+        .find(|(bound, ..)| *bound == command)
+        .map(|(_, modifiers, key)| ctx.format_shortcut(&KeyboardShortcut::new(modifiers, key)))
+}
+
+/// `label` with the keys of `command` after it, as Orca's tooltips show them.
+pub fn tip(ctx: &egui::Context, chords: &Chords, label: &str, command: Command) -> String {
+    match keys(ctx, chords, command) {
+        Some(keys) => format!("{label}  {keys}"),
+        None => label.to_owned(),
+    }
+}
+
 /// Each command once with its keys, for the settings page. The nine tab numbers share a row.
 pub fn listed(chords: &Chords) -> Vec<(Command, KeyboardShortcut)> {
     bindings(chords)
