@@ -329,6 +329,12 @@ struct Desktop {
     scroll_to_current: bool,
     /// The page the settings tab shows.
     settings_pane: settings::Pane,
+    /// The open workspace's conversations as last read, and when.
+    agent_sessions: Option<(
+        std::time::Instant,
+        PathBuf,
+        Vec<ruca_sessions::chat::Conversation>,
+    )>,
     creation: Option<Creation>,
     /// A repository being cloned or created.
     provision: Option<job::Job<Project>>,
@@ -414,6 +420,7 @@ impl Desktop {
             palette: None,
             scroll_to_current: false,
             settings_pane: Default::default(),
+            agent_sessions: None,
             creation: None,
             provision: None,
             error: None,
@@ -1894,7 +1901,7 @@ mod tests {
         // The page reports on the machine and on the open workspace.
         harness.get_by_label("Diagnostics");
         harness.get_by_label_contains("available on the workspace volume");
-        harness.get_by_label("Agents").click();
+        harness.state_mut().settings_pane = settings::Pane::Agents;
         harness.run_steps(3);
         // One row per agent, in the order they are installed.
         let nth = |harness: &egui_kittest::Harness<'_, Desktop>, label: &str, row: usize| {

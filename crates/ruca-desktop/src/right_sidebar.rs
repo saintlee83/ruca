@@ -24,6 +24,8 @@ pub enum Activity {
     /// `sidebar.checks.toggle`
     Checks,
     Ports,
+    /// The workspace's past agent conversations, as Orca's AI Vault lists them.
+    Agents,
 }
 
 fn activity_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
@@ -96,6 +98,7 @@ impl Desktop {
                                 let mut items = vec![
                                     (Activity::Explorer, Icon::Files, "Explorer"),
                                     (Activity::Search, Icon::Search, "Search"),
+                                    (Activity::Agents, Icon::History, "Agents"),
                                 ];
                                 if git {
                                     items.push((
@@ -127,6 +130,7 @@ impl Desktop {
                             Activity::Search => self.search_panel(ui),
                             Activity::Ports => self.ports_panel(ui),
                             Activity::Checks => self.checks_panel(ui),
+                            Activity::Agents => self.agents_panel(ui, &path),
                             Activity::SourceControl => {
                                 match self.review.panel(ui, &path, &self.store) {
                                     Some(Activation::Changes) => self
@@ -413,6 +417,118 @@ impl Desktop {
         {
             self.error = explorer.duplicate(&path).err().map(|e| e.to_string());
             self.review.invalidate();
+        }
+    }
+}
+
+impl Desktop {
+    /// The workspace's conversations, latest first; one opens in the chat tab.
+    fn agents_panel(&mut self, ui: &mut Ui, workspace: &Path) {
+        let p = theme::palette(ui.ctx());
+        let stale = self.agent_sessions.as_ref().is_none_or(|(at, path, _)| {
+            at.elapsed() >= std::time::Duration::from_secs(2) || path != workspace
+        });
+        if stale {
+            let listed = self.sessions.chats().and_then(|chats| {
+                let here = workspace.canonicalize()?;
+                let mut list: Vec<_> = chats
+                    .list()?
+                    .into_iter()
+                    .filter(|c| c.cwd == here)
+                    .collect();
+                list.sort_by_key(|c| std::cmp::Reverse(c.created_ms));
+                Ok(list)
+            });
+            match listed {
+                Ok(list) => {
+                    self.agent_sessions =
+                        Some((std::time::Instant::now(), workspace.to_owned(), list));
+                }
+                Err(e) => self.error = Some(e.to_string()),
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(2));
+        }
+        controls::strip(ui, 32.0, 12.0, |ui| {
+            ui.label(
+                egui::RichText::new("Agents")
+                    .size(12.0)
+                    .color(p.muted_foreground),
+            );
+        });
+        let Some((_, _, list)) = &self.agent_sessions else {
+            return;
+        };
+        if list.is_empty() {
+            controls::empty_state(ui, "No agent sessions in this workspace yet.");
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let fill = RowFill {
+            hover: p.hover(p.sidebar),
+            current: p.sidebar_accent,
+        };
+        let mut chosen = None;
+        egui::ScrollArea::vertical()
+            .id_salt("agent-sessions")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                Frame::new()
+                    .inner_margin(Margin::symmetric(6, 2))
+                    .show(ui, |ui| {
+                        for conversation in list {
+                            let title = conversation
+                                .title
+                                .as_deref()
+                                .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+                                .unwrap_or_else(|| "Untitled session".to_owned());
+                            let (rect, response) =
+                                controls::row(ui, 28.0, false, true, fill, &title);
+                            let middle = rect.center().y;
+                            let agent = format!("{:?}", conversation.provider).to_lowercase();
+                            icons::paint_agent(
+                                ui.painter(),
+                                Rect::from_center_size(
+                                    pos2(rect.left() + 14.0, middle),
+                                    vec2(14.0, 14.0),
+                                ),
+                                &agent,
+                                p.foreground,
+                            );
+                            let age = crate::chat::ago(conversation.created_ms, now);
+                            let age_width = 32.0;
+                            controls::text(
+                                ui,
+                                pos2(rect.left() + 28.0, middle),
+                                rect.width() - 36.0 - age_width,
+                                &title,
+                                theme::sans(13.0),
+                                p.foreground,
+                            );
+                            ui.painter().text(
+                                pos2(rect.right() - 8.0, middle),
+                                egui::Align2::RIGHT_CENTER,
+                                age,
+                                theme::mono(11.0),
+                                p.muted_foreground,
+                            );
+                            if response.clicked() {
+                                chosen = Some(conversation.id);
+                            }
+                        }
+                    });
+            });
+        if let Some(id) = chosen {
+            self.chat_panes
+                .entry(workspace.to_owned())
+                .or_default()
+                .open(id);
+            self.benches
+                .entry(workspace.to_owned())
+                .or_default()
+                .reveal(Tab::Chat);
         }
     }
 }

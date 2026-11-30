@@ -79,6 +79,17 @@ impl Default for Chat {
     }
 }
 impl Chat {
+    /// Shows conversation `id` on the pane's next frame.
+    pub(super) fn open(&mut self, id: Uuid) {
+        self.current = Some(id);
+        self.loaded = true;
+        self.turns.clear();
+        self.before = None;
+        self.stalled = false;
+        self.updated = None;
+        self.error = None;
+    }
+
     fn load(&mut self, sessions: &Store, cwd: &Path) -> io::Result<()> {
         let chats = sessions.chats()?;
         let path = cwd.canonicalize()?;
@@ -495,6 +506,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_session_says_how_long_ago_as_orca_does() {
+        let now = 10 * 86_400_000;
+        assert_eq!(ago(now - 30_000, now), "now");
+        assert_eq!(ago(now - 49 * 60_000, now), "49m");
+        assert_eq!(ago(now - 3 * 3_600_000, now), "3h");
+        assert_eq!(ago(now - 2 * 86_400_000, now), "2d");
+        assert_eq!(ago(now + 5, now), "now");
+    }
+
+    #[test]
     fn a_turn_says_how_long_it_worked_as_orca_does() {
         assert_eq!(span(4_400), "4s");
         assert_eq!(span(72_000), "1m 12s");
@@ -673,5 +694,16 @@ fn span(ms: u64) -> String {
         0..60 => format!("{seconds}s"),
         60..3600 => format!("{}m {}s", seconds / 60, seconds % 60),
         _ => format!("{}h {}m", seconds / 3600, seconds % 3600 / 60),
+    }
+}
+
+/// How long ago, as Orca's cards and lists say it: `now`, `49m`, `3h`, `2d`.
+pub(crate) fn ago(ms: u64, now_ms: u64) -> String {
+    let minutes = now_ms.saturating_sub(ms) / 60_000;
+    match minutes {
+        0 => "now".to_owned(),
+        1..60 => format!("{minutes}m"),
+        60..1440 => format!("{}h", minutes / 60),
+        _ => format!("{}d", minutes / 1440),
     }
 }

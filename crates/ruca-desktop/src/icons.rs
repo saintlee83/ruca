@@ -76,6 +76,7 @@ icons! {
     Keyboard = "Keyboard",
     BarChart = "BarChart3",
     Wrench = "Wrench",
+    History = "History",
     Skills = "Sparkles",
 }
 
