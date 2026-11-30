@@ -2158,6 +2158,36 @@ impl Desktop {
                                            Saving chooses it as it is now.";
                             ui.colored_label(p.status_warning, changed);
                         }
+                        if project.kind == ProjectKind::Git
+                            && let Ok(hooks) = self.store.repo_hooks(project, None)
+                        {
+                            // Orca's scripts, read from the project's orca.yaml; edited there.
+                            for (title, script) in [
+                                ("Setup script", &hooks.setup),
+                                ("Archive script", &hooks.archive),
+                            ] {
+                                if let Some(script) = script {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(format!("{title} · {}", script.source))
+                                            .size(13.0),
+                                    );
+                                    egui::ScrollArea::vertical()
+                                        .id_salt(title)
+                                        .max_height(72.0)
+                                        .show(ui, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&script.content)
+                                                        .font(theme::mono(12.0))
+                                                        .weak(),
+                                                )
+                                                .wrap(),
+                                            );
+                                        });
+                                }
+                            }
+                        }
                         if project.kind == ProjectKind::Git {
                             ui.add_space(6.0);
                             ui.label(RichText::new("Sparse checkout").size(13.0));
