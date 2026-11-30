@@ -81,6 +81,10 @@ pub(super) struct Chat {
     find_at: usize,
     rail: bool,
     rail_filter: String,
+    /// The pictures of the turns, read once each, by their `bytes://` address; none when
+    /// the store could not give one. The one opened large.
+    pictures: std::collections::HashMap<Uuid, Option<String>>,
+    viewing: Option<String>,
 }
 
 impl Chat {
@@ -161,6 +165,8 @@ impl Default for Chat {
             find_at: 0,
             rail: false,
             rail_filter: String::new(),
+            pictures: Default::default(),
+            viewing: None,
         }
     }
 }
@@ -409,6 +415,7 @@ impl Chat {
         let mut send = false;
         let mut continue_turn = false;
         let mut open_find = false;
+        let mut viewing = None;
         let scroll_target = self.scroll_target;
         let mut removed = None;
         let mut chosen_model: Option<Option<String>> = None;
@@ -787,6 +794,46 @@ impl Chat {
                                         .show(ui, |ui| {
                                             ui.set_max_width(bubble);
                                             ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                                // The pictures sent with the prompt; one opens large.
+                                                if !t.image_attachments.is_empty() {
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        for id in &t.image_attachments {
+                                                            let uri = self
+                                                                .pictures
+                                                                .entry(*id)
+                                                                .or_insert_with(|| {
+                                                                    picture(
+                                                                        ui.ctx(),
+                                                                        sessions,
+                                                                        self.current,
+                                                                        *id,
+                                                                    )
+                                                                });
+                                                            let Some(uri) = uri.clone() else {
+                                                                ui.label(
+                                                                    RichText::new(
+                                                                        "Image unavailable",
+                                                                    )
+                                                                    .size(11.0)
+                                                                    .weak(),
+                                                                );
+                                                                continue;
+                                                            };
+                                                            let shown =
+                                                                egui::Image::new(uri.clone())
+                                                                    .max_height(96.0)
+                                                                    .corner_radius(6)
+                                                                    .sense(egui::Sense::click());
+                                                            if ui
+                                                                .add(shown)
+                                                                .on_hover_text("Open image")
+                                                                .clicked()
+                                                            {
+                                                                viewing = Some(uri);
+                                                            }
+                                                        }
+                                                    });
+                                                }
                                                 ui.label(&shown_prompt);
                                                 if long {
                                                     let label = if unfolded {
@@ -965,6 +1012,20 @@ impl Chat {
                 self.scroll_target = scroll_to_turn;
             });
 
+        if viewing.is_some() {
+            self.viewing = viewing;
+        }
+        // Orca's image viewer: the picture as large as the window allows.
+        if let Some(uri) = self.viewing.clone() {
+            let closed = egui::Modal::new(ui.id().with("chat-picture")).show(ui.ctx(), |ui| {
+                let room = ui.ctx().screen_rect().size() * 0.8;
+                ui.add(egui::Image::new(uri).max_size(room));
+                ui.button("Close").clicked()
+            });
+            if closed.inner || closed.should_close() {
+                self.viewing = None;
+            }
+        }
         if open_find && self.find.is_none() {
             self.find = Some(String::new());
         }
@@ -1215,6 +1276,18 @@ fn file_link(url: &str, root: &Path) -> Option<PathBuf> {
         .components()
         .all(|part| matches!(part, std::path::Component::Normal(_)));
     (plain && full.is_file()).then_some(inside)
+}
+
+/// A turn's picture handed to egui's loaders, by the address it is drawn from.
+fn picture(ctx: &egui::Context, sessions: &Store, chat: Option<Uuid>, id: Uuid) -> Option<String> {
+    let chat = chat?;
+    let (name, _, bytes) = sessions
+        .chats()
+        .and_then(|chats| chats.attachment_preview(chat, id, u64::MAX))
+        .ok()?;
+    let uri = format!("bytes://chat/{id}/{name}");
+    ctx.include_bytes(uri.clone(), bytes);
+    Some(uri)
 }
 
 /// What Orca's Continue sends after an interrupted turn.
