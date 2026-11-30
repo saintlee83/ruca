@@ -741,23 +741,16 @@ impl Desktop {
         // A tab to move one place, and a terminal tab to name.
         let (mut moved, mut rename) = (None, None);
         for (i, tab) in tabs.list.iter().enumerate() {
-            let (icon, title, close_hint) = match tab {
-                Tab::Terminal(split) => (
-                    Icon::Terminal,
-                    split.title(),
-                    "Close tab and stop its sessions",
-                ),
-                Tab::NewSession => (Icon::Plus, "New session".to_owned(), "Close tab"),
-                Tab::Chat => (Icon::Chat, "Chat".to_owned(), "Close tab"),
-                Tab::Browser => (Icon::Globe, "Browser".to_owned(), "Close tab"),
-                Tab::Changes => (Icon::Diff, "Changes".to_owned(), "Close tab"),
-                Tab::Board => (Icon::Kanban, "Board".to_owned(), "Close tab"),
+            let title = tab.title();
+            let (icon, close_hint) = match tab {
+                Tab::Terminal(_) => (Icon::Terminal, "Close tab and stop its sessions"),
+                Tab::NewSession => (Icon::Plus, "Close tab"),
+                Tab::Chat => (Icon::Chat, "Close tab"),
+                Tab::Browser => (Icon::Globe, "Close tab"),
+                Tab::Changes => (Icon::Diff, "Close tab"),
+                Tab::Board => (Icon::Kanban, "Close tab"),
                 Tab::File(path) | Tab::Image(path) => (
                     crate::file_icons::for_path(&path.to_string_lossy()),
-                    path.file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy()
-                        .into_owned(),
                     "Close tab",
                 ),
             };
@@ -1561,6 +1554,11 @@ impl Desktop {
         let Some(command) = shortcuts::pressed(ctx, &self.settings.shortcuts) else {
             return;
         };
+        self.run_command(ctx, command);
+    }
+
+    /// Carries out a command, pressed or picked from Orca's palette.
+    pub(crate) fn run_command(&mut self, ctx: &egui::Context, command: Command) {
         let git = self.is_git();
         match command {
             // On a rail page the list is hidden: the toggle goes back to the workspaces, open.

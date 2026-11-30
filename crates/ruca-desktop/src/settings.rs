@@ -101,6 +101,11 @@ const GROUPS: &[(&str, &[Pane])] = &[
 ];
 
 impl Pane {
+    /// Every pane, in the navigation's order.
+    pub(crate) fn all() -> impl Iterator<Item = Pane> {
+        GROUPS.iter().flat_map(|(_, panes)| panes.iter().copied())
+    }
+
     pub(crate) fn title(self) -> &'static str {
         match self {
             Self::General => "General",

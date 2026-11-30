@@ -181,7 +181,7 @@ impl Desktop {
                     .map(|path| {
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
                         let folder = path.parent().unwrap_or(Path::new("")).to_string_lossy();
-                        (name.into_owned(), folder.into_owned())
+                        controls::PaletteRow::new(name, folder)
                     })
                     .collect()
             },

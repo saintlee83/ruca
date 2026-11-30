@@ -497,13 +497,33 @@ pub fn dialog_frame(ctx: &egui::Context) -> Frame {
 /// A modal with one text field over a short list. The arrow keys move through the rows and
 /// Enter takes the marked one. `rows` gives each row's title and detail for the text as
 /// typed. Returns the row chosen and whether the palette was dismissed.
+/// A row of Orca's palette: what it names, a quieter detail, the section it opens when it
+/// differs from the row above, and a tag such as Current.
+#[derive(Default)]
+pub struct PaletteRow {
+    pub title: String,
+    pub detail: String,
+    pub section: Option<&'static str>,
+    pub tag: Option<&'static str>,
+}
+
+impl PaletteRow {
+    pub fn new(title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            detail: detail.into(),
+            ..Default::default()
+        }
+    }
+}
+
 pub fn palette(
     ctx: &egui::Context,
     id: &str,
     hint: &str,
     empty: &str,
     query: &mut String,
-    rows: impl FnOnce(&str) -> Vec<(String, String)>,
+    rows: impl FnOnce(&str) -> Vec<PaletteRow>,
 ) -> (Option<usize>, bool) {
     let p = theme::palette(ctx);
     let id = egui::Id::new(id);
@@ -543,38 +563,81 @@ pub fn palette(
             };
             ui.add_space(4.0);
             ui.spacing_mut().item_spacing.y = 1.0;
-            for (index, (title, detail)) in rows.iter().enumerate() {
-                let (rect, response) = row(ui, 30.0, index == marked, true, fill, title);
-                let middle = rect.center().y;
-                let used = text(
-                    ui,
-                    egui::pos2(rect.left() + 10.0, middle),
-                    rect.width() * 0.6,
-                    title,
-                    theme::sans(13.5),
-                    p.foreground,
-                );
-                text(
-                    ui,
-                    egui::pos2(rect.left() + 22.0 + used, middle),
-                    rect.width() - used - 32.0,
-                    detail,
-                    theme::sans(12.0),
-                    p.muted_foreground,
-                );
-                // The whole line, path and all, follows the pointer when the row cuts it short.
-                let response = if detail.is_empty() {
-                    response
-                } else {
-                    response.on_hover_text(format!("{title}  {detail}"))
-                };
-                if response.clicked() || (enter && index == marked) {
-                    chosen = Some(index);
-                }
-            }
+            egui::ScrollArea::vertical()
+                .max_height(420.0)
+                .show(ui, |ui| {
+                    let mut section = None;
+                    for (index, palette_row) in rows.iter().enumerate() {
+                        if palette_row.section.is_some() && palette_row.section != section {
+                            section = palette_row.section;
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(section.unwrap_or_default())
+                                    .size(11.0)
+                                    .color(p.muted_foreground),
+                            );
+                        }
+                        let PaletteRow {
+                            title, detail, tag, ..
+                        } = palette_row;
+                        let (rect, response) = row(ui, 30.0, index == marked, true, fill, title);
+                        if index == marked && step > 0 {
+                            response.scroll_to_me(None);
+                        }
+                        let middle = rect.center().y;
+                        let mut used = text(
+                            ui,
+                            egui::pos2(rect.left() + 10.0, middle),
+                            rect.width() * 0.6,
+                            title,
+                            theme::sans(13.5),
+                            p.foreground,
+                        );
+                        if let Some(tag) = tag {
+                            let chip =
+                                truncated(ui, tag, theme::sans(10.5), p.muted_foreground, 120.0);
+                            let size = chip.size() + vec2(10.0, 3.0);
+                            let frame = Rect::from_min_size(
+                                egui::pos2(rect.left() + 18.0 + used, middle - size.y / 2.0),
+                                size,
+                            );
+                            ui.painter().rect_filled(frame, 4, p.wash(0.09));
+                            ui.painter().galley(
+                                frame.center() - chip.size() / 2.0,
+                                chip,
+                                p.muted_foreground,
+                            );
+                            used += size.x + 8.0;
+                        }
+                        text(
+                            ui,
+                            egui::pos2(rect.left() + 22.0 + used, middle),
+                            rect.width() - used - 32.0,
+                            detail,
+                            theme::sans(12.0),
+                            p.muted_foreground,
+                        );
+                        // The whole line, path and all, follows the pointer when the row cuts it short.
+                        let response = if detail.is_empty() {
+                            response
+                        } else {
+                            response.on_hover_text(format!("{title}  {detail}"))
+                        };
+                        if response.clicked() || (enter && index == marked) {
+                            chosen = Some(index);
+                        }
+                    }
+                });
             if rows.is_empty() {
                 empty_state(ui, empty);
             }
+            // Orca's key hints under the list.
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("↑↓ Move    Enter Open    Esc Close")
+                    .size(11.0)
+                    .color(p.muted_foreground),
+            );
         });
     (chosen, modal.should_close())
 }

@@ -25,6 +25,23 @@ pub enum Tab {
 }
 
 impl Tab {
+    /// What the strip and Orca's palette call the tab.
+    pub fn title(&self) -> String {
+        match self {
+            Tab::Terminal(split) => split.title(),
+            Tab::NewSession => "New session".to_owned(),
+            Tab::Chat => "Chat".to_owned(),
+            Tab::Browser => "Browser".to_owned(),
+            Tab::Changes => "Changes".to_owned(),
+            Tab::Board => "Board".to_owned(),
+            Tab::File(path) | Tab::Image(path) => path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+        }
+    }
+
     pub fn has_session(&self, id: Uuid) -> bool {
         matches!(self, Tab::Terminal(split) if split.leaves().iter().any(|t| t.id() == id))
     }
