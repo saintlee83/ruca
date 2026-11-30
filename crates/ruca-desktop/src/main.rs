@@ -239,6 +239,8 @@ struct Desktop {
     sessions: ruca_sessions::Store,
     appearance: Option<ruca_workspace::Appearance>,
     projects: Vec<Project>,
+    /// Orca's project groups, in the sidebar's order.
+    groups: Vec<ruca_workspace::groups::Group>,
     project: Option<Project>,
     workspaces: Vec<Workspace>,
     metadata: BTreeMap<PathBuf, Metadata>,
@@ -363,6 +365,7 @@ impl Desktop {
             store,
             appearance: None,
             projects: vec![],
+            groups: vec![],
             project: None,
             workspaces: vec![],
             metadata: Default::default(),
@@ -465,6 +468,7 @@ impl Desktop {
             .or_else(|| projects.first())
             .cloned();
         self.projects = projects;
+        self.groups = self.store.groups().unwrap_or_default();
         self.listings_stale = true;
         self.select_project(project, self.workspace.clone());
     }

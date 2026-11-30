@@ -358,6 +358,51 @@ struct AgentLine {
 
 const AGENT_LINE: f32 = 22.0;
 
+/// A row of the project list: a group's header, or a project by its place in the list.
+enum ProjectRow {
+    Group(usize),
+    Project(usize),
+}
+
+/// A change to Orca's project groups asked for from a menu.
+enum GroupChange {
+    New(Project),
+    Move(PathBuf, Option<String>),
+    Delete(String),
+}
+
+/// The key a group's folding is kept under, beside the folded projects' paths.
+fn group_key(id: &str) -> PathBuf {
+    PathBuf::from(format!("group:{id}"))
+}
+
+/// Each group's header followed by its projects, unless it is folded, then the projects in no
+/// group, all in the projects' own order.
+fn project_rows(
+    projects: &[Project],
+    groups: &[ruca_workspace::groups::Group],
+    collapsed: &std::collections::BTreeSet<PathBuf>,
+) -> Vec<ProjectRow> {
+    let mut rows = vec![];
+    for (at, group) in groups.iter().enumerate() {
+        rows.push(ProjectRow::Group(at));
+        if collapsed.contains(&group_key(&group.id)) {
+            continue;
+        }
+        for path in &group.projects {
+            if let Some(index) = projects.iter().position(|p| &p.path == path) {
+                rows.push(ProjectRow::Project(index));
+            }
+        }
+    }
+    for (index, project) in projects.iter().enumerate() {
+        if !groups.iter().any(|g| g.projects.contains(&project.path)) {
+            rows.push(ProjectRow::Project(index));
+        }
+    }
+    rows
+}
+
 /// Orca's colors for project marks, after its neutral gray, in the order it hands them out.
 const MARK_COLORS: [u32; 7] = [
     0xef4444, 0xf97316, 0xeab308, 0x22c55e, 0x14b8a6, 0x8b5cf6, 0xec4899,
@@ -705,6 +750,28 @@ impl Desktop {
             });
     }
 
+    /// Adds every Git repository found under `root` as a project, in a group named after the
+    /// folder, as Orca's nested import does.
+    fn import_nested(&mut self, root: &Path) {
+        let imported = ruca_workspace::groups::scan_nested(root).and_then(|scan| {
+            let found: Vec<PathBuf> = scan.repositories;
+            if found.is_empty() {
+                return Err(io::Error::other(
+                    "No Git repository was found in that folder.",
+                ));
+            }
+            let name = root.file_name().map_or_else(
+                || "Projects".to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            self.store.import_nested(root, &found, Some(&name))
+        });
+        match imported {
+            Ok(_) => self.next = Some(Navigation::Refresh),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
     /// Shows `tab` in front in the open workspace.
     pub(crate) fn show_tab(&mut self, tab: Tab) {
         if let Some(workspace) = &self.workspace {
@@ -942,6 +1009,11 @@ impl Desktop {
                     if ui.button("Remote runtime…").clicked() {
                         self.remote.open(&self.store);
                     }
+                    if ui.button("Import repositories from folder…").clicked()
+                        && let Some(root) = rfd::FileDialog::new().pick_folder()
+                    {
+                        self.import_nested(&root);
+                    }
                     ui.separator();
                     if ui.button("Refresh projects").clicked() {
                         self.next = Some(Navigation::Refresh);
@@ -1157,7 +1229,53 @@ impl Desktop {
         let mut meta_change = None;
         let mut request = None;
         let marks = project_marks(&self.projects);
-        for (index, project) in self.projects.iter().enumerate() {
+        let mut group_change: Option<GroupChange> = None;
+        for row in project_rows(&self.projects, &self.groups, &self.collapsed) {
+            let index = match row {
+                ProjectRow::Group(group) => {
+                    let group = &self.groups[group];
+                    let key = group_key(&group.id);
+                    let expanded = !self.collapsed.contains(&key);
+                    let (rect, response) = controls::row(ui, 28.0, false, true, fill, &group.name);
+                    let middle = rect.center().y;
+                    icons::paint(
+                        ui.painter(),
+                        Rect::from_center_size(pos2(rect.left() + 14.0, middle), vec2(14.0, 14.0)),
+                        Icon::FolderTree,
+                        p.muted_foreground,
+                    );
+                    controls::text(
+                        ui,
+                        pos2(rect.left() + 28.0, middle),
+                        rect.width() - 56.0,
+                        &group.name,
+                        theme::sans(13.0),
+                        p.foreground,
+                    );
+                    icons::paint(
+                        ui.painter(),
+                        Rect::from_center_size(pos2(rect.right() - 14.0, middle), vec2(14.0, 14.0)),
+                        if expanded {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronRight
+                        },
+                        p.muted_foreground,
+                    );
+                    if response.clicked() {
+                        toggle = Some(key);
+                    }
+                    response.context_menu(|ui| {
+                        if ui.button("Delete Group").clicked() {
+                            group_change = Some(GroupChange::Delete(group.id.clone()));
+                            ui.close();
+                        }
+                    });
+                    continue;
+                }
+                ProjectRow::Project(index) => index,
+            };
+            let project = &self.projects[index];
             let current = self.project.as_ref() == Some(project);
             let git = project.kind == ProjectKind::Git;
             // The open project's list is the live one; the others come from the last read.
@@ -1237,6 +1355,37 @@ impl Desktop {
                     request = Some(Request::RemoveProject(project.clone()));
                     ui.close();
                 }
+                ui.separator();
+                // Orca's Project Group submenu.
+                ui.menu_button("Project Group", |ui| {
+                    if ui.button("New group from project").clicked() {
+                        group_change = Some(GroupChange::New(project.clone()));
+                        ui.close();
+                    }
+                    let grouped = self
+                        .groups
+                        .iter()
+                        .any(|g| g.projects.contains(&project.path));
+                    if grouped && ui.button("Remove from group").clicked() {
+                        group_change = Some(GroupChange::Move(project.path.clone(), None));
+                        ui.close();
+                    }
+                    if !self.groups.is_empty() {
+                        ui.separator();
+                        ui.menu_button("Move to group", |ui| {
+                            for group in &self.groups {
+                                let here = group.projects.contains(&project.path);
+                                if ui.selectable_label(here, &group.name).clicked() {
+                                    group_change = Some(GroupChange::Move(
+                                        project.path.clone(),
+                                        Some(group.id.clone()),
+                                    ));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                });
             });
             if !expanded {
                 continue;
@@ -1544,6 +1693,25 @@ impl Desktop {
                 });
             }
             None => {}
+        }
+        if let Some(change) = group_change {
+            let store = &self.store;
+            let done = match change {
+                GroupChange::New(project) => store
+                    .create_group(&project.name, None, None)
+                    .and_then(|group| {
+                        store.move_group_project(&project.path, Some(&group.id), None)
+                    })
+                    .map(drop),
+                GroupChange::Move(path, group) => store
+                    .move_group_project(&path, group.as_deref(), None)
+                    .map(drop),
+                GroupChange::Delete(id) => store.delete_group(&id),
+            };
+            match done.and_then(|()| store.groups()) {
+                Ok(groups) => self.groups = groups,
+                Err(e) => self.error = Some(e.to_string()),
+            }
         }
         if let Some((key, mute)) = mute_change {
             let muted = &mut self.settings.muted_workspaces;
@@ -2126,6 +2294,38 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_projects_follow_their_groups_header_unless_it_is_folded() {
+        let project = |name: &str| Project {
+            path: PathBuf::from(format!("/{name}")),
+            name: name.to_owned(),
+            kind: ProjectKind::Git,
+        };
+        let projects = vec![project("a"), project("b"), project("c")];
+        let group = |id: &str, members: &[&str]| -> ruca_workspace::groups::Group {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": id, "parentGroupId": null, "parentPath": null,
+                "isCollapsed": false, "tabOrder": 0, "color": null,
+                "projects": members.iter().map(|m| format!("/{m}")).collect::<Vec<_>>(),
+            }))
+            .unwrap()
+        };
+        let groups = vec![group("g", &["c", "a"]), group("h", &["b"])];
+        let shown = |collapsed: &std::collections::BTreeSet<PathBuf>| {
+            project_rows(&projects, &groups, collapsed)
+                .into_iter()
+                .map(|row| match row {
+                    ProjectRow::Group(at) => format!("[{}]", groups[at].id),
+                    ProjectRow::Project(at) => projects[at].name.clone(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let none = Default::default();
+        assert_eq!(shown(&none), ["[g]", "c", "a", "[h]", "b"]);
+        let folded = std::collections::BTreeSet::from([group_key("g")]);
+        assert_eq!(shown(&folded), ["[g]", "[h]", "b"]);
+    }
 
     #[test]
     fn a_child_card_follows_its_parent_indented() {

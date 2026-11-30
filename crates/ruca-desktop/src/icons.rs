@@ -80,6 +80,7 @@ icons! {
     CircleDot = "CircleDot",
     ArrowRight = "ArrowRight",
     Shield = "Shield",
+    FolderTree = "FolderTree",
     Skills = "Sparkles",
 }
 
