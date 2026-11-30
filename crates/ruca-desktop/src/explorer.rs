@@ -350,10 +350,13 @@ impl Explorer {
     pub fn refresh(&mut self) -> io::Result<()> {
         self.marks = git_marks(&self.path);
         for doc in &mut self.documents {
-            if !doc.dirty()
-                && let Ok(fresh) = Document::open(&self.root, doc.path.clone())
-            {
-                *doc = fresh;
+            if !doc.dirty() {
+                if let Ok(fresh) = Document::open(&self.root, doc.path.clone()) {
+                    *doc = fresh;
+                }
+            } else {
+                // Edits over a file that changed: Orca's banner asks what to keep.
+                doc.stale = doc.changed_on_disk(&self.root);
             }
         }
         let open: Vec<PathBuf> = self.folders.keys().cloned().collect();
@@ -554,6 +557,14 @@ impl Explorer {
             self.active = self.active.saturating_sub(1);
         }
         true
+    }
+
+    /// Orca's Keep My Edits for the document in front.
+    pub fn keep_edits(&mut self) -> io::Result<()> {
+        match self.documents.get_mut(self.active) {
+            Some(doc) => doc.adopt_disk(&self.root),
+            None => Ok(()),
+        }
     }
 
     pub fn reload(&mut self) -> io::Result<()> {

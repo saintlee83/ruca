@@ -14,6 +14,8 @@ pub struct Document {
     saved: String,
     crlf: bool,
     identity: Handle,
+    /// The file on disk is no longer the one the edits started from: Orca's banner asks.
+    pub stale: bool,
 }
 
 fn regular_file(dir: &Dir, path: &Path, writable: bool) -> io::Result<File> {
@@ -76,7 +78,38 @@ impl Document {
             text,
             crlf,
             identity,
+            stale: false,
         })
+    }
+
+    /// Whether the file on disk is no longer the one the edits started from: another file
+    /// in its place, other text in it, or none.
+    pub fn changed_on_disk(&self, root: &Dir) -> bool {
+        let Ok(file) = regular_file(root, &self.path, false) else {
+            return true;
+        };
+        let Ok(disk) = read_text(&file) else {
+            return true;
+        };
+        Handle::from_file(file.into_std()).map_or(true, |handle| {
+            handle != self.identity || disk != self.encoded(&self.saved)
+        })
+    }
+
+    /// Orca's Keep My Edits: the version on disk becomes the one the edits started from, so
+    /// the next save writes them over it.
+    pub fn adopt_disk(&mut self, root: &Dir) -> io::Result<()> {
+        let file = regular_file(root, &self.path, false)?;
+        let raw = read_text(&file)?;
+        let text = if self.crlf {
+            raw.replace("\r\n", "\n")
+        } else {
+            raw
+        };
+        self.identity = Handle::from_file(file.into_std())?;
+        self.saved = text;
+        self.stale = false;
+        Ok(())
     }
 
     pub fn discard(&mut self) {
@@ -166,6 +199,25 @@ impl Document {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn edits_over_a_file_changed_on_disk_are_kept_and_then_written_over_it() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
+        fs::write(tmp.path().join("file"), "one\n")?;
+        let mut doc = Document::open(&root, "file".into())?;
+        doc.text = "mine\n".into();
+        assert!(!doc.changed_on_disk(&root));
+        fs::write(tmp.path().join("file"), "theirs\n")?;
+        assert!(doc.changed_on_disk(&root));
+        // Saved as it was, the edits would be refused; kept, they go over the new version.
+        assert!(doc.save(&root).is_err());
+        doc.adopt_disk(&root)?;
+        assert!(doc.dirty() && !doc.stale);
+        doc.save(&root)?;
+        assert_eq!(fs::read_to_string(tmp.path().join("file"))?, "mine\n");
+        Ok(())
+    }
 
     #[test]
     fn a_save_can_end_with_a_newline_in_the_line_endings_chosen() -> io::Result<()> {

@@ -2503,6 +2503,52 @@ impl Desktop {
         if header_rename.is_some() {
             self.header_rename = header_rename;
         }
+        // Orca's banner for edits over a file that changed on disk.
+        let mut disk = None;
+        if doc.dirty() && doc.stale {
+            let warn = theme::palette(ui.ctx()).status_warning;
+            controls::toolbar(ui, p.card, |ui| {
+                ui.colored_label(warn, "⚠");
+                ui.label(
+                    RichText::new(
+                        "This file changed on disk while you have unsaved edits. Overwrite replaces the newer disk content.",
+                    )
+                    .size(12.0),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if controls::ghost_button(ui, true, "Keep My Edits")
+                        .on_hover_text(
+                            "Keeps your version. Your next save replaces the version on disk.",
+                        )
+                        .clicked()
+                    {
+                        disk = Some(Disk::Keep);
+                    }
+                    if controls::ghost_button(ui, true, "Overwrite").clicked() {
+                        disk = Some(Disk::Overwrite);
+                    }
+                    if controls::ghost_button(ui, true, "Reload from Disk").clicked() {
+                        disk = Some(Disk::Reload);
+                    }
+                });
+            });
+        }
+        if let Some(disk) = disk {
+            let Some(explorer) = &mut self.explorer else {
+                return;
+            };
+            let done = match disk {
+                Disk::Reload => explorer.reload(),
+                Disk::Keep => explorer.keep_edits(),
+                Disk::Overwrite => explorer.keep_edits().map(|()| {
+                    self.save_file();
+                }),
+            };
+            if let Err(e) = done {
+                self.error = Some(e.to_string());
+            }
+            return;
+        }
         // The header's rename, kept with Enter and dropped when the field is left.
         if let Some(done) = header_renamed
             && let Some(name) = self.header_rename.take()
@@ -3611,6 +3657,15 @@ impl Desktop {
             self.history_open = false;
         }
     }
+}
+
+/// What Orca's disk change banner was asked: the disk's version, the edits kept, or the
+/// edits written over it now.
+#[derive(Clone, Copy)]
+enum Disk {
+    Reload,
+    Keep,
+    Overwrite,
 }
 
 /// What the gutter's menu copies.
