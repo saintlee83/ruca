@@ -172,6 +172,12 @@ pub struct SavedTabs {
     /// The tab shown beside the front one.
     #[serde(default)]
     pub side: Option<usize>,
+    /// How many tabs at the strip's start are pinned.
+    #[serde(default)]
+    pub pinned: usize,
+    /// Orca's Tab Color, by who each tab is.
+    #[serde(default)]
+    pub colors: BTreeMap<String, String>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -232,6 +238,8 @@ mod tests {
                     ],
                     front: 1,
                     side: Some(0),
+                    pinned: 1,
+                    colors: BTreeMap::from([(pane.to_string(), "#3b82f6".to_owned())]),
                 },
             )]),
             pane_names: BTreeMap::from([(pane, "server".to_owned())]),

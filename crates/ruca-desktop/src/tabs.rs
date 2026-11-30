@@ -40,7 +40,7 @@ impl Tab {
     }
 
     /// Who the tab is, whatever its place: its first session, its file, or its kind.
-    fn key(&self) -> String {
+    pub fn key(&self) -> String {
         match self {
             Tab::Terminal(split) => split
                 .leaves()
@@ -85,6 +85,8 @@ pub struct Tabs {
     pub pinned: usize,
     /// The tabs by who they are, the one in front last first: Orca's Most recent order.
     recency: Vec<String>,
+    /// Orca's Tab Color, `#rrggbb` by who the tab is.
+    pub colors: std::collections::BTreeMap<String, String>,
 }
 
 impl Tabs {

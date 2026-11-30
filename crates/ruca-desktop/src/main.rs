@@ -431,6 +431,8 @@ struct Desktop {
     board_selected: std::collections::BTreeSet<PathBuf>,
     /// The status a worktree asked for from a board lane's New workspace gets once made.
     create_status: Option<String>,
+    /// A pinned tab whose close waits for Orca's Close pinned tab? answer.
+    closing_pinned: Option<usize>,
     /// The sidebar scrolls the open workspace's card into view on its next frame.
     scroll_to_current: bool,
     /// The page the window shows beside the sidebars.
@@ -554,6 +556,7 @@ impl Desktop {
             board_search: String::new(),
             board_selected: Default::default(),
             create_status: None,
+            closing_pinned: None,
             palette: None,
             scroll_to_current: false,
             page: Page::Workbench,
@@ -715,6 +718,9 @@ impl Desktop {
         let mut list = Vec::new();
         let mut front = 0;
         let mut side = None;
+        // The pinned tabs that came back, which stay at the strip's start.
+        let mut pinned = 0;
+        let colors = saved.colors.clone();
         for (index, tab) in saved.tabs.into_iter().enumerate() {
             if index == saved.front {
                 front = list.len();
@@ -752,6 +758,9 @@ impl Desktop {
             if Some(index) == saved.side && list.len() > before {
                 side = Some(before);
             }
+            if index < saved.pinned {
+                pinned = list.len();
+            }
         }
         for id in running {
             list.push(Tab::Terminal(split::Split::Leaf(Terminal::attach(
@@ -778,6 +787,8 @@ impl Desktop {
         let mut strip = tabs::Tabs::new(list, front);
         // A tab that did not come back leaves the side empty; `beside` checks the rest.
         strip.side = side;
+        strip.pinned = pinned;
+        strip.colors = colors;
         self.benches.insert(workspace.to_owned(), strip);
         Ok(())
     }
@@ -793,10 +804,16 @@ impl Desktop {
         let mut workspaces = self.saved.workspaces.clone();
         for (path, tabs) in &self.benches {
             let Some(key) = path.to_str() else { continue };
-            let mut saved = SavedTabs::default();
+            let mut saved = SavedTabs {
+                colors: tabs.colors.clone(),
+                ..Default::default()
+            };
             for (index, tab) in tabs.list.iter().enumerate() {
                 if index == tabs.front {
                     saved.front = saved.tabs.len();
+                }
+                if index == tabs.pinned {
+                    saved.pinned = saved.tabs.len();
                 }
                 if tabs.beside() == Some(index) {
                     saved.side = Some(saved.tabs.len());
@@ -810,6 +827,9 @@ impl Desktop {
                     Tab::File(path) => path.to_str().map(|p| SavedTab::File(p.to_owned())),
                     Tab::Image(path) => path.to_str().map(|p| SavedTab::Image(p.to_owned())),
                 });
+            }
+            if tabs.pinned >= tabs.list.len() {
+                saved.pinned = saved.tabs.len();
             }
             workspaces.insert(key.to_owned(), saved);
         }
@@ -3886,6 +3906,45 @@ mod tests {
         let project = harness.state().projects[index].clone();
         harness.state_mut().next = Some(Navigation::Open(project.clone(), project.path));
         harness.run_steps(3);
+    }
+
+    #[test]
+    fn a_pinned_tab_asks_before_it_closes() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        visit(&mut harness, 0);
+        let workspace = harness.state().workspace.clone().unwrap();
+        let count = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness.state().benches[&workspace].list.len()
+        };
+        let before = count(&harness);
+        harness
+            .state_mut()
+            .benches
+            .get_mut(&workspace)
+            .unwrap()
+            .pin(0);
+        harness.state_mut().close_or_ask(&workspace, 0);
+        harness.run_steps(2);
+        harness.get_by_label("Close pinned tab?");
+        harness.get_by_label("Cancel").click();
+        harness.run_steps(2);
+        assert_eq!(count(&harness), before);
+        harness.state_mut().close_or_ask(&workspace, 0);
+        harness.run_steps(2);
+        harness.get_by_label("Don't ask again").click();
+        harness.run_steps(1);
+        let dialog = harness.get_by_label("Close pinned tab?").rect();
+        let close = harness
+            .get_all_by_label("Close")
+            .find(|node| dialog.bottom() < node.rect().top())
+            .unwrap();
+        close.click();
+        harness.run_steps(2);
+        assert_eq!(count(&harness), before - 1);
+        let skipped = &harness.state().settings.skipped_confirmations;
+        assert!(skipped.iter().any(|key| key == workbench::CLOSE_PINNED_KEY));
+        Ok(())
     }
 
     #[test]

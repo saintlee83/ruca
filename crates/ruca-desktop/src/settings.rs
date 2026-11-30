@@ -414,6 +414,7 @@ impl Desktop {
                 for (index, key) in self.settings.skipped_confirmations.iter().enumerate() {
                     let name = match key.as_str() {
                         crate::automations::DELETE_KEY => "Delete automation",
+                        crate::workbench::CLOSE_PINNED_KEY => "Confirm before closing pinned tabs",
                         other => other,
                     };
                     ui.horizontal(|ui| {

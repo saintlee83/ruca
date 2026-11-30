@@ -34,6 +34,39 @@ pub(crate) fn is_picture(path: &Path) -> bool {
     })
 }
 
+/// The confirmation Orca asks before a pinned tab closes, by the key Don't ask again keeps.
+pub(crate) const CLOSE_PINNED_KEY: &str = "close-pinned-tab";
+
+/// Orca's Tab Color swatches by name, none first.
+const TAB_COLORS: [(&str, Option<&str>); 10] = [
+    ("None", None),
+    ("Blue", Some("#3b82f6")),
+    ("Purple", Some("#a855f7")),
+    ("Pink", Some("#ec4899")),
+    ("Red", Some("#ef4444")),
+    ("Orange", Some("#f97316")),
+    ("Yellow", Some("#eab308")),
+    ("Green", Some("#22c55e")),
+    ("Teal", Some("#14b8a6")),
+    ("Gray", Some("#9ca3af")),
+];
+
+/// A terminal tab with one pane, whose pane closing closes the tab.
+fn single(tab: Option<&Tab>) -> bool {
+    matches!(tab, Some(Tab::Terminal(split)) if split.leaves().len() == 1)
+}
+
+/// A `#rrggbb` color.
+fn parse_hex(hex: &str) -> Option<Color32> {
+    let digits = hex.strip_prefix('#').filter(|d| d.len() == 6)?;
+    let value = u32::from_str_radix(digits, 16).ok()?;
+    Some(Color32::from_rgb(
+        (value >> 16) as u8,
+        (value >> 8) as u8,
+        value as u8,
+    ))
+}
+
 struct TabButton<'a> {
     icon: Icon,
     /// The agent a terminal tab runs, drawn by its mark in place of the icon.
@@ -44,6 +77,8 @@ struct TabButton<'a> {
     indicator: bool,
     /// Pinned with Orca's Pin Tab: a pin stands where the close button shows on hover.
     pinned: bool,
+    /// Orca's Tab Color, a line along the tab's top.
+    color: Option<Color32>,
     title: &'a str,
     tooltip: Option<String>,
     active: bool,
@@ -114,6 +149,10 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
         };
         painter.rect_filled(rect, 0, fill);
         painter.vline(rect.right() - 0.5, rect.y_range(), p.hairline());
+        if let Some(color) = tab.color {
+            let line = Rect::from_min_max(rect.left_top(), pos2(rect.right(), rect.top() + 2.0));
+            painter.rect_filled(line, 0, color);
+        }
         // Orca hides the bar when the strip holds a single tab.
         if tab.active && tab.indicator {
             let bar =
@@ -387,6 +426,44 @@ impl Desktop {
         if let Some(index) = picked {
             tabs.focus(index);
             self.switcher = None;
+        }
+    }
+
+    /// Closes a tab, unless it is pinned: then Orca's Close pinned tab? asks first, as long
+    /// as Don't ask again was not ticked.
+    pub(crate) fn close_or_ask(&mut self, workspace: &Path, index: usize) {
+        let pinned = self
+            .benches
+            .get(workspace)
+            .is_some_and(|tabs| index < tabs.pinned);
+        let skipped = self
+            .settings
+            .skipped_confirmations
+            .iter()
+            .any(|key| key == CLOSE_PINNED_KEY);
+        if pinned && !skipped {
+            self.closing_pinned = Some(index);
+        } else {
+            self.close_tab(workspace, index);
+        }
+    }
+
+    fn pinned_close_dialog(&mut self, ctx: &egui::Context, workspace: &Path) {
+        let Some(index) = self.closing_pinned else {
+            return;
+        };
+        let body = "This tab is pinned. Are you sure you want to close it?";
+        match controls::confirm(ctx, CLOSE_PINNED_KEY, "Close pinned tab?", body, "Close") {
+            Some(controls::Answer::Confirm { remember }) => {
+                if remember {
+                    let key = CLOSE_PINNED_KEY.to_owned();
+                    self.settings.skipped_confirmations.push(key);
+                }
+                self.closing_pinned = None;
+                self.close_tab(workspace, index);
+            }
+            Some(controls::Answer::Cancel) => self.closing_pinned = None,
+            None => {}
         }
     }
 
@@ -809,6 +886,9 @@ impl Desktop {
         let mut beside: Option<Option<usize>> = None;
         // A tab to move one place, and a terminal tab to name.
         let (mut moved, mut rename) = (None, None);
+        // A terminal tab to split, down or not; a tab's new color, by who it is.
+        let mut split_tab: Option<(usize, bool)> = None;
+        let mut recolor: Option<(String, Option<String>)> = None;
         for (i, tab) in tabs.list.iter().enumerate() {
             let title = tab.title();
             let (icon, close_hint) = match tab {
@@ -850,6 +930,7 @@ impl Desktop {
                     terminal: matches!(tab, Tab::Terminal(_)),
                     indicator: tabs.list.len() > 1,
                     pinned: i < tabs.pinned,
+                    color: tabs.colors.get(&tab.key()).and_then(|hex| parse_hex(hex)),
                     title: &title,
                     tooltip: file.map(|path| path.display().to_string()).or(state),
                     working,
@@ -875,6 +956,86 @@ impl Desktop {
                 dropped = response.drag_stopped();
             }
             response.context_menu(|ui| {
+                let ctx = ui.ctx().clone();
+                let keys = |command| {
+                    shortcuts::keys(&ctx, &self.settings.shortcuts, command).unwrap_or_default()
+                };
+                // Orca's order: the split, pin, close, the title, then this app's own moves.
+                if matches!(tab, Tab::Terminal(_)) {
+                    for (label, command, down) in [
+                        ("Split Right", Command::SplitRight, false),
+                        ("Split Down", Command::SplitDown, true),
+                    ] {
+                        let item = egui::Button::new(label).shortcut_text(keys(command));
+                        if ui.add(item).clicked() {
+                            split_tab = Some((i, down));
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                }
+                let pinned = i < tabs.pinned;
+                if ui
+                    .button(if pinned { "Unpin Tab" } else { "Pin Tab" })
+                    .clicked()
+                {
+                    pin = Some((i, !pinned));
+                    ui.close();
+                }
+                ui.separator();
+                if ui
+                    .add(egui::Button::new("Close").shortcut_text(keys(Command::CloseTab)))
+                    .clicked()
+                {
+                    close = Some(i);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(count > 1, egui::Button::new("Close Others"))
+                    .clicked()
+                {
+                    // Pinned tabs stay through the bulk closes, as in Orca.
+                    let pins = tabs.pinned;
+                    spare = Some(Box::new(move |other| other == i || other < pins));
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(i + 1 < count, egui::Button::new("Close to the Right"))
+                    .clicked()
+                {
+                    let pins = tabs.pinned;
+                    spare = Some(Box::new(move |other| other <= i || other < pins));
+                    ui.close();
+                }
+                ui.separator();
+                // `tab.rename`: a terminal tab goes by its first pane.
+                if matches!(tab, Tab::Terminal(_))
+                    && ui
+                        .add(
+                            egui::Button::new("Change Title")
+                                .shortcut_text(keys(Command::RenameTab)),
+                        )
+                        .clicked()
+                {
+                    rename = Some(i);
+                    ui.close();
+                }
+                // Orca's Copy Tab ID: a terminal tab's is its first session's.
+                let id = match tab {
+                    Tab::Terminal(split) => split.leaves().first().map(|t| t.id().to_string()),
+                    _ => None,
+                };
+                if ui
+                    .add_enabled(id.is_some(), egui::Button::new("Copy Tab ID"))
+                    .clicked()
+                {
+                    if let Some(id) = id {
+                        ui.ctx().copy_text(id);
+                        crate::toast::info(ui.ctx(), "Tab ID copied");
+                    }
+                    ui.close();
+                }
+                ui.separator();
                 if tabs.beside() == Some(i) {
                     if ui.button("Stop Showing Beside").clicked() {
                         beside = Some(None);
@@ -902,45 +1063,42 @@ impl Desktop {
                     moved = Some((i, i + 1));
                     ui.close();
                 }
-                // `tab.rename`: a terminal tab goes by its first pane.
-                if matches!(tab, Tab::Terminal(_)) && ui.button("Change Title").clicked() {
-                    rename = Some(i);
-                    ui.close();
-                }
-                let pinned = i < tabs.pinned;
-                if ui
-                    .button(if pinned { "Unpin Tab" } else { "Pin Tab" })
-                    .clicked()
-                {
-                    pin = Some((i, !pinned));
-                    ui.close();
-                }
+                // Orca's Tab Color swatches: none, then its nine colors.
                 ui.separator();
-                let keys = shortcuts::keys(ui.ctx(), &self.settings.shortcuts, Command::CloseTab);
-                if ui
-                    .add(egui::Button::new("Close").shortcut_text(keys.unwrap_or_default()))
-                    .clicked()
-                {
-                    close = Some(i);
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(count > 1, egui::Button::new("Close Others"))
-                    .clicked()
-                {
-                    // Pinned tabs stay through the bulk closes, as in Orca.
-                    let pins = tabs.pinned;
-                    spare = Some(Box::new(move |other| other == i || other < pins));
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(i + 1 < count, egui::Button::new("Close to the Right"))
-                    .clicked()
-                {
-                    let pins = tabs.pinned;
-                    spare = Some(Box::new(move |other| other <= i || other < pins));
-                    ui.close();
-                }
+                ui.label(RichText::new("Tab Color").size(11.0).weak());
+                ui.horizontal(|ui| {
+                    let current = tabs.colors.get(&tab.key()).cloned();
+                    for (name, hex) in TAB_COLORS {
+                        let (dot, hit) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
+                        let hit = hit.on_hover_text(name);
+                        hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
+                        let chosen = current.as_deref() == hex;
+                        match hex.and_then(parse_hex) {
+                            Some(color) => {
+                                ui.painter().circle_filled(dot.center(), 7.0, color);
+                            }
+                            None => {
+                                let ink = ui.visuals().weak_text_color();
+                                ui.painter().circle_stroke(dot.center(), 6.5, (1.0, ink));
+                                ui.painter().line_segment(
+                                    [
+                                        dot.left_bottom() + vec2(4.0, -4.0),
+                                        dot.right_top() + vec2(-4.0, 4.0),
+                                    ],
+                                    (1.0, ink),
+                                );
+                            }
+                        }
+                        if chosen {
+                            let ring = ui.visuals().strong_text_color();
+                            ui.painter().circle_stroke(dot.center(), 8.5, (1.0, ring));
+                        }
+                        if hit.clicked() {
+                            recolor = Some((tab.key(), hex.map(str::to_owned)));
+                            ui.close();
+                        }
+                    }
+                });
             });
         }
         // A dragged tab lands where the pointer is; a line shows the place while it moves.
@@ -1001,9 +1159,29 @@ impl Desktop {
                 None => tabs.side = None,
             }
         }
-        if let Some(index) = close {
-            self.close_tab(&workspace, index);
+        if let Some((key, color)) = recolor
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            match color {
+                Some(color) => tabs.colors.insert(key, color),
+                None => tabs.colors.remove(&key),
+            };
         }
+        if let Some((index, down)) = split_tab
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            tabs.focus(index);
+            let command = if down {
+                Command::SplitDown
+            } else {
+                Command::SplitRight
+            };
+            self.run_command(ui.ctx(), command);
+        }
+        if let Some(index) = close {
+            self.close_or_ask(&workspace, index);
+        }
+        self.pinned_close_dialog(ui.ctx(), &workspace);
         if let Some((index, on)) = pin
             && let Some(tabs) = self.benches.get_mut(&workspace)
         {
@@ -1707,8 +1885,12 @@ impl Desktop {
             }
             (Command::NewBrowser, _) => tabs.reveal(Tab::Browser),
             (Command::Settings, _) => self.page = Page::Settings,
+            // Closing a pinned tab's last pane closes the tab, which Orca asks about first.
+            (Command::CloseTab, Some(_)) if front < tabs.pinned && single(tabs.front()) => {
+                self.close_or_ask(&workspace, front);
+            }
             (Command::CloseTab, Some(pane)) => self.close_pane(&workspace, pane),
-            (Command::CloseTab, None) => self.close_tab(&workspace, front),
+            (Command::CloseTab, None) => self.close_or_ask(&workspace, front),
             (Command::CloseAllTabs, _) => self.close_tabs(&workspace, |_| false),
             (Command::ReopenClosedTab, _) => self.reopen_closed(&workspace),
             (Command::NextTab, _) => tabs.step(true),
