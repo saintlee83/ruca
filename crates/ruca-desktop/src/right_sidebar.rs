@@ -101,13 +101,13 @@ impl Desktop {
                                     items.push((
                                         Activity::SourceControl,
                                         Icon::GitBranch,
-                                        "Source control",
+                                        "Source Control",
                                     ));
                                 }
                                 if git {
-                                    items.push((Activity::Checks, Icon::GitPullRequest, "Checks"));
+                                    items.push((Activity::Checks, Icon::ListChecks, "Checks"));
                                 }
-                                items.push((Activity::Ports, Icon::Server, "Ports"));
+                                items.push((Activity::Ports, Icon::Plug, "Ports"));
                                 for (activity, icon, label) in items {
                                     if activity_button(ui, icon, label, self.activity == activity)
                                         .clicked()

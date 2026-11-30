@@ -327,6 +327,8 @@ struct Desktop {
     palette: Option<String>,
     /// The sidebar scrolls the open workspace's card into view on its next frame.
     scroll_to_current: bool,
+    /// The page the settings tab shows.
+    settings_pane: settings::Pane,
     creation: Option<Creation>,
     /// A repository being cloned or created.
     provision: Option<job::Job<Project>>,
@@ -411,6 +413,7 @@ impl Desktop {
             card_order: vec![],
             palette: None,
             scroll_to_current: false,
+            settings_pane: Default::default(),
             creation: None,
             provision: None,
             error: None,
@@ -1866,10 +1869,13 @@ mod tests {
             .get_mut(&workspace)
             .unwrap()
             .reveal(Tab::Settings);
+        app.settings_pane = settings::Pane::Advanced;
         harness.run_steps(3);
         // The page reports on the machine and on the open workspace.
         harness.get_by_label("Diagnostics");
         harness.get_by_label_contains("available on the workspace volume");
+        harness.get_by_label("Agents").click();
+        harness.run_steps(3);
         // One row per agent, in the order they are installed.
         let nth = |harness: &egui_kittest::Harness<'_, Desktop>, label: &str, row: usize| {
             let mut found: Vec<_> = harness
@@ -1991,6 +1997,7 @@ mod tests {
             .get_mut(&workspace)
             .unwrap()
             .reveal(Tab::Settings);
+        app.settings_pane = settings::Pane::Shortcuts;
         harness.run_steps(3);
         let shown = |harness: &egui_kittest::Harness<'_, Desktop>, modifiers, key| {
             let keys = egui::KeyboardShortcut::new(modifiers, key);

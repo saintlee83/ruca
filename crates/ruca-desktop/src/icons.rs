@@ -66,6 +66,16 @@ icons! {
     Check = "Check",
     CircleCheck = "CircleCheck",
     Square = "Square",
+    ListChecks = "ListChecks",
+    Plug = "Plug",
+    ArrowLeft = "ArrowLeft",
+    Bot = "Bot",
+    Play = "Play",
+    Palette = "Palette",
+    TextCursorInput = "TextCursorInput",
+    Keyboard = "Keyboard",
+    BarChart = "BarChart3",
+    Wrench = "Wrench",
     Skills = "Sparkles",
 }
 

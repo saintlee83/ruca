@@ -645,6 +645,7 @@ impl Desktop {
             let help = controls::small_icon_button(ui, Icon::Help, "Help");
             egui::Popup::menu(&help).show(|ui| {
                 if ui.button("Keyboard Shortcuts").clicked() {
+                    self.settings_pane = crate::settings::Pane::Shortcuts;
                     self.show_tab(Tab::Settings);
                 }
                 if ui.button("GitHub").clicked() {

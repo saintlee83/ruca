@@ -1317,6 +1317,13 @@ impl Desktop {
 
     /// Runs the keyboard command pressed this frame.
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        // Keys are waited for only while the shortcuts page is in front: leaving it by any
+        // way gives up the change, so the app's keys never stay off.
+        if !matches!(self.front_tab(), Some(Tab::Settings))
+            || self.settings_pane != crate::settings::Pane::Shortcuts
+        {
+            self.rebinding = None;
+        }
         if self.form.is_some()
             || self.prompt.is_some()
             || self.palette.is_some()
