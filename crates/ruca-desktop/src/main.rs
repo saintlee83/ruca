@@ -153,6 +153,8 @@ enum Form {
         prompt: String,
         /// The project's setup script as it was shown, and whether to run it first.
         setup: Option<(String, bool)>,
+        /// The worktree the new one is a child of, in Orca's lineage.
+        parent: Option<PathBuf>,
     },
 }
 
@@ -767,6 +769,7 @@ impl Desktop {
         base: Option<String>,
         argv: Vec<std::ffi::OsString>,
         title: Option<String>,
+        parent: Option<PathBuf>,
     ) {
         let Some(project) = self.project.clone() else {
             return;
@@ -778,7 +781,17 @@ impl Desktop {
             argv,
             title,
             result: job::Job::start(ctx, move || {
-                store.create_worktree_with(&target, &branch, path.as_deref(), base.as_deref(), None)
+                let workspace = store.create_worktree_with(
+                    &target,
+                    &branch,
+                    path.as_deref(),
+                    base.as_deref(),
+                    None,
+                )?;
+                if let Some(parent) = parent {
+                    store.set_parent(&target, &workspace.path, Some(&parent))?;
+                }
+                Ok(workspace)
             }),
         });
         self.error = None;
@@ -971,6 +984,7 @@ impl Desktop {
                         base,
                         prompt,
                         setup,
+                        parent,
                     } => {
                         ui.label(egui::RichText::new("Create worktree").size(16.0).strong());
                         ui.add_space(8.0);
@@ -1028,6 +1042,34 @@ impl Desktop {
                         egui::CollapsingHeader::new("Advanced")
                             .id_salt("new-worktree-advanced")
                             .show(ui, |ui| {
+                                let label = field_label(ui, "Parent worktree");
+                                let named = |path: &Path| {
+                                    self.workspaces
+                                        .iter()
+                                        .find(|w| w.path == path)
+                                        .map(|w| {
+                                            sidebar::card_title(w, self.metadata.get(&w.path))
+                                                .to_owned()
+                                        })
+                                        .unwrap_or_else(|| path.display().to_string())
+                                };
+                                egui::ComboBox::from_id_salt("new-worktree-parent")
+                                    .width(ui.available_width())
+                                    .selected_text(
+                                        parent.as_deref().map_or("No parent".to_owned(), named),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(parent, None, "No parent");
+                                        for w in &self.workspaces {
+                                            ui.selectable_value(
+                                                parent,
+                                                Some(w.path.clone()),
+                                                named(&w.path),
+                                            );
+                                        }
+                                    })
+                                    .response
+                                    .labelled_by(label.id);
                                 let label = field_label(ui, "Destination directory");
                                 destination = Some(
                                     ui.add(
@@ -1104,6 +1146,7 @@ impl Desktop {
                                     base,
                                     prompt,
                                     setup,
+                                    parent,
                                 } => {
                                     // The first terminal's command, refused here while the
                                     // dialog can still say why.
@@ -1144,6 +1187,7 @@ impl Desktop {
                                                     .then(|| base.trim().to_owned()),
                                                 argv,
                                                 title,
+                                                parent.clone(),
                                             ))
                                         }
                                         Err(e) => self.error = Some(e.to_string()),
@@ -1168,8 +1212,8 @@ impl Desktop {
         if let Some((parent, url)) = provision {
             self.start_provision(ctx, parent, url);
         }
-        if let Some((branch, path, base, argv, title)) = create {
-            self.start_creation(ctx, branch, path, base, argv, title);
+        if let Some((branch, path, base, argv, title, parent)) = create {
+            self.start_creation(ctx, branch, path, base, argv, title, parent);
         }
     }
 

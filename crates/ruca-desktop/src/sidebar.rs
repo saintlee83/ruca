@@ -1151,6 +1151,7 @@ impl Desktop {
         let mut open_workspace = None;
         let mut agent_line = None;
         let mut parent_change: Option<(PathBuf, Option<PathBuf>)> = None;
+        let mut child_of: Option<Workspace> = None;
         let mut archive_change = None;
         let mut meta_change = None;
         let mut request = None;
@@ -1393,8 +1394,16 @@ impl Desktop {
                     ui.separator();
                     ui.menu_button("Open in", |ui| open_in_menu(ui, &w.path));
                     let parent = meta.and_then(|m| m.parent.clone());
-                    if git && !w.is_main {
+                    if git {
                         ui.menu_button("Parent & Children", |ui| {
+                            if ui.button("New Child Worktree").clicked() {
+                                child_of = Some(w.clone());
+                                ui.close();
+                            }
+                            // The main checkout can have children but no parent.
+                            if w.is_main {
+                                return;
+                            }
                             ui.menu_button("Set Parent Worktree...", |ui| {
                                 for other in workspaces.iter().filter(|o| o.path != w.path) {
                                     let title = card_title(other, metadata.get(&other.path));
@@ -1523,6 +1532,17 @@ impl Desktop {
                 });
             }
             None => {}
+        }
+        if let Some(parent) = child_of {
+            // A child starts from its parent's branch and is recorded under it.
+            self.open_worktree_form();
+            if let Some(Form::Worktree {
+                base, parent: p, ..
+            }) = &mut self.form
+            {
+                *base = parent.branch.clone().unwrap_or_default();
+                *p = Some(parent.path);
+            }
         }
         if let Some((child, parent)) = parent_change
             && let Some(project) = &self.project
@@ -1657,6 +1677,7 @@ impl Desktop {
             base: String::new(),
             prompt: String::new(),
             setup,
+            parent: None,
         });
     }
 
