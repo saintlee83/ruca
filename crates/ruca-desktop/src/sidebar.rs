@@ -1595,6 +1595,9 @@ impl Desktop {
         let mut meta_change = None;
         let mut request = None;
         let marks = project_marks(&self.projects);
+        // Out of `self` while the cards borrow it; put back after them.
+        let mut renaming = self.renaming.take();
+        let mut stop_renaming = false;
         let mut group_change: Option<GroupChange> = None;
         let mut project_action: Option<(Project, ProjectAction)> = None;
         let mut create_in = false;
@@ -1836,6 +1839,7 @@ impl Desktop {
                         _ => vec![],
                     })
                     .collect();
+                let depth = card.depth;
                 let (card, hit) = worktree_card(ui, p, &card);
                 match hit {
                     Some(CardHit::Agent(tab)) => {
@@ -1851,6 +1855,41 @@ impl Desktop {
                     Some(CardHit::Children) => fold_children = Some(children_key(&w.path)),
                     Some(CardHit::Delete) => request = Some(Request::Delete(w.path.clone())),
                     None => {}
+                }
+                // Orca's rename in place: a double-click on the open project's card edits its
+                // title; Enter or leaving the field saves, Escape keeps the old name.
+                if current && card.double_clicked() {
+                    renaming = Some((w.path.clone(), card_title(w, meta).to_owned()));
+                }
+                if let Some((path, text)) = &mut renaming
+                    && *path == w.path
+                {
+                    let indent = 14.0 * depth as f32;
+                    let at = Rect::from_min_max(
+                        pos2(card.rect.left() + indent + 20.0, card.rect.top() + 5.0),
+                        pos2(card.rect.right() - 8.0, card.rect.top() + 27.0),
+                    );
+                    let edit = ui.put(
+                        at,
+                        egui::TextEdit::singleline(text)
+                            .font(theme::sans(13.5))
+                            .desired_width(at.width()),
+                    );
+                    if !edit.has_focus() && !edit.lost_focus() {
+                        edit.request_focus();
+                    }
+                    if edit.lost_focus() {
+                        if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            meta_change = Some((
+                                w.clone(),
+                                Patch {
+                                    name: Some(text.trim().to_owned()),
+                                    ..Default::default()
+                                },
+                            ));
+                        }
+                        stop_renaming = true;
+                    }
                 }
                 if selected && scroll_to_current {
                     card.scroll_to_me(Some(Align::Center));
@@ -2304,6 +2343,7 @@ impl Desktop {
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
+        self.renaming = renaming.filter(|_| !stop_renaming);
         if let Some((workspace, patch)) = meta_change
             && let Some(project) = &self.project
         {
@@ -2576,12 +2616,19 @@ impl Desktop {
                     } => {
                         ui.heading("Workspace details");
                         ui.monospace(workspace.path.display().to_string());
-                        field(
+                        let display = field(
                             ui,
-                            "Name",
+                            "Display Name",
                             name,
                             workspace.branch.as_deref().unwrap_or_default(),
                         );
+                        quiet(ui, "Shown in the sidebar. The folder name stays the same.".into());
+                        if ui.memory(|memory| memory.focused().is_none()) {
+                            display.request_focus();
+                        }
+                        // Enter in the name saves; the notes take it as a new line.
+                        confirmed |=
+                            display.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         // The board's statuses, and the one in use when it is another.
                         let label = ui
                             .add(Label::new(RichText::new("Status").size(13.0)).selectable(false));
@@ -2606,14 +2653,25 @@ impl Desktop {
                             })
                             .response
                             .labelled_by(label.id);
-                        let label = ui
-                            .add(Label::new(RichText::new("Comment").size(13.0)).selectable(false));
+                        let label = ui.horizontal(|ui| {
+                            let label = ui.add(
+                                Label::new(RichText::new("Notes").size(13.0)).selectable(false),
+                            );
+                            ui.label(
+                                RichText::new("Optional · Markdown")
+                                    .size(11.5)
+                                    .color(p.muted_foreground),
+                            );
+                            label
+                        });
                         ui.add(
                             egui::TextEdit::multiline(comment)
+                                .hint_text("Add notes")
                                 .desired_rows(3)
                                 .desired_width(f32::INFINITY),
                         )
-                        .labelled_by(label.id);
+                        .labelled_by(label.inner.id);
+                        quiet(ui, "Changes apply when you save".into());
                         (Some("Save"), false)
                     }
                     Prompt::Delete(plan) => {

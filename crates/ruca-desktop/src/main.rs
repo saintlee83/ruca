@@ -413,6 +413,8 @@ struct Desktop {
     filter: String,
     /// The workspaces the sidebar listed last frame, in order.
     card_order: Vec<(Project, PathBuf)>,
+    /// The card whose title is being renamed in place, and the name typed so far.
+    renaming: Option<(PathBuf, String)>,
     /// The jump palette's text while it is open.
     palette: Option<String>,
     /// The sidebar scrolls the open workspace's card into view on its next frame.
@@ -529,6 +531,7 @@ impl Desktop {
             collapsed,
             filter: String::new(),
             card_order: vec![],
+            renaming: None,
             palette: None,
             scroll_to_current: false,
             page: Page::Workbench,
@@ -3034,7 +3037,7 @@ mod tests {
         // The field takes the keyboard a frame after it is clicked.
         let name = |harness: &egui_kittest::Harness<'_, Desktop>| {
             harness
-                .get_by_role_and_label(egui::accesskit::Role::TextInput, "Name")
+                .get_by_role_and_label(egui::accesskit::Role::TextInput, "Display Name")
                 .rect()
                 .center()
         };
@@ -3797,6 +3800,76 @@ mod tests {
         let project = harness.state().projects[index].clone();
         harness.state_mut().next = Some(Navigation::Open(project.clone(), project.path));
         harness.run_steps(3);
+    }
+
+    #[test]
+    fn a_card_is_renamed_in_place_and_escape_keeps_its_name() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        visit(&mut harness, 0);
+        let path = harness.state().projects[0].path.clone();
+        // The card is the lower of the sidebar's two rows named after the project.
+        let card = |harness: &egui_kittest::Harness<'_, Desktop>, name: &str| {
+            harness
+                .get_all_by_label(name)
+                .map(|node| node.rect())
+                .filter(|rect| (rail::WIDTH..400.0).contains(&rect.left()))
+                .max_by(|a, b| a.top().total_cmp(&b.top()))
+                .unwrap()
+                .center()
+        };
+        let double_click = |harness: &mut egui_kittest::Harness<'_, Desktop>, pos| {
+            // In one frame: the harness's steps are longer than a double-click's window.
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(pos));
+            for pressed in [true, false, true, false] {
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+            }
+            harness.run_steps(3);
+        };
+        let name = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness
+                .state()
+                .metadata
+                .get(&path)
+                .and_then(|m| m.name.clone())
+        };
+
+        let at = card(&harness, "alpha");
+        double_click(&mut harness, at);
+        assert!(harness.state().renaming.is_some());
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("two".into()));
+        harness.run_steps(1);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert!(harness.state().renaming.is_none());
+        let renamed = name(&harness).unwrap();
+        assert!(
+            renamed.contains("two") && renamed.contains("alpha"),
+            "{renamed}"
+        );
+
+        double_click(&mut harness, at);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("three".into()));
+        harness.run_steps(1);
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(3);
+        assert!(harness.state().renaming.is_none());
+        assert_eq!(name(&harness), Some(renamed));
+        Ok(())
     }
 
     #[test]
