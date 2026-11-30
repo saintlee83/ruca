@@ -1608,8 +1608,17 @@ impl Desktop {
                 }
                 let add = controls::small_icon_button(ui, Icon::FolderPlus, "Add project");
                 egui::Popup::menu(&add).show(|ui| {
-                    if ui.button("Open folder, clone or create…").clicked() {
-                        self.open_project_form();
+                    // Orca's three ways to add, each its own entry.
+                    if ui.button("Browse folder…").clicked() {
+                        self.open_project_step(crate::AddStep::Start);
+                        ui.close();
+                    }
+                    if ui.button("Clone from URL…").clicked() {
+                        self.open_project_step(crate::AddStep::Clone);
+                        ui.close();
+                    }
+                    if ui.button("Create new project…").clicked() {
+                        self.open_project_step(crate::AddStep::Create);
                     }
                     if ui.button("Remote runtime…").clicked() {
                         self.remote.open(&self.store);
@@ -1796,10 +1805,17 @@ impl Desktop {
     }
 
     pub(crate) fn open_project_form(&mut self) {
+        self.open_project_step(crate::AddStep::Start);
+    }
+
+    /// Orca's add project dialog, at one of its steps.
+    pub(crate) fn open_project_step(&mut self, step: crate::AddStep) {
         self.error = None;
         self.form = Some(Form::Project {
+            step,
             path: String::new(),
             url: String::new(),
+            name: String::new(),
         });
     }
 

@@ -174,10 +174,14 @@ pub(crate) enum Page {
 #[derive(Clone)]
 enum Form {
     Project {
-        /// A folder to add, or the folder a clone goes under.
+        /// Orca's steps: how the project is added.
+        step: AddStep,
+        /// The folder to add, or the parent folder a clone or a new project goes in.
         path: String,
-        /// A repository to clone; empty adds or creates `path` itself.
+        /// The repository to clone.
         url: String,
+        /// The new project's folder name.
+        name: String,
     },
     Worktree {
         /// The project the worktree is made in, Orca's Project.
@@ -318,6 +322,31 @@ pub(crate) struct SetupChoice {
 
 /// The key the failed creation's Reopen draft is read back under.
 const REOPEN_DRAFT: &str = "reopen-workspace-draft";
+
+/// Why a new project's name will not do, as Orca checks it: empty, a path rather than a
+/// folder name, or a folder already in the parent.
+fn project_name_problem(name: &str, parent: &str) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    if name.contains(['/', '\\']) || name == "." || name == ".." {
+        return Some("Use a folder name, not a path.".to_owned());
+    }
+    let parent = parent.trim();
+    (!parent.is_empty() && Path::new(parent).join(name).exists())
+        .then(|| format!("A folder named {name} is already there."))
+}
+
+/// Orca's ways to add a project: the start, cloning, creating, and the question of opening a
+/// folder that is not a Git repository.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AddStep {
+    Start,
+    Clone,
+    Create,
+    Folder,
+}
 
 /// A worktree the dialog asked for, with the terminal it opens on.
 struct NewWorktree {
@@ -1401,46 +1430,122 @@ impl Desktop {
                 ui.set_width(512.0 - 40.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 let (submittable, submitted_field) = match form {
-                    Form::Project { path, url } => {
-                        ui.label(egui::RichText::new("Add project").size(16.0).strong());
+                    Form::Project {
+                        step,
+                        path,
+                        url,
+                        name,
+                    } => {
+                        let title = match step {
+                            AddStep::Start => "Add a project",
+                            AddStep::Clone => "Clone from URL",
+                            AddStep::Create => "Create a new project",
+                            AddStep::Folder => "Open as Folder",
+                        };
+                        ui.label(egui::RichText::new(title).size(16.0).strong());
                         ui.add_space(4.0);
-                        let cloning = !url.trim().is_empty();
-                        let label = field_label(
-                            ui,
-                            if cloning {
-                                "Clone into (optional)"
-                            } else {
-                                "Project directory"
-                            },
-                        );
-                        let field = ui
-                            .add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY))
-                            .labelled_by(label.id);
-                        if ui.memory(|m| m.focused().is_none()) {
-                            field.request_focus();
-                        }
-                        if ui.button("Choose folder…").clicked()
-                            && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                        {
-                            if cloning {
-                                *path = folder.display().to_string();
-                            } else {
-                                add = Some(folder);
+                        // A parent folder, chosen or typed, for a clone or a new project.
+                        let parent = |ui: &mut egui::Ui, path: &mut String| {
+                            let label = field_label(ui, "Parent folder");
+                            ui.horizontal(|ui| {
+                                let field = ui
+                                    .add(
+                                        egui::TextEdit::singleline(path)
+                                            .hint_text("/path/to/destination")
+                                            .desired_width(ui.available_width() - 90.0),
+                                    )
+                                    .labelled_by(label.id);
+                                if ui.button("Choose folder").clicked()
+                                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                                {
+                                    *path = folder.display().to_string();
+                                }
+                                field
+                            })
+                            .inner
+                        };
+                        match step {
+                            AddStep::Start => {
+                                // Orca's three ways, then a folder typed for Other ways to add.
+                                if ui.button("Browse folder…").clicked()
+                                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                                {
+                                    *path = folder.display().to_string();
+                                    if folder.join(".git").exists() {
+                                        add = Some(folder);
+                                    } else {
+                                        *step = AddStep::Folder;
+                                    }
+                                }
+                                if ui.button("Clone from URL…").clicked() {
+                                    *step = AddStep::Clone;
+                                }
+                                if ui.button("Create new project…").clicked() {
+                                    *step = AddStep::Create;
+                                }
+                                ui.add_space(6.0);
+                                let label = field_label(ui, "Other ways to add");
+                                let field = ui
+                                    .add(
+                                        egui::TextEdit::singleline(path)
+                                            .hint_text("A folder on this computer")
+                                            .desired_width(f32::INFINITY),
+                                    )
+                                    .labelled_by(label.id);
+                                (!path.trim().is_empty(), field.lost_focus())
+                            }
+                            AddStep::Clone => {
+                                let label = field_label(ui, "Git URL");
+                                let source = ui
+                                    .add(
+                                        egui::TextEdit::singleline(url)
+                                            .hint_text("https://… or git@host:owner/name.git")
+                                            .desired_width(f32::INFINITY),
+                                    )
+                                    .labelled_by(label.id);
+                                if ui.memory(|m| m.focused().is_none()) {
+                                    source.request_focus();
+                                }
+                                let field = parent(ui, path);
+                                (
+                                    clone_name(url).is_some(),
+                                    source.lost_focus() || field.lost_focus(),
+                                )
+                            }
+                            AddStep::Create => {
+                                let label = field_label(ui, "Name");
+                                let named = ui
+                                    .add(
+                                        egui::TextEdit::singleline(name)
+                                            .hint_text("my-project")
+                                            .desired_width(f32::INFINITY),
+                                    )
+                                    .labelled_by(label.id);
+                                if ui.memory(|m| m.focused().is_none()) {
+                                    named.request_focus();
+                                }
+                                let field = parent(ui, path);
+                                // Orca's name checks: a folder name, not one already there.
+                                let problem = project_name_problem(name, path);
+                                if let Some(problem) = &problem {
+                                    ui.colored_label(ui.visuals().error_fg_color, problem);
+                                }
+                                (
+                                    problem.is_none() && !name.trim().is_empty(),
+                                    named.lost_focus() || field.lost_focus(),
+                                )
+                            }
+                            AddStep::Folder => {
+                                let folder = Path::new(path.as_str());
+                                let shown = folder.file_name().unwrap_or(folder.as_os_str());
+                                ui.label(format!(
+                                    "{} is not a Git repository. Open it as a folder to browse its files and run terminals in it.",
+                                    shown.to_string_lossy()
+                                ));
+                                ui.monospace(path.as_str());
+                                (true, false)
                             }
                         }
-                        ui.add_space(4.0);
-                        let label = field_label(ui, "Or clone a Git repository");
-                        let source = ui
-                            .add(
-                                egui::TextEdit::singleline(url)
-                                    .hint_text("https://… or git@host:owner/name.git")
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .labelled_by(label.id);
-                        (
-                            !path.is_empty() || clone_name(url).is_some(),
-                            field.lost_focus() || source.lost_focus(),
-                        )
                     }
                     Form::Worktree {
                         project: form_project,
@@ -1906,14 +2011,12 @@ impl Desktop {
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
                         let label = match form {
-                            Form::Project { url, .. } if !url.trim().is_empty() => "Clone",
-                            // A directory that does not exist yet becomes a new repository.
-                            Form::Project { path, .. }
-                                if !path.is_empty() && !Path::new(path.as_str()).exists() =>
-                            {
-                                "Create repository"
-                            }
-                            Form::Project { .. } => "Add project",
+                            Form::Project { step, .. } => match step {
+                                AddStep::Start => "Add project",
+                                AddStep::Clone => "Clone",
+                                AddStep::Create => "Create project",
+                                AddStep::Folder => "Open as Folder",
+                            },
                             Form::Worktree { .. } => "Create",
                         };
                         // Orca's Command+Enter submits from any field, as the hint beside says.
@@ -1936,13 +2039,31 @@ impl Desktop {
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                         {
                             match form {
-                                Form::Project { path, url } => {
-                                    if label == "Add project" {
-                                        add = Some(PathBuf::from(path.as_str()));
-                                    } else {
+                                Form::Project {
+                                    step,
+                                    path,
+                                    url,
+                                    name,
+                                } => match step {
+                                    // A folder without Git is asked about first.
+                                    AddStep::Start
+                                        if !Path::new(path.trim()).join(".git").exists()
+                                            && Path::new(path.trim()).is_dir() =>
+                                    {
+                                        *step = AddStep::Folder;
+                                    }
+                                    AddStep::Start | AddStep::Folder => {
+                                        add = Some(PathBuf::from(path.trim()));
+                                    }
+                                    AddStep::Clone => {
                                         provision = Some((path.clone(), url.clone()));
                                     }
-                                }
+                                    AddStep::Create => {
+                                        let target = Path::new(path.trim()).join(name.trim());
+                                        provision =
+                                            Some((target.display().to_string(), String::new()));
+                                    }
+                                },
                                 Form::Worktree {
                                     project,
                                     name,
@@ -2033,6 +2154,13 @@ impl Desktop {
                         if controls::ghost_button(ui, true, "Cancel").clicked() {
                             ui.close();
                         }
+                        // Orca's Back to the ways to add.
+                        if let Form::Project { step, .. } = form
+                            && *step != AddStep::Start
+                            && controls::ghost_button(ui, true, "Back").clicked()
+                        {
+                            *step = AddStep::Start;
+                        }
                     },
                 );
             });
@@ -2064,8 +2192,10 @@ impl Desktop {
         }
         if add_project_form {
             self.form = Some(Form::Project {
+                step: AddStep::Start,
                 path: String::new(),
                 url: String::new(),
+                name: String::new(),
             });
         }
         if let Some(path) = add {
@@ -4101,8 +4231,10 @@ mod tests {
 
         // A URL makes the directory the place the clone goes under.
         harness.state_mut().form = Some(Form::Project {
+            step: AddStep::Clone,
             path: parent.display().to_string(),
             url: source.display().to_string(),
+            name: String::new(),
         });
         harness.run_steps(2);
         harness.get_by_label("Clone").click();
@@ -4113,13 +4245,15 @@ mod tests {
         assert_eq!(app.project.as_ref().map(|p| p.path.clone()), Some(clone));
         assert_eq!(app.error, None);
 
-        // A directory that does not exist yet becomes an empty repository.
+        // A new project becomes an empty repository in the parent folder.
         harness.state_mut().form = Some(Form::Project {
-            path: parent.join("fresh").display().to_string(),
+            step: AddStep::Create,
+            path: parent.display().to_string(),
             url: String::new(),
+            name: "fresh".into(),
         });
         harness.run_steps(2);
-        harness.get_by_label("Create repository").click();
+        harness.get_by_label("Create project").click();
         finished(&mut harness, 3);
         assert!(parent.join("fresh/.git").exists());
 
@@ -5169,6 +5303,24 @@ mod tests {
         assert!(harness.state().card_notices.is_empty());
         assert!(harness.query_by_label("Dismiss").is_none());
         Ok(())
+    }
+
+    #[test]
+    fn a_new_project_s_name_is_a_folder_name_not_already_there() {
+        let parent = tempfile::tempdir().unwrap();
+        std::fs::create_dir(parent.path().join("taken")).unwrap();
+        let at = parent.path().display().to_string();
+        assert_eq!(project_name_problem("fresh", &at), None);
+        assert!(
+            project_name_problem("taken", &at)
+                .unwrap()
+                .contains("already there")
+        );
+        assert!(
+            project_name_problem("a/b", &at)
+                .unwrap()
+                .contains("not a path")
+        );
     }
 
     #[test]
