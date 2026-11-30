@@ -4441,6 +4441,49 @@ mod tests {
     }
 
     #[test]
+    fn changes_picked_together_are_staged_from_the_bulk_bar() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        for name in ["first", "second", "third"] {
+            std::fs::write(repo.join(name), "one\n")?;
+        }
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        for name in ["first", "second", "third"] {
+            std::fs::write(repo.join(name), "two\n")?;
+        }
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        wait_for(&mut harness, "Changes, 3 files");
+        harness
+            .get_by_label("first")
+            .click_modifiers(egui::Modifiers::COMMAND);
+        harness.run_steps(2);
+        harness
+            .get_by_label("third")
+            .click_modifiers(egui::Modifiers::COMMAND);
+        harness.run_steps(2);
+        harness.get_by_label("2 selected");
+        harness.get_by_label("Stage (2)").click();
+        wait_for(&mut harness, "Staged changes, 2 files");
+        let staged = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["diff", "--cached", "--name-only"])
+            .output()?;
+        assert_eq!(String::from_utf8_lossy(&staged.stdout), "first\nthird\n");
+        assert!(harness.query_by_label("2 selected").is_none());
+        Ok(())
+    }
+
+    #[test]
     fn source_control_stages_commits_and_discards() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let repo = root.path().join("repo");

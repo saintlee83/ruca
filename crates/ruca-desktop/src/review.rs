@@ -655,6 +655,9 @@ pub struct Review {
     failed: Option<(Attempt, String)>,
     /// Orca's folded sections, by title.
     folded: std::collections::HashSet<&'static str>,
+    /// Orca's multi-select: the changes picked, by path and section, and the last one picked.
+    picked: Vec<(String, ChangeView)>,
+    picked_anchor: Option<(String, ChangeView)>,
     /// Orca's Commits section: the commits read, the read in flight and what it was for,
     /// and the filter typed.
     commits: Vec<(String, String, String)>,
@@ -749,6 +752,8 @@ impl Default for Review {
             abort_armed: None,
             branch_query: String::new(),
             commits: vec![],
+            picked: vec![],
+            picked_anchor: None,
             commits_job: None,
             commits_for: None,
             commit_filter: String::new(),
@@ -937,6 +942,7 @@ impl Review {
         let mut switched = None;
         let mut ask_agent: Option<(&'static str, String)> = None;
         let mut commit_open = false;
+        let mut clear_picked = false;
         let mut open_view = None;
         if let Some((job, after)) = &self.op
             && let Some(result) = job.poll()
@@ -1631,6 +1637,44 @@ impl Review {
                             groups.reverse();
                         }
                         groups.insert(0, ("Conflicts", ChangeView::Unstaged, &conflicted));
+                        // Orca's bulk bar for the changes picked.
+                        if !self.picked.is_empty() {
+                            let paths_of = |wanted: ChangeView| -> Vec<PathBuf> {
+                                self.picked
+                                    .iter()
+                                    .filter(|(_, v)| *v == wanted)
+                                    .flat_map(|(path, _)| {
+                                        status
+                                            .staged
+                                            .iter()
+                                            .chain(&status.unstaged)
+                                            .find(|e| e.path == *path)
+                                            .map(Entry::paths)
+                                            .unwrap_or_default()
+                                    })
+                                    .collect()
+                            };
+                            let (to_stage, to_unstage) = (paths_of(ChangeView::Unstaged), paths_of(ChangeView::Staged));
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(format!("{} selected", self.picked.len())).size(12.0));
+                                if !to_stage.is_empty()
+                                    && ui.add_enabled(!working, egui::Button::new(format!("Stage ({})", to_stage.len()))).clicked()
+                                {
+                                    request = Some(Op::Stage(to_stage.clone()));
+                                    clear_picked = true;
+                                }
+                                if !to_unstage.is_empty()
+                                    && ui.add_enabled(!working, egui::Button::new(format!("Unstage ({})", to_unstage.len()))).clicked()
+                                {
+                                    request = Some(Op::Unstage(to_unstage.clone()));
+                                    clear_picked = true;
+                                }
+                                if controls::small_icon_button(ui, Icon::Close, "Clear selection").clicked() {
+                                    clear_picked = true;
+                                }
+                            });
+                        }
                         for (title, view, entries) in groups {
                             if entries.is_empty() {
                                 continue;
@@ -1764,10 +1808,11 @@ impl Review {
                                     }
                                 }
                                 // A tracked change has a diff to show even when its file is gone.
+                                let picked = self.picked.iter().any(|(p, v)| *p == entry.path && *v == view);
                                 let (rect, response) = controls::row(
                                     ui,
                                     24.0,
-                                    false,
+                                    picked,
                                     entry.openable || entry.code != 'U',
                                     fill,
                                     &entry.path,
@@ -1912,7 +1957,30 @@ impl Review {
                                     ),
                                     None => entry.path.clone(),
                                 };
-                                if response.on_hover_text(hover).clicked() {
+                                let held = ui.input(|i| i.modifiers);
+                                let clicked = response.on_hover_text(hover).clicked();
+                                // Orca's multi-select: Command adds or takes away, Shift takes a run.
+                                if clicked && (held.command || held.shift) {
+                                    let key = (entry.path.clone(), view);
+                                    if held.shift
+                                        && let Some(from) = self.picked_anchor.as_ref().filter(|(_, v)| *v == view)
+                                        && let Some(a) = entries.iter().position(|e| e.path == from.0)
+                                        && let Some(b) = entries.iter().position(|e| e.path == entry.path)
+                                    {
+                                        let (a, b) = (a.min(b), a.max(b));
+                                        for e in &entries[a..=b] {
+                                            if !self.picked.iter().any(|(p, v)| *p == e.path && *v == view) {
+                                                self.picked.push((e.path.clone(), view));
+                                            }
+                                        }
+                                    } else if let Some(at) = self.picked.iter().position(|k| *k == key) {
+                                        self.picked.remove(at);
+                                    } else {
+                                        self.picked.push(key.clone());
+                                    }
+                                    self.picked_anchor = Some(key);
+                                } else if clicked {
+                                    self.picked.clear();
                                     // An untracked file has no diff to show: it opens instead.
                                     if entry.code == 'U' {
                                         activation =
@@ -1953,6 +2021,9 @@ impl Review {
             });
         if commit_open {
             activation = Some(Activation::Changes);
+        }
+        if clear_picked {
+            self.picked.clear();
         }
         if retry {
             self.invalidate();
