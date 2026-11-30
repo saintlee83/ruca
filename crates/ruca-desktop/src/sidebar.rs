@@ -244,10 +244,15 @@ fn landing(rows: &[Rect], from: usize, y: f32) -> Option<(usize, f32)> {
 }
 
 /// Pinned cards lead; the rest keep the listed order, or go by name when asked.
-fn arrange<T>(cards: &mut [(T, Card)], by_name: bool) {
+/// Pinned cards first, then by name, by agent activity (cards that want attention, then those
+/// at work), or in the listed order. The sort is stable, so ties keep the listed order.
+fn arrange<T>(cards: &mut [(T, Card)], by_name: bool, by_activity: bool) {
     cards.sort_by(|(_, a), (_, b)| {
         let pins = b.pinned.cmp(&a.pinned);
-        if by_name {
+        if by_activity {
+            pins.then_with(|| b.unread.cmp(&a.unread))
+                .then_with(|| b.working.cmp(&a.working))
+        } else if by_name {
             pins.then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
         } else {
             pins
@@ -863,7 +868,9 @@ impl Desktop {
                         self.next = Some(Navigation::Refresh);
                     }
                 });
-                let filtering = !self.filter.trim().is_empty() || self.settings.sort_by_name;
+                let filtering = !self.filter.trim().is_empty()
+                    || self.settings.sort_by_name
+                    || self.settings.sort_by_activity;
                 let options = controls::small_icon_button(ui, Icon::Sliders, "Workspace options");
                 if filtering {
                     ui.painter().circle_filled(
@@ -887,18 +894,31 @@ impl Desktop {
                                 .size(11.0)
                                 .color(p.muted_foreground),
                         );
-                        let by_name = &mut self.settings.sort_by_name;
-                        if ui.selectable_label(*by_name, "Name").clicked() {
-                            *by_name = true;
+                        let settings = &mut self.settings;
+                        let manual = !settings.sort_by_name && !settings.sort_by_activity;
+                        if ui.selectable_label(settings.sort_by_name, "Name").clicked() {
+                            (settings.sort_by_name, settings.sort_by_activity) = (true, false);
                         }
-                        if ui.selectable_label(!*by_name, "Manual").clicked() {
-                            *by_name = false;
+                        if ui
+                            .selectable_label(settings.sort_by_activity, "Agent Activity")
+                            .on_hover_text("Agents that need attention, then most recent activity.")
+                            .clicked()
+                        {
+                            (settings.sort_by_name, settings.sort_by_activity) = (false, true);
+                        }
+                        if ui
+                            .selectable_label(manual, "Manual")
+                            .on_hover_text("Drag workspaces to arrange them within each group.")
+                            .clicked()
+                        {
+                            (settings.sort_by_name, settings.sort_by_activity) = (false, false);
                         }
                         if filtering {
                             ui.separator();
                             if ui.button("Reset filters").clicked() {
                                 self.filter.clear();
                                 self.settings.sort_by_name = false;
+                                self.settings.sort_by_activity = false;
                             }
                         }
                     });
@@ -1062,10 +1082,22 @@ impl Desktop {
             let (workspaces, metadata) = self.listed(project);
             let mut cards: Vec<(&Workspace, Card)> = workspaces
                 .iter()
-                .map(|w| (w, Card::of(w, metadata.get(&w.path), git)))
+                .map(|w| {
+                    let mut card = Card::of(w, metadata.get(&w.path), git);
+                    // Output nobody has looked at marks the card like an unread result does.
+                    // Known before the order is set: the activity order sorts by them.
+                    let (working, unseen) = self.session_marks(&w.path);
+                    card.working = working;
+                    card.unread |= unseen;
+                    (w, card)
+                })
                 .filter(|(_, card)| matches(&self.filter, project, card))
                 .collect();
-            arrange(&mut cards, self.settings.sort_by_name);
+            arrange(
+                &mut cards,
+                self.settings.sort_by_name,
+                self.settings.sort_by_activity,
+            );
             if cards.is_empty() && !self.filter.trim().is_empty() {
                 continue;
             }
@@ -1128,6 +1160,7 @@ impl Desktop {
             let movable = current
                 && git
                 && !self.settings.sort_by_name
+                && !self.settings.sort_by_activity
                 && self.filter.trim().is_empty()
                 && self.ordering.is_none();
             let mut rows = Vec::new();
@@ -1137,10 +1170,6 @@ impl Desktop {
                 order.push((project.clone(), w.path.clone()));
                 let selected = self.workspace.as_ref() == Some(&w.path);
                 card.live = self.has_sessions(&w.path);
-                // Output nobody has looked at marks the card like an unread result does.
-                let (working, unseen) = self.session_marks(&w.path);
-                card.working = working;
-                card.unread |= unseen;
                 card.current = selected;
                 let pull = pull_for(pulls.unwrap_or_default(), w.branch.as_deref());
                 card.pull = pull.map(|pull| match pull.is_draft {
@@ -2012,9 +2041,15 @@ mod tests {
             cards.iter().map(|(_, c)| c.title).collect()
         }
         let mut cards = listed();
-        arrange(&mut cards, false);
+        arrange(&mut cards, false, false);
         assert_eq!(titles(&cards), ["zeta", "main", "Beta", "alpha"]);
-        arrange(&mut cards, true);
+        arrange(&mut cards, true, false);
+        assert_eq!(titles(&cards), ["zeta", "alpha", "Beta", "main"]);
+        // Wanting attention outranks being at work; the rest keep their places.
+        let mut cards = listed();
+        cards[1].1.working = true;
+        cards[3].1.unread = true;
+        arrange(&mut cards, false, true);
         assert_eq!(titles(&cards), ["zeta", "alpha", "Beta", "main"]);
     }
 }

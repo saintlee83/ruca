@@ -40,6 +40,9 @@ pub struct Settings {
     pub quick_commands: Vec<String>,
     /// The sidebar lists each project's workspaces by name instead of in Git's order.
     pub sort_by_name: bool,
+    /// The sidebar lists first the workspaces whose agents want attention, then those at work,
+    /// as Orca's Agent Activity order does.
+    pub sort_by_activity: bool,
     /// Diffs show the old and the new side in two columns.
     pub split_diff: bool,
     /// The setup script a new worktree runs first, by project path: the script as it was
@@ -65,6 +68,7 @@ impl Default for Settings {
             terminal_font_size: 14.0,
             quick_commands: vec![],
             sort_by_name: false,
+            sort_by_activity: false,
             split_diff: false,
             setup_scripts: BTreeMap::new(),
             autosave: false,
