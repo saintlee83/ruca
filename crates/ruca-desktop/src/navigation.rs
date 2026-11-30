@@ -175,7 +175,13 @@ impl Desktop {
                         tabs.close(index);
                     }
                     self.error = e.preview(path.clone()).err().map(|e| e.to_string());
-                    if self.error.is_none() {
+                    // Orca's choices for a file the editor refuses to show as text.
+                    if let Some(why) = self.error.as_ref().filter(|why| {
+                        why.contains("binary") || why.contains("UTF-8") || why.contains("limit")
+                    }) {
+                        self.open_failed = Some((path.clone(), why.clone()));
+                        self.error = None;
+                    } else if self.error.is_none() {
                         if previews && fresh {
                             tabs.preview = Some(path);
                         }

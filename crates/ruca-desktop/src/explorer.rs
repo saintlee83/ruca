@@ -531,6 +531,15 @@ impl Explorer {
         Ok(())
     }
 
+    /// Orca's Open anyway for a file the editor refused.
+    pub fn open_anyway(&mut self, path: PathBuf) -> io::Result<()> {
+        self.documents.retain(|d| d.path != path);
+        let doc = Document::open_anyway(&self.root, path)?;
+        self.documents.push(doc);
+        self.active = self.documents.len() - 1;
+        Ok(())
+    }
+
     /// A picture's bytes, read through the same sandbox as the documents.
     pub fn picture(&self, path: &Path) -> io::Result<Vec<u8>> {
         crate::document::read_file(&self.root, path, 16 * 1024 * 1024)

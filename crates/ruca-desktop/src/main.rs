@@ -162,6 +162,26 @@ fn app_fonts(terminal: Option<Vec<u8>>, editor: Option<Vec<u8>>) -> egui::FontDe
     fonts
 }
 
+/// Opens `path` in the system's default app for it.
+pub(crate) fn open_with_default_app(path: &Path) {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let mut command = std::process::Command::new(program);
+    command
+        .arg(path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // Waited for off the UI thread, so the tool leaves no zombie behind.
+    if let Ok(mut child) = command.spawn() {
+        std::thread::spawn(move || drop(child.wait()));
+    }
+}
+
 fn configure_style(ctx: &egui::Context) {
     ctx.set_fonts(app_fonts(None, None));
     egui_extras::install_image_loaders(ctx);
@@ -684,6 +704,9 @@ struct Desktop {
     tree_scroll: Option<PathBuf>,
     tree_keys: bool,
     tree_undo: Option<(PathBuf, PathBuf)>,
+    /// A file the editor refused, and why: Orca's Retry, Open with default app and Open
+    /// anyway ask what next.
+    open_failed: Option<(PathBuf, String)>,
     /// The editor header's name being edited in place.
     header_rename: Option<String>,
     /// The Explorer row whose name is being edited in place, and what is typed.
@@ -862,6 +885,7 @@ impl Desktop {
             explorer_filter: String::new(),
             renaming_entry: None,
             header_rename: None,
+            open_failed: None,
             tree_selection: vec![],
             tree_anchor: None,
             tree_scroll: None,
@@ -1179,6 +1203,60 @@ impl Desktop {
 
     /// The palette terminals draw with: the dark or light theme the settings choose for the
     /// app's look, or the app's own colors with Ghostty's, then the overrides over it.
+    /// Orca's choices for a file the editor refused.
+    fn open_failed_dialog(&mut self, ctx: &egui::Context) {
+        let Some((path, why)) = self.open_failed.clone() else {
+            return;
+        };
+        let mut chosen = None;
+        let modal = egui::Modal::new("open-failed".into())
+            .frame(controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy())
+                    .unwrap_or_default();
+                ui.label(egui::RichText::new(name).size(16.0).strong());
+                ui.label(&why);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    for choice in ["Open anyway", "Open with default app", "Retry", "Cancel"] {
+                        if ui.button(choice).clicked() {
+                            chosen = Some(choice);
+                        }
+                    }
+                });
+            });
+        if modal.should_close() {
+            chosen.get_or_insert("Cancel");
+        }
+        let Some(chosen) = chosen else { return };
+        self.open_failed = None;
+        match chosen {
+            "Open anyway" => {
+                let opened = self.explorer.as_mut().map(|e| e.open_anyway(path.clone()));
+                match opened {
+                    Some(Ok(())) => {
+                        if let Some(workspace) = &self.workspace {
+                            self.benches.entry(workspace.clone()).or_default();
+                        }
+                        self.front_active_document();
+                    }
+                    Some(Err(e)) => self.error = Some(e.to_string()),
+                    None => {}
+                }
+            }
+            "Open with default app" => {
+                if let Some(workspace) = &self.workspace {
+                    open_with_default_app(&workspace.join(&path));
+                }
+            }
+            "Retry" => self.next = Some(navigation::Navigation::File(path)),
+            _ => {}
+        }
+    }
+
     /// The app theme of one mode as the settings pick it: a theme pack's, one with the colors
     /// of that mode's terminal theme, or none for the built-in one.
     pub(crate) fn app_theme(&self, dark: bool) -> Option<ruca_workspace::Theme> {
@@ -2648,6 +2726,7 @@ impl Desktop {
         self.zoom_overlay(ctx);
         self.nested_import_dialog(ctx);
         self.agent_launch_dialog(ctx);
+        self.open_failed_dialog(ctx);
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
         toast::show(ctx, &mut self.error, quiet);
@@ -6044,6 +6123,43 @@ mod tests {
         harness.run_steps(3);
         assert!(folder.join("beta").is_file());
         assert!(!folder.join("gamma").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_the_editor_refuses_is_opened_anyway_and_kept_as_it_is() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let folder = root.path().join("project");
+        let mut harness = window(root.path())?;
+        std::fs::write(folder.join("blob.bin"), b"head\0tail")?;
+        harness.state_mut().next = Some(Navigation::File("blob.bin".into()));
+        harness.run_steps(3);
+        assert!(harness.state().open_failed.is_some());
+        harness.get_by_label("This file contains binary data.");
+        // A button in a row of a dialog takes a pointer's click.
+        let at = harness.get_by_label("Open anyway").rect().center();
+        for pressed in [true, false] {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(at));
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(1);
+        }
+        harness.run_steps(2);
+        let app = harness.state_mut();
+        assert!(app.open_failed.is_none());
+        let explorer = app.explorer.as_mut().unwrap();
+        let doc = &mut explorer.documents[explorer.active];
+        assert!(doc.read_only && doc.text.starts_with("head"));
+        doc.text.push_str(" more");
+        assert!(!app.save_file());
+        assert_eq!(std::fs::read(folder.join("blob.bin"))?, b"head\0tail");
         Ok(())
     }
 

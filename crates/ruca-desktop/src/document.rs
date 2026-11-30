@@ -16,6 +16,8 @@ pub struct Document {
     identity: Handle,
     /// The file on disk is no longer the one the edits started from: Orca's banner asks.
     pub stale: bool,
+    /// Orca's Open anyway: text read past what it could decode, so never written back.
+    pub read_only: bool,
 }
 
 fn regular_file(dir: &Dir, path: &Path, writable: bool) -> io::Result<File> {
@@ -79,6 +81,24 @@ impl Document {
             crlf,
             identity,
             stale: false,
+            read_only: false,
+        })
+    }
+
+    /// Orca's Open anyway: a file the editor refused, up to 16 MiB, its bytes read as text
+    /// as far as they go. It stays read-only: saving would change what could not be read.
+    pub fn open_anyway(root: &Dir, path: PathBuf) -> io::Result<Self> {
+        let bytes = read_file(root, &path, 16 * 1024 * 1024)?;
+        let text = String::from_utf8_lossy(&bytes).replace('\0', "\u{2400}");
+        let file = regular_file(root, &path, false)?;
+        Ok(Self {
+            path,
+            saved: text.clone(),
+            text,
+            crlf: false,
+            identity: Handle::from_file(file.into_std())?,
+            stale: false,
+            read_only: true,
         })
     }
 
@@ -142,6 +162,11 @@ impl Document {
     pub fn save(&mut self, root: &Dir) -> io::Result<()> {
         if !self.dirty() {
             return Ok(());
+        }
+        if self.read_only {
+            return Err(io::Error::other(
+                "This file was opened anyway: it is kept as it is on disk.",
+            ));
         }
         let bytes = self.encoded(&self.text);
         if bytes.len() > MAX_BYTES || bytes.as_bytes().contains(&0) {
