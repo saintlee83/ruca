@@ -272,6 +272,56 @@ pub struct DiffView {
     pub notes: bool,
     /// The line whose menu is open and the note being written for it.
     noting: Option<(usize, String)>,
+    /// Each file of the patch: the line its header is on, its path, and its lines added and
+    /// deleted.
+    files: Vec<(usize, String, u32, u32)>,
+    /// Orca's folded files, by header line, and those marked Viewed, by path.
+    folded: std::collections::BTreeSet<usize>,
+    viewed: std::collections::BTreeSet<String>,
+    /// What is shown with the folded files left out: the patch line of each line shown, the
+    /// text and its kinds.
+    shown: Option<(Vec<usize>, String, Vec<Line>)>,
+}
+
+/// The files of a patch: each header's line, its path, and its lines added and deleted.
+fn files_of(text: &str, lines: &[Line]) -> Vec<(usize, String, u32, u32)> {
+    let mut files: Vec<(usize, String, u32, u32)> = vec![];
+    for (at, (line, kind)) in text.lines().zip(lines).enumerate() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let path = rest.rsplit_once(" b/").map_or(rest, |(_, b)| b);
+            files.push((at, path.to_owned(), 0, 0));
+        } else if let Some(file) = files.last_mut() {
+            match kind {
+                Line::Added => file.2 += 1,
+                Line::Removed => file.3 += 1,
+                _ => {}
+            }
+        }
+    }
+    files
+}
+
+/// The patch with the folded files' bodies left out, their headers kept: the patch line of
+/// each line kept, the text, and the kinds.
+fn without_folded(
+    text: &str,
+    lines: &[Line],
+    files: &[(usize, String, u32, u32)],
+    folded: &std::collections::BTreeSet<usize>,
+) -> (Vec<usize>, String, Vec<Line>) {
+    let (mut kept, mut shown, mut kinds) = (vec![], String::new(), vec![]);
+    let mut skipping = false;
+    for (at, (line, kind)) in text.split_inclusive('\n').zip(lines).enumerate() {
+        if files.iter().any(|(start, ..)| *start == at) {
+            skipping = folded.contains(&at);
+        } else if skipping {
+            continue;
+        }
+        kept.push(at);
+        shown.push_str(line);
+        kinds.push(*kind);
+    }
+    (kept, shown, kinds)
 }
 
 impl DiffView {
@@ -286,6 +336,29 @@ impl DiffView {
             at: None,
             notes: false,
             noting: None,
+            files: vec![],
+            folded: Default::default(),
+            viewed: Default::default(),
+            shown: None,
+        }
+        .indexed()
+    }
+
+    fn indexed(mut self) -> Self {
+        self.files = files_of(&self.text, &self.lines);
+        self
+    }
+
+    /// Folds or unfolds a file; the shown text is built again.
+    fn fold(&mut self, header: usize, folded: bool) {
+        let changed = if folded {
+            self.folded.insert(header)
+        } else {
+            self.folded.remove(&header)
+        };
+        if changed {
+            self.shown = None;
+            self.galley = None;
         }
     }
 
@@ -296,6 +369,10 @@ impl DiffView {
             .text
             .lines()
             .position(|line| line.starts_with("diff --git ") && line.ends_with(&ending));
+        // A file gone to is shown whole.
+        if let Some(header) = self.reveal {
+            self.fold(header, false);
+        }
         self.at = self.reveal;
         self.reveal.is_some()
     }
@@ -315,6 +392,12 @@ impl DiffView {
             starts.last()
         };
         self.at = next.or(ends).copied();
+        // A change in a folded file opens it.
+        if let Some(at) = self.at
+            && let Some(header) = self.files.iter().rev().map(|f| f.0).find(|h| *h <= at)
+        {
+            self.fold(header, false);
+        }
         // Two lines above stay in view: a change is read with what leads up to it.
         self.reveal = self.at.map(|at| at.saturating_sub(2));
     }
@@ -339,8 +422,55 @@ impl DiffView {
         } else {
             f32::INFINITY
         };
-        let galley = laid(&mut self.galley, ui, p, &self.text, &self.lines, width);
+        // Orca's list of the patch's files, each going to its diff, Viewed ones checked.
+        if self.files.len() > 1 {
+            let mut go = None;
+            egui::SidePanel::left(ui.id().with("diff-files"))
+                .default_width(200.0)
+                .resizable(true)
+                .frame(
+                    egui::Frame::new()
+                        .fill(p.card)
+                        .inner_margin(egui::Margin::same(8)),
+                )
+                .show_inside(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("diff-file-list")
+                        .show(ui, |ui| {
+                            for (header, path, added, deleted) in &self.files {
+                                let name = path.rsplit('/').next().unwrap_or(path);
+                                let viewed = self.viewed.contains(path);
+                                let mark = if viewed { "✔ " } else { "" };
+                                let row = ui
+                                    .selectable_label(
+                                        false,
+                                        format!("{mark}{name}  +{added} −{deleted}"),
+                                    )
+                                    .on_hover_text(path);
+                                if row.clicked() {
+                                    go = Some(*header);
+                                }
+                            }
+                        });
+                });
+            if let Some(header) = go {
+                self.fold(header, false);
+                self.reveal = Some(header);
+                self.at = Some(header);
+            }
+        }
+        if self.shown.is_none() {
+            self.shown = Some(without_folded(
+                &self.text,
+                &self.lines,
+                &self.files,
+                &self.folded,
+            ));
+        }
+        let (kept, shown, kinds) = self.shown.clone().expect("built above");
+        let galley = laid(&mut self.galley, ui, p, &shown, &kinds, width);
         let mut note = None;
+        let mut toggles: Vec<(usize, Option<bool>, Option<bool>)> = vec![];
         egui::ScrollArea::both()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -361,20 +491,110 @@ impl DiffView {
                     let mut shapes = Vec::new();
                     let mut index = 0;
                     let mut reveal = self.reveal.take();
+                    let mut first_row = true;
                     for placed in &galley.rows {
                         let top = origin.y + placed.pos.y;
                         let bottom = top + placed.row.size.y;
+                        // The patch's own line, past the folded files.
+                        let line = kept.get(index).copied().unwrap_or(index);
                         if asked.is_some_and(|pos| (top..bottom).contains(&pos.y)) {
-                            self.noting = Some((index, String::new()));
+                            self.noting = Some((line, String::new()));
                         }
-                        if reveal == Some(index) {
+                        // Orca's file header: fold and Viewed at its end.
+                        if first_row
+                            && let Some((header, path, ..)) =
+                                self.files.iter().find(|(h, ..)| *h == line)
+                            && bottom >= clip.top()
+                            && top <= clip.bottom()
+                        {
+                            let band = Rect::from_x_y_ranges(clip.x_range(), top..=bottom);
+                            shapes.push(Shape::rect_filled(band, 0, p.hover(p.background)));
+                            let folded = self.folded.contains(header);
+                            let fold = Rect::from_min_size(
+                                egui::pos2(clip.right() - 28.0, top),
+                                egui::vec2(24.0, bottom - top),
+                            );
+                            let fold_hit = ui.interact(
+                                fold,
+                                ui.id().with(("fold", header)),
+                                egui::Sense::click(),
+                            );
+                            crate::icons::paint(
+                                ui.painter(),
+                                Rect::from_center_size(fold.center(), egui::vec2(12.0, 12.0)),
+                                if folded {
+                                    crate::icons::Icon::ChevronRight
+                                } else {
+                                    crate::icons::Icon::ChevronDown
+                                },
+                                p.muted_foreground,
+                            );
+                            let viewed = self.viewed.contains(path);
+                            let check = Rect::from_min_size(
+                                egui::pos2(clip.right() - 100.0, top),
+                                egui::vec2(70.0, bottom - top),
+                            );
+                            let check_hit = ui.interact(
+                                check,
+                                ui.id().with(("viewed", header)),
+                                egui::Sense::click(),
+                            );
+                            // A box, checked once viewed, then the word.
+                            let ink = if viewed {
+                                p.foreground
+                            } else {
+                                p.muted_foreground
+                            };
+                            let tick = Rect::from_center_size(
+                                egui::pos2(check.left() + 8.0, check.center().y),
+                                egui::vec2(11.0, 11.0),
+                            );
+                            ui.painter().rect_stroke(
+                                tick,
+                                2.0,
+                                (1.0, ink),
+                                egui::StrokeKind::Inside,
+                            );
+                            if viewed {
+                                crate::icons::paint(
+                                    ui.painter(),
+                                    tick.shrink(1.0),
+                                    crate::icons::Icon::Check,
+                                    ink,
+                                );
+                            }
+                            ui.painter().text(
+                                egui::pos2(tick.right() + 5.0, check.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                "Viewed",
+                                theme::sans(12.0),
+                                ink,
+                            );
+                            let fold_now = fold_hit
+                                .on_hover_text(if folded {
+                                    "Expand file"
+                                } else {
+                                    "Collapse file"
+                                })
+                                .clicked();
+                            let view_now = check_hit.on_hover_text("Viewed").clicked();
+                            if fold_now || view_now {
+                                toggles.push((
+                                    *header,
+                                    fold_now.then_some(!folded),
+                                    view_now.then_some(!viewed),
+                                ));
+                            }
+                        }
+                        first_row = placed.row.ends_with_newline;
+                        if reveal.is_some_and(|r| kept.get(index) == Some(&r)) {
                             reveal = None;
                             ui.scroll_to_rect(
                                 Rect::from_x_y_ranges(clip.x_range(), top..=bottom),
                                 Some(egui::Align::TOP),
                             );
                         }
-                        if let Some(tint) = tint(self.lines.get(index), &p)
+                        if let Some(tint) = tint(self.lines.get(line), &p)
                             && bottom >= clip.top()
                             && top <= clip.bottom()
                         {
@@ -399,6 +619,25 @@ impl DiffView {
                 });
                 ui.add_space(8.0);
             });
+        // Orca's Viewed folds the file; taking it back unfolds it.
+        for (header, fold, viewed) in toggles {
+            let path = self
+                .files
+                .iter()
+                .find(|(h, ..)| *h == header)
+                .map(|f| f.1.clone());
+            if let (Some(viewed), Some(path)) = (viewed, path) {
+                if viewed {
+                    self.viewed.insert(path);
+                } else {
+                    self.viewed.remove(&path);
+                }
+                self.fold(header, viewed);
+            }
+            if let Some(folded) = fold {
+                self.fold(header, folded);
+            }
+        }
         note
     }
 
@@ -534,6 +773,21 @@ impl DiffView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folded_file_keeps_its_header_and_counts_its_lines() {
+        let patch = "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -1 +1,2 @@\n-a\n+b\n+c\ndiff --git a/two b/two\n--- a/two\n+++ b/two\n@@ -1 +1 @@\n-x\n+y\n";
+        let lines = classify(patch);
+        let files = files_of(patch, &lines);
+        assert_eq!(
+            files,
+            [(0, "one".to_owned(), 2, 1), (7, "two".to_owned(), 1, 1)]
+        );
+        let folded = std::collections::BTreeSet::from([0]);
+        let (kept, shown, _) = without_folded(patch, &lines, &files, &folded);
+        assert_eq!(kept[..2], [0, 7]);
+        assert!(shown.starts_with("diff --git a/one b/one\ndiff --git a/two b/two\n"));
+    }
 
     #[test]
     fn steps_go_from_change_to_change_and_start_over_at_the_ends() {
