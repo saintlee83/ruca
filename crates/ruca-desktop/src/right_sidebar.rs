@@ -400,6 +400,7 @@ impl Desktop {
         let mut request = None;
         let mut duplicate = None;
         let mut search = false;
+        let (mut more, mut retry) = (None::<PathBuf>, None::<PathBuf>);
         let location = self
             .workspace
             .as_ref()
@@ -491,8 +492,22 @@ impl Desktop {
                                 response.scroll_to_me(Some(Align::Center));
                             }
                             let middle = rect.center().y;
+                            // Orca's Git colours, and ignored entries dimmed.
+                            let mark = explorer.mark(&row.path, entry.is_dir);
+                            let ink = match mark {
+                                Some('M') => p.git_modified,
+                                Some('A') | Some('U') => p.git_added,
+                                Some('D') | Some('C') => p.git_deleted,
+                                _ => p.foreground,
+                            };
                             // Entries that cannot be opened stay listed, dimmed.
-                            let fade = if entry.can_open { 1.0 } else { 0.45 };
+                            let fade = if !entry.can_open {
+                                0.45
+                            } else if mark == Some('I') {
+                                0.55
+                            } else {
+                                1.0
+                            };
                             let left = rect.left() + 8.0 + row.depth as f32 * 14.0;
                             if entry.is_dir {
                                 icons::paint(
@@ -522,11 +537,21 @@ impl Desktop {
                             controls::text(
                                 ui,
                                 pos2(left + 34.0, middle),
-                                rect.right() - left - 42.0,
+                                rect.right() - left - 56.0,
                                 &name,
                                 theme::sans(13.0),
-                                p.foreground.gamma_multiply(fade),
+                                ink.gamma_multiply(fade),
                             );
+                            // A file's own mark at the row's end.
+                            if let Some(letter) = mark.filter(|m| *m != 'I' && !entry.is_dir) {
+                                ui.painter().text(
+                                    pos2(rect.right() - 10.0, middle),
+                                    egui::Align2::RIGHT_CENTER,
+                                    letter,
+                                    theme::sans(11.0),
+                                    ink,
+                                );
+                            }
                             response.context_menu(|ui| {
                                 // A new entry goes into the folder, or next to the file.
                                 let inside = if entry.is_dir {
@@ -593,16 +618,48 @@ impl Desktop {
                                 }
                             }
                         }
-                        if explorer.truncated() {
-                            ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new("A folder lists only its first 512 entries.")
-                                    .size(12.0)
-                                    .weak(),
+                        // A large folder lists a page at a time.
+                        for folder in explorer.truncated_folders() {
+                            ui.add_space(4.0);
+                            let shown = if folder.as_os_str().is_empty() {
+                                "Show more".to_owned()
+                            } else {
+                                format!("Show more in {}", folder.display())
+                            };
+                            if ui.button(shown).clicked() {
+                                more = Some(folder);
+                            }
+                        }
+                        // Orca's error state for a folder that could not be read.
+                        for (folder, why) in &explorer.failed {
+                            ui.add_space(4.0);
+                            ui.colored_label(
+                                p.destructive,
+                                egui::RichText::new(format!(
+                                    "Could not read {}: {why}",
+                                    folder.display()
+                                ))
+                                .size(12.0),
                             );
+                            if ui.button("Retry").clicked() {
+                                retry = Some(folder.clone());
+                            }
                         }
                     });
             });
+        if let Some(explorer) = &mut self.explorer {
+            if let Some(folder) = more
+                && let Err(e) = explorer.show_more(&folder)
+            {
+                self.error = Some(e.to_string());
+            }
+            if let Some(folder) = retry {
+                explorer.failed.remove(&folder);
+                if let Err(e) = explorer.toggle(folder) {
+                    self.error = Some(e.to_string());
+                }
+            }
+        }
         if let Some(path) = directory {
             self.next = Some(Navigation::Directory(path));
         }
