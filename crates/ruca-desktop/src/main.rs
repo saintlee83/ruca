@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod agent_list;
 mod agent_marks;
 mod automations;
 mod blame;
@@ -790,12 +791,8 @@ struct Desktop {
     /// Due automations being started, and when that was last asked.
     dispatching: Option<job::Job<()>>,
     dispatched_at: Option<std::time::Instant>,
-    /// The open workspace's conversations as last read, and when.
-    agent_sessions: Option<(
-        std::time::Instant,
-        PathBuf,
-        Vec<ruca_sessions::chat::Conversation>,
-    )>,
+    /// Orca's Agents list of the open workspace.
+    agent_list: agent_list::AgentList,
     creation: Option<Creation>,
     /// A repository being cloned or created.
     provision: Option<job::Job<Project>>,
@@ -954,7 +951,7 @@ impl Desktop {
             list_cursor: None,
             quick_edit: None,
             git_warning_dismissed: false,
-            agent_sessions: None,
+            agent_list: Default::default(),
             agent_search: String::new(),
             agent_hits: None,
             automations: Default::default(),
@@ -3728,6 +3725,37 @@ mod tests {
         assert!(app.agent_launch.is_none());
         assert!(matches!(app.front_tab(), Some(Tab::Chat)));
         assert!(app.session_start.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn the_agents_list_pages_its_sessions_and_resumes_one_in_a_tab() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let workspace = harness.state().workspace.clone().unwrap();
+        let provider = ruca_sessions::chat::Provider::Codex;
+        let id = harness
+            .state()
+            .sessions
+            .chats()?
+            .create(&workspace, provider)?;
+        harness.state_mut().activity = right_sidebar::Activity::Agents;
+        let name = id.to_string();
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if harness.query_by_label(&name).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        harness.get_by_label("1 of 1 sessions");
+        harness.get_by_label(&name).click_secondary();
+        harness.run_steps(2);
+        harness.get_by_label("Resume in New Tab").click();
+        harness.run_steps(3);
+        assert!(
+            matches!(harness.state().front_tab(), Some(Tab::Conversation(shown, _)) if *shown == id)
+        );
         Ok(())
     }
 

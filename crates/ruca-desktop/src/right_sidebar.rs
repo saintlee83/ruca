@@ -1212,37 +1212,40 @@ impl Desktop {
     /// The workspace's conversations, latest first; one opens in the chat tab.
     fn agents_panel(&mut self, ui: &mut Ui, workspace: &Path) {
         let p = theme::palette(ui.ctx());
-        let stale = self.agent_sessions.as_ref().is_none_or(|(at, path, _)| {
-            at.elapsed() >= std::time::Duration::from_secs(2) || path != workspace
-        });
-        if stale {
-            let listed = self.sessions.chats().and_then(|chats| {
-                let here = workspace.canonicalize()?;
-                let mut list: Vec<_> = chats
-                    .list()?
-                    .into_iter()
-                    .filter(|c| c.cwd == here)
-                    .collect();
-                list.sort_by_key(|c| std::cmp::Reverse(c.created_ms));
-                Ok(list)
-            });
-            match listed {
-                Ok(list) => {
-                    self.agent_sessions =
-                        Some((std::time::Instant::now(), workspace.to_owned(), list));
-                }
-                Err(e) => self.error = Some(e.to_string()),
-            }
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs(2));
-        }
+        let mut now = false;
         controls::strip(ui, 32.0, 12.0, |ui| {
             ui.label(
                 egui::RichText::new("Agents")
                     .size(12.0)
                     .color(p.muted_foreground),
             );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Orca's View options: the order and the folders listed.
+                let options = controls::small_icon_button(ui, Icon::Sliders, "View options");
+                egui::Popup::menu(&options)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        let list = &mut self.agent_list;
+                        ui.label(egui::RichText::new("Sort sessions").size(11.0).weak());
+                        ui.radio_value(&mut list.by_created, false, "Last updated");
+                        ui.radio_value(&mut list.by_created, true, "Created");
+                        ui.separator();
+                        ui.label(egui::RichText::new("Folder").size(11.0).weak());
+                        ui.radio_value(&mut list.everywhere, false, "Current folder");
+                        ui.radio_value(&mut list.everywhere, true, "All");
+                    });
+                now = controls::small_icon_button(ui, Icon::Refresh, "Refresh").clicked();
+                if self.agent_list.loading() {
+                    ui.spinner();
+                }
+            });
         });
+        if let Some(e) = self
+            .agent_list
+            .refresh(ui.ctx(), &self.sessions, workspace, now)
+        {
+            self.error = Some(e.to_string());
+        }
         Frame::new()
             .inner_margin(Margin::symmetric(8, 4))
             .show(ui, |ui| {
@@ -1271,21 +1274,25 @@ impl Desktop {
             self.agent_search_results(ui, workspace);
             return;
         }
-        let Some((_, _, list)) = &self.agent_sessions else {
-            return;
-        };
-        if list.is_empty() {
-            controls::empty_state(ui, "No agent sessions in this workspace yet.");
+        let rows = self.agent_list.sorted();
+        if rows.is_empty() {
+            if !self.agent_list.loading() {
+                controls::empty_state(ui, "No agent sessions in this workspace yet.");
+            }
             return;
         }
-        let now = std::time::SystemTime::now()
+        let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
         let fill = RowFill {
             hover: p.hover(p.sidebar),
             current: p.sidebar_accent,
         };
-        let mut chosen = None;
+        let by_created = self.agent_list.by_created;
+        let total = rows.len();
+        let shown = self.agent_list.shown.min(total);
+        let mut asked = None;
+        let mut more = false;
         egui::ScrollArea::vertical()
             .id_salt("agent-sessions")
             .auto_shrink([false, false])
@@ -1293,26 +1300,26 @@ impl Desktop {
                 Frame::new()
                     .inner_margin(Margin::symmetric(6, 2))
                     .show(ui, |ui| {
-                        for conversation in list {
-                            let title = conversation
-                                .title
-                                .as_deref()
-                                .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
-                                .unwrap_or_else(|| "Untitled session".to_owned());
+                        for row in rows.iter().take(shown) {
+                            let title = row.title.split_whitespace().collect::<Vec<_>>().join(" ");
                             let (rect, response) =
                                 controls::row(ui, 28.0, false, true, fill, &title);
                             let middle = rect.center().y;
-                            let agent = format!("{:?}", conversation.provider).to_lowercase();
                             icons::paint_agent(
                                 ui.painter(),
                                 Rect::from_center_size(
                                     pos2(rect.left() + 14.0, middle),
                                     vec2(14.0, 14.0),
                                 ),
-                                &agent,
+                                &row.agent,
                                 p.foreground,
                             );
-                            let age = crate::chat::ago(conversation.created_ms, now);
+                            let when = if by_created {
+                                row.created_ms
+                            } else {
+                                row.updated_ms
+                            };
+                            let age = crate::chat::ago(when, now_ms);
                             let age_width = 32.0;
                             controls::text(
                                 ui,
@@ -1329,23 +1336,118 @@ impl Desktop {
                                 theme::mono(11.0),
                                 p.muted_foreground,
                             );
+                            // Orca's details on hover.
+                            let response = response.on_hover_ui(|ui| {
+                                ui.set_max_width(320.0);
+                                ui.label(egui::RichText::new(&title).strong());
+                                let model = row
+                                    .model
+                                    .as_deref()
+                                    .map(|m| format!(" · {m}"))
+                                    .unwrap_or_default();
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{}{model} · {} msgs",
+                                        row.agent, row.messages
+                                    ))
+                                    .size(12.0)
+                                    .weak(),
+                                );
+                                for (role, text) in &row.preview {
+                                    let who = if role == "user" { "You" } else { "Agent" };
+                                    ui.label(
+                                        egui::RichText::new(format!("{who}: {text}")).size(12.0),
+                                    );
+                                }
+                            });
                             if response.clicked() {
-                                chosen = Some(conversation.id);
+                                asked = Some(SessionAsk::Open(row.chat));
                             }
+                            // Orca's session row menu.
+                            response.context_menu(|ui| {
+                                if ui.button("Open").clicked() {
+                                    asked = Some(SessionAsk::Open(row.chat));
+                                    ui.close();
+                                }
+                                if ui.button("Resume in New Tab").clicked() {
+                                    asked = Some(SessionAsk::Tab(row.chat, title.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Hand off to agent").clicked() {
+                                    asked = Some(SessionAsk::Handoff(row.chat));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("Copy Session ID").clicked() {
+                                    crate::toast::copy(ui.ctx(), row.session.clone(), "session ID");
+                                    ui.close();
+                                }
+                                if let Some(prompt) = &row.last_prompt
+                                    && ui.button("Copy prompt").clicked()
+                                {
+                                    crate::toast::copy(ui.ctx(), prompt.clone(), "prompt");
+                                    ui.close();
+                                }
+                            });
                         }
+                        // Orca's paging: how many are shown, and the next page.
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("{shown} of {total} sessions"))
+                                    .size(11.5)
+                                    .color(p.muted_foreground),
+                            );
+                            if shown < total && ui.small_button("Show more sessions").clicked() {
+                                more = true;
+                            }
+                        });
                     });
             });
-        if let Some(id) = chosen {
-            self.chat_panes
-                .entry(workspace.to_owned())
-                .or_default()
-                .open(id);
-            self.benches
-                .entry(workspace.to_owned())
-                .or_default()
-                .reveal(Tab::Chat);
+        if more {
+            self.agent_list.shown += crate::agent_list::PAGE;
+        }
+        match asked {
+            Some(SessionAsk::Open(id)) => {
+                self.chat_panes
+                    .entry(workspace.to_owned())
+                    .or_default()
+                    .open(id);
+                self.benches
+                    .entry(workspace.to_owned())
+                    .or_default()
+                    .reveal(Tab::Chat);
+            }
+            Some(SessionAsk::Tab(id, title)) => {
+                self.benches
+                    .entry(workspace.to_owned())
+                    .or_default()
+                    .reveal(Tab::Conversation(id, title));
+            }
+            Some(SessionAsk::Handoff(id)) => {
+                // Orca's Hand off: the session's recent turns, for another agent to take up.
+                let scope = ruca_sessions::chat::vault::HandoffScope::Recent(8);
+                match self
+                    .sessions
+                    .chats()
+                    .and_then(|c| c.handoff_snapshot(id, scope))
+                {
+                    Ok(handoff) => {
+                        self.open_agent_action(workspace.to_owned(), "handoff", &handoff.prompt)
+                    }
+                    Err(e) => self.error = Some(e.to_string()),
+                }
+            }
+            None => {}
         }
     }
+}
+
+/// What a row of the Agents list asked for.
+enum SessionAsk {
+    Open(ruca_sessions::Uuid),
+    Tab(ruca_sessions::Uuid, String),
+    Handoff(ruca_sessions::Uuid),
 }
 
 impl Desktop {
