@@ -1371,13 +1371,87 @@ impl Desktop {
                         }
                         ui.add_space(8.0);
                         let label = field_label(ui, "Create From");
+                        let project = self.project.clone();
+                        let default = project
+                            .as_ref()
+                            .and_then(|p| self.store.repo_settings(&p.path).ok())
+                            .and_then(|s| s.base_ref);
                         let start = ui
-                            .add(
-                                egui::TextEdit::singleline(base)
-                                    .hint_text("the project's base branch")
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .labelled_by(label.id);
+                            .horizontal(|ui| {
+                                let start = ui
+                                    .add(
+                                        egui::TextEdit::singleline(base)
+                                            .hint_text(
+                                                default
+                                                    .clone()
+                                                    .unwrap_or("the project's base branch".into()),
+                                            )
+                                            .desired_width(ui.available_width() - 110.0),
+                                    )
+                                    .labelled_by(label.id);
+                                // Orca's Set as default: the branch typed becomes the base.
+                                let typed = base.trim();
+                                let settable =
+                                    !typed.is_empty() && default.as_deref() != Some(typed);
+                                let set =
+                                    ui.add_enabled(settable, egui::Button::new("Set as default"));
+                                if set.clicked()
+                                    && let Some(project) = &project
+                                {
+                                    match self.store.set_base(&project.path, Some(typed)) {
+                                        Ok(_) => crate::toast::info(ui.ctx(), "Set as default"),
+                                        Err(e) => self.error = Some(e.to_string()),
+                                    }
+                                }
+                                start
+                            })
+                            .inner;
+                        // Orca's branch search: the branches that match what is typed, to pick.
+                        // The matches show while the text is not yet one of them.
+                        let query = base.trim().to_owned();
+                        if !query.is_empty()
+                            && let Some(project) = &project
+                        {
+                            let id = egui::Id::new("create-from-refs");
+                            let cached: Option<(String, Vec<String>)> = ui.data(|d| d.get_temp(id));
+                            let refs = match cached {
+                                Some((asked, refs)) if asked == query => refs,
+                                _ => {
+                                    // Local branches, remote ones and tags, by their short names.
+                                    let refs: Vec<String> = self
+                                        .store
+                                        .search_repo_refs(&project.path, &query, 6, false)
+                                        .unwrap_or_default()
+                                        .into_iter()
+                                        .map(|r| {
+                                            ["refs/heads/", "refs/remotes/", "refs/tags/"]
+                                                .iter()
+                                                .find_map(|p| r.strip_prefix(p))
+                                                .unwrap_or(&r)
+                                                .to_owned()
+                                        })
+                                        .collect();
+                                    ui.data_mut(|d| {
+                                        d.insert_temp(id, (query.clone(), refs.clone()))
+                                    });
+                                    refs
+                                }
+                            };
+                            let picked = refs.contains(&query);
+                            for name in refs.into_iter().filter(|_| !picked) {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(&name).font(theme::mono(12.0)),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    *base = name;
+                                }
+                            }
+                        }
                         ui.add_space(8.0);
                         let label = field_label(ui, "Agent [Optional]");
                         let agent_name =
@@ -2009,6 +2083,89 @@ mod tests {
         git(repo, &["switch", "-q", "-c", "side"])?;
         commit("side", "on side")?;
         git(repo, &["switch", "-q", "main"])?;
+        Ok(())
+    }
+
+    #[test]
+    fn create_from_finds_a_branch_and_sets_it_as_the_default() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        branched(&repo)?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        harness.state_mut().open_worktree_form();
+        harness.run_steps(2);
+        let field = harness
+            .get_by_role_and_label(egui::accesskit::Role::TextInput, "Create From")
+            .rect()
+            .center();
+        for pressed in [true, false] {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(field));
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: field,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(1);
+        }
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("fea".into()));
+        harness.run_steps(2);
+        // The sidebar names the branch too; the dialog's is the lower one, in its middle.
+        let pick = harness
+            .get_all_by_label("feature")
+            .map(|node| node.rect().center())
+            .find(|at| (300.0..980.0).contains(&at.x))
+            .unwrap();
+
+        for pressed in [true, false] {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(pick));
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: pick,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(1);
+        }
+        harness.run_steps(1);
+        let base = |app: &Desktop| match &app.form {
+            Some(Form::Worktree { base, .. }) => base.clone(),
+            _ => String::new(),
+        };
+        assert_eq!(base(harness.state()), "feature");
+        let set = harness.get_by_label("Set as default").rect().center();
+        for pressed in [true, false] {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(set));
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: set,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(1);
+        }
+        harness.run_steps(1);
+        let project = harness.state().project.clone().unwrap();
+        let settings = harness.state().store.repo_settings(&project.path)?;
+        assert_eq!(settings.base_ref.as_deref(), Some("feature"));
         Ok(())
     }
 
