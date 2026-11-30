@@ -555,6 +555,8 @@ struct AgentLine {
     working: bool,
     /// The tab that holds it.
     tab: usize,
+    /// Orca's prompt cache timer: how long a quiet Claude agent's cache has left.
+    cache_left: Option<std::time::Duration>,
 }
 
 const AGENT_LINE: f32 = 22.0;
@@ -1274,10 +1276,29 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<Car
         }
         let mark = Rect::from_center_size(pos2(left + 18.0, middle), vec2(14.0, 14.0));
         icons::paint_agent(painter, mark, line.agent, p.foreground);
+        // Orca's cache timer, at the line's end.
+        let mut room = rect.right() - 10.0 - left - 30.0;
+        if let Some(left_now) = line.cache_left {
+            let secs = left_now.as_secs();
+            let clock = format!("{}:{:02}", secs / 60, secs % 60);
+            let at = pos2(rect.right() - 10.0, middle);
+            let shown = painter.text(
+                at,
+                egui::Align2::RIGHT_CENTER,
+                &clock,
+                theme::mono(11.0),
+                p.muted_foreground,
+            );
+            ui.interact(shown, ui.id().with(("cache-timer", index)), Sense::hover())
+                .on_hover_text(format!("Prompt cache expires in {clock}"));
+            room -= shown.width() + 6.0;
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+        }
         controls::text(
             ui,
             pos2(left + 30.0, middle),
-            rect.right() - 10.0 - left - 30.0,
+            room,
             &line.label,
             theme::sans(12.5),
             theme::mix(p.foreground, 0.85, p.worktree_sidebar),
@@ -2519,11 +2540,20 @@ impl Desktop {
                             .into_iter()
                             .filter(|terminal| !terminal.ended)
                             .filter_map(|terminal| {
+                                let agent = terminal.agent()?;
+                                let ttl =
+                                    std::time::Duration::from_millis(self.settings.cache_ttl_ms);
+                                let cache_left = terminal
+                                    .idle_since
+                                    .filter(|_| self.settings.cache_timer && agent == "claude")
+                                    .map(|at| ttl.saturating_sub(at.elapsed()))
+                                    .filter(|left| !left.is_zero());
                                 Some(AgentLine {
-                                    agent: terminal.agent()?,
+                                    agent,
                                     label: terminal.label().to_owned(),
                                     working: terminal.working,
                                     tab,
+                                    cache_left,
                                 })
                             })
                             .collect(),

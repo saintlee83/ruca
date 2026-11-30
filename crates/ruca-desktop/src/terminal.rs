@@ -41,6 +41,8 @@ pub struct Terminal {
     pub rung: bool,
     /// It rang or its agent finished, and nobody has used it since: Orca's Terminal attention.
     pub attention: bool,
+    /// When its program last went quiet, while it stays so: what Orca's cache timer counts from.
+    pub idle_since: Option<Instant>,
     shown_at: Option<Instant>,
     pub focused: bool,
     focus: bool,
@@ -94,6 +96,7 @@ impl Terminal {
             unseen: false,
             rung: false,
             attention: false,
+            idle_since: None,
             shown_at: None,
             focused: false,
             focus: true,
@@ -267,6 +270,11 @@ impl Terminal {
         let finished = self.working && !working && !seen;
         // Told once: the pane stays unseen until someone looks at it.
         let news = finished && !self.unseen;
+        if working {
+            self.idle_since = None;
+        } else if self.working {
+            self.idle_since = Some(Instant::now());
+        }
         self.working = working;
         self.unseen |= finished;
         news

@@ -105,6 +105,9 @@ pub struct Settings {
     /// Orca's experimental Terminal attention: a pane stays highlighted after a bell or a
     /// finished agent until it is used.
     pub terminal_attention: bool,
+    /// Orca's prompt cache timer: a countdown after a Claude agent goes quiet, and how long.
+    pub cache_timer: bool,
+    pub cache_ttl_ms: u64,
     /// Orca's action recipes: a command template per Source Control AI action, by its key,
     /// with `{basePrompt}` where Orca's prompt goes.
     pub action_recipes: BTreeMap<String, String>,
@@ -351,6 +354,8 @@ impl Default for Settings {
             compact_cards: false,
             chat_width: "comfortable".to_owned(),
             terminal_attention: false,
+            cache_timer: false,
+            cache_ttl_ms: 300_000,
             terminal_first: false,
             activity_order: vec![],
             activity_hidden: vec![],

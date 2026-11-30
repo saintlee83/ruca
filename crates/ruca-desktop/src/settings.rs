@@ -155,6 +155,7 @@ impl Pane {
                 "Open agents as",
                 "Installed",
                 "Refresh",
+                "Cache timer",
                 "Search inside sessions",
                 "Clear search data",
             ],
@@ -2261,6 +2262,30 @@ impl Desktop {
                 self.agent_preferences = saved;
             }
             Err(e) => self.error = Some(e.to_string()),
+        }
+        // Orca's Prompt cache timer.
+        section(ui, "Prompt cache timer");
+        quiet(
+            ui,
+            "Claude caches your conversation to reduce costs. When idle too long the cache expires and the next message resends full context at higher cost. This shows a countdown so you know when to resume.",
+        );
+        controls::switch_row(ui, &mut self.settings.cache_timer, "Cache timer");
+        quiet(
+            ui,
+            "Show a countdown in the sidebar after a Claude agent becomes idle.",
+        );
+        if self.settings.cache_timer {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Timer duration").size(14.0));
+                let durations = [(300_000, "5 minutes"), (3_600_000, "1 hour")];
+                if let Some(ttl) = controls::segmented(ui, self.settings.cache_ttl_ms, &durations) {
+                    self.settings.cache_ttl_ms = ttl;
+                }
+            });
+            quiet(
+                ui,
+                "Match this to your provider's cache TTL. The default is 5 minutes.",
+            );
         }
         // Orca's Session Search: the index that searches inside sessions, on this computer.
         section(ui, "Session Search");
