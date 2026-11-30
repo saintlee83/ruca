@@ -70,6 +70,11 @@ pub(super) struct Chat {
     images: Vec<std::path::PathBuf>,
     /// What the agent may do without asking; none leaves it to the agent's settings.
     permission: Option<String>,
+    /// Orca's transcript: the long prompts unfolded, Jump to latest asked, and the turn
+    /// Scroll to top goes to.
+    long_prompts: std::collections::HashSet<u64>,
+    jump_latest: bool,
+    scroll_target: Option<u64>,
 }
 
 impl Chat {
@@ -143,6 +148,9 @@ impl Default for Chat {
             images: vec![],
             // A new conversation starts in Full access, Orca's default.
             permission: Some("full-access".to_owned()),
+            long_prompts: Default::default(),
+            jump_latest: false,
+            scroll_target: None,
         }
     }
 }
@@ -351,6 +359,8 @@ impl Chat {
         let queues = active && self.current.is_some();
         let editable = self.pending.is_none() && (!active || queues) && self.before.is_none();
         let mut send = false;
+        let mut continue_turn = false;
+        let scroll_target = self.scroll_target;
         let mut removed = None;
         let mut chosen_model: Option<Option<String>> = None;
         let mut chosen_permission: Option<Option<String>> = None;
@@ -571,89 +581,236 @@ impl Chat {
         egui::CentralPanel::default()
             .frame(Frame::NONE)
             .show_inside(ui, |ui| {
-                egui::ScrollArea::vertical()
+                let jump = std::mem::take(&mut self.jump_latest);
+                let mut area = egui::ScrollArea::vertical()
                     .id_salt(("conversation-history", self.current, self.before))
                     .auto_shrink([false, false])
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        Frame::new().inner_margin(16).show(ui, |ui| {
-                            controls::column(ui, CONTENT_WIDTH, |ui| {
-                                ui.spacing_mut().item_spacing.y = 12.0;
-                                if self.turns.len() == 25
-                                    && controls::ghost_button(ui, true, "Earlier turns").clicked()
-                                {
-                                    self.before = self.turns.first().map(|t| t.number);
-                                    self.updated = None;
-                                }
-                                if self.before.is_some()
-                                    && controls::ghost_button(ui, true, "Latest turns").clicked()
-                                {
-                                    self.before = None;
-                                    self.updated = None;
-                                }
-                                if self.turns.is_empty() {
-                                    controls::empty_state(
-                                        ui,
-                                        "Send a message to start a conversation in this workspace.",
+                    .stick_to_bottom(true);
+                if jump {
+                    area = area.vertical_scroll_offset(f32::MAX);
+                }
+                let mut scroll_to_turn = None;
+                let shown = area.show(ui, |ui| {
+                    Frame::new().inner_margin(16).show(ui, |ui| {
+                        controls::column(ui, CONTENT_WIDTH, |ui| {
+                            ui.spacing_mut().item_spacing.y = 12.0;
+                            if self.turns.len() == 25
+                                && controls::ghost_button(ui, true, "Earlier turns").clicked()
+                            {
+                                self.before = self.turns.first().map(|t| t.number);
+                                self.updated = None;
+                            }
+                            if self.before.is_some()
+                                && controls::ghost_button(ui, true, "Latest turns").clicked()
+                            {
+                                self.before = None;
+                                self.updated = None;
+                            }
+                            if self.turns.is_empty() {
+                                // Orca's states: still reading, or nothing said yet.
+                                let said = if !self.loaded && self.current.is_some() {
+                                    "Loading chat"
+                                } else {
+                                    "Send a message to start a conversation in this workspace."
+                                };
+                                controls::empty_state(ui, said);
+                            }
+                            let now_ms = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0, |d| d.as_millis() as u64);
+                            let bubble = ui.available_width() * 0.8;
+                            let last = self.turns.last().map(|t| t.number);
+                            for t in &self.turns {
+                                let top = ui.cursor().top();
+                                if scroll_target == Some(t.number) {
+                                    ui.scroll_to_rect(
+                                        egui::Rect::from_x_y_ranges(
+                                            ui.max_rect().x_range(),
+                                            top..=top + 20.0,
+                                        ),
+                                        Some(Align::TOP),
                                     );
                                 }
-                                let bubble = ui.available_width() * 0.8;
-                                for t in &self.turns {
-                                    // The prompt sits in a bubble at the trailing edge; the answer is plain text.
-                                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                                        Frame::new()
-                                            .fill(p.wash(0.07))
-                                            .corner_radius(12)
-                                            .inner_margin(Margin::symmetric(12, 8))
-                                            .show(ui, |ui| {
-                                                ui.set_max_width(bubble);
-                                                ui.with_layout(
-                                                    Layout::top_down(Align::Min),
-                                                    |ui| ui.label(&t.prompt),
-                                                );
+                                // The prompt sits in a bubble at the trailing edge; the answer is plain text.
+                                // Orca folds a long prompt to its start.
+                                let long = t.prompt.lines().count() > 12 || t.prompt.len() > 1200;
+                                let unfolded = self.long_prompts.contains(&t.number);
+                                let shown_prompt = if long && !unfolded {
+                                    let cut: String =
+                                        t.prompt.lines().take(8).collect::<Vec<_>>().join("\n");
+                                    let cut: String = cut.chars().take(600).collect();
+                                    format!("{cut}…")
+                                } else {
+                                    t.prompt.clone()
+                                };
+                                let mut toggle_prompt = false;
+                                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                    Frame::new()
+                                        .fill(p.wash(0.07))
+                                        .corner_radius(12)
+                                        .inner_margin(Margin::symmetric(12, 8))
+                                        .show(ui, |ui| {
+                                            ui.set_max_width(bubble);
+                                            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                                ui.label(&shown_prompt);
+                                                if long {
+                                                    let label = if unfolded {
+                                                        "Show less"
+                                                    } else {
+                                                        "Show more"
+                                                    };
+                                                    toggle_prompt = ui.link(label).clicked();
+                                                }
+                                                // Orca's time, or Sending… while it waits.
+                                                let when = if t.state == "queued" {
+                                                    "Sending…".to_owned()
+                                                } else {
+                                                    clock(t.created_ms)
+                                                };
+                                                ui.label(RichText::new(when).size(11.0).weak());
                                             });
-                                    });
-                                    let running = t.state == "running" || t.state == "queued";
-                                    if !t.steps.is_empty() || t.finished_ms.is_some() {
-                                        let open = running || self.unfolded.contains(&t.number);
-                                        if worked(ui, t, open).clicked()
-                                            && !running
-                                            && !self.unfolded.remove(&t.number)
-                                        {
-                                            self.unfolded.insert(t.number);
-                                        }
-                                        if open {
-                                            for step in &t.steps {
-                                                step_line(ui, step);
-                                            }
+                                        });
+                                });
+                                if toggle_prompt && !self.long_prompts.remove(&t.number) {
+                                    self.long_prompts.insert(t.number);
+                                }
+                                let running = t.state == "running" || t.state == "queued";
+                                if !t.steps.is_empty() || t.finished_ms.is_some() {
+                                    let open = running || self.unfolded.contains(&t.number);
+                                    if worked(ui, t, open).clicked()
+                                        && !running
+                                        && !self.unfolded.remove(&t.number)
+                                    {
+                                        self.unfolded.insert(t.number);
+                                    }
+                                    if open {
+                                        for step in &t.steps {
+                                            step_line(ui, step);
                                         }
                                     }
-                                    if !t.answer.is_empty() {
-                                        // Agents answer in Markdown. Each turn gets its own
-                                        // ids, or two code blocks would share one.
-                                        ui.push_id(t.number, |ui| {
+                                }
+                                if !t.answer.is_empty() {
+                                    // Agents answer in Markdown. Each turn gets its own
+                                    // ids, or two code blocks would share one.
+                                    let answer = ui
+                                        .push_id(t.number, |ui| {
                                             egui_commonmark::CommonMarkViewer::new().show(
                                                 ui,
                                                 &mut self.markdown,
                                                 &t.answer,
                                             );
-                                        });
-                                    }
-                                    if let Some(e) = &t.error {
-                                        ui.colored_label(p.destructive, e);
-                                    }
-                                    if running {
+                                        })
+                                        .response;
+                                    // Orca's hover actions on a reply.
+                                    let area = answer.rect.union(egui::Rect::from_min_size(
+                                        answer.rect.left_bottom(),
+                                        egui::vec2(1.0, 26.0),
+                                    ));
+                                    if ui.rect_contains_pointer(area) || last == Some(t.number) {
                                         ui.horizontal(|ui| {
-                                            ui.add(egui::Spinner::new().size(12.0));
-                                            ui.label(RichText::new(&t.state).size(12.0).weak());
+                                            if controls::small_icon_button(
+                                                ui,
+                                                Icon::Copy,
+                                                "Copy message",
+                                            )
+                                            .clicked()
+                                            {
+                                                crate::toast::copy(
+                                                    ui.ctx(),
+                                                    t.answer.clone(),
+                                                    "message",
+                                                );
+                                            }
+                                            if controls::small_icon_button(
+                                                ui,
+                                                Icon::ArrowUp,
+                                                "Scroll to top",
+                                            )
+                                            .clicked()
+                                            {
+                                                scroll_to_turn = Some(t.number);
+                                            }
                                         });
                                     }
                                 }
-                            });
+                                if let Some(e) = &t.error {
+                                    ui.colored_label(p.destructive, format!("Failed: {e}"));
+                                }
+                                match t.state.as_str() {
+                                    "running" | "queued" => {
+                                        // Orca's live clock while the turn works.
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::Spinner::new().size(12.0));
+                                            let since = now_ms.saturating_sub(t.created_ms);
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Working for {}",
+                                                    span(since)
+                                                ))
+                                                .size(12.0)
+                                                .weak(),
+                                            );
+                                        });
+                                        ui.ctx().request_repaint_after(
+                                            std::time::Duration::from_secs(1),
+                                        );
+                                    }
+                                    "failed" if t.error.is_none() => {
+                                        ui.colored_label(p.destructive, "Failed");
+                                    }
+                                    "interrupted" | "canceled" | "cancelled" | "stopped" => {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Interrupted").size(12.0).weak(),
+                                            );
+                                            // Orca's Continue, for the last turn.
+                                            // shortcut: offered only with an empty composer, keep the draft aside if that annoys.
+                                            let free = self.prompt.trim().is_empty();
+                                            if last == Some(t.number)
+                                                && ui
+                                                    .add_enabled(
+                                                        free,
+                                                        egui::Button::new("Continue"),
+                                                    )
+                                                    .clicked()
+                                            {
+                                                continue_turn = true;
+                                            }
+                                        });
+                                    }
+                                    _ => {}
+                                }
+                            }
                         });
                     });
+                });
+                // Orca's Jump to latest, while the conversation is scrolled up.
+                let bottom = shown.state.offset.y + shown.inner_rect.height();
+                if bottom + 80.0 < shown.content_size.y {
+                    let at = egui::pos2(
+                        shown.inner_rect.center().x,
+                        shown.inner_rect.bottom() - 24.0,
+                    );
+                    egui::Area::new(ui.id().with("jump-latest"))
+                        .fixed_pos(at - egui::vec2(60.0, 12.0))
+                        .order(egui::Order::Foreground)
+                        .show(ui.ctx(), |ui| {
+                            if ui.button("Jump to latest").clicked() {
+                                self.jump_latest = true;
+                            }
+                        });
+                }
+                if scroll_to_turn.is_some() {
+                    self.scroll_target = scroll_to_turn;
+                } else {
+                    self.scroll_target = None;
+                }
             });
 
+        if continue_turn && self.prompt.trim().is_empty() && !active {
+            self.prompt = CONTINUE_MESSAGE.to_owned();
+            send = true;
+        }
         if let Some(permission) = chosen_permission {
             let stored = match self.current {
                 Some(id) => sessions
@@ -858,6 +1015,16 @@ fn step_line(ui: &mut egui::Ui, step: &ruca_sessions::chat::steps::Step) {
 }
 
 /// A length of time as Orca writes it: `4s`, `1m 12s`, `2h 3m`.
+/// What Orca's Continue sends after an interrupted turn.
+const CONTINUE_MESSAGE: &str = "Continue where you left off.";
+
+/// A turn's time of day, `14:05`, in UTC.
+// shortcut: UTC, show local time once the app reads the time zone.
+fn clock(ms: u64) -> String {
+    let minutes = ms / 60_000;
+    format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
+}
+
 fn span(ms: u64) -> String {
     let seconds = ms / 1000;
     match seconds {
@@ -981,6 +1148,7 @@ mod tests {
         assert_eq!(span(4_400), "4s");
         assert_eq!(span(72_000), "1m 12s");
         assert_eq!(span(7_380_000), "2h 3m");
+        assert_eq!(clock((13 * 60 + 5) * 60_000), "13:05");
     }
 
     #[test]
