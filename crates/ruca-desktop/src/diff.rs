@@ -486,12 +486,26 @@ impl DiffView {
 
     fn note_menu(&mut self, ui: &mut Ui) -> Option<Note> {
         let (index, text) = self.noting.as_mut()?;
-        let Some((path, line)) = locate(&self.text, &self.lines, *index) else {
-            ui.label("Notes go on a line of a file.");
+        // A file's header takes Orca's note on the whole file, line zero.
+        let header = || {
+            let line = self.text.lines().nth(*index)?;
+            let rest = line.strip_prefix("diff --git ")?;
+            Some((
+                rest.rsplit_once(" b/").map_or(rest, |(_, b)| b).to_owned(),
+                0,
+            ))
+        };
+        let Some((path, line)) = locate(&self.text, &self.lines, *index).or_else(header) else {
+            ui.label("Notes go on a line of a file, or on its header for the whole file.");
             return None;
         };
         ui.set_width(300.0);
-        ui.label(egui::RichText::new(format!("{path}:{line}")).font(theme::mono(12.0)));
+        let place = if line == 0 {
+            format!("{path} (whole file)")
+        } else {
+            format!("{path}:{line}")
+        };
+        ui.label(egui::RichText::new(place).font(theme::mono(12.0)));
         let field = ui.add(
             egui::TextEdit::singleline(text)
                 .hint_text("Note for the agent")

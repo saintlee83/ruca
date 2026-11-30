@@ -786,7 +786,11 @@ fn to_send(notes: &[Note]) -> Vec<Note> {
 fn message(notes: &[Note]) -> String {
     let mut text = String::from("Review notes on the current changes:\n");
     for note in notes {
-        text += &format!("- {}:{}: {}\n", note.path, note.line, note.text);
+        if note.line == 0 {
+            text += &format!("- {} (whole file): {}\n", note.path, note.text);
+        } else {
+            text += &format!("- {}:{}: {}\n", note.path, note.line, note.text);
+        }
     }
     text
 }
@@ -2459,7 +2463,7 @@ impl Review {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                for (index, note) in notes.iter().enumerate() {
+                for (index, note) in notes.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
                         let label = format!("Remove note {}", index + 1);
                         if controls::small_icon_button(ui, Icon::Close, &label).clicked() {
@@ -2470,9 +2474,31 @@ impl Review {
                                 .font(theme::mono(12.0))
                                 .color(p.muted_foreground),
                         );
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&note.text).size(12.5)).truncate(),
-                        );
+                        // Orca's edit in place: a click on the text, Enter or a click away ends it.
+                        let editing_id = ui.id().with(("editing-note", index));
+                        let editing = ui.data(|d| d.get_temp::<bool>(editing_id)).unwrap_or(false);
+                        if editing {
+                            let field = ui.add(
+                                egui::TextEdit::singleline(&mut note.text).desired_width(240.0),
+                            );
+                            if !field.has_focus() && !field.lost_focus() {
+                                field.request_focus();
+                            }
+                            if field.lost_focus() {
+                                ui.data_mut(|d| d.insert_temp(editing_id, false));
+                                note.sent = false;
+                            }
+                        } else if ui
+                            .add(
+                                egui::Label::new(egui::RichText::new(&note.text).size(12.5))
+                                    .truncate()
+                                    .sense(egui::Sense::click()),
+                            )
+                            .on_hover_text("Edit note")
+                            .clicked()
+                        {
+                            ui.data_mut(|d| d.insert_temp(editing_id, true));
+                        }
                         if note.sent {
                             ui.label(egui::RichText::new("Sent").size(11.0).weak());
                         }
@@ -2524,6 +2550,27 @@ pub(crate) fn notice(ui: &mut Ui, message: &str) {
         .show(ui, |ui| {
             ui.label(egui::RichText::new(message).size(12.0).weak());
         });
+}
+
+#[cfg(test)]
+mod notes_tests {
+    use super::{message, to_send};
+    use crate::diff::Note;
+
+    #[test]
+    fn notes_name_their_line_or_the_whole_file_and_unsent_ones_go_first() {
+        let note = |line, sent| Note {
+            path: "a.rs".into(),
+            line,
+            text: "fix".into(),
+            sent,
+        };
+        let notes = [note(0, true), note(3, false)];
+        let said = message(&notes);
+        assert!(said.contains("- a.rs (whole file): fix") && said.contains("- a.rs:3: fix"));
+        assert_eq!(to_send(&notes).len(), 1);
+        assert_eq!(to_send(&[note(1, true)]).len(), 1);
+    }
 }
 
 #[cfg(test)]
