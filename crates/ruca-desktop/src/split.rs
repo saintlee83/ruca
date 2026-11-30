@@ -306,76 +306,56 @@ fn pane(
     let mut action = None;
     // The terminal surface starts right under its bar.
     ui.spacing_mut().item_spacing.y = 0.0;
-    controls::bar(ui, 26.0, 8.0, p.card, |ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let close = if terminal.ended {
-                "Close pane"
-            } else {
-                "Stop session"
-            };
-            if controls::small_icon_button(ui, Icon::Close, close).clicked() {
-                action = Some(Action::Stop);
-            }
-            if terminal.ended
-                && controls::small_icon_button(ui, Icon::Refresh, "Restart session").clicked()
-            {
-                action = Some(Action::Restart);
-            }
-            if controls::small_icon_button(ui, Icon::SplitDown, "Split down").clicked() {
-                action = Some(Action::Split { down: true });
-            }
-            if controls::small_icon_button(ui, Icon::SplitRight, "Split right").clicked() {
-                action = Some(Action::Split { down: false });
-            }
-            // An agent's prompts are offered only where an agent runs.
-            let agent = terminal.agent().is_some();
-            let offered: Vec<&QuickCommand> =
-                commands.iter().filter(|c| !c.agent || agent).collect();
-            if !offered.is_empty() && !terminal.ended {
-                let menu = controls::small_icon_button(ui, Icon::Terminal, "Quick Commands");
-                egui::Popup::menu(&menu).show(|ui| quick_items(ui, terminal, &offered));
-            }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                if let Some(name) = &mut terminal.naming {
-                    let field = ui.add(
-                        egui::TextEdit::singleline(name)
-                            .font(theme::mono(12.0))
-                            .hint_text(&terminal.title)
-                            .desired_width(200.0),
-                    );
-                    if field.lost_focus() {
-                        // Escape leaves the name as it was; an empty one is the program's again.
-                        let name = terminal.naming.take().unwrap_or_default();
-                        if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            let name = name.trim();
-                            terminal.name = (!name.is_empty()).then(|| name.to_owned());
+    // Orca's header shows for a pane with a title, or one being named; the others are
+    // chromeless, their controls over the terminal's top while the pointer is there.
+    let titled = terminal.name.is_some() || terminal.naming.is_some();
+    if titled {
+        controls::bar(ui, 26.0, 8.0, p.card, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                pane_buttons(ui, terminal, commands, &mut action);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    if let Some(name) = &mut terminal.naming {
+                        let field = ui.add(
+                            egui::TextEdit::singleline(name)
+                                .font(theme::mono(12.0))
+                                .hint_text("Pane title")
+                                .desired_width(200.0),
+                        );
+                        if field.lost_focus() {
+                            // Escape leaves the name as it was; an empty one drops the title.
+                            let name = terminal.naming.take().unwrap_or_default();
+                            if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                let name = name.trim();
+                                terminal.name = (!name.is_empty()).then(|| name.to_owned());
+                            }
+                            terminal.grab_focus();
+                        } else if !field.has_focus() {
+                            field.request_focus();
                         }
-                        terminal.grab_focus();
-                    } else if !field.has_focus() {
-                        field.request_focus();
+                        return;
                     }
-                    return;
-                }
-                let color = if terminal.focused {
-                    p.foreground
-                } else {
-                    p.muted_foreground
-                };
-                let title = RichText::new(terminal.label())
-                    .font(theme::mono(12.0))
-                    .color(color);
-                let label = ui.add(Label::new(title).selectable(false).truncate());
-                // The rest of the bar belongs to the title: its menu opens anywhere on it.
-                let rest = ui.allocate_response(ui.available_size(), egui::Sense::click());
-                let bar = label | rest;
-                if bar.double_clicked() {
-                    terminal.naming = Some(terminal.label().to_owned());
-                }
-                bar.context_menu(|ui| pane_menu(ui, terminal, split, &mut action));
+                    let color = if terminal.focused {
+                        p.foreground
+                    } else {
+                        p.muted_foreground
+                    };
+                    let title = RichText::new(terminal.label())
+                        .font(theme::mono(12.0))
+                        .color(color);
+                    let label = ui.add(Label::new(title).selectable(false).truncate());
+                    // The rest of the bar belongs to the title: its menu opens anywhere on it.
+                    let rest = ui.allocate_response(ui.available_size(), egui::Sense::click());
+                    let bar = (label | rest)
+                        .on_hover_text(format!("Edit pane title: {}", terminal.label()));
+                    if bar.double_clicked() {
+                        terminal.naming = Some(terminal.label().to_owned());
+                    }
+                    bar.context_menu(|ui| pane_menu(ui, terminal, split, &mut action));
+                });
             });
         });
-    });
+    }
     if terminal.find.is_some() {
         find_bar(ui, terminal);
     }
@@ -386,6 +366,32 @@ fn pane(
         .inner_margin(egui::Margin::symmetric(x as i8, y as i8))
         .show(ui, |ui| terminal.show(ui))
         .inner;
+    if !titled {
+        let top =
+            egui::Rect::from_min_size(surface.rect.min, egui::vec2(surface.rect.width(), 26.0));
+        if ui.rect_contains_pointer(top) {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(top), |ui| {
+                ui.painter()
+                    .rect_filled(top, 0, p.card.gamma_multiply(0.92));
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(6.0);
+                    pane_buttons(ui, terminal, commands, &mut action);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add_space(6.0);
+                        let (handle, _) =
+                            ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                        crate::icons::paint(
+                            ui.painter(),
+                            handle,
+                            Icon::GripVertical,
+                            p.muted_foreground,
+                        );
+                    });
+                });
+            });
+        }
+    }
     if split && !terminal.focused && prefs.inactive_opacity < 1.0 {
         let veil = theme::palette(ui.ctx()).background;
         ui.painter().rect_filled(
@@ -504,6 +510,35 @@ fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Opt
     if !terminal.ended && ui.button("Clear Screen").clicked() {
         terminal.clear();
         ui.close();
+    }
+}
+
+/// A pane's controls, right to left: Close Pane, Restart for an ended session, the splits,
+/// and its quick commands.
+fn pane_buttons(
+    ui: &mut Ui,
+    terminal: &mut Terminal,
+    commands: &[QuickCommand],
+    action: &mut Option<Action>,
+) {
+    if controls::small_icon_button(ui, Icon::Close, "Close Pane").clicked() {
+        *action = Some(Action::Stop);
+    }
+    if terminal.ended && controls::small_icon_button(ui, Icon::Refresh, "Restart").clicked() {
+        *action = Some(Action::Restart);
+    }
+    if controls::small_icon_button(ui, Icon::SplitDown, "Split Terminal Down").clicked() {
+        *action = Some(Action::Split { down: true });
+    }
+    if controls::small_icon_button(ui, Icon::SplitRight, "Split Terminal Right").clicked() {
+        *action = Some(Action::Split { down: false });
+    }
+    // An agent's prompts are offered only where an agent runs.
+    let agent = terminal.agent().is_some();
+    let offered: Vec<&QuickCommand> = commands.iter().filter(|c| !c.agent || agent).collect();
+    if !offered.is_empty() && !terminal.ended {
+        let menu = controls::small_icon_button(ui, Icon::Terminal, "Quick Commands");
+        egui::Popup::menu(&menu).show(|ui| quick_items(ui, terminal, &offered));
     }
 }
 

@@ -83,6 +83,7 @@ icons! {
     Play = "Play",
     Copy = "Copy",
     Pencil = "Pencil",
+    GripVertical = "GripVertical",
     Palette = "Palette",
     TextCursorInput = "TextCursorInput",
     Keyboard = "Keyboard",
