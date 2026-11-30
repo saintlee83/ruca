@@ -260,6 +260,15 @@ impl Terminal {
         news
     }
 
+    /// The progress the pane's program reports with OSC 9;4, while it is not over.
+    pub fn progress(&self) -> Option<(u8, u8)> {
+        if self.ended {
+            None
+        } else {
+            self.session.progress()
+        }
+    }
+
     /// The directory the pane's shell last reported it is in, by OSC 7.
     pub fn reported_dir(&self) -> Option<std::path::PathBuf> {
         self.session.reported_dir().map(std::path::Path::to_owned)

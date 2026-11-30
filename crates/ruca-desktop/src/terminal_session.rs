@@ -38,6 +38,8 @@ struct Titles(
     /// for them and waits for the answer.
     Vec<u16>,
     bool,
+    /// OSC 9;4 progress: its state, 1 at work, 2 failing, 3 unknown, 4 paused, and percent.
+    Option<(u8, u8)>,
 );
 
 impl Callbacks for Titles {
@@ -49,12 +51,24 @@ impl Callbacks for Titles {
         self.1 = self.1.saturating_add(1);
     }
 
-    /// OSC 7: the directory the shell is in, as `file://host/path`.
+    /// OSC 7: the directory the shell is in, as `file://host/path`; OSC 9;4: progress, as
+    /// `9;4;state;percent`, a state of 0 ending it.
     fn unhandled_osc(&mut self, _: &mut Screen, params: &[&[u8]]) {
-        if let [b"7", rest @ ..] = params
-            && let Some(dir) = reported_dir(&rest.join(&b';'))
-        {
-            self.2 = Some(dir);
+        match params {
+            [b"7", rest @ ..] => {
+                if let Some(dir) = reported_dir(&rest.join(&b';')) {
+                    self.2 = Some(dir);
+                }
+            }
+            [b"9", b"4", state, rest @ ..] => {
+                let number = |bytes: &[u8]| std::str::from_utf8(bytes).ok()?.parse::<u8>().ok();
+                let percent = rest.first().and_then(|p| number(p)).unwrap_or(0).min(100);
+                self.6 = match number(state) {
+                    Some(state @ 1..=4) => Some((state, percent)),
+                    _ => None,
+                };
+            }
+            _ => {}
         }
     }
 
@@ -132,6 +146,11 @@ impl Attachment {
     /// The title the program gave its window, empty when it gave none.
     pub fn window_title(&self) -> &str {
         &self.parser.callbacks().0
+    }
+
+    /// The progress the program last reported with OSC 9;4: state and percent.
+    pub fn progress(&self) -> Option<(u8, u8)> {
+        self.parser.callbacks().6
     }
 
     /// The kitty keyboard flags in use; none is the legacy encoding.
@@ -414,6 +433,11 @@ mod tests {
         assert!(parser.callbacks().5);
         parser.process(b"\x1b[<u");
         assert!(parser.callbacks().4.is_empty());
+        // OSC 9;4 reports progress until a state of 0 ends it.
+        parser.process(b"\x1b]9;4;1;42\x07");
+        assert_eq!(parser.callbacks().6, Some((1, 42)));
+        parser.process(b"\x1b]9;4;0\x07");
+        assert_eq!(parser.callbacks().6, None);
         // OSC 52 copies the text it carries; a question for the clipboard copies nothing.
         parser.process(b"\x1b]52;c;aGVsbG8=\x07");
         assert_eq!(parser.callbacks_mut().3.take().as_deref(), Some("hello"));

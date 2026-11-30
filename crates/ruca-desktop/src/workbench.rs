@@ -259,6 +259,8 @@ struct TabButton<'a> {
     color: Option<Color32>,
     /// Orca's preview tab, in italics until it is kept.
     preview: bool,
+    /// OSC 9;4 progress of the tab's sessions: state and percent.
+    progress: Option<(u8, u8)>,
     /// A file tab whose file is gone, struck through.
     missing: bool,
     title: &'a str,
@@ -351,6 +353,19 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
         if let Some(color) = tab.color {
             let line = Rect::from_min_max(rect.left_top(), pos2(rect.right(), rect.top() + 2.0));
             painter.rect_filled(line, 0, color);
+        }
+        // Progress a program reports runs along the tab's bottom: red while it fails, amber
+        // while paused, a full faint bar when it gives no percent.
+        if let Some((state, percent)) = tab.progress {
+            let (color, share) = match state {
+                2 => (p.destructive, f32::from(percent.max(1)) / 100.0),
+                3 => (p.primary.gamma_multiply(0.5), 1.0),
+                4 => (p.status_warning, f32::from(percent) / 100.0),
+                _ => (p.primary, f32::from(percent) / 100.0),
+            };
+            let width = rect.width() * share;
+            let bar = Rect::from_min_size(pos2(rect.left(), rect.bottom() - 2.0), vec2(width, 2.0));
+            painter.rect_filled(bar, 0, color);
         }
         // Orca hides the bar when the strip holds a single tab.
         if tab.active && tab.indicator {
@@ -1561,6 +1576,13 @@ impl Desktop {
                     pinned: i < tabs.pinned,
                     color: tabs.colors.get(&tab.key()).and_then(|hex| parse_hex(hex)),
                     preview: file.is_some() && tabs.preview.as_ref() == file,
+                    progress: match tab {
+                        Tab::Terminal(split) => split
+                            .leaves()
+                            .iter()
+                            .find_map(|terminal| terminal.progress()),
+                        _ => None,
+                    },
                     missing: file.is_some_and(|path| !workspace.join(path).exists()),
                     title: &title,
                     tooltip: state,
