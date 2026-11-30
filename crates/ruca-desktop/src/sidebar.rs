@@ -386,6 +386,20 @@ fn lineage_rows(depths: &[usize], folded: &[bool]) -> Vec<(usize, bool)> {
         .collect()
 }
 
+/// Whether `path` sits somewhere under `ancestor` in the lineage, so it cannot be its parent.
+fn descends_from(path: &Path, ancestor: &Path, parents: &BTreeMap<&Path, &Path>) -> bool {
+    let mut at = path;
+    // At most one step per link, so a cycle in stored lineage ends the walk.
+    for _ in 0..=parents.len() {
+        match parents.get(at) {
+            Some(parent) if *parent == ancestor => return true,
+            Some(parent) => at = parent,
+            None => return false,
+        }
+    }
+    false
+}
+
 /// Where the fold of a workspace's children is kept among the folded rows.
 fn children_key(path: &Path) -> PathBuf {
     PathBuf::from(format!("children:{}", path.display()))
@@ -2055,15 +2069,45 @@ impl Desktop {
                                 return;
                             }
                             ui.menu_button("Set Parent Worktree...", |ui| {
-                                for other in workspaces.iter().filter(|o| o.path != w.path) {
+                                // Orca's picker: searchable, and only parents that close no loop.
+                                let id = ui.id().with(("parent-search", &w.path));
+                                let mut search: String =
+                                    ui.data(|d| d.get_temp(id)).unwrap_or_default();
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut search)
+                                        .hint_text("Search worktrees...")
+                                        .desired_width(220.0),
+                                );
+                                let needle = search.to_lowercase();
+                                let mut any = false;
+                                for other in workspaces.iter().filter(|o| {
+                                    o.path != w.path && !descends_from(&o.path, &w.path, &parents)
+                                }) {
                                     let title = card_title(other, metadata.get(&other.path));
+                                    if !title.to_lowercase().contains(&needle) {
+                                        continue;
+                                    }
+                                    any = true;
                                     let on = parent.as_ref() == Some(&other.path);
-                                    if ui.selectable_label(on, title).clicked() {
+                                    let label = if on {
+                                        format!("{title}  ·  Current")
+                                    } else {
+                                        title.to_owned()
+                                    };
+                                    if ui.selectable_label(on, label).clicked() {
                                         parent_change =
                                             Some((w.path.clone(), Some(other.path.clone())));
                                         ui.close();
                                     }
                                 }
+                                if !any {
+                                    ui.label(
+                                        RichText::new("No matching eligible worktrees.")
+                                            .size(12.0)
+                                            .weak(),
+                                    );
+                                }
+                                ui.data_mut(|d| d.insert_temp(id, search));
                             });
                             if let Some(parent) = &parent {
                                 if ui.button("Open Parent Worktree").clicked() {
@@ -3060,6 +3104,16 @@ mod tests {
         assert_eq!(shown(&none), ["[g]", "c", "a", "[h]", "b"]);
         let folded = std::collections::BTreeSet::from([group_key("g")]);
         assert_eq!(shown(&folded), ["[g]", "[h]", "b"]);
+        // A workspace under another, however deep, cannot become its parent; a cycle ends.
+        let parents = BTreeMap::from([
+            (Path::new("/c"), Path::new("/b")),
+            (Path::new("/b"), Path::new("/a")),
+            (Path::new("/x"), Path::new("/y")),
+            (Path::new("/y"), Path::new("/x")),
+        ]);
+        assert!(descends_from(Path::new("/c"), Path::new("/a"), &parents));
+        assert!(!descends_from(Path::new("/a"), Path::new("/c"), &parents));
+        assert!(!descends_from(Path::new("/x"), Path::new("/a"), &parents));
         // A folded parent hides its whole line of descendants and nothing after it.
         let depths = [0, 1, 2, 1, 0];
         let shown = |folded: [bool; 5]| lineage_rows(&depths, &folded);

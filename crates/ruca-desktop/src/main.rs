@@ -1183,14 +1183,28 @@ impl Desktop {
                                         parent.as_deref().map_or("No parent".to_owned(), named),
                                     )
                                     .show_ui(ui, |ui| {
+                                        // A new worktree has no children, so any workspace can
+                                        // be its parent; Orca's search narrows them.
+                                        let id = ui.id().with("parent-search");
+                                        let mut search: String =
+                                            ui.data(|d| d.get_temp(id)).unwrap_or_default();
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut search)
+                                                .hint_text("Search worktrees..."),
+                                        );
+                                        let needle = search.to_lowercase();
                                         ui.selectable_value(parent, None, "No parent");
                                         for w in &self.workspaces {
-                                            ui.selectable_value(
-                                                parent,
-                                                Some(w.path.clone()),
-                                                named(&w.path),
-                                            );
+                                            let name = named(&w.path);
+                                            if name.to_lowercase().contains(&needle) {
+                                                ui.selectable_value(
+                                                    parent,
+                                                    Some(w.path.clone()),
+                                                    name,
+                                                );
+                                            }
                                         }
+                                        ui.data_mut(|d| d.insert_temp(id, search));
                                     })
                                     .response
                                     .labelled_by(label.id);
