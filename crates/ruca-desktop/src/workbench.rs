@@ -2798,6 +2798,7 @@ impl Desktop {
                 )
             });
         let mut gutter_copy = None::<(usize, Gutter)>;
+        let mut selection_note = None::<crate::diff::Note>;
         let gutter_width = gutter;
         let show_whitespace = self.settings.show_whitespace;
         let cursor = egui::ScrollArea::both()
@@ -2986,6 +2987,42 @@ impl Desktop {
                     let at = output.galley.pos_from_cursor(CCursor::new(from));
                     ui.scroll_to_rect(at.translate(origin), Some(Align::Center));
                 }
+                // Orca's review note on a Markdown selection: the selection's first line.
+                if markdown
+                    && let Some(range) = output.state.cursor.char_range().filter(|r| !r.is_empty())
+                {
+                    let first = range.primary.index.min(range.secondary.index);
+                    let byte = text
+                        .char_indices()
+                        .nth(first)
+                        .map_or(text.len(), |(b, _)| b);
+                    let line = text[..byte].matches('\n').count() as u32 + 1;
+                    response.context_menu(|ui| {
+                        let typed = &mut self.selection_note;
+                        ui.set_width(280.0);
+                        ui.label(
+                            RichText::new(format!("{}:{line}", doc.path.display()))
+                                .font(theme::mono(12.0)),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(typed)
+                                .hint_text("Note for the agent")
+                                .desired_width(f32::INFINITY),
+                        );
+                        if controls::ghost_button(ui, !typed.trim().is_empty(), "Add Review Note")
+                            .clicked()
+                        {
+                            selection_note = Some(crate::diff::Note {
+                                path: doc.path.display().to_string(),
+                                line,
+                                text: typed.trim().to_owned(),
+                                sent: false,
+                            });
+                            typed.clear();
+                            ui.close();
+                        }
+                    });
+                }
                 // The next step starts from where the cursor is, focused or not.
                 output.state.cursor.char_range().map(|range| {
                     text.char_indices()
@@ -3014,6 +3051,12 @@ impl Desktop {
         }
         if let Some((line, kind)) = gutter_copy {
             self.copy_line_reference(ui.ctx(), line, kind);
+        }
+        if let Some(note) = selection_note
+            && let Some(workspace) = self.workspace.clone()
+        {
+            self.review.notes.entry(workspace).or_default().push(note);
+            crate::toast::info(ui.ctx(), "Added review note");
         }
     }
 

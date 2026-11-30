@@ -716,6 +716,8 @@ struct Desktop {
     md_images: std::collections::HashSet<String>,
     /// The picture viewer's scale of the picture's own size; none fits it to the pane.
     picture_zoom: Option<f32>,
+    /// Orca's review note being written on a Markdown selection.
+    selection_note: String,
     /// The editor header's name being edited in place.
     header_rename: Option<String>,
     /// The Explorer row whose name is being edited in place, and what is typed.
@@ -904,6 +906,7 @@ impl Desktop {
             explorer_filter: String::new(),
             renaming_entry: None,
             header_rename: None,
+            selection_note: String::new(),
             picture_zoom: None,
             md_toc: false,
             md_scroll_to: None,
