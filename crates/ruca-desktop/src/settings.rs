@@ -230,7 +230,7 @@ impl Pane {
                 "Send test notification",
             ],
             Self::Shortcuts => &["Shortcuts in terminal", "Reset shortcuts"],
-            Self::Stats => &["Time agents ran", "Pull requests opened from the CLI"],
+            Self::Stats => &["Agents spawned", "Time agents worked", "PRs created"],
             Self::Advanced => &["Terminal attention", "Diagnostics"],
         }
     }
@@ -1828,18 +1828,18 @@ impl Desktop {
                     self.stats = Some((std::time::Instant::now(), read.unwrap_or_default()));
                 }
                 if let Some((_, stats)) = &self.stats {
-                    let minutes = stats.total_agent_time_ms / 60_000;
                     let rows = [
-                        ("Agents started", stats.total_agents_spawned.to_string()),
-                        (
-                            "Time agents ran",
-                            format!("{} h {} min", minutes / 60, minutes % 60),
-                        ),
-                        (
-                            "Pull requests opened from the CLI",
-                            stats.total_prs_created.to_string(),
-                        ),
+                        ("Agents spawned", stats.total_agents_spawned.to_string()),
+                        ("Time agents worked", worked_for(stats.total_agent_time_ms)),
+                        ("PRs created", stats.total_prs_created.to_string()),
                     ];
+                    if let Some(first) = stats.first_event_at {
+                        ui.label(
+                            RichText::new(format!("Tracking since {}", calendar_date(first)))
+                                .size(12.5)
+                                .weak(),
+                        );
+                    }
                     egui::Grid::new("activity")
                         .num_columns(2)
                         .spacing([32.0, 6.0])
@@ -2759,9 +2759,53 @@ impl Desktop {
     }
 }
 
+/// Orca's duration on the Stats page: `3d 4h`, `5h 12m` or `7m`.
+fn worked_for(ms: u64) -> String {
+    let minutes = ms / 60_000;
+    let (hours, days) = (minutes / 60, minutes / 1440);
+    match () {
+        _ if days > 0 => format!("{days}d {}h", hours % 24),
+        _ if hours > 0 => format!("{hours}h {}m", minutes % 60),
+        _ => format!("{minutes}m"),
+    }
+}
+
+/// A day as Orca writes it, `Nov 30, 2026`, from milliseconds since 1970 in UTC.
+// shortcut: the day in UTC, take the local zone once the app reads one.
+fn calendar_date(ms: u64) -> String {
+    // Howard Hinnant's civil-from-days.
+    let days = (ms / 86_400_000) as i64 + 719_468;
+    let era = days.div_euclid(146_097);
+    let of_era = days - era * 146_097;
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 {
+        shifted + 3
+    } else {
+        shifted - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    format!("{} {day}, {year}", MONTHS[(month - 1) as usize])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stats_read_as_orca_s() {
+        assert_eq!(worked_for(7 * 60_000), "7m");
+        assert_eq!(worked_for((5 * 60 + 12) * 60_000), "5h 12m");
+        assert_eq!(worked_for((76 * 60) * 60_000), "3d 4h");
+        assert_eq!(calendar_date(20_787 * 86_400_000), "Nov 30, 2026");
+        assert_eq!(calendar_date(19_782 * 86_400_000), "Feb 29, 2024");
+        assert_eq!(calendar_date(0), "Jan 1, 1970");
+    }
 
     #[test]
     fn diagnostics_cover_the_machine_and_what_the_workspace_needs() -> std::io::Result<()> {
