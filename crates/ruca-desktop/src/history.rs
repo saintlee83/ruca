@@ -39,6 +39,14 @@ pub(crate) fn log_lines(text: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
+/// Orca's commit actions in the Git Graph.
+enum GraphAction {
+    Checkout(String),
+    Branch(String, String),
+    CherryPick(String),
+    Revert(String),
+}
+
 /// Reads the log lines `inspect_git` prints: commit, author date, author and subject.
 fn parse(text: &str) -> Vec<Commit> {
     text.lines()
@@ -145,6 +153,12 @@ pub(super) struct History {
     error: Option<String>,
     /// Orca's Explain changes, asked from a commit's menu.
     explain: Option<String>,
+    /// Orca's Git Graph tab: the commits filtered, a commit action under way, what the last
+    /// one said, and the branch being named for Create branch here.
+    filter: String,
+    action: Option<Job<String>>,
+    notice: Option<Result<String, String>>,
+    naming: Option<(String, String)>,
 }
 
 impl History {
@@ -164,9 +178,53 @@ impl History {
             pending: None,
             error: None,
             explain: None,
+            filter: String::new(),
+            action: None,
+            notice: None,
+            naming: None,
         };
         pane.load(None, ctx);
         pane
+    }
+
+    /// Orca's Git Graph tab: every branch, drawn as a graph.
+    pub fn open_graph(path: &Path, ctx: &egui::Context) -> Self {
+        let mut pane = Self::open(path, ctx);
+        pane.graph = true;
+        pane.load(None, ctx);
+        pane
+    }
+
+    /// Runs one of Orca's commit actions off the UI thread; the list is read again after.
+    fn act(&mut self, ctx: &egui::Context, action: GraphAction) {
+        use ruca_workspace::index::{BranchAction, change_branch};
+        let path = self.path.clone();
+        self.notice = None;
+        self.action = Some(Job::start(ctx, move || match action {
+            GraphAction::Checkout(commit) => {
+                change_branch(&path, BranchAction::Detach { commit: &commit })
+                    .map(|_| format!("Checked out {}.", &commit[..commit.len().min(8)]))
+            }
+            GraphAction::Branch(name, commit) => {
+                change_branch(
+                    &path,
+                    BranchAction::Create {
+                        name: &name,
+                        start: &commit,
+                    },
+                )?;
+                change_branch(&path, BranchAction::Switch { name: &name })?;
+                Ok(format!("Created {name}."))
+            }
+            GraphAction::CherryPick(commit) => {
+                change_branch(&path, BranchAction::CherryPick { commit: &commit })
+                    .map(|_| format!("Cherry-picked {}.", &commit[..commit.len().min(8)]))
+            }
+            GraphAction::Revert(commit) => {
+                change_branch(&path, BranchAction::Revert { commit: &commit })
+                    .map(|_| format!("Reverted {}.", &commit[..commit.len().min(8)]))
+            }
+        }));
     }
 
     fn load(&mut self, commit: Option<String>, ctx: &egui::Context) {
@@ -252,10 +310,61 @@ impl History {
             patch.view.show(ui);
             return;
         }
+        if let Some(result) = self.action.as_ref().and_then(Job::poll) {
+            self.action = None;
+            self.notice = Some(result.map_err(|e| e.to_string()));
+            self.load(None, ui.ctx());
+        }
         let label = "Graph of every branch";
-        if controls::toolbar(ui, p.card, |ui| ui.checkbox(&mut self.graph, label)).changed() {
+        let changed = controls::toolbar(ui, p.card, |ui| {
+            let changed = ui.checkbox(&mut self.graph, label).changed();
+            // Orca's Filter commits.
+            ui.add(
+                egui::TextEdit::singleline(&mut self.filter)
+                    .hint_text("Filter commits")
+                    .desired_width(200.0),
+            );
+            if self.action.is_some() {
+                ui.spinner();
+            }
+            changed
+        });
+        if changed {
             self.load(None, ui.ctx());
             return;
+        }
+        match &self.notice {
+            Some(Ok(said)) => crate::review::notice(ui, said),
+            Some(Err(error)) => {
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(12, 4))
+                    .show(ui, |ui| ui.colored_label(p.destructive, error));
+            }
+            None => {}
+        }
+        // Orca's Create branch here: the name, then Create.
+        let mut create = None;
+        if let Some((commit, name)) = &mut self.naming {
+            controls::toolbar(ui, p.card, |ui| {
+                ui.label(format!("New branch at {}", &commit[..commit.len().min(8)]));
+                ui.add(
+                    egui::TextEdit::singleline(name)
+                        .hint_text("Branch name")
+                        .desired_width(180.0),
+                );
+                if controls::ghost_button(ui, !name.trim().is_empty(), "Create").clicked() {
+                    create = Some(GraphAction::Branch(name.trim().to_owned(), commit.clone()));
+                }
+                if controls::ghost_button(ui, true, "Cancel").clicked() {
+                    create = Some(GraphAction::Checkout(String::new()));
+                }
+            });
+        }
+        if let Some(action) = create {
+            self.naming = None;
+            if !matches!(&action, GraphAction::Checkout(c) if c.is_empty()) {
+                self.act(ui.ctx(), action);
+            }
         }
         if self.rows.is_empty() && self.error.is_none() {
             controls::empty_state(ui, "No commits yet.");
@@ -268,6 +377,8 @@ impl History {
         };
         let mut selection = None;
         let mut explain = None;
+        let (mut acted, mut naming) = (None, None);
+        let wanted = self.filter.trim().to_lowercase();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -279,6 +390,15 @@ impl History {
                         ui.spacing_mut().item_spacing.y = gap;
                         let line = |index: usize| self.rows.get(index).map_or("", |row| &row.graph);
                         for (index, row) in self.rows.iter().enumerate() {
+                            // Filtered, only the commits that match are listed, lanes left out.
+                            if !wanted.is_empty()
+                                && (row.id.is_empty()
+                                    || !(row.summary.to_lowercase().contains(&wanted)
+                                        || row.id.starts_with(&wanted)
+                                        || row.refs.to_lowercase().contains(&wanted)))
+                            {
+                                continue;
+                            }
                             let around = [line(index.wrapping_sub(1)), &row.graph, line(index + 1)];
                             if row.id.is_empty() {
                                 // A line that only joins lanes needs half the room.
@@ -316,6 +436,33 @@ impl History {
                                     ui.ctx().copy_text(row.id.clone());
                                     ui.close();
                                 }
+                                if ui.button("Copy commit message").clicked() {
+                                    ui.ctx().copy_text(row.summary.clone());
+                                    ui.close();
+                                }
+                                ui.separator();
+                                let busy = self.action.is_some();
+                                for (label, make) in [
+                                    (
+                                        "Checkout",
+                                        GraphAction::Checkout as fn(String) -> GraphAction,
+                                    ),
+                                    ("Cherry-pick", GraphAction::CherryPick),
+                                    ("Revert", GraphAction::Revert),
+                                ] {
+                                    if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
+                                        acted = Some(make(row.id.clone()));
+                                        ui.close();
+                                    }
+                                }
+                                if ui
+                                    .add_enabled(!busy, egui::Button::new("Create branch here…"))
+                                    .clicked()
+                                {
+                                    naming = Some((row.id.clone(), String::new()));
+                                    ui.close();
+                                }
+                                ui.separator();
                                 if ui.button("Explain changes").clicked() {
                                     explain =
                                         Some(crate::recipes::explain_commit(&row.id, &row.summary));
@@ -334,6 +481,12 @@ impl History {
         }
         if explain.is_some() {
             self.explain = explain;
+        }
+        if let Some(action) = acted {
+            self.act(ui.ctx(), action);
+        }
+        if naming.is_some() {
+            self.naming = naming;
         }
     }
 

@@ -674,6 +674,8 @@ pub enum Activation {
     Branch(String),
     /// Orca's Source Control AI action, by its recipe's key, with Orca's prompt for it.
     Agent(&'static str, String),
+    /// Orca's Git Graph tab.
+    Graph,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1094,10 +1096,7 @@ impl Review {
             })
             .inner
         });
-        if graph {
-            // The history of every branch, in the changes tab.
-            self.history = Some(History::open(worktree, ui.ctx()));
-        }
+
         if compare {
             self.invalidate();
         }
@@ -1454,7 +1453,8 @@ impl Review {
             hover: p.hover(p.sidebar),
             current: p.sidebar_accent,
         };
-        let mut activation = graph.then_some(Activation::Changes);
+        // Orca's Graph opens the Git Graph tab.
+        let mut activation = graph.then_some(Activation::Graph);
         let mut open_pulls = false;
         let mut retry = false;
         egui::ScrollArea::vertical()

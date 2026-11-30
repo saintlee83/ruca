@@ -1546,6 +1546,7 @@ impl Desktop {
                 Tab::Chat => (Icon::Chat, "Close tab"),
                 Tab::Browser => (Icon::Globe, "Close tab"),
                 Tab::Changes => (Icon::Diff, "Close tab"),
+                Tab::Graph => (Icon::GitBranch, "Close tab"),
                 Tab::File(path) | Tab::Image(path) => (
                     crate::file_icons::for_path(&path.to_string_lossy()),
                     "Close tab",
@@ -2335,6 +2336,16 @@ impl Desktop {
                     .show(ui, &self.sessions, &path)
             }
             Some(Tab::Browser) => self.browser.show(ui),
+            Some(Tab::Graph) => {
+                let graph = self
+                    .graphs
+                    .entry(path.clone())
+                    .or_insert_with(|| crate::history::History::open_graph(&path, ui.ctx()));
+                graph.show(ui, self.settings.split_diff);
+                if let Some(prompt) = graph.take_explain() {
+                    self.open_agent_action(path.clone(), "explainChanges", &prompt);
+                }
+            }
             Some(Tab::Changes) => {
                 // The choice of columns is a setting: it outlives the window.
                 self.review.split = self.settings.split_diff;

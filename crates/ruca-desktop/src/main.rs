@@ -694,6 +694,8 @@ struct Desktop {
     settings_sub: Option<&'static str>,
     /// The theme choices the style was last made from: each mode's, and its terminal's.
     themes_applied: Option<[String; 4]>,
+    /// Orca's Git Graph tab of each workspace.
+    graphs: HashMap<PathBuf, history::History>,
     /// The project whose settings page is open, as it is being edited.
     settings_project: Option<sidebar::ProjectPage>,
     /// The single setting a settings search result landed on, by name, and when it was lit.
@@ -899,6 +901,7 @@ impl Desktop {
             link_asking: None,
             settings_target: None,
             settings_project: None,
+            graphs: HashMap::new(),
             themes_applied: None,
             settings_sub: None,
             git_username: None,
@@ -1152,6 +1155,7 @@ impl Desktop {
                 SavedTab::Chat => list.push(Tab::Chat),
                 SavedTab::Browser => list.push(Tab::Browser),
                 SavedTab::Changes => list.push(Tab::Changes),
+                SavedTab::Graph => list.push(Tab::Graph),
             }
             // Only a tab that came back can be the one beside the front.
             if Some(index) == saved.side && list.len() > before {
@@ -1386,6 +1390,7 @@ impl Desktop {
                     Tab::Chat => Some(SavedTab::Chat),
                     Tab::Browser => Some(SavedTab::Browser),
                     Tab::Changes => Some(SavedTab::Changes),
+                    Tab::Graph => Some(SavedTab::Graph),
                     Tab::File(path) => path.to_str().map(|p| SavedTab::File(p.to_owned())),
                     Tab::Image(path) => path.to_str().map(|p| SavedTab::Image(p.to_owned())),
                 });
@@ -4460,6 +4465,67 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(message(&harness), "Keep the second value");
+        Ok(())
+    }
+
+    #[test]
+    fn the_git_graph_tab_makes_a_branch_at_a_commit() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("file"), "one\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "first"])?;
+        std::fs::write(repo.join("file"), "two\n")?;
+        git(&repo, &["commit", "-qam", "second"])?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let app = Desktop::new(store)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        harness.run_steps(3);
+        let workspace = harness.state().workspace.clone().unwrap();
+        harness
+            .state_mut()
+            .benches
+            .entry(workspace)
+            .or_default()
+            .reveal(Tab::Graph);
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if harness.query_by_label_contains("first").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        harness.get_by_label_contains("first").click_secondary();
+        harness.run_steps(2);
+        harness.get_by_label("Create branch here…").click();
+        harness.run_steps(2);
+        harness
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .last()
+            .unwrap()
+            .click();
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("from-first".into()));
+        harness.run_steps(2);
+        harness.get_by_label("Create").click();
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if git(&repo, &["branch", "--show-current"])? == "from-first\n" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(git(&repo, &["branch", "--show-current"])?, "from-first\n");
+        assert_eq!(git(&repo, &["log", "-1", "--format=%s"])?, "first\n");
         Ok(())
     }
 

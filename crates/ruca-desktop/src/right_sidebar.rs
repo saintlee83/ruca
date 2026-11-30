@@ -307,6 +307,11 @@ impl Desktop {
                                     Some(Activation::File(file)) => {
                                         self.next = Some(Navigation::File(file));
                                     }
+                                    Some(Activation::Graph) => self
+                                        .benches
+                                        .entry(path.clone())
+                                        .or_default()
+                                        .reveal(Tab::Graph),
                                     Some(Activation::Agent(action, prompt)) => {
                                         self.open_agent_action(path.clone(), action, &prompt);
                                     }

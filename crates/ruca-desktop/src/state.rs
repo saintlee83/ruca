@@ -447,6 +447,7 @@ pub enum SavedTab {
     Chat,
     Browser,
     Changes,
+    Graph,
     Issues,
     Board,
     Automations,
