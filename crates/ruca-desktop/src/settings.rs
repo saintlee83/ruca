@@ -128,7 +128,7 @@ impl Pane {
             }
             Self::QuickCommands => "command run",
             Self::Appearance => "theme pack dark light color",
-            Self::Input => "editor autosave save wrap lines",
+            Self::Input => "editor autosave save wrap lines preview tabs",
             Self::Notifications => "notify background quiet agent task complete bell test",
             Self::Shortcuts => "keyboard keys bindings",
             Self::Stats => "activity usage agents started time",
@@ -432,6 +432,8 @@ impl Desktop {
             }
             Pane::Appearance => self.appearance_settings(ui),
             Pane::Input => {
+                ui.checkbox(&mut self.settings.preview_tabs, "Preview tabs")
+                    .on_hover_text("Reuse a preview tab when browsing files");
                 ui.checkbox(
                     &mut self.settings.autosave,
                     "Save files a second after the last edit",

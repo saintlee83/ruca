@@ -83,6 +83,8 @@ pub struct Settings {
     pub workspace_directory: String,
     /// New worktrees go in a folder named after their project under that directory.
     pub folder_per_project: bool,
+    /// Orca's preview tabs: browsing reuses one tab for the file looked at last.
+    pub preview_tabs: bool,
 }
 
 impl Default for Settings {
@@ -110,6 +112,7 @@ impl Default for Settings {
             notify_bell: true,
             workspace_directory: String::new(),
             folder_per_project: true,
+            preview_tabs: true,
         }
     }
 }

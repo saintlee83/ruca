@@ -55,6 +55,9 @@ pub struct Tabs {
     pub side: Option<usize>,
     /// Closed tabs that can come back, the latest last. A terminal tab cannot: its sessions ended.
     pub closed: Vec<Tab>,
+    /// Orca's preview tab: the file opened last by browsing, which the next one browsed
+    /// replaces until it is edited.
+    pub preview: Option<PathBuf>,
 }
 
 impl Tabs {
