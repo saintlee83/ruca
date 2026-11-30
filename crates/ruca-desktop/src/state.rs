@@ -134,6 +134,12 @@ pub struct Settings {
     pub word_separators: String,
     /// Orca's Option as Alt: the macOS Option key sends Alt/Esc sequences.
     pub option_as_alt: bool,
+    /// Orca's terminal typography: a font family of the system, empty for the built-in one,
+    /// its weight, the line height and whether the cursor blinks.
+    pub terminal_font_family: String,
+    pub terminal_font_weight: String,
+    pub terminal_line_height: f32,
+    pub cursor_blink: bool,
 }
 
 /// Orca's quick command: what it is called, the text it types, whether that is a prompt for
@@ -244,7 +250,7 @@ impl Default for Settings {
             agent_arguments: BTreeMap::new(),
             shortcuts: BTreeMap::new(),
             muted_workspaces: vec![],
-            cursor_shape: "bar".to_owned(),
+            cursor_shape: "block".to_owned(),
             copy_on_select: false,
             branch_prefix: String::new(),
             keep_awake: "off".to_owned(),
@@ -289,6 +295,10 @@ impl Default for Settings {
             right_click_paste: false,
             word_separators: " ()[]{}<>'\"`,;:|".to_owned(),
             option_as_alt: false,
+            terminal_font_family: String::new(),
+            terminal_font_weight: "Regular".to_owned(),
+            terminal_line_height: 1.0,
+            cursor_blink: true,
         }
     }
 }

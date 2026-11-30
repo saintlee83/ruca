@@ -134,7 +134,8 @@ impl Pane {
                 "font size cursor shape bar block underline copy on select scrollback rows buffer \
                  window padding panes inactive opacity dim divider thickness link routing url \
                  click browser middle shell default custom arguments osc 52 clipboard paste \
-                 right word separators select option alt"
+                 right word separators select option alt font family weight line height \
+                 blinking cursor"
             }
             Self::QuickCommands => "command run quick prompt agent scope enter",
             Self::Appearance => {
@@ -474,6 +475,45 @@ impl Desktop {
                     }
                 });
                 ui.checkbox(&mut self.settings.copy_on_select, "Copy on select");
+                ui.checkbox(&mut self.settings.cursor_blink, "Blinking cursor");
+                // Orca's typography: a font of the system by name, its weight and line height.
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Font family").size(14.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.terminal_font_family)
+                            .hint_text("Built-in")
+                            .desired_width(200.0),
+                    );
+                    egui::ComboBox::from_id_salt("terminal-font-weight")
+                        .selected_text(self.settings.terminal_font_weight.clone())
+                        .show_ui(ui, |ui| {
+                            for weight in ["Regular", "Medium", "SemiBold", "Bold"] {
+                                ui.selectable_value(
+                                    &mut self.settings.terminal_font_weight,
+                                    weight.to_owned(),
+                                    weight,
+                                );
+                            }
+                        });
+                });
+                let family = self.settings.terminal_font_family.trim();
+                if !family.is_empty() && !crate::theme::terminal_family_found(ui.ctx()) {
+                    ui.label(
+                        RichText::new(format!(
+                            "No {family} {} font file was found; the built-in font is used.",
+                            self.settings.terminal_font_weight
+                        ))
+                        .size(12.5)
+                        .weak(),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Line height").size(14.0));
+                    ui.add(
+                        egui::Slider::new(&mut self.settings.terminal_line_height, 0.8..=2.0)
+                            .step_by(0.05),
+                    );
+                });
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Scrollback rows").size(14.0));
                     ui.add(

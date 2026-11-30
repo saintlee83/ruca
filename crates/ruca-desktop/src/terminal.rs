@@ -331,7 +331,9 @@ impl Terminal {
             foreground: p.foreground,
             selection: ui.visuals().selection.bg_fill,
         };
-        let cell = ui.fonts(|f| egui::vec2(f.glyph_width(&font, 'M'), f.row_height(&font)));
+        let line_height = theme::terminal_prefs(ui.ctx()).line_height.max(0.8);
+        let cell =
+            ui.fonts(|f| egui::vec2(f.glyph_width(&font, 'M'), f.row_height(&font) * line_height));
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
@@ -650,7 +652,13 @@ impl Terminal {
             let cursor = area.min + egui::vec2(f32::from(c) * cell.x, f32::from(r) * cell.y);
             if focused && running && s.scrollback() == 0 {
                 let cursor_rect = Rect::from_min_size(cursor, egui::vec2(2.0, cell.y));
-                if !s.hide_cursor() {
+                // Orca's blinking cursor: half a second shown, half hidden.
+                let half_seconds = (ui.input(|i| i.time) * 2.0) as u64;
+                let shown = !prefs.cursor_blink || half_seconds.is_multiple_of(2);
+                if prefs.cursor_blink {
+                    ui.ctx().request_repaint_after(Duration::from_millis(500));
+                }
+                if !s.hide_cursor() && shown {
                     let shape = match prefs.cursor_shape.as_str() {
                         "block" => Rect::from_min_size(cursor, cell),
                         "underline" => Rect::from_min_size(
@@ -1128,6 +1136,8 @@ fn paint(
 ) {
     let Marks { selection, find } = *marks;
     let (rows, cols) = screen.size();
+    // A row taller than the font, by the line height, keeps its text in the middle.
+    let lift = ((size.y - painter.ctx().fonts(|f| f.row_height(font))) / 2.0).max(0.0);
     for r in 0..rows.get() {
         let found = if find.is_empty() {
             vec![]
@@ -1179,11 +1189,12 @@ fn paint(
                 let galley = painter.layout_job(job);
                 // No bold face ships with the app: a second strike one pixel over thickens
                 // the first.
+                let at = pos + egui::vec2(0.0, lift);
                 if cell.bold() {
                     let pixel = 1.0 / painter.ctx().pixels_per_point();
-                    painter.galley(pos + egui::vec2(pixel, 0.0), galley.clone(), fg);
+                    painter.galley(at + egui::vec2(pixel, 0.0), galley.clone(), fg);
                 }
-                painter.galley(pos, galley, fg);
+                painter.galley(at, galley, fg);
             }
             if cell.underline() {
                 painter.line_segment([rect.left_bottom(), rect.right_bottom()], (1.0, fg));

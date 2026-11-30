@@ -113,7 +113,9 @@ fn system_cjk_font() -> Option<PathBuf> {
     paths.into_iter().find(|p| p.is_file())
 }
 
-fn configure_style(ctx: &egui::Context) {
+/// The app's fonts: Geist, CJK from the system, and the terminal's own font when the
+/// settings name one that was found.
+fn app_fonts(terminal: Option<Vec<u8>>) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "Geist".into(),
@@ -133,7 +135,22 @@ fn configure_style(ctx: &egui::Context) {
             family.push("System CJK".into());
         }
     }
-    ctx.set_fonts(fonts);
+    if let Some(bytes) = terminal {
+        fonts
+            .font_data
+            .insert("Terminal".into(), egui::FontData::from_owned(bytes).into());
+        // Characters it lacks come from the monospace fonts.
+        let mut chain = vec!["Terminal".to_owned()];
+        chain.extend(fonts.families[&egui::FontFamily::Monospace].iter().cloned());
+        fonts
+            .families
+            .insert(egui::FontFamily::Name(theme::TERMINAL_FAMILY.into()), chain);
+    }
+    fonts
+}
+
+fn configure_style(ctx: &egui::Context) {
+    ctx.set_fonts(app_fonts(None));
     egui_extras::install_image_loaders(ctx);
     theme::apply(ctx, None);
     // The zoom keys are the app's: a terminal in focus takes them for its font.
@@ -441,6 +458,8 @@ struct Desktop {
     /// answer to where links open.
     link_actions: Option<(terminal::Link, egui::Pos2)>,
     link_asking: Option<terminal::Link>,
+    /// The terminal font family and weight the fonts were last built with.
+    terminal_font_applied: Option<(String, String)>,
     /// Orca's zoom overlay: what it says, and since when.
     zoom_note: Option<(String, std::time::Instant)>,
     /// What the empty workbench's landing searches for.
@@ -586,6 +605,7 @@ impl Desktop {
             tab_dragging: None,
             link_actions: None,
             link_asking: None,
+            terminal_font_applied: None,
             zoom_note: None,
             landing_query: String::new(),
             plus_query: String::new(),
@@ -1602,6 +1622,20 @@ impl Desktop {
             std::sync::atomic::Ordering::Relaxed,
         );
         theme::set_terminal_font_size(ctx, self.settings.terminal_font_size);
+        // The terminal's font family, found again only when the settings change it.
+        let wanted = (
+            self.settings.terminal_font_family.trim().to_owned(),
+            self.settings.terminal_font_weight.clone(),
+        );
+        if self.terminal_font_applied.as_ref() != Some(&wanted) {
+            let found = (!wanted.0.is_empty())
+                .then(|| theme::find_font(&wanted.0, &wanted.1))
+                .flatten()
+                .and_then(|path| std::fs::read(path).ok());
+            theme::set_terminal_family(ctx, found.is_some());
+            ctx.set_fonts(app_fonts(found));
+            self.terminal_font_applied = Some(wanted);
+        }
         theme::set_terminal_prefs(
             ctx,
             theme::TerminalPrefs {
@@ -1619,6 +1653,8 @@ impl Desktop {
                 right_click_paste: self.settings.right_click_paste,
                 word_separators: self.settings.word_separators.clone(),
                 option_as_alt: self.settings.option_as_alt,
+                line_height: self.settings.terminal_line_height.clamp(0.8, 2.0),
+                cursor_blink: self.settings.cursor_blink,
             },
         );
         // Outermost first: the status bar spans the window, the sidebars span the height above
