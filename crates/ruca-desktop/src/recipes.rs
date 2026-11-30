@@ -2,11 +2,12 @@
 //! push, to resolve conflicts and to explain a commit, each passed through the user's recipe.
 
 /// The launch actions, by the key their recipe is kept under, with Orca's names.
-pub(crate) const ACTIONS: [(&str, &str); 4] = [
+pub(crate) const ACTIONS: [(&str, &str); 5] = [
     ("fixCommitFailure", "Fix commit failure"),
     ("fixPushFailure", "Fix push failure"),
     ("resolveConflicts", "Resolve conflicts"),
     ("explainChanges", "Explain changes"),
+    ("reviewNotes", "Review notes"),
 ];
 
 /// A recipe's command template with Orca's prompt in place of `{basePrompt}`; an empty one

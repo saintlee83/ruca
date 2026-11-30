@@ -2363,6 +2363,16 @@ impl Desktop {
                     Some(crate::review::Ask::Agent(action, prompt)) => {
                         self.open_agent_action(path.clone(), action, &prompt);
                     }
+                    Some(crate::review::Ask::Chat(text)) => {
+                        self.chat_panes
+                            .entry(path.clone())
+                            .or_default()
+                            .add_to_composer(&text);
+                        self.benches
+                            .entry(path.clone())
+                            .or_default()
+                            .reveal(Tab::Chat);
+                    }
                     None => {}
                 }
             }

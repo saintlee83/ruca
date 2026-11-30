@@ -73,6 +73,14 @@ pub(super) struct Chat {
 }
 
 impl Chat {
+    /// Text added to the composer, waiting to be sent.
+    pub(crate) fn add_to_composer(&mut self, text: &str) {
+        if !self.prompt.trim().is_empty() {
+            self.prompt.push_str("\n\n");
+        }
+        self.prompt.push_str(text);
+    }
+
     /// Orca's agent opened as a chat: a new conversation with `provider`, on the defaults.
     pub(crate) fn start_new(&mut self, provider: Provider) {
         self.start_with(

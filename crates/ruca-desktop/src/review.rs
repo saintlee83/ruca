@@ -768,6 +768,18 @@ pub enum Ask {
     Browse(String),
     /// Orca's Source Control AI action, by its recipe's key, with Orca's prompt for it.
     Agent(&'static str, String),
+    /// Text for the workspace's chat composer.
+    Chat(String),
+}
+
+/// The notes an agent is sent: those not yet sent, or all of them once every one was.
+fn to_send(notes: &[Note]) -> Vec<Note> {
+    let fresh: Vec<Note> = notes.iter().filter(|n| !n.sent).cloned().collect();
+    if fresh.is_empty() {
+        notes.to_vec()
+    } else {
+        fresh
+    }
 }
 
 /// The notes as one message for an agent's prompt.
@@ -2375,8 +2387,7 @@ impl Review {
         let sent = self
             .notes
             .get_mut(worktree)
-            .and_then(|notes| Self::notes_strip(ui, notes, terminals))
-            .map(|(id, text)| Ask::Paste(id, text));
+            .and_then(|notes| Self::notes_strip(ui, notes, terminals));
         if refresh {
             self.diff.stale = true;
         }
@@ -2435,7 +2446,7 @@ impl Review {
         ui: &mut Ui,
         notes: &mut Vec<Note>,
         terminals: &[(Uuid, String)],
-    ) -> Option<(Uuid, String)> {
+    ) -> Option<Ask> {
         if notes.is_empty() {
             return None;
         }
@@ -2462,6 +2473,9 @@ impl Review {
                         ui.add(
                             egui::Label::new(egui::RichText::new(&note.text).size(12.5)).truncate(),
                         );
+                        if note.sent {
+                            ui.label(egui::RichText::new("Sent").size(11.0).weak());
+                        }
                     });
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -2472,10 +2486,18 @@ impl Review {
                                 .weak(),
                         );
                     }
+                    let text = message(&to_send(notes));
                     for (id, title) in terminals {
                         if controls::ghost_button(ui, true, &format!("Send to {title}")).clicked() {
-                            sent = Some((*id, message(notes)));
+                            sent = Some(Ask::Paste(*id, text.clone()));
                         }
+                    }
+                    // Orca's other ways to send them: the workspace's chat, or a new agent.
+                    if controls::ghost_button(ui, true, "Send to Chat").clicked() {
+                        sent = Some(Ask::Chat(text.clone()));
+                    }
+                    if controls::ghost_button(ui, true, "Send to new agent").clicked() {
+                        sent = Some(Ask::Agent("reviewNotes", text.clone()));
                     }
                     if controls::ghost_button(ui, true, "Clear Notes").clicked() {
                         notes.clear();
@@ -2485,9 +2507,11 @@ impl Review {
         if let Some(index) = removed {
             notes.remove(index);
         }
-        // Sent notes are done with.
+        // Orca marks the notes sent; they stay until cleared.
         if sent.is_some() {
-            notes.clear();
+            for note in notes.iter_mut() {
+                note.sent = true;
+            }
         }
         sent
     }

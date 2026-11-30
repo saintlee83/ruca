@@ -33,6 +33,9 @@ pub struct Note {
     /// The line in the file as it is now.
     pub line: u32,
     pub text: String,
+    /// Orca's mark of a note already sent to an agent.
+    #[serde(default)]
+    pub sent: bool,
 }
 
 /// The file a diff line belongs to and its line there, on the new side: a removed line is
@@ -503,7 +506,12 @@ impl DiffView {
             let text = text.trim().to_owned();
             self.noting = None;
             ui.close();
-            return Some(Note { path, line, text });
+            return Some(Note {
+                path,
+                line,
+                text,
+                sent: false,
+            });
         }
         None
     }
