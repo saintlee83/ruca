@@ -707,6 +707,8 @@ struct Desktop {
     /// A file the editor refused, and why: Orca's Retry, Open with default app and Open
     /// anyway ask what next.
     open_failed: Option<(PathBuf, String)>,
+    /// The picture viewer's scale of the picture's own size; none fits it to the pane.
+    picture_zoom: Option<f32>,
     /// The editor header's name being edited in place.
     header_rename: Option<String>,
     /// The Explorer row whose name is being edited in place, and what is typed.
@@ -885,6 +887,7 @@ impl Desktop {
             explorer_filter: String::new(),
             renaming_entry: None,
             header_rename: None,
+            picture_zoom: None,
             open_failed: None,
             tree_selection: vec![],
             tree_anchor: None,

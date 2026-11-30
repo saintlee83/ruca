@@ -28,7 +28,7 @@ const HIGHLIGHT_LIMIT: usize = 64 * 1024;
 /// Whether the path names a picture the window can show instead of opening it as text.
 pub(crate) fn is_picture(path: &Path) -> bool {
     path.extension().is_some_and(|e| {
-        ["png", "jpg", "jpeg"]
+        ["png", "jpg", "jpeg", "bmp", "ico", "tif", "tiff", "svg"]
             .iter()
             .any(|known| e.eq_ignore_ascii_case(known))
     })
@@ -2900,11 +2900,29 @@ impl Desktop {
             return;
         };
         let uri = format!("bytes://{}", workspace.join(file).display());
+        // Orca's viewer: fit to the pane, or a scale of the picture's own size.
+        let zoom = &mut self.picture_zoom;
+        let mut copy = false;
         controls::toolbar(ui, p.card, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if controls::ghost_button(ui, true, "Reload").clicked() {
                     self.pictures.remove(&uri);
                     ui.ctx().forget_image(&uri);
+                }
+                copy = controls::ghost_button(ui, true, "Copy as PNG").clicked();
+                if controls::small_icon_button(ui, Icon::Plus, "Zoom in").clicked() {
+                    *zoom = Some((zoom.unwrap_or(1.0) * 1.25).min(16.0));
+                }
+                let shown = zoom.map_or_else(|| "Fit".to_owned(), |z| format!("{:.0}%", z * 100.0));
+                ui.label(RichText::new(shown).size(12.0).weak());
+                if controls::small_icon_button(ui, Icon::Minus, "Zoom out").clicked() {
+                    *zoom = Some((zoom.unwrap_or(1.0) / 1.25).max(0.05));
+                }
+                if controls::ghost_button(ui, true, "Actual Size").clicked() {
+                    *zoom = Some(1.0);
+                }
+                if controls::ghost_button(ui, zoom.is_some(), "Fit").clicked() {
+                    *zoom = None;
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(
@@ -2924,18 +2942,46 @@ impl Desktop {
         });
         match read {
             Ok(bytes) => {
+                if copy {
+                    match image::load_from_memory(bytes) {
+                        Ok(decoded) => {
+                            let rgba = decoded.to_rgba8();
+                            let size = [rgba.width() as usize, rgba.height() as usize];
+                            ui.ctx()
+                                .copy_image(egui::ColorImage::from_rgba_unmultiplied(size, &rgba));
+                            crate::toast::info(ui.ctx(), "Copied picture".to_owned());
+                        }
+                        Err(e) => self.error = Some(format!("Could not copy the picture: {e}")),
+                    }
+                }
+                // Command with the wheel zooms; dragging pans.
+                let wheel = ui.input(|i| (i.modifiers.command, i.smooth_scroll_delta.y));
+                if wheel.0 && wheel.1 != 0.0 && ui.rect_contains_pointer(ui.max_rect()) {
+                    let factor = if wheel.1 > 0.0 { 1.1 } else { 1.0 / 1.1 };
+                    *zoom = Some((zoom.unwrap_or(1.0) * factor).clamp(0.05, 16.0));
+                }
+                let zoom = *zoom;
                 egui::ScrollArea::both()
                     .id_salt(&uri)
                     .auto_shrink([false, false])
+                    .scroll_source(egui::scroll_area::ScrollSource::ALL)
                     .show(ui, |ui| {
-                        ui.centered_and_justified(|ui| {
-                            ui.add(
-                                egui::Image::from_bytes(uri.clone(), bytes.clone())
-                                    .alt_text(file.display().to_string())
-                                    .fit_to_original_size(1.0)
-                                    .max_size(ui.available_size()),
-                            );
-                        });
+                        let image = egui::Image::from_bytes(uri.clone(), bytes.clone())
+                            .alt_text(file.display().to_string());
+                        match zoom {
+                            None => {
+                                ui.centered_and_justified(|ui| {
+                                    ui.add(
+                                        image
+                                            .fit_to_original_size(1.0)
+                                            .max_size(ui.available_size()),
+                                    );
+                                });
+                            }
+                            Some(scale) => {
+                                ui.add(image.fit_to_original_size(scale));
+                            }
+                        }
                     });
             }
             Err(error) => controls::empty_state(ui, error),

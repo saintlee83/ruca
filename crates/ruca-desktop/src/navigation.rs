@@ -179,7 +179,20 @@ impl Desktop {
                     if let Some(why) = self.error.as_ref().filter(|why| {
                         why.contains("binary") || why.contains("UTF-8") || why.contains("limit")
                     }) {
-                        self.open_failed = Some((path.clone(), why.clone()));
+                        // Orca's word for audio and video: played by the default app.
+                        let media = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                            [
+                                "mp3", "wav", "m4a", "aac", "flac", "ogg", "mp4", "mov", "m4v",
+                                "webm", "mkv", "avi",
+                            ]
+                            .contains(&e.to_ascii_lowercase().as_str())
+                        });
+                        let why = if media {
+                            "Audio and video play in your default app.".to_owned()
+                        } else {
+                            why.clone()
+                        };
+                        self.open_failed = Some((path.clone(), why));
                         self.error = None;
                     } else if self.error.is_none() {
                         if previews && fresh {
