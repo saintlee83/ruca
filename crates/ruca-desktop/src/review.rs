@@ -12,7 +12,9 @@ use ruca_workspace::index::remote::{Operation, transfer};
 use ruca_workspace::index::{
     BranchAction, GitInspect, SequenceOperation, change_branch, inspect_git,
 };
-use ruca_workspace::{ChangeView, Changes, Store, commit_staged, read_changes, stage_paths};
+use ruca_workspace::{
+    ChangeView, Changes, Store, commit_staged, read_changes_against, stage_paths,
+};
 use std::{
     collections::HashMap,
     io,
@@ -24,7 +26,7 @@ const MAX_ROWS: usize = 400;
 
 #[derive(Default)]
 struct Load {
-    requested: Option<(PathBuf, ChangeView)>,
+    requested: Option<(PathBuf, ChangeView, bool)>,
     pending: Option<Job<Changes>>,
     result: Option<io::Result<Changes>>,
     /// Counts finished reads, so a view built from a result knows when it was replaced.
@@ -37,8 +39,9 @@ impl Load {
         self.pending.is_some()
     }
 
-    fn poll(&mut self, ctx: &egui::Context, worktree: &Path, view: ChangeView) {
-        let current = (worktree.to_owned(), view);
+    /// `upstream` is Orca's Default compare base of the branch view: its upstream.
+    fn poll(&mut self, ctx: &egui::Context, worktree: &Path, view: ChangeView, upstream: bool) {
+        let current = (worktree.to_owned(), view, upstream);
         let moved = self.requested.as_ref() != Some(&current);
         // A refresh keeps the last result on screen. Another worktree's or view's result
         // must go at once, and with it a read still running: its rows would act on this one.
@@ -54,7 +57,9 @@ impl Load {
         }
         if std::mem::take(&mut self.stale) || moved {
             self.requested = Some(current.clone());
-            self.pending = Some(Job::start(ctx, move || read_changes(&current.0, current.1)));
+            self.pending = Some(Job::start(ctx, move || {
+                read_changes_against(&current.0, current.1, current.2)
+            }));
         }
     }
 }
@@ -279,6 +284,10 @@ pub struct Review {
     pub notes: HashMap<PathBuf, Vec<Note>>,
     /// Diffs show the old and the new side in two columns.
     pub split: bool,
+    /// Orca's Default compare base: the branch's upstream instead of the default branch.
+    pub upstream: bool,
+    /// Orca's Source control group order: Staged changes before Changes.
+    pub staged_first: bool,
 }
 
 /// What the changes tab asks the window for.
@@ -322,6 +331,8 @@ impl Default for Review {
             focus: None,
             notes: HashMap::new(),
             split: false,
+            upstream: false,
+            staged_first: false,
         }
     }
 }
@@ -497,7 +508,8 @@ impl Review {
         if refresh {
             self.status.stale = true;
         }
-        self.status.poll(ui.ctx(), worktree, ChangeView::Summary);
+        self.status
+            .poll(ui.ctx(), worktree, ChangeView::Summary, false);
         if self.parsed.as_ref().map(|(at, _)| *at) != Some(self.status.generation) {
             self.parsed = match &self.status.result {
                 Some(Ok(data)) => Some((self.status.generation, parse_status(&data.text))),
@@ -763,10 +775,15 @@ impl Review {
                             controls::empty_state(ui, "No changes.");
                             return;
                         }
-                        for (title, view, entries) in [
+                        let mut groups = [
                             ("Staged changes", ChangeView::Staged, &status.staged),
                             ("Changes", ChangeView::Unstaged, &status.unstaged),
-                        ] {
+                        ];
+                        // Orca's order puts Changes first unless the settings say otherwise.
+                        if !self.staged_first {
+                            groups.reverse();
+                        }
+                        for (title, view, entries) in groups {
                             if entries.is_empty() {
                                 continue;
                             }
@@ -1103,7 +1120,7 @@ impl Review {
         if refresh {
             self.diff.stale = true;
         }
-        self.diff.poll(ui.ctx(), worktree, self.view);
+        self.diff.poll(ui.ctx(), worktree, self.view, self.upstream);
         match &self.diff.result {
             Some(Ok(data)) => {
                 if self.patch.as_ref().map(|(at, _)| *at) != Some(self.diff.generation) {
@@ -1237,7 +1254,7 @@ mod tests {
             truncated: false,
         };
         let mut load = Load {
-            requested: Some(("/a".into(), ChangeView::Summary)),
+            requested: Some(("/a".into(), ChangeView::Summary, false)),
             // A refresh of the first worktree that is still running.
             pending: Some(Job::start(&ctx, || {
                 std::thread::sleep(std::time::Duration::from_secs(2));
@@ -1250,15 +1267,18 @@ mod tests {
             ..Default::default()
         };
         // The same worktree keeps its last result on screen while the refresh runs.
-        load.poll(&ctx, Path::new("/a"), ChangeView::Summary);
+        load.poll(&ctx, Path::new("/a"), ChangeView::Summary, false);
         assert!(load.result.is_some());
         // Another one must not: its rows would act on this worktree.
-        load.poll(&ctx, Path::new("/b"), ChangeView::Summary);
+        load.poll(&ctx, Path::new("/b"), ChangeView::Summary, false);
         assert!(load.result.is_none());
-        assert_eq!(load.requested, Some(("/b".into(), ChangeView::Summary)));
+        assert_eq!(
+            load.requested,
+            Some(("/b".into(), ChangeView::Summary, false))
+        );
         // The read of "/b" fails at once, there being no such worktree, and is what arrives.
         for _ in 0..200 {
-            load.poll(&ctx, Path::new("/b"), ChangeView::Summary);
+            load.poll(&ctx, Path::new("/b"), ChangeView::Summary, false);
             if load.result.is_some() {
                 break;
             }

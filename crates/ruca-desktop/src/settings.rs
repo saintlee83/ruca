@@ -127,7 +127,7 @@ impl Pane {
         match self {
             Self::General => "Workspace defaults, app setup, and maintenance.",
             Self::Agents => "Manage AI agents, set a default, and customize commands.",
-            Self::Git => "Branch naming.",
+            Self::Git => "Branch naming, base refs, and Source Control order.",
             Self::Terminal => "Shells, renderer, sessions, and terminal behavior.",
             Self::QuickCommands => "Saved terminal commands, scoped globally or per project.",
             Self::Appearance => {
@@ -152,7 +152,11 @@ impl Pane {
                 "Check for updates…",
             ],
             Self::Agents => &["In menus"],
-            Self::Git => &["Branch prefix"],
+            Self::Git => &[
+                "Branch prefix",
+                "Default compare base",
+                "Source control group order",
+            ],
             Self::Terminal => &[
                 "Font size",
                 "Cursor shape",
@@ -1133,6 +1137,41 @@ impl Desktop {
                     }
                 };
                 ui.label(RichText::new(note).size(12.5).weak());
+                // Orca's Default compare base and Source control group order.
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Default compare base").size(14.0));
+                    let bases = [(false, "Repository default"), (true, "Branch upstream")];
+                    if let Some(upstream) =
+                        controls::segmented(ui, self.settings.compare_upstream, &bases)
+                    {
+                        self.settings.compare_upstream = upstream;
+                    }
+                });
+                ui.label(
+                    RichText::new(
+                        "Choose which base Source Control uses for committed-change comparisons. Branch upstream follows the current branch and falls back to the repository default branch when no upstream exists.",
+                    )
+                    .size(12.5)
+                    .weak(),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Source control group order").size(14.0));
+                    let orders = [(false, "Changes first"), (true, "Staged first")];
+                    if let Some(staged) =
+                        controls::segmented(ui, self.settings.staged_first, &orders)
+                    {
+                        self.settings.staged_first = staged;
+                    }
+                });
+                ui.label(
+                    RichText::new(
+                        "Choose whether Staged Changes or Changes appear first in Source Control.",
+                    )
+                    .size(12.5)
+                    .weak(),
+                );
             }
             Pane::Terminal => {
                 ui.horizontal(|ui| {

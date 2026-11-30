@@ -24,6 +24,16 @@ pub struct Changes {
 }
 
 pub fn read_changes(worktree: &Path, view: ChangeView) -> io::Result<Changes> {
+    read_changes_against(worktree, view, false)
+}
+
+/// `read_changes`, with Orca's Default compare base: `upstream` compares the branch view with
+/// the branch's upstream, and with the default branch where it has none.
+pub fn read_changes_against(
+    worktree: &Path,
+    view: ChangeView,
+    upstream: bool,
+) -> io::Result<Changes> {
     let path = crate::canonical_path(worktree)?;
     if git::root(&path)?.as_ref() != Some(&path) {
         return Err(io::Error::other("Changes requires a Git workspace"));
@@ -38,7 +48,10 @@ pub fn read_changes(worktree: &Path, view: ChangeView) -> io::Result<Changes> {
         "core.quotePath=false",
     ]);
     let base = match view {
-        ChangeView::Branch => Some(default_base(&path)?),
+        ChangeView::Branch => Some(match upstream.then(|| upstream_of(&path)).flatten() {
+            Some(upstream) => upstream,
+            None => default_base(&path)?,
+        }),
         _ => None,
     };
     match view {
@@ -64,6 +77,22 @@ pub fn read_changes(worktree: &Path, view: ChangeView) -> io::Result<Changes> {
         }
     };
     bounded_output(git)
+}
+
+/// The upstream of the branch checked out, such as `origin/feature`, when it has one.
+fn upstream_of(worktree: &Path) -> Option<String> {
+    let out = git::git(worktree)
+        .args([
+            "rev-parse",
+            "--abbrev-ref",
+            "--symbolic-full-name",
+            "@{upstream}",
+        ])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let name = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+    (out.status.success() && !name.is_empty() && !name.starts_with('-')).then_some(name)
 }
 
 /// The branch new work is compared with: the remote's default branch, else a local `main` or

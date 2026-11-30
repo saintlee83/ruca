@@ -61,7 +61,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
-pub use changes::{ChangeView, Changes, read_changes};
+pub use changes::{ChangeView, Changes, read_changes, read_changes_against};
 pub use git::{create_worktree, workspaces};
 pub use import::{ImportReport, ProfileReport};
 

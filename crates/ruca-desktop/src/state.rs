@@ -87,6 +87,10 @@ pub struct Settings {
     pub sidebar_tint_strength: f32,
     /// Orca's Compact worktree cards: the title line alone.
     pub compact_cards: bool,
+    /// Orca's Default compare base: the branch's upstream rather than the default branch.
+    pub compare_upstream: bool,
+    /// Orca's Source control group order: Staged changes first rather than Changes.
+    pub staged_first: bool,
     /// Orca's Shortcuts in terminal: Terminal first leaves a focused terminal the keys of the
     /// commands that do not run there.
     pub terminal_first: bool,
@@ -310,6 +314,8 @@ impl Default for Settings {
             sidebar_tint_strength: 0.08,
             compact_cards: false,
             terminal_first: false,
+            compare_upstream: false,
+            staged_first: false,
             show_git_ignored: true,
             follow_symlinks: false,
             final_newline: false,

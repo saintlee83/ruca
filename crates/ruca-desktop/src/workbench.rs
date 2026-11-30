@@ -2333,6 +2333,8 @@ impl Desktop {
             Some(Tab::Changes) => {
                 // The choice of columns is a setting: it outlives the window.
                 self.review.split = self.settings.split_diff;
+                self.review.upstream = self.settings.compare_upstream;
+                self.review.staged_first = self.settings.staged_first;
                 let ask = self.review.show(ui, &path, &running);
                 self.settings.split_diff = self.review.split;
                 match ask {
