@@ -433,11 +433,15 @@ impl Desktop {
             }
             egui::CentralPanel::default()
                 .frame(controls::surface(p.background))
-                .show(ctx, |ui| match (self.page, self.workspace.clone()) {
-                    (Page::Settings, _) => self.settings_page(ui),
-                    (Page::Tasks, Some(path)) => self.tasks_page(ui, path),
-                    (Page::Automations, Some(path)) => self.automations_page(ui, &path),
-                    _ => controls::empty_state(ui, "Open a workspace first."),
+                .show(ctx, |ui| {
+                    self.guarded(ui, "page", |app, ui| {
+                        match (app.page, app.workspace.clone()) {
+                            (Page::Settings, _) => app.settings_page(ui),
+                            (Page::Tasks, Some(path)) => app.tasks_page(ui, path),
+                            (Page::Automations, Some(path)) => app.automations_page(ui, &path),
+                            _ => controls::empty_state(ui, "Open a workspace first."),
+                        }
+                    })
                 });
             return;
         }
@@ -451,7 +455,9 @@ impl Desktop {
         };
         egui::CentralPanel::default()
             .frame(controls::surface(fill))
-            .show(ctx, |ui| self.contents(ui));
+            .show(ctx, |ui| {
+                self.guarded(ui, "workbench", |app, ui| app.contents(ui))
+            });
     }
 
     /// Orca's Tasks page for the open workspace's repository.
@@ -482,6 +488,41 @@ impl Desktop {
                 let prompted = self.agents.iter().find(|a| a.accepts_prompt_argument);
                 *agent = prompted.map(|a| a.id);
             }
+        }
+    }
+
+    /// Draws `draw` so that a panic in it costs only this part of the window: Orca's
+    /// "This part of Orca hit an error." with Retry, until Retry draws it again.
+    fn guarded(&mut self, ui: &mut Ui, part: &'static str, draw: impl FnOnce(&mut Self, &mut Ui)) {
+        if let Some(message) = self.broken_parts.get(part).cloned() {
+            let p = theme::palette(ui.ctx());
+            ui.add_space((ui.available_height() * 0.3).max(24.0));
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("This part of Ruca hit an error.").size(15.0));
+                ui.label(
+                    RichText::new(
+                        "The rest of the app is still running. Retry this surface or switch away and come back.",
+                    )
+                    .size(13.0)
+                    .color(p.muted_foreground),
+                );
+                ui.label(RichText::new(&message).size(12.0).color(p.muted_foreground).monospace());
+                ui.add_space(8.0);
+                if controls::primary_button(ui, true, "Retry").clicked() {
+                    self.broken_parts.remove(part);
+                }
+            });
+            return;
+        }
+        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(self, ui)));
+        if let Err(panic) = drawn {
+            let message = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                .unwrap_or_else(|| "It stopped unexpectedly.".to_owned());
+            self.broken_parts.insert(part, message);
+            ui.ctx().request_repaint();
         }
     }
 

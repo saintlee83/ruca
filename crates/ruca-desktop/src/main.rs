@@ -427,6 +427,8 @@ struct Desktop {
     settings_search: String,
     /// macOS's caffeinate while it holds system sleep off.
     awake: Option<std::process::Child>,
+    /// Parts of the window that panicked, with what they said, until Retry.
+    broken_parts: std::collections::HashMap<&'static str, String>,
     /// The text searched for in the workspace's sessions, and the turns that hold it.
     agent_search: String,
     agent_hits: Option<(String, Vec<ruca_sessions::chat::vault::Hit>)>,
@@ -531,6 +533,7 @@ impl Desktop {
             settings_pane: Default::default(),
             settings_search: String::new(),
             awake: None,
+            broken_parts: Default::default(),
             agent_sessions: None,
             agent_search: String::new(),
             agent_hits: None,
@@ -2344,6 +2347,28 @@ mod tests {
     #[cfg(unix)]
     fn own_codex(codex: &Agent) -> usize {
         codex.command().len()
+    }
+
+    #[test]
+    fn a_part_that_panicked_says_so_and_retry_draws_it_again() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        harness
+            .state_mut()
+            .broken_parts
+            .insert("workbench", "index out of range".into());
+        harness.run_steps(2);
+        harness.get_by_label("This part of Ruca hit an error.");
+        assert!(harness.query_by_label("New tab").is_some());
+        harness.get_by_label("Retry").click();
+        harness.run_steps(2);
+        assert!(harness.state().broken_parts.is_empty());
+        assert!(
+            harness
+                .query_by_label("This part of Ruca hit an error.")
+                .is_none()
+        );
+        Ok(())
     }
 
     #[test]
