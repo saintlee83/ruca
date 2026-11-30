@@ -33,6 +33,9 @@ pub(crate) struct ProjectPage {
     pub base: String,
     pub formatter: FormatterFields,
     pub presets: Vec<(String, String)>,
+    /// Orca's worktree shared paths, saved as each is added or removed, and the one typed.
+    pub shared: Vec<String>,
+    pub adding: String,
 }
 
 /// A project's formatter as its settings page edits it. The arguments are separated by
@@ -3925,6 +3928,11 @@ impl Desktop {
             })
             .unwrap_or_default();
         ProjectPage {
+            shared: base
+                .as_ref()
+                .map(|s| s.symlink_paths.clone())
+                .unwrap_or_default(),
+            adding: String::new(),
             name: project.name.clone(),
             base: base.and_then(|s| s.base_ref).unwrap_or_default(),
             formatter: formatter.map(FormatterFields::of).unwrap_or_default(),

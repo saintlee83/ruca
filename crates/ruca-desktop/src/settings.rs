@@ -406,6 +406,12 @@ impl Desktop {
             )
             .labelled_by(label.id);
         };
+        // Save stays in reach at the top of a long page.
+        let save = ui
+            .with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                controls::primary_button(ui, true, "Save").clicked()
+            })
+            .inner;
         section(ui, "Identity");
         quiet(
             ui,
@@ -474,6 +480,48 @@ impl Desktop {
                 }
             }
         }
+        // Orca's Worktree shared paths, saved as each is added or removed.
+        let mut shared = None;
+        if git {
+            section(ui, "Worktree shared paths");
+            quiet(
+                ui,
+                "Paths to materialize from the primary checkout into newly created worktrees.",
+            );
+            if page.shared.is_empty() {
+                quiet(ui, "No shared paths configured for this repository.");
+            }
+            for (index, path) in page.shared.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.monospace(path);
+                    let remove = format!("Remove {path}");
+                    if controls::small_icon_button(ui, Icon::Close, &remove).clicked() {
+                        let mut kept = page.shared.clone();
+                        kept.remove(index);
+                        shared = Some(kept);
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut page.adding)
+                        .hint_text("Type a path (e.g. .env or node_modules)…")
+                        .desired_width(320.0),
+                );
+                let typed = page.adding.trim();
+                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (ui
+                    .add_enabled(!typed.is_empty(), egui::Button::new("Add"))
+                    .clicked()
+                    || entered)
+                    && !typed.is_empty()
+                {
+                    let mut more = page.shared.clone();
+                    more.push(typed.to_owned());
+                    shared = Some(more);
+                }
+            });
+        }
         if git {
             section(ui, "Sparse checkout presets");
             quiet(
@@ -506,8 +554,6 @@ impl Desktop {
                 page.presets.push((String::new(), String::new()));
             }
         }
-        ui.add_space(12.0);
-        let save = controls::primary_button(ui, true, "Save").clicked();
         section(ui, "Remove project");
         quiet(
             ui,
@@ -516,6 +562,17 @@ impl Desktop {
         let remove = controls::destructive_button(ui, true, "Remove…").clicked();
         if remove {
             self.prompt = Some(crate::sidebar::Prompt::RemoveProject(page.project.clone()));
+        }
+        if let Some(paths) = shared {
+            let path = page.project.path.clone();
+            match self.store.set_shared_links(&path, &paths) {
+                Ok(settings) => {
+                    page.shared = settings.symlink_paths;
+                    page.adding.clear();
+                    self.error = None;
+                }
+                Err(e) => self.error = Some(e.to_string()),
+            }
         }
         if save && let Some(mut page) = self.settings_project.take() {
             let saved = self.save_project(

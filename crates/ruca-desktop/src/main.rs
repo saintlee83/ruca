@@ -3434,6 +3434,8 @@ mod tests {
                     ..Default::default()
                 },
                 presets: vec![],
+                shared: vec![],
+                adding: String::new(),
             });
             harness.run_steps(2);
             harness.get_by_label("Include globs (one per line)");
@@ -4368,12 +4370,43 @@ mod tests {
                 base: base.into(),
                 formatter: Default::default(),
                 presets: vec![],
+                shared: vec![],
+                adding: String::new(),
             });
             harness.run_steps(2);
             harness.get_by_label("Save").click();
             harness.run_steps(3);
             assert_eq!(harness.state().error.is_none(), accepted, "{base}");
         }
+        // Orca's shared paths are kept as each is added, and a path out of the checkout refused.
+        harness
+            .state_mut()
+            .settings_project
+            .as_mut()
+            .unwrap()
+            .adding = ".env".into();
+        harness.run_steps(1);
+        harness.get_by_label("Add").click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness
+                .state()
+                .store
+                .repo_settings(&project.path)?
+                .symlink_paths,
+            [".env"]
+        );
+        harness.get_by_label("Remove .env");
+        harness
+            .state_mut()
+            .settings_project
+            .as_mut()
+            .unwrap()
+            .adding = "../out".into();
+        harness.run_steps(1);
+        harness.get_by_label("Add").click();
+        harness.run_steps(2);
+        assert!(harness.state_mut().error.take().is_some());
         let app = harness.state();
         assert!(app.projects.iter().any(|p| p.name == "Renamed"));
         let settings = app.store.repo_settings(&project.path)?;
