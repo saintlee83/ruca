@@ -371,9 +371,9 @@ Visible in the + menu; needs one wry view per tab (macOS) but no accounts — �
 
 Further visible browser features; platform-specific via wry and page scripts — 작업 10개 (S 1 · M 8 · L 1)
 
-- [M] Add Viewport Size presets — `browser.rs`
+- ✓ [M] Add Viewport Size presets — `browser.rs`
 - [M] Add per-site Appearance — `browser.rs`
-- [M] Open the Web Inspector from the menu — `browser.rs, Cargo.toml (wry devtools feature)`
+- ✓ [M] Open the Web Inspector from the menu — `browser.rs, Cargo.toml (wry devtools feature)`
 - [M] Replace WebKit's page menu with Orca's link, image and search items — `browser.rs`
 - [M] Show load-failure causes with Retry and reload when the dev server starts — `browser.rs`
 - [M] Allow downloads with a download list — `browser.rs private()`
