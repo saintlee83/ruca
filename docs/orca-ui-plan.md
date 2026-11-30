@@ -153,17 +153,17 @@ Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 작�
 
 The main create flow; every field reuses Store creation, refs, hooks and presets — 작업 11개 (S 4 · M 6 · L 1)
 
-- [S] Title the dialog per target, submit on Cmd+Enter with a key hint and spinner — `main.rs Form::Worktree, sidebar.rs open_worktree_form`
-- [M] Add the Project combobox with Recent/Projects/Folders and an Add project entry — `main.rs, sidebar.rs`
-- [M] Replace Create From with a branch-search picker and Set as default, also in project settings — `main.rs, sidebar.rs Prompt::Project`
-- [M] Show agent icons, a default star and a settings gear in the Agent picker — `main.rs, agent_marks.rs`
-- [M] Make name and branch optional under Advanced, with the smart name field — `main.rs`
-- [S] Add the Note field saved on the new workspace — `main.rs start_creation`
-- [M] Show setup with source badge, Run once / Always trust and wait-for-setup — `main.rs after_setup, sidebar.rs`
-- [S] Ask Run setup · repo when starting straight from a task — `issues.rs, workbench.rs`
-- [M] Add a searchable sparse preset popover and an inline preset editor with folder browsing — `main.rs, sidebar.rs`
-- [S] Add Create more and an in-dialog error card with Reopen draft — `main.rs finish_creation`
-- [L] Open a chat agent's pane at once while its worktree is created — `main.rs, chat.rs`
+- ✓ [S] Title the dialog per target, submit on Cmd+Enter with a key hint and spinner — `main.rs Form::Worktree, sidebar.rs open_worktree_form` — (진행 표시는 사이드바의 Creating workspace…)
+- ✓ [M] Add the Project combobox with Recent/Projects/Folders and an Add project entry — `main.rs, sidebar.rs` — (Folders 대신 Git 프로젝트만: 워크트리는 Git에만)
+- ◐ [M] Replace Create From with a branch-search picker and Set as default, also in project settings — `main.rs, sidebar.rs Prompt::Project` — (대화상자에만: 프로젝트 설정에는 없음)
+- ✓ [M] Show agent icons, a default star and a settings gear in the Agent picker — `main.rs, agent_marks.rs`
+- ✓ [M] Make name and branch optional under Advanced, with the smart name field — `main.rs`
+- ✓ [S] Add the Note field saved on the new workspace — `main.rs start_creation`
+- ◐ [M] Show setup with source badge, Run once / Always trust and wait-for-setup — `main.rs after_setup, sidebar.rs` — (Wait for setup은 늘 기다림이라 뺌)
+- ✓ [S] Ask Run setup · repo when starting straight from a task — `issues.rs, workbench.rs` — (작업에서도 대화상자의 설정 칸으로 물음)
+- ✓ [M] Add a searchable sparse preset popover and an inline preset editor with folder browsing — `main.rs, sidebar.rs`
+- ✓ [S] Add Create more and an in-dialog error card with Reopen draft — `main.rs finish_creation` — (오류는 Reopen draft가 있는 토스트로)
+- ◐ [L] Open a chat agent's pane at once while its worktree is created — `main.rs, chat.rs` — (채팅 실행기 단계 16–18 뒤로 미룸)
 
 ### 9. Adding projects, groups and folders
 
