@@ -1543,7 +1543,7 @@ impl Desktop {
             let (icon, close_hint) = match tab {
                 Tab::Terminal(_) => (Icon::Terminal, "Close tab and stop its sessions"),
                 Tab::NewSession => (Icon::Plus, "Close tab"),
-                Tab::Chat => (Icon::Chat, "Close tab"),
+                Tab::Chat | Tab::Conversation(..) => (Icon::Chat, "Close tab"),
                 Tab::Browser => (Icon::Globe, "Close tab"),
                 Tab::Changes => (Icon::Diff, "Close tab"),
                 Tab::Graph => (Icon::GitBranch, "Close tab"),
@@ -2331,13 +2331,33 @@ impl Desktop {
                 Some((_, Action::Equalize)) | None => {}
             },
             Some(Tab::Chat) => {
-                self.chat_panes.entry(path.clone()).or_default().show(
-                    ui,
-                    &self.sessions,
-                    &path,
-                    &mut self.settings.chat_width,
-                );
+                let chat = self.chat_panes.entry(path.clone()).or_default();
+                chat.show(ui, &self.sessions, &path, &mut self.settings.chat_width);
+                // Orca's Open in new tab: the conversation in a tab of its own.
+                let opened = chat.open_tab.take();
                 // Orca opens a reply's file links in the editor.
+                if let Some(file) = crate::chat::take_file_link(ui.ctx(), &path) {
+                    self.next = Some(Navigation::File(file));
+                }
+                if let Some((id, title)) = opened {
+                    self.benches
+                        .entry(path.clone())
+                        .or_default()
+                        .reveal(Tab::Conversation(id, title));
+                }
+            }
+            Some(Tab::Conversation(id, title)) => {
+                let chat = self
+                    .conversations
+                    .entry(*id)
+                    .or_insert_with(|| crate::chat::Chat::of(*id));
+                chat.show(ui, &self.sessions, &path, &mut self.settings.chat_width);
+                // The tab keeps the chat's name as it changes.
+                if let Some(now) = chat.title()
+                    && now != *title
+                {
+                    *title = now;
+                }
                 if let Some(file) = crate::chat::take_file_link(ui.ctx(), &path) {
                     self.next = Some(Navigation::File(file));
                 }

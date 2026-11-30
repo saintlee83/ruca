@@ -14,6 +14,8 @@ pub enum Tab {
     /// A placeholder while a terminal tab is rebuilt; never added to a strip on purpose.
     NewSession,
     Chat,
+    /// Orca's chat in a tab of its own, by its conversation and the title it last had.
+    Conversation(Uuid, String),
     Browser,
     Changes,
     /// Orca's Git Graph: every branch's commits, drawn as a graph.
@@ -33,6 +35,8 @@ impl Tab {
             Tab::Terminal(split) => split.title(),
             Tab::NewSession => "New session".to_owned(),
             Tab::Chat => "Chat".to_owned(),
+            Tab::Conversation(_, title) if title.is_empty() => "Chat".to_owned(),
+            Tab::Conversation(_, title) => title.clone(),
             Tab::Browser => "Browser".to_owned(),
             Tab::Changes => "Changes".to_owned(),
             Tab::Graph => "Git Graph".to_owned(),
@@ -53,6 +57,7 @@ impl Tab {
                 .first()
                 .map_or_else(String::new, |t| t.id().to_string()),
             Tab::File(path) | Tab::Image(path) => format!("file:{}", path.display()),
+            Tab::Conversation(id, _) => format!("chat:{id}"),
             other => other.title(),
         }
     }
@@ -67,6 +72,7 @@ impl Tab {
         match (self, other) {
             (Tab::Terminal(_), _) => false,
             (Tab::File(a), Tab::File(b)) | (Tab::Image(a), Tab::Image(b)) => a == b,
+            (Tab::Conversation(a, _), Tab::Conversation(b, _)) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }

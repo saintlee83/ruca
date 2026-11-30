@@ -448,6 +448,7 @@ pub enum SavedTab {
     Terminal(Split<Uuid>),
     NewSession,
     Chat,
+    Conversation(Uuid, String),
     Browser,
     Changes,
     Graph,

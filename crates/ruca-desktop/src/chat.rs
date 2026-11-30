@@ -85,6 +85,10 @@ pub(super) struct Chat {
     /// the store could not give one. The one opened large.
     pictures: std::collections::HashMap<Uuid, Option<String>>,
     viewing: Option<String>,
+    /// In a tab of its own: the conversation stays the one it opened with.
+    pinned: bool,
+    /// The conversation asked to open in a tab of its own, with its title.
+    pub(crate) open_tab: Option<(Uuid, String)>,
 }
 
 impl Chat {
@@ -134,6 +138,24 @@ impl Chat {
     }
 }
 
+impl Chat {
+    /// One conversation, in a tab of its own.
+    pub(crate) fn of(id: Uuid) -> Self {
+        Self {
+            current: Some(id),
+            pinned: true,
+            ..Self::default()
+        }
+    }
+
+    /// The conversation's title, once the store has given it.
+    pub(crate) fn title(&self) -> Option<String> {
+        let shown = self.list.iter().find(|c| Some(c.id) == self.current)?;
+        let title = shown.title.as_deref()?;
+        Some(title.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+}
+
 impl Default for Chat {
     fn default() -> Self {
         Self {
@@ -167,6 +189,8 @@ impl Default for Chat {
             rail_filter: String::new(),
             pictures: Default::default(),
             viewing: None,
+            pinned: false,
+            open_tab: None,
         }
     }
 }
@@ -318,8 +342,9 @@ impl Chat {
         let agent = selected.map_or(self.provider, |c| c.provider);
         let previous = self.current;
         let p = theme::palette(ui.ctx());
+        let mut open_tab = None;
         controls::toolbar(ui, p.card, |ui| {
-            ui.add_enabled_ui(self.pending.is_none(), |ui| {
+            ui.add_enabled_ui(self.pending.is_none() && !self.pinned, |ui| {
                 egui::ComboBox::from_id_salt("conversation")
                     .selected_text(selected.map_or_else(|| "New conversation".into(), label))
                     .show_ui(ui, |ui| {
@@ -387,7 +412,14 @@ impl Chat {
                             Some(String::new())
                         };
                     }
+                    if let Some(id) = self.current.filter(|_| !self.pinned)
+                        && controls::small_icon_button(ui, Icon::ExternalLink, "Open in new tab")
+                            .clicked()
+                    {
+                        open_tab = Some(id);
+                    }
                     if self.current.is_some()
+                        && !self.pinned
                         && controls::ghost_button(ui, true, "New conversation").clicked()
                     {
                         self.current = None;
@@ -395,6 +427,9 @@ impl Chat {
                 });
             });
         });
+        if let Some(id) = open_tab {
+            self.open_tab = Some((id, self.title().unwrap_or_default()));
+        }
         if previous != self.current {
             // The next conversation's own settings are read with it; a new one starts on the
             // defaults, Full access among them as in Orca.

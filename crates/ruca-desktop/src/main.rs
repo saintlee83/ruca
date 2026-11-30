@@ -697,6 +697,8 @@ struct Desktop {
     themes_applied: Option<[String; 4]>,
     /// Orca's Conflict Review tab of each workspace.
     conflict_reviews: HashMap<PathBuf, conflicts::ConflictReview>,
+    /// The chats open in tabs of their own, by conversation.
+    conversations: HashMap<ruca_sessions::Uuid, chat::Chat>,
     /// Orca's Git Graph tab of each workspace.
     graphs: HashMap<PathBuf, history::History>,
     /// The project whose settings page is open, as it is being edited.
@@ -905,6 +907,7 @@ impl Desktop {
             settings_target: None,
             settings_project: None,
             graphs: HashMap::new(),
+            conversations: HashMap::new(),
             conflict_reviews: HashMap::new(),
             themes_applied: None,
             settings_sub: None,
@@ -1157,6 +1160,7 @@ impl Desktop {
                 | SavedTab::Settings
                 | SavedTab::Board => {}
                 SavedTab::Chat => list.push(Tab::Chat),
+                SavedTab::Conversation(id, title) => list.push(Tab::Conversation(id, title)),
                 SavedTab::Browser => list.push(Tab::Browser),
                 SavedTab::Changes => list.push(Tab::Changes),
                 SavedTab::Graph => list.push(Tab::Graph),
@@ -1393,6 +1397,9 @@ impl Desktop {
                     Tab::Terminal(split) => Some(SavedTab::Terminal(split.map(&Terminal::id))),
                     Tab::NewSession => None,
                     Tab::Chat => Some(SavedTab::Chat),
+                    Tab::Conversation(id, title) => {
+                        Some(SavedTab::Conversation(*id, title.clone()))
+                    }
                     Tab::Browser => Some(SavedTab::Browser),
                     Tab::Changes => Some(SavedTab::Changes),
                     Tab::Graph => Some(SavedTab::Graph),
@@ -3721,6 +3728,35 @@ mod tests {
         assert!(app.agent_launch.is_none());
         assert!(matches!(app.front_tab(), Some(Tab::Chat)));
         assert!(app.session_start.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_chat_opens_in_a_tab_of_its_own() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let workspace = harness.state().workspace.clone().unwrap();
+        let provider = ruca_sessions::chat::Provider::Codex;
+        let id = harness
+            .state()
+            .sessions
+            .chats()?
+            .create(&workspace, provider)?;
+        let app = harness.state_mut();
+        app.chat_panes
+            .entry(workspace.clone())
+            .or_default()
+            .open(id);
+        app.benches.entry(workspace).or_default().reveal(Tab::Chat);
+        harness.run_steps(3);
+        harness.get_by_label("Open in new tab").click();
+        harness.run_steps(3);
+        assert!(
+            matches!(harness.state().front_tab(), Some(Tab::Conversation(shown, _)) if *shown == id)
+        );
+        // In its own tab the chat stays on its conversation.
+        assert!(harness.query_by_label("Open in new tab").is_none());
+        assert!(harness.query_by_label("New conversation").is_none());
         Ok(())
     }
 
