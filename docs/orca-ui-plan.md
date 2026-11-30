@@ -305,15 +305,15 @@ Composer behaviour on top of existing queue, attachment and options APIs — 작
 
 Agents panel and session moves, built on chat vault and transcript APIs — 작업 10개 (S 2 · M 5 · L 3)
 
-- [M] Page the Agents list by last activity, scan CLI transcripts, add Refresh — `right_sidebar.rs agents_panel`
-- [M] Add search sort, Load more, index status and a Session Search settings section — `right_sidebar.rs, settings.rs`
-- [M] Add Session History view options — `right_sidebar.rs`
-- [L] Add the session row menu, details hover and drag to resume — `right_sidebar.rs`
-- [M] Add the Hand off to another agent dialog — `chat.rs, split.rs`
+- ◐ [M] Page the Agents list by last activity, scan CLI transcripts, add Refresh — `right_sidebar.rs agents_panel` — (CLI 기록 파일 스캔 없음; 저장소의 기록만)
+- ◐ [M] Add search sort, Load more, index status and a Session Search settings section — `right_sidebar.rs, settings.rs` — (결과 정렬 없음)
+- ◐ [M] Add Session History view options — `right_sidebar.rs` — (정렬과 폴더만; 그룹·에이전트 필터 없음)
+- ◐ [L] Add the session row menu, details hover and drag to resume — `right_sidebar.rs` — (드래그로 재개 없음, Delete 없음)
+- ◐ [M] Add the Hand off to another agent dialog — `chat.rs, split.rs` — (최근 8턴을 에이전트 실행 대화상자로 넘김; 범위 선택 없음)
 - [L] Add Fork Agent Session into a new worktree — `split.rs, workbench.rs`
-- [S] Add Continue in terminal for a chat — `chat.rs`
-- [S] Add Copy Context and the ID copy items to the terminal menu — `split.rs`
-- [M] Add to chat from a terminal or editor selection — `split.rs, workbench.rs, chat.rs`
+- ✓ [S] Add Continue in terminal for a chat — `chat.rs`
+- ◐ [S] Add Copy Context and the ID copy items to the terminal menu — `split.rs` — (Add to chat만; Ruca엔 별도 Pane ID 없음, Copy Context 없음)
+- ✓ [M] Add to chat from a terminal or editor selection — `split.rs, workbench.rs, chat.rs`
 - [L] Show a terminal agent as chat and switch back — `chat.rs, tabs.rs`
 
 ### 19. Agent status, notifications and activity
