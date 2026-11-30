@@ -391,6 +391,24 @@ fn line_counts(worktree: &Path) -> LineCounts {
     counts
 }
 
+/// The files a patch changes, with the lines it adds and deletes in each.
+fn patch_files(patch: &str) -> Vec<(String, u32, u32)> {
+    let mut files: Vec<(String, u32, u32)> = vec![];
+    for line in patch.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let path = rest.rsplit_once(" b/").map_or(rest, |(_, b)| b);
+            files.push((path.to_owned(), 0, 0));
+        } else if let Some(file) = files.last_mut() {
+            if line.starts_with('+') && !line.starts_with("+++") {
+                file.1 += 1;
+            } else if line.starts_with('-') && !line.starts_with("---") {
+                file.2 += 1;
+            }
+        }
+    }
+    files
+}
+
 /// What a row of the Commits section asked for.
 enum CommitAsk {
     Open(String),
@@ -689,6 +707,9 @@ pub struct Review {
     failed: Option<(Attempt, String)>,
     /// Orca's folded sections, by title.
     folded: std::collections::HashSet<&'static str>,
+    /// Orca's All changes scope in the panel, and what it read.
+    all_changes: bool,
+    branch_scope: Load,
     /// Orca's line counts by path and whether staged, the read in flight, and the status
     /// generation they were read for.
     counts: LineCounts,
@@ -793,6 +814,8 @@ impl Default for Review {
             commits: vec![],
             picked: vec![],
             counts: Default::default(),
+            all_changes: false,
+            branch_scope: Load::default(),
             counts_job: None,
             counts_for: None,
             picked_anchor: None,
@@ -1635,6 +1658,70 @@ impl Review {
                         );
                         open_pulls = response.clicked();
 
+                        // Orca's scope: the uncommitted changes, or all changes since the branch
+                        // left its base.
+                        ui.add_space(6.0);
+                        let scopes = [(false, "Uncommitted"), (true, "All changes")];
+                        if let Some(all) = controls::segmented(ui, self.all_changes, &scopes) {
+                            self.all_changes = all;
+                        }
+                        if self.all_changes {
+                            self.branch_scope.poll(ui.ctx(), worktree, ChangeView::Branch, self.upstream);
+                            match &self.branch_scope.result {
+                                None => {
+                                    ui.add_space(8.0);
+                                    ui.vertical_centered(|ui| ui.spinner());
+                                }
+                                Some(Err(e)) => {
+                                    ui.colored_label(p.destructive, "Branch compare unavailable");
+                                    ui.label(egui::RichText::new(e.to_string()).size(12.0).weak());
+                                    if ui.button("Retry").clicked() {
+                                        self.branch_scope.stale = true;
+                                    }
+                                }
+                                Some(Ok(patch)) => {
+                                    let files = patch_files(&patch.text);
+                                    if files.is_empty() {
+                                        controls::empty_state(ui, "No changes on this branch");
+                                    } else {
+                                        ui.label(
+                                            egui::RichText::new(format!("{} files changed vs base", files.len()))
+                                                .size(12.0)
+                                                .weak(),
+                                        );
+                                    }
+                                    for (path, added, deleted) in &files {
+                                        let (rect, response) = controls::row(ui, 24.0, false, true, fill, path);
+                                        let middle = rect.center().y;
+                                        icons::paint(
+                                            ui.painter(),
+                                            Rect::from_center_size(pos2(rect.left() + 14.0, middle), vec2(13.0, 13.0)),
+                                            crate::file_icons::for_path(path),
+                                            p.muted_foreground,
+                                        );
+                                        controls::text(
+                                            ui,
+                                            pos2(rect.left() + 26.0, middle),
+                                            rect.width() - 100.0,
+                                            path,
+                                            theme::sans(13.0),
+                                            p.foreground,
+                                        );
+                                        ui.painter().text(
+                                            pos2(rect.right() - 8.0, middle),
+                                            egui::Align2::RIGHT_CENTER,
+                                            format!("+{added} −{deleted}"),
+                                            theme::mono(10.5),
+                                            p.muted_foreground,
+                                        );
+                                        if response.clicked() {
+                                            row_view = Some((ChangeView::Branch, Some(PathBuf::from(path))));
+                                        }
+                                    }
+                                }
+                            }
+                            return;
+                        }
                         if status.staged.is_empty() && status.unstaged.is_empty() {
                             controls::empty_state(ui, "No uncommitted changes.");
                             return;
@@ -2366,6 +2453,20 @@ pub(crate) fn notice(ui: &mut Ui, message: &str) {
         .show(ui, |ui| {
             ui.label(egui::RichText::new(message).size(12.0).weak());
         });
+}
+
+#[cfg(test)]
+mod patch_tests {
+    use super::patch_files;
+
+    #[test]
+    fn a_patch_names_its_files_and_their_lines() {
+        let patch = "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -1 +1,2 @@\n-a\n+b\n+c\ndiff --git a/two b/two\n+++ b/two\n+x\n";
+        assert_eq!(
+            patch_files(patch),
+            [("one".to_owned(), 2, 1), ("two".to_owned(), 1, 0)]
+        );
+    }
 }
 
 #[cfg(test)]
