@@ -336,6 +336,8 @@ struct Desktop {
     scroll_to_current: bool,
     /// The page the settings tab shows.
     settings_pane: settings::Pane,
+    /// The text the settings sections are narrowed to.
+    settings_search: String,
     /// The text searched for in the workspace's sessions, and the turns that hold it.
     agent_search: String,
     agent_hits: Option<(String, Vec<ruca_sessions::chat::vault::Hit>)>,
@@ -436,6 +438,7 @@ impl Desktop {
             palette: None,
             scroll_to_current: false,
             settings_pane: Default::default(),
+            settings_search: String::new(),
             agent_sessions: None,
             agent_search: String::new(),
             agent_hits: None,

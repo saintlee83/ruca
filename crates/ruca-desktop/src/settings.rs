@@ -117,6 +117,24 @@ impl Pane {
         }
     }
 
+    /// Whether the section's name or the settings it holds mention `wanted`, in lower case.
+    fn matches(self, wanted: &str) -> bool {
+        let words = match self {
+            Self::General => "updates check",
+            Self::Agents => "agent default arguments model claude codex installed",
+            Self::Git => "branch prefix diff side by side split",
+            Self::Terminal => "font size cursor shape bar block underline copy on select",
+            Self::QuickCommands => "command run",
+            Self::Appearance => "theme pack dark light color",
+            Self::Input => "editor autosave save wrap lines",
+            Self::Notifications => "notify background quiet",
+            Self::Shortcuts => "keyboard keys bindings",
+            Self::Stats => "activity usage agents started time",
+            Self::Advanced => "diagnostics doctor git token disk",
+        };
+        self.title().to_lowercase().contains(wanted) || words.contains(wanted)
+    }
+
     fn icon(self) -> Icon {
         match self {
             Self::General => Icon::Sliders,
@@ -218,6 +236,17 @@ impl Desktop {
         });
         ui.painter()
             .hline(ui.max_rect().x_range(), ui.cursor().top(), p.hairline());
+        // Orca's settings search: narrows the sections to those whose name or contents match.
+        Frame::new()
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.settings_search)
+                        .hint_text("Search settings")
+                        .desired_width(f32::INFINITY),
+                );
+            });
+        let wanted = self.settings_search.trim().to_lowercase();
         egui::ScrollArea::vertical()
             .id_salt("settings-sections")
             .auto_shrink([false, false])
@@ -230,6 +259,14 @@ impl Desktop {
                             current: p.worktree_sidebar_accent,
                         };
                         for (group, panes) in GROUPS {
+                            let panes: Vec<Pane> = panes
+                                .iter()
+                                .copied()
+                                .filter(|pane| wanted.is_empty() || pane.matches(&wanted))
+                                .collect();
+                            if panes.is_empty() {
+                                continue;
+                            }
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
                                 ui.add_space(12.0);
@@ -241,7 +278,7 @@ impl Desktop {
                                 );
                             });
                             ui.add_space(8.0);
-                            for pane in *panes {
+                            for pane in &panes {
                                 let current = self.settings_pane == *pane;
                                 let (rect, response) =
                                     controls::row(ui, 32.0, current, true, fill, pane.title());
