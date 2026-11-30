@@ -187,6 +187,8 @@ pub enum Action {
     Swap(Uuid),
     /// Gives the panes of a row or a column the same size again.
     Equalize,
+    /// Orca's Add to chat: the selected text, quoted into the workspace chat's composer.
+    AddToChat(String),
 }
 
 impl Split<Terminal> {
@@ -457,7 +459,14 @@ fn pane(
             let copied = terminal.selected_text();
             let copy = egui::Button::new("Copy").shortcut_text(platform(egui::Key::C));
             if ui.add_enabled(copied.is_some(), copy).clicked() {
-                ui.ctx().copy_text(copied.unwrap_or_default());
+                ui.ctx().copy_text(copied.clone().unwrap_or_default());
+                ui.close();
+            }
+            if ui
+                .add_enabled(copied.is_some(), egui::Button::new("Add to chat"))
+                .clicked()
+            {
+                action = copied.map(Action::AddToChat);
                 ui.close();
             }
             let select = egui::Button::new("Select All").shortcut_text(platform(egui::Key::A));

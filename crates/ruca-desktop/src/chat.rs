@@ -120,6 +120,12 @@ impl Chat {
         self.prompt.push_str(text);
     }
 
+    /// What the composer holds.
+    #[cfg(test)]
+    pub(crate) fn composer(&self) -> &str {
+        &self.prompt
+    }
+
     /// Orca's agent opened as a chat: a new conversation with `provider`, on the defaults.
     pub(crate) fn start_new(&mut self, provider: Provider) {
         self.start_with(

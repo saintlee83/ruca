@@ -700,6 +700,8 @@ struct Desktop {
     conflict_reviews: HashMap<PathBuf, conflicts::ConflictReview>,
     /// The chats open in tabs of their own, by conversation.
     conversations: HashMap<ruca_sessions::Uuid, chat::Chat>,
+    /// The editor's selection as it was before a right press, which egui collapses.
+    kept_selection: Option<egui::text::CCursorRange>,
     /// Orca's Git Graph tab of each workspace.
     graphs: HashMap<PathBuf, history::History>,
     /// The project whose settings page is open, as it is being edited.
@@ -908,6 +910,7 @@ impl Desktop {
             settings_target: None,
             settings_project: None,
             graphs: HashMap::new(),
+            kept_selection: None,
             conversations: HashMap::new(),
             conflict_reviews: HashMap::new(),
             themes_applied: None,
@@ -3761,6 +3764,34 @@ mod tests {
         harness.run_steps(3);
         assert!(
             matches!(harness.state().front_tab(), Some(Tab::Conversation(shown, _)) if *shown == id)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_selection_in_the_editor_is_added_to_chat() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        harness.state_mut().next = Some(Navigation::File("notes".into()));
+        harness.run_steps(3);
+        harness
+            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click();
+        harness.run_steps(2);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(2);
+        harness
+            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click_secondary();
+        harness.run_steps(2);
+        harness.get_by_label("Add to chat").click();
+        harness.run_steps(3);
+        let app = harness.state();
+        assert!(matches!(app.front_tab(), Some(Tab::Chat)));
+        let workspace = app.workspace.clone().unwrap();
+        assert_eq!(
+            app.chat_panes[&workspace].composer(),
+            "notes:1\n```\nlocal-only\n```"
         );
         Ok(())
     }

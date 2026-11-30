@@ -2327,6 +2327,18 @@ impl Desktop {
                     }
                 }
                 Some((_, Action::Open(link, click))) => self.open_link(ui.ctx(), link, click),
+                Some((_, Action::AddToChat(text))) => {
+                    // Quoted, as Orca adds a selection: the agent reads it as context.
+                    let quoted: String = text.lines().map(|line| format!("> {line}\n")).collect();
+                    self.chat_panes
+                        .entry(path.clone())
+                        .or_default()
+                        .add_to_composer(&quoted);
+                    self.benches
+                        .entry(path.clone())
+                        .or_default()
+                        .reveal(Tab::Chat);
+                }
                 // The split settles its own sizes.
                 Some((_, Action::Equalize)) | None => {}
             },
@@ -2846,6 +2858,7 @@ impl Desktop {
             });
         let mut gutter_copy = None::<(usize, Gutter)>;
         let mut selection_note = None::<crate::diff::Note>;
+        let mut added_to_chat = None::<String>;
         let gutter_width = gutter;
         let show_whitespace = self.settings.show_whitespace;
         let cursor = egui::ScrollArea::both()
@@ -3034,17 +3047,57 @@ impl Desktop {
                     let at = output.galley.pos_from_cursor(CCursor::new(from));
                     ui.scroll_to_rect(at.translate(origin), Some(Align::Center));
                 }
-                // Orca's review note on a Markdown selection: the selection's first line.
-                if markdown
-                    && let Some(range) = output.state.cursor.char_range().filter(|r| !r.is_empty())
+                // egui's field collapses the selection on a right press: the one from before
+                // is put back, for the menu to act on.
+                let right = response.hovered() && ui.input(|i| i.pointer.secondary_pressed());
+                let mut selected = output.state.cursor.char_range();
+                let chars = text.chars().count();
+                if right
+                    && let Some(kept) = self.kept_selection.filter(|r| {
+                        !r.is_empty() && r.primary.index.max(r.secondary.index) <= chars
+                    })
                 {
-                    let first = range.primary.index.min(range.secondary.index);
-                    let byte = text
-                        .char_indices()
-                        .nth(first)
-                        .map_or(text.len(), |(b, _)| b);
-                    let line = text[..byte].matches('\n').count() as u32 + 1;
+                    let mut state = output.state.clone();
+                    state.cursor.set_char_range(Some(kept));
+                    state.store(ui.ctx(), response.id);
+                    selected = Some(kept);
+                } else if !right {
+                    self.kept_selection = selected;
+                }
+                // A selection's menu: Orca's Add to chat, and on Markdown its review note,
+                // both from the selection's lines.
+                if let Some(range) = selected.filter(|r| !r.is_empty()) {
+                    let byte_of = |index: usize| {
+                        text.char_indices()
+                            .nth(index)
+                            .map_or(text.len(), |(b, _)| b)
+                    };
+                    let first = byte_of(range.primary.index.min(range.secondary.index));
+                    let last = byte_of(range.primary.index.max(range.secondary.index));
+                    let line = text[..first].matches('\n').count() as u32 + 1;
+                    let end_line = line
+                        + text[first..last]
+                            .trim_end_matches('\n')
+                            .matches('\n')
+                            .count() as u32;
                     response.context_menu(|ui| {
+                        if ui.button("Add to chat").clicked() {
+                            let lines = if end_line > line {
+                                format!("{line}-{end_line}")
+                            } else {
+                                line.to_string()
+                            };
+                            added_to_chat = Some(format!(
+                                "{}:{lines}\n```\n{}\n```",
+                                doc.path.display(),
+                                text[first..last].trim_end_matches('\n')
+                            ));
+                            ui.close();
+                        }
+                        if !markdown {
+                            return;
+                        }
+                        ui.separator();
                         let typed = &mut self.selection_note;
                         ui.set_width(280.0);
                         ui.label(
@@ -3098,6 +3151,18 @@ impl Desktop {
         }
         if let Some((line, kind)) = gutter_copy {
             self.copy_line_reference(ui.ctx(), line, kind);
+        }
+        if let Some(text) = added_to_chat
+            && let Some(workspace) = self.workspace.clone()
+        {
+            self.chat_panes
+                .entry(workspace.clone())
+                .or_default()
+                .add_to_composer(&text);
+            self.benches
+                .entry(workspace)
+                .or_default()
+                .reveal(crate::tabs::Tab::Chat);
         }
         if let Some(note) = selection_note
             && let Some(workspace) = self.workspace.clone()
