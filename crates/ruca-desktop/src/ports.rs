@@ -23,6 +23,16 @@ pub struct Ports {
     error: Option<String>,
 }
 
+impl Ports {
+    /// What was last read listening from inside `workspace`; nothing for another workspace.
+    pub(crate) fn live(&self, workspace: &std::path::Path) -> &[Listener] {
+        match &self.read {
+            Some((root, _)) if root == workspace => &self.listed,
+            _ => &[],
+        }
+    }
+}
+
 impl Desktop {
     pub(crate) fn ports_panel(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());

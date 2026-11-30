@@ -400,6 +400,8 @@ struct Card<'a> {
     notice: Option<&'a str>,
     /// Its agent rows are folded under their summary.
     agents_folded: bool,
+    /// How many ports listen from inside it, as last read.
+    ports: usize,
 }
 
 /// What a click on one of a card's own controls asked for.
@@ -771,6 +773,7 @@ impl<'a> Card<'a> {
             deletable: false,
             notice: None,
             agents_folded: false,
+            ports: 0,
         }
     }
 }
@@ -1003,6 +1006,31 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<Car
             p.muted_foreground,
         );
         right -= 18.0;
+    }
+    if card.ports > 0 {
+        // Orca's live ports: a plug and how many.
+        let count = card.ports.to_string();
+        let text = controls::truncated(
+            ui,
+            &count,
+            theme::sans(11.0),
+            p.muted_foreground,
+            f32::INFINITY,
+        );
+        right -= text.size().x;
+        painter.galley(
+            pos2(right, y - text.size().y / 2.0),
+            text,
+            p.muted_foreground,
+        );
+        right -= 14.0;
+        icons::paint(
+            painter,
+            Rect::from_center_size(pos2(right + 5.0, y), vec2(11.0, 11.0)),
+            Icon::Plug,
+            p.muted_foreground,
+        );
+        right -= 8.0;
     }
     let badge = card.main.then(|| {
         controls::truncated(
@@ -2007,6 +2035,7 @@ impl Desktop {
                 card.deletable = git && !w.is_main;
                 card.notice = self.card_notices.get(&w.path).map(String::as_str);
                 card.agents_folded = self.collapsed.contains(&agents_key(&w.path));
+                card.ports = self.ports.live(&w.path).len();
                 let meta = metadata.get(&w.path);
                 order.push((project.clone(), w.path.clone()));
                 let selected = self.workspace.as_ref() == Some(&w.path);
@@ -2140,6 +2169,21 @@ impl Desktop {
                         ui.separator();
                         ui.label(RichText::new("Linked work").size(11.0).weak());
                         ui.label(format!("#{} {}", pull.number, pull.title));
+                    }
+                    let live = self.ports.live(&w.path);
+                    if !live.is_empty() {
+                        ui.separator();
+                        let heading = match live.len() {
+                            1 => "1 live port".to_owned(),
+                            n => format!("{n} live ports"),
+                        };
+                        ui.label(RichText::new(heading).size(11.0).weak());
+                        for listener in live {
+                            ui.label(
+                                RichText::new(format!("{}:{}", listener.address, listener.port))
+                                    .font(theme::mono(11.5)),
+                            );
+                        }
                     }
                 });
                 if movable {
@@ -3379,6 +3423,7 @@ mod tests {
             deletable: false,
             notice: None,
             agents_folded: false,
+            ports: 0,
         };
         let paths = ["/a", "/b", "/c", "/d", "/x", "/y"].map(Path::new);
         let cards: Vec<_> = paths
@@ -3496,6 +3541,7 @@ mod tests {
             deletable: false,
             notice: None,
             agents_folded: false,
+            ports: 0,
         };
         let listed = || {
             vec![
