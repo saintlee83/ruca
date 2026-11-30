@@ -49,6 +49,8 @@ pub struct Terminal {
     pub retry: Option<bool>,
     /// Orca's line over a pane that came back, or started fresh in place of one, and when.
     pub note: Option<(&'static str, Instant)>,
+    /// Orca's recent images: pictures dropped on the pane, the latest last, shown as chips.
+    images: Vec<std::path::PathBuf>,
     /// Orca's search choices: Case sensitive and Regex.
     pub find_case: bool,
     pub find_regex: bool,
@@ -95,6 +97,7 @@ impl Terminal {
             error: None,
             retry: None,
             note: None,
+            images: vec![],
             find_case: false,
             find_regex: false,
             found: None,
@@ -519,6 +522,23 @@ impl Terminal {
                         .into(),
                 );
             }
+            // Pictures are kept as chips over the pane, their bytes registered once.
+            for path in dropped.iter().filter_map(|file| file.path.as_deref()) {
+                let picture = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                    ["png", "jpg", "jpeg"].contains(&e.to_ascii_lowercase().as_str())
+                });
+                let small = std::fs::metadata(path).is_ok_and(|m| m.len() < 20 << 20);
+                if picture
+                    && small
+                    && let Ok(bytes) = std::fs::read(path)
+                {
+                    ui.ctx().include_bytes(image_uri(path), bytes);
+                    self.images.retain(|p| p != path);
+                    self.images.push(path.to_owned());
+                    let keep = self.images.len().saturating_sub(4);
+                    self.images.drain(..keep);
+                }
+            }
             let bracketed = self.session.with_screen(|s| s.bracketed_paste());
             if !words.is_empty()
                 && let Err(err) = self
@@ -786,6 +806,7 @@ impl Terminal {
         if let Some(exit) = exited {
             self.exited_card(ui, rect, &exit);
         }
+        self.image_chips(ui, rect);
         // The note fades after a few seconds.
         if let Some((note, at)) = self.note {
             let left = 4.0 - at.elapsed().as_secs_f32();
@@ -806,6 +827,45 @@ impl Terminal {
             }
         }
         (opened, response)
+    }
+
+    /// Orca's recent image chips at the pane's top right: each opens the picture, shows it
+    /// larger on hover, and copies its path from its menu.
+    fn image_chips(&mut self, ui: &mut Ui, pane: egui::Rect) {
+        let mut right = pane.right() - 8.0;
+        let mut forget = None;
+        for path in self.images.iter().rev() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let at = egui::Rect::from_min_max(
+                egui::pos2(right - 28.0, pane.top() + 6.0),
+                egui::pos2(right, pane.top() + 34.0),
+            );
+            right -= 32.0;
+            let image = egui::Image::new(image_uri(path)).corner_radius(4);
+            let chip = ui
+                .put(at, egui::Button::image(image.clone()).frame(true))
+                .on_hover_ui(|ui| {
+                    ui.label(name.as_ref());
+                    ui.add(image.max_size(egui::vec2(240.0, 180.0)));
+                });
+            if chip.clicked() {
+                ui.ctx()
+                    .open_url(egui::OpenUrl::new_tab(format!("file://{}", path.display())));
+            }
+            chip.context_menu(|ui| {
+                if ui.button("Copy path").clicked() {
+                    crate::toast::copy(ui.ctx(), path.display().to_string(), "path");
+                    ui.close();
+                }
+                if ui.button("Remove").clicked() {
+                    forget = Some(path.clone());
+                    ui.close();
+                }
+            });
+        }
+        if let Some(path) = forget {
+            self.images.retain(|p| *p != path);
+        }
     }
 
     /// Orca's Terminal exited card over the bottom of the pane, with Close and Restart; the
@@ -860,6 +920,11 @@ pub enum LinkClick {
     Open,
     Elsewhere,
     Actions(egui::Pos2),
+}
+
+/// Where a dropped picture's bytes are registered for the image loaders.
+fn image_uri(path: &std::path::Path) -> String {
+    format!("bytes://dropped/{}", path.display())
 }
 
 /// The first and last column of the word at `column`, a word ending at whitespace or one of
