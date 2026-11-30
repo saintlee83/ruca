@@ -18,6 +18,7 @@ mod history;
 mod icons;
 mod issues;
 mod job;
+mod launch;
 mod lucide;
 use ruca_workspace::file_metadata;
 mod navigation;
@@ -675,6 +676,8 @@ struct Desktop {
     settings_project: Option<sidebar::ProjectPage>,
     /// The single setting a settings search result landed on, by name, and when it was lit.
     settings_target: Option<(String, Option<f64>)>,
+    /// Orca's agent launch picker while it is open.
+    agent_launch: Option<launch::AgentLaunch>,
     /// Git's user.name, once read: Orca's Git username prefix.
     git_username: Option<Option<String>>,
     /// The group Delete group waits to be confirmed for, by id and name.
@@ -841,6 +844,7 @@ impl Desktop {
             themes_applied: None,
             settings_sub: None,
             git_username: None,
+            agent_launch: None,
             deleting_group: None,
             nested: None,
             preset_edit: None,
@@ -2612,6 +2616,7 @@ impl Desktop {
         self.link_dialogs(ctx);
         self.zoom_overlay(ctx);
         self.nested_import_dialog(ctx);
+        self.agent_launch_dialog(ctx);
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
         toast::show(ctx, &mut self.error, quiet);
@@ -3509,6 +3514,48 @@ mod tests {
         viewport.events.push(egui::ViewportEvent::Close);
         harness.run_steps(1);
         assert!(saved(root.path())?.contains("Browser"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_agent_launch_picker_finds_sets_up_and_opens_an_agent_as_a_chat() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir()?;
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin)?;
+        for name in ["claude", "codex"] {
+            std::fs::write(bin.join(name), "#!/bin/sh\n")?;
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))?;
+        }
+        let mut harness = window(root.path())?;
+        let app = harness.state_mut();
+        app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
+        app.agents = offered(&app.installed_agents, &app.agent_preferences);
+        let workspace = app.workspace.clone().unwrap();
+        app.open_agent_launch(workspace);
+        harness.run_steps(2);
+        harness.get_by_label("Blank Terminal");
+        // The search narrows the agents.
+        // The search field has the keyboard as the picker opens.
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("cod".into()));
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Configure claude").is_none());
+        harness.get_by_label("Configure codex").click();
+        harness.run_steps(2);
+        harness.get_by_label("GPT-5.6 Sol").click();
+        harness.run_steps(1);
+        harness.get_by_label("Open as chat").click();
+        harness.run_steps(1);
+        harness.get_by_label("Launch chat").click();
+        harness.run_steps(2);
+        let app = harness.state();
+        assert!(app.agent_launch.is_none());
+        assert!(matches!(app.front_tab(), Some(Tab::Chat)));
+        assert!(app.session_start.is_none());
         Ok(())
     }
 

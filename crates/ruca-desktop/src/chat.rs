@@ -75,14 +75,34 @@ pub(super) struct Chat {
 impl Chat {
     /// Orca's agent opened as a chat: a new conversation with `provider`, on the defaults.
     pub(crate) fn start_new(&mut self, provider: Provider) {
+        self.start_with(
+            provider,
+            None,
+            Some("full-access".to_owned()),
+            String::new(),
+        );
+    }
+
+    /// A new conversation with `provider`, the model and permission mode chosen, and a
+    /// prompt waiting in the composer to be sent.
+    pub(crate) fn start_with(
+        &mut self,
+        provider: Provider,
+        model: Option<String>,
+        permission: Option<String>,
+        prompt: String,
+    ) {
         if self.pending.is_some() {
             return;
         }
         self.provider = provider;
         self.bot = None;
         self.current = None;
-        self.model = None;
-        self.permission = Some("full-access".to_owned());
+        self.model = model;
+        self.permission = permission;
+        if !prompt.is_empty() {
+            self.prompt = prompt;
+        }
         self.stalled = false;
         self.before = None;
         self.updated = None;
@@ -851,7 +871,7 @@ pub(crate) fn ago(ms: u64, now_ms: u64) -> String {
 }
 
 /// The models Orca offers for an agent, by the name its command takes and the label shown.
-fn models(provider: Provider) -> &'static [(&'static str, &'static str)] {
+pub(crate) fn models(provider: Provider) -> &'static [(&'static str, &'static str)] {
     match provider {
         Provider::Claude => &[
             ("fable", "Fable"),
@@ -889,7 +909,7 @@ fn upload(chats: &ruca_sessions::chat::Chats, chat: Uuid, path: &Path) -> io::Re
 }
 
 /// Orca's permission modes with its words for them.
-const PERMISSIONS: [(&str, &str, &str); 3] = [
+pub(crate) const PERMISSIONS: [(&str, &str, &str); 3] = [
     (
         "ask",
         "Ask for approval",

@@ -886,6 +886,11 @@ impl Desktop {
                 }
             }
         });
+        // Orca's agent launch picker.
+        if controls::menu_item(ui, Icon::Search, "Select agent…").clicked() {
+            self.open_agent_launch(workspace.to_owned());
+            ui.close();
+        }
         if controls::menu_item(ui, Icon::Settings, "Agent settings").clicked() {
             self.settings_pane = crate::settings::Pane::Agents;
             self.page = Page::Settings;
@@ -2776,6 +2781,18 @@ impl Desktop {
             self.benches.entry(workspace).or_default().reveal(Tab::Chat);
             return;
         }
+        self.start_terminal(ctx, workspace, argv, beside);
+    }
+
+    /// Starts `argv` in a terminal, whatever Open agents as says: what the agent launch
+    /// picker's Launch terminal does.
+    pub(crate) fn start_terminal(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: PathBuf,
+        argv: Vec<OsString>,
+        beside: Option<(Uuid, bool)>,
+    ) {
         if self.session_start.is_some() {
             return;
         }

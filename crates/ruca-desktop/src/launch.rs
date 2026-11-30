@@ -1,0 +1,309 @@
+//! Orca's agent launch picker: an agent found by search, set up with a model, a permission
+//! mode and a prompt, and launched in a terminal or as a chat.
+
+use crate::{Desktop, chat, controls, icons, icons::Icon};
+use eframe::egui::{self, RichText};
+use std::path::PathBuf;
+
+pub(crate) struct AgentLaunch {
+    workspace: PathBuf,
+    query: String,
+    /// The agent being set up; none while the list of agents shows.
+    chosen: Option<&'static str>,
+    model_query: String,
+    model: Option<String>,
+    permission: &'static str,
+    prompt: String,
+    chat: bool,
+}
+
+impl AgentLaunch {
+    pub(crate) fn new(workspace: PathBuf) -> Self {
+        Self {
+            workspace,
+            query: String::new(),
+            chosen: None,
+            model_query: String::new(),
+            model: None,
+            permission: "full-access",
+            prompt: String::new(),
+            chat: false,
+        }
+    }
+}
+
+/// What the picker was asked to start.
+enum Go {
+    Blank,
+    Agent(&'static str),
+}
+
+/// The CLI arguments of a permission mode, as each agent takes them; none for one it lacks.
+fn permission_arguments(agent: &str, mode: &str) -> &'static str {
+    match (agent, mode) {
+        (_, "full-access") => crate::full_access_arguments(agent),
+        ("claude", "accept-edits") => "--permission-mode acceptEdits",
+        ("codex", "accept-edits") => "--full-auto",
+        _ => "",
+    }
+}
+
+impl Desktop {
+    /// Opens Orca's agent launch picker for the workspace.
+    pub(crate) fn open_agent_launch(&mut self, workspace: PathBuf) {
+        self.agent_launch = Some(AgentLaunch::new(workspace));
+    }
+
+    /// Whether an agent opens as a chat by the settings' Open agents as.
+    fn surface_is_chat(&self, id: &str) -> bool {
+        chat::provider_of(id).is_some()
+            && match self.settings.agents_open_as.as_str() {
+                "chat" => true,
+                "per-agent" => self
+                    .settings
+                    .agent_surfaces
+                    .get(id)
+                    .is_some_and(|s| s == "chat"),
+                _ => false,
+            }
+    }
+
+    pub(crate) fn agent_launch_dialog(&mut self, ctx: &egui::Context) {
+        let agents: Vec<&'static str> = self.agents.iter().map(|a| a.id).collect();
+        let chat_by_default: Vec<bool> = agents.iter().map(|id| self.surface_is_chat(id)).collect();
+        let custom: Vec<bool> = agents
+            .iter()
+            .map(|id| self.settings.agent_arguments.contains_key(*id))
+            .collect();
+        let Some(launch) = &mut self.agent_launch else {
+            return;
+        };
+        let mut go = None;
+        let modal = egui::Modal::new("agent-launch".into())
+            .frame(controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+                let ink = ui.visuals().widgets.inactive.fg_stroke.color;
+                let Some(id) = launch.chosen else {
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut launch.query)
+                            .hint_text("Search agents…")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if ui.memory(|m| m.focused().is_none()) {
+                        field.request_focus();
+                    }
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let wanted = launch.query.trim().to_lowercase();
+                    let shown: Vec<(usize, &'static str)> = agents
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .filter(|(_, id)| id.contains(&wanted))
+                        .collect();
+                    ui.add_space(4.0);
+                    for (at, id) in &shown {
+                        ui.horizontal(|ui| {
+                            let mark = icons::agent_widget(id, 14.0, ink)
+                                .unwrap_or_else(|| icons::widget(Icon::Terminal, 14.0, ink));
+                            let label = if chat_by_default[*at] {
+                                format!("{id} (Chat)")
+                            } else {
+                                (*id).to_owned()
+                            };
+                            if ui
+                                .add(egui::Button::image_and_text(mark, label).frame(false))
+                                .clicked()
+                            {
+                                launch.chat = chat_by_default[*at];
+                                go = Some(Go::Agent(id));
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let configure = format!("Configure {id}");
+                                    if controls::small_icon_button(ui, Icon::Settings, &configure)
+                                        .clicked()
+                                    {
+                                        launch.chosen = Some(id);
+                                        launch.chat = chat_by_default[*at];
+                                    }
+                                },
+                            );
+                        });
+                    }
+                    let blank = "blank terminal".contains(&wanted);
+                    if blank {
+                        let mark = icons::widget(Icon::Terminal, 14.0, ink);
+                        if ui
+                            .add(egui::Button::image_and_text(mark, "Blank Terminal").frame(false))
+                            .clicked()
+                        {
+                            go = Some(Go::Blank);
+                        }
+                    }
+                    if shown.is_empty() && !blank {
+                        ui.label(RichText::new("No agents match your search.").weak());
+                    }
+                    // Enter takes the first row.
+                    if enter && go.is_none() {
+                        go = match shown.first() {
+                            Some((at, id)) => {
+                                launch.chat = chat_by_default[*at];
+                                Some(Go::Agent(id))
+                            }
+                            None if blank => Some(Go::Blank),
+                            None => None,
+                        };
+                    }
+                    return;
+                };
+                // Orca's setup panel: the model, the permission mode, a prompt, and how it opens.
+                let at = agents.iter().position(|a| *a == id).unwrap_or_default();
+                ui.horizontal(|ui| {
+                    if controls::small_icon_button(ui, Icon::ArrowLeft, "Back").clicked() {
+                        launch.chosen = None;
+                    }
+                    ui.label(RichText::new(format!("Configure {id}")).size(15.0).strong());
+                });
+                let provider = chat::provider_of(id);
+                let models = provider.map_or(&[][..], chat::models);
+                if !models.is_empty() {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut launch.model_query)
+                            .hint_text(format!("Search {id} models…"))
+                            .desired_width(f32::INFINITY),
+                    );
+                    let wanted = launch.model_query.trim().to_lowercase();
+                    let found: Vec<_> = models
+                        .iter()
+                        .filter(|(name, label)| {
+                            name.contains(&wanted) || label.to_lowercase().contains(&wanted)
+                        })
+                        .collect();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut launch.model, None, "Default");
+                        for (name, label) in &found {
+                            ui.selectable_value(
+                                &mut launch.model,
+                                Some((*name).to_owned()),
+                                *label,
+                            );
+                        }
+                    });
+                    if found.is_empty() {
+                        ui.label(RichText::new("No models match your search.").weak());
+                    }
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Permissions");
+                    // A terminal started with the user's own arguments keeps them.
+                    if custom[at] && !launch.chat {
+                        ui.label(RichText::new("Set by your Arguments").weak());
+                    } else {
+                        for (mode, label, about) in chat::PERMISSIONS {
+                            ui.selectable_value(&mut launch.permission, mode, label)
+                                .on_hover_text(about);
+                        }
+                    }
+                });
+                ui.add(
+                    egui::TextEdit::multiline(&mut launch.prompt)
+                        .hint_text("Add a prompt (optional)")
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if provider.is_some() {
+                        let surfaces = [(false, "Open as terminal"), (true, "Open as chat")];
+                        if let Some(chat) = controls::segmented(ui, launch.chat, &surfaces) {
+                            launch.chat = chat;
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if launch.chat {
+                            "Launch chat"
+                        } else {
+                            "Launch terminal"
+                        };
+                        if controls::primary_button(ui, true, label).clicked() {
+                            go = Some(Go::Agent(id));
+                        }
+                    });
+                });
+            });
+        if modal.should_close() && go.is_none() {
+            self.agent_launch = None;
+        }
+        let Some(go) = go else { return };
+        let Some(launch) = self.agent_launch.take() else {
+            return;
+        };
+        let workspace = launch.workspace.clone();
+        match go {
+            Go::Blank => self.start_terminal(ctx, workspace, vec![], None),
+            Go::Agent(id) if launch.chat => {
+                let Some(provider) = chat::provider_of(id) else {
+                    self.error = Some(format!("No chat for {id}"));
+                    return;
+                };
+                self.chat_panes
+                    .entry(workspace.clone())
+                    .or_default()
+                    .start_with(
+                        provider,
+                        launch.model.clone(),
+                        Some(launch.permission.to_owned()),
+                        launch.prompt.trim().to_owned(),
+                    );
+                self.benches
+                    .entry(workspace)
+                    .or_default()
+                    .reveal(crate::tabs::Tab::Chat);
+            }
+            Go::Agent(id) => {
+                let Some(agent) = self.agents.iter().find(|a| a.id == id) else {
+                    return;
+                };
+                // The settings as they are, with the model and the mode chosen here added.
+                let mut settings = self.settings.clone();
+                let mut words: Vec<String> = match settings.agent_arguments.get(id) {
+                    Some(own) => vec![own.clone()],
+                    None => vec![permission_arguments(id, launch.permission).to_owned()],
+                };
+                if let Some(model) = &launch.model {
+                    words.push(format!("--model {model}"));
+                }
+                settings
+                    .agent_arguments
+                    .insert(id.to_owned(), words.join(" "));
+                let prompt = launch.prompt.trim();
+                match crate::agent_argv(agent, &settings, (!prompt.is_empty()).then_some(prompt)) {
+                    Ok(argv) => self.start_terminal(ctx, workspace, argv, None),
+                    Err(e) => self.error = Some(e.to_string()),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::permission_arguments;
+
+    #[test]
+    fn a_permission_mode_is_each_agent_s_own_arguments() {
+        assert_eq!(
+            permission_arguments("claude", "full-access"),
+            "--dangerously-skip-permissions"
+        );
+        assert_eq!(
+            permission_arguments("claude", "accept-edits"),
+            "--permission-mode acceptEdits"
+        );
+        assert_eq!(permission_arguments("claude", "ask"), "");
+        assert_eq!(permission_arguments("aider", "accept-edits"), "");
+    }
+}
