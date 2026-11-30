@@ -79,6 +79,10 @@ struct TabButton<'a> {
     pinned: bool,
     /// Orca's Tab Color, a line along the tab's top.
     color: Option<Color32>,
+    /// Orca's preview tab, in italics until it is kept.
+    preview: bool,
+    /// A file tab whose file is gone, struck through.
+    missing: bool,
     title: &'a str,
     tooltip: Option<String>,
     active: bool,
@@ -117,13 +121,27 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
         (wanted.size().x + chrome).clamp(144.0, 300.0)
     };
     // Placeholder ink: the state color is chosen after the hit test.
-    let title = controls::truncated(
-        ui,
-        tab.title,
-        theme::sans(12.0),
-        Color32::PLACEHOLDER,
-        width - chrome,
+    let mut job = egui::text::LayoutJob::single_section(
+        tab.title.to_owned(),
+        egui::TextFormat {
+            font_id: theme::sans(12.0),
+            color: Color32::PLACEHOLDER,
+            italics: tab.preview,
+            strikethrough: if tab.missing {
+                egui::Stroke::new(1.0_f32, p.muted_foreground)
+            } else {
+                egui::Stroke::NONE
+            },
+            ..Default::default()
+        },
     );
+    job.wrap = egui::text::TextWrapping {
+        max_width: (width - chrome).max(0.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let title = ui.fonts(|fonts| fonts.layout_job(job));
     // Dragging reorders the strip, so a tab senses drags as well as clicks.
     let (rect, response) =
         ui.allocate_exact_size(vec2(width, HEADER_HEIGHT), Sense::click_and_drag());
@@ -888,6 +906,7 @@ impl Desktop {
         let (mut moved, mut rename) = (None, None);
         // A terminal tab to split, down or not; a tab's new color, by who it is.
         let mut split_tab: Option<(usize, bool)> = None;
+        let mut keep_preview = false;
         let mut recolor: Option<(String, Option<String>)> = None;
         for (i, tab) in tabs.list.iter().enumerate() {
             let title = tab.title();
@@ -931,6 +950,8 @@ impl Desktop {
                     indicator: tabs.list.len() > 1,
                     pinned: i < tabs.pinned,
                     color: tabs.colors.get(&tab.key()).and_then(|hex| parse_hex(hex)),
+                    preview: file.is_some() && tabs.preview.as_ref() == file,
+                    missing: file.is_some_and(|path| !workspace.join(path).exists()),
                     title: &title,
                     tooltip: file.map(|path| path.display().to_string()).or(state),
                     working,
@@ -949,6 +970,14 @@ impl Desktop {
                 TabEvent::Select => select = Some(i),
                 TabEvent::Close => close = Some(i),
                 TabEvent::None => {}
+            }
+            // Orca's double-click: a preview tab stays; a terminal tab takes a new title.
+            if response.double_clicked() {
+                if file.is_some() && tabs.preview.as_ref() == file {
+                    keep_preview = true;
+                } else if matches!(tab, Tab::Terminal(_)) {
+                    rename = Some(i);
+                }
             }
             rects.push(response.rect);
             if response.dragged() || response.drag_stopped() {
@@ -1158,6 +1187,9 @@ impl Desktop {
                 Some(index) => tabs.show_beside(index),
                 None => tabs.side = None,
             }
+        }
+        if keep_preview && let Some(tabs) = self.benches.get_mut(&workspace) {
+            tabs.preview = None;
         }
         if let Some((key, color)) = recolor
             && let Some(tabs) = self.benches.get_mut(&workspace)
