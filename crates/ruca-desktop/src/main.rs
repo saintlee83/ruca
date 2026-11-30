@@ -7,6 +7,7 @@ mod board;
 mod browser;
 mod chat;
 mod checks_panel;
+mod conflicts;
 mod controls;
 mod diff;
 mod document;
@@ -694,6 +695,8 @@ struct Desktop {
     settings_sub: Option<&'static str>,
     /// The theme choices the style was last made from: each mode's, and its terminal's.
     themes_applied: Option<[String; 4]>,
+    /// Orca's Conflict Review tab of each workspace.
+    conflict_reviews: HashMap<PathBuf, conflicts::ConflictReview>,
     /// Orca's Git Graph tab of each workspace.
     graphs: HashMap<PathBuf, history::History>,
     /// The project whose settings page is open, as it is being edited.
@@ -902,6 +905,7 @@ impl Desktop {
             settings_target: None,
             settings_project: None,
             graphs: HashMap::new(),
+            conflict_reviews: HashMap::new(),
             themes_applied: None,
             settings_sub: None,
             git_username: None,
@@ -1156,6 +1160,7 @@ impl Desktop {
                 SavedTab::Browser => list.push(Tab::Browser),
                 SavedTab::Changes => list.push(Tab::Changes),
                 SavedTab::Graph => list.push(Tab::Graph),
+                SavedTab::Conflicts => list.push(Tab::Conflicts),
             }
             // Only a tab that came back can be the one beside the front.
             if Some(index) == saved.side && list.len() > before {
@@ -1391,6 +1396,7 @@ impl Desktop {
                     Tab::Browser => Some(SavedTab::Browser),
                     Tab::Changes => Some(SavedTab::Changes),
                     Tab::Graph => Some(SavedTab::Graph),
+                    Tab::Conflicts => Some(SavedTab::Conflicts),
                     Tab::File(path) => path.to_str().map(|p| SavedTab::File(p.to_owned())),
                     Tab::Image(path) => path.to_str().map(|p| SavedTab::Image(p.to_owned())),
                 });
@@ -4465,6 +4471,60 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(message(&harness), "Keep the second value");
+        Ok(())
+    }
+
+    #[test]
+    fn the_conflict_review_tab_settles_a_conflict_and_marks_it_resolved() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("file"), "base\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "base"])?;
+        git(&repo, &["checkout", "-q", "-b", "feature"])?;
+        std::fs::write(repo.join("file"), "feature\n")?;
+        git(&repo, &["commit", "-qam", "feature"])?;
+        git(&repo, &["checkout", "-q", "main"])?;
+        std::fs::write(repo.join("file"), "main\n")?;
+        git(&repo, &["commit", "-qam", "main"])?;
+        let merged = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "merge",
+                "feature",
+            ])
+            .output()?;
+        assert!(!merged.status.success());
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let app = Desktop::new(store)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        harness.run_steps(3);
+        let workspace = harness.state().workspace.clone().unwrap();
+        harness
+            .state_mut()
+            .benches
+            .entry(workspace)
+            .or_default()
+            .reveal(Tab::Conflicts);
+        harness.run_steps(3);
+        harness.get_by_label("1 unresolved conflicts");
+        harness.get_by_label("Accept Incoming").click();
+        harness.run_steps(3);
+        assert_eq!(std::fs::read_to_string(repo.join("file"))?, "feature\n");
+        harness.get_by_label("Mark resolved").click();
+        harness.run_steps(3);
+        harness.get_by_label("All conflicts resolved");
+        assert_eq!(git(&repo, &["diff", "--name-only", "--diff-filter=U"])?, "");
         Ok(())
     }
 

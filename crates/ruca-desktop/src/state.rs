@@ -448,6 +448,7 @@ pub enum SavedTab {
     Browser,
     Changes,
     Graph,
+    Conflicts,
     Issues,
     Board,
     Automations,

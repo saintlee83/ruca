@@ -18,6 +18,8 @@ pub enum Tab {
     Changes,
     /// Orca's Git Graph: every branch's commits, drawn as a graph.
     Graph,
+    /// Orca's Conflict Review: the conflicted files, settled one conflict at a time.
+    Conflicts,
     /// A document of the explorer, by its path in the workspace.
     File(PathBuf),
     /// A picture of the workspace, shown and not edited.
@@ -34,6 +36,7 @@ impl Tab {
             Tab::Browser => "Browser".to_owned(),
             Tab::Changes => "Changes".to_owned(),
             Tab::Graph => "Git Graph".to_owned(),
+            Tab::Conflicts => "Conflicts".to_owned(),
             Tab::File(path) | Tab::Image(path) => path
                 .file_name()
                 .unwrap_or(path.as_os_str())

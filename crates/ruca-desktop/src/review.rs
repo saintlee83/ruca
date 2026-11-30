@@ -676,6 +676,8 @@ pub enum Activation {
     Agent(&'static str, String),
     /// Orca's Git Graph tab.
     Graph,
+    /// Orca's Conflict Review tab.
+    Conflicts,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1028,6 +1030,7 @@ impl Review {
         let mut switched = None;
         let mut ask_agent: Option<(&'static str, String)> = None;
         let mut commit_open = false;
+        let mut review_conflicts = false;
         let mut clear_picked = false;
         let mut row_view = None::<(ChangeView, Option<PathBuf>)>;
         let mut open_view = None;
@@ -1389,7 +1392,7 @@ impl Review {
                                         ask_agent = Some(("resolveConflicts", prompt));
                                     }
                                     if controls::ghost_button(ui, true, "Review conflicts").clicked() {
-                                        open_view = Some(ChangeView::Unstaged);
+                                        review_conflicts = true;
                                     }
                                 });
                             });
@@ -2259,6 +2262,10 @@ impl Review {
         }
         if clear_picked {
             self.picked.clear();
+        }
+        // Orca's Review conflicts opens the Conflict Review tab.
+        if review_conflicts {
+            activation = Some(Activation::Conflicts);
         }
         if let Some((view, target)) = row_view {
             self.focus = target.map(|path| path.to_string_lossy().into_owned());

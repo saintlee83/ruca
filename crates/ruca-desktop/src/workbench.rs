@@ -1547,6 +1547,7 @@ impl Desktop {
                 Tab::Browser => (Icon::Globe, "Close tab"),
                 Tab::Changes => (Icon::Diff, "Close tab"),
                 Tab::Graph => (Icon::GitBranch, "Close tab"),
+                Tab::Conflicts => (Icon::Diff, "Close tab"),
                 Tab::File(path) | Tab::Image(path) => (
                     crate::file_icons::for_path(&path.to_string_lossy()),
                     "Close tab",
@@ -2336,6 +2337,15 @@ impl Desktop {
                     .show(ui, &self.sessions, &path)
             }
             Some(Tab::Browser) => self.browser.show(ui),
+            Some(Tab::Conflicts) => {
+                let review = self
+                    .conflict_reviews
+                    .entry(path.clone())
+                    .or_insert_with(|| crate::conflicts::ConflictReview::open(&path));
+                if let Some(file) = review.show(ui) {
+                    self.next = Some(Navigation::File(file));
+                }
+            }
             Some(Tab::Graph) => {
                 let graph = self
                     .graphs
