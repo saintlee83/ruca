@@ -99,6 +99,14 @@ pub(super) struct Chat {
     // shortcut: drafts last as long as the window, keep them in the state file if that annoys.
     drafts: std::collections::HashMap<Option<Uuid>, String>,
     checkout: Option<(Instant, PathBuf, Option<Checkout>)>,
+    /// The conversation's goal, and whether the next message is sent as it.
+    goal: Option<String>,
+    goal_mode: bool,
+    /// The @ picker: whether a mention is being written, the file chosen in its list, and
+    /// the workspace's files as Git lists them.
+    mentioning: bool,
+    mention_at: usize,
+    files: Option<FileList>,
 }
 
 impl Chat {
@@ -187,6 +195,32 @@ impl Chat {
             .and_then(|(_, _, found)| found.clone())
     }
 
+    /// The workspace's files for the @ picker, read off the window's thread.
+    fn files(&mut self, cwd: &Path, ctx: &egui::Context) -> &[String] {
+        if self.files.as_ref().is_none_or(|(root, _, _)| root != cwd) {
+            let root = cwd.to_owned();
+            let job = Job::start(ctx, move || {
+                let out = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&root)
+                    .args(["ls-files", "--cached", "--others", "--exclude-standard"])
+                    .stderr(std::process::Stdio::null())
+                    .output()?;
+                let listed = String::from_utf8_lossy(&out.stdout);
+                Ok(listed.lines().take(50_000).map(str::to_owned).collect())
+            });
+            self.files = Some((cwd.to_owned(), Some(job), vec![]));
+        }
+        let Some((_, job, list)) = self.files.as_mut() else {
+            return &[];
+        };
+        if let Some(result) = job.as_ref().and_then(Job::poll) {
+            *list = result.unwrap_or_default();
+            *job = None;
+        }
+        list
+    }
+
     /// The conversation's title, once the store has given it.
     pub(crate) fn title(&self) -> Option<String> {
         let shown = self.list.iter().find(|c| Some(c.id) == self.current)?;
@@ -236,6 +270,11 @@ impl Default for Chat {
             restarts: false,
             drafts: Default::default(),
             checkout: None,
+            goal: None,
+            goal_mode: false,
+            mentioning: false,
+            mention_at: 0,
+            files: None,
         }
     }
 }
@@ -276,6 +315,7 @@ impl Chat {
             let options = chats.options(id, None, None)?;
             self.model = options.model;
             self.permission = options.permission;
+            self.goal = options.goal;
         }
         Ok(())
     }
@@ -336,6 +376,9 @@ impl Chat {
                 Ok((id, typed)) => {
                     self.current = Some(id);
                     self.restarts = false;
+                    if typed {
+                        self.goal_mode = false;
+                    }
                     if typed {
                         self.prompt.clear();
                         self.images.clear();
@@ -510,6 +553,7 @@ impl Chat {
         let field_id = ui.id().with("chat-prompt");
         let (mut stop, mut retry, mut send_now, mut clear_queue, mut cancel_edit) =
             (false, false, false, false, false);
+        let mut exit_goal = false;
         let mut edit: Option<(usize, String)> = None;
         let mut saved: Option<(usize, String)> = None;
         // Orca takes pictures dropped on the chat into the composer.
@@ -643,6 +687,44 @@ impl Chat {
                             });
                         });
                     }
+                    // Orca's goal banner: what the conversation works toward, until left.
+                    if let Some(goal) = &self.goal {
+                        Frame::new()
+                            .fill(p.wash(0.05))
+                            .corner_radius(8)
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Goal").size(12.0).strong());
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui
+                                            .add_enabled(
+                                                !active,
+                                                egui::Button::new("Exit goal mode").small(),
+                                            )
+                                            .clicked()
+                                        {
+                                            exit_goal = true;
+                                        }
+                                        ui.with_layout(
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                let line = goal
+                                                    .split_whitespace()
+                                                    .collect::<Vec<_>>()
+                                                    .join(" ");
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(line).size(12.5),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            },
+                                        );
+                                    });
+                                });
+                            });
+                    }
                     // Orca's worktree chip: where the agent works, and on which branch.
                     if let Some((checkout, branch)) = self.branch(cwd) {
                         ui.horizontal(|ui| {
@@ -667,6 +749,65 @@ impl Chat {
                             bottom: 8,
                         })
                         .show(ui, |ui| {
+                            // Orca's @ picker: the workspace's files matching what follows the @.
+                            let mention = mention_query(&self.prompt).map(str::to_lowercase);
+                            if mention.is_some() && !self.mentioning {
+                                // Each mention reads the files afresh.
+                                self.files = None;
+                            }
+                            self.mentioning = mention.is_some();
+                            let picks: Vec<String> = match &mention {
+                                Some(query) => self
+                                    .files(cwd, ui.ctx())
+                                    .iter()
+                                    .filter(|file| file.to_lowercase().contains(query.as_str()))
+                                    .take(8)
+                                    .cloned()
+                                    .collect(),
+                                None => vec![],
+                            };
+                            let mut picked = None;
+                            if !picks.is_empty() && ui.memory(|m| m.has_focus(field_id)) {
+                                let count = picks.len();
+                                self.mention_at = self.mention_at.min(count - 1);
+                                ui.input_mut(|i| {
+                                    if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                                        self.mention_at = (self.mention_at + 1) % count;
+                                    }
+                                    if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                                        self.mention_at = (self.mention_at + count - 1) % count;
+                                    }
+                                    if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                                        || i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+                                    {
+                                        picked = Some(self.mention_at);
+                                    }
+                                });
+                            }
+                            for (index, file) in picks.iter().enumerate() {
+                                let row = ui.selectable_label(
+                                    index == self.mention_at,
+                                    RichText::new(file).size(13.0),
+                                );
+                                if row.clicked() {
+                                    picked = Some(index);
+                                }
+                            }
+                            if let Some(file) = picked.and_then(|index| picks.get(index)) {
+                                take_mention(&mut self.prompt, file);
+                                self.mention_at = 0;
+                                // The cursor goes after the file, the field keeps the keys.
+                                if let Some(mut state) =
+                                    egui::TextEdit::load_state(ui.ctx(), field_id)
+                                {
+                                    let end = egui::text::CCursor::new(self.prompt.chars().count());
+                                    state
+                                        .cursor
+                                        .set_char_range(Some(egui::text::CCursorRange::one(end)));
+                                    state.store(ui.ctx(), field_id);
+                                }
+                                ui.memory_mut(|m| m.request_focus(field_id));
+                            }
                             let ready = editable && !self.prompt.trim().is_empty();
                             // Orca sends on Enter, Shift+Enter keeps a line break; a word still
                             // being composed in an input method takes the Enter that ends it.
@@ -824,6 +965,20 @@ impl Chat {
                                                 }
                                             }
                                         });
+                                    }
+                                    // Orca's Goal chip: the next message becomes the goal.
+                                    if self.bot.is_none() || self.current.is_some() {
+                                        let chip = ui
+                                            .selectable_label(
+                                                self.goal_mode,
+                                                RichText::new("Goal").size(12.5),
+                                            )
+                                            .on_hover_text(
+                                                "Send this message as the conversation's goal",
+                                            );
+                                        if chip.clicked() {
+                                            self.goal_mode = !self.goal_mode;
+                                        }
                                     }
                                     if self.restarts {
                                         ui.label(
@@ -1295,6 +1450,15 @@ impl Chat {
                 self.viewing = None;
             }
         }
+        if exit_goal && let Some(id) = self.current {
+            match sessions
+                .chats()
+                .and_then(|c| c.options(id, None, Some(None)))
+            {
+                Ok(_) => self.goal = None,
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
         if stop
             && let Some(id) = self.current
             && let Err(e) = sessions.chats().and_then(|c| c.cancel(id))
@@ -1412,6 +1576,7 @@ impl Chat {
             let images = self.images.clone();
             let bot = self.bot;
             let current = self.current;
+            let as_goal = self.goal_mode;
             let cwd = cwd.to_owned();
             let sessions = sessions.clone();
             self.pending = Some(Job::start(ui.ctx(), move || {
@@ -1438,6 +1603,10 @@ impl Chat {
                         id
                     }
                 };
+                // Orca's Sent as goal: the message is kept as the conversation's goal too.
+                if as_goal {
+                    chats.options(id, None, Some(Some(prompt.clone())))?;
+                }
                 let mut attached = vec![];
                 for path in &images {
                     attached.push(upload(&chats, id, path)?);
@@ -1612,6 +1781,23 @@ fn picture(ctx: &egui::Context, sessions: &Store, chat: Option<Uuid>, id: Uuid) 
     Some(uri)
 }
 
+/// What follows an @ that ends the prompt: the mention being written.
+fn mention_query(prompt: &str) -> Option<&str> {
+    prompt.rsplit(char::is_whitespace).next()?.strip_prefix('@')
+}
+
+/// The mention being written, replaced by the file chosen for it.
+fn take_mention(prompt: &mut String, file: &str) {
+    if let Some(query) = mention_query(prompt) {
+        let cut = prompt.len() - query.len() - 1;
+        prompt.truncate(cut);
+        prompt.push_str(&format!("@{file} "));
+    }
+}
+
+/// The workspace a file list was read for, the read still under way, and the files.
+type FileList = (PathBuf, Option<Job<Vec<String>>>, Vec<String>);
+
 /// Main checkout or Worktree, and the branch checked out.
 type Checkout = (&'static str, String);
 
@@ -1749,6 +1935,16 @@ mod tests {
         assert_eq!(span(72_000), "1m 12s");
         assert_eq!(span(7_380_000), "2h 3m");
         assert_eq!(clock((13 * 60 + 5) * 60_000), "13:05");
+    }
+
+    #[test]
+    fn a_mention_is_completed_with_the_file_chosen() {
+        assert_eq!(mention_query("look at @src/ma"), Some("src/ma"));
+        assert_eq!(mention_query("look at @src/main.rs "), None);
+        assert_eq!(mention_query("mail me@"), None);
+        let mut prompt = "look at @ma".to_owned();
+        take_mention(&mut prompt, "src/main.rs");
+        assert_eq!(prompt, "look at @src/main.rs ");
     }
 
     #[test]
