@@ -228,6 +228,84 @@ fn branch_for(name: &str, typed: &str, prefix: &str, stamp: u64) -> String {
     }
 }
 
+/// Orca's New sparse preset and Edit sparse preset, under the dialog's Sparse checkout: a
+/// name and directories, one a line, with Browse for folders of the repository. Gives the
+/// preset to save, once it reads well.
+fn preset_editor(
+    ui: &mut egui::Ui,
+    editing: &mut Option<(Option<String>, String, String)>,
+    presets: &BTreeMap<String, Vec<String>>,
+    project: &Project,
+) -> Option<(Option<String>, String, Vec<String>)> {
+    let (original, name, dirs) = editing.as_mut()?;
+    let mut saved = None;
+    let mut done = false;
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        let title = if original.is_some() {
+            "Edit sparse preset"
+        } else {
+            "New sparse preset"
+        };
+        ui.label(egui::RichText::new(title).strong());
+        ui.add(egui::TextEdit::singleline(name).hint_text("Preset"));
+        ui.label(egui::RichText::new("Directories").size(12.0).weak());
+        ui.add(
+            egui::TextEdit::multiline(dirs)
+                .font(egui::TextStyle::Monospace)
+                .hint_text("src\ndocs")
+                .desired_rows(3)
+                .desired_width(f32::INFINITY),
+        );
+        let list: Vec<String> = dirs
+            .lines()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let taken = presets.contains_key(name.trim()) && original.as_deref() != Some(name.trim());
+        let problem = if list.is_empty() {
+            Some("Add at least one directory.".to_owned())
+        } else if taken {
+            Some(format!("A preset named “{}” already exists.", name.trim()))
+        } else {
+            None
+        };
+        if let Some(problem) = &problem {
+            ui.label(
+                egui::RichText::new(problem)
+                    .size(12.0)
+                    .color(ui.visuals().error_fg_color),
+            );
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Browse…").clicked()
+                && !cfg!(test)
+                && let Some(folder) = rfd::FileDialog::new()
+                    .set_directory(&project.path)
+                    .pick_folder()
+                && let Ok(inside) = folder.strip_prefix(&project.path)
+            {
+                if !dirs.is_empty() && !dirs.ends_with('\n') {
+                    dirs.push('\n');
+                }
+                dirs.push_str(&inside.to_string_lossy());
+            }
+            let ready = problem.is_none() && !name.trim().is_empty();
+            if controls::primary_button(ui, ready, "Save preset").clicked() {
+                saved = Some((original.clone(), name.trim().to_owned(), list.clone()));
+                done = true;
+            }
+            if controls::ghost_button(ui, true, "Cancel").clicked() {
+                done = true;
+            }
+        });
+    });
+    if done {
+        *editing = None;
+    }
+    saved
+}
+
 /// The project's setup script as the dialog shows it: where it comes from, whether it runs
 /// first, and Orca's Always trust, which keeps that choice for the script's next worktrees.
 #[derive(Clone)]
@@ -510,6 +588,9 @@ struct Desktop {
     /// answer to where links open.
     link_actions: Option<(terminal::Link, egui::Pos2)>,
     link_asking: Option<terminal::Link>,
+    /// Orca's sparse preset editor in the create dialog: the preset changed, if any, then its
+    /// name and directories as typed.
+    preset_edit: Option<(Option<String>, String, String)>,
     /// Orca's Create more, and the dialog's last draft, reopened when its worktree fails.
     create_more: bool,
     last_draft: Option<Form>,
@@ -660,6 +741,7 @@ impl Desktop {
             tab_dragging: None,
             link_actions: None,
             link_asking: None,
+            preset_edit: None,
             create_more: false,
             last_draft: None,
             terminal_font_applied: None,
@@ -1670,31 +1752,92 @@ impl Desktop {
                                     })
                                     .response
                                     .labelled_by(label.id);
-                                let presets: Vec<String> = Some(&*form_project)
+                                let presets: BTreeMap<String, Vec<String>> = Some(&*form_project)
                                     .and_then(|p| self.store.repo_settings(&p.path).ok())
-                                    .map(|s| s.sparse_presets.into_keys().collect())
+                                    .map(|s| s.sparse_presets)
                                     .unwrap_or_default();
-                                if !presets.is_empty() {
-                                    let label = field_label(ui, "Sparse checkout");
+                                // Orca's Sparse checkout: a searchable list of the project's presets,
+                                // with a new one or a change to one made right here.
+                                let label = field_label(ui, "Sparse checkout");
+                                ui.horizontal(|ui| {
                                     egui::ComboBox::from_id_salt("new-worktree-sparse")
-                                        .width(ui.available_width())
+                                        .width(ui.available_width() - 30.0)
                                         .selected_text(
                                             sparse
                                                 .clone()
                                                 .unwrap_or_else(|| "Full checkout".to_owned()),
                                         )
                                         .show_ui(ui, |ui| {
+                                            let id = ui.id().with("preset-search");
+                                            let mut search: String =
+                                                ui.data(|d| d.get_temp(id)).unwrap_or_default();
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut search)
+                                                    .hint_text("Find a preset…"),
+                                            );
+                                            let needle = search.to_lowercase();
                                             ui.selectable_value(sparse, None, "Full checkout");
-                                            for name in presets {
+                                            let matching: Vec<&String> = presets
+                                                .keys()
+                                                .filter(|n| n.to_lowercase().contains(&needle))
+                                                .collect();
+                                            if matching.is_empty() {
+                                                ui.label(
+                                                    egui::RichText::new("No matching presets.")
+                                                        .size(12.0)
+                                                        .weak(),
+                                                );
+                                            }
+                                            for name in matching {
                                                 ui.selectable_value(
                                                     sparse,
                                                     Some(name.clone()),
                                                     name,
                                                 );
                                             }
+                                            ui.separator();
+                                            if ui.button("New preset").clicked() {
+                                                self.preset_edit =
+                                                    Some((None, String::new(), String::new()));
+                                            }
+                                            ui.data_mut(|d| d.insert_temp(id, search));
                                         })
                                         .response
                                         .labelled_by(label.id);
+                                    let chosen = sparse.as_ref().and_then(|n| presets.get(n));
+                                    if let (Some(name), Some(dirs)) = (sparse.as_ref(), chosen)
+                                        && controls::small_icon_button(
+                                            ui,
+                                            icons::Icon::Pencil,
+                                            "Edit sparse preset",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.preset_edit = Some((
+                                            Some(name.clone()),
+                                            name.clone(),
+                                            dirs.join("\n"),
+                                        ));
+                                    }
+                                });
+                                if let Some((original, name, dirs)) =
+                                    preset_editor(ui, &mut self.preset_edit, &presets, form_project)
+                                {
+                                    let path = &form_project.path;
+                                    // A renamed preset leaves its old name behind.
+                                    let saved = self
+                                        .store
+                                        .sparse_preset(path, &name, Some(&dirs))
+                                        .and_then(|settings| match original {
+                                            Some(old) if old != name => {
+                                                self.store.sparse_preset(path, &old, None)
+                                            }
+                                            _ => Ok(settings),
+                                        });
+                                    match saved {
+                                        Ok(_) => *sparse = Some(name),
+                                        Err(e) => self.error = Some(e.to_string()),
+                                    }
                                 }
                                 let label = field_label(ui, "Destination directory");
                                 destination = Some(
@@ -2257,6 +2400,40 @@ mod tests {
         git(repo, &["switch", "-q", "-c", "side"])?;
         commit("side", "on side")?;
         git(repo, &["switch", "-q", "main"])?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_sparse_preset_is_made_in_the_create_dialog_and_chosen() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        branched(&repo)?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        harness.state_mut().open_worktree_form();
+        harness.run_steps(2);
+        harness.get_by_label("Advanced").click();
+        harness.run_steps(2);
+        harness.state_mut().preset_edit = Some((None, "docs".into(), "src\n".into()));
+        harness.run_steps(2);
+        harness.get_by_label("New sparse preset");
+        harness.get_by_label("Save preset").click();
+        harness.run_steps(2);
+        let project = harness.state().project.clone().unwrap();
+        let settings = harness.state().store.repo_settings(&project.path)?;
+        assert_eq!(
+            settings.sparse_presets.get("docs"),
+            Some(&vec!["src".to_owned()])
+        );
+        assert!(matches!(
+            &harness.state().form,
+            Some(Form::Worktree { sparse: Some(name), .. }) if name == "docs"
+        ));
         Ok(())
     }
 
