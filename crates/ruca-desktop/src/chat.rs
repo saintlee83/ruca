@@ -53,6 +53,8 @@ pub(super) struct Chat {
     markdown: egui_commonmark::CommonMarkCache,
     /// The finished turns whose steps are unfolded.
     unfolded: std::collections::HashSet<u64>,
+    /// The model the conversation runs on; none is the agent's own default.
+    model: Option<String>,
 }
 
 impl Default for Chat {
@@ -75,6 +77,7 @@ impl Default for Chat {
             error: None,
             markdown: Default::default(),
             unfolded: Default::default(),
+            model: None,
         }
     }
 }
@@ -111,6 +114,9 @@ impl Chat {
             Some(id) => (chats.history(id, self.before, 25)?, chats.queue_list(id)?),
             None => (vec![], vec![]),
         };
+        if let Some(id) = self.current {
+            self.model = chats.options(id, None, None)?.model;
+        }
         Ok(())
     }
 
@@ -260,6 +266,8 @@ impl Chat {
             });
         });
         if previous != self.current {
+            // The next conversation's own model is read with it; a new one starts on the default.
+            self.model = None;
             self.stalled = false;
             self.before = None;
             self.updated = None;
@@ -274,6 +282,7 @@ impl Chat {
         let editable = self.pending.is_none() && (!active || queues) && self.before.is_none();
         let mut send = false;
         let mut removed = None;
+        let mut chosen_model: Option<Option<String>> = None;
         // The composer stays at the bottom edge; the conversation scrolls above it.
         egui::TopBottomPanel::bottom("chat-composer")
             .frame(Frame::new().inner_margin(Margin {
@@ -352,11 +361,40 @@ impl Chat {
                                             .clicked();
                                     }
                                     ui.add_space(6.0);
-                                    ui.label(
-                                        RichText::new(format!("{agent:?}"))
-                                            .size(13.0)
-                                            .color(p.muted_foreground),
-                                    );
+                                    let models = models(agent);
+                                    if models.is_empty() {
+                                        ui.label(
+                                            RichText::new(format!("{agent:?}"))
+                                                .size(13.0)
+                                                .color(p.muted_foreground),
+                                        );
+                                    } else {
+                                        // Orca's model picker; the agent's own default is none.
+                                        let shown = self
+                                            .model
+                                            .as_deref()
+                                            .and_then(|m| models.iter().find(|(id, _)| *id == m))
+                                            .map_or("Default model", |(_, label)| label);
+                                        egui::ComboBox::from_id_salt("chat-model")
+                                            .selected_text(shown)
+                                            .show_ui(ui, |ui| {
+                                                if ui
+                                                    .selectable_label(
+                                                        self.model.is_none(),
+                                                        "Default model",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    chosen_model = Some(None);
+                                                }
+                                                for (id, label) in models {
+                                                    let on = self.model.as_deref() == Some(*id);
+                                                    if ui.selectable_label(on, *label).clicked() {
+                                                        chosen_model = Some(Some((*id).to_owned()));
+                                                    }
+                                                }
+                                            });
+                                    }
                                 },
                             );
                         });
@@ -449,6 +487,20 @@ impl Chat {
                     });
             });
 
+        if let Some(model) = chosen_model {
+            // A conversation keeps its model in the store; a new one takes it when created.
+            let stored = match self.current {
+                Some(id) => sessions
+                    .chats()
+                    .and_then(|chats| chats.options(id, Some(model.clone()), None))
+                    .map(drop),
+                None => Ok(()),
+            };
+            match stored {
+                Ok(()) => self.model = model,
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
         if let Some(index) = removed
             && let Err(e) = self.unqueue(sessions, index)
         {
@@ -474,6 +526,7 @@ impl Chat {
         } else if send {
             let prompt = self.prompt.clone();
             let provider = self.provider;
+            let model = self.model.clone();
             let bot = self.bot;
             let current = self.current;
             let cwd = cwd.to_owned();
@@ -491,7 +544,13 @@ impl Chat {
                 }
                 let id = match current {
                     Some(id) => id,
-                    None => chats.create(&cwd, provider)?,
+                    None => {
+                        let id = chats.create(&cwd, provider)?;
+                        if model.is_some() {
+                            chats.options(id, Some(model), None)?;
+                        }
+                        id
+                    }
                 };
                 chats.send(id, &prompt, &std::env::current_exe()?)?;
                 Ok((id, true))
@@ -705,5 +764,25 @@ pub(crate) fn ago(ms: u64, now_ms: u64) -> String {
         1..60 => format!("{minutes}m"),
         60..1440 => format!("{}h", minutes / 60),
         _ => format!("{}d", minutes / 1440),
+    }
+}
+
+/// The models Orca offers for an agent, by the name its command takes and the label shown.
+fn models(provider: Provider) -> &'static [(&'static str, &'static str)] {
+    match provider {
+        Provider::Claude => &[
+            ("fable", "Fable"),
+            ("opus", "Opus"),
+            ("sonnet", "Sonnet"),
+            ("haiku", "Haiku"),
+        ],
+        Provider::Codex => &[
+            ("gpt-5.6-sol", "GPT-5.6 Sol"),
+            ("gpt-5.6-terra", "GPT-5.6 Terra"),
+            ("gpt-5.6-luna", "GPT-5.6 Luna"),
+            ("gpt-5.5", "GPT-5.5"),
+            ("gpt-5.2-codex", "GPT-5.2 Codex"),
+        ],
+        _ => &[],
     }
 }
