@@ -37,6 +37,7 @@ icons! {
     Undo = "Undo2",
     Close = "X",
     ChevronRight = "ChevronRight",
+    ChevronLeft = "ChevronLeft",
     ChevronDown = "ChevronDown",
     ChevronsUpDown = "ChevronsUpDown",
     ChevronsDownUp = "ChevronsDownUp",

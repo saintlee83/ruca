@@ -3909,6 +3909,25 @@ mod tests {
     }
 
     #[test]
+    fn an_overflowing_strip_scrolls_from_its_chevrons() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        visit(&mut harness, 0);
+        let workspace = harness.state().workspace.clone().unwrap();
+        let tabs = harness.state_mut().benches.get_mut(&workspace).unwrap();
+        for n in 0..20 {
+            tabs.list
+                .push(Tab::Image(format!("picture-{n}.png").into()));
+        }
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Scroll tabs left").is_none());
+        harness.get_by_label("Scroll tabs right").click();
+        harness.run_steps(2);
+        harness.get_by_label("Scroll tabs left");
+        Ok(())
+    }
+
+    #[test]
     fn a_pinned_tab_asks_before_it_closes() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = pair(root.path())?;

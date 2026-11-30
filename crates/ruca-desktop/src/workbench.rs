@@ -51,6 +51,72 @@ const TAB_COLORS: [(&str, Option<&str>); 10] = [
     ("Gray", Some("#9ca3af")),
 ];
 
+/// Orca's overflowing strip: chevrons at the ends with more tabs past them, a thumb along
+/// the bottom for the part in view, and a scroll toward an end a dragged tab nears.
+fn strip_overflow(ui: &mut Ui, strip: egui::scroll_area::ScrollAreaOutput<()>) {
+    let view = strip.inner_rect;
+    let width = strip.content_size.x;
+    let room = width - view.width();
+    if room <= 1.0 {
+        return;
+    }
+    let mut state = strip.state;
+    let offset = state.offset.x;
+    let mut wanted = offset;
+    let p = theme::palette(ui.ctx());
+    let step = view.width() * 0.6;
+    let ends = [
+        (
+            offset > 0.5,
+            view.left() + 12.0,
+            Icon::ChevronLeft,
+            "Scroll tabs left",
+            -step,
+        ),
+        (
+            offset < room - 0.5,
+            view.right() - 12.0,
+            Icon::ChevronRight,
+            "Scroll tabs right",
+            step,
+        ),
+    ];
+    for (shown, x, icon, label, by) in ends {
+        if !shown {
+            continue;
+        }
+        let at = Rect::from_center_size(pos2(x, view.center().y), vec2(22.0, 22.0));
+        ui.painter().rect_filled(at, 4, p.tab_inactive);
+        let button = ui.put(at, |ui: &mut Ui| {
+            controls::small_icon_button(ui, icon, label)
+        });
+        if button.clicked() {
+            wanted += by;
+        }
+    }
+    // A tab dragged near an end keeps the strip moving that way.
+    if ui.ctx().dragged_id().is_some()
+        && let Some(pointer) = ui.ctx().pointer_latest_pos()
+        && view.y_range().contains(pointer.y)
+    {
+        if pointer.x < view.left() + 32.0 {
+            wanted -= 8.0;
+        } else if pointer.x > view.right() - 32.0 {
+            wanted += 8.0;
+        }
+        ui.ctx().request_repaint();
+    }
+    let thumb_width = view.width() * view.width() / width;
+    let left = view.left() + (view.width() - thumb_width) * (offset / room);
+    let thumb = Rect::from_min_size(pos2(left, view.bottom() - 2.0), vec2(thumb_width, 2.0));
+    ui.painter().rect_filled(thumb, 1, p.wash(0.25));
+    let wanted = wanted.clamp(0.0, room);
+    if wanted != offset {
+        state.offset.x = wanted;
+        state.store(ui.ctx(), strip.id);
+    }
+}
+
 /// A terminal tab with one pane, whose pane closing closes the tab.
 fn single(tab: Option<&Tab>) -> bool {
     matches!(tab, Some(Tab::Terminal(split)) if split.leaves().len() == 1)
@@ -884,7 +950,7 @@ impl Desktop {
                 if self.workspace.is_none() {
                     return;
                 }
-                egui::ScrollArea::horizontal()
+                let strip = egui::ScrollArea::horizontal()
                     .id_salt("tabs")
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| {
@@ -895,6 +961,7 @@ impl Desktop {
                             |ui| self.tab_buttons(ui),
                         );
                     });
+                strip_overflow(ui, strip);
             });
         });
     }
