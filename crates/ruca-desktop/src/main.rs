@@ -677,6 +677,8 @@ struct Desktop {
     settings_project: Option<sidebar::ProjectPage>,
     /// The single setting a settings search result landed on, by name, and when it was lit.
     settings_target: Option<(String, Option<f64>)>,
+    /// The Explorer row whose name is being edited in place, and what is typed.
+    renaming_entry: Option<(PathBuf, String)>,
     /// Orca's Names filter of the Explorer.
     explorer_filter: String,
     /// Orca's agent launch picker while it is open.
@@ -849,6 +851,7 @@ impl Desktop {
             git_username: None,
             agent_launch: None,
             explorer_filter: String::new(),
+            renaming_entry: None,
             deleting_group: None,
             nested: None,
             preset_edit: None,
@@ -4946,7 +4949,8 @@ mod tests {
             .unwrap()
             .click_secondary();
         harness.run_steps(2);
-        harness.get_by_label("Rename").click();
+        // Orca's Rename edits the name in the row; Enter keeps it.
+        harness.get_by_label_contains("Rename").click();
         harness.run_steps(2);
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         harness.run_steps(1);
@@ -4955,10 +4959,7 @@ mod tests {
             .events
             .push(egui::Event::Text("plan.md".into()));
         harness.run_steps(2);
-        // The heading says "Rename" as well.
-        harness
-            .get_by_role_and_label(egui::accesskit::Role::Button, "Rename")
-            .click();
+        harness.key_press(egui::Key::Enter);
         harness.run_steps(3);
         assert!(folder.join("plan.md").is_file());
         assert!(!folder.join("todo.md").exists());

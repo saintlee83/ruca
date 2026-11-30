@@ -125,14 +125,14 @@ enum Request {
     Settings(Project),
 }
 
-const REVEAL: &str = if cfg!(target_os = "macos") {
+pub(crate) const REVEAL: &str = if cfg!(target_os = "macos") {
     "Reveal in Finder"
 } else {
     "Show in file manager"
 };
 
 /// Shows the folder, or the file in its folder, in the system's file manager.
-fn reveal(path: &Path) {
+pub(crate) fn reveal(path: &Path) {
     let file = path.is_file();
     let mut command;
     if cfg!(target_os = "macos") {
@@ -214,7 +214,7 @@ fn launch_command(command: &str, path: &Path) {
 }
 
 /// Orca's Open in submenu: the file manager, the chosen apps, then Customize apps....
-fn open_in_menu(ui: &mut Ui, path: &Path) {
+pub(crate) fn open_in_menu(ui: &mut Ui, path: &Path) {
     let apps: OpenIn = ui
         .data(|d| d.get_temp(egui::Id::new(OPEN_IN)))
         .unwrap_or_default();

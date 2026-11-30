@@ -289,6 +289,15 @@ pub struct Search {
     pub focus: bool,
 }
 
+impl Search {
+    /// Orca's Find in Folder: the search of the files under `folder`, its field ready.
+    pub fn find_in(&mut self, folder: &Path) {
+        self.options.include = format!("{}/**", folder.display());
+        self.details = true;
+        self.focus = true;
+    }
+}
+
 impl Desktop {
     /// `worktree.quickOpen`: a palette over the workspace's files.
     pub(crate) fn quick_open(&mut self, ctx: &egui::Context) {

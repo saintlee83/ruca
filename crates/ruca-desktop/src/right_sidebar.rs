@@ -6,7 +6,7 @@ use crate::icons::{self, Icon};
 use crate::navigation::Navigation;
 use crate::review::Activation;
 use crate::shortcuts::{self, Command};
-use crate::sidebar::{Prompt, location_menu};
+use crate::sidebar::Prompt;
 use crate::tabs::Tab;
 use crate::theme::{self, HEADER_HEIGHT};
 use eframe::egui::{
@@ -84,6 +84,17 @@ enum Arrange {
 /// the mode picked, true for Contents.
 pub(crate) fn explorer_mode(ui: &mut Ui, contents: bool) -> Option<bool> {
     controls::segmented(ui, contents, &[(false, "Names"), (true, "Contents")])
+}
+
+/// What a row's menu asked for that needs more than the tree.
+enum RowAsk {
+    AddProject(PathBuf),
+    Terminal(PathBuf),
+    Browser(PathBuf),
+    Preview(PathBuf),
+    Collapse(PathBuf),
+    FindIn(PathBuf),
+    Rename(PathBuf, String),
 }
 
 /// The payload of a tab being dragged along the activity bar.
@@ -407,6 +418,10 @@ impl Desktop {
         let mut duplicate = None;
         let mut search = false;
         let (mut more, mut retry) = (None::<PathBuf>, None::<PathBuf>);
+        let mut row_ask = None::<RowAsk>;
+        // Orca's rename in the row: what is typed, and whether Enter or a click away ended it.
+        let renaming = &mut self.renaming_entry;
+        let mut renamed = None::<bool>;
         let location = self
             .workspace
             .as_ref()
@@ -631,14 +646,32 @@ impl Desktop {
                                 },
                                 p.muted_foreground.gamma_multiply(fade),
                             );
-                            controls::text(
-                                ui,
-                                pos2(left + 34.0, middle),
-                                rect.right() - left - 56.0,
-                                &name,
-                                theme::sans(13.0),
-                                ink.gamma_multiply(fade),
-                            );
+                            let editing = renaming.as_mut().filter(|(path, _)| *path == row.path);
+                            if let Some((_, typed)) = editing {
+                                let field_rect = Rect::from_min_max(
+                                    pos2(left + 30.0, rect.top() + 2.0),
+                                    pos2(rect.right() - 6.0, rect.bottom() - 2.0),
+                                );
+                                let field = ui.put(
+                                    field_rect,
+                                    egui::TextEdit::singleline(typed).font(theme::sans(13.0)),
+                                );
+                                if !field.has_focus() && !field.lost_focus() {
+                                    field.request_focus();
+                                }
+                                if field.lost_focus() {
+                                    renamed = Some(ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                                }
+                            } else {
+                                controls::text(
+                                    ui,
+                                    pos2(left + 34.0, middle),
+                                    rect.right() - left - 56.0,
+                                    &name,
+                                    theme::sans(13.0),
+                                    ink.gamma_multiply(fade),
+                                );
+                            }
                             // A file's own mark at the row's end.
                             if let Some(letter) = mark.filter(|m| *m != 'I' && !entry.is_dir) {
                                 ui.painter().text(
@@ -649,6 +682,7 @@ impl Desktop {
                                     ink,
                                 );
                             }
+                            // Orca's row menu, in its order.
                             response.context_menu(|ui| {
                                 // A new entry goes into the folder, or next to the file.
                                 let inside = if entry.is_dir {
@@ -656,8 +690,7 @@ impl Desktop {
                                 } else {
                                     row.path.parent()
                                 };
-                                for (label, folder) in [("New File…", false), ("New Folder…", true)]
-                                {
+                                for (label, folder) in [("New File", false), ("New Folder", true)] {
                                     if ui.button(label).clicked() {
                                         request = Some(Prompt::Create {
                                             directory: inside
@@ -670,15 +703,83 @@ impl Desktop {
                                     }
                                 }
                                 ui.separator();
+                                let full = workspace.join(&row.path);
+                                if ui.button("Copy Path").clicked() {
+                                    crate::toast::copy(
+                                        ui.ctx(),
+                                        full.display().to_string(),
+                                        "path",
+                                    );
+                                    ui.close();
+                                }
+                                if ui.button("Copy Relative Path").clicked() {
+                                    crate::toast::copy(
+                                        ui.ctx(),
+                                        row.path.display().to_string(),
+                                        "relative path",
+                                    );
+                                    ui.close();
+                                }
                                 if !entry.is_dir && ui.button("Duplicate").clicked() {
                                     duplicate = Some(row.path.clone());
                                     ui.close();
                                 }
-                                if ui.button("Rename").clicked() {
-                                    request = Some(Prompt::Rename {
-                                        path: row.path.clone(),
-                                        name: name.to_string(),
-                                    });
+                                let ext = row
+                                    .path
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .map(str::to_ascii_lowercase)
+                                    .unwrap_or_default();
+                                let mut item = |ui: &mut Ui, label: &str, wanted: RowAsk| {
+                                    if ui.button(label).clicked() {
+                                        row_ask = Some(wanted);
+                                        ui.close();
+                                    }
+                                };
+                                if entry.is_dir {
+                                    if full.join(".git").exists() {
+                                        item(
+                                            ui,
+                                            "Add as Project...",
+                                            RowAsk::AddProject(full.clone()),
+                                        );
+                                    }
+                                    item(ui, "Open in Terminal", RowAsk::Terminal(full.clone()));
+                                } else {
+                                    if matches!(ext.as_str(), "html" | "htm" | "svg" | "pdf") {
+                                        item(
+                                            ui,
+                                            "Open in Ruca Browser",
+                                            RowAsk::Browser(full.clone()),
+                                        );
+                                    }
+                                    if matches!(ext.as_str(), "md" | "markdown" | "mdx") {
+                                        item(
+                                            ui,
+                                            "Open Markdown Preview",
+                                            RowAsk::Preview(row.path.clone()),
+                                        );
+                                    }
+                                }
+                                if entry.is_dir && row.expanded {
+                                    item(ui, "Collapse Folder", RowAsk::Collapse(row.path.clone()));
+                                }
+                                if entry.is_dir {
+                                    item(ui, "Find in Folder", RowAsk::FindIn(row.path.clone()));
+                                }
+                                ui.menu_button("Open in", |ui| {
+                                    crate::sidebar::open_in_menu(ui, &full)
+                                });
+                                if ui.button(crate::sidebar::REVEAL).clicked() {
+                                    crate::sidebar::reveal(&full);
+                                    ui.close();
+                                }
+                                ui.separator();
+                                // Orca's Rename edits the name in the row.
+                                let rename = egui::Button::new("Rename").shortcut_text("↩");
+                                if ui.add(rename).clicked() {
+                                    row_ask =
+                                        Some(RowAsk::Rename(row.path.clone(), name.to_string()));
                                     ui.close();
                                 }
                                 if ui.button("Move to…").clicked() {
@@ -694,16 +795,6 @@ impl Desktop {
                                 }
                                 if ui.button("Delete").clicked() {
                                     request = Some(Prompt::Trash(row.path.clone()));
-                                    ui.close();
-                                }
-                                ui.separator();
-                                location_menu(ui, &workspace.join(&row.path));
-                                if ui.button("Copy Relative Path").clicked() {
-                                    crate::toast::copy(
-                                        ui.ctx(),
-                                        row.path.display().to_string(),
-                                        "relative path",
-                                    );
                                     ui.close();
                                 }
                             });
@@ -733,7 +824,7 @@ impl Desktop {
                             ui.colored_label(
                                 p.destructive,
                                 egui::RichText::new(format!(
-                                    "Could not read {}: {why}",
+                                    "Could not load this folder: {}: {why}",
                                     folder.display()
                                 ))
                                 .size(12.0),
@@ -765,6 +856,56 @@ impl Desktop {
                         });
                     });
             });
+        if let Some(done) = renamed
+            && let Some((path, name)) = self.renaming_entry.take()
+            && done
+            && path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy() != name.trim())
+        {
+            let name = name.trim().to_owned();
+            if let Err(e) = self.change_entry(Prompt::Rename { path, name }) {
+                self.error = Some(e.to_string());
+            }
+        }
+        match row_ask {
+            Some(RowAsk::AddProject(path)) => self.next = Some(Navigation::AddProject(path)),
+            Some(RowAsk::Terminal(folder)) => {
+                // A shell that starts in the folder: a session starts in its workspace.
+                let argv = [
+                    "/bin/sh",
+                    "-c",
+                    "cd \"$1\" && exec \"${SHELL:-/bin/sh}\"",
+                    "sh",
+                ]
+                .into_iter()
+                .map(std::ffi::OsString::from)
+                .chain([folder.into_os_string()])
+                .collect();
+                self.start_terminal(ui.ctx(), workspace.clone(), argv, None);
+            }
+            Some(RowAsk::Browser(file)) => {
+                let url = format!("file://{}", file.display());
+                if let Err(e) = self.browser.open(&url, ui.ctx()) {
+                    self.error = Some(e.to_string());
+                }
+            }
+            Some(RowAsk::Preview(file)) => {
+                self.previews.insert(file.clone());
+                self.next = Some(Navigation::File(file));
+            }
+            Some(RowAsk::Collapse(folder)) => {
+                if let Some(explorer) = &mut self.explorer {
+                    let _ = explorer.toggle(folder);
+                }
+            }
+            Some(RowAsk::FindIn(folder)) => {
+                self.search.find_in(&folder);
+                self.activity = Activity::Search;
+            }
+            Some(RowAsk::Rename(path, name)) => self.renaming_entry = Some((path, name)),
+            None => {}
+        }
         if let Some(explorer) = &mut self.explorer {
             if let Some(folder) = more
                 && let Err(e) = explorer.show_more(&folder)
