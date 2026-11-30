@@ -2403,6 +2403,13 @@ impl Desktop {
                 return;
             }
         };
+        // A session started in place of an ended one says so, as Orca's does.
+        if launch.replaces
+            && let Some(started) = &mut terminal
+        {
+            let now = std::time::Instant::now();
+            started.note = Some(("--- previous session unavailable, started fresh ---", now));
+        }
         let tabs = self.benches.entry(launch.workspace).or_default();
         if let Some((pane, down)) = launch.beside
             && let Some(tab) = tabs.list.iter_mut().find(|tab| tab.has_session(pane))

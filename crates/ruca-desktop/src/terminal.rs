@@ -47,6 +47,8 @@ pub struct Terminal {
     error: Option<String>,
     /// What the error's row asked for: true runs the command again, false closes the pane.
     pub retry: Option<bool>,
+    /// Orca's line over a pane that came back, or started fresh in place of one, and when.
+    pub note: Option<(&'static str, Instant)>,
     /// Orca's search choices: Case sensitive and Regex.
     pub find_case: bool,
     pub find_regex: bool,
@@ -92,6 +94,7 @@ impl Terminal {
             preedit: String::new(),
             error: None,
             retry: None,
+            note: None,
             find_case: false,
             find_regex: false,
             found: None,
@@ -637,6 +640,25 @@ impl Terminal {
         }
         if let Some(exit) = exited {
             self.exited_card(ui, rect, &exit);
+        }
+        // The note fades after a few seconds.
+        if let Some((note, at)) = self.note {
+            let left = 4.0 - at.elapsed().as_secs_f32();
+            if left > 0.0 {
+                let ink = theme::palette(ui.ctx())
+                    .muted_foreground
+                    .gamma_multiply(left.min(1.0));
+                ui.painter().text(
+                    rect.center_top() + egui::vec2(0.0, 10.0),
+                    egui::Align2::CENTER_TOP,
+                    note,
+                    theme::mono(11.5),
+                    ink,
+                );
+                ui.ctx().request_repaint();
+            } else {
+                self.note = None;
+            }
         }
         (opened, response)
     }

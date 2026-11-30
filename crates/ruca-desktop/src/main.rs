@@ -730,7 +730,14 @@ impl Desktop {
             }
             return Ok(());
         }
-        let mut running = running_in(self.sessions.list()?, &workspace.canonicalize()?);
+        let known = self.sessions.list()?;
+        let here = workspace.canonicalize()?;
+        let ended: Vec<ruca_sessions::Uuid> = known
+            .iter()
+            .filter(|s| s.cwd == here && s.state != ruca_sessions::State::Running)
+            .map(|s| s.id)
+            .collect();
+        let mut running = running_in(known, &here);
         let saved = workspace
             .to_str()
             .and_then(|key| self.saved.workspaces.get(key))
@@ -750,10 +757,23 @@ impl Desktop {
             let before = list.len();
             match tab {
                 SavedTab::Terminal(shape) => {
+                    // A running session comes back with Orca's note; one that ended keeps its
+                    // place with its output and the card to start it again.
                     let split = shape.filter_map(&mut |id| {
-                        let at = running.iter().position(|r| *r == id)?;
-                        running.remove(at);
-                        Terminal::attach(self.sessions.open(id).ok()?).ok()
+                        let restored = match running.iter().position(|r| *r == id) {
+                            Some(at) => {
+                                running.remove(at);
+                                true
+                            }
+                            None if ended.contains(&id) => false,
+                            None => return None,
+                        };
+                        let mut terminal = Terminal::attach(self.sessions.open(id).ok()?).ok()?;
+                        if restored {
+                            let now = std::time::Instant::now();
+                            terminal.note = Some(("--- session restored ---", now));
+                        }
+                        Some(terminal)
                     });
                     list.extend(split.map(Tab::Terminal));
                 }
