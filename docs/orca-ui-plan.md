@@ -180,21 +180,21 @@ Project admission and grouping, all on existing Store functions — 작업 6개 
 
 Settings chrome and the default-visible sections that need no new backend — 작업 15개 (S 5 · M 10 · L 0)
 
-- [M] Add breadcrumb header, section descriptions, group cards and switch rows — `settings.rs settings_page, controls.rs`
-- [M] Search single settings with highlight-and-scroll and Esc clears — `settings.rs`
-- [S] Lay out Orca's settings groups with badges — `settings.rs GROUPS`
-- [M] List projects in the settings sidebar with a page per project, and word the formatter row — `settings.rs, sidebar.rs Prompt::Project`
-- [S] Move Workspace folder into a sub-page with relative paths — `settings.rs, main.rs workspace_destination`
-- [S] Add autosave delay, Format on save, final newline and EOL — `settings.rs, main.rs autosave, document.rs`
-- [M] Add editor font, word wrap default, inline blame and a blame hover card — `settings.rs, workbench.rs, blame.rs`
-- [M] Add the Diffs settings group — `settings.rs, diff.rs`
-- [M] Split Theme into System/Dark/Light with light and dark theme pickers — `settings.rs appearance_settings, theme.rs`
-- [M] Add sidebar tint, card layout and show-row switches, explorer ignored/symlink options — `settings.rs, sidebar.rs, explorer.rs`
-- [M] Group shortcuts, allow several bindings, search, filters and a terminal-first policy — `settings.rs, shortcuts.rs`
-- [S] Offer Git username / Custom / None branch prefixes — `settings.rs`
-- [M] Add compare base, source control group order and Jira key casing settings — `settings.rs, review.rs`
-- [S] Edit worktree shared paths in project settings — `settings.rs`
-- [M] Match notifications: descriptions, bell off, needs-input, sound, suppress-while-focused — `settings.rs, notify.rs, main.rs`
+- ◐ [M] Add breadcrumb header, section descriptions, group cards and switch rows — `settings.rs settings_page, controls.rs` — (테두리 있는 그룹 카드)
+- ✓ [M] Search single settings with highlight-and-scroll and Esc clears — `settings.rs`
+- ✓ [S] Lay out Orca's settings groups with badges — `settings.rs GROUPS` — (Ruca 화면엔 배지 붙는 항목 없음)
+- ✓ [M] List projects in the settings sidebar with a page per project, and word the formatter row — `settings.rs, sidebar.rs Prompt::Project`
+- ✓ [S] Move Workspace folder into a sub-page with relative paths — `settings.rs, main.rs workspace_destination`
+- ✓ [S] Add autosave delay, Format on save, final newline and EOL — `settings.rs, main.rs autosave, document.rs`
+- ✓ [M] Add editor font, word wrap default, inline blame and a blame hover card — `settings.rs, workbench.rs, blame.rs`
+- ◐ [M] Add the Diffs settings group — `settings.rs, diff.rs` — (공백 숨김·접기·파일 트리 기본값: 패치로 스테이징하므로 보류)
+- ✓ [M] Split Theme into System/Dark/Light with light and dark theme pickers — `settings.rs appearance_settings, theme.rs` — (편집기 테마 별도 선택)
+- ◐ [M] Add sidebar tint, card layout and show-row switches, explorer ignored/symlink options — `settings.rs, sidebar.rs, explorer.rs` — (고정 워크트리를 원래 목록에도 표시)
+- ◐ [M] Group shortcuts, allow several bindings, search, filters and a terminal-first policy — `settings.rs, shortcuts.rs` — (keybindings.json 파일 편집, 수정키 두 번 누르기)
+- ✓ [S] Offer Git username / Custom / None branch prefixes — `settings.rs`
+- ◐ [M] Add compare base, source control group order and Jira key casing settings — `settings.rs, review.rs` — (Jira 키 대소문자: Jira 연동 작업공간 없음)
+- ✓ [S] Edit worktree shared paths in project settings — `settings.rs`
+- ◐ [M] Match notifications: descriptions, bell off, needs-input, sound, suppress-while-focused — `settings.rs, notify.rs, main.rs` — (Agent needs input은 에이전트 상태 훅 이후)
 
 ### 11. Agent settings and AI source-control actions
 
