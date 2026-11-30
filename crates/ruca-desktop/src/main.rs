@@ -2549,7 +2549,7 @@ mod tests {
             }
         };
         secondary(&mut harness, pos);
-        harness.get_by_label("Show beside").click();
+        harness.get_by_label("Show Beside").click();
         harness.run_steps(3);
         // Both are in view, the file on the left of the chat.
         let editor = harness.get_by_label("Save").rect();
@@ -3554,15 +3554,15 @@ mod tests {
         assert!(at == count - 1 && at > 0, "{at} of {count}");
         harness.get_by_label("Chat").click_secondary();
         harness.run_steps(2);
-        assert!(harness.query_by_label("Rename…").is_none());
-        assert!(harness.query_by_label("Move right").is_some());
-        harness.get_by_label("Move left").click();
+        assert!(harness.query_by_label("Change Title").is_none());
+        assert!(harness.query_by_label("Move Right").is_some());
+        harness.get_by_label("Move Left").click();
         harness.run_steps(2);
         assert_eq!(place(harness.state()).0, at - 1);
         assert!(matches!(harness.state().front_tab(), Some(Tab::Chat)));
         harness.get_by_label("Chat").click_secondary();
         harness.run_steps(2);
-        harness.get_by_label("Close others").click();
+        harness.get_by_label("Close Others").click();
         harness.run_steps(2);
         let app = harness.state();
         let tabs = &app.benches[app.workspace.as_ref().unwrap()];

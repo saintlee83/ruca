@@ -577,12 +577,12 @@ impl Desktop {
             }
             response.context_menu(|ui| {
                 if tabs.beside() == Some(i) {
-                    if ui.button("Stop showing beside").clicked() {
+                    if ui.button("Stop Showing Beside").clicked() {
                         beside = Some(None);
                         ui.close();
                     }
                 } else if ui
-                    .add_enabled(count > 1, egui::Button::new("Show beside"))
+                    .add_enabled(count > 1, egui::Button::new("Show Beside"))
                     .clicked()
                 {
                     beside = Some(Some(i));
@@ -590,21 +590,21 @@ impl Desktop {
                 }
                 // `tab.moveLeft` and `tab.moveRight`: what dragging does, one place at a time.
                 if ui
-                    .add_enabled(i > 0, egui::Button::new("Move left"))
+                    .add_enabled(i > 0, egui::Button::new("Move Left"))
                     .clicked()
                 {
                     moved = Some((i, i - 1));
                     ui.close();
                 }
                 if ui
-                    .add_enabled(i + 1 < count, egui::Button::new("Move right"))
+                    .add_enabled(i + 1 < count, egui::Button::new("Move Right"))
                     .clicked()
                 {
                     moved = Some((i, i + 1));
                     ui.close();
                 }
                 // `tab.rename`: a terminal tab goes by its first pane.
-                if matches!(tab, Tab::Terminal(_)) && ui.button("Rename…").clicked() {
+                if matches!(tab, Tab::Terminal(_)) && ui.button("Change Title").clicked() {
                     rename = Some(i);
                     ui.close();
                 }
@@ -614,14 +614,14 @@ impl Desktop {
                     ui.close();
                 }
                 if ui
-                    .add_enabled(count > 1, egui::Button::new("Close others"))
+                    .add_enabled(count > 1, egui::Button::new("Close Others"))
                     .clicked()
                 {
                     spare = Some(Box::new(move |other| other == i));
                     ui.close();
                 }
                 if ui
-                    .add_enabled(i + 1 < count, egui::Button::new("Close to the right"))
+                    .add_enabled(i + 1 < count, egui::Button::new("Close to the Right"))
                     .clicked()
                 {
                     spare = Some(Box::new(move |other| other <= i));
