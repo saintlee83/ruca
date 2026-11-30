@@ -33,6 +33,7 @@ trash = "5"
 ignore = "0.4"
 notify = "8.2.0"
 egui_commonmark = { version = "0.21", default-features = false, features = ["pulldown_cmark"] }
+emojis = "0.9"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

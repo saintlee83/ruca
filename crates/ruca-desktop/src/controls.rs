@@ -146,6 +146,82 @@ pub fn icon_button_tip(ui: &mut Ui, icon: Icon, label: &str, tooltip: &str) -> R
 }
 
 /// The denser variant for rows that already carry text.
+/// The text with each known `:shortcode:` turned into its emoji, as Orca's name fields do;
+/// `None` when there was none.
+pub fn shortcodes(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = text;
+    let mut changed = false;
+    while let Some(start) = rest.find(':') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find(':') else {
+            break;
+        };
+        let code = &after[..end];
+        let plausible = !code.is_empty()
+            && code
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_+-".contains(c));
+        if let Some(emoji) = plausible.then(|| emojis::get_by_shortcode(code)).flatten() {
+            out.push_str(&rest[..start]);
+            out.push_str(emoji.as_str());
+            rest = &after[end + 1..];
+            changed = true;
+        } else {
+            // Not a code: keep the colon and look again from the next one.
+            out.push_str(&rest[..=start]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    changed.then_some(out)
+}
+
+/// Orca's Add emoji button: a searchable grid whose pick is added to `text`.
+pub fn emoji_picker(ui: &mut Ui, text: &mut String) {
+    let button = small_icon_button_tip(ui, Icon::Smile, "Add emoji", "Add emoji (or type :)");
+    egui::Popup::menu(&button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            let id = button.id.with("search");
+            let mut search: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+            ui.add(
+                egui::TextEdit::singleline(&mut search)
+                    .hint_text("Search emoji")
+                    .desired_width(260.0),
+            )
+            .request_focus();
+            let needle = search.trim().to_lowercase();
+            let found: Vec<&'static emojis::Emoji> = emojis::iter()
+                .filter(|e| {
+                    needle.is_empty()
+                        || e.name().contains(&needle)
+                        || e.shortcodes().any(|code| code.contains(&needle))
+                })
+                .take(96)
+                .collect();
+            if found.is_empty() {
+                ui.label(egui::RichText::new("No emoji found").size(12.0).weak());
+            }
+            ui.set_max_width(270.0);
+            ui.horizontal_wrapped(|ui| {
+                for emoji in found {
+                    let pick = ui
+                        .add(
+                            egui::Button::new(egui::RichText::new(emoji.as_str()).size(18.0))
+                                .frame(false),
+                        )
+                        .on_hover_text(emoji.shortcode().unwrap_or(emoji.name()));
+                    if pick.clicked() {
+                        text.push_str(emoji.as_str());
+                        ui.close();
+                    }
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(id, search));
+        });
+}
+
 /// A menu entry led by Orca's icon for it.
 pub fn menu_item(ui: &mut Ui, icon: Icon, label: &str) -> Response {
     let color = ui.visuals().widgets.inactive.fg_stroke.color;
@@ -526,4 +602,20 @@ pub fn column<R>(ui: &mut Ui, max_width: f32, add_contents: impl FnOnce(&mut Ui)
         .inner
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shortcodes;
+
+    #[test]
+    fn known_shortcodes_become_emoji_and_other_colons_stay() {
+        assert_eq!(
+            shortcodes("ship :rocket: now").as_deref(),
+            Some("ship 🚀 now")
+        );
+        assert_eq!(shortcodes(":nope: :tada:").as_deref(), Some(":nope: 🎉"));
+        assert_eq!(shortcodes("at 10:30:00"), None);
+        assert_eq!(shortcodes("half :rocket"), None);
+    }
 }

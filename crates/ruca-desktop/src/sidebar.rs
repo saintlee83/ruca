@@ -2008,6 +2008,9 @@ impl Desktop {
                     if !edit.has_focus() && !edit.lost_focus() {
                         edit.request_focus();
                     }
+                    if let Some(converted) = controls::shortcodes(text) {
+                        *text = converted;
+                    }
                     if edit.lost_focus() {
                         if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             meta_change = Some((
@@ -2785,7 +2788,16 @@ impl Desktop {
                             name,
                             workspace.branch.as_deref().unwrap_or_default(),
                         );
-                        quiet(ui, "Shown in the sidebar. The folder name stays the same.".into());
+                        ui.horizontal(|ui| {
+                            controls::emoji_picker(ui, name);
+                            quiet(
+                                ui,
+                                "Shown in the sidebar. The folder name stays the same.".into(),
+                            );
+                        });
+                        if let Some(converted) = controls::shortcodes(name) {
+                            *name = converted;
+                        }
                         if ui.memory(|memory| memory.focused().is_none()) {
                             display.request_focus();
                         }

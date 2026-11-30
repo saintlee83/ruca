@@ -94,6 +94,7 @@ icons! {
     Trash2 = "Trash2",
     FolderOpen = "FolderOpen",
     ExternalLink = "ExternalLink",
+    Smile = "Smile",
     Ellipsis = "Ellipsis",
     Skills = "Sparkles",
 }
