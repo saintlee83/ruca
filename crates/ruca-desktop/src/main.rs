@@ -3142,7 +3142,7 @@ mod tests {
         };
 
         // The dialog's field has the keyboard, and Enter confirms.
-        harness.get_by_label("New file").click();
+        harness.get_by_label("New File").click();
         harness.run_steps(2);
         harness
             .input_mut()
@@ -3161,7 +3161,7 @@ mod tests {
             .unwrap()
             .click_secondary();
         harness.run_steps(2);
-        harness.get_by_label("Rename…").click();
+        harness.get_by_label("Rename").click();
         harness.run_steps(2);
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         harness.run_steps(1);
@@ -3180,7 +3180,7 @@ mod tests {
         assert_eq!(front(&harness), Some("plan.md".into()));
 
         // A name that is taken is refused and the dialog stays with what was typed.
-        harness.get_by_label("New folder").click();
+        harness.get_by_label("New Folder").click();
         harness.run_steps(2);
         harness
             .input_mut()

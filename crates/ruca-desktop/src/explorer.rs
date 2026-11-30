@@ -93,6 +93,11 @@ impl Explorer {
         Ok(Folder { entries, truncated })
     }
 
+    /// Closes every folder but the workspace's own, as Orca's Collapse All does.
+    pub fn collapse_all(&mut self) {
+        self.folders.retain(|open, _| open.as_os_str().is_empty());
+    }
+
     /// Opens a folder in the tree, or closes it together with the folders open inside it.
     pub fn toggle(&mut self, directory: PathBuf) -> io::Result<()> {
         if directory.as_os_str().is_empty() {

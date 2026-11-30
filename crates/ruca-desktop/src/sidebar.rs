@@ -209,7 +209,7 @@ pub(crate) fn location_menu(ui: &mut Ui, path: &Path) {
             ui.close();
         }
     }
-    if ui.button("Copy path").clicked() {
+    if ui.button("Copy Path").clicked() {
         ui.ctx().copy_text(path.display().to_string());
         ui.close();
     }

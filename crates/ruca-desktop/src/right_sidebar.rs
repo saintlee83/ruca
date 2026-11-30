@@ -229,17 +229,27 @@ impl Desktop {
             .and_then(|w| w.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| ".".into());
-        let (refresh, new_folder, new_file) = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
-            controls::category(ui, &location);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                (
-                    controls::small_icon_button(ui, Icon::Refresh, "Refresh files").clicked(),
-                    controls::small_icon_button(ui, Icon::FolderPlus, "New folder").clicked(),
-                    controls::small_icon_button(ui, Icon::FilePlus, "New file").clicked(),
-                )
-            })
-            .inner
-        });
+        let (refresh, new_folder, new_file, collapse) =
+            controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
+                controls::category(ui, &location);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // Orca's header: collapse, refresh, new folder, new file.
+                    let collapse =
+                        controls::small_icon_button(ui, Icon::ChevronsDownUp, "Collapse All")
+                            .clicked();
+                    (
+                        controls::small_icon_button(ui, Icon::Refresh, "Refresh Explorer")
+                            .clicked(),
+                        controls::small_icon_button(ui, Icon::FolderPlus, "New Folder").clicked(),
+                        controls::small_icon_button(ui, Icon::FilePlus, "New File").clicked(),
+                        collapse,
+                    )
+                })
+                .inner
+            });
+        if collapse {
+            explorer.collapse_all();
+        }
         if new_file || new_folder {
             request = Some(Prompt::Create {
                 directory: PathBuf::new(),
@@ -338,7 +348,7 @@ impl Desktop {
                                 } else {
                                     row.path.parent()
                                 };
-                                for (label, folder) in [("New file…", false), ("New folder…", true)]
+                                for (label, folder) in [("New File…", false), ("New Folder…", true)]
                                 {
                                     if ui.button(label).clicked() {
                                         request = Some(Prompt::Create {
@@ -356,7 +366,7 @@ impl Desktop {
                                     duplicate = Some(row.path.clone());
                                     ui.close();
                                 }
-                                if ui.button("Rename…").clicked() {
+                                if ui.button("Rename").clicked() {
                                     request = Some(Prompt::Rename {
                                         path: row.path.clone(),
                                         name: name.to_string(),
@@ -374,13 +384,13 @@ impl Desktop {
                                     });
                                     ui.close();
                                 }
-                                if ui.button("Move to trash…").clicked() {
+                                if ui.button("Delete").clicked() {
                                     request = Some(Prompt::Trash(row.path.clone()));
                                     ui.close();
                                 }
                                 ui.separator();
                                 location_menu(ui, &workspace.join(&row.path));
-                                if ui.button("Copy relative path").clicked() {
+                                if ui.button("Copy Relative Path").clicked() {
                                     ui.ctx().copy_text(row.path.display().to_string());
                                     ui.close();
                                 }
