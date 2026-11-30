@@ -263,10 +263,10 @@ Review surfaces; only the notes store is new local backend — 작업 7개 (S 0 
 - [L] Split the All Changes diff into collapsible file sections with a tree and Viewed marks — `review.rs, diff.rs`
 - [L] Add the Conflict Review tab — `new tab in tabs.rs, review.rs`
 - [L] Move Git Graph into its own tab with filter, details, ref and commit actions — `history.rs, tabs.rs`
-- [M] Persist review notes per worktree with ranges, edit and whole-file notes — `diff.rs, review.rs`
-- [M] Show a Notes section in Source Control with copy and confirmed clear — `review.rs`
-- [M] Send notes to running terminals, chats or a new agent and mark them sent — `review.rs, workbench.rs`
-- [M] Add review notes on Markdown selections — `workbench.rs`
+- ◐ [M] Persist review notes per worktree with ranges, edit and whole-file notes — `diff.rs, review.rs` — (여러 줄 범위)
+- ✓ [M] Show a Notes section in Source Control with copy and confirmed clear — `review.rs`
+- ✓ [M] Send notes to running terminals, chats or a new agent and mark them sent — `review.rs, workbench.rs`
+- ◐ [M] Add review notes on Markdown selections — `workbench.rs` — (미리보기에서의 선택)
 
 ### 16. Chat transcript
 
