@@ -242,19 +242,19 @@ Editor surfaces that are visible by default and UI-only — 작업 11개 (S 5 ·
 
 Visible panel; all Git operations exist in ruca_workspace::index — 작업 13개 (S 2 · M 10 · L 1)
 
-- [M] Show ahead/behind, Not published, detached badge and a More actions menu — `review.rs panel`
-- [M] Add tree view with folder actions and a Filter files field — `review.rs`
-- [S] Add a Conflicts section, collapsible sections and Discard all — `review.rs`
-- [L] Open a single-file diff tab from a change row; add counts, icons and a row menu — `review.rs, diff.rs, tabs.rs`
-- [M] Multi-select changes with a bulk bar — `review.rs`
-- [M] Add the Commit split button, Cmd+Enter and failure dialogs — `review.rs`
-- [M] Pick one smart remote action with reasons, Rebase from Base and pull policy — `review.rs`
-- [M] Search local and remote branches in the branch picker with Orca's blockers — `review.rs`
-- [M] Add Uncommitted / All changes scope with Change Base Ref — `review.rs`
-- [M] Add a Commits section to the panel with filter and menu — `review.rs, history.rs`
-- [M] Show the conflict status card, kind labels and confirm Abort — `review.rs sequence`
+- ◐ [M] Show ahead/behind, Not published, detached badge and a More actions menu — `review.rs panel` — (메뉴의 Change Base Ref·Notes 항목)
+- ✓ [M] Add tree view with folder actions and a Filter files field — `review.rs`
+- ✓ [S] Add a Conflicts section, collapsible sections and Discard all — `review.rs`
+- ◐ [L] Open a single-file diff tab from a change row; add counts, icons and a row menu — `review.rs, diff.rs, tabs.rs` — (파일 하나만의 diff 탭: 행은 Changes 탭의 그 파일 위치로 엶)
+- ✓ [M] Multi-select changes with a bulk bar — `review.rs`
+- ◐ [M] Add the Commit split button, Cmd+Enter and failure dialogs — `review.rs` — (실패 상세 대화상자; 실패 알림과 Fix with AI는 있음)
+- ◐ [M] Pick one smart remote action with reasons, Rebase from Base and pull policy — `review.rs` — (pull 정책 명령 복사 버튼)
+- ✓ [M] Search local and remote branches in the branch picker with Orca's blockers — `review.rs`
+- ◐ [M] Add Uncommitted / All changes scope with Change Base Ref — `review.rs` — (Change Base Ref 대화상자)
+- ✓ [M] Add a Commits section to the panel with filter and menu — `review.rs, history.rs`
+- ✓ [M] Show the conflict status card, kind labels and confirm Abort — `review.rs sequence`
 - [M] Expand submodule rows to their own changes — `review.rs`
-- [S] Word Source Control's empty, too-many and error states with Retry — `review.rs`
+- ✓ [S] Word Source Control's empty, too-many and error states with Retry — `review.rs`
 
 ### 15. Diffs, Git graph and review notes
 
