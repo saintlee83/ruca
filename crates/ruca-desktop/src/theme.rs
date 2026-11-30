@@ -9,6 +9,9 @@ use ruca_workspace::Theme;
 
 /// `--app-header-height`: sidebar header, tab strip and right sidebar activity bar.
 pub const HEADER_HEIGHT: f32 = 36.0;
+/// The room the window buttons take at the left of the top bar, where the content runs
+/// under the title bar.
+pub const TRAFFIC_LIGHTS: f32 = if cfg!(target_os = "macos") { 72.0 } else { 0.0 };
 pub const STATUS_BAR_HEIGHT: f32 = 24.0;
 /// Sub-header under the tab strip (editor path row, changes view switch).
 pub const TOOLBAR_HEIGHT: f32 = 32.0;

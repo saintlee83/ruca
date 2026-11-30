@@ -15,6 +15,7 @@ mod history;
 mod icons;
 mod issues;
 mod job;
+mod lucide;
 use ruca_workspace::file_metadata;
 mod navigation;
 mod notify;
@@ -69,7 +70,11 @@ fn main() -> eframe::Result {
             .with_app_id("ruca")
             .with_icon(icon)
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([760.0, 480.0]),
+            .with_min_inner_size([760.0, 480.0])
+            // The top bars run under a see-through title bar, beside the window buttons.
+            .with_fullsize_content_view(cfg!(target_os = "macos"))
+            .with_titlebar_shown(!cfg!(target_os = "macos"))
+            .with_title_shown(!cfg!(target_os = "macos")),
         ..Default::default()
     };
     eframe::run_native(
@@ -319,6 +324,8 @@ struct Desktop {
     card_order: Vec<(Project, PathBuf)>,
     /// The jump palette's text while it is open.
     palette: Option<String>,
+    /// The sidebar scrolls the open workspace's card into view on its next frame.
+    scroll_to_current: bool,
     creation: Option<Creation>,
     /// A repository being cloned or created.
     provision: Option<job::Job<Project>>,
@@ -402,6 +409,7 @@ impl Desktop {
             filter: String::new(),
             card_order: vec![],
             palette: None,
+            scroll_to_current: false,
             creation: None,
             provision: None,
             error: None,
@@ -3338,7 +3346,7 @@ mod tests {
         // A second window on the same profile opens with the strip the first one left.
         harness.get_by_label("notes").click();
         harness.run_steps(3);
-        harness.get_by_label("Hide sidebar").click();
+        harness.get_by_label("Toggle right sidebar").click();
         harness.run_steps(2);
         let ctx = harness.ctx.clone();
         harness.state_mut().save_state(&ctx);

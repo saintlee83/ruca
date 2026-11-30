@@ -82,10 +82,12 @@ impl Desktop {
                     .frame(Frame::NONE)
                     .exact_height(HEADER_HEIGHT)
                     .show_inside(ui, |ui| {
+                        controls::window_drag(ui);
                         ui.spacing_mut().item_spacing.x = 2.0;
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(6.0);
-                            if controls::icon_button(ui, Icon::PanelRight, "Hide sidebar").clicked()
+                            if controls::icon_button(ui, Icon::PanelRight, "Toggle right sidebar")
+                                .clicked()
                             {
                                 self.right_sidebar_open = false;
                             }

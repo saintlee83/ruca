@@ -417,19 +417,20 @@ impl Desktop {
     }
 
     fn tab_strip(&mut self, ui: &mut Ui) {
+        controls::window_drag(ui);
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if !self.right_sidebar_open && self.workspace.is_some() {
                 ui.add_space(6.0);
-                if controls::icon_button(ui, Icon::PanelRight, "Show files and changes").clicked() {
+                if controls::icon_button(ui, Icon::PanelRight, "Toggle right sidebar").clicked() {
                     self.right_sidebar_open = true;
                 }
                 ui.add_space(6.0);
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if !self.sidebar_open {
-                    ui.add_space(8.0);
-                    if controls::icon_button(ui, Icon::PanelLeft, "Show projects").clicked() {
+                    ui.add_space(theme::TRAFFIC_LIGHTS + 8.0);
+                    if controls::icon_button(ui, Icon::PanelLeft, "Toggle sidebar").clicked() {
                         self.sidebar_open = true;
                     }
                     ui.add_space(8.0);

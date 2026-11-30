@@ -4,12 +4,14 @@ use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::navigation::Navigation;
+use crate::shortcuts::{self, Command};
 use crate::tabs::Tab;
 use crate::theme::{self, HEADER_HEIGHT, Palette};
+use crate::updates;
 use crate::{Desktop, Form};
 use eframe::egui::{
-    self, Align, Frame, Label, Layout, Margin, Rect, Response, RichText, Sense, Ui, WidgetInfo,
-    WidgetType, pos2, vec2,
+    self, Align, Align2, Color32, Frame, Label, Layout, Margin, Rect, Response, RichText, Sense,
+    Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use ruca_workspace::formatter::Formatter;
 use ruca_workspace::github::PullRequest;
@@ -142,6 +144,12 @@ fn reveal(path: &Path) {
     }
     // Waited for off the UI thread so the helper process is reaped.
     std::thread::spawn(move || drop(command.status()));
+}
+
+/// Opens a web address in the system's browser.
+fn browse(url: &str) {
+    // The same helpers open an address as open a folder.
+    reveal(Path::new(url));
 }
 
 /// The editors a location can be opened in, each by the name of its command-line launcher.
@@ -420,7 +428,7 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> Response {
 impl Desktop {
     pub(crate) fn sidebar(&mut self, ctx: &egui::Context) {
         let p = theme::palette(ctx);
-        let panel = egui::SidePanel::left("project-navigation")
+        egui::SidePanel::left("project-navigation")
             .frame(controls::surface(p.worktree_sidebar))
             .default_width(self.saved.sidebar_width.unwrap_or(280.0))
             .width_range(220.0..=500.0)
@@ -437,53 +445,193 @@ impl Desktop {
                     .frame(Frame::NONE)
                     .show_inside(ui, |ui| self.sidebar_body(ui));
             });
-        // A folder dropped on the sidebar becomes a project. The pointer stands still
-        // during a drop from another app, so the last known place decides.
-        let here = ctx
-            .pointer_latest_pos()
-            .is_some_and(|pos| panel.response.rect.contains(pos));
-        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        for folder in dropped.iter().filter_map(|file| file.path.as_deref()) {
-            if here && folder.is_dir() {
-                self.add_project(folder);
-            }
+    }
+
+    /// Shows `tab` in front in the open workspace.
+    pub(crate) fn show_tab(&mut self, tab: Tab) {
+        if let Some(workspace) = &self.workspace {
+            self.benches
+                .entry(workspace.clone())
+                .or_default()
+                .reveal(tab);
         }
     }
 
     fn sidebar_header(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(6.0);
-            if controls::icon_button(ui, Icon::PanelLeft, "Hide projects").clicked() {
+        controls::window_drag(ui);
+        ui.horizontal_centered(|ui| {
+            ui.add_space(theme::TRAFFIC_LIGHTS + 14.0);
+            ui.add(
+                Label::new(
+                    RichText::new("Ruca")
+                        .size(13.0)
+                        .color(p.foreground)
+                        .strong(),
+                )
+                .selectable(false),
+            );
+            ui.add_space(2.0);
+            if controls::icon_button(ui, Icon::PanelLeft, "Toggle sidebar").clicked() {
                 self.sidebar_open = false;
             }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add_space(14.0);
-                ui.add(
-                    Label::new(RichText::new("Ruca").size(12.5).color(p.foreground))
-                        .selectable(false),
-                );
-            });
         });
     }
 
+    /// Search, then the pages the sidebar leads to.
+    fn sidebar_nav(&mut self, ui: &mut Ui) {
+        let p = theme::palette(ui.ctx());
+        let dim = theme::mix(p.foreground, 0.6, p.worktree_sidebar);
+        Frame::new()
+            .inner_margin(Margin {
+                left: 8,
+                right: 8,
+                top: 8,
+                bottom: 4,
+            })
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let (rect, search) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+                search.widget_info(|| {
+                    WidgetInfo::labeled(
+                        WidgetType::Button,
+                        true,
+                        "Search worktrees and browser tabs",
+                    )
+                });
+                let hot = search.hovered() || search.has_focus();
+                let shade = if hot { 0.08 } else { 0.05 };
+                ui.painter().rect_filled(
+                    rect,
+                    theme::RADIUS,
+                    theme::mix(p.foreground, shade, p.worktree_sidebar),
+                );
+                self.nav_row_content(ui, rect, Icon::Search, "Search", dim);
+                if hot
+                    && let Some((_, keys)) = shortcuts::listed(&self.settings.shortcuts)
+                        .into_iter()
+                        .find(|(command, _)| *command == Command::JumpPalette)
+                {
+                    let keys = ui.ctx().format_shortcut(&keys);
+                    ui.painter().text(
+                        pos2(rect.right() - 8.0, rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        keys,
+                        theme::sans(10.0),
+                        theme::mix(p.foreground, 0.55, p.worktree_sidebar),
+                    );
+                }
+                if search.clicked() {
+                    self.palette = Some(String::new());
+                }
+
+                let fill = RowFill {
+                    hover: theme::mix(p.foreground, 0.08, p.worktree_sidebar),
+                    current: p.worktree_sidebar_accent,
+                };
+                let tasks_open = matches!(self.front_tab(), Some(Tab::Issues));
+                let (rect, tasks) = controls::row(ui, 30.0, tasks_open, true, fill, "Tasks");
+                let color = if tasks_open { p.foreground } else { dim };
+                self.nav_row_content(ui, rect, Icon::List, "Tasks", color);
+                icons::paint(
+                    ui.painter(),
+                    Rect::from_center_size(
+                        pos2(rect.right() - 16.0, rect.center().y),
+                        vec2(14.0, 14.0),
+                    ),
+                    Icon::Github,
+                    theme::mix(p.foreground, 0.45, p.worktree_sidebar),
+                );
+                if tasks.clicked() {
+                    self.show_tab(Tab::Issues);
+                }
+            });
+    }
+
+    fn nav_row_content(&self, ui: &Ui, rect: Rect, icon: Icon, label: &str, color: Color32) {
+        let middle = rect.center().y;
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(pos2(rect.left() + 16.0, middle), vec2(16.0, 16.0)),
+            icon,
+            color,
+        );
+        controls::text(
+            ui,
+            pos2(rect.left() + 32.0, middle),
+            rect.width() - 40.0,
+            label,
+            theme::sans(13.0),
+            color,
+        );
+    }
+
     fn sidebar_toolbar(&mut self, ui: &mut Ui) {
+        let p = theme::palette(ui.ctx());
+        let top = ui.max_rect().top();
+        ui.painter()
+            .hline(ui.max_rect().x_range(), top, p.hairline());
         ui.horizontal_centered(|ui| {
             ui.add_space(8.0);
-            if controls::icon_button(ui, Icon::Settings, "Settings").clicked()
-                && let Some(workspace) = &self.workspace
-            {
-                self.benches
-                    .entry(workspace.clone())
-                    .or_default()
-                    .reveal(Tab::Settings);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if controls::small_icon_button(ui, Icon::Settings, "Settings").clicked() {
+                self.show_tab(Tab::Settings);
             }
+            let help = controls::small_icon_button(ui, Icon::Help, "Help");
+            egui::Popup::menu(&help).show(|ui| {
+                if ui.button("Keyboard Shortcuts").clicked() {
+                    self.show_tab(Tab::Settings);
+                }
+                if ui.button("GitHub").clicked() {
+                    browse("https://github.com/saintlee83/ruca");
+                }
+                if updates::Updates::configured() && ui.button("Check for Updates").clicked() {
+                    self.updates.open(ui.ctx());
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(8.0);
+                let board_open = matches!(self.front_tab(), Some(Tab::Board));
+                let board_label = if board_open {
+                    "Close workspace board"
+                } else {
+                    "Workspace board"
+                };
+                if controls::small_icon_button(ui, Icon::Kanban, board_label).clicked() {
+                    if board_open {
+                        if let Some(bench) = self
+                            .workspace
+                            .as_ref()
+                            .and_then(|w| self.benches.get_mut(w))
+                        {
+                            bench.close(bench.front);
+                        }
+                    } else {
+                        self.show_tab(Tab::Board);
+                    }
+                }
+                let current = self.workspace.is_some();
+                let scroll = ui
+                    .add_enabled_ui(current, |ui| {
+                        controls::small_icon_button(
+                            ui,
+                            Icon::Crosshair,
+                            "Scroll to current workspace",
+                        )
+                    })
+                    .inner;
+                if scroll.clicked() {
+                    self.scroll_to_current = true;
+                }
+            });
         });
     }
 
     fn sidebar_body(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
-        // A folder dropped on the sidebar is added as a project.
+        // A folder dropped on the sidebar is added as a project, through the guard that asks
+        // about unsaved files first.
         let over = ui
             .ctx()
             .pointer_latest_pos()
@@ -500,45 +648,11 @@ impl Desktop {
             self.next = Some(Navigation::AddProject(folder));
         }
         let fill = RowFill {
-            hover: p.hover(p.worktree_sidebar),
+            hover: theme::mix(p.foreground, 0.08, p.worktree_sidebar),
             current: p.worktree_sidebar_accent,
         };
         ui.spacing_mut().item_spacing.y = 0.0;
-
-        Frame::new()
-            .inner_margin(Margin {
-                left: 8,
-                right: 8,
-                top: 8,
-                bottom: 4,
-            })
-            .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.filter)
-                        .hint_text("Filter workspaces")
-                        .desired_width(f32::INFINITY),
-                );
-                ui.add_space(4.0);
-                let (rect, response) = controls::row(ui, 30.0, false, true, fill, "Remote runtime");
-                let middle = rect.center().y;
-                icons::paint(
-                    ui.painter(),
-                    Rect::from_center_size(pos2(rect.left() + 16.0, middle), vec2(16.0, 16.0)),
-                    Icon::Server,
-                    p.muted_foreground,
-                );
-                controls::text(
-                    ui,
-                    pos2(rect.left() + 32.0, middle),
-                    rect.width() - 40.0,
-                    "Remote runtime",
-                    theme::sans(13.0),
-                    p.foreground,
-                );
-                if response.clicked() {
-                    self.remote.open(&self.store);
-                }
-            });
+        self.sidebar_nav(ui);
 
         ui.add_space(8.0);
         let can_branch = self.is_git() && self.creation.is_none();
@@ -547,28 +661,69 @@ impl Desktop {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let new_worktree = ui
                     .add_enabled_ui(can_branch, |ui| {
-                        controls::icon_button(ui, Icon::Plus, "New worktree")
+                        controls::small_icon_button(ui, Icon::Plus, "New workspace")
                     })
                     .inner;
                 if new_worktree.clicked() {
                     self.open_worktree_form();
                 }
-                if controls::icon_button(ui, Icon::FolderPlus, "Add project").clicked() {
-                    self.open_project_form();
-                }
-                if controls::icon_button(ui, Icon::Refresh, "Refresh projects").clicked() {
-                    self.next = Some(Navigation::Refresh);
-                }
-                let sort = controls::icon_button(ui, Icon::Sort, "Sort workspaces");
-                egui::Popup::menu(&sort).show(|ui| {
-                    let by_name = &mut self.settings.sort_by_name;
-                    if ui.selectable_label(!*by_name, "Listed order").clicked() {
-                        *by_name = false;
+                let add = controls::small_icon_button(ui, Icon::FolderPlus, "Add project");
+                egui::Popup::menu(&add).show(|ui| {
+                    if ui.button("Open folder, clone or create…").clicked() {
+                        self.open_project_form();
                     }
-                    if ui.selectable_label(*by_name, "By name").clicked() {
-                        *by_name = true;
+                    if ui.button("Remote runtime…").clicked() {
+                        self.remote.open(&self.store);
+                    }
+                    ui.separator();
+                    if ui.button("Refresh projects").clicked() {
+                        self.next = Some(Navigation::Refresh);
                     }
                 });
+                let filtering = !self.filter.trim().is_empty() || self.settings.sort_by_name;
+                let options = controls::small_icon_button(ui, Icon::Sliders, "Workspace options");
+                if filtering {
+                    ui.painter().circle_filled(
+                        options.rect.right_top() + vec2(-3.0, 3.0),
+                        2.5,
+                        p.primary,
+                    );
+                }
+                egui::Popup::menu(&options)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        ui.set_min_width(220.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.filter)
+                                .hint_text("Filter workspaces")
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.separator();
+                        ui.label(
+                            RichText::new("Sort by")
+                                .size(11.0)
+                                .color(p.muted_foreground),
+                        );
+                        let by_name = &mut self.settings.sort_by_name;
+                        if ui.selectable_label(*by_name, "Name").clicked() {
+                            *by_name = true;
+                        }
+                        if ui.selectable_label(!*by_name, "Manual").clicked() {
+                            *by_name = false;
+                        }
+                        if filtering {
+                            ui.separator();
+                            if ui.button("Reset filters").clicked() {
+                                self.filter.clear();
+                                self.settings.sort_by_name = false;
+                            }
+                        }
+                    });
+                if controls::small_icon_button(ui, Icon::ChevronsDownUp, "Collapse all projects")
+                    .clicked()
+                {
+                    self.collapse_projects();
+                }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space(8.0);
                     ui.add(
@@ -696,6 +851,7 @@ impl Desktop {
     }
 
     fn project_list(&mut self, ui: &mut Ui, p: &Palette, fill: RowFill) {
+        let scroll_to_current = std::mem::take(&mut self.scroll_to_current);
         self.load_listings(ui.ctx());
         if self.projects.is_empty() {
             controls::empty_state(ui, "No projects yet.");
@@ -810,7 +966,11 @@ impl Desktop {
                     true => format!("Draft #{}", pull.number),
                     false => format!("#{}", pull.number),
                 });
-                let card = worktree_card(ui, p, &card).on_hover_ui(|ui| {
+                let card = worktree_card(ui, p, &card);
+                if selected && scroll_to_current {
+                    card.scroll_to_me(Some(Align::Center));
+                }
+                let card = card.on_hover_ui(|ui| {
                     ui.label(w.path.display().to_string());
                     if let Some(pull) = pull {
                         ui.label(format!("#{} {}", pull.number, pull.title));
