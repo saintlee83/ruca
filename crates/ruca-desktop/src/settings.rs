@@ -129,7 +129,7 @@ impl Pane {
             Self::QuickCommands => "command run",
             Self::Appearance => "theme pack dark light color",
             Self::Input => "editor autosave save wrap lines",
-            Self::Notifications => "notify background quiet",
+            Self::Notifications => "notify background quiet agent task complete bell test",
             Self::Shortcuts => "keyboard keys bindings",
             Self::Stats => "activity usage agents started time",
             Self::Advanced => "diagnostics doctor git token disk",
@@ -418,10 +418,22 @@ impl Desktop {
                 ui.checkbox(&mut self.settings.word_wrap, "Wrap long lines");
             }
             Pane::Notifications => {
-                ui.checkbox(
-                    &mut self.settings.notifications,
-                    "Notify when a terminal goes quiet while the window is in the background",
+                ui.checkbox(&mut self.settings.notifications, "Enable notifications");
+                ui.label(
+                    RichText::new("Shown while the window is in the background.")
+                        .size(12.5)
+                        .weak(),
                 );
+                ui.add_enabled_ui(self.settings.notifications, |ui| {
+                    ui.checkbox(&mut self.settings.notify_complete, "Agent task complete")
+                        .on_hover_text("A terminal that was at work goes quiet.");
+                    ui.checkbox(&mut self.settings.notify_bell, "Terminal bell")
+                        .on_hover_text("A program rings the terminal bell.");
+                });
+                ui.add_space(8.0);
+                if ui.button("Send test notification").clicked() {
+                    crate::notify::send("Ruca", "Notifications are on.");
+                }
             }
             Pane::Shortcuts => {
                 ui.label(

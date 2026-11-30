@@ -74,6 +74,10 @@ pub struct Settings {
     pub appearance: String,
     /// The rows a new terminal pane keeps above its screen, 1,000 to 50,000 as in Orca.
     pub scrollback_rows: usize,
+    /// Orca's Agent task complete: a terminal that goes quiet in the background notifies.
+    pub notify_complete: bool,
+    /// Orca's Terminal bell: a bell rung in the background notifies.
+    pub notify_bell: bool,
 }
 
 impl Default for Settings {
@@ -97,6 +101,8 @@ impl Default for Settings {
             keep_awake: "off".to_owned(),
             appearance: "system".to_owned(),
             scrollback_rows: 5_000,
+            notify_complete: true,
+            notify_bell: true,
         }
     }
 }

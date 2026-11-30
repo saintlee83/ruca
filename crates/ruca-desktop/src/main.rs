@@ -903,9 +903,18 @@ impl Desktop {
             for tab in &mut tabs.list {
                 let Tab::Terminal(split) = tab else { continue };
                 for terminal in split.leaves_mut() {
-                    if terminal.poll() && !muted {
-                        let place = path.file_name().unwrap_or(path.as_os_str());
-                        quiet.push((terminal.label().to_owned(), place.to_owned()));
+                    let place = path.file_name().unwrap_or(path.as_os_str());
+                    if terminal.poll() && !muted && self.settings.notify_complete {
+                        quiet.push((
+                            format!("{} is waiting for you.", terminal.label()),
+                            place.to_owned(),
+                        ));
+                    }
+                    if terminal.rang() && !muted && self.settings.notify_bell {
+                        quiet.push((
+                            format!("{} rang the bell.", terminal.label()),
+                            place.to_owned(),
+                        ));
                     }
                     live |= !terminal.ended;
                 }
@@ -922,7 +931,7 @@ impl Desktop {
             ));
             for (pane, place) in quiet.iter().filter(|_| self.settings.notifications) {
                 let place = place.to_string_lossy();
-                notify::send("Ruca", &format!("{pane} in {place} is waiting for you."));
+                notify::send(&format!("Ruca · {place}"), pane);
             }
         }
     }

@@ -26,13 +26,18 @@ pub(super) struct Attachment {
     input_at: Option<Instant>,
 }
 
-/// The title the program last gave its window, as agents name their conversation.
+/// The title the program last gave its window, as agents name their conversation, and the
+/// bells it rang since they were last counted.
 #[derive(Default)]
-struct Titles(String);
+struct Titles(String, u32);
 
 impl Callbacks for Titles {
     fn set_window_title(&mut self, _: &mut Screen, title: &[u8]) {
         self.0 = String::from_utf8_lossy(title).trim().to_owned();
+    }
+
+    fn audible_bell(&mut self, _: &mut Screen) {
+        self.1 = self.1.saturating_add(1);
     }
 }
 
@@ -40,6 +45,11 @@ impl Attachment {
     /// The title the program gave its window, empty when it gave none.
     pub fn window_title(&self) -> &str {
         &self.parser.callbacks().0
+    }
+
+    /// Whether the program rang the bell since the last ask.
+    pub fn take_bell(&mut self) -> bool {
+        std::mem::take(&mut self.parser.callbacks_mut().1) > 0
     }
 
     pub(super) fn new(session: Session) -> io::Result<Self> {

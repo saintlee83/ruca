@@ -175,6 +175,11 @@ impl Terminal {
         news
     }
 
+    /// Whether the pane's program rang the terminal bell since the last ask.
+    pub fn rang(&mut self) -> bool {
+        self.session.take_bell()
+    }
+
     /// The text of the selection, when there is one.
     pub fn selected_text(&self) -> Option<String> {
         let (a, b) = self.selection?;
