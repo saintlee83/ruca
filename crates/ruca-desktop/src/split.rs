@@ -490,26 +490,41 @@ fn find_bar(ui: &mut Ui, terminal: &mut Terminal) {
         ui.spacing_mut().item_spacing.x = 4.0;
         let field = ui.add(
             egui::TextEdit::singleline(terminal.find.get_or_insert_default())
-                .hint_text("Find in terminal")
-                .desired_width(220.0),
+                .hint_text("Search...")
+                .desired_width(200.0),
         );
         // The bar opens with the keyboard in it; Enter steps to older output, as a shell's
-        // history search does, and Escape gives the keyboard back to the terminal.
+        // history search does, Shift+Enter back to newer, and Escape gives the keyboard back.
         if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            step = Some(true);
+            step = Some(!ui.input(|i| i.modifiers.shift));
             field.request_focus();
         } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             close = true;
         } else if !field.has_focus() && ui.memory(|m| m.focused().is_none()) {
             field.request_focus();
         }
-        if controls::small_icon_button(ui, Icon::ArrowUp, "Older match").clicked() {
+        // Orca's choices and count.
+        ui.toggle_value(&mut terminal.find_case, "Aa")
+            .on_hover_text("Case sensitive");
+        ui.toggle_value(&mut terminal.find_regex, ".*")
+            .on_hover_text("Regex");
+        let (at, total) = terminal.find_count();
+        let count = match (at, total) {
+            (_, 0) if terminal.find.as_deref().is_some_and(|t| !t.is_empty()) => {
+                "No results".to_owned()
+            }
+            (_, 0) => String::new(),
+            (Some(at), total) => format!("{at}/{total}"),
+            (None, total) => format!("{total}"),
+        };
+        ui.label(egui::RichText::new(count).size(11.5).weak());
+        if controls::small_icon_button(ui, Icon::ArrowUp, "Previous match").clicked() {
             step = Some(true);
         }
-        if controls::small_icon_button(ui, Icon::ChevronDown, "Newer match").clicked() {
+        if controls::small_icon_button(ui, Icon::ChevronDown, "Next match").clicked() {
             step = Some(false);
         }
-        if controls::small_icon_button(ui, Icon::Close, "Close find").clicked() {
+        if controls::small_icon_button(ui, Icon::Close, "Close").clicked() {
             close = true;
         }
     });

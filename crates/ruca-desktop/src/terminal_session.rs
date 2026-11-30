@@ -128,6 +128,19 @@ impl Attachment {
     pub(super) fn with_screen<T>(&self, f: impl FnOnce(&Screen) -> T) -> T {
         f(self.parser.screen())
     }
+    /// Every line kept, the oldest first: the scrollback, then the screen.
+    pub(super) fn lines(&mut self) -> Vec<String> {
+        all_lines(self.parser.screen_mut())
+    }
+
+    /// Scrolls so that `line` of [`Self::lines`] is in view, at the top when it can be.
+    pub(super) fn show_line(&mut self, line: usize) {
+        let s = self.parser.screen_mut();
+        s.set_scrollback(usize::MAX);
+        let oldest = s.scrollback();
+        s.set_scrollback(oldest.saturating_sub(line));
+    }
+
     pub(super) fn scroll(&mut self, lines: isize) {
         let s = self.parser.screen_mut();
         s.set_scrollback(s.scrollback().saturating_add_signed(lines));
@@ -236,5 +249,52 @@ impl History {
         }
         ui.ctx().request_repaint_after(Duration::from_secs(2));
         Ok(attach)
+    }
+}
+
+/// Every line a screen keeps, the oldest first, read a screen at a time by scrolling; the
+/// screen is scrolled back to where it was.
+fn all_lines(s: &mut Screen) -> Vec<String> {
+    let kept = s.scrollback();
+    s.set_scrollback(usize::MAX);
+    let oldest = s.scrollback();
+    let (rows, cols) = s.size();
+    let rows = usize::from(rows.get());
+    let mut lines = vec![String::new(); oldest + rows];
+    let mut offset = oldest;
+    loop {
+        s.set_scrollback(offset);
+        for (row, text) in s.rows(0, cols.get()).enumerate() {
+            lines[oldest - offset + row] = text;
+        }
+        if offset == 0 {
+            break;
+        }
+        offset = offset.saturating_sub(rows);
+    }
+    s.set_scrollback(kept);
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kept_line_is_read_in_order_and_the_view_stays() {
+        let size = |n: u16| std::num::NonZeroU16::new(n).unwrap();
+        let mut parser = Parser::new(size(3), size(10), 100);
+        let output: String = (1..=8).map(|n| format!("line {n}\r\n")).collect();
+        parser.process(output.as_bytes());
+        parser.screen_mut().set_scrollback(2);
+        let lines = all_lines(parser.screen_mut());
+        let kept: Vec<&str> = lines.iter().map(|l| l.trim_end()).collect();
+        assert_eq!(
+            kept[..8],
+            [
+                "line 1", "line 2", "line 3", "line 4", "line 5", "line 6", "line 7", "line 8"
+            ]
+        );
+        assert_eq!(parser.screen().scrollback(), 2);
     }
 }

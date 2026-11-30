@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 const WORKING: Duration = Duration::from_millis(2500);
 
 type CellPos = (u16, u16);
+/// A search's text, its Case sensitive and Regex choices and the output it read, with the
+/// lines that matched.
+type Found = (String, bool, bool, Option<Instant>, Vec<usize>);
 pub struct Terminal {
     session: Attachment,
     /// The program the session was started with.
@@ -44,6 +47,13 @@ pub struct Terminal {
     error: Option<String>,
     /// What the error's row asked for: true runs the command again, false closes the pane.
     pub retry: Option<bool>,
+    /// Orca's search choices: Case sensitive and Regex.
+    pub find_case: bool,
+    pub find_regex: bool,
+    /// The lines that match, for the text, choices and output they were found in.
+    found: Option<Found>,
+    /// The match the search is on, by its place among them.
+    find_at: Option<usize>,
 }
 
 impl Terminal {
@@ -82,6 +92,10 @@ impl Terminal {
             preedit: String::new(),
             error: None,
             retry: None,
+            find_case: false,
+            find_regex: false,
+            found: None,
+            find_at: None,
         })
     }
     pub(super) fn stop(&self) -> io::Result<()> {
@@ -92,26 +106,75 @@ impl Terminal {
         self.focus = true;
     }
 
-    /// Scrolls toward older output, or back toward newer, until the line that comes into
-    /// view holds the find text.
-    pub fn find_step(&mut self, older: bool) {
-        let Some(text) = self.find.as_deref().filter(|text| !text.is_empty()) else {
-            return;
-        };
-        let text = text.to_ascii_lowercase();
-        loop {
-            let before = self.session.with_screen(Screen::scrollback);
-            self.session.scroll(if older { 1 } else { -1 });
-            let (now, line) = self.session.with_screen(|s| {
-                let (rows, cols) = s.size();
-                let row = if older { 0 } else { rows.get() - 1 };
-                (s.scrollback(), s.contents_between(row, 0, row, cols.get()))
-            });
-            // The scrollback does not move past either end.
-            if now == before || line.to_ascii_lowercase().contains(&text) {
-                break;
+    /// The lines that hold the find text, by the case and regex choices, found again only when
+    /// the text, a choice or the output changes. A pattern that does not read finds nothing.
+    fn matches(&mut self) -> &[usize] {
+        let text = self.find.clone().unwrap_or_default();
+        let key = (
+            text.clone(),
+            self.find_case,
+            self.find_regex,
+            self.session.output_at,
+        );
+        let fresh = self
+            .found
+            .as_ref()
+            .is_some_and(|(t, c, r, at, _)| (t, c, r, at) == (&key.0, &key.1, &key.2, &key.3));
+        if !fresh {
+            let pattern = if self.find_regex {
+                text.clone()
+            } else {
+                regex::escape(&text)
+            };
+            let found = regex::RegexBuilder::new(&pattern)
+                .case_insensitive(!self.find_case)
+                .build()
+                .ok()
+                .filter(|_| !text.is_empty())
+                .map(|re| {
+                    let lines = self.session.lines();
+                    let hits = lines
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, line)| re.is_match(line));
+                    hits.map(|(at, _)| at).collect()
+                })
+                .unwrap_or_default();
+            // New text or choices start over from the newest match.
+            if self
+                .found
+                .as_ref()
+                .is_none_or(|(t, c, r, ..)| (t, c, r) != (&key.0, &key.1, &key.2))
+            {
+                self.find_at = None;
             }
+            self.found = Some((key.0, key.1, key.2, key.3, found));
         }
+        self.found.as_ref().map_or(&[], |(.., hits)| hits)
+    }
+
+    /// Orca's count: the match the search is on, from one, and how many there are.
+    pub fn find_count(&mut self) -> (Option<usize>, usize) {
+        let total = self.matches().len();
+        (self.find_at.map(|at| at + 1), total)
+    }
+
+    /// Moves to the older or the newer match, wrapping at the ends, and scrolls it into view.
+    pub fn find_step(&mut self, older: bool) {
+        let hits = self.matches().to_vec();
+        let count = hits.len();
+        if count == 0 {
+            self.find_at = None;
+            return;
+        }
+        let next = match self.find_at {
+            None if older => count - 1,
+            None => 0,
+            Some(at) if older => (at + count - 1) % count,
+            Some(at) => (at + 1) % count,
+        };
+        self.find_at = Some(next);
+        self.session.show_line(hits[next]);
     }
 
     /// What the pane is called: the name it was given, or else its program.
