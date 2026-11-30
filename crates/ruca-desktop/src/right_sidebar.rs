@@ -391,7 +391,11 @@ impl Desktop {
                                 ui.separator();
                                 location_menu(ui, &workspace.join(&row.path));
                                 if ui.button("Copy Relative Path").clicked() {
-                                    ui.ctx().copy_text(row.path.display().to_string());
+                                    crate::toast::copy(
+                                        ui.ctx(),
+                                        row.path.display().to_string(),
+                                        "relative path",
+                                    );
                                     ui.close();
                                 }
                             });

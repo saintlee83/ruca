@@ -210,7 +210,7 @@ pub(crate) fn location_menu(ui: &mut Ui, path: &Path) {
         }
     }
     if ui.button("Copy Path").clicked() {
-        ui.ctx().copy_text(path.display().to_string());
+        crate::toast::copy(ui.ctx(), path.display().to_string(), "path");
         ui.close();
     }
 }
@@ -1627,11 +1627,11 @@ impl Desktop {
                     }
                     ui.menu_button("Copy", |ui| {
                         if ui.button("Path").clicked() {
-                            ui.ctx().copy_text(w.path.display().to_string());
+                            crate::toast::copy(ui.ctx(), w.path.display().to_string(), "path");
                             ui.close();
                         }
                         if ui.button("Worktree Name").clicked() {
-                            ui.ctx().copy_text(card_title(w, meta).to_owned());
+                            crate::toast::copy(ui.ctx(), card_title(w, meta), "worktree name");
                             ui.close();
                         }
                     });

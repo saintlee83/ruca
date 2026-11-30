@@ -38,6 +38,7 @@ mod tabs;
 mod terminal;
 mod terminal_session;
 mod theme;
+mod toast;
 mod updates;
 mod watch;
 mod workbench;
@@ -1472,6 +1473,9 @@ impl Desktop {
         }
         self.workbench(ctx);
         self.history_dialog(ctx);
+        // A dialog that is open says its own error in place.
+        let quiet = self.form.is_some() || self.prompt.is_some();
+        toast::show(ctx, &mut self.error, quiet);
         self.remote.show(ctx);
         self.updates.show(ctx);
         self.dialog(ctx);

@@ -423,7 +423,6 @@ impl Desktop {
                     .exact_height(HEADER_HEIGHT)
                     .show(ctx, |ui| self.page_header(ui));
             }
-            self.error_bar(ctx);
             egui::CentralPanel::default()
                 .frame(controls::surface(p.background))
                 .show(ctx, |ui| match (self.page, self.workspace.clone()) {
@@ -438,7 +437,6 @@ impl Desktop {
             .frame(controls::surface(p.card))
             .exact_height(HEADER_HEIGHT)
             .show(ctx, |ui| self.tab_strip(ui));
-        self.error_bar(ctx);
         let fill = match self.front_tab() {
             Some(Tab::File(_) | Tab::Changes) => p.editor_surface,
             _ => p.background,
@@ -521,31 +519,6 @@ impl Desktop {
                 }
             });
         });
-    }
-
-    /// The error of the last action, across the bottom of the column until dismissed.
-    fn error_bar(&mut self, ctx: &egui::Context) {
-        let p = theme::palette(ctx);
-        if self.form.is_none()
-            && let Some(error) = self.error.clone()
-        {
-            egui::TopBottomPanel::bottom("error")
-                .frame(
-                    Frame::new()
-                        .fill(theme::mix(p.destructive, 0.1, p.card))
-                        .inner_margin(Margin::symmetric(12, 6)),
-                )
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        if controls::small_icon_button(ui, Icon::Close, "Dismiss").clicked() {
-                            self.error = None;
-                        }
-                        ui.add(
-                            Label::new(RichText::new(error).size(13.0).color(p.destructive)).wrap(),
-                        );
-                    });
-                });
-        }
     }
 
     fn tab_strip(&mut self, ui: &mut Ui) {

@@ -120,7 +120,7 @@ impl Desktop {
                             );
                             response.context_menu(|ui| {
                                 if ui.button("Copy address").clicked() {
-                                    ui.ctx().copy_text(url.clone());
+                                    crate::toast::copy(ui.ctx(), url.clone(), "address");
                                     ui.close();
                                 }
                             });
