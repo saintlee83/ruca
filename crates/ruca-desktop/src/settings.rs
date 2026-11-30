@@ -127,7 +127,7 @@ impl Pane {
                 "font size cursor shape bar block underline copy on select scrollback rows buffer"
             }
             Self::QuickCommands => "command run",
-            Self::Appearance => "theme pack dark light color",
+            Self::Appearance => "theme pack dark light color app rail",
             Self::Input => "editor autosave save wrap lines preview tabs",
             Self::Notifications => "notify background quiet agent task complete bell test",
             Self::Shortcuts => "keyboard keys bindings",
@@ -718,6 +718,10 @@ impl Desktop {
                 }
             }
         });
+        ui.checkbox(&mut self.settings.app_rail, "App rail")
+            .on_hover_text(
+                "Icon navigation at the window's left edge for workspaces, Tasks and Automations.",
+            );
         ui.add_space(6.0);
         let selected = self.appearance.as_ref().and_then(|a| a.selected.clone());
         let themes: Vec<(String, String)> = self

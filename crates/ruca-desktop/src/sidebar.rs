@@ -803,7 +803,12 @@ impl Desktop {
         let p = theme::palette(ui.ctx());
         controls::window_drag(ui);
         ui.horizontal_centered(|ui| {
-            ui.add_space(theme::TRAFFIC_LIGHTS + 14.0);
+            let rail = if self.settings.app_rail {
+                crate::rail::WIDTH
+            } else {
+                0.0
+            };
+            ui.add_space((theme::TRAFFIC_LIGHTS - rail).max(0.0) + 14.0);
             ui.add(
                 Label::new(
                     RichText::new("Ruca")
@@ -872,6 +877,10 @@ impl Desktop {
                     hover: theme::mix(p.foreground, 0.08, p.worktree_sidebar),
                     current: p.worktree_sidebar_accent,
                 };
+                // With Orca's app rail, the pages are reached from the rail instead.
+                if self.settings.app_rail {
+                    return;
+                }
                 let tasks_open = self.page == crate::Page::Tasks;
                 let (rect, tasks) = controls::row(ui, 30.0, tasks_open, true, fill, "Tasks");
                 let color = if tasks_open { p.foreground } else { dim };
@@ -917,6 +926,20 @@ impl Desktop {
         );
     }
 
+    /// The help menu's items, in the sidebar's foot or the rail's account menu.
+    pub(crate) fn help_items(&mut self, ui: &mut Ui) {
+        if ui.button("Keyboard Shortcuts").clicked() {
+            self.settings_pane = crate::settings::Pane::Shortcuts;
+            self.page = crate::Page::Settings;
+        }
+        if ui.button("GitHub").clicked() {
+            browse("https://github.com/saintlee83/ruca");
+        }
+        if updates::Updates::configured() && ui.button("Check for Updates").clicked() {
+            self.updates.open(ui.ctx());
+        }
+    }
+
     fn sidebar_toolbar(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
         let top = ui.max_rect().top();
@@ -925,22 +948,14 @@ impl Desktop {
         ui.horizontal_centered(|ui| {
             ui.add_space(8.0);
             ui.spacing_mut().item_spacing.x = 4.0;
-            if controls::small_icon_button(ui, Icon::Settings, "Settings").clicked() {
-                self.page = crate::Page::Settings;
-            }
-            let help = controls::small_icon_button(ui, Icon::Help, "Help");
-            egui::Popup::menu(&help).show(|ui| {
-                if ui.button("Keyboard Shortcuts").clicked() {
-                    self.settings_pane = crate::settings::Pane::Shortcuts;
+            // With Orca's app rail, settings and help live in the rail's account menu.
+            if !self.settings.app_rail {
+                if controls::small_icon_button(ui, Icon::Settings, "Settings").clicked() {
                     self.page = crate::Page::Settings;
                 }
-                if ui.button("GitHub").clicked() {
-                    browse("https://github.com/saintlee83/ruca");
-                }
-                if updates::Updates::configured() && ui.button("Check for Updates").clicked() {
-                    self.updates.open(ui.ctx());
-                }
-            });
+                let help = controls::small_icon_button(ui, Icon::Help, "Help");
+                egui::Popup::menu(&help).show(|ui| self.help_items(ui));
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
                 let board_open = matches!(self.front_tab(), Some(Tab::Board));

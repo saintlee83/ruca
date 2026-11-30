@@ -85,6 +85,11 @@ pub struct Settings {
     pub folder_per_project: bool,
     /// Orca's preview tabs: browsing reuses one tab for the file looked at last.
     pub preview_tabs: bool,
+    /// Orca's app rail at the window's left edge, on for new profiles as in Orca.
+    pub app_rail: bool,
+    /// The pages the rail shows, as its Customize menu sets them.
+    pub rail_tasks: bool,
+    pub rail_automations: bool,
 }
 
 impl Default for Settings {
@@ -113,6 +118,9 @@ impl Default for Settings {
             workspace_directory: String::new(),
             folder_per_project: true,
             preview_tabs: true,
+            app_rail: true,
+            rail_tasks: true,
+            rail_automations: true,
         }
     }
 }

@@ -417,6 +417,12 @@ impl Desktop {
         self.settle_tabs();
         // A page other than the workbench fills the column without the tab strip.
         if self.page != Page::Workbench {
+            if self.page != Page::Settings {
+                egui::TopBottomPanel::top("page-header")
+                    .frame(controls::surface(p.background))
+                    .exact_height(HEADER_HEIGHT)
+                    .show(ctx, |ui| self.page_header(ui));
+            }
             self.error_bar(ctx);
             egui::CentralPanel::default()
                 .frame(controls::surface(p.background))
@@ -473,6 +479,50 @@ impl Desktop {
         }
     }
 
+    /// Orca's page header: the page's name, and Close · Esc back to the workspaces.
+    fn page_header(&mut self, ui: &mut Ui) {
+        let p = theme::palette(ui.ctx());
+        controls::window_drag(ui);
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            ui.max_rect().bottom() - 0.5,
+            p.hairline(),
+        );
+        let title = match self.page {
+            Page::Tasks => "Tasks",
+            Page::Automations => "Automations",
+            _ => "",
+        };
+        // Escape leaves the page unless a field or a menu is taking the keys.
+        let free = ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx());
+        let escape = free && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        ui.horizontal_centered(|ui| {
+            // The window buttons reach over the start of the bar when the list is hidden.
+            let list = self.sidebar_open && !self.settings.app_rail;
+            let rail = if self.settings.app_rail {
+                crate::rail::WIDTH
+            } else {
+                0.0
+            };
+            let room = if list {
+                0.0
+            } else {
+                (theme::TRAFFIC_LIGHTS - rail).max(0.0)
+            };
+            ui.add_space(room + 12.0);
+            ui.label(RichText::new(title).size(13.0).color(p.foreground).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(8.0);
+                let close = ui
+                    .add(egui::Button::new(RichText::new("Close · Esc").size(12.0)).frame(false))
+                    .on_hover_text("Back to the workspaces");
+                if close.clicked() || escape {
+                    self.page = Page::Workbench;
+                }
+            });
+        });
+    }
+
     /// The error of the last action, across the bottom of the column until dismissed.
     fn error_bar(&mut self, ctx: &egui::Context) {
         let p = theme::palette(ctx);
@@ -511,7 +561,12 @@ impl Desktop {
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if !self.sidebar_open {
-                    ui.add_space(theme::TRAFFIC_LIGHTS + 8.0);
+                    let rail = if self.settings.app_rail {
+                        crate::rail::WIDTH
+                    } else {
+                        0.0
+                    };
+                    ui.add_space((theme::TRAFFIC_LIGHTS - rail).max(0.0) + 8.0);
                     if controls::icon_button(ui, Icon::PanelLeft, "Toggle sidebar").clicked() {
                         self.sidebar_open = true;
                     }
@@ -1392,6 +1447,14 @@ impl Desktop {
         };
         let git = self.is_git();
         match command {
+            // On a rail page the list is hidden: the toggle goes back to the workspaces, open.
+            Command::ToggleSidebar
+                if self.settings.app_rail
+                    && matches!(self.page, Page::Tasks | Page::Automations) =>
+            {
+                self.page = Page::Workbench;
+                self.sidebar_open = true;
+            }
             Command::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             Command::ToggleRightSidebar => self.right_sidebar_open = !self.right_sidebar_open,
             Command::Explorer => self.toggle_activity(Activity::Explorer),

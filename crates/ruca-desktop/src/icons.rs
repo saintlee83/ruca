@@ -82,6 +82,8 @@ icons! {
     Shield = "Shield",
     FolderTree = "FolderTree",
     Coffee = "Coffee",
+    Layers = "Layers",
+    Ellipsis = "Ellipsis",
     Skills = "Sparkles",
 }
 

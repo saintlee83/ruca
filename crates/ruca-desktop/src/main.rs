@@ -23,6 +23,7 @@ mod navigation;
 mod notify;
 mod ports;
 mod pulls;
+mod rail;
 mod remote;
 mod review;
 mod right_sidebar;
@@ -1427,8 +1428,13 @@ impl Desktop {
         // Pull requests are read whether or not the sidebar shows: Checks needs them too.
         self.load_listings(ctx);
         self.dispatch_automations(ctx);
-        // Settings covers the sidebars as Orca's does; the other pages keep the left one.
-        if self.sidebar_open && self.page != Page::Settings {
+        // Settings covers the sidebars and the rail as Orca's does. With the rail, the other
+        // pages hide the workspace list; without it they keep it.
+        if self.page != Page::Settings && self.settings.app_rail {
+            self.app_rail(ctx);
+        }
+        let list_hidden = self.settings.app_rail && self.page != Page::Workbench;
+        if self.sidebar_open && self.page != Page::Settings && !list_hidden {
             self.sidebar(ctx);
         }
         if self.right_sidebar_open && self.workspace.is_some() && self.page == Page::Workbench {
@@ -1622,11 +1628,13 @@ mod tests {
             ["main", "feature", "side"]
         );
 
-        // The card is the leftmost thing that goes by the branch's name.
+        // The card is what goes by the branch's name in the sidebar's column, right of the
+        // rail: the status bar under the rail names the open branch, and the explorer on the
+        // right lists files named like branches.
         let card = |harness: &egui_kittest::Harness<'_, Desktop>, branch: &str| {
             let named = harness.get_all_by_label(branch);
-            let card = named.min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
-            card.unwrap().rect()
+            let mut column = named.filter(|n| (rail::WIDTH..400.0).contains(&n.rect().left()));
+            column.next().unwrap().rect()
         };
         let drag = |harness: &mut egui_kittest::Harness<'_, Desktop>, from, to| {
             let button = |pos, pressed| egui::Event::PointerButton {
@@ -2003,7 +2011,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tasks_page_opens_from_the_sidebar_and_a_card_leads_back() -> io::Result<()> {
+    fn the_tasks_page_opens_from_the_rail_and_closes_back_to_the_workspaces() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let repo = root.path().join("repo");
         std::fs::create_dir(&repo)?;
@@ -2028,15 +2036,20 @@ mod tests {
             &mut harness,
             "This project needs a GitHub.com origin remote",
         );
-        // A workspace card leads back to the workbench and its tabs. The status bar at the
-        // bottom names the branch too: the card is the one higher up.
-        harness
-            .get_all_by_label("main")
-            .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
-            .unwrap()
-            .click();
+        // With Orca's app rail the page hides the workspace list; Close goes back to it.
+        assert!(
+            harness
+                .query_by_label("Search worktrees and browser tabs")
+                .is_none()
+        );
+        harness.get_by_label("Close · Esc").click();
         harness.run_steps(2);
         assert_eq!(harness.state().page, Page::Workbench);
+        assert!(
+            harness
+                .query_by_label("Search worktrees and browser tabs")
+                .is_some()
+        );
         assert!(harness.query_by_label("New tab").is_some());
         Ok(())
     }
