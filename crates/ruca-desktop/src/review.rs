@@ -485,7 +485,7 @@ impl Review {
         let mut request = None;
         let busy = self.status.busy();
         let refresh = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
-            controls::category(ui, "Source control");
+            controls::category(ui, "Source Control");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
                     controls::small_icon_button(ui, Icon::Refresh, "Refresh changes").clicked()
@@ -530,7 +530,7 @@ impl Review {
                 ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
                 ui.add(
                     egui::TextEdit::multiline(&mut self.message)
-                        .hint_text("Commit message")
+                        .hint_text("Message")
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );
@@ -1200,7 +1200,7 @@ impl Review {
                             sent = Some((*id, message(notes)));
                         }
                     }
-                    if controls::ghost_button(ui, true, "Clear notes").clicked() {
+                    if controls::ghost_button(ui, true, "Clear Notes").clicked() {
                         notes.clear();
                     }
                 });
