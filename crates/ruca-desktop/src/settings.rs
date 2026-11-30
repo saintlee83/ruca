@@ -661,7 +661,11 @@ impl Desktop {
                         default = Some(if leads { "auto" } else { agent.id });
                     }
                     // What the agent is started with every time: a model, a permission mode.
-                    let mut extra = arguments.get(agent.id).cloned().unwrap_or_default();
+                    // Without a choice an agent starts in Orca's Full access; the field shows it.
+                    let mut extra = arguments
+                        .get(agent.id)
+                        .cloned()
+                        .unwrap_or_else(|| crate::full_access_arguments(agent.id).to_owned());
                     let field = egui::TextEdit::singleline(&mut extra)
                         .font(egui::TextStyle::Monospace)
                         .hint_text("arguments")
@@ -670,12 +674,9 @@ impl Desktop {
                         "Arguments {} is started with, separated by spaces",
                         agent.id
                     ));
+                    // An emptied field is a choice too: the agent starts with nothing added.
                     if field.changed() {
-                        if extra.trim().is_empty() {
-                            arguments.remove(agent.id);
-                        } else {
-                            arguments.insert(agent.id.to_owned(), extra);
-                        }
+                        arguments.insert(agent.id.to_owned(), extra);
                     }
                     ui.end_row();
                 }

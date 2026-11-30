@@ -83,7 +83,8 @@ impl Default for Chat {
             unfolded: Default::default(),
             model: None,
             images: vec![],
-            permission: None,
+            // A new conversation starts in Full access, Orca's default.
+            permission: Some("full-access".to_owned()),
         }
     }
 }
@@ -276,9 +277,9 @@ impl Chat {
         });
         if previous != self.current {
             // The next conversation's own settings are read with it; a new one starts on the
-            // defaults.
+            // defaults, Full access among them as in Orca.
             self.model = None;
-            self.permission = None;
+            self.permission = self.current.is_none().then(|| "full-access".to_owned());
             self.stalled = false;
             self.before = None;
             self.updated = None;

@@ -244,6 +244,33 @@ fn offered(installed: &[Agent], preferences: &Preferences) -> Vec<Agent> {
 
 /// The agent's command with the arguments the user set for it, and then its prompt.
 // shortcut: the arguments are split at spaces, give them quoting when one needs a space.
+/// What starts each agent in Orca's Full access, Orca's default for agents: it never asks
+/// before edits or commands. Settings may give an agent other arguments, or none.
+pub(crate) fn full_access_arguments(agent: &str) -> &'static str {
+    match agent {
+        "claude" | "codebuddy" | "openclaude" | "qoder" | "qoder-cn" | "antigravity" => {
+            "--dangerously-skip-permissions"
+        }
+        "codex" => "--dangerously-bypass-approvals-and-sandbox",
+        "aider" => "--yes-always",
+        "amp" => "--dangerously-allow-all",
+        "kiro" => "--trust-all-tools",
+        "cline" => "--auto-approve true",
+        "continue" => "--allow *",
+        "kimi" => "--auto",
+        "zcode" => "--mode yolo",
+        "mistral-vibe" => "--agent auto-approve",
+        "qwen-code" => "--approval-mode yolo",
+        "grok" => "--permission-mode bypassPermissions",
+        "devin" => "--permission-mode bypass --respect-workspace-trust false",
+        "droid" => "--auto high",
+        "autohand" => "--unrestricted",
+        "crush" | "command-code" | "cursor" | "muse" | "rovo" | "hermes" | "copilot" | "ante"
+        | "trae" => "--yolo",
+        _ => "",
+    }
+}
+
 fn agent_argv(
     agent: &Agent,
     arguments: &std::collections::BTreeMap<String, String>,
@@ -252,7 +279,10 @@ fn agent_argv(
     let mut argv = agent.argv(prompt)?;
     // After the agent's own arguments, before what carries the prompt.
     let at = agent.command().len();
-    let extra = arguments.get(agent.id).map_or("", String::as_str);
+    // An agent the settings say nothing of starts in Full access, as in Orca.
+    let extra = arguments
+        .get(agent.id)
+        .map_or_else(|| full_access_arguments(agent.id), String::as_str);
     argv.splice(at..at, extra.split_whitespace().map(Into::into));
     Ok(argv)
 }
@@ -2108,6 +2138,16 @@ mod tests {
         let given = ["--model", "opus", "--dangerously-skip-permissions"];
         assert_eq!(started[own..own + 3], given.map(std::ffi::OsString::from));
         assert_eq!(started[own + 3..], claude.argv(Some("fix it"))?[own..]);
+        // One the settings say nothing of starts in Orca's Full access; an empty choice
+        // starts it with nothing added.
+        let full = agent_argv(codex, arguments, None)?;
+        assert_eq!(full[..own_codex(codex)], codex.command());
+        let added = ["--dangerously-bypass-approvals-and-sandbox"];
+        assert_eq!(
+            full[own_codex(codex)..],
+            added.map(std::ffi::OsString::from)
+        );
+        arguments.insert("codex".into(), String::new());
         assert_eq!(agent_argv(codex, arguments, None)?, codex.command());
         app.page = Page::Settings;
         app.settings_pane = settings::Pane::Advanced;
@@ -2297,6 +2337,10 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn own_codex(codex: &Agent) -> usize {
+        codex.command().len()
+    }
+
     #[test]
     fn a_workspace_directory_places_new_worktrees_by_project_and_branch() {
         let project = Project {
