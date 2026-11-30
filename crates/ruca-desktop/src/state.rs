@@ -68,6 +68,8 @@ pub struct Settings {
     pub copy_on_select: bool,
     /// What new branches are named with in front, such as `feature/`.
     pub branch_prefix: String,
+    /// Orca's keep computer awake: `on`, `auto` while an agent works, or `off`.
+    pub keep_awake: String,
 }
 
 impl Default for Settings {
@@ -88,6 +90,7 @@ impl Default for Settings {
             cursor_shape: "bar".to_owned(),
             copy_on_select: false,
             branch_prefix: String::new(),
+            keep_awake: "off".to_owned(),
         }
     }
 }

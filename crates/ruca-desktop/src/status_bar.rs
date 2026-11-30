@@ -84,6 +84,10 @@ impl Desktop {
                         .selectable(false)
                 };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if cfg!(target_os = "macos") {
+                        self.awake_segment(ui);
+                        ui.add_space(10.0);
+                    }
                     let unsaved = self
                         .explorer
                         .iter()
@@ -160,5 +164,82 @@ mod tests {
         assert_eq!(super::megabytes(0), "0 MB");
         assert_eq!(super::megabytes(412 * 1024 * 1024 + 5), "412 MB");
         assert_eq!(super::megabytes(1536 * 1024 * 1024), "1.5 GB");
+    }
+}
+
+/// Orca's keep-awake modes with their words.
+const AWAKE: [(&str, &str, &str); 3] = [
+    ("on", "On", "Keep this computer awake continuously"),
+    ("auto", "Auto", "Stay awake while an agent is working"),
+    ("off", "Off", "Allow normal system sleep behavior"),
+];
+
+impl Desktop {
+    /// Orca's coffee cup: the keep-awake mode, and the system sleep held off when it asks.
+    fn awake_segment(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(ui.ctx());
+        let working = self.benches.values().any(|tabs| {
+            tabs.terminals()
+                .any(|split| split.leaves().iter().any(|terminal| terminal.working))
+        });
+        let mode = self.settings.keep_awake.clone();
+        let wanted = mode == "on" || (mode == "auto" && working);
+        self.hold_awake(wanted);
+        let tooltip = match (mode.as_str(), wanted) {
+            ("on", _) => "Keep computer awake: On",
+            ("auto", true) => "Keep computer awake: Active",
+            ("auto", false) => "Keep computer awake: Idle",
+            _ => "Keep computer awake: Off",
+        };
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
+        let ink = if wanted || response.hovered() {
+            p.foreground
+        } else {
+            p.muted_foreground
+        };
+        icons::paint(
+            ui.painter(),
+            egui::Rect::from_center_size(rect.center(), egui::vec2(13.0, 13.0)),
+            Icon::Coffee,
+            ink,
+        );
+        let response = response.on_hover_text(tooltip);
+        egui::Popup::menu(&response).show(|ui| {
+            ui.set_min_width(256.0);
+            ui.label(RichText::new("Keep computer awake").strong());
+            for (id, label, about) in AWAKE {
+                let on = self.settings.keep_awake == id;
+                if ui
+                    .selectable_label(on, format!("{label}  ·  {about}"))
+                    .clicked()
+                {
+                    self.settings.keep_awake = id.to_owned();
+                }
+            }
+        });
+    }
+
+    /// Holds system sleep off with macOS's caffeinate while `wanted`, and lets it go after.
+    fn hold_awake(&mut self, wanted: bool) {
+        // A test never holds the machine awake.
+        if cfg!(test) || !cfg!(target_os = "macos") {
+            return;
+        }
+        match (&mut self.awake, wanted) {
+            (None, true) => {
+                // Bound to this process, so the hold ends with the app even if it is killed.
+                self.awake = std::process::Command::new("/usr/bin/caffeinate")
+                    .args(["-i", "-s", "-w", &std::process::id().to_string()])
+                    .spawn()
+                    .ok();
+            }
+            (Some(child), false) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                self.awake = None;
+            }
+            _ => {}
+        }
     }
 }

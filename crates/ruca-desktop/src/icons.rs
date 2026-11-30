@@ -81,6 +81,7 @@ icons! {
     ArrowRight = "ArrowRight",
     Shield = "Shield",
     FolderTree = "FolderTree",
+    Coffee = "Coffee",
     Skills = "Sparkles",
 }
 

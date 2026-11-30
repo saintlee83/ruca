@@ -338,6 +338,8 @@ struct Desktop {
     settings_pane: settings::Pane,
     /// The text the settings sections are narrowed to.
     settings_search: String,
+    /// macOS's caffeinate while it holds system sleep off.
+    awake: Option<std::process::Child>,
     /// The text searched for in the workspace's sessions, and the turns that hold it.
     agent_search: String,
     agent_hits: Option<(String, Vec<ruca_sessions::chat::vault::Hit>)>,
@@ -439,6 +441,7 @@ impl Desktop {
             scroll_to_current: false,
             settings_pane: Default::default(),
             settings_search: String::new(),
+            awake: None,
             agent_sessions: None,
             agent_search: String::new(),
             agent_hits: None,
