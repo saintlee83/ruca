@@ -422,6 +422,7 @@ impl Desktop {
                     let name = match key.as_str() {
                         crate::automations::DELETE_KEY => "Delete automation",
                         crate::workbench::CLOSE_PINNED_KEY => "Confirm before closing pinned tabs",
+                        crate::sidebar::DELETE_GROUP_KEY => "Delete group",
                         other => other,
                     };
                     ui.horizontal(|ui| {

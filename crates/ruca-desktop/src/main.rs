@@ -617,6 +617,8 @@ struct Desktop {
     /// answer to where links open.
     link_actions: Option<(terminal::Link, egui::Pos2)>,
     link_asking: Option<terminal::Link>,
+    /// The group Delete group waits to be confirmed for, by id and name.
+    deleting_group: Option<(String, String)>,
     /// Orca's nested repository import while its dialog is open.
     nested: Option<sidebar::NestedImport>,
     /// Orca's sparse preset editor in the create dialog: the preset changed, if any, then its
@@ -772,6 +774,7 @@ impl Desktop {
             tab_dragging: None,
             link_actions: None,
             link_asking: None,
+            deleting_group: None,
             nested: None,
             preset_edit: None,
             create_more: false,

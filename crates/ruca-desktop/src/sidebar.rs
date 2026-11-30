@@ -99,6 +99,11 @@ pub(crate) enum Prompt {
         path: PathBuf,
         name: String,
     },
+    /// Orca's Rename group, by the group's id.
+    RenameGroup {
+        id: String,
+        name: String,
+    },
     /// An entry of the open workspace to move into another of its folders.
     Move {
         path: PathBuf,
@@ -507,6 +512,26 @@ fn rank(query: &str, title: &str, others: &[&str]) -> Option<u8> {
     }
 }
 
+/// The confirmation Delete group asks, by the key Don't ask again keeps.
+pub(crate) const DELETE_GROUP_KEY: &str = "delete-group";
+
+/// How many groups a group sits inside.
+fn group_depth(
+    group: &ruca_workspace::groups::Group,
+    groups: &[ruca_workspace::groups::Group],
+) -> usize {
+    let mut depth = 0;
+    let mut parent = group.parent_group_id.clone();
+    while let Some(id) = parent.filter(|_| depth < groups.len()) {
+        depth += 1;
+        parent = groups
+            .iter()
+            .find(|g| g.id == id)
+            .and_then(|g| g.parent_group_id.clone());
+    }
+    depth
+}
+
 /// Where the fold of a workspace's agent rows is kept among the folded rows.
 fn agents_key(path: &Path) -> PathBuf {
     PathBuf::from(format!("agents:{}", path.display()))
@@ -654,7 +679,25 @@ fn project_rows(
         !hidden.iter().any(|h| *h == path)
     };
     let mut rows = vec![];
+    // A group inside a folded one is folded away with it.
+    let folded_above = |group: &ruca_workspace::groups::Group| {
+        let mut parent = group.parent_group_id.clone();
+        for _ in 0..groups.len() {
+            let Some(id) = parent else { return false };
+            if collapsed.contains(&group_key(&id)) {
+                return true;
+            }
+            parent = groups
+                .iter()
+                .find(|g| g.id == id)
+                .and_then(|g| g.parent_group_id.clone());
+        }
+        false
+    };
     for (at, group) in groups.iter().enumerate() {
+        if folded_above(group) {
+            continue;
+        }
         rows.push(ProjectRow::Group(at));
         if collapsed.contains(&group_key(&group.id)) {
             continue;
@@ -2162,6 +2205,7 @@ impl Desktop {
             by_recency(&mut rows, last_visit);
         }
         let mut group_rects: Vec<(String, Rect)> = vec![];
+        let (mut request_prompt, mut new_subgroup, mut refresh) = (None, None, false);
         for row in rows {
             let index = match row {
                 ProjectRow::Group(group) => {
@@ -2171,19 +2215,31 @@ impl Desktop {
                     let (rect, response) = controls::row(ui, 28.0, false, true, fill, &group.name);
                     group_rects.push((group.id.clone(), rect));
                     let middle = rect.center().y;
+                    // A group inside another sits under it, indented.
+                    let depth = group_depth(group, &self.groups);
+                    let left = rect.left() + 14.0 * depth as f32;
                     icons::paint(
                         ui.painter(),
-                        Rect::from_center_size(pos2(rect.left() + 14.0, middle), vec2(14.0, 14.0)),
+                        Rect::from_center_size(pos2(left + 14.0, middle), vec2(14.0, 14.0)),
                         Icon::FolderTree,
                         p.muted_foreground,
                     );
-                    controls::text(
+                    let used = controls::text(
                         ui,
-                        pos2(rect.left() + 28.0, middle),
-                        rect.width() - 56.0,
+                        pos2(left + 28.0, middle),
+                        rect.right() - left - 76.0,
                         &group.name,
                         theme::sans(13.0),
                         p.foreground,
+                    );
+                    // Orca's count of the group's projects.
+                    controls::text(
+                        ui,
+                        pos2(left + 36.0 + used, middle),
+                        40.0,
+                        &group.projects.len().to_string(),
+                        theme::sans(11.0),
+                        p.muted_foreground,
                     );
                     icons::paint(
                         ui.painter(),
@@ -2198,9 +2254,27 @@ impl Desktop {
                     if response.clicked() {
                         toggle = Some(key);
                     }
+                    // Orca's group menu.
                     response.context_menu(|ui| {
-                        if ui.button("Delete Group").clicked() {
-                            group_change = Some(GroupChange::Delete(group.id.clone()));
+                        if ui.button("Rename group").clicked() {
+                            request_prompt = Some(Prompt::RenameGroup {
+                                id: group.id.clone(),
+                                name: group.name.clone(),
+                            });
+                            ui.close();
+                        }
+                        if ui.button("New subgroup").clicked() {
+                            new_subgroup = Some(group.id.clone());
+                            ui.close();
+                        }
+                        if ui.button("Refresh projects").clicked() {
+                            refresh = true;
+                            ui.close();
+                        }
+                        ui.separator();
+                        let delete = RichText::new("Delete group").color(p.destructive);
+                        if ui.button(delete).clicked() {
+                            self.deleting_group = Some((group.id.clone(), group.name.clone()));
                             ui.close();
                         }
                     });
@@ -2841,6 +2915,54 @@ impl Desktop {
                         }
                     }
                 });
+            }
+        }
+        if let Some(prompt) = request_prompt {
+            self.prompt = Some(prompt);
+        }
+        if let Some(parent) = new_subgroup {
+            match self
+                .store
+                .create_group("New group", Some(parent), None)
+                .and_then(|_| self.store.groups())
+            {
+                Ok(groups) => self.groups = groups,
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        if refresh {
+            self.next = Some(Navigation::Refresh);
+        }
+        // Orca's Delete group, asked first unless Don't ask again was ticked: the projects
+        // stay, out of the group.
+        let skipped = self
+            .settings
+            .skipped_confirmations
+            .iter()
+            .any(|k| k == DELETE_GROUP_KEY);
+        if skipped && let Some((id, _)) = self.deleting_group.take() {
+            group_change = Some(GroupChange::Delete(id));
+        }
+        if let Some((id, name)) = self.deleting_group.clone() {
+            let body = format!("{name} goes away; its projects stay, out of the group.");
+            match controls::confirm(
+                ui.ctx(),
+                DELETE_GROUP_KEY,
+                "Delete group?",
+                &body,
+                "Delete group",
+            ) {
+                Some(controls::Answer::Confirm { remember }) => {
+                    if remember {
+                        self.settings
+                            .skipped_confirmations
+                            .push(DELETE_GROUP_KEY.to_owned());
+                    }
+                    self.deleting_group = None;
+                    group_change = Some(GroupChange::Delete(id));
+                }
+                Some(controls::Answer::Cancel) => self.deleting_group = None,
+                None => {}
             }
         }
         // A dragged header lands between the headers around the pointer.
@@ -3664,6 +3786,11 @@ impl Desktop {
                         confirmed |= name_field(ui, name);
                         (Some("Create"), false)
                     }
+                    Prompt::RenameGroup { name, .. } => {
+                        ui.heading("Rename group");
+                        confirmed |= name_field(ui, name);
+                        (Some("Rename"), false)
+                    }
                     Prompt::Rename { path, name } => {
                         ui.heading("Rename");
                         ui.monospace(path.display().to_string());
@@ -3892,6 +4019,21 @@ impl Desktop {
                     });
                 })
             }
+            Some(Prompt::RenameGroup { id, name }) => {
+                let update = ruca_workspace::groups::Update {
+                    group_id: id,
+                    name: Some(name.trim().to_owned()),
+                    is_collapsed: None,
+                    tab_order: None,
+                    color: None,
+                    hook_settings: None,
+                    root_project_order: None,
+                };
+                self.store
+                    .update_groups(vec![update])
+                    .and_then(|_| self.store.groups())
+                    .map(|groups| self.groups = groups)
+            }
             Some(Prompt::RemoveProject(project)) => self.store.remove(&project.path).map(|_| {
                 self.next = Some(Navigation::Refresh);
             }),
@@ -4011,6 +4153,12 @@ mod tests {
         assert_eq!(shown(&none), ["[g]", "c", "a", "[h]", "b"]);
         let folded = std::collections::BTreeSet::from([group_key("g")]);
         assert_eq!(shown(&folded), ["[g]", "[h]", "b"]);
+        // A group inside a folded one folds away with it.
+        let mut nested = groups.clone();
+        nested[1].parent_group_id = Some("g".into());
+        let rows = project_rows(&projects, &nested, &folded, &[]);
+        assert!(!rows.iter().any(|r| matches!(r, ProjectRow::Group(1))));
+        assert_eq!(group_depth(&nested[1], &nested), 1);
         // Orca's Recent project order sorts within each group and among the ungrouped.
         let mut rows = project_rows(&projects, &groups, &none, &[]);
         by_recency(&mut rows, |index| [2, 1, 3][index]);
