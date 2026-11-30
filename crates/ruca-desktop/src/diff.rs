@@ -182,19 +182,40 @@ fn sides(text: &str, lines: &[Line]) -> Sides {
     out
 }
 
-/// A laid-out text, kept for the palette and the scale it was laid out with.
-type Laid = (Palette, u32, Arc<Galley>);
+/// A laid-out text, kept for the palette, the scale and the width it was laid out with.
+type Laid = (Palette, u32, u32, Arc<Galley>);
 
-fn laid(cache: &mut Option<Laid>, ui: &Ui, p: Palette, text: &str, kinds: &[Line]) -> Arc<Galley> {
+/// Orca's Diff word wrap, as the settings have it.
+pub fn set_wrap(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new("diff-word-wrap"), on));
+}
+
+fn wraps(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp(egui::Id::new("diff-word-wrap")))
+        .unwrap_or(false)
+}
+
+fn laid(
+    cache: &mut Option<Laid>,
+    ui: &Ui,
+    p: Palette,
+    text: &str,
+    kinds: &[Line],
+    width: f32,
+) -> Arc<Galley> {
     let scale = ui.ctx().pixels_per_point().to_bits();
-    if let Some((palette, at, galley)) = cache
+    // Rounded so a pane that settles by a fraction of a point keeps its layout.
+    let wide = width.round().to_bits();
+    if let Some((palette, at, w, galley)) = cache
         && *palette == p
         && *at == scale
+        && *w == wide
     {
         return galley.clone();
     }
     let mut job = LayoutJob::default();
-    job.wrap.max_width = f32::INFINITY;
+    job.wrap.max_width = width;
+    let font = theme::editor_font(ui.ctx(), 12.5);
     for (line, kind) in text.split_inclusive('\n').zip(kinds) {
         let color = match kind {
             // Placeholder ink takes the label's text color at paint time.
@@ -208,14 +229,14 @@ fn laid(cache: &mut Option<Laid>, ui: &Ui, p: Palette, text: &str, kinds: &[Line
             line,
             0.0,
             TextFormat {
-                font_id: theme::mono(12.5),
+                font_id: font.clone(),
                 color,
                 ..Default::default()
             },
         );
     }
     let galley = ui.fonts(|fonts| fonts.layout_job(job));
-    *cache = Some((p, scale, galley.clone()));
+    *cache = Some((p, scale, wide, galley.clone()));
     galley
 }
 
@@ -309,7 +330,13 @@ impl DiffView {
             self.show_sides(ui, p);
             return None;
         }
-        let galley = laid(&mut self.galley, ui, p, &self.text, &self.lines);
+        // Measured here: inside an area that scrolls sideways there is no edge to wrap at.
+        let width = if wraps(ui.ctx()) {
+            (ui.available_width() - 24.0).max(80.0)
+        } else {
+            f32::INFINITY
+        };
+        let galley = laid(&mut self.galley, ui, p, &self.text, &self.lines, width);
         let mut note = None;
         egui::ScrollArea::both()
             .auto_shrink([false, false])
@@ -380,11 +407,18 @@ impl DiffView {
             .get_or_insert_with(|| (sides(&self.text, &self.lines), None, None));
         let columns = [
             (
-                laid(left, ui, p, &sides.left, &sides.left_kinds),
+                laid(left, ui, p, &sides.left, &sides.left_kinds, f32::INFINITY),
                 &sides.left_kinds,
             ),
             (
-                laid(right, ui, p, &sides.right, &sides.right_kinds),
+                laid(
+                    right,
+                    ui,
+                    p,
+                    &sides.right,
+                    &sides.right_kinds,
+                    f32::INFINITY,
+                ),
                 &sides.right_kinds,
             ),
         ];

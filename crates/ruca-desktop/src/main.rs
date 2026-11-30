@@ -116,7 +116,7 @@ fn system_cjk_font() -> Option<PathBuf> {
 
 /// The app's fonts: Geist, CJK from the system, and the terminal's own font when the
 /// settings name one that was found.
-fn app_fonts(terminal: Option<Vec<u8>>) -> egui::FontDefinitions {
+fn app_fonts(terminal: Option<Vec<u8>>, editor: Option<Vec<u8>>) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "Geist".into(),
@@ -147,11 +147,21 @@ fn app_fonts(terminal: Option<Vec<u8>>) -> egui::FontDefinitions {
             .families
             .insert(egui::FontFamily::Name(theme::TERMINAL_FAMILY.into()), chain);
     }
+    if let Some(bytes) = editor {
+        fonts
+            .font_data
+            .insert("Editor".into(), egui::FontData::from_owned(bytes).into());
+        let mut chain = vec!["Editor".to_owned()];
+        chain.extend(fonts.families[&egui::FontFamily::Monospace].iter().cloned());
+        fonts
+            .families
+            .insert(egui::FontFamily::Name(theme::EDITOR_FAMILY.into()), chain);
+    }
     fonts
 }
 
 fn configure_style(ctx: &egui::Context) {
-    ctx.set_fonts(app_fonts(None));
+    ctx.set_fonts(app_fonts(None, None));
     egui_extras::install_image_loaders(ctx);
     theme::apply(ctx, None, None);
     // The zoom keys are the app's: a terminal in focus takes them for its font.
@@ -639,7 +649,7 @@ struct Desktop {
     create_more: bool,
     last_draft: Option<Form>,
     /// The terminal font family and weight the fonts were last built with.
-    terminal_font_applied: Option<(String, String)>,
+    terminal_font_applied: Option<(String, String, String)>,
     /// Orca's zoom overlay: what it says, and since when.
     zoom_note: Option<(String, std::time::Instant)>,
     /// What the empty workbench's landing searches for.
@@ -2454,19 +2464,27 @@ impl Desktop {
         );
         theme::set_terminal_font_size(ctx, self.settings.terminal_font_size);
         // The terminal's font family, found again only when the settings change it.
+        // and the editor's.
         let wanted = (
             self.settings.terminal_font_family.trim().to_owned(),
             self.settings.terminal_font_weight.clone(),
+            self.settings.editor_font_family.trim().to_owned(),
         );
         if self.terminal_font_applied.as_ref() != Some(&wanted) {
-            let found = (!wanted.0.is_empty())
-                .then(|| theme::find_font(&wanted.0, &wanted.1))
-                .flatten()
-                .and_then(|path| std::fs::read(path).ok());
+            let read = |family: &str, weight: &str| {
+                (!family.is_empty())
+                    .then(|| theme::find_font(family, weight))
+                    .flatten()
+                    .and_then(|path| std::fs::read(path).ok())
+            };
+            let found = read(&wanted.0, &wanted.1);
+            let editor = read(&wanted.2, "Regular");
             theme::set_terminal_family(ctx, found.is_some());
-            ctx.set_fonts(app_fonts(found));
+            theme::set_editor_family(ctx, editor.is_some());
+            ctx.set_fonts(app_fonts(found, editor));
             self.terminal_font_applied = Some(wanted);
         }
+        crate::diff::set_wrap(ctx, self.settings.diff_word_wrap);
         theme::set_terminal_prefs(
             ctx,
             theme::TerminalPrefs {

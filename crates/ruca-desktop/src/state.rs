@@ -75,6 +75,10 @@ pub struct Settings {
     /// each file's own, `lf` or `crlf`.
     pub autosave_delay_ms: u32,
     pub format_on_save: bool,
+    /// Orca's editor font family for editors and diffs; empty follows the terminal font.
+    pub editor_font_family: String,
+    /// Orca's Diff word wrap.
+    pub diff_word_wrap: bool,
     pub final_newline: bool,
     pub line_endings: String,
     /// Orca's keep computer awake: `on`, `auto` while an agent works, or `off`.
@@ -284,6 +288,8 @@ impl Default for Settings {
             branch_prefix_mode: "custom".to_owned(),
             autosave_delay_ms: 1000,
             format_on_save: true,
+            editor_font_family: String::new(),
+            diff_word_wrap: false,
             final_newline: false,
             line_endings: "auto".to_owned(),
             keep_awake: "off".to_owned(),

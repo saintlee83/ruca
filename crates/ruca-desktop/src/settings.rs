@@ -127,7 +127,7 @@ impl Pane {
         match self {
             Self::General => "Workspace defaults, app setup, and maintenance.",
             Self::Agents => "Manage AI agents, set a default, and customize commands.",
-            Self::Git => "Branch naming and diffs.",
+            Self::Git => "Branch naming.",
             Self::Terminal => "Shells, renderer, sessions, and terminal behavior.",
             Self::QuickCommands => "Saved terminal commands, scoped globally or per project.",
             Self::Appearance => {
@@ -152,7 +152,7 @@ impl Pane {
                 "Check for updates…",
             ],
             Self::Agents => &["In menus"],
-            Self::Git => &["Branch prefix", "Show diffs side by side"],
+            Self::Git => &["Branch prefix"],
             Self::Terminal => &[
                 "Font size",
                 "Cursor shape",
@@ -194,7 +194,10 @@ impl Pane {
                 "Format on save",
                 "Insert final newline",
                 "End of line",
-                "Wrap long lines",
+                "Editor font family",
+                "Editor word wrap",
+                "Default diff view",
+                "Diff word wrap",
             ],
             Self::Notifications => &[
                 "Enable notifications",
@@ -218,7 +221,7 @@ impl Pane {
                 "updates check workspace directory folder per project confirmations open in apps editor"
             }
             Self::Agents => "agent default arguments model claude codex installed",
-            Self::Git => "branch prefix diff side by side split",
+            Self::Git => "branch prefix username",
             Self::Terminal => {
                 "font size cursor shape bar block underline copy on select scrollback rows buffer \
                  window padding panes inactive opacity dim divider thickness link routing url \
@@ -1113,8 +1116,6 @@ impl Desktop {
                     }
                 };
                 ui.label(RichText::new(note).size(12.5).weak());
-                ui.add_space(8.0);
-                controls::switch_row(ui, &mut self.settings.split_diff, "Show diffs side by side");
             }
             Pane::Terminal => {
                 ui.horizontal(|ui| {
@@ -1382,8 +1383,17 @@ impl Desktop {
             }
             Pane::Appearance => self.appearance_settings(ui),
             Pane::Input => {
-                controls::switch_row(ui, &mut self.settings.preview_tabs, "Preview tabs")
-                    .on_hover_text("Reuse a preview tab when browsing files");
+                let quiet = |ui: &mut Ui, text: &str| {
+                    ui.label(RichText::new(text).size(12.5).weak());
+                };
+                section(ui, "Tabs");
+                controls::switch_row(ui, &mut self.settings.preview_tabs, "Preview tabs");
+                quiet(
+                    ui,
+                    "Single-clicking a file reuses one preview tab until you edit or pin it.",
+                );
+                // Orca's Saving.
+                section(ui, "Saving");
                 controls::switch_row(ui, &mut self.settings.autosave, "Autosave");
                 if self.settings.autosave {
                     ui.horizontal(|ui| {
@@ -1393,11 +1403,21 @@ impl Desktop {
                                 .suffix(" ms"),
                         );
                     });
+                    quiet(
+                        ui,
+                        "How long Ruca waits after your last edit before saving automatically.",
+                    );
                 }
-                // Orca's saving options.
-                controls::switch_row(ui, &mut self.settings.format_on_save, "Format on save")
-                    .on_hover_text("Run the project's formatter when a file is saved by hand.");
+                controls::switch_row(ui, &mut self.settings.format_on_save, "Format on save");
+                quiet(
+                    ui,
+                    "Format text before manual saves. Configure a formatter command in Settings > Projects.",
+                );
                 controls::switch_row(ui, &mut self.settings.final_newline, "Insert final newline");
+                quiet(
+                    ui,
+                    "Add a line break when saving a non-empty code file that does not end with one. Off by default.",
+                );
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("End of line").size(14.0));
                     for (value, name) in [("auto", "Auto"), ("lf", "LF"), ("crlf", "CRLF")] {
@@ -1408,7 +1428,54 @@ impl Desktop {
                         );
                     }
                 });
-                controls::switch_row(ui, &mut self.settings.word_wrap, "Wrap long lines");
+                quiet(
+                    ui,
+                    "Line ending files are saved with. Auto keeps each file's own.",
+                );
+                // Orca's Editor.
+                section(ui, "Editor");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Editor font family").size(14.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.editor_font_family)
+                            .hint_text("Same as terminal font")
+                            .desired_width(220.0),
+                    );
+                });
+                quiet(
+                    ui,
+                    "Font used by file editors and diff views. Leave empty to follow the terminal font.",
+                );
+                let family = self.settings.editor_font_family.trim();
+                if !family.is_empty() && theme::find_font(family, "Regular").is_none() {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        format!("No {family} font file was found; the terminal font is used."),
+                    );
+                }
+                controls::switch_row(ui, &mut self.settings.word_wrap, "Editor word wrap");
+                quiet(
+                    ui,
+                    "Wrap long lines in file editors instead of requiring horizontal scrolling.",
+                );
+                // Orca's Diffs.
+                section(ui, "Diffs");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Default diff view").size(14.0));
+                    let views = [(false, "Inline"), (true, "Side-by-side")];
+                    if let Some(split) = controls::segmented(ui, self.settings.split_diff, &views) {
+                        self.settings.split_diff = split;
+                    }
+                });
+                quiet(
+                    ui,
+                    "Preferred presentation format for showing git diffs by default.",
+                );
+                controls::switch_row(ui, &mut self.settings.diff_word_wrap, "Diff word wrap");
+                quiet(
+                    ui,
+                    "Wrap long lines in diff editors instead of requiring horizontal scrolling.",
+                );
             }
             Pane::Notifications => {
                 let quiet = |ui: &mut Ui, text: &str| {

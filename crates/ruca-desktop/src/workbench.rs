@@ -2370,6 +2370,12 @@ impl Desktop {
 
     fn editor(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
+        // Orca's editor font, for the code and its highlighting alike.
+        let size = egui::TextStyle::Monospace.resolve(ui.style()).size;
+        let font = theme::editor_font(ui.ctx(), size);
+        ui.style_mut()
+            .text_styles
+            .insert(egui::TextStyle::Monospace, font);
         let Some(explorer) = &mut self.explorer else {
             return;
         };

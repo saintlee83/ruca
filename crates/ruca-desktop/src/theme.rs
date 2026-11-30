@@ -248,6 +248,27 @@ pub fn terminal_font(ctx: &egui::Context) -> FontId {
 /// The font family the settings' terminal font is registered under.
 pub const TERMINAL_FAMILY: &str = "terminal";
 
+/// The family the settings' editor font is registered under.
+pub const EDITOR_FAMILY: &str = "editor";
+
+/// Whether the settings' editor font was found and registered.
+pub fn set_editor_family(ctx: &egui::Context, found: bool) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new(EDITOR_FAMILY), found));
+}
+
+/// Orca's editor font for editors and diffs: the one the settings name, else the terminal's,
+/// else the built-in monospace.
+pub fn editor_font(ctx: &egui::Context, size: f32) -> FontId {
+    let editor = ctx.data(|data| data.get_temp::<bool>(egui::Id::new(EDITOR_FAMILY)));
+    if editor == Some(true) {
+        FontId::new(size, egui::FontFamily::Name(EDITOR_FAMILY.into()))
+    } else if terminal_family_found(ctx) {
+        FontId::new(size, egui::FontFamily::Name(TERMINAL_FAMILY.into()))
+    } else {
+        mono(size)
+    }
+}
+
 /// Whether the settings' terminal font is in use.
 pub fn terminal_family_found(ctx: &egui::Context) -> bool {
     ctx.data(|data| data.get_temp::<bool>(egui::Id::new(TERMINAL_FAMILY)))
