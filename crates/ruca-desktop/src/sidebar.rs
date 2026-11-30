@@ -1084,13 +1084,15 @@ impl Desktop {
                     }
                 }
                 let current = self.workspace.is_some();
+                // Orca's Reveal current, which says why it cannot when nothing is open.
+                let tip = if current {
+                    "Reveal current"
+                } else {
+                    "Nothing is open"
+                };
                 let scroll = ui
                     .add_enabled_ui(current, |ui| {
-                        controls::small_icon_button(
-                            ui,
-                            Icon::Crosshair,
-                            "Scroll to current workspace",
-                        )
+                        controls::small_icon_button_tip(ui, Icon::Crosshair, "Reveal current", tip)
                     })
                     .inner;
                 if scroll.clicked() {
@@ -1108,6 +1110,26 @@ impl Desktop {
             .ctx()
             .pointer_latest_pos()
             .is_some_and(|pos| ui.max_rect().contains(pos));
+        // Orca's drop overlay while something is dragged over the sidebar.
+        let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
+        if over && hovering {
+            let p = theme::palette(ui.ctx());
+            let area = ui.max_rect().shrink(6.0);
+            ui.painter().rect(
+                area,
+                8,
+                theme::mix(p.primary, 0.08, p.worktree_sidebar),
+                (1.5, theme::mix(p.primary, 0.6, p.worktree_sidebar)),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                area.center(),
+                Align2::CENTER_CENTER,
+                "Drop folder to add project",
+                theme::sans(14.0),
+                p.foreground,
+            );
+        }
         if over
             && let Some(folder) = ui.input(|i| {
                 i.raw
@@ -1217,9 +1239,18 @@ impl Desktop {
                             }
                         }
                     });
-                if controls::small_icon_button(ui, Icon::ChevronsDownUp, "Collapse all projects")
-                    .clicked()
-                {
+                // Orca's toggle says what it will do: expand when every project is folded.
+                let folded = !self.projects.is_empty()
+                    && self
+                        .projects
+                        .iter()
+                        .all(|p| self.collapsed.contains(&p.path));
+                let (icon, label) = if folded {
+                    (Icon::ChevronsUpDown, "Expand all projects")
+                } else {
+                    (Icon::ChevronsDownUp, "Collapse all projects")
+                };
+                if controls::small_icon_button(ui, icon, label).clicked() {
                     self.collapse_projects();
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -1378,6 +1409,7 @@ impl Desktop {
         let mut project_action: Option<(Project, ProjectAction)> = None;
         let mut create_in = false;
         let mut unhide: Option<String> = None;
+        let mut any_card = false;
         let hidden = self.settings.hidden_projects.clone();
         for row in project_rows(&self.projects, &self.groups, &self.collapsed, &hidden) {
             let index = match row {
@@ -1455,6 +1487,7 @@ impl Desktop {
             if cards.is_empty() && !self.filter.trim().is_empty() {
                 continue;
             }
+            any_card = true;
             let pulls = self.listings.get(&project.path).map(|l| &l.pulls[..]);
             let expanded = !self.collapsed.contains(&project.path);
             let (rect, response) = controls::row(ui, 28.0, false, true, fill, &project.name);
@@ -1808,6 +1841,16 @@ impl Desktop {
                     }
                 });
             }
+        }
+        // Orca's empty result: nothing matched the filter, with the way back.
+        if !any_card && !self.filter.trim().is_empty() {
+            ui.add_space(16.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("No workspaces found").size(13.0));
+                if ui.button("Clear Filters").clicked() {
+                    self.filter.clear();
+                }
+            });
         }
         // Orca's Hidden projects, folded at the foot of the list, each with Show in Sidebar.
         if !hidden.is_empty() {
