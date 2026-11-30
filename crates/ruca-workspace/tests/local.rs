@@ -139,6 +139,51 @@ fn change_views_distinguish_index_and_working_tree_and_bound_large_patches() -> 
 }
 
 #[test]
+fn the_branch_view_holds_commits_and_edits_since_the_base_but_not_the_base_itself() -> io::Result<()>
+{
+    use ruca_workspace::{ChangeView, read_changes};
+    let dir = tempdir()?;
+    git(dir.path(), &["init", "-q", "-b", "main"]);
+    let file = dir.path().join("file");
+    fs::write(&file, "base\n")?;
+    git(dir.path(), &["add", "file"]);
+    git(
+        dir.path(),
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    );
+    git(dir.path(), &["switch", "-qc", "feature"]);
+    fs::write(&file, "base\ncommitted\n")?;
+    git(
+        dir.path(),
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qam",
+            "work",
+        ],
+    );
+    fs::write(&file, "base\ncommitted\nediting\n")?;
+    let branch = read_changes(dir.path(), ChangeView::Branch)?;
+    assert!(branch.text.contains("+committed") && branch.text.contains("+editing"));
+    assert!(!branch.text.contains("+base"));
+    // Only the edit is unstaged.
+    let work = read_changes(dir.path(), ChangeView::Unstaged)?;
+    assert!(work.text.contains("+editing") && !work.text.contains("+committed"));
+    Ok(())
+}
+
+#[test]
 fn upstream_repo_import_is_atomic_idempotent_and_keeps_remote_paths_off_this_host() -> io::Result<()>
 {
     use serde_json::json;

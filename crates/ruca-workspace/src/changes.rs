@@ -12,6 +12,9 @@ pub enum ChangeView {
     Summary,
     Unstaged,
     Staged,
+    /// Everything since the branch left its base, committed or not, as Orca's All changes:
+    /// the working tree against the merge base with the remote's default branch.
+    Branch,
 }
 
 #[derive(Serialize)]
@@ -34,7 +37,21 @@ pub fn read_changes(worktree: &Path, view: ChangeView) -> io::Result<Changes> {
         "-c",
         "core.quotePath=false",
     ]);
+    let base = match view {
+        ChangeView::Branch => Some(default_base(&path)?),
+        _ => None,
+    };
     match view {
+        ChangeView::Branch => {
+            git.args([
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--merge-base",
+            ]);
+            git.arg(base.expect("read above")).arg("--")
+        }
         ChangeView::Summary => {
             git.args(["status", "--short", "--branch", "--untracked-files=normal"])
         }
@@ -47,6 +64,37 @@ pub fn read_changes(worktree: &Path, view: ChangeView) -> io::Result<Changes> {
         }
     };
     bounded_output(git)
+}
+
+/// The branch new work is compared with: the remote's default branch, else a local `main` or
+/// `master`.
+fn default_base(worktree: &Path) -> io::Result<String> {
+    let ask = |args: &[&str]| -> Option<String> {
+        let out = git::git(worktree)
+            .args(args)
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let name = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+        (out.status.success() && !name.is_empty() && !name.starts_with('-')).then_some(name)
+    };
+    ask(&["rev-parse", "--abbrev-ref", "origin/HEAD"])
+        .filter(|name| name != "origin/HEAD")
+        .or_else(|| {
+            ["main", "master"].into_iter().find_map(|branch| {
+                ask(&[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "--end-of-options",
+                    branch,
+                ])
+                .map(|_| branch.to_owned())
+            })
+        })
+        .ok_or_else(|| {
+            io::Error::other("No base branch to compare with: no origin/HEAD, main or master")
+        })
 }
 
 pub(crate) fn bounded_output(mut git: std::process::Command) -> io::Result<Changes> {
