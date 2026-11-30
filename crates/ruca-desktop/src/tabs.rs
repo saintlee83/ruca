@@ -42,6 +42,18 @@ impl Tab {
         }
     }
 
+    /// Who the tab is, whatever its place: its first session, its file, or its kind.
+    fn key(&self) -> String {
+        match self {
+            Tab::Terminal(split) => split
+                .leaves()
+                .first()
+                .map_or_else(String::new, |t| t.id().to_string()),
+            Tab::File(path) | Tab::Image(path) => format!("file:{}", path.display()),
+            other => other.title(),
+        }
+    }
+
     pub fn has_session(&self, id: Uuid) -> bool {
         matches!(self, Tab::Terminal(split) if split.leaves().iter().any(|t| t.id() == id))
     }
@@ -74,6 +86,8 @@ pub struct Tabs {
     // shortcut: pins last while the app runs; save them with the strip once a tab has an id
     // that survives a restart.
     pub pinned: usize,
+    /// The tabs by who they are, the one in front last first: Orca's Most recent order.
+    recency: Vec<String>,
 }
 
 impl Tabs {
@@ -87,6 +101,34 @@ impl Tabs {
 
     pub fn front(&self) -> Option<&Tab> {
         self.list.get(self.front)
+    }
+
+    /// Notes the front tab as the most recent; called each frame, so any way of changing
+    /// the front tab counts.
+    pub fn seen(&mut self) {
+        let Some(key) = self.front().map(Tab::key) else {
+            return;
+        };
+        if self.recency.first() != Some(&key) {
+            self.recency.retain(|k| *k != key);
+            self.recency.insert(0, key);
+            self.recency.truncate(64);
+        }
+    }
+
+    /// The tabs' places, the most recently in front first; tabs never in front follow in
+    /// the strip's order.
+    pub fn by_recency(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.list.len()).collect();
+        let place = |index: &usize| {
+            let key = self.list[*index].key();
+            self.recency
+                .iter()
+                .position(|k| *k == key)
+                .unwrap_or(usize::MAX)
+        };
+        order.sort_by_key(place);
+        order
     }
 
     /// Brings a tab to the front and remembers the one it replaces. A tab that was shown
@@ -196,7 +238,9 @@ impl Tabs {
         }
     }
 
-    /// Returns to the tab used before this one; twice in a row comes back.
+    /// Returns to the tab used before this one; twice in a row comes back. Ctrl+Tab goes
+    /// through Switch Tab now, so only the tests walk the way back a closed front tab takes.
+    #[cfg(test)]
     pub fn recent(&mut self) {
         if let Some(previous) = self.previous {
             self.focus(previous);
@@ -318,6 +362,20 @@ mod tests {
         assert_eq!(strip(&tabs), "[b]");
         tabs.retain(|t| !matches!(t, Tab::File(_)));
         assert_eq!((strip(&tabs), tabs.front), (String::new(), 0));
+    }
+
+    #[test]
+    fn the_most_recent_order_follows_the_tabs_through_moves() {
+        let mut tabs = Tabs::new(vec![Tab::Chat, file("a"), file("b"), Tab::Browser], 0);
+        for front in [0, 2, 3, 1] {
+            tabs.focus(front);
+            tabs.seen();
+        }
+        assert_eq!(tabs.by_recency(), [1, 3, 2, 0]);
+        // Moved to the strip's start, the browser keeps its turn.
+        tabs.move_tab(3, 0);
+        tabs.seen();
+        assert_eq!(tabs.by_recency(), [2, 0, 3, 1]);
     }
 
     #[test]

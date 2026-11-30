@@ -150,12 +150,7 @@ type FileRows = Vec<(PathBuf, &'static str)>;
 
 /// Go to file's rows for `query`: an absolute path inside `root` that names a file, the
 /// recent files that match, then the best other matches; and how many more match.
-fn file_rows(
-    root: &Path,
-    files: &[PathBuf],
-    recent: &[PathBuf],
-    query: &str,
-) -> (FileRows, usize) {
+fn file_rows(root: &Path, files: &[PathBuf], recent: &[PathBuf], query: &str) -> (FileRows, usize) {
     let query = query.trim();
     let wanted = query.to_ascii_lowercase();
     let mut rows = vec![];

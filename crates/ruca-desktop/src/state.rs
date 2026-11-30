@@ -102,6 +102,8 @@ pub struct Settings {
     pub open_in_hidden: Vec<String>,
     /// Orca's custom Open in apps: the menu label and the Terminal command that opens one.
     pub open_in_apps: Vec<(String, String)>,
+    /// Orca's Tab order for Switch Tab: the most recent first, or else the strip's order.
+    pub tab_order_recent: bool,
 }
 
 impl Default for Settings {
@@ -139,6 +141,7 @@ impl Default for Settings {
             project_filter: vec![],
             open_in_hidden: vec![],
             open_in_apps: vec![],
+            tab_order_recent: true,
         }
     }
 }

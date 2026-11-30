@@ -134,7 +134,7 @@ impl Pane {
                 "font size cursor shape bar block underline copy on select scrollback rows buffer"
             }
             Self::QuickCommands => "command run",
-            Self::Appearance => "theme pack dark light color app rail",
+            Self::Appearance => "theme pack dark light color app rail tab order switch recent",
             Self::Input => "editor autosave save wrap lines preview tabs",
             Self::Notifications => "notify background quiet agent task complete bell test",
             Self::Shortcuts => "keyboard keys bindings",
@@ -818,6 +818,15 @@ impl Desktop {
             .on_hover_text(
                 "Icon navigation at the window's left edge for workspaces, Tasks and Automations.",
             );
+        // Orca's Tab order, for Switch Tab on Ctrl+Tab.
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Tab order").size(14.0));
+            let orders = [(true, "Most recent"), (false, "Tab strip order")];
+            if let Some(recent) = controls::segmented(ui, self.settings.tab_order_recent, &orders) {
+                self.settings.tab_order_recent = recent;
+            }
+        });
+        ui.label(RichText::new("Recent or tab strip.").size(12.5).weak());
         ui.add_space(6.0);
         let selected = self.appearance.as_ref().and_then(|a| a.selected.clone());
         let themes: Vec<(String, String)> = self

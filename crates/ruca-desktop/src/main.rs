@@ -423,6 +423,8 @@ struct Desktop {
     palette: Option<String>,
     /// The jump palette shows every workspace match, after its See more.
     palette_more: bool,
+    /// Orca's Switch Tab while Ctrl is held: the row marked in its order.
+    switcher: Option<usize>,
     /// The sidebar scrolls the open workspace's card into view on its next frame.
     scroll_to_current: bool,
     /// The page the window shows beside the sidebars.
@@ -541,6 +543,7 @@ impl Desktop {
             card_notices: BTreeMap::new(),
             manual_switch: None,
             palette_more: false,
+            switcher: None,
             palette: None,
             scroll_to_current: false,
             page: Page::Workbench,
@@ -1522,6 +1525,7 @@ impl Desktop {
         }
         self.workbench(ctx);
         self.history_dialog(ctx);
+        self.tab_switcher(ctx);
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
         toast::show(ctx, &mut self.error, quiet);

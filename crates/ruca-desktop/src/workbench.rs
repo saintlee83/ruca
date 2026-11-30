@@ -321,6 +321,75 @@ impl Desktop {
         }
     }
 
+    /// Orca's Switch Tab: lists the open workspace's tabs while Ctrl is held after Ctrl+Tab,
+    /// and shows the one marked when Ctrl is let go. Escape leaves the front tab as it is.
+    pub(crate) fn tab_switcher(&mut self, ctx: &egui::Context) {
+        let tabs = self
+            .workspace
+            .as_ref()
+            .and_then(|w| self.benches.get_mut(w));
+        let Some(tabs) = tabs else {
+            self.switcher = None;
+            return;
+        };
+        tabs.seen();
+        let Some(marked) = self.switcher else {
+            return;
+        };
+        let order: Vec<usize> = if self.settings.tab_order_recent {
+            tabs.by_recency()
+        } else {
+            (0..tabs.list.len()).collect()
+        };
+        if order.len() < 2 {
+            self.switcher = None;
+            return;
+        }
+        let back = ctx.input_mut(|i| {
+            i.consume_key(
+                egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+                egui::Key::Tab,
+            )
+        });
+        let marked = (marked + if back { order.len() - 1 } else { 0 }) % order.len();
+        self.switcher = Some(marked);
+        let (held, escape) = ctx.input(|i| (i.modifiers.ctrl, i.key_pressed(egui::Key::Escape)));
+        if escape {
+            self.switcher = None;
+            return;
+        }
+        if !held {
+            tabs.focus(order[marked]);
+            self.switcher = None;
+            return;
+        }
+        let p = theme::palette(ctx);
+        let mut picked = None;
+        egui::Area::new(egui::Id::new("switch-tab"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 96.0))
+            .show(ctx, |ui| {
+                controls::dialog_frame(ctx).inner_margin(8).show(ui, |ui| {
+                    ui.set_width(360.0);
+                    ui.label(
+                        RichText::new("Switch Tab")
+                            .size(11.0)
+                            .color(p.muted_foreground),
+                    );
+                    for (row, index) in order.iter().enumerate() {
+                        let title = tabs.list[*index].title();
+                        if ui.selectable_label(row == marked, title).clicked() {
+                            picked = Some(*index);
+                        }
+                    }
+                });
+            });
+        if let Some(index) = picked {
+            tabs.focus(index);
+            self.switcher = None;
+        }
+    }
+
     /// Closes every tab `keep` does not spare. A file with unsaved edits stays open: several
     /// prompts in a row would hide which file each one is about.
     fn close_tabs(&mut self, workspace: &Path, keep: impl Fn(usize) -> bool) {
@@ -1646,7 +1715,8 @@ impl Desktop {
             (Command::ReopenClosedTab, _) => self.reopen_closed(&workspace),
             (Command::NextTab, _) => tabs.step(true),
             (Command::PreviousTab, _) => tabs.step(false),
-            (Command::RecentTab, _) => tabs.recent(),
+            // Orca's Switch Tab: the first press marks the tab before, each next one the one after.
+            (Command::RecentTab, _) => self.switcher = Some(self.switcher.map_or(1, |m| m + 1)),
             (Command::SelectTab(number), _) => tabs.focus(number - 1),
             (Command::SplitRight | Command::SplitDown, Some(pane)) => {
                 let down = command == Command::SplitDown;
