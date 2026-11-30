@@ -456,6 +456,34 @@ impl Desktop {
                     .color(p.muted_foreground),
             );
         });
+        Frame::new()
+            .inner_margin(Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.agent_search)
+                        .hint_text("Search inside sessions")
+                        .desired_width(f32::INFINITY),
+                );
+            });
+        let query = self.agent_search.trim().to_owned();
+        if query.chars().any(char::is_alphanumeric) {
+            if self
+                .agent_hits
+                .as_ref()
+                .is_none_or(|(asked, _)| *asked != query)
+            {
+                let found = self
+                    .sessions
+                    .chats()
+                    .and_then(|chats| chats.search(&query, None, Some(workspace), None, 50));
+                match found {
+                    Ok(page) => self.agent_hits = Some((query, page.hits)),
+                    Err(e) => self.error = Some(e.to_string()),
+                }
+            }
+            self.agent_search_results(ui, workspace);
+            return;
+        }
         let Some((_, _, list)) = &self.agent_sessions else {
             return;
         };
@@ -516,6 +544,68 @@ impl Desktop {
                             );
                             if response.clicked() {
                                 chosen = Some(conversation.id);
+                            }
+                        }
+                    });
+            });
+        if let Some(id) = chosen {
+            self.chat_panes
+                .entry(workspace.to_owned())
+                .or_default()
+                .open(id);
+            self.benches
+                .entry(workspace.to_owned())
+                .or_default()
+                .reveal(Tab::Chat);
+        }
+    }
+}
+
+impl Desktop {
+    /// The turns whose text holds the search, each opening its conversation.
+    fn agent_search_results(&mut self, ui: &mut Ui, workspace: &Path) {
+        let p = theme::palette(ui.ctx());
+        let Some((_, hits)) = &self.agent_hits else {
+            return;
+        };
+        if hits.is_empty() {
+            controls::empty_state(ui, "No session holds that text.");
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let mut chosen = None;
+        egui::ScrollArea::vertical()
+            .id_salt("agent-search")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                Frame::new()
+                    .inner_margin(Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        for hit in hits {
+                            let excerpt =
+                                hit.excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
+                            let response = ui
+                                .horizontal(|ui| {
+                                    let (rect, _) =
+                                        ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                    icons::paint_agent(
+                                        ui.painter(),
+                                        rect,
+                                        &hit.provider.to_lowercase(),
+                                        p.foreground,
+                                    );
+                                    ui.add(
+                                        egui::Label::new(egui::RichText::new(&excerpt).size(12.5))
+                                            .truncate()
+                                            .sense(Sense::click()),
+                                    )
+                                })
+                                .inner
+                                .on_hover_text(crate::chat::ago(hit.created_ms, now));
+                            if response.clicked() {
+                                chosen = Some(hit.chat);
                             }
                         }
                     });

@@ -330,6 +330,9 @@ struct Desktop {
     scroll_to_current: bool,
     /// The page the settings tab shows.
     settings_pane: settings::Pane,
+    /// The text searched for in the workspace's sessions, and the turns that hold it.
+    agent_search: String,
+    agent_hits: Option<(String, Vec<ruca_sessions::chat::vault::Hit>)>,
     /// The Automations page's state.
     automations: automations::Automations,
     /// Due automations being started, and when that was last asked.
@@ -427,6 +430,8 @@ impl Desktop {
             scroll_to_current: false,
             settings_pane: Default::default(),
             agent_sessions: None,
+            agent_search: String::new(),
+            agent_hits: None,
             automations: Default::default(),
             dispatching: None,
             dispatched_at: None,
