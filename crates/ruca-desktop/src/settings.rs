@@ -179,6 +179,12 @@ impl Pane {
             ],
             Self::QuickCommands => &["Add Quick Command"],
             Self::Appearance => &[
+                "Show tasks button",
+                "Show automations button",
+                "Worktree cards",
+                "Left sidebar appearance",
+                "Show Git-ignored files",
+                "Follow symlinked directories",
                 "Theme",
                 "Dark theme",
                 "Light theme",
@@ -2106,10 +2112,70 @@ impl Desktop {
         );
         // Where Tasks and Automations show, in the rail or the sidebar: Orca's Hide from
         // sidebar and the rail's Customize turn these off.
+        controls::switch_row(ui, &mut self.settings.rail_tasks, "Show tasks button");
+        controls::switch_row(
+            ui,
+            &mut self.settings.rail_automations,
+            "Show automations button",
+        );
+        // Orca's Sidebar: the cards in detail or compact, and the left sidebar's tint.
+        section(ui, "Sidebar");
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.settings.rail_tasks, "Tasks");
-            ui.checkbox(&mut self.settings.rail_automations, "Automations");
+            ui.label(RichText::new("Worktree cards").size(14.0));
+            let layouts = [(false, "Detailed"), (true, "Compact")];
+            if let Some(compact) = controls::segmented(ui, self.settings.compact_cards, &layouts) {
+                self.settings.compact_cards = compact;
+            }
         });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Left sidebar appearance").size(14.0));
+            let modes = [(false, "Default"), (true, "Tinted")];
+            if let Some(tinted) = controls::segmented(ui, self.settings.sidebar_tinted, &modes) {
+                self.settings.sidebar_tinted = tinted;
+            }
+        });
+        ui.label(
+            RichText::new(
+                "Keep the left sidebar default or tint it. To follow the terminal, pick Match Terminal as the Light or Dark theme.",
+            )
+            .size(12.5)
+            .weak(),
+        );
+        if self.settings.sidebar_tinted {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Sidebar tint").size(14.0));
+                ui.color_edit_button_srgb(&mut self.settings.sidebar_tint);
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Tint strength").size(14.0));
+                ui.add(
+                    egui::Slider::new(&mut self.settings.sidebar_tint_strength, 0.0..=0.5)
+                        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                );
+            });
+        }
+        // Orca's File explorer.
+        section(ui, "File explorer");
+        controls::switch_row(
+            ui,
+            &mut self.settings.show_git_ignored,
+            "Show Git-ignored files",
+        );
+        ui.label(
+            RichText::new("Files matched by .gitignore.")
+                .size(12.5)
+                .weak(),
+        );
+        controls::switch_row(
+            ui,
+            &mut self.settings.follow_symlinks,
+            "Follow symlinked directories",
+        );
+        ui.label(
+            RichText::new("Open a linked folder in the tree when it leads inside the workspace.")
+                .size(12.5)
+                .weak(),
+        );
         // Orca's UI zoom, the window's scale, also on Command with plus, minus and zero.
         ui.horizontal(|ui| {
             ui.label(RichText::new("UI zoom").size(14.0));

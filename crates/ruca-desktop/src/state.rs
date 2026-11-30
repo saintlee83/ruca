@@ -81,6 +81,15 @@ pub struct Settings {
     pub diff_word_wrap: bool,
     /// Orca's Inline git blame: who last changed the cursor line, at its end.
     pub inline_blame: bool,
+    /// Orca's left sidebar appearance: tinted or not, the tint and how strongly it is mixed in.
+    pub sidebar_tinted: bool,
+    pub sidebar_tint: [u8; 3],
+    pub sidebar_tint_strength: f32,
+    /// Orca's Compact worktree cards: the title line alone.
+    pub compact_cards: bool,
+    /// Orca's file explorer: Git-ignored files listed, and symlinked folders opened.
+    pub show_git_ignored: bool,
+    pub follow_symlinks: bool,
     pub final_newline: bool,
     pub line_endings: String,
     /// Orca's keep computer awake: `on`, `auto` while an agent works, or `off`.
@@ -293,6 +302,12 @@ impl Default for Settings {
             editor_font_family: String::new(),
             diff_word_wrap: false,
             inline_blame: false,
+            sidebar_tinted: false,
+            sidebar_tint: [0x18, 0x18, 0x1b],
+            sidebar_tint_strength: 0.08,
+            compact_cards: false,
+            show_git_ignored: true,
+            follow_symlinks: false,
             final_newline: false,
             line_endings: "auto".to_owned(),
             keep_awake: "off".to_owned(),

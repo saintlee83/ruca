@@ -890,10 +890,20 @@ impl<'a> Card<'a> {
 }
 
 /// Draws a workspace's card; the second value is the tab of an agent line that was clicked.
+/// Where Orca's Compact worktree cards setting is kept for the cards to read.
+pub(crate) const COMPACT_CARDS: &str = "ruca-compact-cards";
+
 fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<CardHit>) {
+    // Orca's Compact cards keep the title line and leave out the lines under it.
+    let compact = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(egui::Id::new(COMPACT_CARDS)))
+        .unwrap_or(false);
+    let detail = card.detail.filter(|_| !compact);
+    let note = card.note.as_ref().filter(|_| !compact);
     let height = 32.0
-        + if card.detail.is_some() { 17.0 } else { 0.0 }
-        + if card.note.is_some() { 17.0 } else { 0.0 }
+        + if detail.is_some() { 17.0 } else { 0.0 }
+        + if note.is_some() { 17.0 } else { 0.0 }
         + if card.notice.is_some() { 20.0 } else { 0.0 }
         + if card.agents.is_empty() { 0.0 } else { 4.0 }
         + AGENT_LINE * agent_lines(card) as f32;
@@ -1001,8 +1011,8 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<Car
     // Orca's notice line under the text: what failed, then Retry and Dismiss at its end.
     let notice_y = rect.top()
         + 16.0
-        + if card.detail.is_some() { 18.0 } else { 0.0 }
-        + if card.note.is_some() { 17.0 } else { 0.0 }
+        + if detail.is_some() { 18.0 } else { 0.0 }
+        + if note.is_some() { 17.0 } else { 0.0 }
         + 19.0;
     let mut notice_end = rect.right() - 10.0;
     let mut notice_hits = vec![];
@@ -1172,7 +1182,7 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<Car
         );
     }
     let width = rect.right() - 10.0 - left;
-    if let Some(detail) = card.detail {
+    if let Some(detail) = detail {
         y += 18.0;
         controls::text(
             ui,
@@ -1183,7 +1193,7 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<Car
             p.muted_foreground,
         );
     }
-    if let Some(note) = &card.note {
+    if let Some(note) = note {
         y += 17.0;
         controls::text(
             ui,

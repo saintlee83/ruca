@@ -2485,6 +2485,29 @@ impl Desktop {
             self.terminal_font_applied = Some(wanted);
         }
         crate::diff::set_wrap(ctx, self.settings.diff_word_wrap);
+        let s = &self.settings;
+        let [r, g, b] = s.sidebar_tint;
+        theme::set_sidebar_tint(
+            ctx,
+            s.sidebar_tinted.then(|| {
+                (
+                    egui::Color32::from_rgb(r, g, b),
+                    s.sidebar_tint_strength.clamp(0.0, 1.0),
+                )
+            }),
+        );
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(sidebar::COMPACT_CARDS), s.compact_cards));
+        // Orca's file explorer options, taken up by the tree when they change.
+        let (hide, follow) = (!s.show_git_ignored, s.follow_symlinks);
+        if let Some(explorer) = &mut self.explorer
+            && (explorer.hide_ignored, explorer.follow_symlinks) != (hide, follow)
+        {
+            explorer.hide_ignored = hide;
+            explorer.follow_symlinks = follow;
+            if let Err(e) = explorer.refresh() {
+                self.error = Some(e.to_string());
+            }
+        }
         theme::set_terminal_prefs(
             ctx,
             theme::TerminalPrefs {

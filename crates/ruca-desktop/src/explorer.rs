@@ -50,6 +50,12 @@ pub fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
 
 pub struct Explorer {
     root: Dir,
+    /// The workspace's folder, where Git is asked what it ignores.
+    path: PathBuf,
+    /// Orca's file explorer options: Git-ignored entries left out, and symlinked folders
+    /// opened when they lead to a folder inside the workspace.
+    pub hide_ignored: bool,
+    pub follow_symlinks: bool,
     /// The folders that are open in the tree, by path in the workspace. The workspace root
     /// is the empty path and is always open.
     folders: BTreeMap<PathBuf, Folder>,
@@ -57,10 +63,53 @@ pub struct Explorer {
     pub active: usize,
 }
 
+/// Which of `paths`, relative to the workspace, Git ignores. Best effort: outside a
+/// repository, or without Git, none are.
+fn git_ignored(workspace: &Path, paths: &[PathBuf]) -> std::collections::BTreeSet<PathBuf> {
+    use std::io::Write;
+    let child = std::process::Command::new("git")
+        .arg("-C")
+        .arg(workspace)
+        .args(["check-ignore", "--stdin", "-z"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else {
+        return Default::default();
+    };
+    let mut input = Vec::new();
+    for path in paths {
+        input.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        input.push(0);
+    }
+    // Written from a thread: Git answers while it reads, and both pipes have a limit.
+    let stdin = child.stdin.take();
+    let writer = std::thread::spawn(move || {
+        if let Some(mut stdin) = stdin {
+            let _ = stdin.write_all(&input);
+        }
+    });
+    let out = child.wait_with_output();
+    let _ = writer.join();
+    out.map(|out| {
+        out.stdout
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| PathBuf::from(String::from_utf8_lossy(p).into_owned()))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 impl Explorer {
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut explorer = Self {
             root: Dir::open_ambient_dir(path, cap_std::ambient_authority())?,
+            path: path.to_owned(),
+            hide_ignored: false,
+            follow_symlinks: false,
             folders: BTreeMap::new(),
             documents: vec![],
             active: 0,
@@ -82,13 +131,25 @@ impl Explorer {
         for item in items.by_ref().take(MAX_ENTRIES) {
             let item = item?;
             let kind = item.file_type()?;
+            // A link is followed only inside the workspace: the directory refuses the rest.
+            let linked_dir = kind.is_symlink()
+                && self.follow_symlinks
+                && self
+                    .root
+                    .metadata(directory.join(item.file_name()))
+                    .is_ok_and(|m| m.is_dir());
             entries.push(Entry {
                 name: item.file_name(),
-                is_dir: kind.is_dir(),
-                can_open: kind.is_dir() || kind.is_file(),
+                is_dir: kind.is_dir() || linked_dir,
+                can_open: kind.is_dir() || kind.is_file() || linked_dir,
             });
         }
         let truncated = items.next().transpose()?.is_some();
+        if self.hide_ignored {
+            let names: Vec<_> = entries.iter().map(|e| directory.join(&e.name)).collect();
+            let ignored = git_ignored(&self.path, &names);
+            entries.retain(|e| !ignored.contains(&directory.join(&e.name)));
+        }
         entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
         Ok(Folder { entries, truncated })
     }
@@ -409,6 +470,50 @@ mod tests {
         }
         Ok(())
     }
+    #[cfg(unix)]
+    #[test]
+    fn ignored_entries_and_linked_folders_follow_orca_s_options() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .map(|s| assert!(s.success()))
+        };
+        git(&["init", "-q"])?;
+        fs::write(root.join(".gitignore"), "build/\n*.log\n")?;
+        fs::create_dir(root.join("build"))?;
+        fs::create_dir(root.join("src"))?;
+        fs::write(root.join("run.log"), "")?;
+        // Tracked, though a pattern matches it: still listed.
+        fs::write(root.join("kept.log"), "")?;
+        git(&["add", "-f", "kept.log"])?;
+        std::os::unix::fs::symlink("src", root.join("linked"))?;
+        let mut e = Explorer::open(root)?;
+        let names = |e: &Explorer| -> Vec<(String, bool)> {
+            e.rows()
+                .iter()
+                .map(|r| (r.path.display().to_string(), r.entry.is_dir))
+                .collect()
+        };
+        assert!(names(&e).contains(&("build".into(), true)));
+        assert!(names(&e).contains(&("linked".into(), false)));
+        e.hide_ignored = true;
+        e.follow_symlinks = true;
+        e.refresh()?;
+        let shown = names(&e);
+        assert!(
+            !shown.iter().any(|(n, _)| n == "build" || n == "run.log"),
+            "{shown:?}"
+        );
+        assert!(shown.contains(&("kept.log".into(), false)));
+        assert!(shown.contains(&("linked".into(), true)));
+        Ok(())
+    }
+
     #[test]
     fn entries_are_created_renamed_and_removed_inside_the_workspace() -> io::Result<()> {
         let base = tempfile::tempdir()?;

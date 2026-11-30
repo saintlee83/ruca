@@ -405,11 +405,30 @@ fn palettes_id() -> egui::Id {
 /// The palette for the style egui is painting with, so a system theme switch needs no reload.
 pub fn palette(ctx: &egui::Context) -> Palette {
     let dark = ctx.style().visuals.dark_mode;
-    ctx.data(|data| data.get_temp::<[Palette; 2]>(palettes_id()))
-        .map_or_else(
-            || Palette::resolve(dark, None),
-            |both| both[usize::from(dark)],
+    let (both, tint) = ctx.data(|data| {
+        (
+            data.get_temp::<[Palette; 2]>(palettes_id()),
+            data.get_temp::<Option<(Color32, f32)>>(tint_id()).flatten(),
         )
+    });
+    let mut p = both.map_or_else(
+        || Palette::resolve(dark, None),
+        |both| both[usize::from(dark)],
+    );
+    // Orca's Tinted left sidebar: the tint mixed into its surface.
+    if let Some((tint, strength)) = tint {
+        p.worktree_sidebar = mix(tint, strength, p.worktree_sidebar);
+    }
+    p
+}
+
+fn tint_id() -> egui::Id {
+    egui::Id::new("ruca-sidebar-tint")
+}
+
+/// Orca's left sidebar tint and its strength, or none for the default surface.
+pub fn set_sidebar_tint(ctx: &egui::Context, tint: Option<(Color32, f32)>) {
+    ctx.data_mut(|data| data.insert_temp(tint_id(), tint));
 }
 
 /// Styles egui with the theme of each mode, the built-in one where there is none; which
