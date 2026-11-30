@@ -272,19 +272,19 @@ Review surfaces; only the notes store is new local backend — 작업 7개 (S 0 
 
 Native chat is visible by default; these are UI-only or read existing turn data — 작업 13개 (S 6 · M 7 · L 0)
 
-- [M] Open each chat in its own tab named after the chat — `chat.rs, tabs.rs, main.rs chat_panes`
-- [M] Add the chat settings gear with Width and the Chat appearance settings — `chat.rs, settings.rs`
-- [M] Add the chat right-click menu — `chat.rs`
-- [S] Word the empty, loading and error chat states — `chat.rs`
-- [S] Fold long prompts and show images, Sending and time in user bubbles — `chat.rs`
-- [M] Highlight code blocks with Copy and wrap toggle; open file links in the editor — `chat.rs`
-- [S] Add Copy message and Scroll to top hover actions — `chat.rs`
-- [M] Add Find in chat — `chat.rs, find.rs`
-- [M] Add the Your messages rail — `chat.rs`
-- [S] Add Jump to latest, the New marker and prepend older turns on scroll — `chat.rs`
-- [S] Show a live Working for clock and Failed/Interrupted wording — `chat.rs worked`
-- [S] Offer Continue after an interrupted turn — `chat.rs`
-- [M] Show reply images, a gallery and text attachment previews — `chat.rs`
+- ✓ [M] Open each chat in its own tab named after the chat — `chat.rs, tabs.rs, main.rs chat_panes`
+- ◐ [M] Add the chat settings gear with Width and the Chat appearance settings — `chat.rs, settings.rs` — (Width만; 글꼴·대비 등 다른 Chat appearance 설정 없음)
+- ◐ [M] Add the chat right-click menu — `chat.rs` — (Copy message, Find in chat만; Copy code/link/Path, Rewind to here 없음)
+- ✓ [S] Word the empty, loading and error chat states — `chat.rs`
+- ◐ [S] Fold long prompts and show images, Sending and time in user bubbles — `chat.rs` — (시각은 UTC)
+- ◐ [M] Highlight code blocks with Copy and wrap toggle; open file links in the editor — `chat.rs` — (wrap 토글 없음, 링크의 줄 번호는 무시)
+- ✓ [S] Add Copy message and Scroll to top hover actions — `chat.rs`
+- ◐ [M] Add Find in chat — `chat.rs, find.rs` — (일치하는 턴으로 이동만, 본문 하이라이트 없음)
+- ✓ [M] Add the Your messages rail — `chat.rs`
+- ◐ [S] Add Jump to latest, the New marker and prepend older turns on scroll — `chat.rs` — (Jump to latest만; New 표시와 스크롤 시 이전 턴 자동 로드 없음)
+- ✓ [S] Show a live Working for clock and Failed/Interrupted wording — `chat.rs worked`
+- ◐ [S] Offer Continue after an interrupted turn — `chat.rs` — (작성 중인 글이 있으면 비활성)
+- ◐ [M] Show reply images, a gallery and text attachment previews — `chat.rs` — (보낸 이미지와 확대 보기만; 갤러리·텍스트 첨부 미리보기 없음)
 
 ### 17. Chat composer
 
