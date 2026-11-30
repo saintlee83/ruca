@@ -2404,6 +2404,12 @@ impl Desktop {
                     egui::Key::V,
                 )
             });
+        let full = self
+            .workspace
+            .as_ref()
+            .map(|w| w.join(&doc.path))
+            .unwrap_or_default();
+        let (mut header_rename, mut header_renamed) = (None::<String>, None::<bool>);
         let title = controls::toolbar(ui, p.card, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 save = controls::primary_button(ui, doc.dirty(), "Save").clicked();
@@ -2412,15 +2418,76 @@ impl Desktop {
                 }
                 let label = if preview { "Source" } else { "Preview" };
                 toggle |= markdown && controls::ghost_button(ui, true, label).clicked();
+                // Orca's More actions.
+                let more = controls::small_icon_button(ui, Icon::Ellipsis, "More actions");
+                egui::Popup::menu(&more)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        ui.checkbox(&mut self.settings.word_wrap, "Word Wrap");
+                        ui.checkbox(&mut self.settings.show_whitespace, "Show Whitespace");
+                    });
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let path = ui.add(
-                        Label::new(
-                            RichText::new(doc.path.display().to_string())
+                    // Orca's path: a click renames the file there, its menu copies it.
+                    if let Some(typed) = &mut self.header_rename {
+                        let field = ui.add(
+                            egui::TextEdit::singleline(typed)
                                 .font(theme::mono(12.0))
-                                .color(p.muted_foreground),
+                                .desired_width(240.0),
+                        );
+                        if !field.has_focus() && !field.lost_focus() {
+                            field.request_focus();
+                        }
+                        if field.lost_focus() {
+                            header_renamed = Some(ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                        }
+                        return field.id;
+                    }
+                    let name = doc
+                        .path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let path = ui
+                        .add(
+                            Label::new(
+                                RichText::new(doc.path.display().to_string())
+                                    .font(theme::mono(12.0))
+                                    .color(p.muted_foreground),
+                            )
+                            .truncate()
+                            .sense(egui::Sense::click()),
                         )
-                        .truncate(),
-                    );
+                        .on_hover_text(format!("Rename file {name}"));
+                    if path.clicked() {
+                        header_rename = Some(name);
+                    }
+                    path.context_menu(|ui| {
+                        if ui.button("Copy Path").clicked() {
+                            crate::toast::copy(ui.ctx(), full.display().to_string(), "path");
+                            ui.close();
+                        }
+                        if ui.button("Copy Relative Path").clicked() {
+                            crate::toast::copy(
+                                ui.ctx(),
+                                doc.path.display().to_string(),
+                                "relative path",
+                            );
+                            ui.close();
+                        }
+                        if ui.button("Rename").clicked() {
+                            header_rename = Some(
+                                doc.path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default(),
+                            );
+                            ui.close();
+                        }
+                        if markdown && ui.button("Open Markdown Preview").clicked() {
+                            toggle = !preview;
+                            ui.close();
+                        }
+                    });
                     if doc.dirty() {
                         ui.add(
                             Label::new(RichText::new("Unsaved").size(12.0).color(p.foreground))
@@ -2433,6 +2500,26 @@ impl Desktop {
             })
             .inner
         });
+        if header_rename.is_some() {
+            self.header_rename = header_rename;
+        }
+        // The header's rename, kept with Enter and dropped when the field is left.
+        if let Some(done) = header_renamed
+            && let Some(name) = self.header_rename.take()
+            && done
+        {
+            let path = doc.path.clone();
+            if path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy() != name.trim())
+            {
+                let name = name.trim().to_owned();
+                if let Err(e) = self.change_entry(crate::sidebar::Prompt::Rename { path, name }) {
+                    self.error = Some(e.to_string());
+                }
+            }
+            return;
+        }
         if toggle {
             preview = !preview;
             if !self.previews.remove(&doc.path) {
@@ -2561,6 +2648,9 @@ impl Desktop {
                     blame.clone(),
                 )
             });
+        let mut gutter_copy = None::<(usize, Gutter)>;
+        let gutter_width = gutter;
+        let show_whitespace = self.settings.show_whitespace;
         let cursor = egui::ScrollArea::both()
             .id_salt((&self.workspace, &doc.path))
             .auto_shrink([false, false])
@@ -2625,6 +2715,48 @@ impl Desktop {
                                 font.clone(),
                                 p.muted_foreground.gamma_multiply(0.7),
                             );
+                            // Orca's gutter menu on the line's number.
+                            let gutter = egui::Rect::from_x_y_ranges(
+                                output.galley_pos.x - gutter_width..=output.galley_pos.x - 4.0,
+                                rect.y_range(),
+                            );
+                            ui.interact(
+                                gutter,
+                                ui.id().with(("gutter", line)),
+                                egui::Sense::click(),
+                            )
+                            .context_menu(|ui| {
+                                for (label, kind) in [
+                                    ("Copy Path to Line", Gutter::Path),
+                                    ("Copy Rel. Path to Line", Gutter::Relative),
+                                    ("Copy Remote URL", Gutter::Remote),
+                                ] {
+                                    if ui.button(label).clicked() {
+                                        gutter_copy = Some((line, kind));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
+                        // Orca's Show Whitespace: a dot for a space, an arrow for a tab.
+                        if show_whitespace {
+                            for glyph in &row.glyphs {
+                                let mark = match glyph.chr {
+                                    ' ' => "·",
+                                    '\t' => "→",
+                                    _ => continue,
+                                };
+                                ui.painter().text(
+                                    pos2(
+                                        rect.left() + glyph.pos.x + glyph.advance_width / 2.0,
+                                        rect.center().y,
+                                    ),
+                                    egui::Align2::CENTER_CENTER,
+                                    mark,
+                                    font.clone(),
+                                    p.muted_foreground.gamma_multiply(0.5),
+                                );
+                            }
                         }
                         let first = ranges.partition_point(|(m, _)| m.end <= start);
                         for (m, current) in ranges[first..]
@@ -2709,6 +2841,9 @@ impl Desktop {
         save |= ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
         if save {
             self.save_file();
+        }
+        if let Some((line, kind)) = gutter_copy {
+            self.copy_line_reference(ui.ctx(), line, kind);
         }
     }
 
@@ -3013,6 +3148,33 @@ impl Desktop {
             program,
             model: (!model.is_empty()).then(|| model.to_owned()),
         })
+    }
+
+    /// Orca's gutter copies of the file in front at `line`: its path, its relative path, or
+    /// its page on the repository's host at the commit checked out.
+    fn copy_line_reference(&mut self, ctx: &egui::Context, line: usize, kind: Gutter) {
+        let (Some(workspace), Some(explorer)) = (&self.workspace, &self.explorer) else {
+            return;
+        };
+        let Some(doc) = explorer.documents.get(explorer.active) else {
+            return;
+        };
+        let relative = doc.path.display().to_string();
+        let (text, what) = match kind {
+            Gutter::Path => (
+                format!("{}:{line}", workspace.join(&doc.path).display()),
+                "path",
+            ),
+            Gutter::Relative => (format!("{relative}:{line}"), "relative path"),
+            Gutter::Remote => match remote_url(workspace, &relative, line) {
+                Some(url) => (url, "remote URL"),
+                None => {
+                    self.error = Some("This file has no remote to link to.".to_owned());
+                    return;
+                }
+            },
+        };
+        crate::toast::copy(ctx, text, what);
     }
 
     /// Whether a terminal pane of the tab in front has the keyboard.
@@ -3451,9 +3613,86 @@ impl Desktop {
     }
 }
 
+/// What the gutter's menu copies.
+#[derive(Clone, Copy)]
+enum Gutter {
+    Path,
+    Relative,
+    Remote,
+}
+
+/// The page of `file` at `line` on the host of the `origin` remote, at the commit checked
+/// out: `https://github.com/owner/repo/blob/<commit>/<file>#L<line>`.
+fn remote_url(workspace: &Path, file: &str, line: usize) -> Option<String> {
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(workspace)
+            .args(args)
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+        (out.status.success() && !text.is_empty()).then_some(text)
+    };
+    let remote = git(&["remote", "get-url", "origin"])?;
+    let commit = git(&["rev-parse", "HEAD"])?;
+    Some(format!(
+        "{}/blob/{commit}/{file}#L{line}",
+        web_url(&remote)?
+    ))
+}
+
+/// A remote's address as its web page: `git@host:owner/repo.git` and
+/// `https://host/owner/repo.git` both give `https://host/owner/repo`.
+fn web_url(remote: &str) -> Option<String> {
+    let remote = remote.trim().trim_end_matches('/').trim_end_matches(".git");
+    if let Some(rest) = remote.strip_prefix("git@") {
+        let (host, path) = rest.split_once(':')?;
+        return Some(format!("https://{host}/{path}"));
+    }
+    if let Some(rest) = remote.strip_prefix("ssh://") {
+        let rest = rest.split_once('@').map_or(rest, |(_, r)| r);
+        let (host, path) = rest.split_once('/')?;
+        let host = host.split(':').next()?;
+        return Some(format!("https://{host}/{path}"));
+    }
+    remote.starts_with("https://").then(|| {
+        // Credentials in the address stay out of the link.
+        match remote["https://".len()..].split_once('@') {
+            Some((_, rest)) if !rest.contains('/') || rest.find('/') > Some(0) => {
+                format!("https://{rest}")
+            }
+            _ => remote.to_owned(),
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_remote_s_address_becomes_its_web_page() {
+        let page = "https://github.com/owner/repo";
+        assert_eq!(
+            web_url("git@github.com:owner/repo.git").as_deref(),
+            Some(page)
+        );
+        assert_eq!(
+            web_url("https://github.com/owner/repo.git").as_deref(),
+            Some(page)
+        );
+        assert_eq!(
+            web_url("ssh://git@github.com:22/owner/repo.git").as_deref(),
+            Some(page)
+        );
+        assert_eq!(
+            web_url("https://token@github.com/owner/repo").as_deref(),
+            Some(page)
+        );
+        assert_eq!(web_url("/local/path"), None);
+    }
 
     #[cfg(unix)]
     #[test]

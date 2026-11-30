@@ -684,6 +684,8 @@ struct Desktop {
     tree_scroll: Option<PathBuf>,
     tree_keys: bool,
     tree_undo: Option<(PathBuf, PathBuf)>,
+    /// The editor header's name being edited in place.
+    header_rename: Option<String>,
     /// The Explorer row whose name is being edited in place, and what is typed.
     renaming_entry: Option<(PathBuf, String)>,
     /// Orca's Names filter of the Explorer.
@@ -859,6 +861,7 @@ impl Desktop {
             agent_launch: None,
             explorer_filter: String::new(),
             renaming_entry: None,
+            header_rename: None,
             tree_selection: vec![],
             tree_anchor: None,
             tree_scroll: None,

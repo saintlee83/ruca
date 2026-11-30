@@ -84,6 +84,8 @@ pub struct Settings {
     pub format_on_save: bool,
     /// Orca's editor font family for editors and diffs; empty follows the terminal font.
     pub editor_font_family: String,
+    /// Orca's Show Whitespace in the editor.
+    pub show_whitespace: bool,
     /// Orca's Diff word wrap.
     pub diff_word_wrap: bool,
     /// Orca's Inline git blame: who last changed the cursor line, at its end.
@@ -331,6 +333,7 @@ impl Default for Settings {
             format_on_save: true,
             editor_font_family: String::new(),
             diff_word_wrap: false,
+            show_whitespace: false,
             inline_blame: false,
             sidebar_tinted: false,
             sidebar_tint: [0x18, 0x18, 0x1b],
