@@ -1560,6 +1560,17 @@ impl Desktop {
             Command::SourceControl if git => self.toggle_activity(Activity::SourceControl),
             Command::PreviousWorkspace => self.step_workspace(false),
             Command::NextWorkspace => self.step_workspace(true),
+            // Orca's Select Workspace 1–9: the sidebar's workspace at that place.
+            Command::SelectWorkspace(number) => {
+                if let Some((project, path)) = self.card_order.get(number - 1).cloned() {
+                    self.page = Page::Workbench;
+                    self.next = Some(if self.project.as_ref() == Some(&project) {
+                        Navigation::Workspace(path)
+                    } else {
+                        Navigation::Open(project, path)
+                    });
+                }
+            }
             Command::JumpPalette => self.palette = Some(String::new()),
             Command::HistoryBack => self.step_history(true),
             Command::HistoryForward => self.step_history(false),

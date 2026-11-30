@@ -494,7 +494,10 @@ impl Desktop {
                         for (command, keys) in shortcuts::listed(&self.settings.shortcuts) {
                             ui.label(RichText::new(command.title()).size(13.5));
                             let keys = ui.ctx().format_shortcut(&keys);
-                            if matches!(command, Command::SelectTab(_)) {
+                            if matches!(
+                                command,
+                                Command::SelectTab(_) | Command::SelectWorkspace(_)
+                            ) {
                                 let keys = RichText::new(keys + " to 9");
                                 ui.label(keys.monospace().weak());
                                 ui.end_row();

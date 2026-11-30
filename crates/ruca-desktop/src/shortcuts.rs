@@ -100,6 +100,8 @@ pub enum Command {
     RecentTab,
     /// `tab.selectByIndex`, counted from one
     SelectTab(usize),
+    /// `workspace.selectByIndex`: the sidebar's workspace at that place, counted from one
+    SelectWorkspace(usize),
     /// `terminal.splitRight`
     SplitRight,
     /// `terminal.splitDown`
@@ -161,6 +163,7 @@ impl Command {
             Self::PreviousTab => "Previous tab",
             Self::RecentTab => "Most recent tab",
             Self::SelectTab(_) => "Go to tab by number",
+            Self::SelectWorkspace(_) => "Select Workspace 1–9",
             Self::SplitRight => "Split pane right",
             Self::SplitDown => "Split pane down",
             Self::NextPane => "Next pane",
@@ -208,7 +211,12 @@ pub fn tip(ctx: &egui::Context, chords: &Chords, label: &str, command: Command) 
 pub fn listed(chords: &Chords) -> Vec<(Command, KeyboardShortcut)> {
     bindings(chords)
         .into_iter()
-        .filter(|(command, ..)| !matches!(command, Command::SelectTab(number) if *number > 1))
+        .filter(|(command, ..)| {
+            !matches!(
+                command,
+                Command::SelectTab(number) | Command::SelectWorkspace(number) if *number > 1
+            )
+        })
         .map(|(command, modifiers, key)| (command, KeyboardShortcut::new(modifiers, key)))
         .collect()
 }
@@ -297,6 +305,8 @@ fn defaults() -> Vec<(Command, Modifiers, Key)> {
     for (index, key) in digits.into_iter().enumerate() {
         let modifiers = if mac { Modifiers::CTRL } else { alt };
         bindings.push((Command::SelectTab(index + 1), modifiers, key));
+        // Orca's Mod+1–9: Command on macOS, Ctrl elsewhere.
+        bindings.push((Command::SelectWorkspace(index + 1), command, key));
     }
     bindings
 }
