@@ -1,5 +1,6 @@
 //! Orca's line icons: Lucide's SVGs, rasterized at the size asked for and tinted.
 
+use crate::agent_marks::SVGS;
 use crate::lucide::ICONS;
 use eframe::egui::load::{SizeHint, TexturePoll};
 use eframe::egui::{Color32, Painter, Rect, TextureOptions, pos2};
@@ -63,6 +64,7 @@ icons! {
     Phone = "Smartphone",
     Book = "BookOpen",
     Check = "Check",
+    CircleCheck = "CircleCheck",
     Skills = "Sparkles",
 }
 
@@ -71,17 +73,125 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     let Ok(at) = ICONS.binary_search_by(|(name, _)| name.cmp(&icon.0)) else {
         return;
     };
-    let ctx = painter.ctx();
-    let uri = format!("bytes://lucide/{}.svg", icon.0);
     // White strokes, so that the tint gives the color.
-    ctx.include_bytes(
-        uri.clone(),
-        format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
-            ICONS[at].1
-        )
-        .into_bytes(),
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
+        ICONS[at].1
     );
+    let uri = format!("bytes://lucide/{}.svg", icon.0);
+    image(painter, rect, uri, svg.into_bytes(), color);
+}
+
+/// The agents drawn from a bundled 64-pixel picture, as Orca bundles them.
+static AGENT_PICTURES: &[(&str, &[u8])] = &[
+    ("amp", include_bytes!("../assets/agents/amp.png")),
+    ("ante", include_bytes!("../assets/agents/ante.png")),
+    (
+        "antigravity",
+        include_bytes!("../assets/agents/antigravity.png"),
+    ),
+    ("aug", include_bytes!("../assets/agents/aug.png")),
+    ("autohand", include_bytes!("../assets/agents/autohand.png")),
+    ("cline", include_bytes!("../assets/agents/cline.png")),
+    (
+        "codebuddy",
+        include_bytes!("../assets/agents/codebuddy.png"),
+    ),
+    ("codebuff", include_bytes!("../assets/agents/codebuff.png")),
+    (
+        "command-code",
+        include_bytes!("../assets/agents/command-code.png"),
+    ),
+    ("continue", include_bytes!("../assets/agents/continue.png")),
+    ("copilot", include_bytes!("../assets/agents/copilot.png")),
+    ("crush", include_bytes!("../assets/agents/crush.png")),
+    ("cursor", include_bytes!("../assets/agents/cursor.png")),
+    ("devin", include_bytes!("../assets/agents/devin.png")),
+    ("droid", include_bytes!("../assets/agents/droid.png")),
+    ("dsh", include_bytes!("../assets/agents/dsh.png")),
+    ("freebuff", include_bytes!("../assets/agents/freebuff.png")),
+    ("goose", include_bytes!("../assets/agents/goose.png")),
+    ("grok", include_bytes!("../assets/agents/grok.png")),
+    ("hermes", include_bytes!("../assets/agents/hermes.png")),
+    ("jcode", include_bytes!("../assets/agents/jcode.png")),
+    ("kilo", include_bytes!("../assets/agents/kilo.png")),
+    ("kimi", include_bytes!("../assets/agents/kimi.png")),
+    ("kiro", include_bytes!("../assets/agents/kiro.png")),
+    (
+        "mimo-code",
+        include_bytes!("../assets/agents/mimo-code.png"),
+    ),
+    (
+        "mistral-vibe",
+        include_bytes!("../assets/agents/mistral-vibe.png"),
+    ),
+    ("muse", include_bytes!("../assets/agents/muse.png")),
+    (
+        "openclaude",
+        include_bytes!("../assets/agents/openclaude.png"),
+    ),
+    ("openclaw", include_bytes!("../assets/agents/openclaw.png")),
+    ("opencode", include_bytes!("../assets/agents/opencode.png")),
+    (
+        "prime-agent",
+        include_bytes!("../assets/agents/prime-agent.png"),
+    ),
+    ("qoder", include_bytes!("../assets/agents/qoder.png")),
+    ("qoder-cn", include_bytes!("../assets/agents/qoder-cn.png")),
+    (
+        "qwen-code",
+        include_bytes!("../assets/agents/qwen-code.png"),
+    ),
+    ("rovo", include_bytes!("../assets/agents/rovo.png")),
+    ("trae", include_bytes!("../assets/agents/trae.png")),
+    ("zcode", include_bytes!("../assets/agents/zcode.png")),
+];
+
+/// Paints the mark of the agent with Orca's id `agent`, such as `claude`, to fill `rect`.
+/// An agent without one gets its initial on a tile in `color`.
+pub fn paint_agent(painter: &Painter, rect: Rect, agent: &str, color: Color32) {
+    let agent = if agent == "dsb" { "dsh" } else { agent };
+    if let Ok(at) = SVGS.binary_search_by(|(id, _)| id.cmp(&agent)) {
+        // Claude's and Droid's marks keep their brand colors; the rest follow the text.
+        let tint = if matches!(agent, "claude" | "droid") {
+            Color32::WHITE
+        } else {
+            color
+        };
+        let uri = format!("bytes://agent/{agent}.svg");
+        image(painter, rect, uri, SVGS[at].1.as_bytes(), tint);
+    } else if let Ok(at) = AGENT_PICTURES.binary_search_by(|(id, _)| id.cmp(&agent)) {
+        let uri = format!("bytes://agent/{agent}.png");
+        image(painter, rect, uri, AGENT_PICTURES[at].1, Color32::WHITE);
+    } else {
+        painter.rect_filled(rect, 3, color.gamma_multiply(0.2));
+        let initial = agent
+            .chars()
+            .next()
+            .unwrap_or('?')
+            .to_uppercase()
+            .to_string();
+        painter.text(
+            rect.center(),
+            eframe::egui::Align2::CENTER_CENTER,
+            initial,
+            crate::theme::sans(rect.height() * 0.65),
+            color,
+        );
+    }
+}
+
+/// Paints the picture registered under `uri`, rasterized for `rect`'s size in pixels.
+fn image(
+    painter: &Painter,
+    rect: Rect,
+    uri: String,
+    bytes: impl Into<eframe::egui::load::Bytes>,
+    tint: Color32,
+) {
+    let ctx = painter.ctx();
+    // Kept once per address: later calls change nothing.
+    ctx.include_bytes(uri.clone(), bytes);
     let side = (rect.width() * ctx.pixels_per_point()).round().max(1.0) as u32;
     let size = SizeHint::Size {
         width: side,
@@ -92,7 +202,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         ctx.try_load_texture(&uri, TextureOptions::LINEAR, size)
     {
         let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        painter.image(texture.id, rect, whole, color);
+        painter.image(texture.id, rect, whole, tint);
     }
 }
 
@@ -101,8 +211,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_named_icon_is_in_the_table_and_the_table_is_sorted() {
+    fn every_named_icon_is_in_the_table_and_the_tables_are_sorted() {
         assert!(ICONS.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert!(SVGS.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert!(AGENT_PICTURES.windows(2).all(|pair| pair[0].0 < pair[1].0));
         for icon in ALL {
             assert!(
                 ICONS

@@ -116,6 +116,14 @@ impl Terminal {
         self.name.as_deref().unwrap_or(&self.title)
     }
 
+    /// The id of the agent the session runs, such as `claude`, when it runs one.
+    pub fn agent(&self) -> Option<&'static str> {
+        let program = self.argv.as_ref().and_then(|argv| argv.first());
+        program
+            .and_then(|program| ruca_terminal::agents::agent_id(program))
+            .or_else(|| ruca_terminal::agents::agent_id(std::ffi::OsStr::new(&self.title)))
+    }
+
     /// `terminal.clear`: drops the output kept in the pane; the program draws its screen again.
     pub fn clear(&mut self) {
         self.selection = None;

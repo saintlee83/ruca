@@ -270,7 +270,20 @@ struct Card<'a> {
     current: bool,
     /// The open pull request of the branch, as `#12` or `Draft #12`.
     pull: Option<String>,
+    /// The agents running in the workspace's terminals, listed under the card.
+    agents: Vec<AgentLine>,
 }
+
+/// An agent session listed under its workspace's card, as Orca's inline agents are.
+struct AgentLine {
+    agent: &'static str,
+    label: String,
+    working: bool,
+    /// The tab that holds it.
+    tab: usize,
+}
+
+const AGENT_LINE: f32 = 22.0;
 
 /// What a workspace goes by: the name it was given, its branch, or its directory.
 pub(crate) fn card_title<'a>(w: &'a Workspace, meta: Option<&'a Metadata>) -> &'a str {
@@ -313,14 +326,18 @@ impl<'a> Card<'a> {
             working: false,
             current: false,
             pull: None,
+            agents: vec![],
         }
     }
 }
 
-fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> Response {
+/// Draws a workspace's card; the second value is the tab of an agent line that was clicked.
+fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<usize>) {
     let height = 32.0
         + if card.detail.is_some() { 17.0 } else { 0.0 }
-        + if card.note.is_some() { 17.0 } else { 0.0 };
+        + if card.note.is_some() { 17.0 } else { 0.0 }
+        + if card.agents.is_empty() { 0.0 } else { 4.0 }
+        + AGENT_LINE * card.agents.len() as f32;
     // Dragging gives the open project's cards their order, so a card senses drags too.
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
@@ -328,7 +345,26 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> Response {
         WidgetInfo::selected(WidgetType::SelectableLabel, true, card.current, card.title)
     });
     if !ui.is_rect_visible(rect) {
-        return response;
+        return (response, None);
+    }
+    // Added after the card so they sit on top and take their own clicks.
+    let mut chosen = None;
+    let lines_top = rect.bottom() - 4.0 - AGENT_LINE * card.agents.len() as f32;
+    for (index, line) in card.agents.iter().enumerate() {
+        let top = lines_top + AGENT_LINE * index as f32;
+        let row = Rect::from_min_max(
+            pos2(rect.left() + 18.0, top),
+            pos2(rect.right() - 4.0, top + AGENT_LINE),
+        );
+        let hit = ui.interact(row, response.id.with(("agent", index)), Sense::click());
+        hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &line.label));
+        if hit.hovered() {
+            ui.painter()
+                .rect_filled(row, 4, p.hover(p.worktree_sidebar_accent));
+        }
+        if hit.clicked() {
+            chosen = Some(line.tab);
+        }
     }
     let painter = ui.painter();
     if card.current {
@@ -422,7 +458,35 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> Response {
             p.muted_foreground,
         );
     }
-    response
+    for (index, line) in card.agents.iter().enumerate() {
+        let middle = lines_top + AGENT_LINE * (index as f32 + 0.5);
+        let status = Rect::from_center_size(pos2(left + 2.0, middle), vec2(10.0, 10.0));
+        if line.working {
+            // A turning arc, as Orca's spinner.
+            let turn = ui.input(|i| i.time) as f32 * 4.0;
+            let points: Vec<_> = (0..=12)
+                .map(|step| {
+                    let angle = turn + step as f32 / 12.0 * 4.5;
+                    status.center() + vec2(angle.cos(), angle.sin()) * 4.0
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, (1.4, p.status_warning)));
+            ui.ctx().request_repaint();
+        } else {
+            icons::paint(painter, status, Icon::CircleCheck, p.status_success);
+        }
+        let mark = Rect::from_center_size(pos2(left + 18.0, middle), vec2(14.0, 14.0));
+        icons::paint_agent(painter, mark, line.agent, p.foreground);
+        controls::text(
+            ui,
+            pos2(left + 30.0, middle),
+            rect.right() - 10.0 - left - 30.0,
+            &line.label,
+            theme::sans(12.5),
+            theme::mix(p.foreground, 0.85, p.worktree_sidebar),
+        );
+    }
+    (response, chosen)
 }
 
 impl Desktop {
@@ -868,6 +932,7 @@ impl Desktop {
         let mut order = Vec::new();
         let mut moved = None;
         let mut open_workspace = None;
+        let mut agent_line = None;
         let mut archive_change = None;
         let mut meta_change = None;
         let mut request = None;
@@ -966,7 +1031,39 @@ impl Desktop {
                     true => format!("Draft #{}", pull.number),
                     false => format!("#{}", pull.number),
                 });
-                let card = worktree_card(ui, p, &card);
+                card.agents = self
+                    .benches
+                    .get(&w.path)
+                    .into_iter()
+                    .flat_map(|tabs| tabs.list.iter().enumerate())
+                    .flat_map(|(tab, kind)| match kind {
+                        Tab::Terminal(split) => split
+                            .leaves()
+                            .into_iter()
+                            .filter(|terminal| !terminal.ended)
+                            .filter_map(|terminal| {
+                                Some(AgentLine {
+                                    agent: terminal.agent()?,
+                                    label: terminal.label().to_owned(),
+                                    working: terminal.working,
+                                    tab,
+                                })
+                            })
+                            .collect(),
+                        _ => vec![],
+                    })
+                    .collect();
+                let (card, agent_tab) = worktree_card(ui, p, &card);
+                if let Some(tab) = agent_tab {
+                    agent_line = Some((w.path.clone(), tab));
+                    if !selected {
+                        if current {
+                            open_workspace = Some(w.path.clone());
+                        } else {
+                            open = Some((project.clone(), w.path.clone()));
+                        }
+                    }
+                }
                 if selected && scroll_to_current {
                     card.scroll_to_me(Some(Align::Center));
                 }
@@ -1204,6 +1301,11 @@ impl Desktop {
         }
         if let Some(path) = open_workspace {
             self.next = Some(Navigation::Workspace(path));
+        }
+        if let Some((path, tab)) = agent_line
+            && let Some(tabs) = self.benches.get_mut(&path)
+        {
+            tabs.focus(tab);
         }
         self.card_order = order;
     }
@@ -1769,6 +1871,7 @@ mod tests {
             working: false,
             current: false,
             pull: None,
+            agents: vec![],
         };
         let listed = || {
             vec![
