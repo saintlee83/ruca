@@ -98,6 +98,7 @@ icons! {
     FolderOpen = "FolderOpen",
     ExternalLink = "ExternalLink",
     Smile = "Smile",
+    Minimize2 = "Minimize2",
     Ellipsis = "Ellipsis",
     Skills = "Sparkles",
 }

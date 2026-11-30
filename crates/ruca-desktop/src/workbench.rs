@@ -1273,6 +1273,29 @@ impl Desktop {
         controls::window_drag(ui);
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // Orca's Collapse pane, while a pane of the front tab takes the whole tab.
+            let expanded = self
+                .workspace
+                .as_ref()
+                .and_then(|w| self.benches.get_mut(w));
+            if let Some(Tab::Terminal(split)) = expanded.and_then(|tabs| {
+                let front = tabs.front;
+                tabs.list.get_mut(front)
+            }) && split.leaves().iter().any(|t| t.expanded)
+            {
+                ui.add_space(6.0);
+                let tip = shortcuts::tip(
+                    ui.ctx(),
+                    &self.settings.shortcuts,
+                    "Collapse pane",
+                    Command::ExpandPane,
+                );
+                if controls::icon_button_tip(ui, Icon::Minimize2, "Collapse pane", &tip).clicked() {
+                    for pane in split.leaves_mut() {
+                        pane.expanded = false;
+                    }
+                }
+            }
             if !self.right_sidebar_open && self.workspace.is_some() {
                 ui.add_space(6.0);
                 let tip = shortcuts::tip(
