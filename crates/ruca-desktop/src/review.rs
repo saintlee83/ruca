@@ -357,6 +357,138 @@ struct Status {
     unstaged: Vec<Entry>,
 }
 
+/// What a row of the Commits section asked for.
+enum CommitAsk {
+    Open(String),
+    Explain(String),
+}
+
+impl Review {
+    /// Orca's Commits section: the latest commits of the checked-out branch, filtered, each
+    /// opening in the history, with Orca's commit menu.
+    fn commits_section(&mut self, ui: &mut Ui, worktree: &Path) -> Option<CommitAsk> {
+        // Read again with the status: a commit, a pull or a switch changes the list.
+        let wanted = (worktree.to_owned(), self.status.generation);
+        if self.commits_for.as_ref() != Some(&wanted) && self.commits_job.is_none() {
+            self.commits_for = Some(wanted);
+            let path = worktree.to_owned();
+            self.commits_job = Some(Job::start(ui.ctx(), move || {
+                let log = GitInspect::History {
+                    limit: 30,
+                    skip: 0,
+                    path: None,
+                };
+                inspect_git(&path, log).map(|out| out.text)
+            }));
+        }
+        if let Some(result) = self.commits_job.as_ref().and_then(Job::poll) {
+            self.commits_job = None;
+            self.commits = result
+                .map(|text| crate::history::log_lines(&text))
+                .unwrap_or_default();
+        }
+        let folded = self.folded.contains("Commits");
+        let label = format!("Commits, {}", self.commits.len());
+        let p = theme::palette(ui.ctx());
+        let fill = RowFill {
+            hover: p.hover(p.sidebar),
+            current: p.sidebar_accent,
+        };
+        let (rect, response) = controls::row(ui, 26.0, false, true, fill, &label);
+        if response.clicked() {
+            if folded {
+                self.folded.remove("Commits");
+            } else {
+                self.folded.insert("Commits");
+            }
+        }
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), vec2(10.0, 10.0)),
+            if folded {
+                Icon::ChevronRight
+            } else {
+                Icon::ChevronDown
+            },
+            p.muted_foreground,
+        );
+        let mut header = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(vec2(8.0, 0.0)).with_min_x(rect.left() + 16.0))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        controls::category(&mut header, "Commits");
+        if folded {
+            return None;
+        }
+        ui.add(
+            egui::TextEdit::singleline(&mut self.commit_filter)
+                .hint_text("Filter commits")
+                .desired_width(f32::INFINITY),
+        );
+        let wanted = self.commit_filter.trim().to_lowercase();
+        let shown: Vec<_> = self
+            .commits
+            .iter()
+            .filter(|(id, _, summary)| {
+                wanted.is_empty()
+                    || summary.to_lowercase().contains(&wanted)
+                    || id.starts_with(&wanted)
+            })
+            .collect();
+        if self.commits_job.is_some() && self.commits.is_empty() {
+            ui.label(egui::RichText::new("Loading commits…").size(12.0).weak());
+        } else if self.commits.is_empty() {
+            ui.label(egui::RichText::new("No commits yet").size(12.0).weak());
+        } else if shown.is_empty() {
+            ui.label(egui::RichText::new("No matching commits").size(12.0).weak());
+        }
+        let mut asked = None;
+        for (id, day, summary) in shown {
+            let short = &id[..id.len().min(8)];
+            let (rect, response) =
+                controls::row(ui, 24.0, false, true, fill, &format!("{short} {summary}"));
+            let middle = rect.center().y;
+            let used = controls::text(
+                ui,
+                pos2(rect.left() + 8.0, middle),
+                70.0,
+                short,
+                theme::mono(12.0),
+                p.link,
+            );
+            controls::text(
+                ui,
+                pos2(rect.left() + 16.0 + used, middle),
+                rect.width() - used - 24.0,
+                summary,
+                theme::sans(12.5),
+                p.foreground,
+            );
+            response.context_menu(|ui| {
+                if ui.button("Copy commit hash").clicked() {
+                    crate::toast::copy(ui.ctx(), id.clone(), "commit hash");
+                    ui.close();
+                }
+                if ui.button("Copy commit message").clicked() {
+                    crate::toast::copy(ui.ctx(), summary.clone(), "commit message");
+                    ui.close();
+                }
+                if ui.button("Explain changes").clicked() {
+                    asked = Some(CommitAsk::Explain(crate::recipes::explain_commit(
+                        id, summary,
+                    )));
+                    ui.close();
+                }
+            });
+            if response.on_hover_text(format!("{day} · {id}")).clicked() {
+                asked = Some(CommitAsk::Open(id.clone()));
+            }
+        }
+        asked
+    }
+}
+
 /// Runs remote operations in turn and says what each did; the first that fails stops the rest.
 fn remote(path: &Path, operations: &[Operation]) -> io::Result<String> {
     let mut said = vec![];
@@ -523,6 +655,12 @@ pub struct Review {
     failed: Option<(Attempt, String)>,
     /// Orca's folded sections, by title.
     folded: std::collections::HashSet<&'static str>,
+    /// Orca's Commits section: the commits read, the read in flight and what it was for,
+    /// and the filter typed.
+    commits: Vec<(String, String, String)>,
+    commits_job: Option<Job<String>>,
+    commits_for: Option<(PathBuf, u64)>,
+    commit_filter: String,
     /// Orca's branch search in the branch picker.
     branch_query: String,
     /// When Abort was pressed once: Orca's Abort asks for a second press.
@@ -610,6 +748,10 @@ impl Default for Review {
             tree: false,
             abort_armed: None,
             branch_query: String::new(),
+            commits: vec![],
+            commits_job: None,
+            commits_for: None,
+            commit_filter: String::new(),
             filter: String::new(),
         }
     }
@@ -794,6 +936,7 @@ impl Review {
         let p = theme::palette(ui.ctx());
         let mut switched = None;
         let mut ask_agent: Option<(&'static str, String)> = None;
+        let mut commit_open = false;
         let mut open_view = None;
         if let Some((job, after)) = &self.op
             && let Some(result) = job.poll()
@@ -1794,7 +1937,23 @@ impl Review {
                             }
                         }
                     });
+                // Orca's Commits: the branch's recent commits, under the changes.
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(8, 6))
+                    .show(ui, |ui| match self.commits_section(ui, worktree) {
+                        Some(CommitAsk::Open(id)) => {
+                            self.history = Some(History::open_at(worktree, &id, ui.ctx()));
+                            commit_open = true;
+                        }
+                        Some(CommitAsk::Explain(prompt)) => {
+                            ask_agent = Some(("explainChanges", prompt));
+                        }
+                        None => {}
+                    });
             });
+        if commit_open {
+            activation = Some(Activation::Changes);
+        }
         if retry {
             self.invalidate();
         }

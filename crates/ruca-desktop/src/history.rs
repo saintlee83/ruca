@@ -31,6 +31,14 @@ const LANE: f32 = 7.0;
 /// The widest drawing given room: lanes beyond it run under the text.
 const LANES: usize = 40;
 
+/// The commits of a plain log as the Commits section lists them: id, day and the rest.
+pub(crate) fn log_lines(text: &str) -> Vec<(String, String, String)> {
+    parse(text)
+        .into_iter()
+        .map(|c| (c.id, c.day, c.summary))
+        .collect()
+}
+
 /// Reads the log lines `inspect_git` prints: commit, author date, author and subject.
 fn parse(text: &str) -> Vec<Commit> {
     text.lines()
@@ -140,6 +148,13 @@ pub(super) struct History {
 }
 
 impl History {
+    /// The history open on one commit's changes.
+    pub fn open_at(path: &Path, commit: &str, ctx: &egui::Context) -> Self {
+        let mut pane = Self::open(path, ctx);
+        pane.load(Some(commit.to_owned()), ctx);
+        pane
+    }
+
     pub fn open(path: &Path, ctx: &egui::Context) -> Self {
         let mut pane = Self {
             path: path.to_owned(),
@@ -224,6 +239,10 @@ impl History {
             });
             if back {
                 self.patch = None;
+                // Opened on a commit, the history has yet to read its list.
+                if self.rows.is_empty() {
+                    self.load(None, ui.ctx());
+                }
                 return;
             }
             if patch.truncated {
