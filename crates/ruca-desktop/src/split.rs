@@ -124,6 +124,23 @@ impl<T> Split<T> {
         }
     }
 
+    /// Trades the places of the leaves `a` and `b` match; nothing moves unless both are here.
+    pub fn swap(&mut self, a: &impl Fn(&T) -> bool, b: &impl Fn(&T) -> bool) {
+        let mut leaves = self.leaves_mut();
+        let (Some(i), Some(j)) = (
+            leaves.iter().position(|leaf| a(leaf)),
+            leaves.iter().position(|leaf| b(leaf)),
+        ) else {
+            return;
+        };
+        if i == j {
+            return;
+        }
+        let (low, high) = (i.min(j), i.max(j));
+        let (left, right) = leaves.split_at_mut(high);
+        std::mem::swap(&mut *left[low], &mut *right[0]);
+    }
+
     /// Takes out the leaf `at` matches; its sibling takes over the space. `None` when nothing is left.
     pub fn remove(self, at: &impl Fn(&T) -> bool) -> (Option<Self>, Option<T>) {
         match self {
@@ -166,6 +183,8 @@ pub enum Action {
     Restart,
     /// Opens a link the pane's program printed.
     Open(Link),
+    /// Trades places with the pane dragged onto this one.
+    Swap(Uuid),
     /// Gives the panes of a row or a column the same size again.
     Equalize,
 }
@@ -343,6 +362,7 @@ fn pane(
                     let title = RichText::new(terminal.label())
                         .font(theme::mono(12.0))
                         .color(color);
+                    drag_handle(ui, terminal);
                     let label = ui.add(Label::new(title).selectable(false).truncate());
                     // The rest of the bar belongs to the title: its menu opens anywhere on it.
                     let rest = ui.allocate_response(ui.available_size(), egui::Sense::click());
@@ -379,18 +399,23 @@ fn pane(
                     pane_buttons(ui, terminal, commands, &mut action);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.add_space(6.0);
-                        let (handle, _) =
-                            ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                        crate::icons::paint(
-                            ui.painter(),
-                            handle,
-                            Icon::GripVertical,
-                            p.muted_foreground,
-                        );
+                        drag_handle(ui, terminal);
                     });
                 });
             });
         }
+    }
+    // A pane dragged by its handle onto this one trades places with it.
+    if let Some(dragged) = surface.dnd_hover_payload::<Uuid>()
+        && *dragged != terminal.id()
+    {
+        ui.painter()
+            .rect_stroke(surface.rect, 0, (2.0, p.primary), egui::StrokeKind::Inside);
+    }
+    if let Some(dragged) = surface.dnd_release_payload::<Uuid>()
+        && *dragged != terminal.id()
+    {
+        action = Some(Action::Swap(*dragged));
     }
     if split && !terminal.focused && prefs.inactive_opacity < 1.0 {
         let veil = theme::palette(ui.ctx()).background;
@@ -513,6 +538,16 @@ fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Opt
     }
 }
 
+/// The grip a pane is dragged by: onto another pane to trade places, or onto the tab strip
+/// to have a tab of its own.
+fn drag_handle(ui: &mut Ui, terminal: &Terminal) {
+    let (rect, handle) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::drag());
+    let handle = handle.on_hover_text("Drag to move the pane");
+    handle.dnd_set_drag_payload(terminal.id());
+    let ink = theme::palette(ui.ctx()).muted_foreground;
+    crate::icons::paint(ui.painter(), rect, Icon::GripVertical, ink);
+}
+
 /// A pane's controls, right to left: Close Pane, Restart for an ended session, the splits,
 /// and its quick commands.
 fn pane_buttons(
@@ -630,6 +665,18 @@ mod tests {
                 shape(second)
             ),
         }
+    }
+
+    #[test]
+    fn two_panes_trade_places_and_a_missing_one_moves_nothing() {
+        let is = |n: u8| move |leaf: &u8| *leaf == n;
+        let (tree, _) = Split::Leaf(1).insert(&is(1), false, 2);
+        let (mut tree, _) = tree.insert(&is(2), true, 3);
+        assert_eq!(shape(&tree), "(1|(2/3))");
+        tree.swap(&is(1), &is(3));
+        assert_eq!(shape(&tree), "(3|(2/1))");
+        tree.swap(&is(1), &is(9));
+        assert_eq!(shape(&tree), "(3|(2/1))");
     }
 
     #[test]

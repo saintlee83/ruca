@@ -1430,6 +1430,19 @@ impl Desktop {
                             |ui| self.tab_buttons(ui),
                         );
                     });
+                // A pane dropped on the strip gets a tab of its own.
+                let area = strip.inner_rect;
+                let drop = ui.interact(area, ui.id().with("pane-drop"), Sense::hover());
+                if drop.dnd_hover_payload::<Uuid>().is_some() {
+                    let p = theme::palette(ui.ctx());
+                    ui.painter()
+                        .rect_stroke(area, 0, (2.0, p.primary), egui::StrokeKind::Inside);
+                }
+                if let Some(pane) = drop.dnd_release_payload::<Uuid>()
+                    && let Some(workspace) = self.workspace.clone()
+                {
+                    self.detach_pane(&workspace, *pane);
+                }
                 strip_overflow(ui, strip);
             });
         });
@@ -1915,6 +1928,11 @@ impl Desktop {
                     self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
                 }
                 Some((pane, Action::Stop)) => self.close_pane(&path, pane),
+                Some((pane, Action::Swap(other))) => {
+                    split.swap(&|t: &Terminal| t.id() == pane, &|t: &Terminal| {
+                        t.id() == other
+                    });
+                }
                 Some((pane, Action::Restart)) => {
                     let ended = split.leaves().into_iter().find(|t| t.id() == pane);
                     if let Some(argv) = ended.map(|t| t.restart_argv(&self.installed_agents)) {
@@ -2419,6 +2437,32 @@ impl Desktop {
     }
 
     /// Stops one terminal pane; its tab goes with the last pane.
+    /// Moves a pane out of its split into a tab of its own, in front.
+    fn detach_pane(&mut self, workspace: &Path, pane: Uuid) {
+        let Some(tabs) = self.benches.get_mut(workspace) else {
+            return;
+        };
+        let Some(index) = tabs.list.iter().position(|tab| tab.has_session(pane)) else {
+            return;
+        };
+        let alone = matches!(&tabs.list[index], Tab::Terminal(split) if split.leaves().len() == 1);
+        if alone {
+            return;
+        }
+        let Tab::Terminal(split) = std::mem::replace(&mut tabs.list[index], Tab::NewSession) else {
+            return;
+        };
+        let (rest, removed) = split.remove(&|t: &Terminal| t.id() == pane);
+        if let Some(rest) = rest {
+            tabs.list[index] = Tab::Terminal(rest);
+        }
+        if let Some(terminal) = removed {
+            tabs.list
+                .push(Tab::Terminal(crate::split::Split::Leaf(terminal)));
+            tabs.focus(tabs.list.len() - 1);
+        }
+    }
+
     fn close_pane(&mut self, workspace: &Path, pane: Uuid) {
         let Some(tabs) = self.benches.get_mut(workspace) else {
             return;
