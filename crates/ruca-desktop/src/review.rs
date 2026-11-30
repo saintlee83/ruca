@@ -357,6 +357,40 @@ struct Status {
     unstaged: Vec<Entry>,
 }
 
+/// Lines added and deleted, by path and whether staged.
+type LineCounts = std::collections::HashMap<(String, bool), (u32, u32)>;
+
+/// Lines added and deleted by each changed file, unstaged and staged, as `git diff --numstat`
+/// counts them; binary files are left out.
+fn line_counts(worktree: &Path) -> LineCounts {
+    let mut counts = std::collections::HashMap::new();
+    for staged in [false, true] {
+        let mut git = std::process::Command::new("git");
+        git.arg("-C").arg(worktree).args([
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--numstat",
+            "--no-renames",
+        ]);
+        if staged {
+            git.arg("--cached");
+        }
+        let Ok(out) = git.stderr(std::process::Stdio::null()).output() else {
+            continue;
+        };
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut fields = line.splitn(3, '\t');
+            if let (Some(a), Some(d), Some(path)) = (fields.next(), fields.next(), fields.next())
+                && let (Ok(a), Ok(d)) = (a.parse(), d.parse())
+            {
+                counts.insert((path.to_owned(), staged), (a, d));
+            }
+        }
+    }
+    counts
+}
+
 /// What a row of the Commits section asked for.
 enum CommitAsk {
     Open(String),
@@ -655,6 +689,11 @@ pub struct Review {
     failed: Option<(Attempt, String)>,
     /// Orca's folded sections, by title.
     folded: std::collections::HashSet<&'static str>,
+    /// Orca's line counts by path and whether staged, the read in flight, and the status
+    /// generation they were read for.
+    counts: LineCounts,
+    counts_job: Option<Job<LineCounts>>,
+    counts_for: Option<u64>,
     /// Orca's multi-select: the changes picked, by path and section, and the last one picked.
     picked: Vec<(String, ChangeView)>,
     picked_anchor: Option<(String, ChangeView)>,
@@ -753,6 +792,9 @@ impl Default for Review {
             branch_query: String::new(),
             commits: vec![],
             picked: vec![],
+            counts: Default::default(),
+            counts_job: None,
+            counts_for: None,
             picked_anchor: None,
             commits_job: None,
             commits_for: None,
@@ -943,6 +985,7 @@ impl Review {
         let mut ask_agent: Option<(&'static str, String)> = None;
         let mut commit_open = false;
         let mut clear_picked = false;
+        let mut row_view = None::<(ChangeView, Option<PathBuf>)>;
         let mut open_view = None;
         if let Some((job, after)) = &self.op
             && let Some(result) = job.poll()
@@ -1031,6 +1074,16 @@ impl Review {
             self.sequence = Some(Job::start(ui.ctx(), move || {
                 ruca_workspace::index::activity::conflict_operation(&path)
             }));
+        }
+        // Orca's line counts, read with the status.
+        if self.counts_for != Some(self.status.generation) && self.counts_job.is_none() {
+            self.counts_for = Some(self.status.generation);
+            let path = worktree.to_owned();
+            self.counts_job = Some(Job::start(ui.ctx(), move || Ok(line_counts(&path))));
+        }
+        if let Some(Ok(counts)) = self.counts_job.as_ref().and_then(Job::poll) {
+            self.counts_job = None;
+            self.counts = counts;
         }
         if let Some(result) = self.sequence.as_ref().and_then(|job| job.poll()) {
             self.sequence = None;
@@ -1929,6 +1982,30 @@ impl Review {
                                         }
                                     }
                                 }
+                                // Orca's file icon, then the name.
+                                icons::paint(
+                                    ui.painter(),
+                                    Rect::from_center_size(pos2(left + 6.0, middle), vec2(13.0, 13.0)),
+                                    crate::file_icons::for_path(name),
+                                    p.muted_foreground,
+                                );
+                                let left = left + 18.0;
+                                // Orca's line counts, before the status letter.
+                                let counts = self.counts.get(&(entry.path.clone(), view == ChangeView::Staged));
+                                let limit = match counts {
+                                    Some((added, deleted)) if !hot => {
+                                        let said = format!("+{added} −{deleted}");
+                                        ui.painter().text(
+                                            pos2(rect.right() - 26.0, middle),
+                                            egui::Align2::RIGHT_CENTER,
+                                            said,
+                                            theme::mono(10.5),
+                                            p.muted_foreground,
+                                        );
+                                        limit - 64.0
+                                    }
+                                    _ => limit,
+                                };
                                 let used = controls::text(
                                     ui,
                                     pos2(left, middle),
@@ -1937,6 +2014,26 @@ impl Review {
                                     theme::sans(13.0),
                                     code_color(&p, entry.code),
                                 );
+                                // Orca's row menu.
+                                response.context_menu(|ui| {
+                                    if entry.code != 'U' && ui.button("View").clicked() {
+                                        row_view = Some((view, entry.target()));
+                                        ui.close();
+                                    }
+                                    let full = worktree.join(&entry.path);
+                                    if ui.button("Copy Path").clicked() {
+                                        crate::toast::copy(ui.ctx(), full.display().to_string(), "path");
+                                        ui.close();
+                                    }
+                                    if ui.button("Copy Relative Path").clicked() {
+                                        crate::toast::copy(ui.ctx(), entry.path.clone(), "relative path");
+                                        ui.close();
+                                    }
+                                    if ui.button("Open in File Explorer").clicked() {
+                                        crate::sidebar::reveal(&full);
+                                        ui.close();
+                                    }
+                                });
                                 // The tree names the folder on its own row.
                                 if !nested {
                                     controls::text(
@@ -2024,6 +2121,12 @@ impl Review {
         }
         if clear_picked {
             self.picked.clear();
+        }
+        if let Some((view, target)) = row_view {
+            self.focus = target.map(|path| path.to_string_lossy().into_owned());
+            (self.github, self.history) = (None, None);
+            self.view = view;
+            activation = Some(Activation::Changes);
         }
         if retry {
             self.invalidate();
