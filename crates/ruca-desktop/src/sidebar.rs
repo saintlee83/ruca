@@ -441,6 +441,17 @@ fn lineage_rows(depths: &[usize], folded: &[bool]) -> Vec<(usize, bool)> {
         .collect()
 }
 
+/// Puts each run of project rows between group headers in order of `rank`, lowest first,
+/// keeping the order of those that rank alike.
+fn by_recency(rows: &mut [ProjectRow], rank: impl Fn(usize) -> usize) {
+    for run in rows.split_mut(|row| matches!(row, ProjectRow::Group(_))) {
+        run.sort_by_key(|row| match row {
+            ProjectRow::Project(index) => rank(*index),
+            ProjectRow::Group(_) => 0,
+        });
+    }
+}
+
 /// Whether `path` sits somewhere under `ancestor` in the lineage, so it cannot be its parent.
 fn descends_from(path: &Path, ancestor: &Path, parents: &BTreeMap<&Path, &Path>) -> bool {
     let mut at = path;
@@ -1659,6 +1670,28 @@ impl Desktop {
                         {
                             (settings.sort_by_name, settings.sort_by_activity) = (false, false);
                         }
+                        // Orca's Project order.
+                        ui.separator();
+                        ui.label(
+                            RichText::new("Project order")
+                                .size(11.0)
+                                .color(p.muted_foreground),
+                        );
+                        let recent = settings.project_order_recent;
+                        if ui
+                            .selectable_label(!recent, "Manual")
+                            .on_hover_text("Drag projects to arrange them")
+                            .clicked()
+                        {
+                            settings.project_order_recent = false;
+                        }
+                        if ui
+                            .selectable_label(recent, "Recent")
+                            .on_hover_text("Most recent workspace activity")
+                            .clicked()
+                        {
+                            settings.project_order_recent = true;
+                        }
                         // Orca's Projects filter: which projects the list shows.
                         ui.separator();
                         ui.label(
@@ -1968,13 +2001,28 @@ impl Desktop {
                     .filter(|key| !picked.contains(key)),
             );
         }
-        for row in project_rows(&self.projects, &self.groups, &self.collapsed, &excluded) {
+        let mut rows = project_rows(&self.projects, &self.groups, &self.collapsed, &excluded);
+        if self.settings.project_order_recent {
+            // The latest workspace visited puts its project first; the rest keep their order.
+            let last_visit = |index: usize| {
+                let path = &self.projects[index].path;
+                let at = self
+                    .visited
+                    .iter()
+                    .rposition(|(project, _)| &project.path == path);
+                at.map_or(usize::MAX, |at| self.visited.len() - at)
+            };
+            by_recency(&mut rows, last_visit);
+        }
+        let mut group_rects: Vec<(String, Rect)> = vec![];
+        for row in rows {
             let index = match row {
                 ProjectRow::Group(group) => {
                     let group = &self.groups[group];
                     let key = group_key(&group.id);
                     let expanded = !self.collapsed.contains(&key);
                     let (rect, response) = controls::row(ui, 28.0, false, true, fill, &group.name);
+                    group_rects.push((group.id.clone(), rect));
                     let middle = rect.center().y;
                     icons::paint(
                         ui.painter(),
@@ -2651,7 +2699,24 @@ impl Desktop {
         // A dragged header lands between the headers around the pointer.
         let mut reordered = None;
         let rects: Vec<Rect> = headers.iter().map(|(_, rect)| *rect).collect();
-        if let Some((from, dropped)) = header_drag
+        // Onto a group's header, the project joins that group.
+        let onto_group = header_drag.and_then(|_| {
+            let pointer = ui.ctx().pointer_latest_pos()?;
+            group_rects
+                .iter()
+                .find(|(_, rect)| rect.contains(pointer))
+                .cloned()
+        });
+        if let (Some((from, dropped)), Some((group, rect))) = (header_drag, &onto_group) {
+            if dropped {
+                let path = self.projects[headers[from].0].path.clone();
+                group_change = Some(GroupChange::Move(path, Some(group.clone())));
+            } else {
+                ui.painter()
+                    .rect_stroke(*rect, 6, (1.5, p.primary), egui::StrokeKind::Inside);
+            }
+        } else if let Some((from, dropped)) = header_drag
+            && !self.settings.project_order_recent
             && let Some(pointer) = ui.ctx().pointer_latest_pos()
             && let Some((to, line)) = landing(&rects, from, pointer.y)
         {
@@ -3783,6 +3848,17 @@ mod tests {
         assert_eq!(shown(&none), ["[g]", "c", "a", "[h]", "b"]);
         let folded = std::collections::BTreeSet::from([group_key("g")]);
         assert_eq!(shown(&folded), ["[g]", "[h]", "b"]);
+        // Orca's Recent project order sorts within each group and among the ungrouped.
+        let mut rows = project_rows(&projects, &groups, &none, &[]);
+        by_recency(&mut rows, |index| [2, 1, 3][index]);
+        let names: Vec<String> = rows
+            .iter()
+            .map(|row| match *row {
+                ProjectRow::Group(at) => format!("[{}]", groups[at].id),
+                ProjectRow::Project(at) => projects[at].name.clone(),
+            })
+            .collect();
+        assert_eq!(names, ["[g]", "a", "c", "[h]", "b"]);
         // A workspace under another, however deep, cannot become its parent; a cycle ends.
         let parents = BTreeMap::from([
             (Path::new("/c"), Path::new("/b")),

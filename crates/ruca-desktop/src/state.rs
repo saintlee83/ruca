@@ -110,6 +110,8 @@ pub struct Settings {
     /// and the ones it hides.
     pub plus_order: Vec<String>,
     pub plus_hidden: Vec<String>,
+    /// Orca's Project order: by the latest workspace visited, or as dragged.
+    pub project_order_recent: bool,
 }
 
 /// A status of Orca's workspace board: the id workspaces store, its name and its color.
@@ -167,6 +169,7 @@ impl Default for Settings {
                 .collect(),
             plus_order: vec![],
             plus_hidden: vec![],
+            project_order_recent: false,
         }
     }
 }
