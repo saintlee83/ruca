@@ -956,6 +956,12 @@ impl Chat {
                                             }
                                             for (mode, label, about) in PERMISSIONS {
                                                 let on = current.as_deref() == Some(mode);
+                                                // Orca words Ask by agent: only Claude reads its settings for it.
+                                                let about = if mode == "ask" && agent != Provider::Claude {
+                                                    "Asks before edits or commands it isn't already allowed to make"
+                                                } else {
+                                                    about
+                                                };
                                                 if ui
                                                     .selectable_label(on, label)
                                                     .on_hover_text(about)
