@@ -237,6 +237,18 @@ impl Tabs {
         }
     }
 
+    /// Moves to the next or the previous tab that is `wanted`, wrapping at the ends; nothing
+    /// moves when no other tab is.
+    pub fn step_where(&mut self, forward: bool, wanted: impl Fn(&Tab) -> bool) {
+        let count = self.list.len();
+        let next = (1..count)
+            .map(|by| (self.front + if forward { by } else { count - by }) % count)
+            .find(|at| wanted(&self.list[*at]));
+        if let Some(at) = next {
+            self.focus(at);
+        }
+    }
+
     /// Returns to the tab used before this one; twice in a row comes back. Ctrl+Tab goes
     /// through Switch Tab now, so only the tests walk the way back a closed front tab takes.
     #[cfg(test)]
@@ -361,6 +373,22 @@ mod tests {
         assert_eq!(strip(&tabs), "[b]");
         tabs.retain(|t| !matches!(t, Tab::File(_)));
         assert_eq!((strip(&tabs), tabs.front), (String::new(), 0));
+    }
+
+    #[test]
+    fn stepping_by_kind_skips_the_other_tabs_and_wraps() {
+        let mut tabs = Tabs::new(vec![file("a"), Tab::Chat, file("b"), Tab::Browser], 0);
+        let files = |t: &Tab| matches!(t, Tab::File(_));
+        tabs.step_where(true, files);
+        assert_eq!(strip(&tabs), "a chat [b] browser");
+        tabs.step_where(true, files);
+        assert_eq!(strip(&tabs), "[a] chat b browser");
+        tabs.step_where(false, files);
+        assert_eq!(strip(&tabs), "a chat [b] browser");
+        // The only tab of its kind stays.
+        tabs.focus(1);
+        tabs.step_where(true, |t| matches!(t, Tab::Chat));
+        assert_eq!(strip(&tabs), "a [chat] b browser");
     }
 
     #[test]

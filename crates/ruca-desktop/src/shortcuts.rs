@@ -86,6 +86,17 @@ pub enum Command {
     NewTerminal,
     /// `tab.newBrowser`
     NewBrowser,
+    /// `tab.newAgent`: the first agent offered, in a new tab
+    NewAgent,
+    /// `tab.newMarkdown` and `tab.openMarkdown`
+    NewMarkdown,
+    OpenMarkdown,
+    /// `tab.nextSameType` and `tab.previousSameType`
+    NextSameType,
+    PreviousSameType,
+    /// `tab.nextTerminal` and `tab.previousTerminal`
+    NextTerminal,
+    PreviousTerminal,
     /// `tab.close`, which closes the pane in focus first
     CloseTab,
     /// `tab.closeAll`
@@ -156,6 +167,13 @@ impl Command {
         match self {
             Self::NewTerminal => "New terminal",
             Self::NewBrowser => "New browser tab",
+            Self::NewAgent => "New agent tab (default agent)",
+            Self::NewMarkdown => "New markdown tab",
+            Self::OpenMarkdown => "Open markdown tab",
+            Self::NextSameType => "Next tab (same type)",
+            Self::PreviousSameType => "Previous tab (same type)",
+            Self::NextTerminal => "Next terminal tab",
+            Self::PreviousTerminal => "Previous terminal tab",
             Self::CloseTab => "Close pane or tab",
             Self::CloseAllTabs => "Close all tabs",
             Self::ReopenClosedTab => "Reopen closed tab",
@@ -294,8 +312,18 @@ fn defaults() -> Vec<(Command, Modifiers, Key)> {
         Key::Num8,
         Key::Num9,
     ];
+    bindings.extend([
+        (Command::NextSameType, command | alt, Key::CloseBracket),
+        (Command::PreviousSameType, command | alt, Key::OpenBracket),
+        (Command::NextTerminal, Modifiers::CTRL, Key::PageDown),
+        (Command::PreviousTerminal, Modifiers::CTRL, Key::PageUp),
+        (Command::NewMarkdown, command | shift, Key::M),
+        (Command::OpenMarkdown, command | shift, Key::O),
+    ]);
     // Only macOS has a convention for this key; elsewhere a terminal program may want it.
     if mac {
+        // Orca binds a new agent tab on macOS alone.
+        bindings.push((Command::NewAgent, command | alt, Key::T));
         bindings.push((Command::Settings, command, Key::Comma));
         // Upstream binds these on macOS alone: the other platforms have no free chord.
         bindings.push((Command::RenameWorkspace, command | alt, Key::R));

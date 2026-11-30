@@ -2414,6 +2414,33 @@ impl Desktop {
             (Command::CloseTab, None) => self.close_or_ask(&workspace, front),
             (Command::CloseAllTabs, _) => self.close_tabs(&workspace, |_| false),
             (Command::ReopenClosedTab, _) => self.reopen_closed(&workspace),
+            (Command::NextSameType | Command::PreviousSameType, _) => {
+                let forward = command == Command::NextSameType;
+                if let Some(kind) = tabs.front().map(std::mem::discriminant) {
+                    tabs.step_where(forward, |tab| std::mem::discriminant(tab) == kind);
+                }
+            }
+            (Command::NextTerminal | Command::PreviousTerminal, _) => {
+                let forward = command == Command::NextTerminal;
+                tabs.step_where(forward, |tab| matches!(tab, Tab::Terminal(_)));
+            }
+            (Command::NewMarkdown, _) => {
+                self.prompt = Some(crate::sidebar::Prompt::Create {
+                    directory: PathBuf::new(),
+                    folder: false,
+                    name: "Untitled.md".to_owned(),
+                });
+            }
+            (Command::OpenMarkdown, _) => self.open_markdown(&workspace),
+            (Command::NewAgent, _) => {
+                let agent = self.agents.first();
+                let argv = agent.and_then(|agent| {
+                    crate::agent_argv(agent, &self.settings.agent_arguments, None).ok()
+                });
+                if let Some(argv) = argv {
+                    self.start_session(ctx, workspace, argv, None);
+                }
+            }
             (Command::NextTab, _) => tabs.step(true),
             (Command::PreviousTab, _) => tabs.step(false),
             // Orca's Switch Tab: the first press marks the tab before, each next one the one after.
