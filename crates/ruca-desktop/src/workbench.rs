@@ -526,6 +526,74 @@ impl Desktop {
         }
     }
 
+    /// Orca's landing, where no workspace is open: the mark, the next step, and a warning when
+    /// Git is missing.
+    fn landing(&mut self, ui: &mut Ui) {
+        let p = theme::palette(ui.ctx());
+        let git = *self.git_present.get_or_insert_with(|| {
+            std::process::Command::new("git")
+                .arg("--version")
+                .output()
+                .is_ok_and(|out| out.status.success())
+        });
+        ui.add_space((ui.available_height() * 0.28).max(24.0));
+        ui.vertical_centered(|ui| {
+            ui.add(
+                egui::Image::new(egui::include_image!("../assets/ruca.png"))
+                    .fit_to_exact_size(egui::vec2(64.0, 64.0))
+                    .corner_radius(14),
+            );
+            ui.label(
+                RichText::new("RUCA")
+                    .size(12.0)
+                    .extra_letter_spacing(4.0)
+                    .color(p.muted_foreground),
+            );
+            ui.add_space(16.0);
+            if self.projects.is_empty() {
+                ui.label(RichText::new("Add a project to get started.").size(14.0));
+                ui.add_space(8.0);
+                if controls::primary_button(ui, true, "Add project").clicked() {
+                    self.open_project_form();
+                }
+            } else if self.is_git() {
+                if controls::primary_button(ui, self.creation.is_none(), "Create worktree")
+                    .clicked()
+                {
+                    self.open_worktree_form();
+                }
+            } else {
+                ui.label(RichText::new("Choose a workspace in the sidebar.").weak());
+            }
+            if !git && !self.git_warning_dismissed {
+                ui.add_space(20.0);
+                egui::Frame::new()
+                    .stroke((1.0, theme::mix(p.status_warning, 0.5, p.background)))
+                    .corner_radius(8)
+                    .inner_margin(12)
+                    .show(ui, |ui| {
+                        ui.set_max_width(420.0);
+                        ui.label(RichText::new("Git is not installed").strong());
+                        ui.label(
+                            RichText::new("Worktrees, changes and branches need Git on the PATH.")
+                                .size(12.5)
+                                .weak(),
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.button("Install Git").clicked() {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                    "https://git-scm.com/downloads",
+                                ));
+                            }
+                            if ui.button("Dismiss").clicked() {
+                                self.git_warning_dismissed = true;
+                            }
+                        });
+                    });
+            }
+        });
+    }
+
     /// Orca's page header: the page's name, and Close · Esc back to the workspaces.
     fn page_header(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
@@ -874,18 +942,7 @@ impl Desktop {
 
     fn contents(&mut self, ui: &mut Ui) {
         let Some(path) = self.workspace.clone() else {
-            ui.add_space((ui.available_height() * 0.3).max(24.0));
-            ui.vertical_centered(|ui| {
-                if self.project.is_none() {
-                    ui.label(RichText::new("Add a project to open a workspace.").weak());
-                    ui.add_space(8.0);
-                    if controls::primary_button(ui, true, "Add project").clicked() {
-                        self.open_project_form();
-                    }
-                } else {
-                    ui.label(RichText::new("No workspace is open in this project.").weak());
-                }
-            });
+            self.landing(ui);
             return;
         };
         let shown = self.benches.get(&path);

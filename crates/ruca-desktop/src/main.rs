@@ -427,6 +427,9 @@ struct Desktop {
     settings_search: String,
     /// macOS's caffeinate while it holds system sleep off.
     awake: Option<std::process::Child>,
+    /// Whether Git answered on the PATH, asked once, and whether its warning was dismissed.
+    git_present: Option<bool>,
+    git_warning_dismissed: bool,
     /// Parts of the window that panicked, with what they said, until Retry.
     broken_parts: std::collections::HashMap<&'static str, String>,
     /// The text searched for in the workspace's sessions, and the turns that hold it.
@@ -534,6 +537,8 @@ impl Desktop {
             settings_search: String::new(),
             awake: None,
             broken_parts: Default::default(),
+            git_present: None,
+            git_warning_dismissed: false,
             agent_sessions: None,
             agent_search: String::new(),
             agent_hits: None,
