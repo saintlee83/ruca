@@ -267,6 +267,8 @@ enum Op {
     /// Orca's Rebase from Base: onto the remote's default branch.
     RebaseFromBase,
     Switch(String),
+    /// Starts a local branch at a remote branch's commit and switches to it.
+    Track(String, String),
     /// Starts a branch at the checked-out commit and switches to it.
     CreateBranch(String),
     /// Merges the named branch, given with its commit, into the checked-out one.
@@ -320,6 +322,8 @@ struct Branch {
     current: bool,
     /// Checked out in another worktree, where Git refuses a second checkout.
     elsewhere: bool,
+    /// A remote's branch, named with its remote, such as `origin/main`.
+    remote: bool,
 }
 
 /// Reads `git branch --list --verbose`. A detached HEAD is not a branch.
@@ -329,11 +333,17 @@ fn parse_branches(text: &str) -> Vec<Branch> {
             let (mark, rest) = (line.get(..1)?, line.get(2..)?);
             let mut fields = rest.split_whitespace();
             let (name, head) = (fields.next()?, fields.next()?);
+            // A remote's HEAD only points at one of its branches.
+            if head == "->" {
+                return None;
+            }
+            let remote = name.strip_prefix("remotes/");
             (!name.starts_with('(')).then(|| Branch {
-                name: name.to_owned(),
+                name: remote.unwrap_or(name).to_owned(),
                 head: head.to_owned(),
                 current: mark == "*",
                 elsewhere: mark == "+",
+                remote: remote.is_some(),
             })
         })
         .collect()
@@ -513,6 +523,8 @@ pub struct Review {
     failed: Option<(Attempt, String)>,
     /// Orca's folded sections, by title.
     folded: std::collections::HashSet<&'static str>,
+    /// Orca's branch search in the branch picker.
+    branch_query: String,
     /// When Abort was pressed once: Orca's Abort asks for a second press.
     abort_armed: Option<std::time::Instant>,
     /// Orca's View as tree, and its Filter files.
@@ -597,6 +609,7 @@ impl Default for Review {
             folded: Default::default(),
             tree: false,
             abort_armed: None,
+            branch_query: String::new(),
             filter: String::new(),
         }
     }
@@ -633,7 +646,9 @@ impl Review {
         let (path, store, message) = (worktree.to_owned(), store.clone(), self.message.clone());
         let after = match &op {
             Op::Commit | Op::CommitThen(_) => After::ClearMessage,
-            Op::Switch(name) | Op::CreateBranch(name) => After::Branch(name.clone()),
+            Op::Switch(name) | Op::CreateBranch(name) | Op::Track(name, _) => {
+                After::Branch(name.clone())
+            }
             _ => After::Nothing,
         };
         self.notice = None;
@@ -688,6 +703,17 @@ impl Review {
                 let base = base_commit(&path)?;
                 change_branch(&path, BranchAction::Rebase { base: &base.1 })
                     .map(|_| format!("Rebased onto {}.", base.0))
+            }
+            Op::Track(name, head) => {
+                change_branch(
+                    &path,
+                    BranchAction::Create {
+                        name: &name,
+                        start: &head,
+                    },
+                )?;
+                change_branch(&path, BranchAction::Switch { name: &name })?;
+                Ok(format!("Switched to {name}."))
             }
             Op::Switch(name) => change_branch(&path, BranchAction::Switch { name: &name })
                 .map(|_| format!("Switched to {name}.")),
@@ -1233,7 +1259,7 @@ impl Review {
                         if branch_row.clicked() {
                             let path = worktree.to_owned();
                             self.branches = Some(Job::start(ui.ctx(), move || {
-                                inspect_git(&path, GitInspect::Branches)
+                                inspect_git(&path, GitInspect::AllBranches)
                             }));
                         }
                         // The menu holds a text field, so a click inside must not close it.
@@ -1272,6 +1298,13 @@ impl Review {
                                     self.pick = pick;
                                 }
                                 ui.separator();
+                                // Orca's branch search.
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.branch_query)
+                                        .hint_text("Search branches…")
+                                        .desired_width(230.0),
+                                );
+                                let wanted = self.branch_query.trim().to_lowercase();
                                 let branches = match &self.branch_list {
                                     Ok(branches) => branches,
                                     Err(error) => {
@@ -1285,7 +1318,15 @@ impl Review {
                                     .max_height(280.0)
                                     .min_scrolled_height(280.0)
                                     .show(ui, |ui| {
-                                        for branch in branches {
+                                        let shown = branches
+                                            .iter()
+                                            .filter(|b| wanted.is_empty() || b.name.to_lowercase().contains(&wanted));
+                                        let mut remote_heading = false;
+                                        for branch in shown {
+                                            if branch.remote && !remote_heading {
+                                                remote_heading = true;
+                                                ui.label(egui::RichText::new("Remote").size(11.0).weak());
+                                            }
                                             // Only a switch needs the branch to be free:
                                             // Git refuses a second checkout of it.
                                             let taken =
@@ -1302,6 +1343,16 @@ impl Review {
                                                 let (name, head) =
                                                     (branch.name.clone(), branch.head.clone());
                                                 request = Some(match self.pick {
+                                                    // A remote's branch becomes a local one there.
+                                                    Pick::Switch if branch.remote => {
+                                                        let short = name.split_once('/').map_or(name.as_str(), |(_, b)| b).to_owned();
+                                                        let local = branches.iter().any(|b| !b.remote && b.name == short);
+                                                        if local {
+                                                            Op::Switch(short)
+                                                        } else {
+                                                            Op::Track(short, head)
+                                                        }
+                                                    }
                                                     Pick::Switch => Op::Switch(name),
                                                     Pick::Merge => Op::Merge(name, head),
                                                     Pick::Rebase => Op::Rebase(name, head),
@@ -2136,9 +2187,19 @@ mod tests {
                 "  feature/x 1a2b3c4d5e6f [ahead 1] work",
                 "* main      1a2b3c4d5e6f init",
                 "+ other     1a2b3c4d5e6f (/tmp/other) init",
+                "  remotes/origin/HEAD -> origin/main",
+                "  remotes/origin/main 1a2b3c4d5e6f init",
             ]
             .join("\n"),
         );
+        // A remote's branch is named with its remote, and its HEAD is no branch.
+        let remote: Vec<_> = branches
+            .iter()
+            .filter(|b| b.remote)
+            .map(|b| b.name.as_str())
+            .collect();
+        assert_eq!(remote, ["origin/main"]);
+        let branches: Vec<_> = branches.into_iter().filter(|b| !b.remote).collect();
         assert!(branches.iter().all(|b| b.head == "1a2b3c4d5e6f"));
         assert!(sequence("unknown").is_none());
         assert_eq!(

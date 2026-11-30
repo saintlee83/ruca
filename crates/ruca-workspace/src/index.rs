@@ -30,6 +30,8 @@ fn literal_path(path: &Path) -> bool {
 }
 
 pub enum GitInspect<'a> {
+    /// The local branches and the remote ones, as `git branch --all` lists them.
+    AllBranches,
     Branches,
     History {
         limit: u16,
@@ -71,6 +73,10 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
     let path = match view {
         GitInspect::Branches => {
             cmd.args(["branch", "--list", "--verbose", "--no-abbrev"]);
+            None
+        }
+        GitInspect::AllBranches => {
+            cmd.args(["branch", "--list", "--verbose", "--no-abbrev", "--all"]);
             None
         }
         GitInspect::History { limit, skip, path } => {
