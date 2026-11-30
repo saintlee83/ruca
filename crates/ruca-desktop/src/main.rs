@@ -435,6 +435,8 @@ struct Desktop {
     closing_pinned: Option<usize>,
     /// A tab dragged out of the strip, and whether it was let go this frame.
     tab_dragging: Option<(usize, bool)>,
+    /// What the empty workbench's landing searches for.
+    landing_query: String,
     /// What the + menu's search holds, and the files it matches against.
     plus_query: String,
     plus_files: Option<search::FileList>,
@@ -574,6 +576,7 @@ impl Desktop {
             create_status: None,
             closing_pinned: None,
             tab_dragging: None,
+            landing_query: String::new(),
             plus_query: String::new(),
             plus_files: None,
             palette: None,
@@ -4153,6 +4156,46 @@ mod tests {
         harness.get_by_label("Command").click();
         harness.run_steps(2);
         harness.get_by_label("Say hi");
+        Ok(())
+    }
+
+    #[test]
+    fn the_empty_workbench_s_landing_finds_and_opens_a_file() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        visit(&mut harness, 0);
+        let workspace = harness.state().workspace.clone().unwrap();
+        harness
+            .state_mut()
+            .benches
+            .get_mut(&workspace)
+            .unwrap()
+            .list
+            .clear();
+        harness.run_steps(2);
+        harness.get_by_label("Terminal");
+        // No agent, Terminal, Browser or Markdown holds this word: Enter takes the file.
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("notes".into()));
+        // The explorer names the file too: wait for the landing's own listing.
+        for _ in 0..100 {
+            harness.run_steps(1);
+            let listed = harness.state().plus_files.as_ref();
+            if listed.is_some_and(|f| !f.files.is_empty()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        harness.run_steps(2);
+        assert_eq!(harness.state().landing_query, "notes");
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(4);
+        assert!(matches!(
+            harness.state().front_tab(),
+            Some(Tab::File(path)) if path.as_os_str() == "notes"
+        ));
         Ok(())
     }
 

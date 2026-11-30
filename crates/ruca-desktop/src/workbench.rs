@@ -34,6 +34,16 @@ pub(crate) fn is_picture(path: &Path) -> bool {
     })
 }
 
+/// What a row of the empty workbench's landing starts.
+enum Landing {
+    /// The agent at this place among those offered.
+    Agent(usize),
+    Terminal,
+    Browser,
+    Markdown,
+    File(PathBuf),
+}
+
 /// What a row of the + menu's search does.
 enum PlusAction {
     Launch(Vec<std::ffi::OsString>),
@@ -2917,35 +2927,98 @@ impl Desktop {
     }
 
     /// The page that starts a session and lists the workspace's sessions.
+    /// Orca's landing in an empty workbench: search, a new agent, Terminal, Browser, Markdown
+    /// and, while searching, the files that match.
     fn session_page(&mut self, ui: &mut Ui, path: PathBuf) {
-        egui::ScrollArea::vertical()
-            .id_salt("sessions")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                Frame::new().inner_margin(24).show(ui, |ui| {
-                    ui.set_max_width(ui.available_width().min(720.0));
-                    ui.heading("Start a session");
-                    ui.label(
-                        RichText::new("Run a shell or an installed agent in this workspace.")
-                            .size(13.0)
-                            .weak(),
-                    );
-                    ui.add_space(8.0);
-                    if self.session_start.is_some() {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("Starting session…");
-                        });
+        let mut chosen: Option<Landing> = None;
+        ui.add_space((ui.available_height() * 0.2).max(16.0));
+        ui.vertical_centered(|ui| {
+            ui.set_max_width(360.0);
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut self.landing_query)
+                    .hint_text("Search")
+                    .desired_width(f32::INFINITY),
+            );
+            if ui.memory(|m| m.focused().is_none()) {
+                field.request_focus();
+            }
+            let wanted = self.landing_query.trim().to_lowercase();
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let matches = |label: &str| wanted.is_empty() || label.to_lowercase().contains(&wanted);
+            let mut rows: Vec<(String, &'static str, Landing)> = vec![];
+            // The default agent first, the others when asked for by name.
+            for (at, agent) in self.agents.iter().enumerate() {
+                let label = format!("New {} agent", agent.id);
+                if (at == 0 && wanted.is_empty()) || (!wanted.is_empty() && matches(&label)) {
+                    let section = if wanted.is_empty() {
+                        "New Agent"
                     } else {
-                        self.terminal_launcher(ui, path.clone());
+                        "Agents"
+                    };
+                    rows.push((label, section, Landing::Agent(at)));
+                }
+            }
+            for (label, landing) in [
+                ("Terminal", Landing::Terminal),
+                ("Browser", Landing::Browser),
+                ("Markdown", Landing::Markdown),
+            ] {
+                if matches(label) {
+                    rows.push((label.to_owned(), "New", landing));
+                }
+            }
+            if !wanted.is_empty() {
+                if self.plus_files.as_ref().map(|f| f.root.as_path()) != Some(path.as_path()) {
+                    self.plus_files = Some(crate::search::FileList::start(ui.ctx(), path.clone()));
+                }
+                if let Some(files) = &mut self.plus_files {
+                    files.poll();
+                    for file in crate::search::matches(&files.files, &wanted, 6) {
+                        rows.push((file.display().to_string(), "Files", Landing::File(file)));
                     }
-                    match self.history.show(ui, &self.sessions, &path) {
-                        Ok(Some(id)) => self.attach_session(path, id),
-                        Ok(None) => {}
-                        Err(e) => self.error = Some(e.to_string()),
-                    }
+                }
+            }
+            if rows.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new("No matches").size(12.5).weak());
+            }
+            let mut section = None;
+            for (index, (label, heading, landing)) in rows.into_iter().enumerate() {
+                if section != Some(heading) {
+                    section = Some(heading);
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(heading).size(11.0).weak());
+                }
+                let busy = matches!(landing, Landing::Agent(_) | Landing::Terminal)
+                    && self.session_start.is_some();
+                let row = ui.add_enabled(!busy, egui::Button::new(label).frame(false));
+                if row.clicked() || (enter && index == 0 && !busy) {
+                    chosen = Some(landing);
+                }
+            }
+        });
+        if chosen.is_some() {
+            self.landing_query.clear();
+        }
+        match chosen {
+            Some(Landing::Agent(at)) => {
+                let agent = &self.agents[at];
+                if let Ok(argv) = crate::agent_argv(agent, &self.settings.agent_arguments, None) {
+                    self.start_session(ui.ctx(), path, argv, None);
+                }
+            }
+            Some(Landing::Terminal) => self.start_session(ui.ctx(), path, vec![], None),
+            Some(Landing::Browser) => self.benches.entry(path).or_default().reveal(Tab::Browser),
+            Some(Landing::Markdown) => {
+                self.prompt = Some(crate::sidebar::Prompt::Create {
+                    directory: PathBuf::new(),
+                    folder: false,
+                    name: "Untitled.md".to_owned(),
                 });
-            });
+            }
+            Some(Landing::File(file)) => self.next = Some(Navigation::File(file)),
+            None => {}
+        }
     }
 
     /// Brings the tab that shows the session to the front, or attaches it in a new tab.
