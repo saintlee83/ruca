@@ -1563,6 +1563,7 @@ impl Desktop {
         };
         ctx.data_mut(|d| d.insert_temp(egui::Id::new(sidebar::OPEN_IN), apps));
         board::use_statuses(&self.settings.board_statuses);
+        shortcuts::share(ctx, &self.settings.shortcuts);
         let customize = egui::Id::new(sidebar::CUSTOMIZE_APPS);
         if ctx.data_mut(|d| d.remove_temp::<bool>(customize)).is_some() {
             self.settings_pane = settings::Pane::General;

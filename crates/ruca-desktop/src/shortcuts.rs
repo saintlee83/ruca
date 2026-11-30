@@ -220,6 +220,22 @@ pub fn keys(ctx: &egui::Context, chords: &Chords, command: Command) -> Option<St
         .map(|(_, modifiers, key)| ctx.format_shortcut(&KeyboardShortcut::new(modifiers, key)))
 }
 
+/// Where the bindings are handed to code drawn without the settings, such as a pane's menu.
+const SHARED: &str = "shortcut-chords";
+
+/// Hands this frame's bindings to [`shared_keys`].
+pub fn share(ctx: &egui::Context, chords: &Chords) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(SHARED), chords.clone()));
+}
+
+/// The keys of `command` by the bindings [`share`] handed over, or nothing.
+pub fn shared_keys(ctx: &egui::Context, command: Command) -> String {
+    let chords: Chords = ctx
+        .data(|d| d.get_temp(egui::Id::new(SHARED)))
+        .unwrap_or_default();
+    keys(ctx, &chords, command).unwrap_or_default()
+}
+
 /// `label` with the keys of `command` after it, as Orca's tooltips show them.
 pub fn tip(ctx: &egui::Context, chords: &Chords, label: &str, command: Command) -> String {
     match keys(ctx, chords, command) {

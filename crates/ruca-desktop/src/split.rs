@@ -2,6 +2,7 @@
 
 use crate::controls;
 use crate::icons::Icon;
+use crate::shortcuts::{self, Command};
 use crate::terminal::{Link, Terminal};
 use crate::theme;
 use eframe::egui::{self, Align, Frame, Label, Layout, RichText, Ui};
@@ -383,31 +384,44 @@ fn pane(
     }
     // The terminal's own menu, as Orca has it: what the clipboard does here, then the pane.
     surface.context_menu(|ui| {
+        let ctx = ui.ctx().clone();
+        // The clipboard's keys are the platform's own on macOS.
+        let platform = |key| {
+            if cfg!(target_os = "macos") {
+                ctx.format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key))
+            } else {
+                String::new()
+            }
+        };
         let copied = terminal.selected_text();
-        if ui
-            .add_enabled(copied.is_some(), egui::Button::new("Copy"))
-            .clicked()
-        {
+        let copy = egui::Button::new("Copy").shortcut_text(platform(egui::Key::C));
+        if ui.add_enabled(copied.is_some(), copy).clicked() {
             ui.ctx().copy_text(copied.unwrap_or_default());
             ui.close();
         }
-        if ui
-            .add_enabled(!terminal.ended, egui::Button::new("Paste"))
-            .clicked()
-        {
+        let select = egui::Button::new("Select All").shortcut_text(platform(egui::Key::A));
+        if ui.add(select).clicked() {
+            terminal.select_all();
+            ui.close();
+        }
+        let paste = egui::Button::new("Paste").shortcut_text(platform(egui::Key::V));
+        if ui.add_enabled(!terminal.ended, paste).clicked() {
             // The platform answers with a paste, which goes to the pane with the keyboard.
             terminal.grab_focus();
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             ui.close();
         }
-        if ui.button("Select all").clicked() {
-            terminal.select_all();
-            ui.close();
-        }
         ui.separator();
-        for (label, down) in [("Split right", false), ("Split down", true)] {
-            if ui.button(label).clicked() {
+        for (label, command, down) in [
+            ("Split Terminal Right", Command::SplitRight, false),
+            ("Split Terminal Down", Command::SplitDown, true),
+        ] {
+            let keys = shortcuts::shared_keys(&ctx, command);
+            if ui
+                .add(egui::Button::new(label).shortcut_text(keys))
+                .clicked()
+            {
                 action = Some(Action::Split { down });
                 ui.close();
             }
@@ -420,32 +434,49 @@ fn pane(
 /// What a pane's menu does to the pane: on its bar and, under the clipboard's entries, on
 /// the terminal itself.
 fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Option<Action>) {
+    let ctx = ui.ctx().clone();
+    let keys = |command| shortcuts::shared_keys(&ctx, command);
     if split {
+        if ui.button("Equalize Pane Sizes").clicked() {
+            *action = Some(Action::Equalize);
+            ui.close();
+        }
         let expand = if terminal.expanded {
             "Collapse Pane"
         } else {
             "Expand Pane"
         };
-        if ui.button(expand).clicked() {
+        let item = egui::Button::new(expand).shortcut_text(keys(Command::ExpandPane));
+        if ui.add(item).clicked() {
             terminal.expanded = !terminal.expanded;
             ui.close();
         }
-        if ui.button("Equalize pane sizes").clicked() {
-            *action = Some(Action::Equalize);
-            ui.close();
-        }
-        ui.separator();
     }
-    if !terminal.ended && ui.button("Clear").clicked() {
-        terminal.clear();
-        ui.close();
-    }
-    if ui.button("Set title…").clicked() {
+    ui.separator();
+    let title = egui::Button::new("Set Title…").shortcut_text(keys(Command::RenameTab));
+    if ui.add(title).clicked() {
         terminal.naming = Some(terminal.label().to_owned());
         ui.close();
     }
-    if terminal.name.is_some() && ui.button("Clear title").clicked() {
+    if terminal.name.is_some() && ui.button("Clear Pane Title").clicked() {
         terminal.name = None;
+        ui.close();
+    }
+    if ui.button("Copy Terminal ID").clicked() {
+        crate::toast::copy(ui.ctx(), terminal.id().to_string(), "terminal ID");
+        ui.close();
+    }
+    ui.separator();
+    let close =
+        egui::Button::new(egui::RichText::new("Close Pane").color(ui.visuals().error_fg_color))
+            .shortcut_text(keys(Command::CloseTab));
+    if ui.add(close).clicked() {
+        *action = Some(Action::Stop);
+        ui.close();
+    }
+    ui.separator();
+    if !terminal.ended && ui.button("Clear Screen").clicked() {
+        terminal.clear();
         ui.close();
     }
 }
