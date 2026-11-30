@@ -29,6 +29,8 @@ pub struct Saved {
     /// The names the user gave terminal panes, by session.
     // shortcut: the name of a session long gone stays in the file, prune with the strips above.
     pub pane_names: BTreeMap<Uuid, String>,
+    /// Orca's review notes, kept per worktree until they are cleared.
+    pub review_notes: BTreeMap<String, Vec<crate::diff::Note>>,
 }
 
 /// What the settings tab edits.

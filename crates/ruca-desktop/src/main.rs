@@ -796,6 +796,12 @@ struct Desktop {
 impl Desktop {
     fn new(store: Store) -> io::Result<Self> {
         let saved = state::Saved::load(store.profile_dir());
+        // The review notes written before the window closed come back with it.
+        let notes = saved
+            .review_notes
+            .iter()
+            .map(|(path, notes)| (PathBuf::from(path), notes.clone()))
+            .collect();
         let collapsed = saved.collapsed.iter().map(PathBuf::from).collect();
         let agent_preferences = store.agent_preferences().unwrap_or_default();
         let installed_agents = installed();
@@ -824,7 +830,11 @@ impl Desktop {
             zoom_pending: true,
             saved,
             saved_at: std::time::Instant::now(),
-            review: review::Review::default(),
+            review: {
+                let mut review = review::Review::default();
+                review.notes = notes;
+                review
+            },
             issues: None,
             find: None,
             quick_open: None,
@@ -1406,6 +1416,13 @@ impl Desktop {
             settings: self.settings.clone(),
             workspaces,
             pane_names,
+            review_notes: self
+                .review
+                .notes
+                .iter()
+                .filter(|(_, notes)| !notes.is_empty())
+                .filter_map(|(path, notes)| Some((path.to_str()?.to_owned(), notes.clone())))
+                .collect(),
         }
     }
 
@@ -3447,6 +3464,9 @@ mod tests {
         assert_eq!(notes.len(), 1);
         assert_eq!((notes[0].path.as_str(), notes[0].line), ("file", 1));
         assert_eq!(notes[0].text, "Name the unit");
+        // Kept with the window, they come back with it.
+        let kept = harness.state().snapshot(&harness.ctx).review_notes;
+        assert_eq!(kept[workspace.to_str().unwrap()].len(), 1);
         // Without a running session there is nowhere to send it yet.
         harness.get_by_label("Start an agent in a terminal to send these.");
 

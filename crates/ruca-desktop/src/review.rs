@@ -707,6 +707,8 @@ pub struct Review {
     failed: Option<(Attempt, String)>,
     /// Orca's folded sections, by title.
     folded: std::collections::HashSet<&'static str>,
+    /// Orca's Clear Notes waits to be confirmed.
+    clearing_notes: bool,
     /// Orca's All changes scope in the panel, and what it read.
     all_changes: bool,
     branch_scope: Load,
@@ -815,6 +817,7 @@ impl Default for Review {
             picked: vec![],
             counts: Default::default(),
             all_changes: false,
+            clearing_notes: false,
             branch_scope: Load::default(),
             counts_job: None,
             counts_for: None,
@@ -2189,6 +2192,38 @@ impl Review {
                             }
                         }
                     });
+                // Orca's Notes: the review notes of this worktree, to copy or clear.
+                let notes = self.notes.get(worktree).map_or(0, Vec::len);
+                if notes > 0 {
+                    egui::Frame::new()
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                controls::category(ui, "Notes");
+                                ui.label(egui::RichText::new(notes.to_string()).size(11.0).weak());
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if controls::small_icon_button(ui, Icon::Trash2, "Clear Notes").clicked() {
+                                        self.clearing_notes = true;
+                                    }
+                                    if controls::small_icon_button(ui, Icon::Copy, "Copy notes").clicked()
+                                        && let Some(list) = self.notes.get(worktree)
+                                    {
+                                        crate::toast::copy(ui.ctx(), message(list), "notes");
+                                    }
+                                });
+                            });
+                            if let Some(list) = self.notes.get(worktree) {
+                                for note in list {
+                                    ui.label(
+                                        egui::RichText::new(format!("{}:{}", note.path, note.line))
+                                            .font(theme::mono(11.5))
+                                            .weak(),
+                                    );
+                                    ui.add(egui::Label::new(egui::RichText::new(&note.text).size(12.5)).wrap());
+                                }
+                            }
+                        });
+                }
                 // Orca's Commits: the branch's recent commits, under the changes.
                 egui::Frame::new()
                     .inner_margin(Margin::symmetric(8, 6))
@@ -2228,6 +2263,18 @@ impl Review {
             }));
         }
         self.discard_dialog(ui.ctx(), worktree, store);
+        // Orca's Clear Notes, asked first.
+        if self.clearing_notes {
+            let body = "Every review note of this worktree goes away.";
+            match controls::confirm(ui.ctx(), "clear-notes", "Clear Notes", body, "Clear Notes") {
+                Some(controls::Answer::Confirm { .. }) => {
+                    self.clearing_notes = false;
+                    self.notes.remove(worktree);
+                }
+                Some(controls::Answer::Cancel) => self.clearing_notes = false,
+                None => {}
+            }
+        }
         if open_pulls {
             self.history = None;
             self.github = Some(Pulls::open(worktree, ui.ctx()));

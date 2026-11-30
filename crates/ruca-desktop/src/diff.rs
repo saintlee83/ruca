@@ -27,7 +27,7 @@ fn hunk_counts(header: &str) -> Option<(u32, u32)> {
 }
 
 /// A remark on one line of a diff, for whoever made the change.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Note {
     pub path: String,
     /// The line in the file as it is now.
