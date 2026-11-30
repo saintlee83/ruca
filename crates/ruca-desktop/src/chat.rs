@@ -107,6 +107,8 @@ pub(super) struct Chat {
     mentioning: bool,
     mention_at: usize,
     files: Option<FileList>,
+    /// What the model picker is searched for.
+    model_query: String,
 }
 
 impl Chat {
@@ -275,6 +277,7 @@ impl Default for Chat {
             mentioning: false,
             mention_at: 0,
             files: None,
+            model_query: String::new(),
         }
     }
 }
@@ -1038,6 +1041,18 @@ impl Chat {
                                             egui::ComboBox::from_id_salt("chat-model")
                                                 .selected_text(shown)
                                                 .show_ui(ui, |ui| {
+                                                    // Orca's Search models….
+                                                    ui.add(
+                                                        egui::TextEdit::singleline(&mut self.model_query)
+                                                            .hint_text("Search models…")
+                                                            .desired_width(220.0),
+                                                    );
+                                                    let wanted = self.model_query.to_lowercase();
+                                                    if !models.iter().any(|(id, label)| {
+                                                        label.to_lowercase().contains(&wanted) || id.contains(&wanted)
+                                                    }) {
+                                                        ui.label(RichText::new("No models match your search.").weak());
+                                                    }
                                                     if ui
                                                         .selectable_label(
                                                             self.model.is_none(),
@@ -1047,12 +1062,18 @@ impl Chat {
                                                     {
                                                         chosen_model = Some(None);
                                                     }
-                                                    for (id, label) in models {
+                                                    for (id, label) in models.iter().filter(|(id, label)| {
+                                                            let wanted = self.model_query.to_lowercase();
+                                                            label.to_lowercase().contains(&wanted) || id.contains(&wanted)
+                                                        }) {
                                                         let on = self.model.as_deref() == Some(*id);
-                                                        if ui.selectable_label(on, *label).clicked()
-                                                        {
-                                                            chosen_model =
-                                                                Some(Some((*id).to_owned()));
+                                                        let row = ui.selectable_label(on, *label);
+                                                        // Orca's line under each model, where it has one.
+                                                        if let Some(about) = model_description(id) {
+                                                            ui.label(RichText::new(about).size(11.5).weak());
+                                                        }
+                                                        if row.clicked() {
+                                                            chosen_model = Some(Some((*id).to_owned()));
                                                         }
                                                     }
                                                 });
@@ -1855,6 +1876,17 @@ pub(crate) fn models(provider: Provider) -> &'static [(&'static str, &'static st
         ],
         _ => &[],
     }
+}
+
+/// Orca's line under a model in its picker.
+fn model_description(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "fable" => "Most capable for the hardest, longest-running tasks",
+        "opus" => "Best for everyday, complex tasks",
+        "sonnet" => "Efficient for routine tasks",
+        "haiku" => "Fastest for quick answers",
+        _ => return None,
+    })
 }
 
 /// The most pictures one message takes, as the session store allows.
