@@ -477,6 +477,12 @@ pub fn palette(
                     theme::sans(12.0),
                     p.muted_foreground,
                 );
+                // The whole line, path and all, follows the pointer when the row cuts it short.
+                let response = if detail.is_empty() {
+                    response
+                } else {
+                    response.on_hover_text(format!("{title}  {detail}"))
+                };
                 if response.clicked() || (enter && index == marked) {
                     chosen = Some(index);
                 }

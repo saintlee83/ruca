@@ -215,8 +215,16 @@ impl Terminal {
             }
         };
         self.ended = !running;
-        if let Some(err) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, err);
+        if let Some(err) = self.error.clone() {
+            ui.horizontal(|ui| {
+                ui.colored_label(ui.visuals().error_fg_color, &err);
+                if ui.small_button("Copy error details").clicked() {
+                    crate::toast::copy(ui.ctx(), err.clone(), "error details");
+                }
+                if ui.small_button("Dismiss").clicked() {
+                    self.error = None;
+                }
+            });
         }
         let font = theme::terminal_font(ui.ctx());
         // Default colors follow the app theme; colors a program sets explicitly are its own.
