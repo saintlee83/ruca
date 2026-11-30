@@ -863,7 +863,7 @@ impl Desktop {
     }
 
     /// Reads every project's worktrees off the UI thread, so the list can show them all.
-    fn load_listings(&mut self, ctx: &egui::Context) {
+    pub(crate) fn load_listings(&mut self, ctx: &egui::Context) {
         if let Some(job) = &self.listings_job
             && let Some(result) = job.poll()
         {
@@ -917,7 +917,6 @@ impl Desktop {
 
     fn project_list(&mut self, ui: &mut Ui, p: &Palette, fill: RowFill) {
         let scroll_to_current = std::mem::take(&mut self.scroll_to_current);
-        self.load_listings(ui.ctx());
         if self.projects.is_empty() {
             controls::empty_state(ui, "No projects yet.");
             ui.add_space(10.0);

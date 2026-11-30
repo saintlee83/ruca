@@ -1278,7 +1278,11 @@ impl Desktop {
             } else {
                 Some(split)
             };
-            if let Some(split) = split {
+            if let Some(mut split) = split {
+                // An expanded pane would hide the new one, however the split was asked for.
+                for pane in split.leaves_mut() {
+                    pane.expanded = false;
+                }
                 *tab = Tab::Terminal(split);
             }
         }

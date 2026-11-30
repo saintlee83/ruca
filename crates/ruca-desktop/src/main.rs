@@ -1203,6 +1203,8 @@ impl Desktop {
         // Outermost first: the status bar spans the window, the sidebars span the height above
         // it, and the tab strip belongs to the workbench column between them.
         self.status_bar(ctx);
+        // Pull requests are read whether or not the sidebar shows: Checks needs them too.
+        self.load_listings(ctx);
         if self.sidebar_open {
             self.sidebar(ctx);
         }
