@@ -179,6 +179,32 @@ fn file_rows(root: &Path, files: &[PathBuf], recent: &[PathBuf], query: &str) ->
     (rows, total.saturating_sub(listed))
 }
 
+/// A workspace's files listed off the UI thread, for the + menu's search.
+pub struct FileList {
+    pub root: PathBuf,
+    job: Option<Job<(Vec<PathBuf>, bool)>>,
+    pub files: Vec<PathBuf>,
+}
+
+impl FileList {
+    pub fn start(ctx: &egui::Context, root: PathBuf) -> Self {
+        let walked = root.clone();
+        Self {
+            root,
+            job: Some(Job::start(ctx, move || Ok(files(&walked)))),
+            files: vec![],
+        }
+    }
+
+    /// Takes the listing in once it is done; a failed one leaves no files to match.
+    pub fn poll(&mut self) {
+        if let Some(result) = self.job.as_ref().and_then(Job::poll) {
+            self.job = None;
+            self.files = result.map(|(files, _)| files).unwrap_or_default();
+        }
+    }
+}
+
 /// The search panel of the right sidebar.
 #[derive(Default)]
 pub struct Search {

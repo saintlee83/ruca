@@ -433,6 +433,9 @@ struct Desktop {
     create_status: Option<String>,
     /// A pinned tab whose close waits for Orca's Close pinned tab? answer.
     closing_pinned: Option<usize>,
+    /// What the + menu's search holds, and the files it matches against.
+    plus_query: String,
+    plus_files: Option<search::FileList>,
     /// The sidebar scrolls the open workspace's card into view on its next frame.
     scroll_to_current: bool,
     /// The page the window shows beside the sidebars.
@@ -557,6 +560,8 @@ impl Desktop {
             board_selected: Default::default(),
             create_status: None,
             closing_pinned: None,
+            plus_query: String::new(),
+            plus_files: None,
             palette: None,
             scroll_to_current: false,
             page: Page::Workbench,
@@ -3937,6 +3942,37 @@ mod tests {
         harness.get_by_label("Reset Order").click();
         harness.run_steps(2);
         assert!(harness.state().settings.plus_order.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn the_plus_menu_search_opens_a_file_it_finds() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        visit(&mut harness, 0);
+        harness.get_by_label("New tab").click();
+        harness.run_steps(2);
+        // No agent's name holds this word, so Enter cannot start a session.
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("notes".into()));
+        harness.run_steps(2);
+        for _ in 0..100 {
+            harness.run_steps(1);
+            if harness.query_by_label("notes").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        harness.get_by_label("notes");
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(4);
+        assert!(matches!(
+            harness.state().front_tab(),
+            Some(Tab::File(path)) if path.as_os_str() == "notes"
+        ));
+        assert!(harness.state().plus_query.is_empty());
         Ok(())
     }
 

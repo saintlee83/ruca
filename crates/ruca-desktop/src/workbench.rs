@@ -34,6 +34,17 @@ pub(crate) fn is_picture(path: &Path) -> bool {
     })
 }
 
+/// What a row of the + menu's search does.
+enum PlusAction {
+    Launch(Vec<std::ffi::OsString>),
+    /// The open tab at this place.
+    Switch(usize),
+    Open(PathBuf),
+    Url(String),
+    /// A file of the workspace to make, by its path in it.
+    Create(PathBuf),
+}
+
 /// An item of the + menu's row: its id in the settings, name, icon and command.
 #[derive(Clone, Copy)]
 struct PlusItem {
@@ -698,6 +709,50 @@ impl Desktop {
         ui.set_min_width(240.0);
         let mut launch = None;
         let mut reveal = None;
+        // Orca's search over the open tabs, files, addresses and agents.
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut self.plus_query)
+                .hint_text("Search open tabs, history, files, URLs, agents…")
+                .desired_width(f32::INFINITY),
+        );
+        if ui.memory(|m| m.focused().is_none()) {
+            field.request_focus();
+        }
+        let query = self.plus_query.trim().to_owned();
+        if !query.is_empty() {
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            match self.plus_search(ui, workspace, &query, enter) {
+                Some(PlusAction::Launch(argv)) => launch = Some(argv),
+                Some(PlusAction::Switch(index)) => {
+                    if let Some(tabs) = self.benches.get_mut(workspace) {
+                        tabs.focus(index);
+                    }
+                    ui.close();
+                }
+                Some(PlusAction::Open(path)) => {
+                    self.next = Some(Navigation::File(path));
+                    ui.close();
+                }
+                Some(PlusAction::Url(url)) => {
+                    if let Err(e) = self.browser.open(&url, ui.ctx()) {
+                        self.error = Some(e.to_string());
+                    }
+                    ui.close();
+                }
+                Some(PlusAction::Create(path)) => {
+                    let parent = path.parent().map(Path::to_owned).unwrap_or_default();
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    self.prompt = Some(crate::sidebar::Prompt::Create {
+                        directory: parent,
+                        folder: false,
+                        name: name.into_owned(),
+                    });
+                    ui.close();
+                }
+                None => {}
+            }
+            ui.separator();
+        }
         let customizing_id = ui.id().with("plus-customize");
         let customizing: bool = ui.data(|d| d.get_temp(customizing_id)).unwrap_or(false);
         // Orca's row of icons, then Customize at its end.
@@ -813,6 +868,92 @@ impl Desktop {
             Some(path) => self.next = Some(Navigation::File(path)),
             None => self.error = Some("Choose a Markdown file inside this workspace.".to_owned()),
         }
+    }
+
+    /// The + menu search's rows for `query`, best first; Enter takes the first.
+    fn plus_search(
+        &mut self,
+        ui: &mut Ui,
+        workspace: &Path,
+        query: &str,
+        enter: bool,
+    ) -> Option<PlusAction> {
+        if self.plus_files.as_ref().map(|f| f.root.as_path()) != Some(workspace) {
+            self.plus_files = Some(crate::search::FileList::start(
+                ui.ctx(),
+                workspace.to_owned(),
+            ));
+        }
+        let files = self.plus_files.as_mut()?;
+        files.poll();
+        let wanted = query.to_lowercase();
+        let mut rows: Vec<(String, &str, PlusAction)> = vec![];
+        for agent in &self.agents {
+            if agent.id.contains(&wanted)
+                && let Ok(argv) = crate::agent_argv(agent, &self.settings.agent_arguments, None)
+            {
+                rows.push((
+                    agent.id.to_owned(),
+                    "Launch agent",
+                    PlusAction::Launch(argv),
+                ));
+            }
+        }
+        if let Some(tabs) = self.benches.get(workspace) {
+            let open = tabs.list.iter().enumerate();
+            let matching = open.filter(|(_, tab)| tab.title().to_lowercase().contains(&wanted));
+            for (index, tab) in matching.take(3) {
+                rows.push((tab.title(), "Switch to tab", PlusAction::Switch(index)));
+            }
+        }
+        for path in crate::search::matches(&files.files, query, 5) {
+            rows.push((
+                path.display().to_string(),
+                "Open file",
+                PlusAction::Open(path),
+            ));
+        }
+        // An address opens in the browser tab; other words are searched for there.
+        let spaced = query.contains(char::is_whitespace);
+        let address = query.contains("://")
+            || query.starts_with("www.")
+            || query.starts_with("localhost")
+            || (!spaced
+                && query.contains('.')
+                && !Path::new(query)
+                    .extension()
+                    .is_some_and(|e| files.files.iter().any(|f| f.extension() == Some(e))));
+        if address {
+            rows.push((
+                query.to_owned(),
+                "Open URL",
+                PlusAction::Url(query.to_owned()),
+            ));
+        } else {
+            let url = format!(
+                "https://www.google.com/search?q={}",
+                query.replace(' ', "+")
+            );
+            rows.push((
+                format!("Search Google for “{query}”"),
+                "Open page",
+                PlusAction::Url(url),
+            ));
+        }
+        // A file name that is not there yet can be made.
+        let named = Path::new(query);
+        if !spaced && named.extension().is_some() && !workspace.join(named).exists() {
+            let label = format!("Create file {query}");
+            rows.push((label, "Create file", PlusAction::Create(named.to_owned())));
+        }
+        let mut chosen = None;
+        for (index, (title, detail, action)) in rows.into_iter().enumerate() {
+            let row = ui.add(egui::Button::new(title).shortcut_text(detail));
+            if row.clicked() || (enter && index == 0) {
+                chosen = Some(action);
+            }
+        }
+        chosen
     }
 
     /// Orca's Customize for the + menu: what the row shows, in what order, and what it hides.
@@ -1459,9 +1600,12 @@ impl Desktop {
         );
         let new_tab = controls::icon_button(&mut button, Icon::Plus, "New tab");
         // Customize works inside the menu; its other items close it themselves.
-        egui::Popup::menu(&new_tab)
+        let menu = egui::Popup::menu(&new_tab)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| self.new_tab_menu(ui, &workspace));
+        if menu.is_none() {
+            self.plus_query.clear();
+        }
         self.revealed = Some(shown);
 
         if let Some(index) = select
