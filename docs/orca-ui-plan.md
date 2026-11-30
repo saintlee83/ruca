@@ -119,19 +119,19 @@ Daily-use workbench chrome, UI-only on top of tabs.rs — 작업 13개 (S 8 · M
 
 Completes the workbench layout model before other surfaces open into it — 작업 13개 (S 4 · M 8 · L 1)
 
-- [L] Split the workspace into tab groups with their own strips (chat panes too) — `tabs.rs, workbench.rs, split.rs`
-- [M] Drag tabs onto group edges to split, and sessions onto panes to resume — `workbench.rs`
-- [M] Show the empty-split chooser (search, New Agent, Terminal, Browser, Markdown, Files) — `workbench.rs session_page`
-- [M] Make the pane header chromeless when untitled with drag handle and Close Pane — `split.rs pane`
-- [M] Dim inactive panes and add pane opacity, divider and padding settings — `split.rs, terminal.rs, settings.rs`
-- [M] Drag a pane onto another pane or out into its own tab — `split.rs`
-- [S] Start a split in the focused pane's OSC 7 directory — `terminal_session.rs Titles, workbench.rs`
-- [S] Word and complete the terminal right-click menu — `split.rs`
-- [S] Add case and regex toggles, n/m count and Shift+Enter to terminal search — `split.rs find_bar, terminal.rs`
-- [S] Show the Terminal exited overlay with Restart and Close — `terminal.rs show`
-- [M] Restore ended sessions in the layout with restored / started-fresh lines — `main.rs restore_sessions`
-- [M] Store quick commands with label, action, scope and Append Enter, with Add/Edit dialog — `settings.rs, state.rs`
-- [M] Add the strip Command button and the terminal menu Quick Commands submenu — `workbench.rs, split.rs`
+- ✓ [L] Split the workspace into tab groups with their own strips (chat panes too) — `tabs.rs, workbench.rs, split.rs` — (그룹은 둘까지: 좌우·상하)
+- ◐ [M] Drag tabs onto group edges to split, and sessions onto panes to resume — `workbench.rs` — (탭 끌어 가장자리에 놓기만: 세션을 패널에 끌어 재개는 없음)
+- ✓ [M] Show the empty-split chooser (search, New Agent, Terminal, Browser, Markdown, Files) — `workbench.rs session_page` — (탭 없는 작업 영역의 첫 화면으로)
+- ✓ [M] Make the pane header chromeless when untitled with drag handle and Close Pane — `split.rs pane`
+- ✓ [M] Dim inactive panes and add pane opacity, divider and padding settings — `split.rs, terminal.rs, settings.rs`
+- ✓ [M] Drag a pane onto another pane or out into its own tab — `split.rs`
+- ✓ [S] Start a split in the focused pane's OSC 7 directory — `terminal_session.rs Titles, workbench.rs`
+- ◐ [S] Word and complete the terminal right-click menu — `split.rs` — (Reset Terminal, Copy Pane ID 없음)
+- ✓ [S] Add case and regex toggles, n/m count and Shift+Enter to terminal search — `split.rs find_bar, terminal.rs`
+- ✓ [S] Show the Terminal exited overlay with Restart and Close — `terminal.rs show`
+- ✓ [M] Restore ended sessions in the layout with restored / started-fresh lines — `main.rs restore_sessions`
+- ✓ [M] Store quick commands with label, action, scope and Append Enter, with Add/Edit dialog — `settings.rs, state.rs`
+- ✓ [M] Add the strip Command button and the terminal menu Quick Commands submenu — `workbench.rs, split.rs`
 
 ### 7. Terminal input, links and appearance
 
