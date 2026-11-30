@@ -200,7 +200,19 @@ impl Document {
         if current != self.identity {
             return Err(conflict());
         }
-        current.as_file().try_lock().map_err(io::Error::from)?;
+        // A lock can outlive its holder for a moment: a process spawned elsewhere in the app
+        // between fork and exec carries the descriptor with it. A busy lock is tried again.
+        let mut tries = 0;
+        loop {
+            match current.as_file().try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if tries < 20 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => return Err(io::Error::from(e)),
+            }
+        }
         let mut replacement = cap_tempfile::TempFile::new(&parent)?;
         crate::file_metadata::preserve(current.as_file(), replacement.as_file())?;
         replacement.write_all(bytes.as_bytes())?;
