@@ -536,20 +536,21 @@ fn monogram(name: &str, taken: &[String]) -> String {
         .clone()
 }
 
-/// Each project's letters and color, in the projects' order, as Orca hands them out.
+/// Each project's letters and color, in the projects' order, as Orca hands them out. They
+/// are handed out by path, so that moving a project in the list keeps its mark.
 fn project_marks(projects: &[Project]) -> Vec<(String, Color32)> {
+    let mut by_path: Vec<usize> = (0..projects.len()).collect();
+    by_path.sort_by(|a, b| projects[*a].path.cmp(&projects[*b].path));
+    let mut marks = vec![(String::new(), Color32::TRANSPARENT); projects.len()];
     let mut taken = vec![];
-    projects
-        .iter()
-        .enumerate()
-        .map(|(index, project)| {
-            let letters = monogram(&project.name, &taken);
-            taken.push(letters.clone());
-            let rgb = MARK_COLORS[index % MARK_COLORS.len()];
-            let color = Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
-            (letters, color)
-        })
-        .collect()
+    for (turn, index) in by_path.into_iter().enumerate() {
+        let letters = monogram(&projects[index].name, &taken);
+        taken.push(letters.clone());
+        let rgb = MARK_COLORS[turn % MARK_COLORS.len()];
+        let color = Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+        marks[index] = (letters, color);
+    }
+    marks
 }
 
 /// A project's letters on a soft tile of its color.
@@ -1467,6 +1468,9 @@ impl Desktop {
         let mut create_in = false;
         let mut unhide: Option<String> = None;
         let mut any_card = false;
+        // The project headers drawn, by project and place, and the one being dragged.
+        let mut headers: Vec<(usize, Rect)> = vec![];
+        let mut header_drag: Option<(usize, bool)> = None;
         let hidden = self.settings.hidden_projects.clone();
         // Left out of the rows: hidden projects, and those the Projects filter does not pick.
         let mut excluded = hidden.clone();
@@ -1559,6 +1563,12 @@ impl Desktop {
             let pulls = self.listings.get(&project.path).map(|l| &l.pulls[..]);
             let expanded = !self.collapsed.contains(&project.path);
             let (rect, response) = controls::row(ui, 28.0, false, true, fill, &project.name);
+            // Orca's project order: a header is dragged to its place among the others.
+            let response = response.interact(Sense::click_and_drag());
+            if response.drag_started() || response.dragged() || response.drag_stopped() {
+                header_drag = Some((headers.len(), response.drag_stopped()));
+            }
+            headers.push((index, rect));
             let middle = rect.center().y;
             let (letters, color) = &marks[index];
             mark(
@@ -1908,6 +1918,38 @@ impl Desktop {
                         }
                     }
                 });
+            }
+        }
+        // A dragged header lands between the headers around the pointer.
+        let mut reordered = None;
+        let rects: Vec<Rect> = headers.iter().map(|(_, rect)| *rect).collect();
+        if let Some((from, dropped)) = header_drag
+            && let Some(pointer) = ui.ctx().pointer_latest_pos()
+            && let Some((to, line)) = landing(&rects, from, pointer.y)
+        {
+            if dropped {
+                let mut order: Vec<usize> = headers.iter().map(|(index, _)| *index).collect();
+                let moved = order.remove(from);
+                order.insert(to, moved);
+                // The projects the list did not show keep their places after these.
+                let rest: Vec<usize> = (0..self.projects.len())
+                    .filter(|i| !order.contains(i))
+                    .collect();
+                let paths: Vec<PathBuf> = order
+                    .into_iter()
+                    .chain(rest)
+                    .map(|i| self.projects[i].path.clone())
+                    .collect();
+                reordered = Some(paths);
+            } else {
+                ui.painter()
+                    .hline(rects[from].x_range(), line, (2.0, p.foreground));
+            }
+        }
+        if let Some(paths) = reordered {
+            match self.store.reorder_projects(&paths) {
+                Ok(projects) => self.projects = projects,
+                Err(e) => self.error = Some(e.to_string()),
             }
         }
         // Orca's empty result: nothing matched the filter, with the way back.
