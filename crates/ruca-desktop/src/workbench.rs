@@ -35,6 +35,14 @@ pub(crate) fn is_picture(path: &Path) -> bool {
 
 struct TabButton<'a> {
     icon: Icon,
+    /// The agent a terminal tab runs, drawn by its mark in place of the icon.
+    agent: Option<&'static str>,
+    /// Terminal tabs are as wide as Orca's; the others fit their title.
+    terminal: bool,
+    /// The active tab is underlined: the strip holds more than one.
+    indicator: bool,
+    /// Pinned with Orca's Pin Tab: a pin stands where the close button shows on hover.
+    pinned: bool,
     title: &'a str,
     tooltip: Option<String>,
     active: bool,
@@ -58,15 +66,28 @@ enum TabEvent {
 
 fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
     let p = theme::palette(ui.ctx());
+    // Orca's widths: terminal tabs 300 points, others their title, never under 144 or over 300.
+    let chrome = 33.0 + if tab.close.is_some() { 28.0 } else { 14.0 };
+    let width = if tab.terminal {
+        300.0
+    } else {
+        let wanted = controls::truncated(
+            ui,
+            tab.title,
+            theme::sans(12.0),
+            Color32::PLACEHOLDER,
+            f32::INFINITY,
+        );
+        (wanted.size().x + chrome).clamp(144.0, 300.0)
+    };
     // Placeholder ink: the state color is chosen after the hit test.
     let title = controls::truncated(
         ui,
         tab.title,
-        theme::sans(13.0),
+        theme::sans(12.0),
         Color32::PLACEHOLDER,
-        200.0,
+        width - chrome,
     );
-    let width = 12.0 + 14.0 + 7.0 + title.size().x + if tab.close.is_some() { 28.0 } else { 14.0 };
     // Dragging reorders the strip, so a tab senses drags as well as clicks.
     let (rect, response) =
         ui.allocate_exact_size(vec2(width, HEADER_HEIGHT), Sense::click_and_drag());
@@ -92,21 +113,28 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
         };
         painter.rect_filled(rect, 0, fill);
         painter.vline(rect.right() - 0.5, rect.y_range(), p.hairline());
+        // Orca hides the bar when the strip holds a single tab.
+        if tab.active && tab.indicator {
+            let bar =
+                Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom());
+            painter.rect_filled(bar, 0, p.foreground);
+        }
         let ink = if tab.active || over_tab {
             p.foreground
         } else {
             p.muted_foreground
         };
-        icons::paint(
-            painter,
-            Rect::from_center_size(pos2(rect.left() + 19.0, rect.center().y), vec2(14.0, 14.0)),
-            tab.icon,
-            if tab.active {
-                p.foreground
-            } else {
-                p.muted_foreground
-            },
-        );
+        let glyph =
+            Rect::from_center_size(pos2(rect.left() + 19.0, rect.center().y), vec2(14.0, 14.0));
+        let glyph_ink = if tab.active {
+            p.foreground
+        } else {
+            p.muted_foreground
+        };
+        match tab.agent {
+            Some(agent) => icons::paint_agent(painter, glyph, agent, glyph_ink),
+            None => icons::paint(painter, glyph, tab.icon, glyph_ink),
+        }
         // A mark on the icon's corner: unseen output outranks work still going on.
         let mark = match (tab.unseen, tab.working) {
             (true, _) => Some(p.unread),
@@ -131,6 +159,13 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
             // An unsaved tab shows its dot until the pointer reaches for the close button.
             if tab.dirty && !close.hovered() {
                 painter.circle_filled(close_rect.center(), 3.5, p.foreground);
+            } else if tab.pinned && !over_tab {
+                icons::paint(
+                    painter,
+                    Rect::from_center_size(close_rect.center(), vec2(12.0, 12.0)),
+                    Icon::Pin,
+                    p.muted_foreground,
+                );
             } else if tab.active || over_tab {
                 icons::paint(
                     painter,
@@ -329,7 +364,7 @@ impl Desktop {
         let mut reveal = None;
         // One session starts at a time.
         ui.add_enabled_ui(self.session_start.is_none(), |ui| {
-            if ui.button("Shell").clicked() {
+            if ui.button("New Terminal").clicked() {
                 launch = Some(vec![]);
             }
             for agent in &self.agents {
@@ -342,17 +377,12 @@ impl Desktop {
         if ui.button("Chat").clicked() {
             reveal = Some(Tab::Chat);
         }
-        if ui.button("Browser").clicked() {
+        if ui.button("New Browser Tab").clicked() {
             reveal = Some(Tab::Browser);
         }
+        // Tasks and the workspace board are reached from the sidebar, as in Orca.
         if self.is_git() && ui.button("Changes").clicked() {
             reveal = Some(Tab::Changes);
-        }
-        if self.is_git() && ui.button("Issues").clicked() {
-            reveal = Some(Tab::Issues);
-        }
-        if ui.button("Board").clicked() {
-            reveal = Some(Tab::Board);
         }
         ui.separator();
         if ui.button("Session history…").clicked() {
@@ -417,19 +447,20 @@ impl Desktop {
     }
 
     fn tab_strip(&mut self, ui: &mut Ui) {
+        controls::window_drag(ui);
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if !self.right_sidebar_open && self.workspace.is_some() {
                 ui.add_space(6.0);
-                if controls::icon_button(ui, Icon::PanelRight, "Show files and changes").clicked() {
+                if controls::icon_button(ui, Icon::PanelRight, "Toggle right sidebar").clicked() {
                     self.right_sidebar_open = true;
                 }
                 ui.add_space(6.0);
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if !self.sidebar_open {
-                    ui.add_space(8.0);
-                    if controls::icon_button(ui, Icon::PanelLeft, "Show projects").clicked() {
+                    ui.add_space(theme::TRAFFIC_LIGHTS + 8.0);
+                    if controls::icon_button(ui, Icon::PanelLeft, "Toggle sidebar").clicked() {
                         self.sidebar_open = true;
                     }
                     ui.add_space(8.0);
@@ -471,6 +502,7 @@ impl Desktop {
         let mut select = None;
         let mut close = None;
         let mut spare: Option<Box<dyn Fn(usize) -> bool>> = None;
+        let mut pin: Option<(usize, bool)> = None;
         let mut rects = Vec::with_capacity(count);
         let mut dragged = None;
         let mut dropped = false;
@@ -489,8 +521,9 @@ impl Desktop {
                 Tab::Chat => (Icon::Chat, "Chat".to_owned(), "Close tab"),
                 Tab::Browser => (Icon::Globe, "Browser".to_owned(), "Close tab"),
                 Tab::Changes => (Icon::Diff, "Changes".to_owned(), "Close tab"),
-                Tab::Issues => (Icon::GitPullRequest, "Issues".to_owned(), "Close tab"),
-                Tab::Board => (Icon::Files, "Board".to_owned(), "Close tab"),
+                Tab::Issues => (Icon::List, "Tasks".to_owned(), "Close tab"),
+                Tab::Board => (Icon::Kanban, "Board".to_owned(), "Close tab"),
+                Tab::Automations => (Icon::Automations, "Automations".to_owned(), "Close tab"),
                 Tab::Settings => (Icon::Settings, "Settings".to_owned(), "Close tab"),
                 Tab::File(path) | Tab::Image(path) => (
                     Icon::File,
@@ -503,6 +536,10 @@ impl Desktop {
             };
             let file = match tab {
                 Tab::File(path) | Tab::Image(path) => Some(path),
+                _ => None,
+            };
+            let agent = match tab {
+                Tab::Terminal(split) => split.leaves().iter().find_map(|terminal| terminal.agent()),
                 _ => None,
             };
             let (working, unseen) = match tab {
@@ -521,6 +558,10 @@ impl Desktop {
                 ui,
                 &TabButton {
                     icon,
+                    agent,
+                    terminal: matches!(tab, Tab::Terminal(_)),
+                    indicator: tabs.list.len() > 1,
+                    pinned: i < tabs.pinned,
                     title: &title,
                     tooltip: file.map(|path| path.display().to_string()).or(state),
                     working,
@@ -547,12 +588,12 @@ impl Desktop {
             }
             response.context_menu(|ui| {
                 if tabs.beside() == Some(i) {
-                    if ui.button("Stop showing beside").clicked() {
+                    if ui.button("Stop Showing Beside").clicked() {
                         beside = Some(None);
                         ui.close();
                     }
                 } else if ui
-                    .add_enabled(count > 1, egui::Button::new("Show beside"))
+                    .add_enabled(count > 1, egui::Button::new("Show Beside"))
                     .clicked()
                 {
                     beside = Some(Some(i));
@@ -560,22 +601,30 @@ impl Desktop {
                 }
                 // `tab.moveLeft` and `tab.moveRight`: what dragging does, one place at a time.
                 if ui
-                    .add_enabled(i > 0, egui::Button::new("Move left"))
+                    .add_enabled(i > 0, egui::Button::new("Move Left"))
                     .clicked()
                 {
                     moved = Some((i, i - 1));
                     ui.close();
                 }
                 if ui
-                    .add_enabled(i + 1 < count, egui::Button::new("Move right"))
+                    .add_enabled(i + 1 < count, egui::Button::new("Move Right"))
                     .clicked()
                 {
                     moved = Some((i, i + 1));
                     ui.close();
                 }
                 // `tab.rename`: a terminal tab goes by its first pane.
-                if matches!(tab, Tab::Terminal(_)) && ui.button("Rename…").clicked() {
+                if matches!(tab, Tab::Terminal(_)) && ui.button("Change Title").clicked() {
                     rename = Some(i);
+                    ui.close();
+                }
+                let pinned = i < tabs.pinned;
+                if ui
+                    .button(if pinned { "Unpin Tab" } else { "Pin Tab" })
+                    .clicked()
+                {
+                    pin = Some((i, !pinned));
                     ui.close();
                 }
                 ui.separator();
@@ -584,17 +633,20 @@ impl Desktop {
                     ui.close();
                 }
                 if ui
-                    .add_enabled(count > 1, egui::Button::new("Close others"))
+                    .add_enabled(count > 1, egui::Button::new("Close Others"))
                     .clicked()
                 {
-                    spare = Some(Box::new(move |other| other == i));
+                    // Pinned tabs stay through the bulk closes, as in Orca.
+                    let pins = tabs.pinned;
+                    spare = Some(Box::new(move |other| other == i || other < pins));
                     ui.close();
                 }
                 if ui
-                    .add_enabled(i + 1 < count, egui::Button::new("Close to the right"))
+                    .add_enabled(i + 1 < count, egui::Button::new("Close to the Right"))
                     .clicked()
                 {
-                    spare = Some(Box::new(move |other| other <= i));
+                    let pins = tabs.pinned;
+                    spare = Some(Box::new(move |other| other <= i || other < pins));
                     ui.close();
                 }
             });
@@ -659,6 +711,15 @@ impl Desktop {
         }
         if let Some(index) = close {
             self.close_tab(&workspace, index);
+        }
+        if let Some((index, on)) = pin
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            if on {
+                tabs.pin(index);
+            } else {
+                tabs.unpin(index);
+            }
         }
         if let Some(spare) = spare {
             self.close_tabs(&workspace, spare);
@@ -802,7 +863,13 @@ impl Desktop {
                     self.issues = Some(crate::issues::Issues::open(&path, ui.ctx()));
                 }
                 let pane = self.issues.as_mut().unwrap();
-                if let Some(start) = pane.show(ui, &mut self.markdown) {
+                let (start, page) = pane.show(ui, &mut self.markdown);
+                if let Some(url) = page
+                    && let Err(e) = self.browser.open(&url, ui.ctx())
+                {
+                    self.error = Some(e.to_string());
+                }
+                if let Some(start) = start {
                     self.open_worktree_form();
                     // The form opens only when a worktree can be created now.
                     if let Some(Form::Worktree {
@@ -826,6 +893,11 @@ impl Desktop {
             }
             Some(Tab::Settings) => self.settings_page(ui),
             Some(Tab::Board) => self.board(ui),
+            Some(Tab::Automations) => {
+                if let Some(workspace) = self.workspace.clone() {
+                    self.automations_page(ui, &workspace);
+                }
+            }
             // A workspace with no tab left offers the same page.
             Some(Tab::NewSession) | None => self.session_page(ui, path),
         }
@@ -1244,7 +1316,11 @@ impl Desktop {
             } else {
                 Some(split)
             };
-            if let Some(split) = split {
+            if let Some(mut split) = split {
+                // An expanded pane would hide the new one, however the split was asked for.
+                for pane in split.leaves_mut() {
+                    pane.expanded = false;
+                }
                 *tab = Tab::Terminal(split);
             }
         }
@@ -1283,6 +1359,13 @@ impl Desktop {
 
     /// Runs the keyboard command pressed this frame.
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        // Keys are waited for only while the shortcuts page is in front: leaving it by any
+        // way gives up the change, so the app's keys never stay off.
+        if !matches!(self.front_tab(), Some(Tab::Settings))
+            || self.settings_pane != crate::settings::Pane::Shortcuts
+        {
+            self.rebinding = None;
+        }
         if self.form.is_some()
             || self.prompt.is_some()
             || self.palette.is_some()

@@ -240,6 +240,8 @@ pub enum Activation {
 enum Tab {
     Unstaged,
     Staged,
+    /// Orca's All changes: everything since the branch left its base.
+    Branch,
     History,
     Pulls,
 }
@@ -483,7 +485,7 @@ impl Review {
         let mut request = None;
         let busy = self.status.busy();
         let refresh = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
-            controls::category(ui, "Source control");
+            controls::category(ui, "Source Control");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
                     controls::small_icon_button(ui, Icon::Refresh, "Refresh changes").clicked()
@@ -528,7 +530,7 @@ impl Review {
                 ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
                 ui.add(
                     egui::TextEdit::multiline(&mut self.message)
-                        .hint_text("Commit message")
+                        .hint_text("Message")
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );
@@ -1029,6 +1031,7 @@ impl Review {
             (Some(_), ..) => Tab::Pulls,
             (_, Some(_), _) => Tab::History,
             (.., ChangeView::Staged) => Tab::Staged,
+            (.., ChangeView::Branch) => Tab::Branch,
             _ => Tab::Unstaged,
         };
         let busy = match (&self.github, &self.history) {
@@ -1043,6 +1046,7 @@ impl Review {
                 &[
                     (Tab::Unstaged, "Unstaged"),
                     (Tab::Staged, "Staged"),
+                    (Tab::Branch, "All changes"),
                     (Tab::History, "History"),
                     (Tab::Pulls, "Pull requests"),
                 ],
@@ -1075,6 +1079,7 @@ impl Review {
             Some(Tab::History) => self.history = Some(History::open(worktree, ui.ctx())),
             Some(Tab::Staged) => self.view = ChangeView::Staged,
             Some(Tab::Unstaged) => self.view = ChangeView::Unstaged,
+            Some(Tab::Branch) => self.view = ChangeView::Branch,
             None => {}
         }
         if let Some(pulls) = &mut self.github {
@@ -1119,10 +1124,10 @@ impl Review {
                 if data.text.is_empty() {
                     controls::empty_state(
                         ui,
-                        if self.view == ChangeView::Staged {
-                            "No staged changes."
-                        } else {
-                            "No unstaged changes."
+                        match self.view {
+                            ChangeView::Staged => "No staged changes.",
+                            ChangeView::Branch => "No changes since the branch left its base.",
+                            _ => "No unstaged changes.",
                         },
                     );
                 } else if let Some((_, patch)) = &mut self.patch {
@@ -1195,7 +1200,7 @@ impl Review {
                             sent = Some((*id, message(notes)));
                         }
                     }
-                    if controls::ghost_button(ui, true, "Clear notes").clicked() {
+                    if controls::ghost_button(ui, true, "Clear Notes").clicked() {
                         notes.clear();
                     }
                 });

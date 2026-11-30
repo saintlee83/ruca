@@ -112,8 +112,18 @@ impl Terminal {
     }
 
     /// What the pane is called: the name it was given, or else its program.
+    /// The name the user gave the pane, else the title its program set, else the program.
     pub fn label(&self) -> &str {
-        self.name.as_deref().unwrap_or(&self.title)
+        let set = Some(self.session.window_title()).filter(|title| !title.is_empty());
+        self.name.as_deref().or(set).unwrap_or(&self.title)
+    }
+
+    /// The id of the agent the session runs, such as `claude`, when it runs one.
+    pub fn agent(&self) -> Option<&'static str> {
+        let program = self.argv.as_ref().and_then(|argv| argv.first());
+        program
+            .and_then(|program| ruca_terminal::agents::agent_id(program))
+            .or_else(|| ruca_terminal::agents::agent_id(std::ffi::OsStr::new(&self.title)))
     }
 
     /// `terminal.clear`: drops the output kept in the pane; the program draws its screen again.
@@ -163,6 +173,11 @@ impl Terminal {
         self.working = working;
         self.unseen |= finished;
         news
+    }
+
+    /// Whether the pane's program rang the terminal bell since the last ask.
+    pub fn rang(&mut self) -> bool {
+        self.session.take_bell()
     }
 
     /// The text of the selection, when there is one.
@@ -249,6 +264,13 @@ impl Terminal {
                 let (a, b) = (limit(pos(start)), limit(pos(end)));
                 self.selection = Some((a.min(b), a.max(b)));
             }
+        }
+        // Orca's copy on select: the selection goes to the clipboard as the drag ends.
+        if response.drag_stopped()
+            && theme::terminal_prefs(ui.ctx()).copy_on_select
+            && let Some(text) = self.selected_text()
+        {
+            ui.ctx().copy_text(text);
         }
         // A full-screen program gets the wheel and plain clicks itself: as mouse reports when it
         // asked for them, the wheel otherwise as arrow keys. Shift keeps both for this pane.
@@ -433,6 +455,7 @@ impl Terminal {
                 }
             }
         }
+        let prefs = theme::terminal_prefs(ui.ctx());
         self.session.with_screen(|s| {
             let marks = Marks {
                 selection: self.selection,
@@ -444,7 +467,21 @@ impl Terminal {
             if focused && running && s.scrollback() == 0 {
                 let cursor_rect = Rect::from_min_size(cursor, egui::vec2(2.0, cell.y));
                 if !s.hide_cursor() {
-                    painter.rect_filled(cursor_rect, 0, colors.foreground);
+                    let shape = match prefs.cursor_shape.as_str() {
+                        "block" => Rect::from_min_size(cursor, cell),
+                        "underline" => Rect::from_min_size(
+                            cursor + egui::vec2(0.0, cell.y - 2.0),
+                            egui::vec2(cell.x, 2.0),
+                        ),
+                        _ => cursor_rect,
+                    };
+                    // A block shows the character under it through its translucence.
+                    let fill = if prefs.cursor_shape == "block" {
+                        colors.foreground.gamma_multiply(0.5)
+                    } else {
+                        colors.foreground
+                    };
+                    painter.rect_filled(shape, 0, fill);
                 }
                 if !self.preedit.is_empty() {
                     painter.text(

@@ -81,7 +81,19 @@ pub fn format(
         }
     }
     let [output, errors] = read;
-    if !child.wait()?.success() {
+    // A program may close its output and still not end: the same deadline holds.
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::other("the formatter took longer than 5 seconds"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    if !status.success() {
         let said = String::from_utf8_lossy(&errors);
         let said: String = said.trim().chars().take(300).collect();
         return Err(io::Error::other(if said.is_empty() {

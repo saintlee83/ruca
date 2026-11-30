@@ -20,6 +20,8 @@ pub enum Tab {
     Issues,
     /// The workspaces of every project by status.
     Board,
+    /// Prompts an agent runs in the workspace on a schedule.
+    Automations,
     Settings,
     /// A document of the explorer, by its path in the workspace.
     File(PathBuf),
@@ -53,6 +55,13 @@ pub struct Tabs {
     pub side: Option<usize>,
     /// Closed tabs that can come back, the latest last. A terminal tab cannot: its sessions ended.
     pub closed: Vec<Tab>,
+    /// Orca's preview tab: the file opened last by browsing, which the next one browsed
+    /// replaces until it is edited.
+    pub preview: Option<PathBuf>,
+    /// How many tabs at the start of the strip are pinned, as Orca's Pin Tab keeps them.
+    // shortcut: pins last while the app runs; save them with the strip once a tab has an id
+    // that survives a restart.
+    pub pinned: usize,
 }
 
 impl Tabs {
@@ -120,6 +129,9 @@ impl Tabs {
     /// returns to the tab used before it, or else to its right neighbor, or the left one at
     /// the end of the strip.
     pub fn close(&mut self, index: usize) -> Tab {
+        if index < self.pinned {
+            self.pinned -= 1;
+        }
         let closed = self.list.remove(index);
         let shift = |i: usize| if i > index { i - 1 } else { i };
         self.side = self.side.filter(|side| *side != index).map(shift);
@@ -137,6 +149,22 @@ impl Tabs {
             self.side = None;
         }
         closed
+    }
+
+    /// Pins the tab at `index`: it moves to the end of the pinned ones at the strip's start.
+    pub fn pin(&mut self, index: usize) {
+        if index >= self.pinned && index < self.list.len() {
+            self.move_tab(index, self.pinned);
+            self.pinned += 1;
+        }
+    }
+
+    /// Unpins the tab at `index`: it moves to the first place after the pinned ones.
+    pub fn unpin(&mut self, index: usize) {
+        if index < self.pinned {
+            self.move_tab(index, self.pinned - 1);
+            self.pinned -= 1;
+        }
     }
 
     /// Keeps the tabs `keep` accepts, with the same rule for the front as `close`.
@@ -210,6 +238,24 @@ impl Tabs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_tabs_gather_at_the_start_and_a_close_keeps_the_count() {
+        let mut tabs = Tabs::new(vec![Tab::Chat, Tab::Browser, Tab::Changes, Tab::Board], 0);
+        tabs.pin(2);
+        assert!(matches!(tabs.list[0], Tab::Changes));
+        assert_eq!(tabs.pinned, 1);
+        tabs.pin(3);
+        assert!(matches!(tabs.list[..2], [Tab::Changes, Tab::Board]));
+        // Pinning a pinned tab changes nothing; unpinning puts it right after the pins.
+        tabs.pin(0);
+        assert_eq!(tabs.pinned, 2);
+        tabs.unpin(0);
+        assert!(matches!(tabs.list[..2], [Tab::Board, Tab::Changes]));
+        assert_eq!(tabs.pinned, 1);
+        tabs.close(0);
+        assert_eq!(tabs.pinned, 0);
+    }
 
     fn strip(tabs: &Tabs) -> String {
         let names: Vec<String> = tabs

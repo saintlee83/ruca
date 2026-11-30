@@ -40,6 +40,9 @@ pub struct Settings {
     pub quick_commands: Vec<String>,
     /// The sidebar lists each project's workspaces by name instead of in Git's order.
     pub sort_by_name: bool,
+    /// The sidebar lists first the workspaces whose agents want attention, then those at work,
+    /// as Orca's Agent Activity order does.
+    pub sort_by_activity: bool,
     /// Diffs show the old and the new side in two columns.
     pub split_diff: bool,
     /// The setup script a new worktree runs first, by project path: the script as it was
@@ -57,6 +60,31 @@ pub struct Settings {
     pub agent_arguments: BTreeMap<String, String>,
     /// The keys the user chose for commands, in place of the usual ones.
     pub shortcuts: crate::shortcuts::Chords,
+    /// Workspaces, by path, whose quiet terminals raise no notification.
+    pub muted_workspaces: Vec<String>,
+    /// The terminal cursor: `bar`, `block` or `underline`, as Orca offers.
+    pub cursor_shape: String,
+    /// Text selected in a terminal goes to the clipboard at once.
+    pub copy_on_select: bool,
+    /// What new branches are named with in front, such as `feature/`.
+    pub branch_prefix: String,
+    /// Orca's keep computer awake: `on`, `auto` while an agent works, or `off`.
+    pub keep_awake: String,
+    /// Orca's appearance: `system`, `light` or `dark`.
+    pub appearance: String,
+    /// The rows a new terminal pane keeps above its screen, 1,000 to 50,000 as in Orca.
+    pub scrollback_rows: usize,
+    /// Orca's Agent task complete: a terminal that goes quiet in the background notifies.
+    pub notify_complete: bool,
+    /// Orca's Terminal bell: a bell rung in the background notifies.
+    pub notify_bell: bool,
+    /// Orca's workspace directory: where new worktrees go when none is given; empty leaves
+    /// it to the store.
+    pub workspace_directory: String,
+    /// New worktrees go in a folder named after their project under that directory.
+    pub folder_per_project: bool,
+    /// Orca's preview tabs: browsing reuses one tab for the file looked at last.
+    pub preview_tabs: bool,
 }
 
 impl Default for Settings {
@@ -65,6 +93,7 @@ impl Default for Settings {
             terminal_font_size: 14.0,
             quick_commands: vec![],
             sort_by_name: false,
+            sort_by_activity: false,
             split_diff: false,
             setup_scripts: BTreeMap::new(),
             autosave: false,
@@ -72,6 +101,18 @@ impl Default for Settings {
             notifications: true,
             agent_arguments: BTreeMap::new(),
             shortcuts: BTreeMap::new(),
+            muted_workspaces: vec![],
+            cursor_shape: "bar".to_owned(),
+            copy_on_select: false,
+            branch_prefix: String::new(),
+            keep_awake: "off".to_owned(),
+            appearance: "system".to_owned(),
+            scrollback_rows: 5_000,
+            notify_complete: true,
+            notify_bell: true,
+            workspace_directory: String::new(),
+            folder_per_project: true,
+            preview_tabs: true,
         }
     }
 }
@@ -95,6 +136,7 @@ pub enum SavedTab {
     Changes,
     Issues,
     Board,
+    Automations,
     Settings,
     File(String),
     Image(String),

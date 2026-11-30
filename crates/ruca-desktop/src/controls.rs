@@ -110,6 +110,24 @@ fn icon_button_sized(ui: &mut Ui, icon: Icon, label: &str, size: f32, glyph: f32
     response.on_hover_text(label)
 }
 
+/// Lets the empty part of a top bar move the window and maximize it on a double click, as a
+/// title bar does. Called before the bar's widgets, which sit on top and take their clicks.
+pub fn window_drag(ui: &Ui) {
+    let response = ui.interact(
+        ui.max_rect(),
+        ui.id().with("window-drag"),
+        Sense::click_and_drag(),
+    );
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+    if response.double_clicked() {
+        let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+    }
+}
+
 /// A ghost icon button: muted until hovered, no frame.
 pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
     icon_button_sized(ui, icon, label, 24.0, 16.0)

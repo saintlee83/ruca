@@ -9,6 +9,9 @@ use ruca_workspace::Theme;
 
 /// `--app-header-height`: sidebar header, tab strip and right sidebar activity bar.
 pub const HEADER_HEIGHT: f32 = 36.0;
+/// The room the window buttons take at the left of the top bar, where the content runs
+/// under the title bar.
+pub const TRAFFIC_LIGHTS: f32 = if cfg!(target_os = "macos") { 72.0 } else { 0.0 };
 pub const STATUS_BAR_HEIGHT: f32 = 24.0;
 /// Sub-header under the tab strip (editor path row, changes view switch).
 pub const TOOLBAR_HEIGHT: f32 = 32.0;
@@ -239,6 +242,22 @@ pub fn terminal_font(ctx: &egui::Context) -> FontId {
 
 pub fn set_terminal_font_size(ctx: &egui::Context, size: f32) {
     ctx.data_mut(|data| data.insert_temp(terminal_font_id(), size));
+}
+
+/// How terminals draw their cursor and treat a selection, as chosen in settings.
+#[derive(Clone, Default)]
+pub struct TerminalPrefs {
+    pub cursor_shape: String,
+    pub copy_on_select: bool,
+}
+
+pub fn terminal_prefs(ctx: &egui::Context) -> TerminalPrefs {
+    ctx.data(|data| data.get_temp(egui::Id::new("ruca-terminal-prefs")))
+        .unwrap_or_default()
+}
+
+pub fn set_terminal_prefs(ctx: &egui::Context, prefs: TerminalPrefs) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new("ruca-terminal-prefs"), prefs));
 }
 
 fn palettes_id() -> egui::Id {

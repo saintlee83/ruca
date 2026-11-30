@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod agent_marks;
+mod automations;
 mod blame;
 mod board;
 mod browser;
@@ -15,6 +17,7 @@ mod history;
 mod icons;
 mod issues;
 mod job;
+mod lucide;
 use ruca_workspace::file_metadata;
 mod navigation;
 mod notify;
@@ -69,7 +72,11 @@ fn main() -> eframe::Result {
             .with_app_id("ruca")
             .with_icon(icon)
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([760.0, 480.0]),
+            .with_min_inner_size([760.0, 480.0])
+            // The top bars run under a see-through title bar, beside the window buttons.
+            .with_fullsize_content_view(cfg!(target_os = "macos"))
+            .with_titlebar_shown(!cfg!(target_os = "macos"))
+            .with_title_shown(!cfg!(target_os = "macos")),
         ..Default::default()
     };
     eframe::run_native(
@@ -146,7 +153,50 @@ enum Form {
         prompt: String,
         /// The project's setup script as it was shown, and whether to run it first.
         setup: Option<(String, bool)>,
+        /// The worktree the new one is a child of, in Orca's lineage.
+        parent: Option<PathBuf>,
+        /// The project's sparse checkout preset the worktree checks out; none is all of it.
+        sparse: Option<String>,
     },
+}
+
+/// A worktree the dialog asked for, with the terminal it opens on.
+struct NewWorktree {
+    branch: String,
+    /// Where it goes; none leaves the place to the store.
+    path: Option<PathBuf>,
+    /// The ref it starts from; none is the project's base.
+    base: Option<String>,
+    /// The first terminal's command, and the title it is given.
+    argv: Vec<std::ffi::OsString>,
+    title: Option<String>,
+    /// The worktree it is a child of, and the sparse checkout preset it uses.
+    parent: Option<PathBuf>,
+    sparse: Option<String>,
+}
+
+/// Where a new worktree goes under Orca's workspace directory: in a folder named after the
+/// project when asked, then one named after the branch, with its slashes as dashes. None
+/// without a directory set, which leaves the place to the store.
+fn workspace_destination(
+    settings: &state::Settings,
+    project: &Project,
+    branch: &str,
+) -> Option<PathBuf> {
+    let root = settings.workspace_directory.trim();
+    if root.is_empty() {
+        return None;
+    }
+    let mut place = PathBuf::from(root);
+    if settings.folder_per_project {
+        place.push(&project.name);
+    }
+    let name: String = branch
+        .chars()
+        .map(|c| if c == '/' || c == '\\' { '-' } else { c })
+        .collect();
+    place.push(name.trim_matches('-'));
+    Some(place)
 }
 
 /// A command that runs the project's setup script and then becomes `argv`, or the user's
@@ -230,6 +280,8 @@ struct Desktop {
     sessions: ruca_sessions::Store,
     appearance: Option<ruca_workspace::Appearance>,
     projects: Vec<Project>,
+    /// Orca's project groups, in the sidebar's order.
+    groups: Vec<ruca_workspace::groups::Group>,
     project: Option<Project>,
     workspaces: Vec<Workspace>,
     metadata: BTreeMap<PathBuf, Metadata>,
@@ -319,6 +371,28 @@ struct Desktop {
     card_order: Vec<(Project, PathBuf)>,
     /// The jump palette's text while it is open.
     palette: Option<String>,
+    /// The sidebar scrolls the open workspace's card into view on its next frame.
+    scroll_to_current: bool,
+    /// The page the settings tab shows.
+    settings_pane: settings::Pane,
+    /// The text the settings sections are narrowed to.
+    settings_search: String,
+    /// macOS's caffeinate while it holds system sleep off.
+    awake: Option<std::process::Child>,
+    /// The text searched for in the workspace's sessions, and the turns that hold it.
+    agent_search: String,
+    agent_hits: Option<(String, Vec<ruca_sessions::chat::vault::Hit>)>,
+    /// The Automations page's state.
+    automations: automations::Automations,
+    /// Due automations being started, and when that was last asked.
+    dispatching: Option<job::Job<()>>,
+    dispatched_at: Option<std::time::Instant>,
+    /// The open workspace's conversations as last read, and when.
+    agent_sessions: Option<(
+        std::time::Instant,
+        PathBuf,
+        Vec<ruca_sessions::chat::Conversation>,
+    )>,
     creation: Option<Creation>,
     /// A repository being cloned or created.
     provision: Option<job::Job<Project>>,
@@ -336,6 +410,7 @@ impl Desktop {
             store,
             appearance: None,
             projects: vec![],
+            groups: vec![],
             project: None,
             workspaces: vec![],
             metadata: Default::default(),
@@ -402,6 +477,16 @@ impl Desktop {
             filter: String::new(),
             card_order: vec![],
             palette: None,
+            scroll_to_current: false,
+            settings_pane: Default::default(),
+            settings_search: String::new(),
+            awake: None,
+            agent_sessions: None,
+            agent_search: String::new(),
+            agent_hits: None,
+            automations: Default::default(),
+            dispatching: None,
+            dispatched_at: None,
             creation: None,
             provision: None,
             error: None,
@@ -430,6 +515,7 @@ impl Desktop {
             .or_else(|| projects.first())
             .cloned();
         self.projects = projects;
+        self.groups = self.store.groups().unwrap_or_default();
         self.listings_stale = true;
         self.select_project(project, self.workspace.clone());
     }
@@ -572,6 +658,7 @@ impl Desktop {
                 SavedTab::Changes => list.push(Tab::Changes),
                 SavedTab::Issues => list.push(Tab::Issues),
                 SavedTab::Board => list.push(Tab::Board),
+                SavedTab::Automations => list.push(Tab::Automations),
                 SavedTab::Settings => list.push(Tab::Settings),
             }
             // Only a tab that came back can be the one beside the front.
@@ -638,6 +725,7 @@ impl Desktop {
                     Tab::Changes => Some(SavedTab::Changes),
                     Tab::Issues => Some(SavedTab::Issues),
                     Tab::Board => Some(SavedTab::Board),
+                    Tab::Automations => Some(SavedTab::Automations),
                     Tab::Settings => Some(SavedTab::Settings),
                     Tab::File(path) => path.to_str().map(|p| SavedTab::File(p.to_owned())),
                     Tab::Image(path) => path.to_str().map(|p| SavedTab::Image(p.to_owned())),
@@ -724,15 +812,16 @@ impl Desktop {
         }
     }
 
-    fn start_creation(
-        &mut self,
-        ctx: &egui::Context,
-        branch: String,
-        path: Option<PathBuf>,
-        base: Option<String>,
-        argv: Vec<std::ffi::OsString>,
-        title: Option<String>,
-    ) {
+    fn start_creation(&mut self, ctx: &egui::Context, asked: NewWorktree) {
+        let NewWorktree {
+            branch,
+            path,
+            base,
+            argv,
+            title,
+            parent,
+            sparse,
+        } = asked;
         let Some(project) = self.project.clone() else {
             return;
         };
@@ -743,7 +832,17 @@ impl Desktop {
             argv,
             title,
             result: job::Job::start(ctx, move || {
-                store.create_worktree_with(&target, &branch, path.as_deref(), base.as_deref(), None)
+                let workspace = store.create_worktree_with(
+                    &target,
+                    &branch,
+                    path.as_deref(),
+                    base.as_deref(),
+                    sparse.as_deref(),
+                )?;
+                if let Some(parent) = parent {
+                    store.set_parent(&target, &workspace.path, Some(&parent))?;
+                }
+                Ok(workspace)
             }),
         });
         self.error = None;
@@ -835,12 +934,25 @@ impl Desktop {
         // The panes that went quiet since the last look, and the workspace each is in.
         let mut quiet = Vec::new();
         for (path, tabs) in &mut self.benches {
+            // A workspace whose notifications are muted still marks its tabs and card.
+            let muted = path
+                .to_str()
+                .is_some_and(|key| self.settings.muted_workspaces.iter().any(|m| m == key));
             for tab in &mut tabs.list {
                 let Tab::Terminal(split) = tab else { continue };
                 for terminal in split.leaves_mut() {
-                    if terminal.poll() {
-                        let place = path.file_name().unwrap_or(path.as_os_str());
-                        quiet.push((terminal.label().to_owned(), place.to_owned()));
+                    let place = path.file_name().unwrap_or(path.as_os_str());
+                    if terminal.poll() && !muted && self.settings.notify_complete {
+                        quiet.push((
+                            format!("{} is waiting for you.", terminal.label()),
+                            place.to_owned(),
+                        ));
+                    }
+                    if terminal.rang() && !muted && self.settings.notify_bell {
+                        quiet.push((
+                            format!("{} rang the bell.", terminal.label()),
+                            place.to_owned(),
+                        ));
                     }
                     live |= !terminal.ended;
                 }
@@ -857,7 +969,7 @@ impl Desktop {
             ));
             for (pane, place) in quiet.iter().filter(|_| self.settings.notifications) {
                 let place = place.to_string_lossy();
-                notify::send("Ruca", &format!("{pane} in {place} is waiting for you."));
+                notify::send(&format!("Ruca · {place}"), pane);
             }
         }
     }
@@ -884,11 +996,12 @@ impl Desktop {
         let modal = egui::Modal::new("project_dialog".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(400.0);
+                // Orca's dialog width, less the frame's margins.
+                ui.set_width(512.0 - 40.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 let (submittable, submitted_field) = match form {
                     Form::Project { path, url } => {
-                        ui.heading("Add project");
+                        ui.label(egui::RichText::new("Add project").size(16.0).strong());
                         ui.add_space(4.0);
                         let cloning = !url.trim().is_empty();
                         let label = field_label(
@@ -935,27 +1048,39 @@ impl Desktop {
                         base,
                         prompt,
                         setup,
+                        parent,
+                        sparse,
                     } => {
-                        ui.heading("New worktree");
-                        ui.add_space(4.0);
-                        let label = field_label(ui, "New branch");
+                        ui.label(egui::RichText::new("Create worktree").size(16.0).strong());
+                        ui.add_space(8.0);
+                        let label = field_label(ui, "Branch name");
                         let field = ui
-                            .add(egui::TextEdit::singleline(branch).desired_width(f32::INFINITY))
+                            .add(
+                                egui::TextEdit::singleline(branch)
+                                    .hint_text("New commits go on this branch.")
+                                    .desired_width(f32::INFINITY),
+                            )
                             .labelled_by(label.id);
                         if ui.memory(|m| m.focused().is_none()) {
                             field.request_focus();
                         }
-                        ui.add_space(4.0);
-                        let label = field_label(ui, "Destination directory (optional)");
-                        let destination = ui
-                            .add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY))
+                        ui.add_space(8.0);
+                        let label = field_label(ui, "Create From");
+                        let start = ui
+                            .add(
+                                egui::TextEdit::singleline(base)
+                                    .hint_text("the project's base branch")
+                                    .desired_width(f32::INFINITY),
+                            )
                             .labelled_by(label.id);
-                        ui.add_space(4.0);
-                        let label = field_label(ui, "First terminal");
+                        ui.add_space(8.0);
+                        let label = field_label(ui, "Agent [Optional]");
+                        let name = |id: Option<&str>| id.unwrap_or("Blank Terminal").to_owned();
                         egui::ComboBox::from_id_salt("first-terminal")
-                            .selected_text(agent.unwrap_or("Shell"))
+                            .width(ui.available_width())
+                            .selected_text(name(*agent))
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(agent, None, "Shell");
+                                ui.selectable_value(agent, None, "Blank Terminal");
                                 for installed in &self.agents {
                                     ui.selectable_value(agent, Some(installed.id), installed.id);
                                 }
@@ -969,26 +1094,89 @@ impl Desktop {
                             .any(|a| Some(a.id) == *agent && a.accepts_prompt_argument);
                         if prompted {
                             ui.add_space(4.0);
-                            let label = field_label(ui, "First prompt (optional)");
                             ui.add(
                                 egui::TextEdit::multiline(prompt)
+                                    .hint_text("What should the agent do first?")
                                     .desired_rows(3)
                                     .desired_width(f32::INFINITY),
                             )
-                            .labelled_by(label.id);
+                            .on_hover_text("First prompt");
                         }
-                        ui.add_space(4.0);
-                        let label = field_label(ui, "Start from (optional)");
-                        let start = ui
-                            .add(
-                                egui::TextEdit::singleline(base)
-                                    .hint_text("the project's base branch")
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .labelled_by(label.id);
+                        ui.add_space(8.0);
+                        let mut destination = None;
+                        egui::CollapsingHeader::new("Advanced")
+                            .id_salt("new-worktree-advanced")
+                            .show(ui, |ui| {
+                                let label = field_label(ui, "Parent worktree");
+                                let named = |path: &Path| {
+                                    self.workspaces
+                                        .iter()
+                                        .find(|w| w.path == path)
+                                        .map(|w| {
+                                            sidebar::card_title(w, self.metadata.get(&w.path))
+                                                .to_owned()
+                                        })
+                                        .unwrap_or_else(|| path.display().to_string())
+                                };
+                                egui::ComboBox::from_id_salt("new-worktree-parent")
+                                    .width(ui.available_width())
+                                    .selected_text(
+                                        parent.as_deref().map_or("No parent".to_owned(), named),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(parent, None, "No parent");
+                                        for w in &self.workspaces {
+                                            ui.selectable_value(
+                                                parent,
+                                                Some(w.path.clone()),
+                                                named(&w.path),
+                                            );
+                                        }
+                                    })
+                                    .response
+                                    .labelled_by(label.id);
+                                let presets: Vec<String> = self
+                                    .project
+                                    .as_ref()
+                                    .and_then(|p| self.store.repo_settings(&p.path).ok())
+                                    .map(|s| s.sparse_presets.into_keys().collect())
+                                    .unwrap_or_default();
+                                if !presets.is_empty() {
+                                    let label = field_label(ui, "Sparse checkout");
+                                    egui::ComboBox::from_id_salt("new-worktree-sparse")
+                                        .width(ui.available_width())
+                                        .selected_text(
+                                            sparse
+                                                .clone()
+                                                .unwrap_or_else(|| "Full checkout".to_owned()),
+                                        )
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(sparse, None, "Full checkout");
+                                            for name in presets {
+                                                ui.selectable_value(
+                                                    sparse,
+                                                    Some(name.clone()),
+                                                    name,
+                                                );
+                                            }
+                                        })
+                                        .response
+                                        .labelled_by(label.id);
+                                }
+                                let label = field_label(ui, "Destination directory");
+                                destination = Some(
+                                    ui.add(
+                                        egui::TextEdit::singleline(path)
+                                            .hint_text("Ruca's data directory")
+                                            .desired_width(f32::INFINITY),
+                                    )
+                                    .labelled_by(label.id),
+                                );
+                            });
+                        let destination = destination.is_some_and(|d| d.lost_focus());
                         if let Some((script, run)) = setup {
                             ui.add_space(4.0);
-                            ui.checkbox(run, "Run the project's setup script first");
+                            ui.checkbox(run, "Run setup");
                             // Shown whole: it runs with the user's rights.
                             egui::ScrollArea::vertical()
                                 .id_salt("setup-script")
@@ -1006,7 +1194,7 @@ impl Desktop {
                         }
                         (
                             !branch.is_empty(),
-                            field.lost_focus() || destination.lost_focus() || start.lost_focus(),
+                            field.lost_focus() || destination || start.lost_focus(),
                         )
                     }
                 };
@@ -1028,7 +1216,7 @@ impl Desktop {
                                 "Create repository"
                             }
                             Form::Project { .. } => "Add project",
-                            Form::Worktree { .. } => "Create worktree",
+                            Form::Worktree { .. } => "Create",
                         };
                         let submit = controls::primary_button(ui, submittable, label);
                         if submit.clicked()
@@ -1051,6 +1239,8 @@ impl Desktop {
                                     base,
                                     prompt,
                                     setup,
+                                    parent,
+                                    sparse,
                                 } => {
                                     // The first terminal's command, refused here while the
                                     // dialog can still say why.
@@ -1083,15 +1273,24 @@ impl Desktop {
                                                 ),
                                                 _ => (argv, None),
                                             };
-                                            create = Some((
-                                                branch.clone(),
-                                                (!path.is_empty())
-                                                    .then(|| PathBuf::from(path.as_str())),
-                                                (!base.trim().is_empty())
+                                            create = Some(NewWorktree {
+                                                branch: branch.clone(),
+                                                path: (!path.is_empty())
+                                                    .then(|| PathBuf::from(path.as_str()))
+                                                    .or_else(|| {
+                                                        workspace_destination(
+                                                            &self.settings,
+                                                            self.project.as_ref()?,
+                                                            branch,
+                                                        )
+                                                    }),
+                                                base: (!base.trim().is_empty())
                                                     .then(|| base.trim().to_owned()),
                                                 argv,
                                                 title,
-                                            ))
+                                                parent: parent.clone(),
+                                                sparse: sparse.clone(),
+                                            })
                                         }
                                         Err(e) => self.error = Some(e.to_string()),
                                     }
@@ -1115,8 +1314,8 @@ impl Desktop {
         if let Some((parent, url)) = provision {
             self.start_provision(ctx, parent, url);
         }
-        if let Some((branch, path, base, argv, title)) = create {
-            self.start_creation(ctx, branch, path, base, argv, title);
+        if let Some(asked) = create {
+            self.start_creation(ctx, asked);
         }
     }
 
@@ -1187,10 +1386,35 @@ impl Desktop {
         {
             ctx.set_zoom_factor(zoom);
         }
+        // Orca's light or dark choice outranks the system's; System follows it.
+        let wanted = match self.settings.appearance.as_str() {
+            "light" => Some(egui::ThemePreference::Light),
+            "dark" => Some(egui::ThemePreference::Dark),
+            _ => None,
+        };
+        if let Some(wanted) = wanted
+            && ctx.options(|o| o.theme_preference) != wanted
+        {
+            ctx.set_theme(wanted);
+        }
+        terminal_session::SCROLLBACK.store(
+            self.settings.scrollback_rows.clamp(1_000, 50_000),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         theme::set_terminal_font_size(ctx, self.settings.terminal_font_size);
+        theme::set_terminal_prefs(
+            ctx,
+            theme::TerminalPrefs {
+                cursor_shape: self.settings.cursor_shape.clone(),
+                copy_on_select: self.settings.copy_on_select,
+            },
+        );
         // Outermost first: the status bar spans the window, the sidebars span the height above
         // it, and the tab strip belongs to the workbench column between them.
         self.status_bar(ctx);
+        // Pull requests are read whether or not the sidebar shows: Checks needs them too.
+        self.load_listings(ctx);
+        self.dispatch_automations(ctx);
         if self.sidebar_open {
             self.sidebar(ctx);
         }
@@ -1780,9 +2004,7 @@ mod tests {
             .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
         configure_style(&harness.ctx);
         harness.run_steps(2);
-        harness.get_by_label("New tab").click();
-        harness.run_steps(2);
-        harness.get_by_label("Issues").click();
+        harness.get_by_label("Tasks").click();
         harness.run_steps(2);
         assert!(matches!(harness.state().front_tab(), Some(Tab::Issues)));
         // Without a GitHub remote nothing is asked of the network.
@@ -1857,10 +2079,13 @@ mod tests {
             .get_mut(&workspace)
             .unwrap()
             .reveal(Tab::Settings);
+        app.settings_pane = settings::Pane::Advanced;
         harness.run_steps(3);
         // The page reports on the machine and on the open workspace.
         harness.get_by_label("Diagnostics");
         harness.get_by_label_contains("available on the workspace volume");
+        harness.state_mut().settings_pane = settings::Pane::Agents;
+        harness.run_steps(3);
         // One row per agent, in the order they are installed.
         let nth = |harness: &egui_kittest::Harness<'_, Desktop>, label: &str, row: usize| {
             let mut found: Vec<_> = harness
@@ -1927,6 +2152,7 @@ mod tests {
                     include: include.into(),
                     ..Default::default()
                 },
+                presets: vec![],
             });
             harness.run_steps(2);
             harness.get_by_label("Files it formats");
@@ -1982,6 +2208,7 @@ mod tests {
             .get_mut(&workspace)
             .unwrap()
             .reveal(Tab::Settings);
+        app.settings_pane = settings::Pane::Shortcuts;
         harness.run_steps(3);
         let shown = |harness: &egui_kittest::Harness<'_, Desktop>, modifiers, key| {
             let keys = egui::KeyboardShortcut::new(modifiers, key);
@@ -2044,6 +2271,27 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_workspace_directory_places_new_worktrees_by_project_and_branch() {
+        let project = Project {
+            path: "/src/app".into(),
+            name: "app".into(),
+            kind: ruca_workspace::ProjectKind::Git,
+        };
+        let mut settings = state::Settings::default();
+        assert_eq!(workspace_destination(&settings, &project, "x"), None);
+        settings.workspace_directory = "/w".into();
+        assert_eq!(
+            workspace_destination(&settings, &project, "feature/login"),
+            Some(PathBuf::from("/w/app/feature-login"))
+        );
+        settings.folder_per_project = false;
+        assert_eq!(
+            workspace_destination(&settings, &project, "fix"),
+            Some(PathBuf::from("/w/fix"))
+        );
+    }
+
+    #[test]
     fn a_new_worktree_runs_the_setup_script_only_when_asked() -> io::Result<()> {
         let script = "echo ready > marker\n";
         let wrapped = after_setup(script, vec!["claude".into(), "fix it".into()]);
@@ -2098,12 +2346,12 @@ mod tests {
             harness.run_steps(2);
             // The script is shown before anything runs.
             harness.get_by_label_contains("echo ready > marker");
-            let offered = harness.get_by_label("Run the project's setup script first");
+            let offered = harness.get_by_label("Run setup");
             if run {
                 offered.click();
                 harness.run_steps(2);
             }
-            harness.get_by_label("Create worktree").click();
+            harness.get_by_label("Create").click();
             harness.step();
             harness.state_mut().creation.take().expect("a creation")
         };
@@ -2146,9 +2394,7 @@ mod tests {
     fn the_board_moves_a_workspace_between_statuses() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
-        harness.get_by_label("New tab").click();
-        harness.run_steps(2);
-        harness.get_by_label("Board").click();
+        harness.get_by_label("Workspace board").click();
         harness.run_steps(3);
         assert!(matches!(harness.state().front_tab(), Some(Tab::Board)));
         harness.get_by_label("No status  1");
@@ -2317,7 +2563,7 @@ mod tests {
             }
         };
         secondary(&mut harness, pos);
-        harness.get_by_label("Show beside").click();
+        harness.get_by_label("Show Beside").click();
         harness.run_steps(3);
         // Both are in view, the file on the left of the chat.
         let editor = harness.get_by_label("Save").rect();
@@ -2530,7 +2776,7 @@ mod tests {
                 });
                 harness.run_steps(2);
             }
-            harness.get_by_label("Delete worktree…").click();
+            harness.get_by_label("Delete Worktree…").click();
             harness.run_steps(2);
         };
 
@@ -2674,7 +2920,7 @@ mod tests {
 
         let pos = card(&harness);
         secondary(&mut harness, pos);
-        harness.get_by_label("Edit details…").click();
+        harness.get_by_label("Edit Details…").click();
         harness.run_steps(2);
         // The field takes the keyboard a frame after it is clicked.
         let name = |harness: &egui_kittest::Harness<'_, Desktop>| {
@@ -2809,6 +3055,7 @@ mod tests {
                 name: "Renamed".into(),
                 base: base.into(),
                 formatter: Default::default(),
+                presets: vec![],
             });
             harness.run_steps(2);
             harness.get_by_label("Save").click();
@@ -2909,7 +3156,7 @@ mod tests {
         };
 
         // The dialog's field has the keyboard, and Enter confirms.
-        harness.get_by_label("New file").click();
+        harness.get_by_label("New File").click();
         harness.run_steps(2);
         harness
             .input_mut()
@@ -2928,7 +3175,7 @@ mod tests {
             .unwrap()
             .click_secondary();
         harness.run_steps(2);
-        harness.get_by_label("Rename…").click();
+        harness.get_by_label("Rename").click();
         harness.run_steps(2);
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         harness.run_steps(1);
@@ -2947,7 +3194,7 @@ mod tests {
         assert_eq!(front(&harness), Some("plan.md".into()));
 
         // A name that is taken is refused and the dialog stays with what was typed.
-        harness.get_by_label("New folder").click();
+        harness.get_by_label("New Folder").click();
         harness.run_steps(2);
         harness
             .input_mut()
@@ -3321,15 +3568,15 @@ mod tests {
         assert!(at == count - 1 && at > 0, "{at} of {count}");
         harness.get_by_label("Chat").click_secondary();
         harness.run_steps(2);
-        assert!(harness.query_by_label("Rename…").is_none());
-        assert!(harness.query_by_label("Move right").is_some());
-        harness.get_by_label("Move left").click();
+        assert!(harness.query_by_label("Change Title").is_none());
+        assert!(harness.query_by_label("Move Right").is_some());
+        harness.get_by_label("Move Left").click();
         harness.run_steps(2);
         assert_eq!(place(harness.state()).0, at - 1);
         assert!(matches!(harness.state().front_tab(), Some(Tab::Chat)));
         harness.get_by_label("Chat").click_secondary();
         harness.run_steps(2);
-        harness.get_by_label("Close others").click();
+        harness.get_by_label("Close Others").click();
         harness.run_steps(2);
         let app = harness.state();
         let tabs = &app.benches[app.workspace.as_ref().unwrap()];
@@ -3338,7 +3585,7 @@ mod tests {
         // A second window on the same profile opens with the strip the first one left.
         harness.get_by_label("notes").click();
         harness.run_steps(3);
-        harness.get_by_label("Hide sidebar").click();
+        harness.get_by_label("Toggle right sidebar").click();
         harness.run_steps(2);
         let ctx = harness.ctx.clone();
         harness.state_mut().save_state(&ctx);

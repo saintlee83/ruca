@@ -1,6 +1,6 @@
 use eframe::egui;
 use ruca_sessions::{Info, Session, State, Store, Uuid};
-use ruca_terminal::{Parser, Screen};
+use ruca_terminal::{Callbacks, Parser, Screen};
 use std::{
     io,
     num::NonZeroU16,
@@ -10,11 +10,14 @@ use std::{
 
 /// The lines a pane keeps above its screen, upstream's default.
 // shortcut: one size for every pane, make it a setting when someone needs another.
-const SCROLLBACK: usize = 5_000;
+/// The rows a new pane keeps above its screen, as Orca's Scrollback rows setting gives them.
+// shortcut: open panes keep the rows they started with; rebuild their parser when one is asked to change.
+pub(super) static SCROLLBACK: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(5_000);
 
 pub(super) struct Attachment {
     pub session: Session,
-    parser: Parser,
+    parser: Parser<Titles>,
     position: u64,
     revision: u64,
     requested_size: Option<(u16, u16)>,
@@ -23,14 +26,40 @@ pub(super) struct Attachment {
     input_at: Option<Instant>,
 }
 
+/// The title the program last gave its window, as agents name their conversation, and the
+/// bells it rang since they were last counted.
+#[derive(Default)]
+struct Titles(String, u32);
+
+impl Callbacks for Titles {
+    fn set_window_title(&mut self, _: &mut Screen, title: &[u8]) {
+        self.0 = String::from_utf8_lossy(title).trim().to_owned();
+    }
+
+    fn audible_bell(&mut self, _: &mut Screen) {
+        self.1 = self.1.saturating_add(1);
+    }
+}
+
 impl Attachment {
+    /// The title the program gave its window, empty when it gave none.
+    pub fn window_title(&self) -> &str {
+        &self.parser.callbacks().0
+    }
+
+    /// Whether the program rang the bell since the last ask.
+    pub fn take_bell(&mut self) -> bool {
+        std::mem::take(&mut self.parser.callbacks_mut().1) > 0
+    }
+
     pub(super) fn new(session: Session) -> io::Result<Self> {
         let mut view = Self {
             session,
-            parser: Parser::new(
+            parser: Parser::new_with_callbacks(
                 NonZeroU16::new(24).unwrap(),
                 NonZeroU16::new(80).unwrap(),
-                SCROLLBACK,
+                SCROLLBACK.load(std::sync::atomic::Ordering::Relaxed),
+                Titles::default(),
             ),
             position: 0,
             revision: u64::MAX,

@@ -238,9 +238,12 @@ const PICK_ORDER: &[&str] = &[
 ];
 
 pub fn is_agent_program(program: &OsStr) -> bool {
-    let Some(name) = Path::new(program).file_name().and_then(OsStr::to_str) else {
-        return false;
-    };
+    agent_id(program).is_some()
+}
+
+/// The id of the agent a program runs, such as `claude`, from its path or name.
+pub fn agent_id(program: &OsStr) -> Option<&'static str> {
+    let name = Path::new(program).file_name().and_then(OsStr::to_str)?;
     #[cfg(windows)]
     let name = name
         .rsplit_once('.')
@@ -251,13 +254,16 @@ pub fn is_agent_program(program: &OsStr) -> bool {
         })
         .map(|(stem, _)| stem)
         .unwrap_or(name);
-    CATALOG.iter().any(|s| {
-        if s.commands.is_empty() {
-            s.id == name
-        } else {
-            s.commands.contains(&name)
-        }
-    })
+    CATALOG
+        .iter()
+        .find(|s| {
+            if s.commands.is_empty() {
+                s.id == name
+            } else {
+                s.commands.contains(&name)
+            }
+        })
+        .map(|s| s.id)
 }
 
 pub fn supported(id: &str) -> bool {

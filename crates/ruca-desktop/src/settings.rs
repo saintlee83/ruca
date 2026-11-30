@@ -1,11 +1,12 @@
 //! The settings tab.
 
 use crate::Desktop;
-use crate::controls;
+use crate::controls::{self, RowFill};
+use crate::icons::{self, Icon};
 use crate::shortcuts::{self, Command};
 use crate::theme;
 use crate::updates::Updates;
-use eframe::egui::{self, Frame, RichText, Ui};
+use eframe::egui::{self, Frame, Margin, Rect, RichText, Ui, pos2, vec2};
 use std::path::Path;
 
 /// One line of the diagnostics: `pass`, `warn` or `fail`, and what was found.
@@ -61,6 +62,98 @@ pub(crate) fn diagnose(workspace: Option<&Path>) -> Vec<Check> {
     checks
 }
 
+/// A settings page of Orca's, by the section it is listed under.
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+pub(crate) enum Pane {
+    #[default]
+    General,
+    Agents,
+    Git,
+    Terminal,
+    QuickCommands,
+    Appearance,
+    Input,
+    Notifications,
+    Shortcuts,
+    Stats,
+    Advanced,
+}
+
+/// Orca's groups, in its order, with the pages of each that Ruca has.
+const GROUPS: &[(&str, &[Pane])] = &[
+    ("AI Capabilities", &[Pane::Agents]),
+    ("Set Up", &[Pane::General]),
+    (
+        "Workflows",
+        &[Pane::Git, Pane::Terminal, Pane::QuickCommands],
+    ),
+    (
+        "Interface",
+        &[
+            Pane::Appearance,
+            Pane::Input,
+            Pane::Notifications,
+            Pane::Shortcuts,
+            Pane::Stats,
+        ],
+    ),
+    ("Advanced", &[Pane::Advanced]),
+];
+
+impl Pane {
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Agents => "Agents",
+            Self::Git => "Git & Source Control",
+            Self::Terminal => "Terminal",
+            Self::QuickCommands => "Quick Commands",
+            Self::Appearance => "Appearance",
+            Self::Input => "Input & Editing",
+            Self::Notifications => "Notifications",
+            Self::Shortcuts => "Shortcuts",
+            Self::Stats => "Stats & Usage",
+            Self::Advanced => "Advanced",
+        }
+    }
+
+    /// Whether the section's name or the settings it holds mention `wanted`, in lower case.
+    fn matches(self, wanted: &str) -> bool {
+        let words = match self {
+            Self::General => "updates check workspace directory folder per project",
+            Self::Agents => "agent default arguments model claude codex installed",
+            Self::Git => "branch prefix diff side by side split",
+            Self::Terminal => {
+                "font size cursor shape bar block underline copy on select scrollback rows buffer"
+            }
+            Self::QuickCommands => "command run",
+            Self::Appearance => "theme pack dark light color",
+            Self::Input => "editor autosave save wrap lines preview tabs",
+            Self::Notifications => "notify background quiet agent task complete bell test",
+            Self::Shortcuts => "keyboard keys bindings",
+            Self::Stats => "activity usage agents started time",
+            Self::Advanced => "diagnostics doctor git token disk",
+        };
+        self.title().to_lowercase().contains(wanted) || words.contains(wanted)
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::General => Icon::Sliders,
+            Self::Agents => Icon::Bot,
+            Self::Git => Icon::GitBranch,
+            Self::Terminal => Icon::Terminal,
+            Self::QuickCommands => Icon::Play,
+            Self::Appearance => Icon::Palette,
+            Self::Input => Icon::TextCursorInput,
+            Self::Notifications => Icon::Bell,
+            Self::Shortcuts => Icon::Keyboard,
+            Self::Stats => Icon::BarChart,
+            Self::Advanced => Icon::Wrench,
+        }
+    }
+}
+
 fn section(ui: &mut Ui, title: &str) {
     ui.add_space(16.0);
     ui.label(RichText::new(title).size(15.0));
@@ -69,195 +162,431 @@ fn section(ui: &mut Ui, title: &str) {
 
 impl Desktop {
     pub(crate) fn settings_page(&mut self, ui: &mut Ui) {
+        let p = theme::palette(ui.ctx());
+        if self.settings_pane != Pane::Shortcuts {
+            self.rebinding = None;
+        }
+        egui::SidePanel::left("settings-navigation")
+            .resizable(false)
+            .exact_width(280.0)
+            .frame(controls::surface(p.worktree_sidebar))
+            .show_inside(ui, |ui| self.settings_navigation(ui));
+        egui::CentralPanel::default()
+            .frame(Frame::NONE)
+            .show_inside(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(("settings", self.settings_pane))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        Frame::new()
+                            .inner_margin(Margin::symmetric(40, 32))
+                            .show(ui, |ui| {
+                                controls::column(ui, 720.0, |ui| {
+                                    ui.label(
+                                        RichText::new(self.settings_pane.title())
+                                            .size(20.0)
+                                            .color(p.foreground),
+                                    );
+                                    ui.add_space(8.0);
+                                    self.settings_pane_body(ui);
+                                });
+                            });
+                    });
+            });
+    }
+
+    fn settings_navigation(&mut self, ui: &mut Ui) {
+        let p = theme::palette(ui.ctx());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        controls::strip(ui, 48.0, 12.0, |ui| {
+            let back = controls::row(
+                ui,
+                30.0,
+                false,
+                true,
+                RowFill {
+                    hover: theme::mix(p.foreground, 0.08, p.worktree_sidebar),
+                    current: p.worktree_sidebar_accent,
+                },
+                "Back to app",
+            );
+            icons::paint(
+                ui.painter(),
+                Rect::from_center_size(
+                    pos2(back.0.left() + 16.0, back.0.center().y),
+                    vec2(16.0, 16.0),
+                ),
+                Icon::ArrowLeft,
+                p.muted_foreground,
+            );
+            controls::text(
+                ui,
+                pos2(back.0.left() + 32.0, back.0.center().y),
+                back.0.width() - 40.0,
+                "Back to app",
+                theme::sans(13.0),
+                p.muted_foreground,
+            );
+            if back.1.clicked()
+                && let Some(bench) = self
+                    .workspace
+                    .as_ref()
+                    .and_then(|w| self.benches.get_mut(w))
+            {
+                bench.close(bench.front);
+            }
+        });
+        ui.painter()
+            .hline(ui.max_rect().x_range(), ui.cursor().top(), p.hairline());
+        // Orca's settings search: narrows the sections to those whose name or contents match.
+        Frame::new()
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.settings_search)
+                        .hint_text("Search settings")
+                        .desired_width(f32::INFINITY),
+                );
+            });
+        let wanted = self.settings_search.trim().to_lowercase();
         egui::ScrollArea::vertical()
-            .id_salt("settings")
+            .id_salt("settings-sections")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                Frame::new().inner_margin(24).show(ui, |ui| {
-                    controls::column(ui, 720.0, |ui| {
-                        ui.heading("Settings");
-                        self.appearance_settings(ui);
-                        section(ui, "Terminal");
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Font size").size(14.0));
-                            ui.add(
-                                egui::Slider::new(
-                                    &mut self.settings.terminal_font_size,
-                                    9.0..=24.0,
-                                )
-                                .step_by(1.0),
-                            );
-                        });
-                        ui.checkbox(
-                            &mut self.settings.notifications,
-                            "Notify when a terminal goes quiet while the window is in the background",
-                        );
-                        section(ui, "Editor");
-                        ui.checkbox(
-                            &mut self.settings.autosave,
-                            "Save files a second after the last edit",
-                        );
-                        ui.checkbox(&mut self.settings.word_wrap, "Wrap long lines");
-                        self.agent_settings(ui);
-                        section(ui, "Quick commands");
-                        ui.label(
-                            RichText::new("Commands a terminal pane runs from its bar.")
-                                .size(12.5)
-                                .weak(),
-                        );
-                        let commands = &mut self.settings.quick_commands;
-                        let mut remove = None;
-                        for (index, command) in commands.iter_mut().enumerate() {
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(command)
-                                        .font(egui::TextStyle::Monospace)
-                                        .desired_width(420.0),
-                                );
-                                if controls::ghost_button(ui, true, "Remove").clicked() {
-                                    remove = Some(index);
-                                }
-                            });
-                        }
-                        if let Some(index) = remove {
-                            commands.remove(index);
-                        }
-                        if ui.button("Add command").clicked() {
-                            commands.push(String::new());
-                        }
-                        section(ui, "Keyboard shortcuts");
-                        ui.label(
-                            RichText::new("Click a command's keys, then press the new ones.")
-                                .size(12.5)
-                                .weak(),
-                        );
-                        self.rebind(ui);
-                        egui::Grid::new("shortcuts")
-                            .num_columns(2)
-                            .spacing([32.0, 6.0])
-                            .show(ui, |ui| {
-                                for (command, keys) in shortcuts::listed(&self.settings.shortcuts) {
-                                    ui.label(RichText::new(command.title()).size(13.5));
-                                    let keys = ui.ctx().format_shortcut(&keys);
-                                    if matches!(command, Command::SelectTab(_)) {
-                                        let keys = RichText::new(keys + " to 9");
-                                        ui.label(keys.monospace().weak());
-                                        ui.end_row();
-                                        continue;
-                                    }
-                                    let waiting = self.rebinding == Some(command);
-                                    let keys = if waiting { "Press keys…".into() } else { keys };
-                                    let keys = ui
-                                        .button(RichText::new(keys).monospace())
-                                        .on_hover_text(format!("Keys for {}", command.title()));
-                                    if keys.clicked() {
-                                        self.rebinding = (!waiting).then_some(command);
-                                    }
-                                    ui.end_row();
-                                }
-                                // Bound where they apply, so a terminal keeps the same keys.
-                                for (title, keys) in [
-                                    ("Save file", (egui::Modifiers::COMMAND, egui::Key::S)),
-                                    (
-                                        "Preview Markdown",
-                                        (
-                                            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                                            egui::Key::V,
-                                        ),
-                                    ),
-                                    (
-                                        "Send chat message",
-                                        (egui::Modifiers::COMMAND, egui::Key::Enter),
-                                    ),
-                                    (
-                                        "Next change in a diff",
-                                        (egui::Modifiers::NONE, egui::Key::F7),
-                                    ),
-                                    (
-                                        "Previous change in a diff",
-                                        (egui::Modifiers::SHIFT, egui::Key::F7),
-                                    ),
-                                ] {
-                                    ui.label(RichText::new(title).size(13.5));
-                                    let keys = egui::KeyboardShortcut::new(keys.0, keys.1);
-                                    ui.label(
-                                        RichText::new(ui.ctx().format_shortcut(&keys))
-                                            .monospace()
-                                            .weak(),
-                                    );
-                                    ui.end_row();
-                                }
-                            });
-                        if !self.settings.shortcuts.is_empty()
-                            && ui.button("Reset shortcuts").clicked()
-                        {
-                            self.settings.shortcuts.clear();
-                        }
-                        section(ui, "Activity");
-                        // Read now and then: the page is redrawn far more often than this
-                        // changes.
-                        let fresh = |(at, _): &(std::time::Instant, _)| at.elapsed().as_secs() < 5;
-                        if !self.stats.as_ref().is_some_and(fresh) {
-                            let read =
-                                ruca_workspace::activity_stats::summary(self.store.profile_dir());
-                            self.stats =
-                                Some((std::time::Instant::now(), read.unwrap_or_default()));
-                        }
-                        if let Some((_, stats)) = &self.stats {
-                            let minutes = stats.total_agent_time_ms / 60_000;
-                            let rows = [
-                                ("Agents started", stats.total_agents_spawned.to_string()),
-                                (
-                                    "Time agents ran",
-                                    format!("{} h {} min", minutes / 60, minutes % 60),
-                                ),
-                                (
-                                    "Pull requests opened from the CLI",
-                                    stats.total_prs_created.to_string(),
-                                ),
-                            ];
-                            egui::Grid::new("activity")
-                                .num_columns(2)
-                                .spacing([32.0, 6.0])
-                                .show(ui, |ui| {
-                                    for (title, value) in rows {
-                                        ui.label(RichText::new(title).size(13.5));
-                                        ui.label(RichText::new(value).monospace().weak());
-                                        ui.end_row();
-                                    }
-                                });
-                        }
-                        section(ui, "Diagnostics");
-                        // The same now-and-then reading, and again for another workspace.
-                        let read = |(at, path, _): &(std::time::Instant, Option<_>, _)| {
-                            at.elapsed().as_secs() < 5 && *path == self.workspace
+                Frame::new()
+                    .inner_margin(Margin::symmetric(12, 16))
+                    .show(ui, |ui| {
+                        let fill = RowFill {
+                            hover: theme::mix(p.foreground, 0.08, p.worktree_sidebar),
+                            current: p.worktree_sidebar_accent,
                         };
-                        if !self.diagnostics.as_ref().is_some_and(read) {
-                            let checks = diagnose(self.workspace.as_deref());
-                            let now = std::time::Instant::now();
-                            self.diagnostics = Some((now, self.workspace.clone(), checks));
-                        }
-                        let p = theme::palette(ui.ctx());
-                        for (status, message) in self.diagnostics.iter().flat_map(|d| &d.2) {
-                            let (mark, color) = match status.as_str() {
-                                "pass" => ("OK", p.git_added),
-                                "fail" => ("Failed", p.destructive),
-                                _ => ("Check", p.status_warning),
-                            };
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(mark).size(12.5).color(color));
-                                ui.label(RichText::new(message).size(13.5));
-                            });
-                        }
-                        if Updates::configured() {
-                            section(ui, "Updates");
-                            if ui.button("Check for updates…").clicked() {
-                                self.updates.open(ui.ctx());
+                        for (group, panes) in GROUPS {
+                            let panes: Vec<Pane> = panes
+                                .iter()
+                                .copied()
+                                .filter(|pane| wanted.is_empty() || pane.matches(&wanted))
+                                .collect();
+                            if panes.is_empty() {
+                                continue;
                             }
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(12.0);
+                                ui.label(
+                                    RichText::new(group.to_uppercase())
+                                        .size(11.0)
+                                        .extra_letter_spacing(2.0)
+                                        .color(p.muted_foreground),
+                                );
+                            });
+                            ui.add_space(8.0);
+                            for pane in &panes {
+                                let current = self.settings_pane == *pane;
+                                let (rect, response) =
+                                    controls::row(ui, 32.0, current, true, fill, pane.title());
+                                let ink = if current {
+                                    p.foreground
+                                } else {
+                                    theme::mix(p.foreground, 0.8, p.worktree_sidebar)
+                                };
+                                icons::paint(
+                                    ui.painter(),
+                                    Rect::from_center_size(
+                                        pos2(rect.left() + 20.0, rect.center().y),
+                                        vec2(16.0, 16.0),
+                                    ),
+                                    pane.icon(),
+                                    ink,
+                                );
+                                controls::text(
+                                    ui,
+                                    pos2(rect.left() + 38.0, rect.center().y),
+                                    rect.width() - 46.0,
+                                    pane.title(),
+                                    theme::sans(13.0),
+                                    ink,
+                                );
+                                if response.clicked() {
+                                    self.settings_pane = *pane;
+                                }
+                                ui.add_space(4.0);
+                            }
+                            ui.add_space(16.0);
                         }
                     });
-                });
             });
+    }
+
+    fn settings_pane_body(&mut self, ui: &mut Ui) {
+        match self.settings_pane {
+            Pane::General => {
+                section(ui, "Workspaces");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Workspace directory").size(14.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.workspace_directory)
+                            .hint_text("Ruca's data directory")
+                            .desired_width(320.0),
+                    );
+                    if ui.button("Browse").clicked()
+                        && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                    {
+                        self.settings.workspace_directory = folder.display().to_string();
+                    }
+                });
+                ui.label(
+                    RichText::new("Root directory where workspace folders are created.")
+                        .size(12.5)
+                        .weak(),
+                );
+                ui.checkbox(&mut self.settings.folder_per_project, "Folder per project")
+                    .on_hover_text("Create workspaces inside a repo-named subfolder.");
+                if Updates::configured() {
+                    section(ui, "Updates");
+                    if ui.button("Check for updates…").clicked() {
+                        self.updates.open(ui.ctx());
+                    }
+                }
+            }
+            Pane::Agents => self.agent_settings(ui),
+            Pane::Git => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Branch prefix").size(14.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.branch_prefix)
+                            .hint_text("e.g. feature/")
+                            .desired_width(200.0),
+                    );
+                });
+                ui.label(
+                    RichText::new("New worktrees' branch names start with it.")
+                        .size(12.5)
+                        .weak(),
+                );
+                ui.add_space(8.0);
+                ui.checkbox(&mut self.settings.split_diff, "Show diffs side by side");
+            }
+            Pane::Terminal => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Cursor shape").size(14.0));
+                    for (shape, label) in [
+                        ("bar", "Bar"),
+                        ("block", "Block"),
+                        ("underline", "Underline"),
+                    ] {
+                        ui.selectable_value(
+                            &mut self.settings.cursor_shape,
+                            shape.to_owned(),
+                            label,
+                        );
+                    }
+                });
+                ui.checkbox(&mut self.settings.copy_on_select, "Copy on select");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Scrollback rows").size(14.0));
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.scrollback_rows)
+                            .range(1_000..=50_000)
+                            .speed(100),
+                    );
+                });
+                ui.label(
+                    RichText::new("Retained terminal rows for new panes.")
+                        .size(12.5)
+                        .weak(),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Font size").size(14.0));
+                    ui.add(
+                        egui::Slider::new(&mut self.settings.terminal_font_size, 9.0..=24.0)
+                            .step_by(1.0),
+                    );
+                });
+            }
+            Pane::QuickCommands => {
+                ui.label(
+                    RichText::new("Commands a terminal pane runs from its bar.")
+                        .size(12.5)
+                        .weak(),
+                );
+                let commands = &mut self.settings.quick_commands;
+                let mut remove = None;
+                for (index, command) in commands.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(command)
+                                .font(egui::TextStyle::Monospace)
+                                .desired_width(420.0),
+                        );
+                        if controls::ghost_button(ui, true, "Remove").clicked() {
+                            remove = Some(index);
+                        }
+                    });
+                }
+                if let Some(index) = remove {
+                    commands.remove(index);
+                }
+                if ui.button("Add command").clicked() {
+                    commands.push(String::new());
+                }
+            }
+            Pane::Appearance => self.appearance_settings(ui),
+            Pane::Input => {
+                ui.checkbox(&mut self.settings.preview_tabs, "Preview tabs")
+                    .on_hover_text("Reuse a preview tab when browsing files");
+                ui.checkbox(
+                    &mut self.settings.autosave,
+                    "Save files a second after the last edit",
+                );
+                ui.checkbox(&mut self.settings.word_wrap, "Wrap long lines");
+            }
+            Pane::Notifications => {
+                ui.checkbox(&mut self.settings.notifications, "Enable notifications");
+                ui.label(
+                    RichText::new("Shown while the window is in the background.")
+                        .size(12.5)
+                        .weak(),
+                );
+                ui.add_enabled_ui(self.settings.notifications, |ui| {
+                    ui.checkbox(&mut self.settings.notify_complete, "Agent task complete")
+                        .on_hover_text("A terminal that was at work goes quiet.");
+                    ui.checkbox(&mut self.settings.notify_bell, "Terminal bell")
+                        .on_hover_text("A program rings the terminal bell.");
+                });
+                ui.add_space(8.0);
+                if ui.button("Send test notification").clicked() {
+                    crate::notify::send("Ruca", "Notifications are on.");
+                }
+            }
+            Pane::Shortcuts => {
+                ui.label(
+                    RichText::new("Click a command's keys, then press the new ones.")
+                        .size(12.5)
+                        .weak(),
+                );
+                self.rebind(ui);
+                egui::Grid::new("shortcuts")
+                    .num_columns(2)
+                    .spacing([32.0, 6.0])
+                    .show(ui, |ui| {
+                        for (command, keys) in shortcuts::listed(&self.settings.shortcuts) {
+                            ui.label(RichText::new(command.title()).size(13.5));
+                            let keys = ui.ctx().format_shortcut(&keys);
+                            if matches!(command, Command::SelectTab(_)) {
+                                let keys = RichText::new(keys + " to 9");
+                                ui.label(keys.monospace().weak());
+                                ui.end_row();
+                                continue;
+                            }
+                            let waiting = self.rebinding == Some(command);
+                            let keys = if waiting {
+                                "Press keys…".into()
+                            } else {
+                                keys
+                            };
+                            let keys = ui
+                                .button(RichText::new(keys).monospace())
+                                .on_hover_text(format!("Keys for {}", command.title()));
+                            if keys.clicked() {
+                                self.rebinding = (!waiting).then_some(command);
+                            }
+                            ui.end_row();
+                        }
+                        // Bound where they apply, so a terminal keeps the same keys.
+                        for (title, keys) in [
+                            ("Save file", (egui::Modifiers::COMMAND, egui::Key::S)),
+                            (
+                                "Preview Markdown",
+                                (
+                                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                                    egui::Key::V,
+                                ),
+                            ),
+                            (
+                                "Send chat message",
+                                (egui::Modifiers::COMMAND, egui::Key::Enter),
+                            ),
+                            (
+                                "Next change in a diff",
+                                (egui::Modifiers::NONE, egui::Key::F7),
+                            ),
+                            (
+                                "Previous change in a diff",
+                                (egui::Modifiers::SHIFT, egui::Key::F7),
+                            ),
+                        ] {
+                            ui.label(RichText::new(title).size(13.5));
+                            let keys = egui::KeyboardShortcut::new(keys.0, keys.1);
+                            ui.label(
+                                RichText::new(ui.ctx().format_shortcut(&keys))
+                                    .monospace()
+                                    .weak(),
+                            );
+                            ui.end_row();
+                        }
+                    });
+                if !self.settings.shortcuts.is_empty() && ui.button("Reset shortcuts").clicked() {
+                    self.settings.shortcuts.clear();
+                }
+            }
+            Pane::Stats => {
+                // Read now and then: the page is redrawn far more often than this
+                // changes.
+                let fresh = |(at, _): &(std::time::Instant, _)| at.elapsed().as_secs() < 5;
+                if !self.stats.as_ref().is_some_and(fresh) {
+                    let read = ruca_workspace::activity_stats::summary(self.store.profile_dir());
+                    self.stats = Some((std::time::Instant::now(), read.unwrap_or_default()));
+                }
+                if let Some((_, stats)) = &self.stats {
+                    let minutes = stats.total_agent_time_ms / 60_000;
+                    let rows = [
+                        ("Agents started", stats.total_agents_spawned.to_string()),
+                        (
+                            "Time agents ran",
+                            format!("{} h {} min", minutes / 60, minutes % 60),
+                        ),
+                        (
+                            "Pull requests opened from the CLI",
+                            stats.total_prs_created.to_string(),
+                        ),
+                    ];
+                    egui::Grid::new("activity")
+                        .num_columns(2)
+                        .spacing([32.0, 6.0])
+                        .show(ui, |ui| {
+                            for (title, value) in rows {
+                                ui.label(RichText::new(title).size(13.5));
+                                ui.label(RichText::new(value).monospace().weak());
+                                ui.end_row();
+                            }
+                        });
+                }
+            }
+            Pane::Advanced => {
+                section(ui, "Diagnostics");
+                // The same now-and-then reading, and again for another workspace.
+                let read = |(at, path, _): &(std::time::Instant, Option<_>, _)| {
+                    at.elapsed().as_secs() < 5 && *path == self.workspace
+                };
+                if !self.diagnostics.as_ref().is_some_and(read) {
+                    let checks = diagnose(self.workspace.as_deref());
+                    let now = std::time::Instant::now();
+                    self.diagnostics = Some((now, self.workspace.clone(), checks));
+                }
+                let p = theme::palette(ui.ctx());
+                for (status, message) in self.diagnostics.iter().flat_map(|d| &d.2) {
+                    let (mark, color) = match status.as_str() {
+                        "pass" => ("OK", p.git_added),
+                        "fail" => ("Failed", p.destructive),
+                        _ => ("Check", p.status_warning),
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(mark).size(12.5).color(color));
+                        ui.label(RichText::new(message).size(13.5));
+                    });
+                }
+            }
+        }
     }
 
     /// Gives the command that waits for them the keys pressed this frame. Escape leaves it
@@ -303,7 +632,6 @@ impl Desktop {
 
     /// Which installed agents the menus offer, and which one a new worktree starts with.
     fn agent_settings(&mut self, ui: &mut Ui) {
-        section(ui, "Agents");
         if self.installed_agents.is_empty() {
             ui.label(RichText::new("No agent program was found on the PATH.").weak());
             return;
@@ -377,7 +705,23 @@ impl Desktop {
     }
 
     fn appearance_settings(&mut self, ui: &mut Ui) {
-        section(ui, "Appearance");
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Appearance").size(14.0));
+            let modes = [("system", "System"), ("light", "Light"), ("dark", "Dark")];
+            let current: &'static str = modes
+                .iter()
+                .find(|(mode, _)| *mode == self.settings.appearance)
+                .map_or("system", |(mode, _)| mode);
+            if let Some(mode) = controls::segmented(ui, current, &modes) {
+                self.settings.appearance = mode.to_owned();
+                if mode == "system" {
+                    // Back to what the theme pack, or else the system, asks for.
+                    let pack = self.appearance.as_ref().and_then(|a| a.selected_theme());
+                    theme::apply(ui.ctx(), pack);
+                }
+            }
+        });
+        ui.add_space(6.0);
         let selected = self.appearance.as_ref().and_then(|a| a.selected.clone());
         let themes: Vec<(String, String)> = self
             .appearance

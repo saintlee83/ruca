@@ -1,4 +1,5 @@
 use crate::controls;
+use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::theme;
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText};
@@ -50,6 +51,14 @@ pub(super) struct Chat {
     before: Option<u64>,
     error: Option<String>,
     markdown: egui_commonmark::CommonMarkCache,
+    /// The finished turns whose steps are unfolded.
+    unfolded: std::collections::HashSet<u64>,
+    /// The model the conversation runs on; none is the agent's own default.
+    model: Option<String>,
+    /// Pictures picked for the next message, sent with it.
+    images: Vec<std::path::PathBuf>,
+    /// What the agent may do without asking; none leaves it to the agent's settings.
+    permission: Option<String>,
 }
 
 impl Default for Chat {
@@ -71,10 +80,25 @@ impl Default for Chat {
             before: None,
             error: None,
             markdown: Default::default(),
+            unfolded: Default::default(),
+            model: None,
+            images: vec![],
+            permission: None,
         }
     }
 }
 impl Chat {
+    /// Shows conversation `id` on the pane's next frame.
+    pub(super) fn open(&mut self, id: Uuid) {
+        self.current = Some(id);
+        self.loaded = true;
+        self.turns.clear();
+        self.before = None;
+        self.stalled = false;
+        self.updated = None;
+        self.error = None;
+    }
+
     fn load(&mut self, sessions: &Store, cwd: &Path) -> io::Result<()> {
         let chats = sessions.chats()?;
         let path = cwd.canonicalize()?;
@@ -96,6 +120,11 @@ impl Chat {
             Some(id) => (chats.history(id, self.before, 25)?, chats.queue_list(id)?),
             None => (vec![], vec![]),
         };
+        if let Some(id) = self.current {
+            let options = chats.options(id, None, None)?;
+            self.model = options.model;
+            self.permission = options.permission;
+        }
         Ok(())
     }
 
@@ -144,6 +173,7 @@ impl Chat {
                     self.current = Some(id);
                     if typed {
                         self.prompt.clear();
+                        self.images.clear();
                     }
                     self.error = None;
                     self.before = None;
@@ -245,6 +275,10 @@ impl Chat {
             });
         });
         if previous != self.current {
+            // The next conversation's own settings are read with it; a new one starts on the
+            // defaults.
+            self.model = None;
+            self.permission = None;
             self.stalled = false;
             self.before = None;
             self.updated = None;
@@ -259,6 +293,8 @@ impl Chat {
         let editable = self.pending.is_none() && (!active || queues) && self.before.is_none();
         let mut send = false;
         let mut removed = None;
+        let mut chosen_model: Option<Option<String>> = None;
+        let mut chosen_permission: Option<Option<String>> = None;
         // The composer stays at the bottom edge; the conversation scrolls above it.
         egui::TopBottomPanel::bottom("chat-composer")
             .frame(Frame::new().inner_margin(Margin {
@@ -290,10 +326,15 @@ impl Chat {
                         });
                     }
                     Frame::new()
-                        .fill(p.wash(0.04))
-                        .stroke((1.0, p.wash(0.1)))
+                        .fill(p.card)
+                        .stroke((1.0, p.border))
                         .corner_radius(12)
-                        .inner_margin(Margin::symmetric(10, 8))
+                        .inner_margin(Margin {
+                            left: 14,
+                            right: 10,
+                            top: 12,
+                            bottom: 8,
+                        })
                         .show(ui, |ui| {
                             let ready = editable && !self.prompt.trim().is_empty();
                             // Enter stays a line break, so text being composed is never sent.
@@ -301,29 +342,167 @@ impl Chat {
                                 && ui.input_mut(|i| {
                                     i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
                                 });
+                            let mut unpicked = None;
+                            if !self.images.is_empty() {
+                                ui.horizontal_wrapped(|ui| {
+                                    for (index, path) in self.images.iter().enumerate() {
+                                        let name = path.file_name().map_or_else(String::new, |n| {
+                                            n.to_string_lossy().into_owned()
+                                        });
+                                        if ui
+                                            .button(format!("{name}  ×"))
+                                            .on_hover_text("Remove the image")
+                                            .clicked()
+                                        {
+                                            unpicked = Some(index);
+                                        }
+                                    }
+                                });
+                            }
+                            if let Some(index) = unpicked {
+                                self.images.remove(index);
+                            }
                             ui.add_enabled(
                                 editable,
                                 egui::TextEdit::multiline(&mut self.prompt)
-                                    .hint_text("Message")
+                                    .hint_text("Ask anything, @ to mention files, / for commands")
+                                    .font(theme::sans(14.0))
                                     .frame(false)
                                     .desired_rows(2)
                                     .desired_width(f32::INFINITY),
                             );
+                            // Orca's bottom row: attach and permissions on the left, the
+                            // model and the round send button on the right.
                             ui.allocate_ui_with_layout(
-                                egui::vec2(ui.available_width(), 28.0),
-                                Layout::right_to_left(Align::Center),
+                                egui::vec2(ui.available_width(), 32.0),
+                                Layout::left_to_right(Align::Center),
                                 |ui| {
-                                    let label = if queues { "Queue" } else { "Send" };
-                                    send |= controls::primary_button(ui, ready, label)
-                                        .on_hover_text("Command+Enter")
-                                        .clicked();
-                                    if active
-                                        && controls::ghost_button(ui, true, "Stop turn").clicked()
-                                        && let Some(id) = self.current
-                                        && let Err(e) = sessions.chats().and_then(|c| c.cancel(id))
+                                    // Pictures go with a message that is sent, not one queued.
+                                    let attachable =
+                                        editable && !queues && self.images.len() < MAX_IMAGES;
+                                    let attach = ui
+                                        .add_enabled_ui(attachable, |ui| {
+                                            controls::small_icon_button(
+                                                ui,
+                                                Icon::Plus,
+                                                "Attach images",
+                                            )
+                                        })
+                                        .inner;
+                                    if attach.clicked()
+                                        && let Some(paths) = rfd::FileDialog::new()
+                                            .add_filter("Images", &["png", "jpg", "jpeg"])
+                                            .pick_files()
                                     {
-                                        self.error = Some(e.to_string());
+                                        let room = MAX_IMAGES - self.images.len();
+                                        self.images.extend(paths.into_iter().take(room));
                                     }
+                                    // Orca's permission chip, amber once the agent is not asked.
+                                    if !matches!(agent, Provider::OpenCode) {
+                                        let full =
+                                            self.permission.as_deref() == Some("full-access");
+                                        let ink = if full {
+                                            p.status_warning
+                                        } else {
+                                            p.muted_foreground
+                                        };
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(14.0, 14.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        icons::paint(ui.painter(), rect, Icon::Shield, ink);
+                                        let shown = permission_label(self.permission.as_deref());
+                                        let chip = ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(shown).size(12.5).color(ink),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .on_hover_text("What the agent may do without asking");
+                                        egui::Popup::menu(&chip).show(|ui| {
+                                            ui.set_min_width(260.0);
+                                            let current = self.permission.clone();
+                                            if ui
+                                                .selectable_label(
+                                                    current.is_none(),
+                                                    "Agent settings",
+                                                )
+                                                .clicked()
+                                            {
+                                                chosen_permission = Some(None);
+                                            }
+                                            for (mode, label, about) in PERMISSIONS {
+                                                let on = current.as_deref() == Some(mode);
+                                                if ui
+                                                    .selectable_label(on, label)
+                                                    .on_hover_text(about)
+                                                    .clicked()
+                                                {
+                                                    chosen_permission = Some(Some(mode.to_owned()));
+                                                }
+                                            }
+                                        });
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        // Orca's round send button; while a turn runs with
+                                        // nothing written it stops the turn, and what is
+                                        // written queues.
+                                        if active && self.prompt.trim().is_empty() {
+                                            if round_button(ui, Icon::Square, "Stop turn", true)
+                                                .clicked()
+                                                && let Some(id) = self.current
+                                                && let Err(e) =
+                                                    sessions.chats().and_then(|c| c.cancel(id))
+                                            {
+                                                self.error = Some(e.to_string());
+                                            }
+                                        } else {
+                                            let label = if queues { "Queue" } else { "Send" };
+                                            send |= round_button(ui, Icon::ArrowUp, label, ready)
+                                                .on_hover_text("Command+Enter")
+                                                .clicked();
+                                        }
+                                        ui.add_space(6.0);
+                                        let models = models(agent);
+                                        if models.is_empty() {
+                                            ui.label(
+                                                RichText::new(format!("{agent:?}"))
+                                                    .size(13.0)
+                                                    .color(p.muted_foreground),
+                                            );
+                                        } else {
+                                            // Orca's model picker; the agent's own default is none.
+                                            let shown = self
+                                                .model
+                                                .as_deref()
+                                                .and_then(|m| {
+                                                    models.iter().find(|(id, _)| *id == m)
+                                                })
+                                                .map_or("Default model", |(_, label)| label);
+                                            egui::ComboBox::from_id_salt("chat-model")
+                                                .selected_text(shown)
+                                                .show_ui(ui, |ui| {
+                                                    if ui
+                                                        .selectable_label(
+                                                            self.model.is_none(),
+                                                            "Default model",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        chosen_model = Some(None);
+                                                    }
+                                                    for (id, label) in models {
+                                                        let on = self.model.as_deref() == Some(*id);
+                                                        if ui.selectable_label(on, *label).clicked()
+                                                        {
+                                                            chosen_model =
+                                                                Some(Some((*id).to_owned()));
+                                                        }
+                                                    }
+                                                });
+                                        }
+                                    });
                                 },
                             );
                         });
@@ -375,7 +554,21 @@ impl Chat {
                                                 );
                                             });
                                     });
-                                    ui.label(RichText::new(format!("{agent:?}")).size(12.0).weak());
+                                    let running = t.state == "running" || t.state == "queued";
+                                    if !t.steps.is_empty() || t.finished_ms.is_some() {
+                                        let open = running || self.unfolded.contains(&t.number);
+                                        if worked(ui, t, open).clicked()
+                                            && !running
+                                            && !self.unfolded.remove(&t.number)
+                                        {
+                                            self.unfolded.insert(t.number);
+                                        }
+                                        if open {
+                                            for step in &t.steps {
+                                                step_line(ui, step);
+                                            }
+                                        }
+                                    }
                                     if !t.answer.is_empty() {
                                         // Agents answer in Markdown. Each turn gets its own
                                         // ids, or two code blocks would share one.
@@ -390,7 +583,7 @@ impl Chat {
                                     if let Some(e) = &t.error {
                                         ui.colored_label(p.destructive, e);
                                     }
-                                    if t.state == "running" || t.state == "queued" {
+                                    if running {
                                         ui.horizontal(|ui| {
                                             ui.add(egui::Spinner::new().size(12.0));
                                             ui.label(RichText::new(&t.state).size(12.0).weak());
@@ -402,6 +595,32 @@ impl Chat {
                     });
             });
 
+        if let Some(permission) = chosen_permission {
+            let stored = match self.current {
+                Some(id) => sessions
+                    .chats()
+                    .and_then(|chats| chats.set_permission(id, permission.as_deref())),
+                None => Ok(()),
+            };
+            match stored {
+                Ok(()) => self.permission = permission,
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        if let Some(model) = chosen_model {
+            // A conversation keeps its model in the store; a new one takes it when created.
+            let stored = match self.current {
+                Some(id) => sessions
+                    .chats()
+                    .and_then(|chats| chats.options(id, Some(model.clone()), None))
+                    .map(drop),
+                None => Ok(()),
+            };
+            match stored {
+                Ok(()) => self.model = model,
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
         if let Some(index) = removed
             && let Err(e) = self.unqueue(sessions, index)
         {
@@ -427,6 +646,10 @@ impl Chat {
         } else if send {
             let prompt = self.prompt.clone();
             let provider = self.provider;
+            let model = self.model.clone();
+            let permission = self.permission.clone();
+            // Kept until the message is in: a failed send leaves them picked.
+            let images = self.images.clone();
             let bot = self.bot;
             let current = self.current;
             let cwd = cwd.to_owned();
@@ -444,9 +667,22 @@ impl Chat {
                 }
                 let id = match current {
                     Some(id) => id,
-                    None => chats.create(&cwd, provider)?,
+                    None => {
+                        let id = chats.create(&cwd, provider)?;
+                        if model.is_some() {
+                            chats.options(id, Some(model), None)?;
+                        }
+                        if permission.is_some() {
+                            chats.set_permission(id, permission.as_deref())?;
+                        }
+                        id
+                    }
                 };
-                chats.send(id, &prompt, &std::env::current_exe()?)?;
+                let mut attached = vec![];
+                for path in &images {
+                    attached.push(upload(&chats, id, path)?);
+                }
+                chats.send_with_images(id, &prompt, &std::env::current_exe()?, &attached)?;
                 Ok((id, true))
             }));
         }
@@ -454,9 +690,239 @@ impl Chat {
     }
 }
 
+/// Orca's round composer button: filled while it can act.
+fn round_button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool) -> egui::Response {
+    let p = theme::palette(ui.ctx());
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let fill = if enabled {
+        p.foreground
+    } else {
+        theme::mix(p.foreground, 0.25, p.card)
+    };
+    ui.painter().circle_filled(rect.center(), 15.0, fill);
+    icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0)),
+        icon,
+        p.card,
+    );
+    response
+}
+
+/// Orca's "Worked for 1m 12s" line over a turn's steps, with the chevron that folds them.
+fn worked(ui: &mut egui::Ui, turn: &Turn, open: bool) -> egui::Response {
+    let p = theme::palette(ui.ctx());
+    let text = match turn.finished_ms {
+        Some(end) => format!("Worked for {}", span(end.saturating_sub(turn.created_ms))),
+        None => "Working".to_owned(),
+    };
+    let galley = controls::truncated(
+        ui,
+        &text,
+        theme::sans(14.0),
+        p.muted_foreground,
+        f32::INFINITY,
+    );
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), galley.size().y + 10.0),
+        egui::Sense::click(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &text));
+    let ink = if response.hovered() {
+        p.foreground
+    } else {
+        p.muted_foreground
+    };
+    let top = rect.top() + 2.0;
+    let width = galley.size().x;
+    ui.painter()
+        .galley(egui::pos2(rect.left(), top), galley, ink);
+    let chevron = if open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    icons::paint(
+        ui.painter(),
+        egui::Rect::from_min_size(
+            egui::pos2(rect.left() + width + 4.0, top + 2.0),
+            egui::vec2(14.0, 14.0),
+        ),
+        chevron,
+        ink,
+    );
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom() - 0.5, p.hairline());
+    response
+}
+
+/// One tool call: what was done, then to what, in code type.
+fn step_line(ui: &mut egui::Ui, step: &ruca_sessions::chat::steps::Step) {
+    let p = theme::palette(ui.ctx());
+    let icon = match step.action.as_str() {
+        "Ran" => Icon::Terminal,
+        "Searched" => Icon::Search,
+        "Fetched" => Icon::Globe,
+        _ => Icon::File,
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 18.0), egui::Sense::hover());
+        icons::paint(
+            ui.painter(),
+            egui::Rect::from_center_size(rect.center(), egui::vec2(13.0, 13.0)),
+            icon,
+            p.muted_foreground,
+        );
+        ui.label(
+            RichText::new(&step.action)
+                .size(14.0)
+                .color(p.muted_foreground),
+        );
+        if !step.target.is_empty() {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&step.target)
+                        .font(theme::mono(13.0))
+                        .color(p.foreground),
+                )
+                .truncate(),
+            );
+        }
+    });
+}
+
+/// A length of time as Orca writes it: `4s`, `1m 12s`, `2h 3m`.
+fn span(ms: u64) -> String {
+    let seconds = ms / 1000;
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m {}s", seconds / 60, seconds % 60),
+        _ => format!("{}h {}m", seconds / 3600, seconds % 3600 / 60),
+    }
+}
+
+/// How long ago, as Orca's cards and lists say it: `now`, `49m`, `3h`, `2d`.
+pub(crate) fn ago(ms: u64, now_ms: u64) -> String {
+    let minutes = now_ms.saturating_sub(ms) / 60_000;
+    match minutes {
+        0 => "now".to_owned(),
+        1..60 => format!("{minutes}m"),
+        60..1440 => format!("{}h", minutes / 60),
+        _ => format!("{}d", minutes / 1440),
+    }
+}
+
+/// The models Orca offers for an agent, by the name its command takes and the label shown.
+fn models(provider: Provider) -> &'static [(&'static str, &'static str)] {
+    match provider {
+        Provider::Claude => &[
+            ("fable", "Fable"),
+            ("opus", "Opus"),
+            ("sonnet", "Sonnet"),
+            ("haiku", "Haiku"),
+        ],
+        Provider::Codex => &[
+            ("gpt-5.6-sol", "GPT-5.6 Sol"),
+            ("gpt-5.6-terra", "GPT-5.6 Terra"),
+            ("gpt-5.6-luna", "GPT-5.6 Luna"),
+            ("gpt-5.5", "GPT-5.5"),
+            ("gpt-5.2-codex", "GPT-5.2 Codex"),
+        ],
+        _ => &[],
+    }
+}
+
+/// The most pictures one message takes, as the session store allows.
+const MAX_IMAGES: usize = 4;
+
+/// Stores the picture at `path` as an attachment of conversation `chat`, and gives its id.
+fn upload(chats: &ruca_sessions::chat::Chats, chat: Uuid, path: &Path) -> io::Result<Uuid> {
+    use ruca_sessions::chat::attachments::WRITE_CHUNK;
+    let bytes = std::fs::read(path)?;
+    let name = path.file_name().map_or_else(
+        || "image".to_owned(),
+        |n| n.to_string_lossy().trim().to_owned(),
+    );
+    let item = chats.attachment_start(chat, &name, bytes.len() as u64, None)?;
+    for (index, chunk) in bytes.chunks(WRITE_CHUNK).enumerate() {
+        chats.attachment_append(chat, item.id, (index * WRITE_CHUNK) as u64, chunk)?;
+    }
+    Ok(chats.attachment_commit(chat, item.id)?.id)
+}
+
+/// Orca's permission modes with its words for them.
+const PERMISSIONS: [(&str, &str, &str); 3] = [
+    (
+        "ask",
+        "Ask for approval",
+        "Asks before edits and commands your settings don't allow",
+    ),
+    (
+        "accept-edits",
+        "Accept edits",
+        "Approves file edits and file commands; asks for the rest",
+    ),
+    (
+        "full-access",
+        "Full access",
+        "Never asks before edits or commands",
+    ),
+];
+
+fn permission_label(permission: Option<&str>) -> &'static str {
+    PERMISSIONS
+        .iter()
+        .find(|(mode, ..)| Some(*mode) == permission)
+        .map_or("Agent settings", |(_, label, _)| label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picked_picture_is_stored_whole_with_its_conversation() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let sessions = Store::at(&root.path().join("profile"))?;
+        let chats = sessions.chats()?;
+        let chat = chats.create(root.path(), Provider::Claude)?;
+        let picture = root.path().join("dot.png");
+        image::RgbaImage::new(3, 2)
+            .save(&picture)
+            .map_err(io::Error::other)?;
+        let id = upload(&chats, chat, &picture)?;
+        let stored = chats.attachments(chat)?;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id, id);
+        assert!(stored[0].ready);
+        assert_eq!(stored[0].name, "dot.png");
+        assert_eq!(stored[0].size, std::fs::metadata(&picture)?.len());
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_says_how_long_ago_as_orca_does() {
+        let now = 10 * 86_400_000;
+        assert_eq!(ago(now - 30_000, now), "now");
+        assert_eq!(ago(now - 49 * 60_000, now), "49m");
+        assert_eq!(ago(now - 3 * 3_600_000, now), "3h");
+        assert_eq!(ago(now - 2 * 86_400_000, now), "2d");
+        assert_eq!(ago(now + 5, now), "now");
+    }
+
+    #[test]
+    fn a_turn_says_how_long_it_worked_as_orca_does() {
+        assert_eq!(span(4_400), "4s");
+        assert_eq!(span(72_000), "1m 12s");
+        assert_eq!(span(7_380_000), "2h 3m");
+    }
 
     #[test]
     fn a_conversation_is_offered_only_the_providers_that_are_installed() {

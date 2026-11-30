@@ -132,9 +132,27 @@ impl Desktop {
                 }
             }
             Navigation::File(path) => {
-                if let Some(e) = &mut self.explorer {
-                    self.error = e.preview(path).err().map(|e| e.to_string());
+                let previews = self.settings.preview_tabs;
+                if let (Some(e), Some(workspace)) = (&mut self.explorer, &self.workspace) {
+                    let tabs = self.benches.entry(workspace.clone()).or_default();
+                    let fresh = !e.documents.iter().any(|d| d.path == path);
+                    // The preview gives way to the next file browsed, unless it was edited.
+                    if previews
+                        && fresh
+                        && let Some(old) = tabs.preview.take()
+                        && e.close_saved(&old)
+                        && let Some(index) = tabs
+                            .list
+                            .iter()
+                            .position(|t| matches!(t, Tab::File(p) if *p == old))
+                    {
+                        tabs.close(index);
+                    }
+                    self.error = e.preview(path.clone()).err().map(|e| e.to_string());
                     if self.error.is_none() {
+                        if previews && fresh {
+                            tabs.preview = Some(path);
+                        }
                         self.front_active_document();
                     }
                 }
