@@ -89,6 +89,16 @@ pub(super) struct Chat {
     pinned: bool,
     /// The conversation asked to open in a tab of its own, with its title.
     pub(crate) open_tab: Option<(Uuid, String)>,
+    /// The composer: a failure's Details shown, the queued message being edited, the
+    /// thumbnails of the pictures picked, whether the options changed since the last
+    /// message, each conversation's draft, and the checkout and branch it works in.
+    error_details: bool,
+    editing: Option<(usize, String)>,
+    thumbs: std::collections::HashMap<PathBuf, Option<String>>,
+    restarts: bool,
+    // shortcut: drafts last as long as the window, keep them in the state file if that annoys.
+    drafts: std::collections::HashMap<Option<Uuid>, String>,
+    checkout: Option<(Instant, PathBuf, Option<Checkout>)>,
 }
 
 impl Chat {
@@ -148,6 +158,35 @@ impl Chat {
         }
     }
 
+    /// Main checkout or Worktree, and the branch, read again every few seconds.
+    fn branch(&mut self, cwd: &Path) -> Option<Checkout> {
+        let fresh = self
+            .checkout
+            .as_ref()
+            .is_some_and(|(at, path, _)| path == cwd && at.elapsed() < Duration::from_secs(5));
+        if !fresh {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(cwd)
+                .args(["branch", "--show-current"])
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()
+                .filter(|o| o.status.success());
+            let branch = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+            let kind = if cwd.join(".git").is_file() {
+                "Worktree"
+            } else {
+                "Main checkout"
+            };
+            let found = branch.filter(|b| !b.is_empty()).map(|b| (kind, b));
+            self.checkout = Some((Instant::now(), cwd.to_owned(), found));
+        }
+        self.checkout
+            .as_ref()
+            .and_then(|(_, _, found)| found.clone())
+    }
+
     /// The conversation's title, once the store has given it.
     pub(crate) fn title(&self) -> Option<String> {
         let shown = self.list.iter().find(|c| Some(c.id) == self.current)?;
@@ -191,6 +230,12 @@ impl Default for Chat {
             viewing: None,
             pinned: false,
             open_tab: None,
+            error_details: false,
+            editing: None,
+            thumbs: Default::default(),
+            restarts: false,
+            drafts: Default::default(),
+            checkout: None,
         }
     }
 }
@@ -290,6 +335,7 @@ impl Chat {
             match result {
                 Ok((id, typed)) => {
                     self.current = Some(id);
+                    self.restarts = false;
                     if typed {
                         self.prompt.clear();
                         self.images.clear();
@@ -431,6 +477,14 @@ impl Chat {
             self.open_tab = Some((id, self.title().unwrap_or_default()));
         }
         if previous != self.current {
+            // Orca keeps each chat's draft.
+            let draft = std::mem::take(&mut self.prompt);
+            if !draft.trim().is_empty() {
+                self.drafts.insert(previous, draft);
+            }
+            self.prompt = self.drafts.remove(&self.current).unwrap_or_default();
+            self.editing = None;
+            self.restarts = false;
             // The next conversation's own settings are read with it; a new one starts on the
             // defaults, Full access among them as in Orca.
             self.model = None;
@@ -453,6 +507,27 @@ impl Chat {
         let mut viewing = None;
         let scroll_target = self.scroll_target;
         let mut removed = None;
+        let field_id = ui.id().with("chat-prompt");
+        let (mut stop, mut retry, mut send_now, mut clear_queue, mut cancel_edit) =
+            (false, false, false, false, false);
+        let mut edit: Option<(usize, String)> = None;
+        let mut saved: Option<(usize, String)> = None;
+        // Orca takes pictures dropped on the chat into the composer.
+        let dropped: Vec<PathBuf> = ui.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if !dropped.is_empty() && ui.rect_contains_pointer(ui.max_rect()) && !queues {
+            let pictures = dropped.into_iter().filter(|path| {
+                let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase());
+                matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg"))
+            });
+            let room = MAX_IMAGES.saturating_sub(self.images.len());
+            self.images.extend(pictures.take(room));
+        }
         let mut chosen_model: Option<Option<String>> = None;
         let mut chosen_permission: Option<Option<String>> = None;
         // The composer stays at the bottom edge; the conversation scrolls above it.
@@ -466,22 +541,118 @@ impl Chat {
             .show_separator_line(false)
             .show_inside(ui, |ui| {
                 controls::column(ui, CONTENT_WIDTH, |ui| {
-                    if let Some(e) = &self.error {
-                        ui.colored_label(p.destructive, e);
+                    // Orca's send failure: its first line, the rest under Details, Copy error,
+                    // and Retry once a send failed.
+                    if let Some(e) = self.error.clone() {
+                        ui.horizontal(|ui| {
+                            let first = e.lines().next().unwrap_or_default();
+                            ui.add(
+                                egui::Label::new(RichText::new(first).color(p.destructive))
+                                    .truncate(),
+                            );
+                            if e.lines().count() > 1 && ui.small_button("Details").clicked() {
+                                self.error_details = !self.error_details;
+                            }
+                            if ui.small_button("Copy error").clicked() {
+                                crate::toast::copy(ui.ctx(), e.clone(), "error");
+                            }
+                            if self.stalled && ui.small_button("Retry").clicked() {
+                                retry = true;
+                            }
+                            if ui.small_button("Dismiss").clicked() {
+                                self.error = None;
+                            }
+                        });
+                        if self.error_details {
+                            ui.label(
+                                RichText::new(&e)
+                                    .monospace()
+                                    .size(12.0)
+                                    .color(p.muted_foreground),
+                            );
+                        }
+                    }
+                    // Orca's queue: what waits for the running turn, each sent now, edited in
+                    // place or deleted, and all cleared at once.
+                    if !self.queued.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Queued ({})", self.queued.len()))
+                                    .size(12.0)
+                                    .weak(),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.small_button("Clear all").clicked() {
+                                    clear_queue = true;
+                                }
+                            });
+                        });
                     }
                     for (index, queued) in self.queued.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            if controls::ghost_button(ui, true, "Remove").clicked() {
-                                removed = Some(index);
-                            }
-                            let line = queued.prompt.split_whitespace().collect::<Vec<_>>();
+                        if let Some((at, text)) = &mut self.editing
+                            && *at == index
+                        {
                             ui.add(
-                                egui::Label::new(
-                                    RichText::new(format!("Queued: {}", line.join(" ")))
-                                        .size(13.0)
-                                        .weak(),
-                                )
-                                .truncate(),
+                                egui::TextEdit::multiline(text)
+                                    .desired_rows(2)
+                                    .desired_width(f32::INFINITY),
+                            );
+                            ui.horizontal(|ui| {
+                                if ui.small_button("Save").clicked() {
+                                    saved = Some((index, text.clone()));
+                                }
+                                if ui.small_button("Cancel").clicked() {
+                                    cancel_edit = true;
+                                }
+                            });
+                            continue;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if controls::small_icon_button(ui, Icon::Trash2, "Delete").clicked()
+                                {
+                                    removed = Some(index);
+                                }
+                                if controls::small_icon_button(ui, Icon::Pencil, "Edit message")
+                                    .clicked()
+                                {
+                                    edit = Some((index, queued.prompt.clone()));
+                                }
+                                // The first waits for the running turn: stopping it sends this one.
+                                if index == 0
+                                    && active
+                                    && controls::small_icon_button_tip(
+                                        ui,
+                                        Icon::ArrowUp,
+                                        "Send now",
+                                        "Send this message now",
+                                    )
+                                    .clicked()
+                                {
+                                    send_now = true;
+                                }
+                                let line = queued.prompt.split_whitespace().collect::<Vec<_>>();
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(line.join(" ")).size(13.0).weak(),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                            });
+                        });
+                    }
+                    // Orca's worktree chip: where the agent works, and on which branch.
+                    if let Some((checkout, branch)) = self.branch(cwd) {
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui
+                                .allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                            icons::paint(ui.painter(), rect, Icon::GitBranch, p.muted_foreground);
+                            ui.label(
+                                RichText::new(format!("{checkout} · {branch}"))
+                                    .size(12.0)
+                                    .color(p.muted_foreground),
                             );
                         });
                     }
@@ -497,11 +668,36 @@ impl Chat {
                         })
                         .show(ui, |ui| {
                             let ready = editable && !self.prompt.trim().is_empty();
-                            // Enter stays a line break, so text being composed is never sent.
+                            // Orca sends on Enter, Shift+Enter keeps a line break; a word still
+                            // being composed in an input method takes the Enter that ends it.
+                            let focused = ui.memory(|m| m.has_focus(field_id));
+                            let composing = ui.input(|i| {
+                                i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))
+                            });
                             send = ready
+                                && ((focused
+                                    && !composing
+                                    && ui.input_mut(|i| {
+                                        i.modifiers.is_none()
+                                            && i.consume_key(
+                                                egui::Modifiers::NONE,
+                                                egui::Key::Enter,
+                                            )
+                                    }))
+                                    || ui.input_mut(|i| {
+                                        i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
+                                    }));
+                            // Orca's Esc stops the agent while a turn runs.
+                            if active
+                                && self.find.is_none()
+                                && (focused || ui.memory(|m| m.focused().is_none()))
+                                && !egui::Popup::is_any_open(ui.ctx())
                                 && ui.input_mut(|i| {
-                                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
-                                });
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                                })
+                            {
+                                stop = true;
+                            }
                             let mut unpicked = None;
                             if !self.images.is_empty() {
                                 ui.horizontal_wrapped(|ui| {
@@ -509,10 +705,34 @@ impl Chat {
                                         let name = path.file_name().map_or_else(String::new, |n| {
                                             n.to_string_lossy().into_owned()
                                         });
-                                        if ui
-                                            .button(format!("{name}  ×"))
-                                            .on_hover_text("Remove the image")
-                                            .clicked()
+                                        // Orca's thumbnails, read once each.
+                                        let uri =
+                                            self.thumbs.entry(path.clone()).or_insert_with(|| {
+                                                let bytes = std::fs::read(path).ok()?;
+                                                let uri =
+                                                    format!("bytes://composer/{}", path.display());
+                                                ui.ctx().include_bytes(uri.clone(), bytes);
+                                                Some(uri)
+                                            });
+                                        match uri.clone() {
+                                            Some(uri) => {
+                                                ui.add(
+                                                    egui::Image::new(uri)
+                                                        .max_height(48.0)
+                                                        .corner_radius(4),
+                                                )
+                                                .on_hover_text(&name);
+                                            }
+                                            None => {
+                                                ui.label(RichText::new(&name).size(12.0));
+                                            }
+                                        }
+                                        if controls::small_icon_button(
+                                            ui,
+                                            Icon::Close,
+                                            "Remove the image",
+                                        )
+                                        .clicked()
                                         {
                                             unpicked = Some(index);
                                         }
@@ -525,6 +745,7 @@ impl Chat {
                             ui.add_enabled(
                                 editable,
                                 egui::TextEdit::multiline(&mut self.prompt)
+                                    .id(field_id)
                                     .hint_text("Ask anything, @ to mention files, / for commands")
                                     .font(theme::sans(14.0))
                                     .frame(false)
@@ -604,23 +825,36 @@ impl Chat {
                                             }
                                         });
                                     }
+                                    if self.restarts {
+                                        ui.label(
+                                            RichText::new("Changed: restarts on next message")
+                                                .size(11.5)
+                                                .color(p.muted_foreground),
+                                        );
+                                    }
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         // Orca's round send button; while a turn runs with
                                         // nothing written it stops the turn, and what is
                                         // written queues.
                                         if active && self.prompt.trim().is_empty() {
-                                            if round_button(ui, Icon::Square, "Stop turn", true)
-                                                .clicked()
-                                                && let Some(id) = self.current
-                                                && let Err(e) =
-                                                    sessions.chats().and_then(|c| c.cancel(id))
+                                            if round_button(
+                                                ui,
+                                                Icon::Square,
+                                                "Stop the agent",
+                                                true,
+                                            )
+                                            .clicked()
                                             {
-                                                self.error = Some(e.to_string());
+                                                stop = true;
                                             }
                                         } else {
                                             let label = if queues { "Queue" } else { "Send" };
                                             send |= round_button(ui, Icon::ArrowUp, label, ready)
-                                                .on_hover_text("Command+Enter")
+                                                .on_hover_text(if queues {
+                                                    "Enter to queue"
+                                                } else {
+                                                    "Enter to send"
+                                                })
                                                 .clicked();
                                         }
                                         ui.add_space(6.0);
@@ -1061,6 +1295,53 @@ impl Chat {
                 self.viewing = None;
             }
         }
+        if stop
+            && let Some(id) = self.current
+            && let Err(e) = sessions.chats().and_then(|c| c.cancel(id))
+        {
+            self.error = Some(e.to_string());
+        }
+        // Send now stops the running turn; the queue then sends its first.
+        if send_now
+            && let Some(id) = self.current
+            && let Err(e) = sessions.chats().and_then(|c| c.cancel(id))
+        {
+            self.error = Some(e.to_string());
+        }
+        if retry {
+            self.stalled = false;
+            self.error = None;
+            // A message sent by hand is still in the composer: it goes again.
+            send =
+                self.queued.is_empty() && !self.prompt.trim().is_empty() && self.pending.is_none();
+        }
+        if edit.is_some() {
+            self.editing = edit;
+        }
+        if cancel_edit {
+            self.editing = None;
+        }
+        if let Some((index, text)) = saved {
+            self.editing = None;
+            if let (Some(chat), Some(queued)) = (self.current, self.queued.get(index)) {
+                let edited = sessions
+                    .chats()
+                    .and_then(|c| c.queue_edit(chat, queued.id, queued.revision, Some(text)));
+                self.updated = None;
+                if let Err(e) = edited {
+                    self.error = Some(e.to_string());
+                }
+            }
+        }
+        if clear_queue {
+            self.editing = None;
+            while !self.queued.is_empty() {
+                if let Err(e) = self.unqueue(sessions, 0) {
+                    self.error = Some(e.to_string());
+                    break;
+                }
+            }
+        }
         if open_find && self.find.is_none() {
             self.find = Some(String::new());
         }
@@ -1076,7 +1357,10 @@ impl Chat {
                 None => Ok(()),
             };
             match stored {
-                Ok(()) => self.permission = permission,
+                Ok(()) => {
+                    self.restarts = self.current.is_some();
+                    self.permission = permission;
+                }
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
@@ -1090,7 +1374,10 @@ impl Chat {
                 None => Ok(()),
             };
             match stored {
-                Ok(()) => self.model = model,
+                Ok(()) => {
+                    self.restarts = self.current.is_some();
+                    self.model = model;
+                }
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
@@ -1324,6 +1611,9 @@ fn picture(ctx: &egui::Context, sessions: &Store, chat: Option<Uuid>, id: Uuid) 
     ctx.include_bytes(uri.clone(), bytes);
     Some(uri)
 }
+
+/// Main checkout or Worktree, and the branch checked out.
+type Checkout = (&'static str, String);
 
 /// What Orca's Continue sends after an interrupted turn.
 const CONTINUE_MESSAGE: &str = "Continue where you left off.";
