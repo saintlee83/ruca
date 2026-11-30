@@ -195,6 +195,13 @@ impl Desktop {
                         self.open_failed = Some((path.clone(), why));
                         self.error = None;
                     } else if self.error.is_none() {
+                        // Orca's Default Markdown view, for a Markdown file opened afresh.
+                        let markdown = path.extension().is_some_and(|e| {
+                            e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown")
+                        });
+                        if fresh && markdown && self.settings.markdown_view == "preview" {
+                            self.previews.insert(path.clone());
+                        }
                         if previews && fresh {
                             tabs.preview = Some(path);
                         }

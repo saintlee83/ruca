@@ -20,6 +20,7 @@ mod issues;
 mod job;
 mod launch;
 mod lucide;
+mod markdown;
 use ruca_workspace::file_metadata;
 mod navigation;
 mod notify;
@@ -707,6 +708,12 @@ struct Desktop {
     /// A file the editor refused, and why: Orca's Retry, Open with default app and Open
     /// anyway ask what next.
     open_failed: Option<(PathBuf, String)>,
+    /// Orca's Markdown: the table of contents shown, the section to scroll the preview to,
+    /// the files previewed to the side, and the pictures given to egui.
+    md_toc: bool,
+    md_scroll_to: Option<usize>,
+    side_previews: std::collections::HashSet<PathBuf>,
+    md_images: std::collections::HashSet<String>,
     /// The picture viewer's scale of the picture's own size; none fits it to the pane.
     picture_zoom: Option<f32>,
     /// The editor header's name being edited in place.
@@ -888,6 +895,10 @@ impl Desktop {
             renaming_entry: None,
             header_rename: None,
             picture_zoom: None,
+            md_toc: false,
+            md_scroll_to: None,
+            side_previews: Default::default(),
+            md_images: Default::default(),
             open_failed: None,
             tree_selection: vec![],
             tree_anchor: None,

@@ -2417,7 +2417,20 @@ impl Desktop {
                     self.next = Some(Navigation::Reload);
                 }
                 let label = if preview { "Source" } else { "Preview" };
-                toggle |= markdown && controls::ghost_button(ui, true, label).clicked();
+                if markdown {
+                    let switch = controls::ghost_button(ui, true, label);
+                    toggle |= switch.clicked();
+                    // Orca's view switcher menu: the view Markdown files open in.
+                    switch.context_menu(|ui| {
+                        ui.label(RichText::new("Default Markdown view").size(11.0).weak());
+                        let view = &mut self.settings.markdown_view;
+                        ui.selectable_value(view, "source".to_owned(), "Source");
+                        ui.selectable_value(view, "preview".to_owned(), "Preview");
+                    });
+                    if controls::small_icon_button(ui, Icon::List, "Table of Contents").clicked() {
+                        self.md_toc = !self.md_toc;
+                    }
+                }
                 // Orca's More actions.
                 let more = controls::small_icon_button(ui, Icon::Ellipsis, "More actions");
                 egui::Popup::menu(&more)
@@ -2425,6 +2438,16 @@ impl Desktop {
                     .show(|ui| {
                         ui.checkbox(&mut self.settings.word_wrap, "Word Wrap");
                         ui.checkbox(&mut self.settings.show_whitespace, "Show Whitespace");
+                        if markdown {
+                            let mut side = self.side_previews.contains(&doc.path);
+                            if ui.checkbox(&mut side, "Preview to the Side").changed() {
+                                if side {
+                                    self.side_previews.insert(doc.path.clone());
+                                } else {
+                                    self.side_previews.remove(&doc.path);
+                                }
+                            }
+                        }
                     });
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     // Orca's path: a click renames the file there, its menu copies it.
@@ -2572,27 +2595,97 @@ impl Desktop {
                 self.previews.insert(doc.path.clone());
             }
         }
-        if preview {
-            egui::ScrollArea::vertical()
-                .id_salt(("preview", &self.workspace, &doc.path))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    Frame::new()
-                        .inner_margin(Margin::symmetric(24, 16))
-                        .show(ui, |ui| {
-                            ui.set_max_width(ui.available_width().min(820.0));
-                            egui_commonmark::CommonMarkViewer::new().show(
-                                ui,
-                                &mut self.markdown,
-                                &doc.text,
-                            );
-                        });
-                });
-            if save | ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
-                self.save_file();
+        // Orca's Markdown: its table of contents, and a preview in place or to the side.
+        let side = markdown && self.side_previews.contains(&doc.path);
+        if markdown && (preview || side || self.md_toc) {
+            let path = doc.path.clone();
+            let (front, body) = crate::markdown::split_front_matter(&doc.text);
+            let first_line = doc.text[..doc.text.len() - body.len()].lines().count() + 1;
+            let front = front.map(str::to_owned);
+            let dir = path.parent().map(Path::to_owned).unwrap_or_default();
+            let source_body = body.to_owned();
+            if self.md_toc {
+                let found = crate::markdown::sections(&source_body, first_line);
+                egui::SidePanel::right(egui::Id::new(("md-toc", &path)))
+                    .default_width(220.0)
+                    .frame(Frame::new().fill(p.card).inner_margin(Margin::same(8)))
+                    .show_inside(ui, |ui| {
+                        ui.label(RichText::new("Table of Contents").size(12.0).strong());
+                        egui::ScrollArea::vertical()
+                            .id_salt("md-toc-list")
+                            .show(ui, |ui| {
+                                for (index, section) in
+                                    found.iter().enumerate().filter(|(_, s)| s.level > 0)
+                                {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(12.0 * (section.level - 1) as f32);
+                                        if ui.link(&section.title).clicked() {
+                                            if preview {
+                                                self.md_scroll_to = Some(index);
+                                            } else {
+                                                self.reveal_line =
+                                                    Some((path.clone(), section.line));
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                    });
             }
-            return;
+            if preview || side {
+                let explorer = self.explorer.as_ref();
+                let shown = crate::markdown::with_pictures(
+                    ui.ctx(),
+                    &source_body,
+                    &dir,
+                    &mut self.md_images,
+                    |picture| explorer?.picture(picture).ok(),
+                );
+                let scroll_to = self.md_scroll_to.take();
+                let cache = &mut self.markdown;
+                let mut draw = |ui: &mut Ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("preview", &path))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            Frame::new()
+                                .inner_margin(Margin::symmetric(24, 16))
+                                .show(ui, |ui| {
+                                    ui.set_max_width(ui.available_width().min(820.0));
+                                    crate::markdown::show(
+                                        ui,
+                                        cache,
+                                        &shown,
+                                        first_line,
+                                        front.as_deref(),
+                                        scroll_to,
+                                    );
+                                });
+                        });
+                };
+                if preview {
+                    draw(ui);
+                    if save
+                        | ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
+                    {
+                        self.save_file();
+                    }
+                    return;
+                }
+                // Orca's Preview to the Side: the source stays, the preview beside it.
+                egui::SidePanel::right(egui::Id::new(("md-side", &path)))
+                    .default_width(ui.available_width() / 2.0)
+                    .resizable(true)
+                    .frame(Frame::new())
+                    .show_inside(ui, draw);
+            }
         }
+        let Some(explorer) = &mut self.explorer else {
+            return;
+        };
+        let Some(doc) = explorer.documents.get_mut(explorer.active) else {
+            return;
+        };
         // The find bar changes the text before it is laid out, and names what to show.
         let mut edited = false;
         let mut found = vec![];
