@@ -14,6 +14,11 @@ pub struct Find {
     pub current: Option<Range<usize>>,
     /// The byte the editor's cursor was at when it was last drawn.
     pub cursor: usize,
+    /// Orca's Match Case, Match Whole Word, Use Regular Expression and Preserve Case.
+    pub case: bool,
+    pub word: bool,
+    pub regex: bool,
+    pub preserve_case: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -25,16 +30,46 @@ pub enum Step {
     Close,
 }
 
-/// The byte ranges where `query` occurs in `text`, ignoring ASCII case.
-pub fn occurrences(text: &str, query: &str) -> Vec<Range<usize>> {
-    if query.is_empty() {
-        return vec![];
+/// A replacement with each numbered group braced, so `$1` ends at its digits as in Orca: the
+/// regex crate would read `$1y` as a group named `1y`.
+fn braced(replacement: &str) -> String {
+    let mut out = String::new();
+    let mut chars = replacement.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c != '$' || !chars.peek().is_some_and(char::is_ascii_digit) {
+            continue;
+        }
+        let mut digits = String::new();
+        while let Some(d) = chars.next_if(char::is_ascii_digit) {
+            digits.push(d);
+        }
+        out.push('{');
+        out.push_str(&digits);
+        out.push('}');
     }
-    // ASCII lowercasing keeps every byte offset where it was.
-    let (text, query) = (text.to_ascii_lowercase(), query.to_ascii_lowercase());
-    text.match_indices(&query)
-        .map(|(at, found)| at..at + found.len())
-        .collect()
+    out
+}
+
+/// The replacement written as the text it takes the place of is cased: all capitals, all
+/// small letters, or a capital first.
+fn cased(found: &str, replacement: &str) -> String {
+    let letters: Vec<char> = found.chars().filter(|c| c.is_alphabetic()).collect();
+    if letters.is_empty() {
+        return replacement.to_owned();
+    }
+    if letters.iter().all(|c| c.is_uppercase()) && letters.len() > 1 {
+        replacement.to_uppercase()
+    } else if letters.iter().all(|c| c.is_lowercase()) {
+        replacement.to_lowercase()
+    } else if letters[0].is_uppercase() {
+        let mut chars = replacement.chars();
+        chars.next().map_or_else(String::new, |first| {
+            first.to_uppercase().chain(chars).collect()
+        })
+    } else {
+        replacement.to_owned()
+    }
 }
 
 /// The line a query like `:42` names, counted from one.
@@ -53,6 +88,58 @@ pub fn line_start(text: &str, number: usize) -> usize {
 }
 
 impl Find {
+    /// The pattern the query stands for with the options on, or why it stands for none.
+    fn pattern(&self) -> Result<regex::Regex, regex::Error> {
+        let body = if self.regex {
+            self.query.clone()
+        } else {
+            regex::escape(&self.query)
+        };
+        let body = if self.word {
+            format!(r"\b(?:{body})\b")
+        } else {
+            body
+        };
+        regex::RegexBuilder::new(&body)
+            .case_insensitive(!self.case)
+            .multi_line(true)
+            .size_limit(1 << 20)
+            .build()
+    }
+
+    /// The byte ranges of `text` the query finds; none for a line query or a pattern that
+    /// does not compile.
+    pub fn found(&self, text: &str) -> Vec<Range<usize>> {
+        if self.query.is_empty() || line_query(&self.query).is_some() {
+            return vec![];
+        }
+        let Ok(pattern) = self.pattern() else {
+            return vec![];
+        };
+        pattern
+            .find_iter(text)
+            .filter(|m| !m.is_empty())
+            .map(|m| m.range())
+            .collect()
+    }
+
+    /// What a match is replaced with: a regular expression's groups filled in, and the
+    /// match's casing kept with Preserve Case.
+    fn replacement_for(&self, matched: &str) -> String {
+        let plain = match self.pattern() {
+            Ok(pattern) if self.regex => {
+                let with = braced(&self.replacement);
+                pattern.replace(matched, with.as_str()).into_owned()
+            }
+            _ => self.replacement.clone(),
+        };
+        if self.preserve_case {
+            cased(matched, &plain)
+        } else {
+            plain
+        }
+    }
+
     /// Moves to the match after or before the current one, or the cursor when no match is
     /// current, and wraps around at the ends.
     pub fn step(&mut self, found: &[Range<usize>], forward: bool) -> Option<Range<usize>> {
@@ -78,19 +165,22 @@ impl Find {
     /// Replaces the current match and moves to the next one. Without a current match it only
     /// moves, so the first press shows what the second will change.
     pub fn replace(&mut self, text: &mut String) -> Option<Range<usize>> {
-        let found = occurrences(text, &self.query);
+        let found = self.found(text);
         if let Some(current) = self.current.take().filter(|c| found.contains(c)) {
-            text.replace_range(current.clone(), &self.replacement);
-            self.cursor = current.start + self.replacement.len();
+            let with = self.replacement_for(&text[current.clone()]);
+            text.replace_range(current.clone(), &with);
+            self.cursor = current.start + with.len();
         }
-        self.step(&occurrences(text, &self.query), true)
+        let found = self.found(text);
+        self.step(&found, true)
     }
 
     /// Replaces every match and reports how many there were.
     pub fn replace_all(&mut self, text: &mut String) -> usize {
-        let found = occurrences(text, &self.query);
+        let found = self.found(text);
         for range in found.iter().rev() {
-            text.replace_range(range.clone(), &self.replacement);
+            let with = self.replacement_for(&text[range.clone()]);
+            text.replace_range(range.clone(), &with);
         }
         self.current = None;
         found.len()
@@ -109,7 +199,19 @@ impl Find {
                     .hint_text("Find, or :line")
                     .desired_width(180.0),
             );
-            if field.changed() {
+            // Orca's toggles beside the field.
+            let mut changed = field.changed();
+            for (on, short, name) in [
+                (&mut self.case, "Aa", "Match Case"),
+                (&mut self.word, "ab", "Match Whole Word"),
+                (&mut self.regex, ".*", "Use Regular Expression"),
+            ] {
+                changed |= ui
+                    .toggle_value(on, egui::RichText::new(short).monospace().size(11.0))
+                    .on_hover_text(name)
+                    .changed();
+            }
+            if changed {
                 self.current = None;
             }
             // The bar opens with the keyboard in it, and Enter keeps it there.
@@ -125,6 +227,7 @@ impl Find {
                 .and_then(|current| found.iter().position(|m| m == current));
             let count = match (position, found.len()) {
                 _ if self.query.is_empty() || line_query(&self.query).is_some() => String::new(),
+                _ if self.regex && self.pattern().is_err() => "Invalid regular expression".into(),
                 (_, 0) => "No results".into(),
                 (Some(at), total) => format!("{} of {total}", at + 1),
                 (None, total) => format!("{total} found"),
@@ -139,6 +242,16 @@ impl Find {
             if controls::small_icon_button(ui, Icon::ChevronDown, "Next match").clicked() {
                 step = Some(Step::Next);
             }
+            if controls::small_icon_button(ui, Icon::Close, "Close find").clicked()
+                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                step = Some(Step::Close);
+            }
+        });
+        // Replace on a row of its own, as Orca's find widget has it.
+        controls::bar(ui, 30.0, 8.0, p.card, |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
             let field = ui.add(
                 egui::TextEdit::singleline(&mut self.replacement)
                     .hint_text("Replace with")
@@ -148,17 +261,17 @@ impl Find {
                 step = Some(Step::Replace);
                 field.request_focus();
             }
+            ui.toggle_value(
+                &mut self.preserve_case,
+                egui::RichText::new("AB").monospace().size(11.0),
+            )
+            .on_hover_text("Preserve Case");
             let any = !found.is_empty();
             if controls::ghost_button(ui, any, "Replace").clicked() {
                 step = Some(Step::Replace);
             }
             if controls::ghost_button(ui, any, "Replace all").clicked() {
                 step = Some(Step::ReplaceAll);
-            }
-            if controls::small_icon_button(ui, Icon::Close, "Close find").clicked()
-                || ui.input(|i| i.key_pressed(egui::Key::Escape))
-            {
-                step = Some(Step::Close);
             }
         });
         step
@@ -177,7 +290,7 @@ mod tests {
             replacement: "three".into(),
             ..Default::default()
         };
-        let found = occurrences(&text, &find.query);
+        let found = find.found(&text);
         // Offsets are bytes: `ñ` takes two.
         assert_eq!(found, [4..7, 8..11, 16..19]);
         find.cursor = 9;
@@ -194,7 +307,36 @@ mod tests {
         assert_eq!(text, "Añ three\nONE two\none\n");
         assert_eq!(find.replace_all(&mut text), 2);
         assert_eq!(text, "Añ three\nthree two\nthree\n");
-        assert!(occurrences(&text, "").is_empty());
+        find.query.clear();
+        assert!(find.found(&text).is_empty());
+    }
+
+    #[test]
+    fn orca_s_find_options_narrow_matches_and_shape_replacements() {
+        let text = "Error error ERROR errors\n";
+        let mut find = Find {
+            query: "error".into(),
+            ..Default::default()
+        };
+        assert_eq!(find.found(text).len(), 4);
+        find.case = true;
+        assert_eq!(find.found(text), [6..11, 18..23]);
+        find.case = false;
+        find.word = true;
+        assert_eq!(find.found(text).len(), 3);
+        find.word = false;
+        find.regex = true;
+        find.query = "err(or)s?$".into();
+        assert_eq!(find.found(text), vec![18..24]);
+        find.query = "(".into();
+        assert!(find.found(text).is_empty());
+        // Groups fill in, and Preserve Case keeps each match's casing.
+        let mut text = String::from("Error error ERROR");
+        find.query = "e(rr)or".into();
+        find.replacement = "f$1y".into();
+        find.preserve_case = true;
+        assert_eq!(find.replace_all(&mut text), 3);
+        assert_eq!(text, "Frry frry FRRY");
     }
 
     #[test]

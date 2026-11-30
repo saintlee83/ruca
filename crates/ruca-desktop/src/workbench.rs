@@ -2466,7 +2466,8 @@ impl Desktop {
         let mut reveal = None;
         let mut closed = false;
         if let Some(find) = &mut self.find {
-            let step = find.bar(ui, &find::occurrences(&doc.text, &find.query));
+            let now = find.found(&doc.text);
+            let step = find.bar(ui, &now);
             match step {
                 Some(Step::Next | Step::Previous) => {
                     reveal = match find::line_query(&find.query) {
@@ -2474,10 +2475,7 @@ impl Desktop {
                             let at = find::line_start(&doc.text, line);
                             Some(at..at)
                         }
-                        None => find.step(
-                            &find::occurrences(&doc.text, &find.query),
-                            step == Some(Step::Next),
-                        ),
+                        None => find.step(&now, step == Some(Step::Next)),
                     };
                 }
                 Some(Step::Replace) => {
@@ -2491,7 +2489,7 @@ impl Desktop {
                 Some(Step::Close) => closed = true,
                 None => {}
             }
-            found = find::occurrences(&doc.text, &find.query);
+            found = find.found(&doc.text);
         }
         let current = self.find.as_ref().and_then(|find| find.current.clone());
         if closed {
@@ -2589,7 +2587,7 @@ impl Desktop {
                     edited = true;
                     // The matches were found in the text this edit replaced.
                     found = match &self.find {
-                        Some(find) => find::occurrences(&doc.text, &find.query),
+                        Some(find) => find.found(&doc.text),
                         None => vec![],
                     };
                 }
