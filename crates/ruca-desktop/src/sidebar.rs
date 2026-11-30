@@ -1093,6 +1093,7 @@ impl Desktop {
         let mut moved = None;
         let mut open_workspace = None;
         let mut agent_line = None;
+        let mut parent_change: Option<(PathBuf, Option<PathBuf>)> = None;
         let mut archive_change = None;
         let mut meta_change = None;
         let mut request = None;
@@ -1240,6 +1241,9 @@ impl Desktop {
                         ui.label(format!("#{} {}", pull.number, pull.title));
                     }
                     if let Some(m) = meta {
+                        if let Some(parent) = &m.parent {
+                            ui.label(format!("Parent: {}", parent.display()));
+                        }
                         if m.pinned {
                             ui.label("Pinned");
                         }
@@ -1326,6 +1330,32 @@ impl Desktop {
                     });
                     ui.separator();
                     ui.menu_button("Open in", |ui| open_in_menu(ui, &w.path));
+                    let parent = meta.and_then(|m| m.parent.clone());
+                    if git && !w.is_main {
+                        ui.menu_button("Parent & Children", |ui| {
+                            ui.menu_button("Set Parent Worktree...", |ui| {
+                                for other in workspaces.iter().filter(|o| o.path != w.path) {
+                                    let title = card_title(other, metadata.get(&other.path));
+                                    let on = parent.as_ref() == Some(&other.path);
+                                    if ui.selectable_label(on, title).clicked() {
+                                        parent_change =
+                                            Some((w.path.clone(), Some(other.path.clone())));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                            if let Some(parent) = &parent {
+                                if ui.button("Open Parent Worktree").clicked() {
+                                    open_workspace = Some(parent.clone());
+                                    ui.close();
+                                }
+                                if ui.button("Remove from Parent").clicked() {
+                                    parent_change = Some((w.path.clone(), None));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
                     ui.menu_button("Copy", |ui| {
                         if ui.button("Path").clicked() {
                             ui.ctx().copy_text(w.path.display().to_string());
@@ -1431,6 +1461,18 @@ impl Desktop {
                 });
             }
             None => {}
+        }
+        if let Some((child, parent)) = parent_change
+            && let Some(project) = &self.project
+        {
+            let saved = self
+                .store
+                .set_parent(project, &child, parent.as_deref())
+                .and_then(|()| self.store.project_metadata(project));
+            match saved {
+                Ok(entries) => self.metadata = entries,
+                Err(e) => self.error = Some(e.to_string()),
+            }
         }
         if let Some((workspace, patch)) = meta_change
             && let Some(project) = &self.project
