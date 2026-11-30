@@ -262,8 +262,8 @@ const PULLS_FRESH: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The worktrees of a project other than the open one, read in the background.
 pub(crate) struct Listing {
-    workspaces: Vec<Workspace>,
-    metadata: BTreeMap<PathBuf, Metadata>,
+    pub(crate) workspaces: Vec<Workspace>,
+    pub(crate) metadata: BTreeMap<PathBuf, Metadata>,
     /// The open pull requests of the project's GitHub repository and when they were read.
     /// A project without one, or one that could not be asked, has none.
     pub(crate) pulls: std::sync::Arc<Vec<PullRequest>>,
@@ -284,7 +284,7 @@ pub(crate) fn pull_for<'a>(
         .find(|pull| pull.head_ref_name == branch && pull.base_ref_name != branch)
 }
 
-static NO_METADATA: BTreeMap<PathBuf, Metadata> = BTreeMap::new();
+pub(crate) static NO_METADATA: BTreeMap<PathBuf, Metadata> = BTreeMap::new();
 
 /// Whether a card belongs in a list narrowed to `filter`.
 fn matches(filter: &str, project: &Project, card: &Card) -> bool {
@@ -3016,9 +3016,17 @@ impl Desktop {
 
     /// Asks for a new worktree of the open project, which has to be a Git repository.
     pub(crate) fn open_worktree_form(&mut self) {
+        self.open_worktree_form_in(self.project.clone());
+    }
+
+    /// Asks for a new worktree of `project`, which has to be a Git repository.
+    pub(crate) fn open_worktree_form_in(&mut self, project: Option<Project>) {
         self.create_status = None;
         // One worktree is created at a time.
-        if !self.is_git() || self.creation.is_some() {
+        let Some(target) = project.filter(|p| p.kind == ProjectKind::Git) else {
+            return;
+        };
+        if self.creation.is_some() {
             return;
         }
         self.error = None;
@@ -3029,7 +3037,7 @@ impl Desktop {
             .first()
             .filter(|agent| Some(agent.id) == default);
         // A setup script is a shell script, read here so that what runs is what was shown.
-        let project = self.project.as_ref().filter(|_| cfg!(unix));
+        let project = cfg!(unix).then_some(&target);
         let hooks = project.and_then(|project| self.store.repo_hooks(project, None).ok());
         let setup = hooks.and_then(|hooks| hooks.setup).map(|script| {
             let key = project.and_then(|project| project.path.to_str());
@@ -3039,6 +3047,7 @@ impl Desktop {
             (script.content, run)
         });
         self.form = Some(Form::Worktree {
+            project: target.clone(),
             name: String::new(),
             // Orca's branch prefix leads the name, to be finished by the user.
             branch: self.settings.branch_prefix.clone(),

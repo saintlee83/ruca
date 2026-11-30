@@ -169,6 +169,8 @@ pub(crate) enum Page {
     Automations,
 }
 
+// One form shows at a time, so the larger variant's size costs nothing worth a box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 enum Form {
     Project {
@@ -178,6 +180,8 @@ enum Form {
         url: String,
     },
     Worktree {
+        /// The project the worktree is made in, Orca's Project.
+        project: Project,
         /// Orca's Workspace name, shown in the sidebar; the branch is made from it unless one
         /// is given under Advanced.
         name: String,
@@ -229,6 +233,7 @@ const REOPEN_DRAFT: &str = "reopen-workspace-draft";
 
 /// A worktree the dialog asked for, with the terminal it opens on.
 struct NewWorktree {
+    project: Project,
     branch: String,
     /// Where it goes; none leaves the place to the store.
     path: Option<PathBuf>,
@@ -1075,6 +1080,7 @@ impl Desktop {
 
     fn start_creation(&mut self, ctx: &egui::Context, asked: NewWorktree) {
         let NewWorktree {
+            project,
             branch,
             path,
             base,
@@ -1087,9 +1093,6 @@ impl Desktop {
         } = asked;
         // A board lane's New workspace gives the worktree that lane's status.
         let status = self.create_status.take();
-        let Some(project) = self.project.clone() else {
-            return;
-        };
         let store = self.store.clone();
         let target = project.clone();
         self.creation = Some(Creation {
@@ -1137,7 +1140,17 @@ impl Desktop {
         match result {
             Ok(workspace) => {
                 self.last_draft = None;
-                if self.project.as_ref() == Some(&job.project) {
+                if self.project.as_ref() != Some(&job.project) {
+                    // Made in another project: it opens there, on its first terminal.
+                    let (argv, title) = (job.argv.clone(), job.title.clone());
+                    let project = job.project.clone();
+                    self.listings_stale = true;
+                    self.next = Some(Navigation::Open(project, workspace.path.clone()));
+                    self.start_session(ctx, workspace.path, argv, None);
+                    if let Some(launch) = &mut self.session_start {
+                        launch.title = title;
+                    }
+                } else {
                     match self.store.workspaces(&job.project, false) {
                         Ok(list) => {
                             self.workspaces = list;
@@ -1283,6 +1296,8 @@ impl Desktop {
         let mut add = None;
         let mut provision = None;
         let mut configure_agents = false;
+        let mut switch_project: Option<Project> = None;
+        let mut add_project_form = false;
         let mut create = None;
         let field_label = |ui: &mut egui::Ui, text: &str| {
             ui.add(egui::Label::new(egui::RichText::new(text).size(13.0)).selectable(false))
@@ -1336,6 +1351,7 @@ impl Desktop {
                         )
                     }
                     Form::Worktree {
+                        project: form_project,
                         name,
                         branch,
                         path,
@@ -1348,6 +1364,46 @@ impl Desktop {
                         note,
                     } => {
                         ui.label(egui::RichText::new("Create workspace").size(16.0).strong());
+                        ui.add_space(8.0);
+                        // Orca's Project: recent ones first, every Git project, or a new one.
+                        let label = field_label(ui, "Project");
+                        let mut recent: Vec<&Project> = vec![];
+                        for (visited, _) in self.visited.iter().rev() {
+                            if !recent.contains(&visited) && recent.len() < 3 {
+                                recent.push(visited);
+                            }
+                        }
+                        let git = |p: &&Project| p.kind == ruca_workspace::ProjectKind::Git;
+                        egui::ComboBox::from_id_salt("new-worktree-project")
+                            .width(ui.available_width())
+                            .selected_text(form_project.name.clone())
+                            .show_ui(ui, |ui| {
+                                let sections = [
+                                    (
+                                        "Recent",
+                                        recent.iter().copied().filter(git).collect::<Vec<_>>(),
+                                    ),
+                                    ("Projects", self.projects.iter().filter(git).collect()),
+                                ];
+                                for (heading, projects) in sections {
+                                    if projects.is_empty() {
+                                        continue;
+                                    }
+                                    ui.label(egui::RichText::new(heading).size(11.0).weak());
+                                    for p in projects {
+                                        let here = p.path == form_project.path;
+                                        if ui.selectable_label(here, &p.name).clicked() && !here {
+                                            switch_project = Some(p.clone());
+                                        }
+                                    }
+                                }
+                                ui.separator();
+                                if ui.button("Add project").clicked() {
+                                    add_project_form = true;
+                                }
+                            })
+                            .response
+                            .labelled_by(label.id);
                         ui.add_space(8.0);
                         // Orca's Workspace name, optional: the branch is made from it.
                         let label = field_label(ui, "Workspace name");
@@ -1372,7 +1428,7 @@ impl Desktop {
                         }
                         ui.add_space(8.0);
                         let label = field_label(ui, "Create From");
-                        let project = self.project.clone();
+                        let project = Some(form_project.clone());
                         let default = project
                             .as_ref()
                             .and_then(|p| self.store.repo_settings(&p.path).ok())
@@ -1552,12 +1608,23 @@ impl Desktop {
                                         .weak(),
                                 );
                                 let label = field_label(ui, "Parent worktree");
+                                // The project's worktrees, field by field: the form is borrowed.
+                                let (listed, listed_metadata) = match self
+                                    .listings
+                                    .get(&form_project.path)
+                                {
+                                    _ if self.project.as_ref() == Some(&*form_project) => {
+                                        (&self.workspaces[..], &self.metadata)
+                                    }
+                                    Some(listing) => (&listing.workspaces[..], &listing.metadata),
+                                    None => (&[][..], &sidebar::NO_METADATA),
+                                };
                                 let named = |path: &Path| {
-                                    self.workspaces
+                                    listed
                                         .iter()
                                         .find(|w| w.path == path)
                                         .map(|w| {
-                                            sidebar::card_title(w, self.metadata.get(&w.path))
+                                            sidebar::card_title(w, listed_metadata.get(&w.path))
                                                 .to_owned()
                                         })
                                         .unwrap_or_else(|| path.display().to_string())
@@ -1579,7 +1646,7 @@ impl Desktop {
                                         );
                                         let needle = search.to_lowercase();
                                         ui.selectable_value(parent, None, "No parent");
-                                        for w in &self.workspaces {
+                                        for w in listed {
                                             let name = named(&w.path);
                                             if name.to_lowercase().contains(&needle) {
                                                 ui.selectable_value(
@@ -1593,9 +1660,7 @@ impl Desktop {
                                     })
                                     .response
                                     .labelled_by(label.id);
-                                let presets: Vec<String> = self
-                                    .project
-                                    .as_ref()
+                                let presets: Vec<String> = Some(&*form_project)
                                     .and_then(|p| self.store.repo_settings(&p.path).ok())
                                     .map(|s| s.sparse_presets.into_keys().collect())
                                     .unwrap_or_default();
@@ -1704,6 +1769,7 @@ impl Desktop {
                                     }
                                 }
                                 Form::Worktree {
+                                    project,
                                     name,
                                     branch,
                                     path,
@@ -1741,8 +1807,7 @@ impl Desktop {
                                         Ok(argv) => {
                                             // The choice is kept for the project's next worktree.
                                             let run = setup.as_ref().is_some_and(|(_, run)| *run);
-                                            let key = self.project.as_ref();
-                                            let key = key.and_then(|p| p.path.to_str());
+                                            let key = project.path.to_str();
                                             if let (Some(key), Some((script, _))) = (key, &setup) {
                                                 let kept = &mut self.settings.setup_scripts;
                                                 kept.remove(key);
@@ -1758,13 +1823,14 @@ impl Desktop {
                                                 _ => (argv, None),
                                             };
                                             create = Some(NewWorktree {
+                                                project: project.clone(),
                                                 branch: branch.clone(),
                                                 path: (!path.is_empty())
                                                     .then(|| PathBuf::from(path.as_str()))
                                                     .or_else(|| {
                                                         workspace_destination(
                                                             &self.settings,
-                                                            self.project.as_ref()?,
+                                                            project,
                                                             branch,
                                                         )
                                                     }),
@@ -1797,6 +1863,29 @@ impl Desktop {
             self.form = None;
             self.settings_pane = settings::Pane::Agents;
             self.page = Page::Settings;
+        }
+        // Another project: the dialog is made again for it, keeping what was typed.
+        if let Some(project) = switch_project
+            && let Some(Form::Worktree {
+                name, note, agent, ..
+            }) = self.form.take()
+        {
+            self.open_worktree_form_in(Some(project));
+            if let Some(Form::Worktree {
+                name: n,
+                note: o,
+                agent: a,
+                ..
+            }) = &mut self.form
+            {
+                (*n, *o, *a) = (name, note, agent);
+            }
+        }
+        if add_project_form {
+            self.form = Some(Form::Project {
+                path: String::new(),
+                url: String::new(),
+            });
         }
         if let Some(path) = add {
             self.form = None;
@@ -2130,6 +2219,72 @@ mod tests {
         git(repo, &["switch", "-q", "-c", "side"])?;
         commit("side", "on side")?;
         git(repo, &["switch", "-q", "main"])?;
+        Ok(())
+    }
+
+    #[test]
+    fn the_create_dialog_switches_project_and_keeps_what_was_typed() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::new(root.path().join("state"));
+        for name in ["one", "two"] {
+            let repo = root.path().join(name);
+            branched(&repo)?;
+            store.add(&repo)?;
+        }
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        let first = harness.state().project.clone().unwrap();
+        harness.state_mut().open_worktree_form();
+        if let Some(Form::Worktree { name, .. }) = &mut harness.state_mut().form {
+            *name = "Kept".into();
+        }
+        harness.run_steps(2);
+        // The dialog's pickers have no names of their own: Project is its topmost.
+        let picker = harness
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .map(|node| node.rect())
+            .filter(|rect| rect.top() > 150.0)
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .unwrap()
+            .center();
+        for pressed in [true, false] {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(picker));
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: picker,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(1);
+        }
+        harness.run_steps(1);
+        let other = harness
+            .state()
+            .projects
+            .iter()
+            .find(|p| p.path != first.path)
+            .cloned()
+            .unwrap();
+        // The sidebar names the project too; the popup's entry is drawn last.
+        harness
+            .get_all_by_label(&other.name)
+            .last()
+            .unwrap()
+            .click();
+        harness.run_steps(2);
+        match &harness.state().form {
+            Some(Form::Worktree { project, name, .. }) => {
+                assert_eq!(project.path, other.path);
+                assert_eq!(name, "Kept");
+            }
+            _ => panic!("the dialog closed"),
+        }
         Ok(())
     }
 
@@ -4439,13 +4594,16 @@ mod tests {
             .events
             .push(egui::Event::Text("notes".into()));
         harness.run_steps(2);
+        // The explorer names the file too: wait for the menu's own listing.
         for _ in 0..100 {
             harness.run_steps(1);
-            if harness.query_by_label("notes").is_some() {
+            let listed = harness.state().plus_files.as_ref();
+            if listed.is_some_and(|f| !f.files.is_empty()) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        harness.run_steps(2);
         harness.get_by_label("notes");
         harness.key_press(egui::Key::Enter);
         harness.run_steps(4);
