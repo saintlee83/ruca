@@ -41,6 +41,8 @@ struct TabButton<'a> {
     terminal: bool,
     /// The active tab is underlined: the strip holds more than one.
     indicator: bool,
+    /// Pinned with Orca's Pin Tab: a pin stands where the close button shows on hover.
+    pinned: bool,
     title: &'a str,
     tooltip: Option<String>,
     active: bool,
@@ -157,6 +159,13 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
             // An unsaved tab shows its dot until the pointer reaches for the close button.
             if tab.dirty && !close.hovered() {
                 painter.circle_filled(close_rect.center(), 3.5, p.foreground);
+            } else if tab.pinned && !over_tab {
+                icons::paint(
+                    painter,
+                    Rect::from_center_size(close_rect.center(), vec2(12.0, 12.0)),
+                    Icon::Pin,
+                    p.muted_foreground,
+                );
             } else if tab.active || over_tab {
                 icons::paint(
                     painter,
@@ -493,6 +502,7 @@ impl Desktop {
         let mut select = None;
         let mut close = None;
         let mut spare: Option<Box<dyn Fn(usize) -> bool>> = None;
+        let mut pin: Option<(usize, bool)> = None;
         let mut rects = Vec::with_capacity(count);
         let mut dragged = None;
         let mut dropped = false;
@@ -551,6 +561,7 @@ impl Desktop {
                     agent,
                     terminal: matches!(tab, Tab::Terminal(_)),
                     indicator: tabs.list.len() > 1,
+                    pinned: i < tabs.pinned,
                     title: &title,
                     tooltip: file.map(|path| path.display().to_string()).or(state),
                     working,
@@ -608,6 +619,14 @@ impl Desktop {
                     rename = Some(i);
                     ui.close();
                 }
+                let pinned = i < tabs.pinned;
+                if ui
+                    .button(if pinned { "Unpin Tab" } else { "Pin Tab" })
+                    .clicked()
+                {
+                    pin = Some((i, !pinned));
+                    ui.close();
+                }
                 ui.separator();
                 if ui.button("Close").clicked() {
                     close = Some(i);
@@ -617,14 +636,17 @@ impl Desktop {
                     .add_enabled(count > 1, egui::Button::new("Close Others"))
                     .clicked()
                 {
-                    spare = Some(Box::new(move |other| other == i));
+                    // Pinned tabs stay through the bulk closes, as in Orca.
+                    let pins = tabs.pinned;
+                    spare = Some(Box::new(move |other| other == i || other < pins));
                     ui.close();
                 }
                 if ui
                     .add_enabled(i + 1 < count, egui::Button::new("Close to the Right"))
                     .clicked()
                 {
-                    spare = Some(Box::new(move |other| other <= i));
+                    let pins = tabs.pinned;
+                    spare = Some(Box::new(move |other| other <= i || other < pins));
                     ui.close();
                 }
             });
@@ -689,6 +711,15 @@ impl Desktop {
         }
         if let Some(index) = close {
             self.close_tab(&workspace, index);
+        }
+        if let Some((index, on)) = pin
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            if on {
+                tabs.pin(index);
+            } else {
+                tabs.unpin(index);
+            }
         }
         if let Some(spare) = spare {
             self.close_tabs(&workspace, spare);
