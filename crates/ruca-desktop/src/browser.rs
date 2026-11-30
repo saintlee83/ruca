@@ -78,6 +78,18 @@ fn typed(input: &str, engine: &str) -> io::Result<Url> {
     Ok(url)
 }
 
+/// Orca's Viewport Size presets, with their sizes in points.
+#[cfg(target_os = "macos")]
+const VIEWPORTS: [(&str, (f32, f32)); 7] = [
+    ("Mobile S — 320 × 568", (320.0, 568.0)),
+    ("Mobile M — 375 × 667", (375.0, 667.0)),
+    ("Mobile L — 425 × 812", (425.0, 812.0)),
+    ("Tablet — 768 × 1024", (768.0, 1024.0)),
+    ("Laptop — 1024 × 768", (1024.0, 768.0)),
+    ("Laptop L — 1440 × 900", (1440.0, 900.0)),
+    ("Desktop — 1920 × 1080", (1920.0, 1080.0)),
+];
+
 /// Orca's search engines, by the key the settings keep, with their names.
 pub(crate) const ENGINES: [(&str, &str); 4] = [
     ("google", "Google"),
@@ -222,6 +234,8 @@ pub struct Browser {
     /// The page is loading; each site's zoom, by host.
     loading: bool,
     zooms: std::collections::HashMap<String, f64>,
+    /// Orca's Viewport Size: the page drawn at a device's size, centered.
+    viewport: Option<(f32, f32)>,
     #[cfg(target_os = "macos")]
     pub(crate) page: Page,
 }
@@ -403,6 +417,29 @@ impl Browser {
                                 zoomed = Some(to.clamp(0.3, 3.0));
                             }
                         }
+                        // Orca's Viewport Size presets.
+                        ui.menu_button("Viewport Size", |ui| {
+                            for (label, size) in VIEWPORTS {
+                                if ui.radio(self.viewport == Some(size), label).clicked() {
+                                    self.viewport = Some(size);
+                                    ui.close();
+                                }
+                            }
+                            ui.separator();
+                            let reset = egui::Button::new("Reset viewport size");
+                            if ui.add_enabled(self.viewport.is_some(), reset).clicked() {
+                                self.viewport = None;
+                                ui.close();
+                            }
+                        });
+                        if ui
+                            .add_enabled(view.is_some(), egui::Button::new("DevTools"))
+                            .clicked()
+                            && let Some(view) = view
+                        {
+                            view.open_devtools();
+                            ui.close();
+                        }
                         ui.separator();
                         if ui
                             .add_enabled(roomy, egui::Button::new("Open in a window"))
@@ -514,6 +551,16 @@ impl Browser {
             ui.painter().rect_filled(line, 0, p.link);
             ui.ctx().request_repaint();
         }
+        // A viewport size draws the page at it, centered, as far as the tab has room.
+        let place = match self.viewport {
+            Some((width, height)) => {
+                ui.painter().rect_filled(place, 0, p.background);
+                let size = egui::vec2(width.min(place.width()), height.min(place.height()));
+                let top = egui::pos2(place.center().x, place.top() + size.y / 2.0);
+                egui::Rect::from_center_size(top, size)
+            }
+            None => place,
+        };
         self.page.place = Some(place);
         if self.page.view.is_none() && self.page.wanted.is_none() {
             // Orca's New Tab page, with what the workspace serves.

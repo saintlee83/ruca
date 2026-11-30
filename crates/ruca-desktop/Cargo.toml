@@ -12,7 +12,7 @@ path = "src/main.rs"
 [dependencies]
 ruca-update = { path = "../ruca-update" }
 tao = "0.37"
-wry = "0.57"
+wry = { version = "0.57", features = ["devtools"] }
 url = "2"
 ruca-sessions = { path = "../ruca-sessions" }
 ruca-remote = { path = "../ruca-remote" }
