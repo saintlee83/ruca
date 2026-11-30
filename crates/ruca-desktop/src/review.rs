@@ -513,6 +513,8 @@ pub struct Review {
     failed: Option<(Attempt, String)>,
     /// Orca's folded sections, by title.
     folded: std::collections::HashSet<&'static str>,
+    /// When Abort was pressed once: Orca's Abort asks for a second press.
+    abort_armed: Option<std::time::Instant>,
     /// Orca's View as tree, and its Filter files.
     tree: bool,
     filter: String,
@@ -594,6 +596,7 @@ impl Default for Review {
             failed: None,
             folded: Default::default(),
             tree: false,
+            abort_armed: None,
             filter: String::new(),
         }
     }
@@ -765,6 +768,7 @@ impl Review {
         let p = theme::palette(ui.ctx());
         let mut switched = None;
         let mut ask_agent: Option<(&'static str, String)> = None;
+        let mut open_view = None;
         if let Some((job, after)) = &self.op
             && let Some(result) = job.poll()
         {
@@ -1073,37 +1077,78 @@ impl Review {
                     });
                 });
                 if let Some((name, kind)) = self.stopped {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{name} in progress. Resolve the conflicts and stage the files, \
-                             then continue."
-                        ))
-                        .size(12.0),
-                    );
+                    // Orca's operation row: what is under way, its conflicts, and the way on.
+                    let doing = match name {
+                        "Merge" => "Merging",
+                        "Rebase" => "Rebasing",
+                        "Cherry-pick" => "Cherry-picking",
+                        "Revert" => "Reverting",
+                        other => other,
+                    };
+                    let conflicted: Vec<(String, String)> = self
+                        .parsed
+                        .iter()
+                        .flat_map(|(_, s)| s.staged.iter().chain(&s.unstaged))
+                        .filter_map(|e| Some((e.path.clone(), e.conflict.clone()?)))
+                        .collect();
+                    ui.label(egui::RichText::new(doing).size(13.0).strong());
+                    if !conflicted.is_empty() {
+                        egui::Frame::new()
+                            .stroke((1.0, p.status_warning))
+                            .corner_radius(6)
+                            .inner_margin(Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new("Conflicts").size(12.5).strong());
+                                ui.label(
+                                    egui::RichText::new(format!("{name}: {} unresolved", conflicted.len()))
+                                        .size(12.0),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Resolved files move back to normal changes after they leave the live conflict state.",
+                                    )
+                                    .size(11.5)
+                                    .weak(),
+                                );
+                                ui.horizontal(|ui| {
+                                    if controls::ghost_button(ui, !working, "Resolve with AI").clicked() {
+                                        let prompt = crate::recipes::resolve_conflicts(
+                                            &worktree.display().to_string(),
+                                            &name.to_lowercase(),
+                                            &conflicted,
+                                        );
+                                        ask_agent = Some(("resolveConflicts", prompt));
+                                    }
+                                    if controls::ghost_button(ui, true, "Review conflicts").clicked() {
+                                        open_view = Some(ChangeView::Unstaged);
+                                    }
+                                });
+                            });
+                    }
                     ui.add_enabled_ui(!working, |ui| {
                         ui.horizontal(|ui| {
-                            let label = format!("Continue {}", name.to_lowercase());
-                            if controls::ghost_button(ui, true, &label).clicked() {
+                            if conflicted.is_empty() && controls::ghost_button(ui, true, "Continue").clicked() {
                                 request = Some(Op::Continue(kind));
                             }
-                            let label = format!("Abort {}", name.to_lowercase());
+                            // Orca's Abort asks for a second press.
+                            let armed = self
+                                .abort_armed
+                                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(4));
+                            let label = if armed {
+                                "Select again to abort".to_owned()
+                            } else {
+                                format!("Abort {}", name.to_lowercase())
+                            };
                             if controls::ghost_button(ui, true, &label).clicked() {
-                                request = Some(Op::Abort(kind));
+                                if armed {
+                                    self.abort_armed = None;
+                                    request = Some(Op::Abort(kind));
+                                } else {
+                                    self.abort_armed = Some(std::time::Instant::now());
+                                }
                             }
-                            // Orca's Resolve conflicts with an agent.
-                            if controls::ghost_button(ui, true, "Resolve with AI").clicked() {
-                                let conflicted: Vec<(String, String)> = self
-                                    .parsed
-                                    .iter()
-                                    .flat_map(|(_, s)| s.staged.iter().chain(&s.unstaged))
-                                    .filter_map(|e| Some((e.path.clone(), e.conflict.clone()?)))
-                                    .collect();
-                                let prompt = crate::recipes::resolve_conflicts(
-                                    &worktree.display().to_string(),
-                                    &name.to_lowercase(),
-                                    &conflicted,
-                                );
-                                ask_agent = Some(("resolveConflicts", prompt));
+                            if armed {
+                                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
                             }
                         });
                     });
@@ -1142,7 +1187,6 @@ impl Review {
         let mut activation = graph.then_some(Activation::Changes);
         let mut open_pulls = false;
         let mut retry = false;
-        let mut open_view = None;
         egui::ScrollArea::vertical()
             .id_salt("source-control")
             .auto_shrink([false, false])
@@ -1665,7 +1709,16 @@ impl Review {
                                         p.muted_foreground,
                                     );
                                 }
-                                if response.on_hover_text(&entry.path).clicked() {
+                                // Orca's conflict badge, by the kind Git gives.
+                                let hover = match &entry.conflict {
+                                    Some(code) => format!(
+                                        "{}\nUnresolved conflict ({})",
+                                        entry.path,
+                                        crate::recipes::conflict_kind(code)
+                                    ),
+                                    None => entry.path.clone(),
+                                };
+                                if response.on_hover_text(hover).clicked() {
                                     // An untracked file has no diff to show: it opens instead.
                                     if entry.code == 'U' {
                                         activation =

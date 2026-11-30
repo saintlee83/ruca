@@ -25,7 +25,7 @@ fn quoted(text: &str) -> String {
 }
 
 /// Orca's words for the two letters Git gives an unmerged path.
-fn conflict_kind(code: &str) -> &'static str {
+pub(crate) fn conflict_kind(code: &str) -> &'static str {
     match code {
         "UU" => "Both modified",
         "AA" => "Both added",

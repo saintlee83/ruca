@@ -3343,10 +3343,14 @@ mod tests {
         pick(&mut harness, "Merge");
         wait_for(&mut harness, "Abort merge");
         assert!(std::fs::read_to_string(&file)?.contains("<<<<<<<"));
+        // Orca's Abort asks for a second press.
         harness.get_by_label("Abort merge").click();
+        harness.run_steps(2);
+        assert!(std::fs::read_to_string(&file)?.contains("<<<<<<<"));
+        harness.get_by_label("Select again to abort").click();
         for _ in 0..200 {
             harness.run_steps(2);
-            if harness.query_by_label("Abort merge").is_none() {
+            if harness.query_by_label("Merging").is_none() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -3355,13 +3359,16 @@ mod tests {
 
         // The rebase stops the same way and goes on once the file is settled and staged.
         pick(&mut harness, "Rebase onto");
-        wait_for(&mut harness, "Continue rebase");
+        wait_for(&mut harness, "Rebasing");
         std::fs::write(&file, "both\n")?;
         git(&repo, &["add", "file"])?;
-        harness.get_by_label("Continue rebase").click();
+        // Settled and staged, the conflicts card gives way to Continue.
+        harness.state_mut().review.invalidate();
+        wait_for(&mut harness, "Continue");
+        harness.get_by_label("Continue").click();
         for _ in 0..200 {
             harness.run_steps(2);
-            if harness.query_by_label("Continue rebase").is_none() {
+            if harness.query_by_label("Rebasing").is_none() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
