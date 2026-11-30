@@ -617,6 +617,8 @@ struct Desktop {
     /// answer to where links open.
     link_actions: Option<(terminal::Link, egui::Pos2)>,
     link_asking: Option<terminal::Link>,
+    /// The project whose settings page is open, as it is being edited.
+    settings_project: Option<sidebar::ProjectPage>,
     /// The single setting a settings search result landed on, by name, and when it was lit.
     settings_target: Option<(String, Option<f64>)>,
     /// Git's user.name, once read: Orca's Git username prefix.
@@ -779,6 +781,7 @@ impl Desktop {
             link_actions: None,
             link_asking: None,
             settings_target: None,
+            settings_project: None,
             git_username: None,
             deleting_group: None,
             nested: None,
@@ -3418,9 +3421,10 @@ mod tests {
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
         let project = harness.state().projects[0].clone();
 
-        // The dialog's Save chooses the program; one with no files to format is refused.
+        // The settings page's Save chooses the program; one with no files to format is refused.
         for (include, accepted) in [("", false), ("notes *.txt", true)] {
-            harness.state_mut().prompt = Some(sidebar::Prompt::Project {
+            harness.state_mut().page = Page::Settings;
+            harness.state_mut().settings_project = Some(sidebar::ProjectPage {
                 project: project.clone(),
                 name: project.name.clone(),
                 base: String::new(),
@@ -3432,14 +3436,15 @@ mod tests {
                 presets: vec![],
             });
             harness.run_steps(2);
-            harness.get_by_label("Files it formats");
+            harness.get_by_label("Include globs (one per line)");
             harness.get_by_label("Save").click();
             harness.run_steps(3);
-            assert_eq!(harness.state().prompt.is_none(), accepted, "{include:?}");
+            assert_eq!(harness.state().error.is_none(), accepted, "{include:?}");
             let chosen = harness.state().store.formatter(&project.path)?;
             assert_eq!(chosen.is_some(), accepted);
         }
         assert_eq!(harness.state().error, None);
+        harness.state_mut().page = Page::Workbench;
 
         let edit = |harness: &mut egui_kittest::Harness<'_, Desktop>, file: &str| {
             harness.state_mut().next = Some(Navigation::File(file.into()));
@@ -3463,7 +3468,7 @@ mod tests {
         assert_eq!(harness.state().error, None);
 
         // A program replaced since is not run: the file is saved as typed, and the window
-        // says why. The dialog then shows that saving chooses the program again.
+        // says why. The settings page then shows that saving chooses the program again.
         std::fs::write(&program, "#!/bin/sh\ntr a-z A-Z | tr -d ' '\n")?;
         assert!(edit(&mut harness, "notes"));
         assert_eq!(read("notes")?, "LOCAL-ONLY AND MORE and more");
@@ -4356,7 +4361,8 @@ mod tests {
         let project = harness.state().projects[1].clone();
         assert_eq!(project.name, "source");
         for (base, accepted) in [("no-such-branch", false), ("main", true)] {
-            harness.state_mut().prompt = Some(sidebar::Prompt::Project {
+            harness.state_mut().page = Page::Settings;
+            harness.state_mut().settings_project = Some(sidebar::ProjectPage {
                 project: project.clone(),
                 name: "Renamed".into(),
                 base: base.into(),
@@ -4366,7 +4372,7 @@ mod tests {
             harness.run_steps(2);
             harness.get_by_label("Save").click();
             harness.run_steps(3);
-            assert_eq!(harness.state().prompt.is_none(), accepted, "{base}");
+            assert_eq!(harness.state().error.is_none(), accepted, "{base}");
         }
         let app = harness.state();
         assert!(app.projects.iter().any(|p| p.name == "Renamed"));

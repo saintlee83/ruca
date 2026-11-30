@@ -269,6 +269,12 @@ fn section(ui: &mut Ui, title: &str) {
 impl Desktop {
     pub(crate) fn settings_page(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
+        // A project removed meanwhile has no page.
+        if let Some(page) = &self.settings_project
+            && !self.projects.iter().any(|p| p.path == page.project.path)
+        {
+            self.settings_project = None;
+        }
         if self.settings_pane != Pane::Shortcuts {
             self.rebinding = None;
         }
@@ -299,11 +305,11 @@ impl Desktop {
                                     .color(p.muted_foreground),
                             );
                             ui.label(RichText::new("/").size(13.0).color(p.muted_foreground));
-                            ui.label(
-                                RichText::new(self.settings_pane.title())
-                                    .size(13.0)
-                                    .color(p.foreground),
-                            );
+                            let title = match &self.settings_project {
+                                Some(page) => page.project.name.as_str(),
+                                None => self.settings_pane.title(),
+                            };
+                            ui.label(RichText::new(title).size(13.0).color(p.foreground));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -320,8 +326,12 @@ impl Desktop {
                             );
                         });
                     });
+                let shown_project = self
+                    .settings_project
+                    .as_ref()
+                    .map(|page| page.project.path.clone());
                 egui::ScrollArea::vertical()
-                    .id_salt(("settings", self.settings_pane))
+                    .id_salt(("settings", self.settings_pane, shown_project))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         Frame::new()
@@ -329,15 +339,25 @@ impl Desktop {
                             .show(ui, |ui| {
                                 controls::column(ui, 720.0, |ui| {
                                     // Orca's section header: the title, its line, and a rule.
+                                    let (title, description) = match &self.settings_project {
+                                        Some(page) => (
+                                            page.project.name.clone(),
+                                            page.project.path.display().to_string(),
+                                        ),
+                                        None => (
+                                            self.settings_pane.title().to_owned(),
+                                            self.settings_pane.description().to_owned(),
+                                        ),
+                                    };
                                     ui.label(
-                                        RichText::new(self.settings_pane.title())
+                                        RichText::new(title)
                                             .size(24.0)
                                             .strong()
                                             .color(p.foreground),
                                     );
                                     ui.add_space(6.0);
                                     ui.label(
-                                        RichText::new(self.settings_pane.description())
+                                        RichText::new(description)
                                             .size(14.0)
                                             .color(p.muted_foreground),
                                     );
@@ -354,12 +374,166 @@ impl Desktop {
                                     if matches!(self.settings_target, Some((_, None))) {
                                         ui.set_clip_rect(Rect::EVERYTHING);
                                     }
-                                    self.settings_pane_body(ui);
+                                    if self.settings_project.is_some() {
+                                        self.project_settings(ui);
+                                    } else {
+                                        self.settings_pane_body(ui);
+                                    }
                                     self.highlight_setting(ui, layer, start);
                                 });
                             });
                     });
             });
+    }
+
+    /// Orca's page of one project's settings: its identity, the branch new worktrees start
+    /// from, its formatter, its scripts, its sparse checkout presets, and removing it.
+    fn project_settings(&mut self, ui: &mut Ui) {
+        let p = theme::palette(ui.ctx());
+        let Some(page) = &mut self.settings_project else {
+            return;
+        };
+        let git = page.project.kind == ruca_workspace::ProjectKind::Git;
+        let quiet = |ui: &mut Ui, text: &str| {
+            ui.label(RichText::new(text).size(12.5).color(p.muted_foreground));
+        };
+        let field = |ui: &mut Ui, label: &str, text: &mut String, hint: &str| {
+            let label = ui.label(RichText::new(label).size(14.0));
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .hint_text(hint)
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(label.id);
+        };
+        section(ui, "Identity");
+        quiet(
+            ui,
+            "Project-specific display details for the sidebar and tabs.",
+        );
+        quiet(
+            ui,
+            &format!("Type: {}", if git { "Git repository" } else { "Folder" }),
+        );
+        if !git {
+            quiet(
+                ui,
+                "Opened as folder. Git features are unavailable for this workspace.",
+            );
+        }
+        field(ui, "Display name", &mut page.name, "");
+        if git {
+            let hint = "the repository's default branch";
+            field(ui, "Default worktree base", &mut page.base, hint);
+            quiet(ui, "New worktrees start from this branch.");
+        }
+        section(ui, "Formatter command");
+        let hint = "the full path of a program that formats what it reads";
+        field(ui, "Command", &mut page.formatter.program, hint);
+        let hint = "such as --stdin-filepath ${relativeFile}";
+        field(ui, "Arguments", &mut page.formatter.arguments, hint);
+        let label = ui.label(RichText::new("Include globs (one per line)").size(14.0));
+        ui.add(
+            egui::TextEdit::multiline(&mut page.formatter.include)
+                .hint_text("**/*.rs")
+                .desired_rows(2)
+                .desired_width(f32::INFINITY),
+        )
+        .labelled_by(label.id);
+        quiet(
+            ui,
+            "A file of these patterns is formatted when it is saved by hand.",
+        );
+        if page.formatter.changed {
+            let changed =
+                "The program is not the one that was chosen. Saving chooses it as it is now.";
+            ui.colored_label(p.status_warning, changed);
+        }
+        if git && let Ok(hooks) = self.store.repo_hooks(&page.project, None) {
+            // Orca's scripts, read from the project's orca.yaml; edited there.
+            for (title, script) in [
+                ("Setup script", &hooks.setup),
+                ("Archive script", &hooks.archive),
+            ] {
+                if let Some(script) = script {
+                    section(ui, title);
+                    quiet(ui, script.source);
+                    egui::ScrollArea::vertical()
+                        .id_salt(title)
+                        .max_height(120.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&script.content)
+                                        .font(theme::mono(12.0))
+                                        .weak(),
+                                )
+                                .wrap(),
+                            );
+                        });
+                }
+            }
+        }
+        if git {
+            section(ui, "Sparse checkout presets");
+            quiet(
+                ui,
+                "Manage saved directory sets for sparse worktree creation.",
+            );
+            let mut gone = None;
+            for (index, (preset, dirs)) in page.presets.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(preset)
+                            .hint_text("Preset name")
+                            .desired_width(200.0),
+                    );
+                    if controls::ghost_button(ui, true, "Delete").clicked() {
+                        gone = Some(index);
+                    }
+                });
+                ui.add(
+                    egui::TextEdit::multiline(dirs)
+                        .hint_text("src/app\ndocs")
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
+            }
+            if let Some(index) = gone {
+                page.presets.remove(index);
+            }
+            if ui.button("New preset").clicked() {
+                page.presets.push((String::new(), String::new()));
+            }
+        }
+        ui.add_space(12.0);
+        let save = controls::primary_button(ui, true, "Save").clicked();
+        section(ui, "Remove project");
+        quiet(
+            ui,
+            "Ruca forgets the project; its files and branches stay on disk.",
+        );
+        let remove = controls::destructive_button(ui, true, "Remove…").clicked();
+        if remove {
+            self.prompt = Some(crate::sidebar::Prompt::RemoveProject(page.project.clone()));
+        }
+        if save && let Some(mut page) = self.settings_project.take() {
+            let saved = self.save_project(
+                &page.project,
+                &page.name,
+                page.base.trim(),
+                &page.formatter,
+                &page.presets,
+            );
+            match saved {
+                Ok(()) => {
+                    self.error = None;
+                    page.project.name = page.name.trim().to_owned();
+                }
+                Err(e) => self.error = Some(e.to_string()),
+            }
+            self.settings_project = Some(page);
+        }
     }
 
     /// Orca's search result landing: the setting drawn with the name picked is scrolled into
@@ -513,7 +687,8 @@ impl Desktop {
                             });
                             ui.add_space(8.0);
                             for pane in &panes {
-                                let current = self.settings_pane == *pane;
+                                let current =
+                                    self.settings_pane == *pane && self.settings_project.is_none();
                                 let (rect, response) =
                                     controls::row(ui, 32.0, current, true, fill, pane.title());
                                 let ink = if current {
@@ -540,6 +715,7 @@ impl Desktop {
                                 );
                                 if response.clicked() {
                                     self.settings_pane = *pane;
+                                    self.settings_project = None;
                                     self.settings_target = None;
                                 }
                                 ui.add_space(4.0);
@@ -560,6 +736,7 @@ impl Desktop {
                                     );
                                     if response.clicked() {
                                         self.settings_pane = *pane;
+                                        self.settings_project = None;
                                         self.settings_target = Some(((*setting).to_owned(), None));
                                     }
                                     ui.add_space(2.0);
@@ -567,6 +744,69 @@ impl Desktop {
                             }
                             shown = true;
                             ui.add_space(16.0);
+                        }
+                        // Orca's Projects: a page per project.
+                        let projects: Vec<_> = self
+                            .projects
+                            .iter()
+                            .filter(|p| {
+                                wanted.is_empty() || p.name.to_lowercase().contains(&wanted)
+                            })
+                            .cloned()
+                            .collect();
+                        if !projects.is_empty() {
+                            shown = true;
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(12.0);
+                                ui.label(
+                                    RichText::new("PROJECTS")
+                                        .size(11.0)
+                                        .extra_letter_spacing(2.0)
+                                        .color(p.muted_foreground),
+                                );
+                            });
+                            ui.add_space(8.0);
+                        }
+                        for project in projects {
+                            let current = self
+                                .settings_project
+                                .as_ref()
+                                .is_some_and(|page| page.project.path == project.path);
+                            let (rect, response) =
+                                controls::row(ui, 32.0, current, true, fill, &project.name);
+                            let ink = if current {
+                                p.foreground
+                            } else {
+                                theme::mix(p.foreground, 0.8, p.worktree_sidebar)
+                            };
+                            let icon = if project.kind == ruca_workspace::ProjectKind::Git {
+                                Icon::GitBranch
+                            } else {
+                                Icon::Folder
+                            };
+                            icons::paint(
+                                ui.painter(),
+                                Rect::from_center_size(
+                                    pos2(rect.left() + 20.0, rect.center().y),
+                                    vec2(16.0, 16.0),
+                                ),
+                                icon,
+                                ink,
+                            );
+                            controls::text(
+                                ui,
+                                pos2(rect.left() + 38.0, rect.center().y),
+                                rect.width() - 46.0,
+                                &project.name,
+                                theme::sans(13.0),
+                                ink,
+                            );
+                            if response.clicked() {
+                                self.settings_target = None;
+                                self.settings_project = Some(self.project_page(project));
+                            }
+                            ui.add_space(4.0);
                         }
                         if !shown {
                             ui.label(

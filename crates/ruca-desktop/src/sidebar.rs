@@ -24,8 +24,19 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// A project's formatter as its settings dialog edits it. The arguments and the patterns
-/// of the files it is for are separated by spaces.
+/// Orca's settings page of one project as it is edited: its name, the branch new worktrees
+/// start from, its formatter and its sparse checkout presets, each name with its directories
+/// one per line.
+pub(crate) struct ProjectPage {
+    pub project: Project,
+    pub name: String,
+    pub base: String,
+    pub formatter: FormatterFields,
+    pub presets: Vec<(String, String)>,
+}
+
+/// A project's formatter as its settings page edits it. The arguments are separated by
+/// spaces, the patterns of the files it is for by lines.
 #[derive(Default)]
 pub(crate) struct FormatterFields {
     pub program: String,
@@ -41,7 +52,7 @@ impl FormatterFields {
         Self {
             program: chosen.program.display().to_string(),
             arguments: chosen.args.join(" "),
-            include: chosen.include.join(" "),
+            include: chosen.include.join("\n"),
             changed: now.ok().as_ref() != Some(&chosen.sha256),
         }
     }
@@ -78,16 +89,6 @@ pub(crate) enum Prompt {
     /// The removal as planned by the store; a plan that is not removable only explains why.
     Delete(Removal),
     RemoveProject(Project),
-    /// A project's name, its formatter and, for a repository, the branch new worktrees
-    /// start from.
-    Project {
-        project: Project,
-        name: String,
-        base: String,
-        formatter: FormatterFields,
-        /// Orca's sparse checkout presets: each name with its directories, one per line.
-        presets: Vec<(String, String)>,
-    },
     /// A file or a folder to create in `directory` of the open workspace.
     Create {
         directory: PathBuf,
@@ -3085,25 +3086,8 @@ impl Desktop {
             }
             Some(Request::Settings(project)) => {
                 self.error = None;
-                // A folder has no base branch, and reading one's settings is refused.
-                let base = self.store.repo_settings(&project.path).ok();
-                let formatter = self.store.formatter(&project.path).ok().flatten();
-                let presets = base
-                    .as_ref()
-                    .map(|s| {
-                        s.sparse_presets
-                            .iter()
-                            .map(|(name, dirs)| (name.clone(), dirs.join("\n")))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                self.prompt = Some(Prompt::Project {
-                    name: project.name.clone(),
-                    base: base.and_then(|s| s.base_ref).unwrap_or_default(),
-                    formatter: formatter.map(FormatterFields::of).unwrap_or_default(),
-                    presets,
-                    project,
-                });
+                self.settings_project = Some(self.project_page(project));
+                self.page = crate::Page::Settings;
             }
             None => {}
         }
@@ -3814,106 +3798,6 @@ impl Desktop {
                         quiet(ui, "It can be put back from the system trash.".into());
                         (Some("Move to trash"), true)
                     }
-                    Prompt::Project {
-                        project,
-                        name,
-                        base,
-                        formatter,
-                        presets,
-                    } => {
-                        ui.heading("Project settings");
-                        ui.monospace(project.path.display().to_string());
-                        field(ui, "Name", name, "");
-                        if project.kind == ProjectKind::Git {
-                            field(ui, "Base branch", base, "the repository's default branch");
-                            quiet(ui, "New worktrees start from this branch.".into());
-                        }
-                        let hint = "the full path of a program that formats what it reads";
-                        field(ui, "Formatter", &mut formatter.program, hint);
-                        let hint = "such as --stdin-filepath ${relativeFile}";
-                        field(ui, "Formatter arguments", &mut formatter.arguments, hint);
-                        field(
-                            ui,
-                            "Files it formats",
-                            &mut formatter.include,
-                            "such as **/*.rs",
-                        );
-                        quiet(
-                            ui,
-                            "A file of these patterns is formatted when it is saved by hand."
-                                .into(),
-                        );
-                        if formatter.changed {
-                            let changed = "The program is not the one that was chosen. \
-                                           Saving chooses it as it is now.";
-                            ui.colored_label(p.status_warning, changed);
-                        }
-                        if project.kind == ProjectKind::Git
-                            && let Ok(hooks) = self.store.repo_hooks(project, None)
-                        {
-                            // Orca's scripts, read from the project's orca.yaml; edited there.
-                            for (title, script) in [
-                                ("Setup script", &hooks.setup),
-                                ("Archive script", &hooks.archive),
-                            ] {
-                                if let Some(script) = script {
-                                    ui.add_space(6.0);
-                                    ui.label(
-                                        RichText::new(format!("{title} · {}", script.source))
-                                            .size(13.0),
-                                    );
-                                    egui::ScrollArea::vertical()
-                                        .id_salt(title)
-                                        .max_height(72.0)
-                                        .show(ui, |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(&script.content)
-                                                        .font(theme::mono(12.0))
-                                                        .weak(),
-                                                )
-                                                .wrap(),
-                                            );
-                                        });
-                                }
-                            }
-                        }
-                        if project.kind == ProjectKind::Git {
-                            ui.add_space(6.0);
-                            ui.label(RichText::new("Sparse checkout").size(13.0));
-                            quiet(
-                                ui,
-                                "A new worktree can check out only these directories, one per line."
-                                    .into(),
-                            );
-                            let mut gone = None;
-                            for (index, (preset, dirs)) in presets.iter_mut().enumerate() {
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(preset)
-                                            .hint_text("Preset name")
-                                            .desired_width(140.0),
-                                    );
-                                    if controls::ghost_button(ui, true, "Remove").clicked() {
-                                        gone = Some(index);
-                                    }
-                                });
-                                ui.add(
-                                    egui::TextEdit::multiline(dirs)
-                                        .hint_text("src/app\ndocs")
-                                        .desired_rows(2)
-                                        .desired_width(f32::INFINITY),
-                                );
-                            }
-                            if let Some(index) = gone {
-                                presets.remove(index);
-                            }
-                            if ui.button("Add preset").clicked() {
-                                presets.push((String::new(), String::new()));
-                            }
-                        }
-                        (Some("Save"), false)
-                    }
                     Prompt::RemoveProject(project) => {
                         ui.heading(format!("Remove {}?", project.name));
                         ui.monospace(project.path.display().to_string());
@@ -4002,24 +3886,6 @@ impl Desktop {
                     done => done,
                 }
             }
-            Some(Prompt::Project {
-                project,
-                name,
-                base,
-                formatter,
-                presets,
-            }) => {
-                let saved = self.save_project(&project, &name, base.trim(), &formatter, &presets);
-                saved.inspect_err(|_| {
-                    self.prompt = Some(Prompt::Project {
-                        project,
-                        name,
-                        base,
-                        formatter,
-                        presets,
-                    });
-                })
-            }
             Some(Prompt::RenameGroup { id, name }) => {
                 let update = ruca_workspace::groups::Update {
                     group_id: id,
@@ -4044,7 +3910,30 @@ impl Desktop {
         self.error = result.err().map(|e| e.to_string());
     }
 
-    fn save_project(
+    /// A project's settings as they are now, for its settings page.
+    pub(crate) fn project_page(&self, project: Project) -> ProjectPage {
+        // A folder has no base branch, and reading one's settings is refused.
+        let base = self.store.repo_settings(&project.path).ok();
+        let formatter = self.store.formatter(&project.path).ok().flatten();
+        let presets = base
+            .as_ref()
+            .map(|s| {
+                s.sparse_presets
+                    .iter()
+                    .map(|(name, dirs)| (name.clone(), dirs.join("\n")))
+                    .collect()
+            })
+            .unwrap_or_default();
+        ProjectPage {
+            name: project.name.clone(),
+            base: base.and_then(|s| s.base_ref).unwrap_or_default(),
+            formatter: formatter.map(FormatterFields::of).unwrap_or_default(),
+            presets,
+            project,
+        }
+    }
+
+    pub(crate) fn save_project(
         &mut self,
         project: &Project,
         name: &str,
