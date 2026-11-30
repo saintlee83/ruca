@@ -287,7 +287,7 @@ impl Terminal {
 
     /// Paints the terminal and handles its input. Returns the link the user opened, if any,
     /// and the response of the terminal's surface.
-    pub fn show(&mut self, ui: &mut Ui) -> (Option<Link>, egui::Response) {
+    pub fn show(&mut self, ui: &mut Ui) -> (Option<(Link, LinkClick)>, egui::Response) {
         self.shown_at = Some(Instant::now());
         self.unseen = false;
         let mut exited = None;
@@ -600,12 +600,15 @@ impl Terminal {
                 ui.output_mut(|o| o.ime = Some(egui::output::IMEOutput { rect, cursor_rect }));
             }
         });
-        // `terminal.links`: with the command key held, a URL or a path of this workspace under
-        // the pointer is a link.
+        // `terminal.links`: a URL or a path of this workspace under the pointer is a link.
+        // Orca's clicks: the command key opens it, with Shift elsewhere; a plain or a middle
+        // click does what the settings say, for a URL.
         let mut opened = None;
-        if ui.input(|i| i.modifiers.command)
-            && let Some(pos) = response.hover_pos()
+        let prefs = theme::terminal_prefs(ui.ctx());
+        let (command, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+        if let Some(pos) = response.hover_pos()
             && area.contains(pos)
+            && !response.dragged()
         {
             let row = (((pos.y - area.top()) / cell.y) as u16).min(rows - 1);
             let column = ((pos.x - area.left()) / cell.x) as usize;
@@ -615,16 +618,56 @@ impl Terminal {
             if let Some((start, word)) = word_at(&line, column)
                 && let Some(link) = resolve(word, &self.cwd)
             {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                let y = area.top() + f32::from(row + 1) * cell.y - 1.0;
-                let left = area.left() + start as f32 * cell.x;
-                painter.hline(
-                    left..=left + word.chars().count() as f32 * cell.x,
-                    y,
-                    (1.0, colors.foreground),
-                );
-                if response.clicked() {
-                    opened = Some(link);
+                let url = matches!(link, Link::Url(_));
+                let plain = |choice: &str| match choice {
+                    "open" => Some(LinkClick::Open),
+                    "actions" => Some(LinkClick::Actions(pos)),
+                    _ => None,
+                };
+                // What a click here would do; a file needs the command key.
+                let click = if command {
+                    Some(if shift {
+                        LinkClick::Elsewhere
+                    } else {
+                        LinkClick::Open
+                    })
+                } else if url {
+                    plain(&prefs.plain_click)
+                } else {
+                    None
+                };
+                let middle = if url {
+                    plain(&prefs.middle_click)
+                } else {
+                    None
+                };
+                if click.is_some() || middle.is_some() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    let y = area.top() + f32::from(row + 1) * cell.y - 1.0;
+                    let left = area.left() + start as f32 * cell.x;
+                    painter.hline(
+                        left..=left + word.chars().count() as f32 * cell.x,
+                        y,
+                        (1.0, colors.foreground),
+                    );
+                }
+                if url && !command && prefs.plain_click == "actions" {
+                    let hint = if cfg!(target_os = "macos") {
+                        "Click for actions, Shift+Cmd+click for system browser"
+                    } else {
+                        "Click for actions, Shift+Ctrl+click for system browser"
+                    };
+                    let _ = response.clone().on_hover_text(hint);
+                }
+                if response.clicked()
+                    && let Some(click) = click
+                {
+                    opened = Some((link.clone(), click));
+                }
+                if response.middle_clicked()
+                    && let Some(click) = middle
+                {
+                    opened = Some((link, click));
                 }
             }
         }
@@ -702,11 +745,19 @@ impl Terminal {
 }
 
 /// Something a terminal printed that the workbench can open.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub enum Link {
     Url(String),
     /// A file of the workspace, relative to its root.
     File(std::path::PathBuf),
+}
+
+/// How a link was clicked: to open where links open, in the other place, or to choose.
+#[derive(Clone, Copy, PartialEq)]
+pub enum LinkClick {
+    Open,
+    Elsewhere,
+    Actions(egui::Pos2),
 }
 
 /// The word at `column` of a screen line and the column it starts at. Brackets and quotes end

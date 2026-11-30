@@ -4,7 +4,7 @@ use crate::controls;
 use crate::icons::Icon;
 use crate::shortcuts::{self, Command};
 use crate::state::QuickCommand;
-use crate::terminal::{Link, Terminal};
+use crate::terminal::{Link, LinkClick, Terminal};
 use crate::theme;
 use eframe::egui::{self, Align, Frame, Label, Layout, RichText, Ui};
 use ruca_sessions::Uuid;
@@ -181,8 +181,8 @@ pub enum Action {
     Stop,
     /// Starts the ended session's command again in the same pane.
     Restart,
-    /// Opens a link the pane's program printed.
-    Open(Link),
+    /// Opens a link the pane's program printed, as it was clicked.
+    Open(Link, LinkClick),
     /// Trades places with the pane dragged onto this one.
     Swap(Uuid),
     /// Gives the panes of a row or a column the same size again.
@@ -425,8 +425,8 @@ fn pane(
             veil.gamma_multiply(1.0 - prefs.inactive_opacity),
         );
     }
-    if let Some(link) = link {
-        action = Some(Action::Open(link));
+    if let Some((link, click)) = link {
+        action = Some(Action::Open(link, click));
     }
     match terminal.retry.take() {
         Some(true) => action = Some(Action::Restart),

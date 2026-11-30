@@ -118,6 +118,12 @@ pub struct Settings {
     pub divider_thickness: f32,
     pub terminal_padding_x: f32,
     pub terminal_padding_y: f32,
+    /// Orca's Link routing: http(s) links open in Ruca's browser, or the system's; none is
+    /// not yet asked.
+    pub links_in_ruca: Option<bool>,
+    /// Orca's Terminal URL clicks: `actions`, `open` or `terminal`.
+    pub plain_click: String,
+    pub middle_click: String,
 }
 
 /// Orca's quick command: what it is called, the text it types, whether that is a prompt for
@@ -264,6 +270,9 @@ impl Default for Settings {
             divider_thickness: 1.0,
             terminal_padding_x: 0.0,
             terminal_padding_y: 0.0,
+            links_in_ruca: None,
+            plain_click: "actions".to_owned(),
+            middle_click: "open".to_owned(),
         }
     }
 }

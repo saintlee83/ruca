@@ -132,7 +132,8 @@ impl Pane {
             Self::Git => "branch prefix diff side by side split",
             Self::Terminal => {
                 "font size cursor shape bar block underline copy on select scrollback rows buffer \
-                 window padding panes inactive opacity dim divider thickness"
+                 window padding panes inactive opacity dim divider thickness link routing url \
+                 click browser middle"
             }
             Self::QuickCommands => "command run quick prompt agent scope enter",
             Self::Appearance => {
@@ -502,6 +503,42 @@ impl Desktop {
                         ui.add(egui::Slider::new(value, 0.0..=32.0).step_by(1.0));
                     });
                 }
+                // Orca's Link routing and Terminal URL clicks.
+                section(ui, "Link routing");
+                let mut in_ruca = self.settings.links_in_ruca.unwrap_or(true);
+                if ui
+                    .checkbox(
+                        &mut in_ruca,
+                        "Open http(s) links in Ruca's built-in browser",
+                    )
+                    .changed()
+                {
+                    self.settings.links_in_ruca = Some(in_ruca);
+                }
+                section(ui, "Terminal URL clicks");
+                let choices = [
+                    ("actions", "Actions"),
+                    ("open", "Open URL"),
+                    ("terminal", "Leave to terminal"),
+                ];
+                for (label, choice) in [
+                    ("Plain click", &mut self.settings.plain_click),
+                    ("Middle click", &mut self.settings.middle_click),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(label).size(14.0));
+                        for (value, name) in choices {
+                            ui.selectable_value(choice, value.to_owned(), name);
+                        }
+                    });
+                }
+                ui.label(
+                    RichText::new(
+                        "Choose whether a click shows actions, opens the URL, or leaves it to the terminal. Cmd/Ctrl-click always opens directly.",
+                    )
+                    .size(12.5)
+                    .weak(),
+                );
                 section(ui, "Terminal panes");
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Inactive pane opacity").size(14.0));

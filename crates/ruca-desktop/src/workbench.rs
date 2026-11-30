@@ -2026,6 +2026,115 @@ impl Desktop {
         }
     }
 
+    /// Opens a link from a terminal as it was clicked: a file in its tab, an address where
+    /// links open, or in the other place; or offers Orca's actions for it.
+    pub(crate) fn open_link(
+        &mut self,
+        ctx: &egui::Context,
+        link: Link,
+        click: crate::terminal::LinkClick,
+    ) {
+        use crate::terminal::LinkClick;
+        match (link, click) {
+            (link, LinkClick::Actions(at)) => self.link_actions = Some((link, at)),
+            (Link::File(file), _) => self.next = Some(Navigation::File(file)),
+            (link @ Link::Url(_), LinkClick::Open) if self.settings.links_in_ruca.is_none() => {
+                // Asked once where links open, then remembered.
+                self.link_asking = Some(link);
+            }
+            (Link::Url(url), click) => {
+                let in_ruca = self.settings.links_in_ruca.unwrap_or(true);
+                self.open_url(ctx, &url, in_ruca == (click == LinkClick::Open));
+            }
+        }
+    }
+
+    /// Opens an address in Ruca's browser tab, or in the system's browser.
+    fn open_url(&mut self, ctx: &egui::Context, url: &str, in_ruca: bool) {
+        if in_ruca {
+            if let Err(e) = self.browser.open(url, ctx) {
+                self.error = Some(e.to_string());
+            }
+        } else {
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+        }
+    }
+
+    /// Orca's link actions where a link was clicked, and the question of where links open.
+    pub(crate) fn link_dialogs(&mut self, ctx: &egui::Context) {
+        if let Some((link, at)) = self.link_actions.clone() {
+            let mut done = false;
+            let area = egui::Area::new(egui::Id::new("link-actions"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(at)
+                .show(ctx, |ui| {
+                    controls::dialog_frame(ctx)
+                        .inner_margin(6)
+                        .show(ui, |ui| match &link {
+                            Link::Url(url) => {
+                                if ui.button("Open in Ruca Browser").clicked() {
+                                    self.open_url(ctx, url, true);
+                                    done = true;
+                                }
+                                if ui.button("Open in default browser").clicked() {
+                                    self.open_url(ctx, url, false);
+                                    done = true;
+                                }
+                                if ui.button("Copy").clicked() {
+                                    crate::toast::copy(ctx, url.clone(), "link");
+                                    done = true;
+                                }
+                            }
+                            Link::File(file) => {
+                                if ui.button("Open file").clicked() {
+                                    self.next = Some(Navigation::File(file.clone()));
+                                    done = true;
+                                }
+                            }
+                        })
+                });
+            let outside = ctx.input(|i| i.pointer.any_pressed())
+                && !ctx
+                    .pointer_interact_pos()
+                    .is_some_and(|pos| area.response.rect.contains(pos));
+            if done || outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.link_actions = None;
+            }
+        }
+        if let Some(Link::Url(url)) = self.link_asking.clone() {
+            let mut answer = None;
+            let modal = egui::Modal::new("link-routing".into())
+                .frame(controls::dialog_frame(ctx))
+                .show(ctx, |ui| {
+                    ui.set_width(420.0);
+                    ui.label(RichText::new("Where should links open?").size(16.0).strong());
+                    ui.label(
+                        RichText::new(
+                            "Links from the terminal can open in Ruca's browser or your system browser. You can change this in Settings.",
+                        )
+                        .size(13.0)
+                        .weak(),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if controls::primary_button(ui, true, "Open in Ruca").clicked() {
+                            answer = Some(true);
+                        }
+                        if controls::ghost_button(ui, true, "Open in default browser").clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                });
+            if let Some(in_ruca) = answer {
+                self.settings.links_in_ruca = Some(in_ruca);
+                self.link_asking = None;
+                self.open_url(ctx, &url, in_ruca);
+            } else if modal.should_close() {
+                self.link_asking = None;
+            }
+        }
+    }
+
     /// The workbench split in two groups: the second, below or beside, before or after the
     /// first, heads its half with its own strip. A press in a half gives its group the keyboard.
     fn split_contents(
@@ -2170,14 +2279,7 @@ impl Desktop {
                         }
                     }
                 }
-                Some((_, Action::Open(Link::File(file)))) => {
-                    self.next = Some(Navigation::File(file));
-                }
-                Some((_, Action::Open(Link::Url(url)))) => {
-                    if let Err(e) = self.browser.open(&url, ui.ctx()) {
-                        self.error = Some(e.to_string());
-                    }
-                }
+                Some((_, Action::Open(link, click))) => self.open_link(ui.ctx(), link, click),
                 // The split settles its own sizes.
                 Some((_, Action::Equalize)) | None => {}
             },

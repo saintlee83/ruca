@@ -253,6 +253,10 @@ pub struct TerminalPrefs {
     pub inactive_opacity: f32,
     pub divider: f32,
     pub padding: (f32, f32),
+    /// Orca's Terminal URL clicks: what a plain and a middle click on a link do, `actions`,
+    /// `open` or `terminal`.
+    pub plain_click: String,
+    pub middle_click: String,
 }
 
 pub fn terminal_prefs(ctx: &egui::Context) -> TerminalPrefs {

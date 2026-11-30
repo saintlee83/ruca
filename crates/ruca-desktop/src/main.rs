@@ -435,6 +435,10 @@ struct Desktop {
     closing_pinned: Option<usize>,
     /// A tab dragged out of the strip, and whether it was let go this frame.
     tab_dragging: Option<(usize, bool)>,
+    /// Orca's link actions, open at the place a link was clicked; and a link waiting for the
+    /// answer to where links open.
+    link_actions: Option<(terminal::Link, egui::Pos2)>,
+    link_asking: Option<terminal::Link>,
     /// What the empty workbench's landing searches for.
     landing_query: String,
     /// What the + menu's search holds, and the files it matches against.
@@ -576,6 +580,8 @@ impl Desktop {
             create_status: None,
             closing_pinned: None,
             tab_dragging: None,
+            link_actions: None,
+            link_asking: None,
             landing_query: String::new(),
             plus_query: String::new(),
             plus_files: None,
@@ -1602,6 +1608,8 @@ impl Desktop {
                     self.settings.terminal_padding_x.clamp(0.0, 32.0),
                     self.settings.terminal_padding_y.clamp(0.0, 32.0),
                 ),
+                plain_click: self.settings.plain_click.clone(),
+                middle_click: self.settings.middle_click.clone(),
             },
         );
         // Outermost first: the status bar spans the window, the sidebars span the height above
@@ -1642,6 +1650,7 @@ impl Desktop {
         self.history_dialog(ctx);
         self.tab_switcher(ctx);
         self.quick_command_dialog(ctx);
+        self.link_dialogs(ctx);
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
         toast::show(ctx, &mut self.error, quiet);
@@ -4156,6 +4165,35 @@ mod tests {
         harness.get_by_label("Command").click();
         harness.run_steps(2);
         harness.get_by_label("Say hi");
+        Ok(())
+    }
+
+    #[test]
+    fn a_link_asks_once_where_links_open_and_offers_its_actions() -> io::Result<()> {
+        use crate::terminal::{Link, LinkClick};
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        visit(&mut harness, 0);
+        let ctx = harness.ctx.clone();
+        let link = Link::Url("https://example.org".into());
+        harness
+            .state_mut()
+            .open_link(&ctx, link.clone(), LinkClick::Open);
+        harness.run_steps(2);
+        harness.get_by_label("Where should links open?");
+        harness.get_by_label("Open in default browser").click();
+        harness.run_steps(2);
+        assert_eq!(harness.state().settings.links_in_ruca, Some(false));
+        // Asked once: the next link opens without the question; actions come on request.
+        let at = egui::pos2(500.0, 400.0);
+        harness
+            .state_mut()
+            .open_link(&ctx, link, LinkClick::Actions(at));
+        harness.run_steps(2);
+        harness.get_by_label("Open in Ruca Browser");
+        harness.get_by_label("Copy").click();
+        harness.run_steps(2);
+        assert!(harness.state().link_actions.is_none());
         Ok(())
     }
 
