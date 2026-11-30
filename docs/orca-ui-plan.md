@@ -260,9 +260,9 @@ Visible panel; all Git operations exist in ruca_workspace::index — 작업 13�
 
 Review surfaces; only the notes store is new local backend — 작업 7개 (S 0 · M 4 · L 3)
 
-- [L] Split the All Changes diff into collapsible file sections with a tree and Viewed marks — `review.rs, diff.rs`
-- [L] Add the Conflict Review tab — `new tab in tabs.rs, review.rs`
-- [L] Move Git Graph into its own tab with filter, details, ref and commit actions — `history.rs, tabs.rs`
+- ◐ [L] Split the All Changes diff into collapsible file sections with a tree and Viewed marks — `review.rs, diff.rs` — (양쪽 나란히 보기에는 접기 없음, Viewed는 diff를 다시 읽으면 초기화)
+- ◐ [L] Add the Conflict Review tab — `new tab in tabs.rs, review.rs` — (이전/다음 충돌 이동 버튼)
+- ◐ [L] Move Git Graph into its own tab with filter, details, ref and commit actions — `history.rs, tabs.rs` — (커밋 상세 패널)
 - ◐ [M] Persist review notes per worktree with ranges, edit and whole-file notes — `diff.rs, review.rs` — (여러 줄 범위)
 - ✓ [M] Show a Notes section in Source Control with copy and confirmed clear — `review.rs`
 - ✓ [M] Send notes to running terminals, chats or a new agent and mark them sent — `review.rs, workbench.rs`
