@@ -70,6 +70,8 @@ pub struct Settings {
     pub branch_prefix: String,
     /// Orca's keep computer awake: `on`, `auto` while an agent works, or `off`.
     pub keep_awake: String,
+    /// Orca's appearance: `system`, `light` or `dark`.
+    pub appearance: String,
 }
 
 impl Default for Settings {
@@ -91,6 +93,7 @@ impl Default for Settings {
             copy_on_select: false,
             branch_prefix: String::new(),
             keep_awake: "off".to_owned(),
+            appearance: "system".to_owned(),
         }
     }
 }

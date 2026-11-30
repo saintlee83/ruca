@@ -1332,6 +1332,17 @@ impl Desktop {
         {
             ctx.set_zoom_factor(zoom);
         }
+        // Orca's light or dark choice outranks the system's; System follows it.
+        let wanted = match self.settings.appearance.as_str() {
+            "light" => Some(egui::ThemePreference::Light),
+            "dark" => Some(egui::ThemePreference::Dark),
+            _ => None,
+        };
+        if let Some(wanted) = wanted
+            && ctx.options(|o| o.theme_preference) != wanted
+        {
+            ctx.set_theme(wanted);
+        }
         theme::set_terminal_font_size(ctx, self.settings.terminal_font_size);
         theme::set_terminal_prefs(
             ctx,

@@ -655,6 +655,23 @@ impl Desktop {
     }
 
     fn appearance_settings(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Appearance").size(14.0));
+            let modes = [("system", "System"), ("light", "Light"), ("dark", "Dark")];
+            let current: &'static str = modes
+                .iter()
+                .find(|(mode, _)| *mode == self.settings.appearance)
+                .map_or("system", |(mode, _)| mode);
+            if let Some(mode) = controls::segmented(ui, current, &modes) {
+                self.settings.appearance = mode.to_owned();
+                if mode == "system" {
+                    // Back to what the theme pack, or else the system, asks for.
+                    let pack = self.appearance.as_ref().and_then(|a| a.selected_theme());
+                    theme::apply(ui.ctx(), pack);
+                }
+            }
+        });
+        ui.add_space(6.0);
         let selected = self.appearance.as_ref().and_then(|a| a.selected.clone());
         let themes: Vec<(String, String)> = self
             .appearance
