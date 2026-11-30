@@ -3077,9 +3077,9 @@ mod tests {
             .unwrap()
             .center();
         secondary(&mut harness, row);
-        harness.get_by_label("Remove project…").click();
+        harness.get_by_label("Remove Project").click();
         harness.run_steps(2);
-        harness.get_by_label("Remove project").click();
+        harness.get_by_label("Remove").click();
         harness.run_steps(3);
         assert!(harness.state().projects.is_empty());
         assert!(root.path().join("project/notes").is_file());

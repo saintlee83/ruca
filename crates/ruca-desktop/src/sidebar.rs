@@ -366,6 +366,61 @@ enum ProjectRow {
     Project(usize),
 }
 
+/// What a project's menu asked for.
+enum ProjectAction {
+    Settings,
+    Hide,
+    Remove,
+    Group(GroupChange),
+}
+
+/// Orca's project menu, in its order: settings, hide, the group, where it lives, remove.
+fn project_menu(
+    ui: &mut Ui,
+    project: &Project,
+    groups: &[ruca_workspace::groups::Group],
+) -> Option<ProjectAction> {
+    let mut chosen = None;
+    if ui.button("Project Settings").clicked() {
+        chosen = Some(ProjectAction::Settings);
+    }
+    if ui.button("Hide from Sidebar").clicked() {
+        chosen = Some(ProjectAction::Hide);
+    }
+    ui.separator();
+    if ui.button("New group from project").clicked() {
+        chosen = Some(ProjectAction::Group(GroupChange::New(project.clone())));
+    }
+    if !groups.is_empty() {
+        ui.menu_button("Move to group", |ui| {
+            for group in groups {
+                let here = group.projects.contains(&project.path);
+                if ui.selectable_label(here, &group.name).clicked() {
+                    chosen = Some(ProjectAction::Group(GroupChange::Move(
+                        project.path.clone(),
+                        Some(group.id.clone()),
+                    )));
+                }
+            }
+        });
+    }
+    if groups.iter().any(|g| g.projects.contains(&project.path))
+        && ui.button("Remove from group").clicked()
+    {
+        chosen = Some(ProjectAction::Group(GroupChange::Move(
+            project.path.clone(),
+            None,
+        )));
+    }
+    ui.separator();
+    location_menu(ui, &project.path);
+    ui.separator();
+    if ui.button("Remove Project").clicked() {
+        chosen = Some(ProjectAction::Remove);
+    }
+    chosen
+}
+
 /// A change to Orca's project groups asked for from a menu.
 enum GroupChange {
     New(Project),
@@ -384,7 +439,12 @@ fn project_rows(
     projects: &[Project],
     groups: &[ruca_workspace::groups::Group],
     collapsed: &std::collections::BTreeSet<PathBuf>,
+    hidden: &[String],
 ) -> Vec<ProjectRow> {
+    let shown = |index: usize| {
+        let path = projects[index].path.to_string_lossy();
+        !hidden.iter().any(|h| *h == path)
+    };
     let mut rows = vec![];
     for (at, group) in groups.iter().enumerate() {
         rows.push(ProjectRow::Group(at));
@@ -392,13 +452,15 @@ fn project_rows(
             continue;
         }
         for path in &group.projects {
-            if let Some(index) = projects.iter().position(|p| &p.path == path) {
+            if let Some(index) = projects.iter().position(|p| &p.path == path)
+                && shown(index)
+            {
                 rows.push(ProjectRow::Project(index));
             }
         }
     }
     for (index, project) in projects.iter().enumerate() {
-        if !groups.iter().any(|g| g.projects.contains(&project.path)) {
+        if !groups.iter().any(|g| g.projects.contains(&project.path)) && shown(index) {
             rows.push(ProjectRow::Project(index));
         }
     }
@@ -1313,7 +1375,11 @@ impl Desktop {
         let mut request = None;
         let marks = project_marks(&self.projects);
         let mut group_change: Option<GroupChange> = None;
-        for row in project_rows(&self.projects, &self.groups, &self.collapsed) {
+        let mut project_action: Option<(Project, ProjectAction)> = None;
+        let mut create_in = false;
+        let mut unhide: Option<String> = None;
+        let hidden = self.settings.hidden_projects.clone();
+        for row in project_rows(&self.projects, &self.groups, &self.collapsed, &hidden) {
             let index = match row {
                 ProjectRow::Group(group) => {
                     let group = &self.groups[group];
@@ -1424,52 +1490,45 @@ impl Desktop {
                 p.muted_foreground,
             );
             let response = response.on_hover_text(project.path.display().to_string());
+            // Orca's hover actions: the project's menu and a new workspace in it, before the arrow.
+            let hovering = ui
+                .ctx()
+                .pointer_hover_pos()
+                .is_some_and(|pos| rect.contains(pos));
+            let mut menu_button = None;
+            if hovering {
+                let actions =
+                    Rect::from_center_size(pos2(rect.right() - 36.0, middle), vec2(20.0, 20.0));
+                let create =
+                    Rect::from_center_size(pos2(rect.right() - 58.0, middle), vec2(20.0, 20.0));
+                let menu = ui.put(actions, |ui: &mut Ui| {
+                    controls::small_icon_button(ui, Icon::Ellipsis, "Project actions")
+                });
+                let can_create = current && git && self.creation.is_none();
+                let new = ui.put(create, |ui: &mut Ui| {
+                    ui.add_enabled_ui(can_create, |ui| {
+                        controls::small_icon_button(ui, Icon::Plus, "Create workspace")
+                    })
+                    .inner
+                });
+                if new.clicked() {
+                    create_in = true;
+                }
+                menu_button = Some(menu);
+            }
             if response.clicked() {
                 toggle = Some(project.path.clone());
             }
-            response.context_menu(|ui| {
-                location_menu(ui, &project.path);
-                ui.separator();
-                if ui.button("Project settings…").clicked() {
-                    request = Some(Request::Settings(project.clone()));
+            let mut items = |ui: &mut Ui| {
+                if let Some(action) = project_menu(ui, project, &self.groups) {
+                    project_action = Some((project.clone(), action));
                     ui.close();
                 }
-                if ui.button("Remove project…").clicked() {
-                    request = Some(Request::RemoveProject(project.clone()));
-                    ui.close();
-                }
-                ui.separator();
-                // Orca's Project Group submenu.
-                ui.menu_button("Project Group", |ui| {
-                    if ui.button("New group from project").clicked() {
-                        group_change = Some(GroupChange::New(project.clone()));
-                        ui.close();
-                    }
-                    let grouped = self
-                        .groups
-                        .iter()
-                        .any(|g| g.projects.contains(&project.path));
-                    if grouped && ui.button("Remove from group").clicked() {
-                        group_change = Some(GroupChange::Move(project.path.clone(), None));
-                        ui.close();
-                    }
-                    if !self.groups.is_empty() {
-                        ui.separator();
-                        ui.menu_button("Move to group", |ui| {
-                            for group in &self.groups {
-                                let here = group.projects.contains(&project.path);
-                                if ui.selectable_label(here, &group.name).clicked() {
-                                    group_change = Some(GroupChange::Move(
-                                        project.path.clone(),
-                                        Some(group.id.clone()),
-                                    ));
-                                    ui.close();
-                                }
-                            }
-                        });
-                    }
-                });
-            });
+            };
+            response.context_menu(&mut items);
+            if let Some(menu) = &menu_button {
+                egui::Popup::menu(menu).show(&mut items);
+            }
             if !expanded {
                 continue;
             }
@@ -1748,6 +1807,46 @@ impl Desktop {
                         }
                     }
                 });
+            }
+        }
+        // Orca's Hidden projects, folded at the foot of the list, each with Show in Sidebar.
+        if !hidden.is_empty() {
+            ui.add_space(6.0);
+            let label = format!("Hidden projects  {}", hidden.len());
+            egui::CollapsingHeader::new(RichText::new(label).size(12.0).color(p.muted_foreground))
+                .id_salt("hidden-projects")
+                .default_open(false)
+                .show(ui, |ui| {
+                    for path in &hidden {
+                        let name = self
+                            .projects
+                            .iter()
+                            .find(|project| project.path.to_string_lossy() == *path)
+                            .map_or(path.as_str(), |project| project.name.as_str());
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(name).size(13.0));
+                            if ui.small_button("Show in Sidebar").clicked() {
+                                unhide = Some(path.clone());
+                            }
+                        });
+                    }
+                });
+        }
+        if let Some(path) = unhide {
+            self.settings.hidden_projects.retain(|h| *h != path);
+        }
+        if create_in {
+            self.open_worktree_form();
+        }
+        if let Some((project, action)) = project_action {
+            match action {
+                ProjectAction::Settings => request = Some(Request::Settings(project)),
+                ProjectAction::Remove => request = Some(Request::RemoveProject(project)),
+                ProjectAction::Hide => self
+                    .settings
+                    .hidden_projects
+                    .push(project.path.to_string_lossy().into_owned()),
+                ProjectAction::Group(change) => group_change = Some(change),
             }
         }
         match request {
@@ -2060,6 +2159,20 @@ impl Desktop {
 
     /// Shows the open prompt and carries out its answer.
     pub(crate) fn prompt_dialog(&mut self, ctx: &egui::Context) {
+        // What removing a project leaves behind, counted before the dialog borrows the prompt.
+        let removal = match &self.prompt {
+            Some(Prompt::RemoveProject(project)) => {
+                let (workspaces, _) = self.listed(project);
+                let terminals: usize = workspaces
+                    .iter()
+                    .filter_map(|w| self.benches.get(&w.path))
+                    .flat_map(|tabs| tabs.terminals())
+                    .map(|split| split.leaves().len())
+                    .sum();
+                Some((workspaces.len(), terminals))
+            }
+            _ => None,
+        };
         let Some(prompt) = &mut self.prompt else {
             return;
         };
@@ -2313,13 +2426,21 @@ impl Desktop {
                         (Some("Save"), false)
                     }
                     Prompt::RemoveProject(project) => {
-                        ui.heading("Remove project?");
+                        ui.heading(format!("Remove {}?", project.name));
                         ui.monospace(project.path.display().to_string());
+                        let (workspaces, terminals) = removal.unwrap_or_default();
+                        let plural = |n: usize, one: &str, many: &str| {
+                            format!("{n} {}", if n == 1 { one } else { many })
+                        };
                         quiet(
                             ui,
-                            "Ruca forgets the project. Its files and branches stay on disk.".into(),
+                            format!(
+                                "Ruca forgets the project and its {}; their files and branches stay on disk. {} keep running.",
+                                plural(workspaces, "workspace", "workspaces"),
+                                plural(terminals, "open terminal", "open terminals"),
+                            ),
                         );
-                        (Some("Remove project"), false)
+                        (Some("Remove"), false)
                     }
                 };
                 if let Some(error) = &self.error {
@@ -2507,7 +2628,7 @@ mod tests {
         };
         let groups = vec![group("g", &["c", "a"]), group("h", &["b"])];
         let shown = |collapsed: &std::collections::BTreeSet<PathBuf>| {
-            project_rows(&projects, &groups, collapsed)
+            project_rows(&projects, &groups, collapsed, &[])
                 .into_iter()
                 .map(|row| match row {
                     ProjectRow::Group(at) => format!("[{}]", groups[at].id),
@@ -2519,6 +2640,11 @@ mod tests {
         assert_eq!(shown(&none), ["[g]", "c", "a", "[h]", "b"]);
         let folded = std::collections::BTreeSet::from([group_key("g")]);
         assert_eq!(shown(&folded), ["[g]", "[h]", "b"]);
+        // A project hidden from the sidebar leaves its group's rows, header kept.
+        let hidden = ["/a".to_owned()];
+        let rows = project_rows(&projects, &groups, &none, &hidden);
+        assert!(!rows.iter().any(|r| matches!(r, ProjectRow::Project(0))));
+        assert!(rows.iter().any(|r| matches!(r, ProjectRow::Group(0))));
     }
 
     #[test]
