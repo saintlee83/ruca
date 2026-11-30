@@ -396,6 +396,8 @@ struct Card<'a> {
     folded: bool,
     /// Its worktree can be deleted, which Orca offers on the card while Alt is held.
     deletable: bool,
+    /// Why its deletion failed, shown on the card with Retry and Dismiss.
+    notice: Option<&'a str>,
 }
 
 /// What a click on one of a card's own controls asked for.
@@ -405,6 +407,9 @@ enum CardHit {
     /// The fold toggle of its child workspaces.
     Children,
     Delete,
+    /// The notice's Retry and Dismiss.
+    Retry,
+    Dismiss,
 }
 
 /// For cards in nested order, given their depths and which are folded: each card's direct
@@ -735,6 +740,7 @@ impl<'a> Card<'a> {
             children: 0,
             folded: false,
             deletable: false,
+            notice: None,
         }
     }
 }
@@ -744,6 +750,7 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<Car
     let height = 32.0
         + if card.detail.is_some() { 17.0 } else { 0.0 }
         + if card.note.is_some() { 17.0 } else { 0.0 }
+        + if card.notice.is_some() { 20.0 } else { 0.0 }
         + if card.agents.is_empty() { 0.0 } else { 4.0 }
         + AGENT_LINE * card.agents.len() as f32;
     // Dragging gives the open project's cards their order, so a card senses drags too.
@@ -819,6 +826,34 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<Car
     }
     if fold.as_ref().is_some_and(|(_, hit)| hit.clicked()) {
         chosen = Some(CardHit::Children);
+    }
+    // Orca's notice line under the text: what failed, then Retry and Dismiss at its end.
+    let notice_y = rect.top()
+        + 16.0
+        + if card.detail.is_some() { 18.0 } else { 0.0 }
+        + if card.note.is_some() { 17.0 } else { 0.0 }
+        + 19.0;
+    let mut notice_end = rect.right() - 10.0;
+    let mut notice_hits = vec![];
+    if card.notice.is_some() {
+        for (name, hit_kind) in [("Dismiss", CardHit::Dismiss), ("Retry", CardHit::Retry)] {
+            let width =
+                controls::truncated(ui, name, theme::sans(11.5), p.foreground, f32::INFINITY)
+                    .size()
+                    .x
+                    + 8.0;
+            let at = Rect::from_min_max(
+                pos2(notice_end - width, notice_y - 8.0),
+                pos2(notice_end, notice_y + 8.0),
+            );
+            notice_end -= width + 4.0;
+            let hit = ui.interact(at, response.id.with(name), Sense::click());
+            hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
+            if hit.clicked() {
+                chosen = Some(hit_kind);
+            }
+            notice_hits.push((at, hit, name));
+        }
     }
     let painter = ui.painter();
     if card.current {
@@ -962,6 +997,37 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<Car
             theme::sans(12.0),
             p.muted_foreground,
         );
+    }
+    if let Some(notice) = card.notice {
+        let used = controls::text(
+            ui,
+            pos2(left, notice_y),
+            notice_end - left,
+            "Delete failed",
+            theme::sans(11.5),
+            p.destructive,
+        );
+        controls::text(
+            ui,
+            pos2(left + used + 6.0, notice_y),
+            notice_end - left - used - 6.0,
+            notice,
+            theme::sans(11.5),
+            p.muted_foreground,
+        );
+        for (at, hit, name) in &notice_hits {
+            if hit.hovered() {
+                ui.painter()
+                    .rect_filled(*at, 4, p.hover(p.worktree_sidebar_accent));
+            }
+            ui.painter().text(
+                at.center(),
+                Align2::CENTER_CENTER,
+                *name,
+                theme::sans(11.5),
+                p.foreground,
+            );
+        }
     }
     for (index, line) in card.agents.iter().enumerate() {
         let middle = lines_top + AGENT_LINE * (index as f32 + 0.5);
@@ -1645,6 +1711,7 @@ impl Desktop {
         let mut child_of: Option<Workspace> = None;
         let mut sleep: Option<PathBuf> = None;
         let mut fold_children: Option<PathBuf> = None;
+        let mut dismissed: Option<PathBuf> = None;
         let mut mute_change: Option<(String, bool)> = None;
         let mut leave_page = false;
         let mut archive_change = None;
@@ -1863,6 +1930,7 @@ impl Desktop {
                 card.children = children;
                 card.folded = children > 0 && self.collapsed.contains(&children_key(&w.path));
                 card.deletable = git && !w.is_main;
+                card.notice = self.card_notices.get(&w.path).map(String::as_str);
                 let meta = metadata.get(&w.path);
                 order.push((project.clone(), w.path.clone()));
                 let selected = self.workspace.as_ref() == Some(&w.path);
@@ -1910,6 +1978,12 @@ impl Desktop {
                     }
                     Some(CardHit::Children) => fold_children = Some(children_key(&w.path)),
                     Some(CardHit::Delete) => request = Some(Request::Delete(w.path.clone())),
+                    // Retry asks again through the dialog, which checks the worktree afresh.
+                    Some(CardHit::Retry) => {
+                        request = Some(Request::Delete(w.path.clone()));
+                        dismissed = Some(w.path.clone());
+                    }
+                    Some(CardHit::Dismiss) => dismissed = Some(w.path.clone()),
                     None => {}
                 }
                 // Orca's rename in place: a double-click on the open project's card edits its
@@ -2371,6 +2445,9 @@ impl Desktop {
         }
         if let Some(path) = sleep {
             self.sleep_workspace(&path);
+        }
+        if let Some(path) = dismissed {
+            self.card_notices.remove(&path);
         }
         if let Some(key) = fold_children
             && !self.collapsed.remove(&key)
@@ -3008,7 +3085,17 @@ impl Desktop {
                     });
                 })
             }
-            Some(Prompt::Delete(plan)) => self.delete_worktree(plan),
+            Some(Prompt::Delete(plan)) => {
+                let path = plan.workspace.path.clone();
+                match self.delete_worktree(plan) {
+                    // A removal that failed once the dialog closed is told on its card, as Orca's.
+                    Err(e) if self.prompt.is_none() => {
+                        self.card_notices.insert(path, e.to_string());
+                        Ok(())
+                    }
+                    done => done,
+                }
+            }
             Some(Prompt::Project {
                 project,
                 name,
@@ -3198,6 +3285,7 @@ mod tests {
             children: 0,
             folded: false,
             deletable: false,
+            notice: None,
         };
         let paths = ["/a", "/b", "/c", "/d", "/x", "/y"].map(Path::new);
         let cards: Vec<_> = paths
@@ -3313,6 +3401,7 @@ mod tests {
             children: 0,
             folded: false,
             deletable: false,
+            notice: None,
         };
         let listed = || {
             vec![

@@ -415,6 +415,8 @@ struct Desktop {
     card_order: Vec<(Project, PathBuf)>,
     /// The card whose title is being renamed in place, and the name typed so far.
     renaming: Option<(PathBuf, String)>,
+    /// Orca's in-card notices: a worktree whose deletion failed, and why.
+    card_notices: BTreeMap<PathBuf, String>,
     /// The jump palette's text while it is open.
     palette: Option<String>,
     /// The sidebar scrolls the open workspace's card into view on its next frame.
@@ -532,6 +534,7 @@ impl Desktop {
             filter: String::new(),
             card_order: vec![],
             renaming: None,
+            card_notices: BTreeMap::new(),
             palette: None,
             scroll_to_current: false,
             page: Page::Workbench,
@@ -3825,6 +3828,25 @@ mod tests {
         let project = harness.state().projects[index].clone();
         harness.state_mut().next = Some(Navigation::Open(project.clone(), project.path));
         harness.run_steps(3);
+    }
+
+    #[test]
+    fn a_failed_deletion_is_told_on_its_card_until_dismissed() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        visit(&mut harness, 0);
+        let path = harness.state().projects[0].path.clone();
+        harness
+            .state_mut()
+            .card_notices
+            .insert(path, "the checkout is locked".into());
+        harness.run_steps(2);
+        harness.get_by_label("Retry");
+        harness.get_by_label("Dismiss").click();
+        harness.run_steps(2);
+        assert!(harness.state().card_notices.is_empty());
+        assert!(harness.query_by_label("Dismiss").is_none());
+        Ok(())
     }
 
     #[test]
