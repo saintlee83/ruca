@@ -62,6 +62,12 @@ pub struct Settings {
     pub shortcuts: crate::shortcuts::Chords,
     /// Workspaces, by path, whose quiet terminals raise no notification.
     pub muted_workspaces: Vec<String>,
+    /// The terminal cursor: `bar`, `block` or `underline`, as Orca offers.
+    pub cursor_shape: String,
+    /// Text selected in a terminal goes to the clipboard at once.
+    pub copy_on_select: bool,
+    /// What new branches are named with in front, such as `feature/`.
+    pub branch_prefix: String,
 }
 
 impl Default for Settings {
@@ -79,6 +85,9 @@ impl Default for Settings {
             agent_arguments: BTreeMap::new(),
             shortcuts: BTreeMap::new(),
             muted_workspaces: vec![],
+            cursor_shape: "bar".to_owned(),
+            copy_on_select: false,
+            branch_prefix: String::new(),
         }
     }
 }

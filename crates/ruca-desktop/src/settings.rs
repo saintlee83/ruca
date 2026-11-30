@@ -68,6 +68,7 @@ pub(crate) enum Pane {
     #[default]
     General,
     Agents,
+    Git,
     Terminal,
     QuickCommands,
     Appearance,
@@ -82,7 +83,10 @@ pub(crate) enum Pane {
 const GROUPS: &[(&str, &[Pane])] = &[
     ("AI Capabilities", &[Pane::Agents]),
     ("Set Up", &[Pane::General]),
-    ("Workflows", &[Pane::Terminal, Pane::QuickCommands]),
+    (
+        "Workflows",
+        &[Pane::Git, Pane::Terminal, Pane::QuickCommands],
+    ),
     (
         "Interface",
         &[
@@ -101,6 +105,7 @@ impl Pane {
         match self {
             Self::General => "General",
             Self::Agents => "Agents",
+            Self::Git => "Git & Source Control",
             Self::Terminal => "Terminal",
             Self::QuickCommands => "Quick Commands",
             Self::Appearance => "Appearance",
@@ -116,6 +121,7 @@ impl Pane {
         match self {
             Self::General => Icon::Sliders,
             Self::Agents => Icon::Bot,
+            Self::Git => Icon::GitBranch,
             Self::Terminal => Icon::Terminal,
             Self::QuickCommands => Icon::Play,
             Self::Appearance => Icon::Palette,
@@ -283,7 +289,39 @@ impl Desktop {
                 }
             }
             Pane::Agents => self.agent_settings(ui),
+            Pane::Git => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Branch prefix").size(14.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.branch_prefix)
+                            .hint_text("e.g. feature/")
+                            .desired_width(200.0),
+                    );
+                });
+                ui.label(
+                    RichText::new("New worktrees' branch names start with it.")
+                        .size(12.5)
+                        .weak(),
+                );
+                ui.add_space(8.0);
+                ui.checkbox(&mut self.settings.split_diff, "Show diffs side by side");
+            }
             Pane::Terminal => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Cursor shape").size(14.0));
+                    for (shape, label) in [
+                        ("bar", "Bar"),
+                        ("block", "Block"),
+                        ("underline", "Underline"),
+                    ] {
+                        ui.selectable_value(
+                            &mut self.settings.cursor_shape,
+                            shape.to_owned(),
+                            label,
+                        );
+                    }
+                });
+                ui.checkbox(&mut self.settings.copy_on_select, "Copy on select");
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Font size").size(14.0));
                     ui.add(

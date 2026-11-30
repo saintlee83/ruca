@@ -244,6 +244,22 @@ pub fn set_terminal_font_size(ctx: &egui::Context, size: f32) {
     ctx.data_mut(|data| data.insert_temp(terminal_font_id(), size));
 }
 
+/// How terminals draw their cursor and treat a selection, as chosen in settings.
+#[derive(Clone, Default)]
+pub struct TerminalPrefs {
+    pub cursor_shape: String,
+    pub copy_on_select: bool,
+}
+
+pub fn terminal_prefs(ctx: &egui::Context) -> TerminalPrefs {
+    ctx.data(|data| data.get_temp(egui::Id::new("ruca-terminal-prefs")))
+        .unwrap_or_default()
+}
+
+pub fn set_terminal_prefs(ctx: &egui::Context, prefs: TerminalPrefs) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new("ruca-terminal-prefs"), prefs));
+}
+
 fn palettes_id() -> egui::Id {
     egui::Id::new("ruca-palettes")
 }

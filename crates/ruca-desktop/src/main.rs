@@ -1289,6 +1289,13 @@ impl Desktop {
             ctx.set_zoom_factor(zoom);
         }
         theme::set_terminal_font_size(ctx, self.settings.terminal_font_size);
+        theme::set_terminal_prefs(
+            ctx,
+            theme::TerminalPrefs {
+                cursor_shape: self.settings.cursor_shape.clone(),
+                copy_on_select: self.settings.copy_on_select,
+            },
+        );
         // Outermost first: the status bar spans the window, the sidebars span the height above
         // it, and the tab strip belongs to the workbench column between them.
         self.status_bar(ctx);

@@ -260,6 +260,13 @@ impl Terminal {
                 self.selection = Some((a.min(b), a.max(b)));
             }
         }
+        // Orca's copy on select: the selection goes to the clipboard as the drag ends.
+        if response.drag_stopped()
+            && theme::terminal_prefs(ui.ctx()).copy_on_select
+            && let Some(text) = self.selected_text()
+        {
+            ui.ctx().copy_text(text);
+        }
         // A full-screen program gets the wheel and plain clicks itself: as mouse reports when it
         // asked for them, the wheel otherwise as arrow keys. Shift keeps both for this pane.
         let (mouse, sgr, alternate, application_cursor) = self.session.with_screen(|s| {
@@ -443,6 +450,7 @@ impl Terminal {
                 }
             }
         }
+        let prefs = theme::terminal_prefs(ui.ctx());
         self.session.with_screen(|s| {
             let marks = Marks {
                 selection: self.selection,
@@ -454,7 +462,21 @@ impl Terminal {
             if focused && running && s.scrollback() == 0 {
                 let cursor_rect = Rect::from_min_size(cursor, egui::vec2(2.0, cell.y));
                 if !s.hide_cursor() {
-                    painter.rect_filled(cursor_rect, 0, colors.foreground);
+                    let shape = match prefs.cursor_shape.as_str() {
+                        "block" => Rect::from_min_size(cursor, cell),
+                        "underline" => Rect::from_min_size(
+                            cursor + egui::vec2(0.0, cell.y - 2.0),
+                            egui::vec2(cell.x, 2.0),
+                        ),
+                        _ => cursor_rect,
+                    };
+                    // A block shows the character under it through its translucence.
+                    let fill = if prefs.cursor_shape == "block" {
+                        colors.foreground.gamma_multiply(0.5)
+                    } else {
+                        colors.foreground
+                    };
+                    painter.rect_filled(shape, 0, fill);
                 }
                 if !self.preedit.is_empty() {
                     painter.text(
