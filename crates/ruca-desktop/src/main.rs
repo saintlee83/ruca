@@ -178,6 +178,9 @@ enum Form {
         url: String,
     },
     Worktree {
+        /// Orca's Workspace name, shown in the sidebar; the branch is made from it unless one
+        /// is given under Advanced.
+        name: String,
         branch: String,
         path: String,
         /// The agent the first terminal runs; `None` is a shell.
@@ -197,6 +200,30 @@ enum Form {
     },
 }
 
+/// The branch a new worktree goes on: the one typed, a name that is only the prefix counting
+/// as none; else the prefix and the workspace name in a branch's spelling; else the prefix and
+/// an automatic `workspace-` name from `stamp`.
+fn branch_for(name: &str, typed: &str, prefix: &str, stamp: u64) -> String {
+    let typed = typed.trim();
+    if !typed.is_empty() && typed != prefix.trim() {
+        return typed.to_owned();
+    }
+    let mut slug = String::new();
+    for c in name.trim().chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() || c == '/' || c == '.' || c == '_' {
+            slug.push(c);
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() {
+        format!("{prefix}workspace-{:x}", stamp & 0xffff)
+    } else {
+        format!("{prefix}{slug}")
+    }
+}
+
 /// The key the failed creation's Reopen draft is read back under.
 const REOPEN_DRAFT: &str = "reopen-workspace-draft";
 
@@ -213,8 +240,9 @@ struct NewWorktree {
     /// The worktree it is a child of, and the sparse checkout preset it uses.
     parent: Option<PathBuf>,
     sparse: Option<String>,
-    /// The note it is made with.
+    /// The note it is made with, and the name it goes by in the sidebar.
     note: String,
+    name: String,
 }
 
 /// Where a new worktree goes under Orca's workspace directory: in a folder named after the
@@ -1055,6 +1083,7 @@ impl Desktop {
             parent,
             sparse,
             note,
+            name,
         } = asked;
         // A board lane's New workspace gives the worktree that lane's status.
         let status = self.create_status.take();
@@ -1080,10 +1109,12 @@ impl Desktop {
                 }
                 // A board lane's status and the dialog's note go on the new workspace.
                 let note = Some(note.trim().to_owned()).filter(|n| !n.is_empty());
-                if status.is_some() || note.is_some() {
+                let name = Some(name.trim().to_owned()).filter(|n| !n.is_empty());
+                if status.is_some() || note.is_some() || name.is_some() {
                     let patch = ruca_workspace::workspace_meta::Patch {
                         status,
                         comment: note,
+                        name,
                         ..Default::default()
                     };
                     store.workspace_metadata(&target, &workspace, patch)?;
@@ -1304,6 +1335,7 @@ impl Desktop {
                         )
                     }
                     Form::Worktree {
+                        name,
                         branch,
                         path,
                         agent,
@@ -1316,14 +1348,24 @@ impl Desktop {
                     } => {
                         ui.label(egui::RichText::new("Create workspace").size(16.0).strong());
                         ui.add_space(8.0);
-                        let label = field_label(ui, "Branch name");
+                        // Orca's Workspace name, optional: the branch is made from it.
+                        let label = field_label(ui, "Workspace name");
                         let field = ui
-                            .add(
-                                egui::TextEdit::singleline(branch)
-                                    .hint_text("New commits go on this branch.")
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .labelled_by(label.id);
+                            .horizontal(|ui| {
+                                let field = ui
+                                    .add(
+                                        egui::TextEdit::singleline(name)
+                                            .hint_text("Automatic name")
+                                            .desired_width(ui.available_width() - 28.0),
+                                    )
+                                    .labelled_by(label.id);
+                                controls::emoji_picker(ui, name);
+                                field
+                            })
+                            .inner;
+                        if let Some(converted) = controls::shortcodes(name) {
+                            *name = converted;
+                        }
                         if ui.memory(|m| m.focused().is_none()) {
                             field.request_focus();
                         }
@@ -1338,10 +1380,11 @@ impl Desktop {
                             .labelled_by(label.id);
                         ui.add_space(8.0);
                         let label = field_label(ui, "Agent [Optional]");
-                        let name = |id: Option<&str>| id.unwrap_or("Blank Terminal").to_owned();
+                        let agent_name =
+                            |id: Option<&str>| id.unwrap_or("Blank Terminal").to_owned();
                         egui::ComboBox::from_id_salt("first-terminal")
                             .width(ui.available_width())
-                            .selected_text(name(*agent))
+                            .selected_text(agent_name(*agent))
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(agent, None, "Blank Terminal");
                                 for installed in &self.agents {
@@ -1379,6 +1422,19 @@ impl Desktop {
                         egui::CollapsingHeader::new("Advanced")
                             .id_salt("new-worktree-advanced")
                             .show(ui, |ui| {
+                                let label = field_label(ui, "Branch name");
+                                let made = branch_for(name, "", &self.settings.branch_prefix, 0);
+                                ui.add(
+                                    egui::TextEdit::singleline(branch)
+                                        .hint_text(made)
+                                        .desired_width(f32::INFINITY),
+                                )
+                                .labelled_by(label.id);
+                                ui.label(
+                                    egui::RichText::new("New commits go on this branch.")
+                                        .size(12.0)
+                                        .weak(),
+                                );
                                 let label = field_label(ui, "Parent worktree");
                                 let named = |path: &Path| {
                                     self.workspaces
@@ -1479,7 +1535,7 @@ impl Desktop {
                                 });
                         }
                         (
-                            !branch.is_empty(),
+                            true,
                             field.lost_focus() || destination || start.lost_focus(),
                         )
                     }
@@ -1532,6 +1588,7 @@ impl Desktop {
                                     }
                                 }
                                 Form::Worktree {
+                                    name,
                                     branch,
                                     path,
                                     agent,
@@ -1542,6 +1599,17 @@ impl Desktop {
                                     sparse,
                                     note,
                                 } => {
+                                    // The branch given, else one made from the name, else an
+                                    // automatic one.
+                                    let stamp = std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map_or(0, |d| d.as_secs());
+                                    let branch = &branch_for(
+                                        name,
+                                        branch,
+                                        &self.settings.branch_prefix,
+                                        stamp,
+                                    );
                                     // The first terminal's command, refused here while the
                                     // dialog can still say why.
                                     let argv =
@@ -1591,6 +1659,7 @@ impl Desktop {
                                                 parent: parent.clone(),
                                                 sparse: sparse.clone(),
                                                 note: note.clone(),
+                                                name: name.clone(),
                                             })
                                         }
                                         Err(e) => self.error = Some(e.to_string()),
@@ -4520,6 +4589,16 @@ mod tests {
         assert!(harness.state().card_notices.is_empty());
         assert!(harness.query_by_label("Dismiss").is_none());
         Ok(())
+    }
+
+    #[test]
+    fn a_new_worktree_s_branch_comes_from_what_was_typed_or_its_name() {
+        assert_eq!(branch_for("Fix login", "", "me/", 0), "me/fix-login");
+        assert_eq!(branch_for("Fix login", "hotfix/x", "me/", 0), "hotfix/x");
+        // The prefix alone in the branch field is no branch.
+        assert_eq!(branch_for("Fix login", "me/", "me/", 0), "me/fix-login");
+        assert_eq!(branch_for("🚀 Ship it!", "", "", 0), "ship-it");
+        assert_eq!(branch_for("", "", "me/", 0xabc), "me/workspace-abc");
     }
 
     #[test]

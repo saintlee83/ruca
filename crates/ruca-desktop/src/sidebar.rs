@@ -3039,6 +3039,7 @@ impl Desktop {
             (script.content, run)
         });
         self.form = Some(Form::Worktree {
+            name: String::new(),
             // Orca's branch prefix leads the name, to be finished by the user.
             branch: self.settings.branch_prefix.clone(),
             path: String::new(),
