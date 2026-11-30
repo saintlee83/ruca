@@ -2548,12 +2548,17 @@ impl Desktop {
         );
         ctx.data_mut(|d| d.insert_temp(egui::Id::new(sidebar::COMPACT_CARDS), s.compact_cards));
         // Orca's file explorer options, taken up by the tree when they change.
-        let (hide, follow) = (!s.show_git_ignored, s.follow_symlinks);
+        let (hide, follow, dots) = (!s.show_git_ignored, s.follow_symlinks, !s.show_dotfiles);
         if let Some(explorer) = &mut self.explorer
-            && (explorer.hide_ignored, explorer.follow_symlinks) != (hide, follow)
+            && (
+                explorer.hide_ignored,
+                explorer.follow_symlinks,
+                explorer.hide_dotfiles,
+            ) != (hide, follow, dots)
         {
             explorer.hide_ignored = hide;
             explorer.follow_symlinks = follow;
+            explorer.hide_dotfiles = dots;
             if let Err(e) = explorer.refresh() {
                 self.error = Some(e.to_string());
             }
@@ -4890,9 +4895,37 @@ mod tests {
             })
         };
 
+        // Orca's background menu, on the empty area under the tree.
+        let background = |harness: &mut egui_kittest::Harness<'_, Desktop>, item: &str| {
+            harness
+                .get_by_label("Explorer background")
+                .click_secondary();
+            harness.run_steps(2);
+            // The menu's item: the landing has one of its own.
+            let opened = harness.get_by_label("Explorer background").rect();
+            let at = harness
+                .get_all_by_label(item)
+                .map(|node| node.rect().center())
+                .find(|at| at.x >= opened.left())
+                .unwrap_or_else(|| panic!("no menu with {item}"));
+            for pressed in [true, false] {
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerMoved(at));
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(1);
+            }
+            harness.run_steps(2);
+            assert!(harness.state().prompt.is_some(), "{item} asked for no name");
+        };
         // The dialog's field has the keyboard, and Enter confirms.
-        harness.get_by_label("New File").click();
-        harness.run_steps(2);
+        background(&mut harness, "New File");
         harness
             .input_mut()
             .events
@@ -4929,8 +4962,7 @@ mod tests {
         assert_eq!(front(&harness), Some("plan.md".into()));
 
         // A name that is taken is refused and the dialog stays with what was typed.
-        harness.get_by_label("New Folder").click();
-        harness.run_steps(2);
+        background(&mut harness, "New Folder");
         harness
             .input_mut()
             .events

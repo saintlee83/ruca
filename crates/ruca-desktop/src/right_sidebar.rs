@@ -407,28 +407,29 @@ impl Desktop {
             .and_then(|w| w.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| ".".into());
-        let (refresh, new_folder, new_file, collapse) =
-            controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
-                controls::category(ui, &location);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // Orca's header: collapse, refresh, new folder, new file.
-                    let collapse =
-                        controls::small_icon_button(ui, Icon::ChevronsDownUp, "Collapse All")
-                            .clicked();
-                    // Orca's search, folded into the Explorer.
-                    if controls::small_icon_button(ui, Icon::Search, "Search in files").clicked() {
-                        search = true;
-                    }
-                    (
-                        controls::small_icon_button(ui, Icon::Refresh, "Refresh Explorer")
-                            .clicked(),
-                        controls::small_icon_button(ui, Icon::FolderPlus, "New Folder").clicked(),
-                        controls::small_icon_button(ui, Icon::FilePlus, "New File").clicked(),
-                        collapse,
-                    )
-                })
-                .inner
-            });
+        let settings = &mut self.settings;
+        let (refresh, collapse) = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
+            controls::category(ui, &location);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Orca's toolbar: More Explorer Actions, refresh, collapse, and its search.
+                let more = controls::small_icon_button(ui, Icon::Ellipsis, "More Explorer Actions");
+                egui::Popup::menu(&more)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        ui.checkbox(&mut settings.show_dotfiles, "Show Dotfiles");
+                        ui.checkbox(&mut settings.show_git_ignored, "Show Git Ignored Files");
+                    });
+                let refresh =
+                    controls::small_icon_button(ui, Icon::Refresh, "Refresh Explorer").clicked();
+                let collapse =
+                    controls::small_icon_button(ui, Icon::ChevronsDownUp, "Collapse All").clicked();
+                if controls::small_icon_button(ui, Icon::Search, "Search in files").clicked() {
+                    search = true;
+                }
+                (refresh, collapse)
+            })
+            .inner
+        });
         if search {
             self.activity = Activity::Search;
             self.search.focus = true;
@@ -436,13 +437,6 @@ impl Desktop {
         }
         if collapse {
             explorer.collapse_all();
-        }
-        if new_file || new_folder {
-            request = Some(Prompt::Create {
-                directory: PathBuf::new(),
-                folder: new_folder,
-                name: String::new(),
-            });
         }
         if refresh && let Err(e) = explorer.refresh() {
             self.error = Some(e.to_string());
@@ -474,8 +468,8 @@ impl Desktop {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         let rows = explorer.rows();
-                        if rows.is_empty() {
-                            controls::empty_state(ui, "Empty directory");
+                        if rows.is_empty() && explorer.failed.is_empty() {
+                            controls::empty_state(ui, "No files in this workspace");
                         }
                         for row in &rows {
                             let entry = row.entry;
@@ -645,6 +639,27 @@ impl Desktop {
                                 retry = Some(folder.clone());
                             }
                         }
+                        // Orca's background menu, on the empty area below the rows.
+                        let height = ui.available_height().max(48.0);
+                        let (_, empty) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), height),
+                            Sense::click(),
+                        );
+                        empty.widget_info(|| {
+                            WidgetInfo::labeled(WidgetType::Other, true, "Explorer background")
+                        });
+                        empty.context_menu(|ui| {
+                            for (label, folder) in [("New File", false), ("New Folder", true)] {
+                                if ui.button(label).clicked() {
+                                    request = Some(Prompt::Create {
+                                        directory: PathBuf::new(),
+                                        folder,
+                                        name: String::new(),
+                                    });
+                                    ui.close();
+                                }
+                            }
+                        });
                     });
             });
         if let Some(explorer) = &mut self.explorer {

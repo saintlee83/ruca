@@ -113,6 +113,8 @@ pub struct Settings {
     pub terminal_first: bool,
     /// Orca's file explorer: Git-ignored files listed, and symlinked folders opened.
     pub show_git_ignored: bool,
+    /// Orca's Show Dotfiles.
+    pub show_dotfiles: bool,
     pub follow_symlinks: bool,
     pub final_newline: bool,
     pub line_endings: String,
@@ -343,6 +345,7 @@ impl Default for Settings {
             source_control_model: String::new(),
             staged_first: false,
             show_git_ignored: true,
+            show_dotfiles: true,
             follow_symlinks: false,
             final_newline: false,
             line_endings: "auto".to_owned(),

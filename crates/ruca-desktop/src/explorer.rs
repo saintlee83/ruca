@@ -56,6 +56,8 @@ pub struct Explorer {
     /// opened when they lead to a folder inside the workspace.
     pub hide_ignored: bool,
     pub follow_symlinks: bool,
+    /// Orca's Show Dotfiles off: names that start with a dot left out.
+    pub hide_dotfiles: bool,
     /// Git's mark of each changed, untracked or ignored path, read with the tree: `M`, `A`,
     /// `D`, `U` for untracked, `C` for a conflict, `I` for ignored.
     marks: BTreeMap<PathBuf, char>,
@@ -167,6 +169,7 @@ impl Explorer {
             path: path.to_owned(),
             hide_ignored: false,
             follow_symlinks: false,
+            hide_dotfiles: false,
             marks: git_marks(path),
             limits: BTreeMap::new(),
             failed: BTreeMap::new(),
@@ -187,7 +190,13 @@ impl Explorer {
         };
         let mut entries = Vec::new();
         // Git's own directory is not part of the work, and its files are not for editing.
-        let mut items = items.filter(|item| !item.as_ref().is_ok_and(|i| i.file_name() == ".git"));
+        let hide_dotfiles = self.hide_dotfiles;
+        let mut items = items.filter(|item| {
+            !item.as_ref().is_ok_and(|i| {
+                let name = i.file_name();
+                name == ".git" || (hide_dotfiles && name.to_string_lossy().starts_with('.'))
+            })
+        });
         let limit = self.limits.get(directory).copied().unwrap_or(MAX_ENTRIES);
         for item in items.by_ref().take(limit) {
             let item = item?;
