@@ -80,6 +80,12 @@ enum Arrange {
     Reset,
 }
 
+/// Orca's Explorer search mode: Names filters the tree, Contents searches inside files. Gives
+/// the mode picked, true for Contents.
+pub(crate) fn explorer_mode(ui: &mut Ui, contents: bool) -> Option<bool> {
+    controls::segmented(ui, contents, &[(false, "Names"), (true, "Contents")])
+}
+
 /// The payload of a tab being dragged along the activity bar.
 #[derive(Clone, Copy)]
 struct ActivityDrag(&'static str);
@@ -423,16 +429,113 @@ impl Desktop {
                     controls::small_icon_button(ui, Icon::Refresh, "Refresh Explorer").clicked();
                 let collapse =
                     controls::small_icon_button(ui, Icon::ChevronsDownUp, "Collapse All").clicked();
-                if controls::small_icon_button(ui, Icon::Search, "Search in files").clicked() {
-                    search = true;
-                }
                 (refresh, collapse)
             })
             .inner
         });
+        // Orca's Names and Contents: a filter of the tree by name, or a search inside files.
+        let filter = &mut self.explorer_filter;
+        Frame::new()
+            .inner_margin(Margin {
+                left: 8,
+                right: 8,
+                top: 6,
+                bottom: 2,
+            })
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if explorer_mode(ui, false) == Some(true) {
+                        search = true;
+                    }
+                    let clear = !filter.is_empty();
+                    ui.add(
+                        egui::TextEdit::singleline(filter)
+                            .hint_text("Find files")
+                            .desired_width(ui.available_width() - if clear { 28.0 } else { 0.0 }),
+                    );
+                    if clear
+                        && controls::small_icon_button(ui, Icon::Close, "Clear file filter")
+                            .clicked()
+                    {
+                        filter.clear();
+                    }
+                });
+            });
         if search {
             self.activity = Activity::Search;
             self.search.focus = true;
+            return;
+        }
+        let wanted = self.explorer_filter.trim().to_owned();
+        if !wanted.is_empty() {
+            if self.plus_files.as_ref().map(|f| f.root.as_path()) != Some(workspace.as_path()) {
+                self.plus_files = Some(crate::search::FileList::start(ui.ctx(), workspace.clone()));
+            }
+            let files = self.plus_files.as_mut().expect("started above");
+            files.poll();
+            let found = crate::search::matches(&files.files, &wanted, 200);
+            let fill = RowFill {
+                hover: p.hover(p.sidebar),
+                current: p.sidebar_accent,
+            };
+            let mut open = None;
+            egui::ScrollArea::vertical()
+                .id_salt("named")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            if found.is_empty() {
+                                controls::empty_state(ui, "No files match this filter");
+                            }
+                            for path in &found {
+                                let name = path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy())
+                                    .unwrap_or_default();
+                                let (rect, response) =
+                                    controls::row(ui, 24.0, false, true, fill, &name);
+                                let middle = rect.center().y;
+                                icons::paint(
+                                    ui.painter(),
+                                    Rect::from_center_size(
+                                        pos2(rect.left() + 14.0, middle),
+                                        vec2(14.0, 14.0),
+                                    ),
+                                    crate::file_icons::for_path(&name),
+                                    p.muted_foreground,
+                                );
+                                let used = controls::text(
+                                    ui,
+                                    pos2(rect.left() + 28.0, middle),
+                                    rect.width() - 36.0,
+                                    &name,
+                                    theme::sans(13.0),
+                                    p.foreground,
+                                );
+                                if let Some(parent) =
+                                    path.parent().filter(|p| !p.as_os_str().is_empty())
+                                {
+                                    controls::text(
+                                        ui,
+                                        pos2(rect.left() + 36.0 + used, middle),
+                                        rect.right() - rect.left() - 44.0 - used,
+                                        &parent.display().to_string(),
+                                        theme::sans(12.0),
+                                        p.muted_foreground,
+                                    );
+                                }
+                                if response.clicked() {
+                                    open = Some(path.clone());
+                                }
+                            }
+                        });
+                });
+            if let Some(path) = open {
+                self.next = Some(Navigation::File(path));
+            }
             return;
         }
         if collapse {

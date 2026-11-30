@@ -677,6 +677,8 @@ struct Desktop {
     settings_project: Option<sidebar::ProjectPage>,
     /// The single setting a settings search result landed on, by name, and when it was lit.
     settings_target: Option<(String, Option<f64>)>,
+    /// Orca's Names filter of the Explorer.
+    explorer_filter: String,
     /// Orca's agent launch picker while it is open.
     agent_launch: Option<launch::AgentLaunch>,
     /// Git's user.name, once read: Orca's Git username prefix.
@@ -846,6 +848,7 @@ impl Desktop {
             settings_sub: None,
             git_username: None,
             agent_launch: None,
+            explorer_filter: String::new(),
             deleting_group: None,
             nested: None,
             preset_edit: None,
@@ -5936,6 +5939,25 @@ mod tests {
         app.settings.hidden_projects = vec!["/src/app".into()];
         assert!(app.in_hidden_project(inside));
         assert!(!app.in_hidden_project(Path::new("/src/other")));
+        Ok(())
+    }
+
+    #[test]
+    fn the_explorer_s_names_filter_finds_files_anywhere_and_opens_one() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let folder = root.path().join("project");
+        let mut harness = window(root.path())?;
+        std::fs::create_dir_all(folder.join("docs/deep"))?;
+        std::fs::write(folder.join("docs/deep/plan.md"), "# plan")?;
+        harness.state_mut().explorer_filter = "plan".into();
+        wait_for(&mut harness, "plan.md");
+        assert!(harness.query_by_label("notes").is_none());
+        harness.get_by_label("plan.md").click();
+        harness.run_steps(3);
+        let front = harness.state().front_tab();
+        assert!(matches!(front, Some(Tab::File(path)) if path == Path::new("docs/deep/plan.md")));
+        harness.state_mut().explorer_filter = "nothing like it".into();
+        wait_for(&mut harness, "No files match this filter");
         Ok(())
     }
 

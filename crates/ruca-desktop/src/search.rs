@@ -293,10 +293,15 @@ impl Desktop {
         let Some(workspace) = self.workspace.clone() else {
             return;
         };
-        let search = &mut self.search;
-        controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
-            controls::category(ui, "Search");
+        // Orca's Contents mode of the Explorer; Names goes back to the tree.
+        let names = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
+            crate::right_sidebar::explorer_mode(ui, true) == Some(false)
         });
+        if names {
+            self.activity = crate::right_sidebar::Activity::Explorer;
+            return;
+        }
+        let search = &mut self.search;
         Frame::new()
             .inner_margin(Margin {
                 left: 8,
