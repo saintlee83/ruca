@@ -55,6 +55,8 @@ pub(super) struct Chat {
     unfolded: std::collections::HashSet<u64>,
     /// The model the conversation runs on; none is the agent's own default.
     model: Option<String>,
+    /// Pictures picked for the next message, sent with it.
+    images: Vec<std::path::PathBuf>,
 }
 
 impl Default for Chat {
@@ -78,6 +80,7 @@ impl Default for Chat {
             markdown: Default::default(),
             unfolded: Default::default(),
             model: None,
+            images: vec![],
         }
     }
 }
@@ -165,6 +168,7 @@ impl Chat {
                     self.current = Some(id);
                     if typed {
                         self.prompt.clear();
+                        self.images.clear();
                     }
                     self.error = None;
                     self.before = None;
@@ -330,6 +334,26 @@ impl Chat {
                                 && ui.input_mut(|i| {
                                     i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
                                 });
+                            let mut unpicked = None;
+                            if !self.images.is_empty() {
+                                ui.horizontal_wrapped(|ui| {
+                                    for (index, path) in self.images.iter().enumerate() {
+                                        let name = path.file_name().map_or_else(String::new, |n| {
+                                            n.to_string_lossy().into_owned()
+                                        });
+                                        if ui
+                                            .button(format!("{name}  ×"))
+                                            .on_hover_text("Remove the image")
+                                            .clicked()
+                                        {
+                                            unpicked = Some(index);
+                                        }
+                                    }
+                                });
+                            }
+                            if let Some(index) = unpicked {
+                                self.images.remove(index);
+                            }
                             ui.add_enabled(
                                 editable,
                                 egui::TextEdit::multiline(&mut self.prompt)
@@ -343,6 +367,28 @@ impl Chat {
                                 egui::vec2(ui.available_width(), 32.0),
                                 Layout::right_to_left(Align::Center),
                                 |ui| {
+                                    // Pictures go with a message that is sent, not one queued.
+                                    let attachable =
+                                        editable && !queues && self.images.len() < MAX_IMAGES;
+                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                        let attach = ui
+                                            .add_enabled_ui(attachable, |ui| {
+                                                controls::small_icon_button(
+                                                    ui,
+                                                    Icon::Plus,
+                                                    "Attach images",
+                                                )
+                                            })
+                                            .inner;
+                                        if attach.clicked()
+                                            && let Some(paths) = rfd::FileDialog::new()
+                                                .add_filter("Images", &["png", "jpg", "jpeg"])
+                                                .pick_files()
+                                        {
+                                            let room = MAX_IMAGES - self.images.len();
+                                            self.images.extend(paths.into_iter().take(room));
+                                        }
+                                    });
                                     // Orca's round send button; while a turn runs with nothing
                                     // written it stops the turn, and what is written queues.
                                     if active && self.prompt.trim().is_empty() {
@@ -527,6 +573,8 @@ impl Chat {
             let prompt = self.prompt.clone();
             let provider = self.provider;
             let model = self.model.clone();
+            // Kept until the message is in: a failed send leaves them picked.
+            let images = self.images.clone();
             let bot = self.bot;
             let current = self.current;
             let cwd = cwd.to_owned();
@@ -552,7 +600,11 @@ impl Chat {
                         id
                     }
                 };
-                chats.send(id, &prompt, &std::env::current_exe()?)?;
+                let mut attached = vec![];
+                for path in &images {
+                    attached.push(upload(&chats, id, path)?);
+                }
+                chats.send_with_images(id, &prompt, &std::env::current_exe()?, &attached)?;
                 Ok((id, true))
             }));
         }
@@ -563,6 +615,26 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picked_picture_is_stored_whole_with_its_conversation() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let sessions = Store::at(&root.path().join("profile"))?;
+        let chats = sessions.chats()?;
+        let chat = chats.create(root.path(), Provider::Claude)?;
+        let picture = root.path().join("dot.png");
+        image::RgbaImage::new(3, 2)
+            .save(&picture)
+            .map_err(io::Error::other)?;
+        let id = upload(&chats, chat, &picture)?;
+        let stored = chats.attachments(chat)?;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id, id);
+        assert!(stored[0].ready);
+        assert_eq!(stored[0].name, "dot.png");
+        assert_eq!(stored[0].size, std::fs::metadata(&picture)?.len());
+        Ok(())
+    }
 
     #[test]
     fn a_session_says_how_long_ago_as_orca_does() {
@@ -785,4 +857,22 @@ fn models(provider: Provider) -> &'static [(&'static str, &'static str)] {
         ],
         _ => &[],
     }
+}
+
+/// The most pictures one message takes, as the session store allows.
+const MAX_IMAGES: usize = 4;
+
+/// Stores the picture at `path` as an attachment of conversation `chat`, and gives its id.
+fn upload(chats: &ruca_sessions::chat::Chats, chat: Uuid, path: &Path) -> io::Result<Uuid> {
+    use ruca_sessions::chat::attachments::WRITE_CHUNK;
+    let bytes = std::fs::read(path)?;
+    let name = path.file_name().map_or_else(
+        || "image".to_owned(),
+        |n| n.to_string_lossy().trim().to_owned(),
+    );
+    let item = chats.attachment_start(chat, &name, bytes.len() as u64, None)?;
+    for (index, chunk) in bytes.chunks(WRITE_CHUNK).enumerate() {
+        chats.attachment_append(chat, item.id, (index * WRITE_CHUNK) as u64, chunk)?;
+    }
+    Ok(chats.attachment_commit(chat, item.id)?.id)
 }
