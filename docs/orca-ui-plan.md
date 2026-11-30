@@ -137,17 +137,17 @@ Completes the workbench layout model before other surfaces open into it — 작�
 
 Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 작업 11개 (S 3 · M 6 · L 2)
 
-- [M] Open a link action popover on plain click, with hover hint and middle-click — `terminal.rs resolve, workbench.rs`
-- [S] Ask once whether terminal links open in Ruca or the system browser; add link routing settings — `workbench.rs, settings.rs, state.rs`
-- [M] Add OSC 52, double/triple-click selection, middle and right-click paste and interaction settings — `terminal.rs, settings.rs`
-- [M] Add Option as Alt, Shift+Enter for agents and kitty keyboard protocol — `terminal.rs key_input`
-- [S] Zoom the focused terminal's font with an overlay, and add UI zoom and font controls — `main.rs zoom, terminal.rs, settings.rs`
-- [M] Add terminal font family, weight, line height, blinking cursor and Block default — `settings.rs, theme.rs, terminal.rs`
-- [L] Add terminal themes with overrides and Ghostty/Kitty/Warp imports — `terminal.rs ANSI, theme.rs, settings.rs`
-- [S] Choose the terminal shell in settings — `settings.rs, workbench.rs`
-- [M] Add word separators, Option as Alt and live scrollback settings — `settings.rs, terminal_session.rs`
-- [M] Save pasted or dropped images and show them as pane chips — `split.rs, terminal.rs`
-- [L] Blink the cursor and read OSC 9;4 progress — `terminal.rs, terminal_session.rs`
+- ✓ [M] Open a link action popover on plain click, with hover hint and middle-click — `terminal.rs resolve, workbench.rs`
+- ✓ [S] Ask once whether terminal links open in Ruca or the system browser; add link routing settings — `workbench.rs, settings.rs, state.rs`
+- ✓ [M] Add OSC 52, double/triple-click selection, middle and right-click paste and interaction settings — `terminal.rs, settings.rs`
+- ✓ [M] Add Option as Alt, Shift+Enter for agents and kitty keyboard protocol — `terminal.rs key_input` — (kitty는 플래그 추적과 Shift+Enter만: 모든 키의 CSI u 인코딩은 없음)
+- ✓ [S] Zoom the focused terminal's font with an overlay, and add UI zoom and font controls — `main.rs zoom, terminal.rs, settings.rs` — (모든 터미널의 글꼴을 함께 바꿈)
+- ✓ [M] Add terminal font family, weight, line height, blinking cursor and Block default — `settings.rs, theme.rs, terminal.rs` — (시스템 글꼴을 파일 이름으로 찾음)
+- ✓ [L] Add terminal themes with overrides and Ghostty/Kitty/Warp imports — `terminal.rs ANSI, theme.rs, settings.rs`
+- ✓ [S] Choose the terminal shell in settings — `settings.rs, workbench.rs`
+- ◐ [M] Add word separators, Option as Alt and live scrollback settings — `settings.rs, terminal_session.rs` — (스크롤백 변경은 새 패널부터)
+- ◐ [M] Save pasted or dropped images and show them as pane chips — `split.rs, terminal.rs` — (놓은 이미지만: egui는 클립보드 이미지를 주지 않음)
+- ✓ [L] Blink the cursor and read OSC 9;4 progress — `terminal.rs, terminal_session.rs`
 
 ### 8. New workspace dialog
 
