@@ -193,8 +193,8 @@ enum Form {
         base: String,
         /// What the agent is asked first; empty starts it idle.
         prompt: String,
-        /// The project's setup script as it was shown, and whether to run it first.
-        setup: Option<(String, bool)>,
+        /// The project's setup script as it was shown, and what to do with it.
+        setup: Option<SetupChoice>,
         /// The worktree the new one is a child of, in Orca's lineage.
         parent: Option<PathBuf>,
         /// The project's sparse checkout preset the worktree checks out; none is all of it.
@@ -226,6 +226,16 @@ fn branch_for(name: &str, typed: &str, prefix: &str, stamp: u64) -> String {
     } else {
         format!("{prefix}{slug}")
     }
+}
+
+/// The project's setup script as the dialog shows it: where it comes from, whether it runs
+/// first, and Orca's Always trust, which keeps that choice for the script's next worktrees.
+#[derive(Clone)]
+pub(crate) struct SetupChoice {
+    script: String,
+    source: &'static str,
+    run: bool,
+    trust: bool,
 }
 
 /// The key the failed creation's Reopen draft is read back under.
@@ -1697,9 +1707,31 @@ impl Desktop {
                                 );
                             });
                         let destination = destination.is_some_and(|d| d.lost_focus());
-                        if let Some((script, run)) = setup {
+                        if let Some(SetupChoice {
+                            script,
+                            source,
+                            run,
+                            trust,
+                        }) = setup
+                        {
                             ui.add_space(4.0);
-                            ui.checkbox(run, "Run setup");
+                            // Orca's Setup script, with where it comes from.
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Setup script").size(13.0));
+                                let badge = if *source == "orca.yaml" {
+                                    "orca.yaml"
+                                } else {
+                                    "local settings"
+                                };
+                                ui.label(egui::RichText::new(badge).size(11.0).weak());
+                            });
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(run, true, "Run setup");
+                                ui.selectable_value(run, false, "Skip setup");
+                                ui.checkbox(trust, "Always trust").on_hover_text(
+                                    "Make the same choice for this script next time.",
+                                );
+                            });
                             // Shown whole: it runs with the user's rights.
                             egui::ScrollArea::vertical()
                                 .id_salt("setup-script")
@@ -1806,17 +1838,23 @@ impl Desktop {
                                     match argv {
                                         Ok(argv) => {
                                             // The choice is kept for the project's next worktree.
-                                            let run = setup.as_ref().is_some_and(|(_, run)| *run);
+                                            // A trusted choice is kept for the project's
+                                            // next worktree; another applies once.
                                             let key = project.path.to_str();
-                                            if let (Some(key), Some((script, _))) = (key, &setup) {
+                                            if let (Some(key), Some(choice)) = (key, &setup) {
                                                 let kept = &mut self.settings.setup_scripts;
                                                 kept.remove(key);
-                                                if run {
-                                                    kept.insert(key.to_owned(), script.clone());
+                                                if choice.trust && choice.run {
+                                                    kept.insert(
+                                                        key.to_owned(),
+                                                        choice.script.clone(),
+                                                    );
                                                 }
                                             }
                                             let (argv, title) = match setup {
-                                                Some((script, true)) => (
+                                                Some(SetupChoice {
+                                                    script, run: true, ..
+                                                }) => (
                                                     after_setup(script, argv),
                                                     Some(agent.unwrap_or("Shell").to_owned()),
                                                 ),
@@ -3209,6 +3247,9 @@ mod tests {
             if run {
                 offered.click();
                 harness.run_steps(2);
+                // Kept for the next worktree only when trusted.
+                harness.get_by_label("Always trust").click();
+                harness.run_steps(2);
             }
             harness.get_by_label("Create").click();
             harness.step();
@@ -3230,7 +3271,7 @@ mod tests {
         assert!(matches!(
             form,
             Some(Form::Worktree {
-                setup: Some((_, true)),
+                setup: Some(SetupChoice { run: true, .. }),
                 ..
             })
         ));
@@ -3243,7 +3284,7 @@ mod tests {
         let form = harness.state().form.as_ref();
         assert!(matches!(
             form,
-            Some(Form::Worktree { setup: Some((script, false)), .. })
+            Some(Form::Worktree { setup: Some(SetupChoice { script, run: false, .. }), .. })
                 if script.starts_with("echo other")
         ));
         Ok(())

@@ -3043,8 +3043,13 @@ impl Desktop {
             let key = project.and_then(|project| project.path.to_str());
             // The choice holds for the script it was made for, not for one changed since.
             let kept = &self.settings.setup_scripts;
-            let run = key.is_some_and(|key| kept.get(key) == Some(&script.content));
-            (script.content, run)
+            let trusted = key.is_some_and(|key| kept.get(key) == Some(&script.content));
+            crate::SetupChoice {
+                script: script.content,
+                source: script.source,
+                run: trusted,
+                trust: trusted,
+            }
         });
         self.form = Some(Form::Worktree {
             project: target.clone(),
