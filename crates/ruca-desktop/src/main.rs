@@ -2804,7 +2804,9 @@ impl Desktop {
         );
         // Outermost first: the status bar spans the window, the sidebars span the height above
         // it, and the tab strip belongs to the workbench column between them.
-        self.status_bar(ctx);
+        if self.settings.status_bar {
+            self.status_bar(ctx);
+        }
         // Pull requests are read whether or not the sidebar shows: Checks needs them too.
         self.load_listings(ctx);
         self.dispatch_automations(ctx);
@@ -3870,6 +3872,34 @@ mod tests {
         harness.get_all_by_label("Activity").next().unwrap().click();
         harness.run_steps(2);
         assert!(harness.query_by_label("No activity yet.").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn the_status_bar_menu_hides_segments_and_the_bar() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        // A right click on the bar, at the window's bottom edge.
+        let pos = egui::pos2(700.0, 800.0 - theme::STATUS_BAR_HEIGHT / 2.0);
+        for pressed in [true, false] {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(pos));
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(2);
+        }
+        harness.get_by_label("Git Blame").click();
+        harness.run_steps(2);
+        assert_eq!(harness.state().settings.status_hidden, ["blame"]);
+        harness.get_by_label("Hide status bar").click();
+        harness.run_steps(2);
+        assert!(!harness.state().settings.status_bar);
         Ok(())
     }
 

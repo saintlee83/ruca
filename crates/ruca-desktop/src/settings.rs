@@ -155,6 +155,7 @@ impl Pane {
                 "Open agents as",
                 "Installed",
                 "Refresh",
+                "Keep computer awake",
                 "Cache timer",
                 "Search inside sessions",
                 "Clear search data",
@@ -2263,6 +2264,22 @@ impl Desktop {
             }
             Err(e) => self.error = Some(e.to_string()),
         }
+        // Orca's Keep computer awake row, the status bar's coffee cup as a setting.
+        if cfg!(target_os = "macos") {
+            section(ui, "Keep computer awake");
+            let modes = [("on", "On"), ("auto", "Agent"), ("off", "Off")];
+            let current: &'static str = modes
+                .iter()
+                .find(|(m, _)| *m == self.settings.keep_awake)
+                .map_or("off", |(m, _)| m);
+            if let Some(mode) = controls::segmented(ui, current, &modes) {
+                self.settings.keep_awake = mode.to_owned();
+            }
+            quiet(
+                ui,
+                "Choose On, Agent, or Off. Agent mode prevents idle sleep while agents work, so long runs finish with the lid open. Closing the lid still puts this Mac to sleep.",
+            );
+        }
         // Orca's Prompt cache timer.
         section(ui, "Prompt cache timer");
         quiet(
@@ -2634,6 +2651,8 @@ impl Desktop {
             &mut self.settings.rail_automations,
             "Show automations button",
         );
+        // Orca's View > Status Bar.
+        controls::switch_row(ui, &mut self.settings.status_bar, "Status bar");
         // Orca's Chat appearance: how wide the transcript runs.
         section(ui, "Chat");
         ui.horizontal(|ui| {

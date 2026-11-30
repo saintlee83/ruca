@@ -16,10 +16,21 @@ const MEASURE_EVERY: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub struct Usage {
     asked: Option<Instant>,
-    job: Option<Job<(f64, u64)>>,
-    /// Percent of one processor and bytes of memory, summed over the sessions.
-    shown: Option<(f64, u64)>,
+    job: Option<Job<Vec<Use>>>,
+    /// Each session's percent of one processor and bytes of memory.
+    shown: Option<Vec<Use>>,
 }
+
+/// What one session uses: its id, percent of one processor, and bytes of memory.
+type Use = (ruca_sessions::Uuid, f64, u64);
+
+/// Orca's status bar segments that its menu shows and hides, by the key kept in the settings.
+const SEGMENTS: [(&str, &str); 4] = [
+    ("blame", "Git Blame"),
+    ("ports", "Ports"),
+    ("resources", "Resource Manager"),
+    ("awake", "Keep computer awake"),
+];
 
 fn megabytes(bytes: u64) -> String {
     match bytes / (1024 * 1024) {
@@ -47,10 +58,11 @@ impl Usage {
                 let directory = ruca_sessions::control::open_directory(&workspace)?;
                 let scope = [(workspace.as_path(), &directory)];
                 let report = ruca_sessions::resources::measure(&profile, &scope, false)?;
-                let sum = |(cpu, memory), row: &ruca_sessions::resources::Measured| {
-                    (cpu + row.cpu, memory + row.memory)
-                };
-                Ok(report.rows.iter().fold((0.0, 0), sum))
+                Ok(report
+                    .rows
+                    .iter()
+                    .map(|row| (row.root.session, row.cpu, row.memory))
+                    .collect())
             }));
         }
     }
@@ -79,12 +91,53 @@ impl Desktop {
             .exact_height(STATUS_BAR_HEIGHT)
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                // Orca's menu of the bar: which segments it shows.
+                // Opened by hand on a right click: sensing clicks itself, the bar would take them
+                // from what lies under its edge.
+                let bar = ui.interact(
+                    ui.max_rect(),
+                    ui.id().with("status-bar-menu"),
+                    Sense::hover(),
+                );
+                let asked = ui.input(|i| i.pointer.secondary_clicked())
+                    && ui.rect_contains_pointer(ui.max_rect());
+                egui::Popup::menu(&bar)
+                    .open_memory(asked.then_some(egui::SetOpenCommand::Bool(true)))
+                    .at_pointer_fixed()
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        let hidden = &mut self.settings.status_hidden;
+                        for (key, label) in SEGMENTS {
+                            let mut on = !hidden.iter().any(|k| k == key);
+                            if ui.checkbox(&mut on, label).changed() {
+                                hidden.retain(|k| k != key);
+                                if !on {
+                                    hidden.push(key.to_owned());
+                                }
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Hide status bar").clicked() {
+                            self.settings.status_bar = false;
+                            ui.close();
+                        }
+                    });
+                let shows = |key: &str| !self.settings.status_hidden.iter().any(|k| k == key);
+                let (blame_on, ports_on, resources_on, awake_on) = (
+                    shows("blame"),
+                    shows("ports"),
+                    shows("resources"),
+                    shows("awake"),
+                );
                 let quiet = |text: String| {
                     Label::new(RichText::new(text).size(12.0).color(p.muted_foreground))
                         .selectable(false)
                 };
+                let mut open_commit = None;
+                let mut open_ports = false;
+                let mut end = None;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if cfg!(target_os = "macos") {
+                    if cfg!(target_os = "macos") && awake_on {
                         self.awake_segment(ui);
                         ui.add_space(10.0);
                     }
@@ -102,9 +155,49 @@ impl Desktop {
                         ui.add(quiet(format!("Ln {line}")));
                         ui.add_space(10.0);
                     }
-                    if let Some(blame) = &self.blame.answer {
-                        ui.add(quiet(blame.line(crate::blame::now())))
-                            .on_hover_ui(|ui| crate::blame::card(ui, blame));
+                    // Orca's Git Blame segment: the line's commit, opened on a click.
+                    if let Some(blame) = self.blame.answer.as_ref().filter(|_| blame_on) {
+                        let text = ui.add(
+                            Label::new(
+                                RichText::new(blame.line(crate::blame::now()))
+                                    .size(12.0)
+                                    .color(p.muted_foreground),
+                            )
+                            .selectable(false)
+                            .sense(Sense::click()),
+                        );
+                        let (mark, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                        icons::paint(ui.painter(), mark, Icon::History, p.muted_foreground);
+                        let text = text.on_hover_ui(|ui| {
+                            ui.label(
+                                RichText::new(format!("Git blame: {}", blame.summary)).strong(),
+                            );
+                            crate::blame::card(ui, blame);
+                            ui.label(RichText::new("Click to open the commit").size(11.5).weak());
+                        });
+                        if text.clicked() {
+                            open_commit = Some(blame.commit.clone());
+                        }
+                        ui.add_space(10.0);
+                    }
+                    // Orca's Ports segment: what the workspace serves, as last read.
+                    let listening = self
+                        .workspace
+                        .as_deref()
+                        .map_or(0, |w| self.ports.live(w).len());
+                    if ports_on && listening > 0 {
+                        let ports = ui.add(
+                            Label::new(
+                                RichText::new(format!("Ports {listening}"))
+                                    .size(12.0)
+                                    .color(p.muted_foreground),
+                            )
+                            .selectable(false)
+                            .sense(Sense::click()),
+                        );
+                        if ports.on_hover_text("Ports").clicked() {
+                            open_ports = true;
+                        }
                         ui.add_space(10.0);
                     }
                     if self
@@ -112,10 +205,57 @@ impl Desktop {
                         .as_ref()
                         .is_some_and(|w| self.has_sessions(w))
                     {
-                        if let Some((cpu, memory)) = self.usage.shown {
+                        if let Some(rows) = self.usage.shown.as_ref().filter(|_| resources_on) {
+                            let cpu: f64 = rows.iter().map(|r| r.1).sum();
+                            let memory: u64 = rows.iter().map(|r| r.2).sum();
                             let figures = format!("CPU {cpu:.0}% · {}", megabytes(memory));
-                            ui.add(quiet(figures))
-                                .on_hover_text("What this workspace's terminal sessions use");
+                            let segment = ui
+                                .add(
+                                    Label::new(
+                                        RichText::new(figures).size(12.0).color(p.muted_foreground),
+                                    )
+                                    .selectable(false)
+                                    .sense(Sense::click()),
+                                )
+                                .on_hover_text("Resource Manager");
+                            // Orca's Resource Manager: each session, with End.
+                            egui::Popup::menu(&segment)
+                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                .show(|ui| {
+                                    ui.set_min_width(280.0);
+                                    ui.label(RichText::new("Resource Manager").strong());
+                                    for (session, cpu, memory) in rows {
+                                        let name = self
+                                            .benches
+                                            .values()
+                                            .flat_map(|tabs| tabs.terminals())
+                                            .flat_map(|split| split.leaves())
+                                            .find(|t| t.id() == *session)
+                                            .map_or_else(
+                                                || session.to_string()[..8].to_owned(),
+                                                |t| t.label().to_owned(),
+                                            );
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(name).size(12.5));
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{cpu:.0}% · {}",
+                                                    megabytes(*memory)
+                                                ))
+                                                .size(12.0)
+                                                .color(p.muted_foreground),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if ui.small_button("End").clicked() {
+                                                        end = Some(*session);
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    }
+                                });
                             ui.add_space(10.0);
                         }
                         ui.add(quiet("Session attached".into()));
@@ -154,6 +294,29 @@ impl Desktop {
                         );
                     });
                 });
+                if let (Some(commit), Some(workspace)) = (open_commit, self.workspace.clone()) {
+                    let history = crate::history::History::open_at(&workspace, &commit, ui.ctx());
+                    self.graphs.insert(workspace.clone(), history);
+                    self.benches
+                        .entry(workspace)
+                        .or_default()
+                        .reveal(Tab::Graph);
+                }
+                if open_ports {
+                    self.activity = crate::right_sidebar::Activity::Ports;
+                    self.right_sidebar_open = true;
+                }
+                if let Some(session) = end {
+                    let found = self
+                        .benches
+                        .values()
+                        .flat_map(|tabs| tabs.terminals())
+                        .flat_map(|split| split.leaves())
+                        .find(|t| t.id() == session);
+                    if let Some(Err(e)) = found.map(|t| t.stop()) {
+                        self.error = Some(e.to_string());
+                    }
+                }
             });
     }
 }
@@ -161,7 +324,7 @@ impl Desktop {
 /// Orca's keep-awake modes with their words.
 const AWAKE: [(&str, &str, &str); 3] = [
     ("on", "On", "Keep this computer awake continuously"),
-    ("auto", "Auto", "Stay awake while an agent is working"),
+    ("auto", "Agent", "Stay awake while an agent is working"),
     ("off", "Off", "Allow normal system sleep behavior"),
 ];
 
@@ -199,14 +362,13 @@ impl Desktop {
         egui::Popup::menu(&response).show(|ui| {
             ui.set_min_width(256.0);
             ui.label(RichText::new("Keep computer awake").strong());
+            // Orca's radio rows: the mode, and what it does under it.
             for (id, label, about) in AWAKE {
                 let on = self.settings.keep_awake == id;
-                if ui
-                    .selectable_label(on, format!("{label}  ·  {about}"))
-                    .clicked()
-                {
+                if ui.radio(on, label).clicked() {
                     self.settings.keep_awake = id.to_owned();
                 }
+                ui.label(RichText::new(about).size(11.0).color(p.muted_foreground));
             }
         });
     }
