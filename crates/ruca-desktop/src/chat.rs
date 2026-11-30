@@ -109,6 +109,9 @@ pub(super) struct Chat {
     files: Option<FileList>,
     /// What the model picker is searched for.
     model_query: String,
+    /// The provider's id for the conversation, and the CLI asked to resume it.
+    thread: Option<String>,
+    pub(crate) continue_cli: Option<Vec<std::ffi::OsString>>,
 }
 
 impl Chat {
@@ -284,6 +287,8 @@ impl Default for Chat {
             mention_at: 0,
             files: None,
             model_query: String::new(),
+            thread: None,
+            continue_cli: None,
         }
     }
 }
@@ -325,6 +330,7 @@ impl Chat {
             self.model = options.model;
             self.permission = options.permission;
             self.goal = options.goal;
+            self.thread = chats.thread(id)?;
         }
         Ok(())
     }
@@ -509,6 +515,16 @@ impl Chat {
                         } else {
                             Some(String::new())
                         };
+                    }
+                    // Orca's Continue in CLI: the agent's own CLI, resumed on this conversation.
+                    if let Some(argv) = self
+                        .thread
+                        .as_deref()
+                        .and_then(|thread| cli_resume(agent, thread))
+                        && controls::small_icon_button(ui, Icon::Terminal, "Continue in CLI")
+                            .clicked()
+                    {
+                        self.continue_cli = Some(argv);
                     }
                     if let Some(id) = self.current.filter(|_| !self.pinned)
                         && controls::small_icon_button(ui, Icon::ExternalLink, "Open in new tab")
@@ -1882,6 +1898,18 @@ pub(crate) fn models(provider: Provider) -> &'static [(&'static str, &'static st
         ],
         _ => &[],
     }
+}
+
+/// The command that resumes a conversation in its agent's own CLI.
+// shortcut: the agent is run by its name, take the binary path from the agent settings if one is set there.
+fn cli_resume(provider: Provider, thread: &str) -> Option<Vec<std::ffi::OsString>> {
+    let argv: &[&str] = match provider {
+        Provider::Codex => &["codex", "resume", thread],
+        Provider::Claude => &["claude", "--resume", thread],
+        Provider::Gemini => &["gemini", "--resume", thread],
+        _ => return None,
+    };
+    Some(argv.iter().map(Into::into).collect())
 }
 
 /// Orca's line under a model in its picker.

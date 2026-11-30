@@ -2302,6 +2302,9 @@ impl Desktop {
             .benches
             .get_mut(&path)
             .and_then(|tabs| tabs.list.get_mut(index));
+        // Orca's Continue in CLI from a chat, started once the tab is drawn.
+        let mut resume = None;
+        let here = path.clone();
         match front {
             // shortcut: one file is edited at a time, give each file tab its own editor state to show two.
             Some(Tab::File(file)) if Some(&*file) != active.as_ref() => {
@@ -2357,6 +2360,10 @@ impl Desktop {
                         .or_default()
                         .reveal(Tab::Conversation(id, title));
                 }
+                resume = self
+                    .chat_panes
+                    .get_mut(&path)
+                    .and_then(|chat| chat.continue_cli.take());
             }
             Some(Tab::Conversation(id, title)) => {
                 let chat = self
@@ -2364,6 +2371,7 @@ impl Desktop {
                     .entry(*id)
                     .or_insert_with(|| crate::chat::Chat::of(*id));
                 chat.show(ui, &self.sessions, &path, &mut self.settings.chat_width);
+                resume = chat.continue_cli.take();
                 // The tab keeps the chat's name as it changes.
                 if let Some(now) = chat.title()
                     && now != *title
@@ -2442,6 +2450,9 @@ impl Desktop {
             }
             // A workspace with no tab left offers the page that starts a session.
             Some(Tab::NewSession) | None => self.session_page(ui, path),
+        }
+        if let Some(argv) = resume {
+            self.start_terminal(ui.ctx(), here, argv, None);
         }
     }
 

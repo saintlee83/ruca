@@ -413,6 +413,18 @@ impl Chats {
             .map(|r| r.map_err(db_err))
             .collect()
     }
+    /// The provider's own id for the conversation, once a turn has given one: what its CLI
+    /// resumes.
+    pub fn thread(&self, id: Uuid) -> io::Result<Option<String>> {
+        self.db
+            .query_row(
+                "SELECT thread FROM chats WHERE id=?",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(db_err)
+    }
+
     pub fn info(&self, id: Uuid) -> io::Result<Conversation> {
         self.db
             .query_row(
