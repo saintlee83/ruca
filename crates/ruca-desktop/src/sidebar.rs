@@ -1386,21 +1386,35 @@ impl Desktop {
                 if self.settings.app_rail {
                     return;
                 }
-                let tasks_open = self.page == crate::Page::Tasks;
-                let (rect, tasks) = controls::row(ui, 30.0, tasks_open, true, fill, "Tasks");
-                let color = if tasks_open { p.foreground } else { dim };
-                self.nav_row_content(ui, rect, Icon::List, "Tasks", color);
-                icons::paint_brand(
-                    ui.painter(),
-                    Rect::from_center_size(
-                        pos2(rect.right() - 16.0, rect.center().y),
-                        vec2(13.0, 13.0),
-                    ),
-                    "github",
-                    theme::mix(p.foreground, 0.45, p.worktree_sidebar),
-                );
-                if tasks.clicked() {
-                    self.page = crate::Page::Tasks;
+                // Each row can be hidden from its menu, as Orca's; the rail's Customize, the same
+                // settings, brings them back.
+                let hide = |ui: &mut Ui, shown: &mut bool| {
+                    if ui.button("Hide from sidebar").clicked() {
+                        *shown = false;
+                        ui.close();
+                    }
+                };
+                if self.settings.rail_tasks {
+                    let tasks_open = self.page == crate::Page::Tasks;
+                    let (rect, tasks) = controls::row(ui, 30.0, tasks_open, true, fill, "Tasks");
+                    let color = if tasks_open { p.foreground } else { dim };
+                    self.nav_row_content(ui, rect, Icon::List, "Tasks", color);
+                    icons::paint_brand(
+                        ui.painter(),
+                        Rect::from_center_size(
+                            pos2(rect.right() - 16.0, rect.center().y),
+                            vec2(13.0, 13.0),
+                        ),
+                        "github",
+                        theme::mix(p.foreground, 0.45, p.worktree_sidebar),
+                    );
+                    if tasks.clicked() {
+                        self.page = crate::Page::Tasks;
+                    }
+                    tasks.context_menu(|ui| hide(ui, &mut self.settings.rail_tasks));
+                }
+                if !self.settings.rail_automations {
+                    return;
                 }
                 let automations_open = self.page == crate::Page::Automations;
                 let (rect, automations) =
@@ -1410,6 +1424,7 @@ impl Desktop {
                 if automations.clicked() {
                     self.page = crate::Page::Automations;
                 }
+                automations.context_menu(|ui| hide(ui, &mut self.settings.rail_automations));
             });
     }
 

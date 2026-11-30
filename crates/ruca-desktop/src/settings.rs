@@ -134,7 +134,9 @@ impl Pane {
                 "font size cursor shape bar block underline copy on select scrollback rows buffer"
             }
             Self::QuickCommands => "command run",
-            Self::Appearance => "theme pack dark light color app rail tab order switch recent",
+            Self::Appearance => {
+                "theme pack dark light color app rail tab order switch recent tasks automations"
+            }
             Self::Input => "editor autosave save wrap lines preview tabs",
             Self::Notifications => "notify background quiet agent task complete bell test",
             Self::Shortcuts => "keyboard keys bindings",
@@ -819,6 +821,12 @@ impl Desktop {
             .on_hover_text(
                 "Icon navigation at the window's left edge for workspaces, Tasks and Automations.",
             );
+        // Where Tasks and Automations show, in the rail or the sidebar: Orca's Hide from
+        // sidebar and the rail's Customize turn these off.
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.settings.rail_tasks, "Tasks");
+            ui.checkbox(&mut self.settings.rail_automations, "Automations");
+        });
         // Orca's Tab order, for Switch Tab on Ctrl+Tab.
         ui.horizontal(|ui| {
             ui.label(RichText::new("Tab order").size(14.0));
