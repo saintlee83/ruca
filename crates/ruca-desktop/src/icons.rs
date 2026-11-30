@@ -81,6 +81,8 @@ icons! {
     ArrowLeft = "ArrowLeft",
     Bot = "Bot",
     Play = "Play",
+    Copy = "Copy",
+    Pencil = "Pencil",
     Palette = "Palette",
     TextCursorInput = "TextCursorInput",
     Keyboard = "Keyboard",

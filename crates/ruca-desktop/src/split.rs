@@ -3,6 +3,7 @@
 use crate::controls;
 use crate::icons::Icon;
 use crate::shortcuts::{self, Command};
+use crate::state::QuickCommand;
 use crate::terminal::{Link, Terminal};
 use crate::theme;
 use eframe::egui::{self, Align, Frame, Label, Layout, RichText, Ui};
@@ -200,7 +201,7 @@ impl Split<Terminal> {
     }
 
     /// Shows the panes. `commands` are the quick commands every pane offers.
-    pub fn show(&mut self, ui: &mut Ui, commands: &[String]) -> Option<(Uuid, Action)> {
+    pub fn show(&mut self, ui: &mut Ui, commands: &[QuickCommand]) -> Option<(Uuid, Action)> {
         let split = matches!(self, Self::Branch { .. });
         if !split {
             // The last pane left has nothing to stand in front of.
@@ -245,7 +246,12 @@ impl Split<Terminal> {
         }
     }
 
-    fn panes(&mut self, ui: &mut Ui, commands: &[String], split: bool) -> Option<(Uuid, Action)> {
+    fn panes(
+        &mut self,
+        ui: &mut Ui,
+        commands: &[QuickCommand],
+        split: bool,
+    ) -> Option<(Uuid, Action)> {
         match self {
             Self::Leaf(terminal) => pane(ui, terminal, commands, split),
             Self::Branch {
@@ -290,7 +296,7 @@ impl Split<Terminal> {
 fn pane(
     ui: &mut Ui,
     terminal: &mut Terminal,
-    commands: &[String],
+    commands: &[QuickCommand],
     split: bool,
 ) -> Option<(Uuid, Action)> {
     let p = theme::palette(ui.ctx());
@@ -319,16 +325,13 @@ fn pane(
             if controls::small_icon_button(ui, Icon::SplitRight, "Split right").clicked() {
                 action = Some(Action::Split { down: false });
             }
-            if !commands.is_empty() && !terminal.ended {
-                let menu = controls::small_icon_button(ui, Icon::Terminal, "Quick commands");
-                egui::Popup::menu(&menu).show(|ui| {
-                    for command in commands {
-                        if ui.button(command).clicked() {
-                            terminal.run(command);
-                            ui.close();
-                        }
-                    }
-                });
+            // An agent's prompts are offered only where an agent runs.
+            let agent = terminal.agent().is_some();
+            let offered: Vec<&QuickCommand> =
+                commands.iter().filter(|c| !c.agent || agent).collect();
+            if !offered.is_empty() && !terminal.ended {
+                let menu = controls::small_icon_button(ui, Icon::Terminal, "Quick Commands");
+                egui::Popup::menu(&menu).show(|ui| quick_items(ui, terminal, &offered));
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if let Some(name) = &mut terminal.naming {
@@ -426,6 +429,12 @@ fn pane(
                 ui.close();
             }
         }
+        // Orca's Quick Commands submenu.
+        let agent = terminal.agent().is_some();
+        let offered: Vec<&QuickCommand> = commands.iter().filter(|c| !c.agent || agent).collect();
+        if !offered.is_empty() && !terminal.ended {
+            ui.menu_button("Quick Commands", |ui| quick_items(ui, terminal, &offered));
+        }
         pane_menu(ui, terminal, split, &mut action);
     });
     action.map(|action| (terminal.id(), action))
@@ -478,6 +487,20 @@ fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Opt
     if !terminal.ended && ui.button("Clear Screen").clicked() {
         terminal.clear();
         ui.close();
+    }
+}
+
+/// The quick commands a pane offers, each typed into it when picked.
+fn quick_items(ui: &mut Ui, terminal: &mut Terminal, commands: &[&QuickCommand]) {
+    for command in commands {
+        if ui
+            .button(command.name())
+            .on_hover_text(&command.text)
+            .clicked()
+        {
+            terminal.quick(&command.text, command.append_enter);
+            ui.close();
+        }
     }
 }
 

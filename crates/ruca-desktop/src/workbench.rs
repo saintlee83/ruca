@@ -980,6 +980,86 @@ impl Desktop {
         chosen
     }
 
+    /// The quick commands for the open project: the global ones and its own.
+    fn quick_commands_here(&self) -> Vec<crate::state::QuickCommand> {
+        let project = self.project.as_ref().map(|p| p.path.to_string_lossy());
+        let here = |c: &&crate::state::QuickCommand| {
+            c.project
+                .as_deref()
+                .is_none_or(|path| Some(path) == project.as_deref())
+        };
+        self.settings
+            .quick_commands
+            .iter()
+            .filter(here)
+            .cloned()
+            .collect()
+    }
+
+    /// Orca's Command button beside the + menu: the quick commands, each to run, copy, edit
+    /// or delete, and Add command.
+    fn quick_commands_menu(&mut self, ui: &mut Ui, workspace: &Path) {
+        ui.set_min_width(260.0);
+        let commands = self.quick_commands_here();
+        if commands.is_empty() {
+            ui.label(RichText::new("No quick commands").size(12.5).weak());
+        }
+        let terminal = self.benches.get(workspace).is_some_and(|tabs| {
+            matches!(tabs.front(), Some(Tab::Terminal(split)) if split.leaves().iter().any(|t| !t.ended))
+        });
+        let (mut run, mut edit, mut remove) = (None, None, None);
+        for command in &commands {
+            ui.horizontal(|ui| {
+                let at = self
+                    .settings
+                    .quick_commands
+                    .iter()
+                    .position(|c| c == command);
+                ui.add_enabled_ui(terminal, |ui| {
+                    if controls::small_icon_button(ui, Icon::Play, "Run").clicked() {
+                        run = Some(command.clone());
+                    }
+                });
+                ui.label(command.name()).on_hover_text(&command.text);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if controls::small_icon_button(ui, Icon::Trash2, "Delete").clicked() {
+                        remove = at;
+                    }
+                    if controls::small_icon_button(ui, Icon::Pencil, "Edit").clicked() {
+                        edit = at;
+                    }
+                    let copy = format!("Copy {}", command.name());
+                    if controls::small_icon_button(ui, Icon::Copy, &copy).clicked() {
+                        crate::toast::copy(ui.ctx(), command.text.clone(), "command");
+                    }
+                });
+            });
+        }
+        ui.separator();
+        if controls::menu_item(ui, Icon::Plus, "Add command").clicked() {
+            self.quick_edit = Some((None, crate::state::QuickCommand::default()));
+            ui.close();
+        }
+        if let Some(command) = run
+            && let Some(Tab::Terminal(split)) = self.benches.get_mut(workspace).and_then(|tabs| {
+                let front = tabs.front;
+                tabs.list.get_mut(front)
+            })
+        {
+            split
+                .focused_mut()
+                .quick(&command.text, command.append_enter);
+            ui.close();
+        }
+        if let Some(at) = edit {
+            self.quick_edit = Some((Some(at), self.settings.quick_commands[at].clone()));
+            ui.close();
+        }
+        if let Some(at) = remove {
+            self.settings.quick_commands.remove(at);
+        }
+    }
+
     /// Orca's Customize for the + menu: what the row shows, in what order, and what it hides.
     fn plus_customize(&mut self, ui: &mut Ui) {
         let items = self.plus_items(true);
@@ -1680,6 +1760,17 @@ impl Desktop {
         if menu.is_none() {
             self.plus_query.clear();
         }
+        // Orca's Command button: the quick commands, run in the front terminal.
+        let (rect, _) = ui.allocate_exact_size(vec2(32.0, HEADER_HEIGHT), Sense::hover());
+        let mut button = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+        );
+        let commands = controls::icon_button(&mut button, Icon::Play, "Command");
+        egui::Popup::menu(&commands)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| self.quick_commands_menu(ui, &workspace));
         self.revealed = Some(shown);
 
         if let Some(index) = select
@@ -1809,6 +1900,7 @@ impl Desktop {
             .as_ref()
             .and_then(|e| e.documents.get(e.active));
         let active = active.map(|document| document.path.clone());
+        let quick = self.quick_commands_here();
         let front = self
             .benches
             .get_mut(&path)
@@ -1818,7 +1910,7 @@ impl Desktop {
             Some(Tab::File(file)) if Some(&*file) != active.as_ref() => {
                 controls::empty_state(ui, "The other file in view is the one being edited.");
             }
-            Some(Tab::Terminal(split)) => match split.show(ui, &self.settings.quick_commands) {
+            Some(Tab::Terminal(split)) => match split.show(ui, &quick) {
                 Some((pane, Action::Split { down })) => {
                     self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
                 }

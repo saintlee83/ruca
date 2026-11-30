@@ -133,7 +133,7 @@ impl Pane {
             Self::Terminal => {
                 "font size cursor shape bar block underline copy on select scrollback rows buffer"
             }
-            Self::QuickCommands => "command run",
+            Self::QuickCommands => "command run quick prompt agent scope enter",
             Self::Appearance => {
                 "theme pack dark light color app rail tab order switch recent tasks automations"
             }
@@ -493,29 +493,44 @@ impl Desktop {
             }
             Pane::QuickCommands => {
                 ui.label(
-                    RichText::new("Commands a terminal pane runs from its bar.")
+                    RichText::new("Saved items appear in the tab bar menu for one-click run.")
                         .size(12.5)
                         .weak(),
                 );
-                let commands = &mut self.settings.quick_commands;
-                let mut remove = None;
-                for (index, command) in commands.iter_mut().enumerate() {
+                if self.settings.quick_commands.is_empty() {
+                    ui.label(RichText::new("No quick commands saved.").size(12.5).weak());
+                }
+                let (mut edit, mut remove) = (None, None);
+                for (index, command) in self.settings.quick_commands.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(command)
-                                .font(egui::TextStyle::Monospace)
-                                .desired_width(420.0),
+                        ui.label(RichText::new(command.name()).size(13.5));
+                        let action = if command.agent { "Agent" } else { "Terminal" };
+                        let scope = command
+                            .project
+                            .as_deref()
+                            .map_or("Global", |path| path.rsplit('/').next().unwrap_or(path));
+                        ui.label(
+                            RichText::new(format!("{action} · {scope}"))
+                                .size(12.0)
+                                .weak(),
                         );
-                        if controls::ghost_button(ui, true, "Remove").clicked() {
+                        if ui.small_button("Edit").clicked() {
+                            edit = Some(index);
+                        }
+                        if ui.small_button("Delete").clicked() {
                             remove = Some(index);
                         }
                     });
                 }
-                if let Some(index) = remove {
-                    commands.remove(index);
+                if let Some(index) = edit {
+                    let command = self.settings.quick_commands[index].clone();
+                    self.quick_edit = Some((Some(index), command));
                 }
-                if ui.button("Add command").clicked() {
-                    commands.push(String::new());
+                if let Some(index) = remove {
+                    self.settings.quick_commands.remove(index);
+                }
+                if ui.button("Add Quick Command").clicked() {
+                    self.quick_edit = Some((None, crate::state::QuickCommand::default()));
                 }
             }
             Pane::Appearance => self.appearance_settings(ui),
@@ -793,6 +808,114 @@ impl Desktop {
                 self.agent_preferences = saved;
             }
             Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    /// Orca's Add Quick Command and Edit Quick Command dialog.
+    pub(crate) fn quick_command_dialog(&mut self, ctx: &egui::Context) {
+        let Some((place, command)) = &mut self.quick_edit else {
+            return;
+        };
+        let projects: Vec<(String, String)> = self
+            .projects
+            .iter()
+            .map(|p| (p.path.to_string_lossy().into_owned(), p.name.clone()))
+            .collect();
+        let mut done = None;
+        let modal = egui::Modal::new("quick-command".into())
+            .frame(controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let title = if place.is_some() {
+                    "Edit Quick Command"
+                } else {
+                    "Add Quick Command"
+                };
+                ui.heading(title);
+                ui.label("Label");
+                ui.add(
+                    egui::TextEdit::singleline(&mut command.label)
+                        .hint_text("Start dev server")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label("Action");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut command.agent, false, "Terminal Command");
+                    ui.selectable_value(&mut command.agent, true, "Agent Prompt");
+                });
+                if command.agent {
+                    ui.label("Prompt");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut command.text)
+                            .hint_text("Ask the agent to investigate this workspace")
+                            .desired_rows(4)
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.label(
+                        RichText::new("Multi-line prompts are fine — keep them focused.")
+                            .size(12.0)
+                            .weak(),
+                    );
+                } else {
+                    ui.label("Command");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut command.text)
+                            .font(egui::TextStyle::Monospace)
+                            .hint_text("npm run dev")
+                            .desired_width(f32::INFINITY),
+                    );
+                }
+                ui.label("Scope");
+                let shown = command
+                    .project
+                    .as_ref()
+                    .map_or("Global".to_owned(), |path| {
+                        let named = projects.iter().find(|(p, _)| p == path);
+                        named.map_or("Project not in list".to_owned(), |(_, name)| name.clone())
+                    });
+                egui::ComboBox::from_id_salt("quick-command-scope")
+                    .selected_text(shown)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut command.project, None, "Global");
+                        for (path, name) in &projects {
+                            ui.selectable_value(&mut command.project, Some(path.clone()), name);
+                        }
+                    });
+                ui.checkbox(&mut command.append_enter, "Append Enter — run immediately");
+                ui.label(
+                    RichText::new("Submit immediately instead of only inserting text.")
+                        .size(12.0)
+                        .weak(),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let ready = !command.text.trim().is_empty();
+                        if controls::primary_button(ui, ready, "Save").clicked() {
+                            done = Some(true);
+                        }
+                        if controls::ghost_button(ui, true, "Cancel").clicked() {
+                            done = Some(false);
+                        }
+                    });
+                });
+            });
+        if modal.should_close() {
+            done.get_or_insert(false);
+        }
+        match done {
+            Some(true) => {
+                let (place, command) = self.quick_edit.take().unwrap();
+                match place {
+                    Some(at) if at < self.settings.quick_commands.len() => {
+                        self.settings.quick_commands[at] = command;
+                    }
+                    _ => self.settings.quick_commands.push(command),
+                }
+            }
+            Some(false) => self.quick_edit = None,
+            None => {}
         }
     }
 

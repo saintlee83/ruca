@@ -36,8 +36,8 @@ pub struct Saved {
 #[serde(default)]
 pub struct Settings {
     pub terminal_font_size: f32,
-    /// Commands every terminal pane offers to run.
-    pub quick_commands: Vec<String>,
+    /// Orca's quick commands, which terminal panes and the tab strip offer to run.
+    pub quick_commands: Vec<QuickCommand>,
     /// The sidebar lists each project's workspaces by name instead of in Git's order.
     pub sort_by_name: bool,
     /// The sidebar lists first the workspaces whose agents want attention, then those at work,
@@ -112,6 +112,90 @@ pub struct Settings {
     pub plus_hidden: Vec<String>,
     /// Orca's Project order: by the latest workspace visited, or as dragged.
     pub project_order_recent: bool,
+}
+
+/// Orca's quick command: what it is called, the text it types, whether that is a prompt for
+/// an agent rather than a shell command, the project it is for, none being every one, and
+/// whether Enter follows the text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "SavedQuickCommand")]
+pub struct QuickCommand {
+    pub label: String,
+    pub text: String,
+    pub agent: bool,
+    pub project: Option<String>,
+    pub append_enter: bool,
+}
+
+impl Default for QuickCommand {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            text: String::new(),
+            agent: false,
+            project: None,
+            append_enter: true,
+        }
+    }
+}
+
+impl QuickCommand {
+    /// What lists call it: its label, or its text when it has none.
+    pub fn name(&self) -> &str {
+        if self.label.trim().is_empty() {
+            self.text.lines().next().unwrap_or_default()
+        } else {
+            &self.label
+        }
+    }
+}
+
+/// A quick command as settings keep it: a bare command, as earlier versions saved them, or
+/// the whole of one.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedQuickCommand {
+    Text(String),
+    Full {
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        agent: bool,
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default = "yes")]
+        append_enter: bool,
+    },
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl From<SavedQuickCommand> for QuickCommand {
+    fn from(saved: SavedQuickCommand) -> Self {
+        match saved {
+            SavedQuickCommand::Text(text) => Self {
+                text,
+                ..Default::default()
+            },
+            SavedQuickCommand::Full {
+                label,
+                text,
+                agent,
+                project,
+                append_enter,
+            } => Self {
+                label,
+                text,
+                agent,
+                project,
+                append_enter,
+            },
+        }
+    }
 }
 
 /// A status of Orca's workspace board: the id workspaces store, its name and its color.
@@ -225,6 +309,22 @@ impl Saved {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_commands_saved_bare_come_back_as_commands_that_run() {
+        let read: Vec<QuickCommand> = serde_json::from_str(
+            r#"["npm test", {"label": "Ask", "text": "explain", "agent": true, "append_enter": false}]"#,
+        )
+        .unwrap();
+        assert_eq!(read[0].text, "npm test");
+        assert!(read[0].append_enter && !read[0].agent);
+        assert_eq!(read[0].name(), "npm test");
+        assert_eq!(read[1].name(), "Ask");
+        assert!(read[1].agent && !read[1].append_enter);
+        let again: Vec<QuickCommand> =
+            serde_json::from_str(&serde_json::to_string(&read).unwrap()).unwrap();
+        assert_eq!(again, read);
+    }
 
     #[test]
     fn saved_state_survives_a_round_trip_and_bad_files_fall_back() -> io::Result<()> {

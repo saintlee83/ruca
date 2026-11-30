@@ -208,6 +208,22 @@ impl Terminal {
             Err(err) => self.error = Some(err.to_string()),
         }
     }
+    /// Types a quick command's text: pasted whole, so a prompt of several lines stays one, then
+    /// Enter when it asks for it.
+    pub fn quick(&mut self, text: &str, enter: bool) {
+        if enter && !text.contains('\n') {
+            self.run(text);
+            return;
+        }
+        self.paste(text);
+        if enter {
+            match self.session.send(b"\r") {
+                Ok(()) => self.session.scroll(isize::MIN),
+                Err(err) => self.error = Some(err.to_string()),
+            }
+        }
+    }
+
     /// Pastes text at the program's prompt without running it.
     pub fn paste(&mut self, text: &str) {
         let bracketed = self.session.with_screen(|s| s.bracketed_paste());

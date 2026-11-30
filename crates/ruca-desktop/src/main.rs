@@ -458,6 +458,9 @@ struct Desktop {
     revealed_at: Option<std::time::Instant>,
     /// The card the keyboard is on while the workspace list has it, by its place.
     list_cursor: Option<usize>,
+    /// Orca's Add or Edit Quick Command dialog: the command's place when it is edited, and
+    /// the command as typed so far.
+    quick_edit: Option<(Option<usize>, state::QuickCommand)>,
     git_warning_dismissed: bool,
     /// Parts of the window that panicked, with what they said, until Retry.
     broken_parts: std::collections::HashMap<&'static str, String>,
@@ -584,6 +587,7 @@ impl Desktop {
             jump_to_top: false,
             revealed_at: None,
             list_cursor: None,
+            quick_edit: None,
             git_warning_dismissed: false,
             agent_sessions: None,
             agent_search: String::new(),
@@ -1587,6 +1591,7 @@ impl Desktop {
         self.workbench(ctx);
         self.history_dialog(ctx);
         self.tab_switcher(ctx);
+        self.quick_command_dialog(ctx);
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
         toast::show(ctx, &mut self.error, quiet);
@@ -4078,6 +4083,29 @@ mod tests {
         harness.run_steps(4);
         assert_eq!(harness.state().project.as_ref().unwrap().name, "beta");
         assert_eq!(harness.state().list_cursor, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_quick_command_saved_from_its_dialog_shows_in_the_command_menu() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        visit(&mut harness, 0);
+        let command = state::QuickCommand {
+            label: "Say hi".into(),
+            text: "echo hi".into(),
+            ..Default::default()
+        };
+        harness.state_mut().quick_edit = Some((None, command));
+        harness.run_steps(2);
+        harness.get_by_label("Add Quick Command");
+        harness.get_by_label("Save").click();
+        harness.run_steps(2);
+        assert!(harness.state().quick_edit.is_none());
+        assert_eq!(harness.state().settings.quick_commands[0].name(), "Say hi");
+        harness.get_by_label("Command").click();
+        harness.run_steps(2);
+        harness.get_by_label("Say hi");
         Ok(())
     }
 
