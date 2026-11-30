@@ -29,8 +29,64 @@ pub enum Activity {
     Agents,
 }
 
+/// A tab of the activity bar: what it opens, its icon, its name, the command with its keys,
+/// and the key its place and visibility are kept under.
+type Item = (Activity, Icon, &'static str, Option<Command>, &'static str);
+
+/// Orca's tabs in its order, those a folder lacks left out.
+fn items(git: bool) -> Vec<Item> {
+    let mut items = vec![
+        (
+            Activity::Explorer,
+            Icon::Files,
+            "Explorer",
+            Some(Command::Explorer),
+            "explorer",
+        ),
+        (Activity::Agents, Icon::History, "Agents", None, "agents"),
+    ];
+    if git {
+        items.push((
+            Activity::SourceControl,
+            Icon::GitBranch,
+            "Source Control",
+            Some(Command::SourceControl),
+            "source-control",
+        ));
+        items.push((Activity::Checks, Icon::ListChecks, "Checks", None, "checks"));
+    }
+    items.push((
+        Activity::Ports,
+        Icon::Plug,
+        "Ports",
+        Some(Command::Ports),
+        "ports",
+    ));
+    items
+}
+
+/// The tabs in the order the user gave them, the rest after in Orca's.
+fn arranged(mut items: Vec<Item>, order: &[String]) -> Vec<Item> {
+    items.sort_by_key(|item| order.iter().position(|k| k == item.4).unwrap_or(usize::MAX));
+    items
+}
+
+/// What the activity bar's menu or a drag asked of the tab order.
+enum Arrange {
+    Move(&'static str, isize),
+    Drop(&'static str, usize),
+    Hide(&'static str),
+    Show(&'static str),
+    Reset,
+}
+
+/// The payload of a tab being dragged along the activity bar.
+#[derive(Clone, Copy)]
+struct ActivityDrag(&'static str);
+
 fn activity_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(32.0, HEADER_HEIGHT), Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(32.0, HEADER_HEIGHT), Sense::click_and_drag());
     response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, active, label));
     if ui.is_rect_visible(rect) {
         let p = theme::palette(ui.ctx());
@@ -96,38 +152,28 @@ impl Desktop {
                             }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 ui.add_space(8.0);
-                                // Orca's order; its search lives in the Explorer.
-                                let mut items = vec![
-                                    (
-                                        Activity::Explorer,
-                                        Icon::Files,
-                                        "Explorer",
-                                        Some(Command::Explorer),
-                                    ),
-                                    (Activity::Agents, Icon::History, "Agents", None),
-                                ];
-                                if git {
-                                    items.push((
-                                        Activity::SourceControl,
-                                        Icon::GitBranch,
-                                        "Source Control",
-                                        Some(Command::SourceControl),
-                                    ));
-                                    items.push((
-                                        Activity::Checks,
-                                        Icon::ListChecks,
-                                        "Checks",
-                                        None,
-                                    ));
-                                }
-                                items.push((
-                                    Activity::Ports,
-                                    Icon::Plug,
-                                    "Ports",
-                                    Some(Command::Ports),
-                                ));
+                                // Orca's order, or the user's; its search lives in the Explorer.
+                                let all = arranged(items(git), &self.settings.activity_order);
+                                let hidden = &self.settings.activity_hidden;
+                                let shown_items: Vec<Item> = all
+                                    .iter()
+                                    .copied()
+                                    .filter(|item| !hidden.iter().any(|h| h == item.4))
+                                    .collect();
+                                // What does not fit goes in Orca's More sidebar tabs.
+                                let room = ((ui.available_width() - 40.0) / 32.0).floor().max(1.0)
+                                    as usize;
+                                let (fits, over) = if shown_items.len() > room {
+                                    shown_items.split_at(room.saturating_sub(1))
+                                } else {
+                                    (&shown_items[..], &[][..])
+                                };
                                 let ctx = ui.ctx().clone();
-                                for (activity, icon, label, command) in items {
+                                let mut arrange = None;
+                                let mut rects = vec![];
+                                for (at, (activity, icon, label, command, key)) in
+                                    fits.iter().copied().enumerate()
+                                {
                                     let shown = self.activity == activity
                                         || (activity == Activity::Explorer
                                             && self.activity == Activity::Search);
@@ -140,12 +186,82 @@ impl Desktop {
                                         ),
                                         None => label.to_owned(),
                                     };
-                                    if activity_button(ui, icon, label, shown)
-                                        .on_hover_text(tip)
-                                        .clicked()
-                                    {
+                                    let response = activity_button(ui, icon, label, shown);
+                                    rects.push(response.rect);
+                                    // Dragged onto another place among the tabs.
+                                    if response.drag_started() {
+                                        response.dnd_set_drag_payload(ActivityDrag(key));
+                                    }
+                                    // Orca's tab menu.
+                                    response.context_menu(|ui| {
+                                        if at > 0 && ui.button("Move left").clicked() {
+                                            arrange = Some(Arrange::Move(key, -1));
+                                            ui.close();
+                                        }
+                                        if at + 1 < fits.len() && ui.button("Move right").clicked()
+                                        {
+                                            arrange = Some(Arrange::Move(key, 1));
+                                            ui.close();
+                                        }
+                                        if shown_items.len() > 1 && ui.button("Hide").clicked() {
+                                            arrange = Some(Arrange::Hide(key));
+                                            ui.close();
+                                        }
+                                        let missing: Vec<_> = all
+                                            .iter()
+                                            .filter(|i| hidden.iter().any(|h| h == i.4))
+                                            .collect();
+                                        if !missing.is_empty() {
+                                            ui.separator();
+                                        }
+                                        for item in missing {
+                                            if ui.button(format!("Show {}", item.2)).clicked() {
+                                                arrange = Some(Arrange::Show(item.4));
+                                                ui.close();
+                                            }
+                                        }
+                                        ui.separator();
+                                        if ui.button("Reset tab order").clicked() {
+                                            arrange = Some(Arrange::Reset);
+                                            ui.close();
+                                        }
+                                    });
+                                    if response.on_hover_text(tip).clicked() {
                                         self.activity = activity;
                                     }
+                                }
+                                if !over.is_empty() {
+                                    let more = controls::small_icon_button(
+                                        ui,
+                                        Icon::Ellipsis,
+                                        "More sidebar tabs",
+                                    );
+                                    egui::Popup::menu(&more).show(|ui| {
+                                        for (activity, _, label, ..) in over.iter().copied() {
+                                            if ui.button(label).clicked() {
+                                                self.activity = activity;
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                }
+                                // A dragged tab lands where the pointer is.
+                                if let Some(pointer) = ui.ctx().pointer_interact_pos()
+                                    && let Some(dragged) =
+                                        egui::DragAndDrop::payload::<ActivityDrag>(ui.ctx())
+                                    && ui.input(|i| i.pointer.any_released())
+                                {
+                                    let place =
+                                        rects.iter().filter(|r| r.center().x < pointer.x).count();
+                                    if rects
+                                        .iter()
+                                        .any(|r| r.expand2(vec2(0.0, 4.0)).contains(pointer))
+                                    {
+                                        arrange = Some(Arrange::Drop(dragged.0, place));
+                                    }
+                                }
+                                if let Some(arrange) = arrange {
+                                    self.arrange_activities(&all, arrange);
                                 }
                             });
                         });
@@ -244,6 +360,34 @@ impl Desktop {
         }
         self.review.invalidate();
         result
+    }
+
+    /// Keeps the tab order or the hidden tabs as the menu or a drag asked.
+    fn arrange_activities(&mut self, all: &[Item], arrange: Arrange) {
+        let mut order: Vec<String> = all.iter().map(|item| item.4.to_owned()).collect();
+        let hidden = &mut self.settings.activity_hidden;
+        match arrange {
+            Arrange::Move(key, by) => {
+                if let Some(at) = order.iter().position(|k| k == key) {
+                    let to = (at as isize + by).clamp(0, order.len() as isize - 1) as usize;
+                    let moved = order.remove(at);
+                    order.insert(to, moved);
+                }
+            }
+            Arrange::Drop(key, place) => {
+                if let Some(at) = order.iter().position(|k| k == key) {
+                    let moved = order.remove(at);
+                    order.insert(place.min(order.len()), moved);
+                }
+            }
+            Arrange::Hide(key) => hidden.push(key.to_owned()),
+            Arrange::Show(key) => hidden.retain(|h| h != key),
+            Arrange::Reset => {
+                order.clear();
+                hidden.clear();
+            }
+        }
+        self.settings.activity_order = order;
     }
 
     fn explorer_panel(&mut self, ui: &mut Ui) {
@@ -676,5 +820,28 @@ impl Desktop {
                 .or_default()
                 .reveal(Tab::Chat);
         }
+    }
+}
+
+#[cfg(test)]
+mod arrangement_tests {
+    use super::{arranged, items};
+
+    #[test]
+    fn the_tabs_keep_the_user_s_order_and_orca_s_for_the_rest() {
+        let keys = |order: &[&str]| -> Vec<&str> {
+            let order: Vec<String> = order.iter().map(|k| (*k).to_owned()).collect();
+            arranged(items(true), &order).iter().map(|i| i.4).collect()
+        };
+        assert_eq!(
+            keys(&[]),
+            ["explorer", "agents", "source-control", "checks", "ports"]
+        );
+        assert_eq!(
+            keys(&["ports", "explorer"]),
+            ["ports", "explorer", "agents", "source-control", "checks"]
+        );
+        // A folder has no source control or checks.
+        assert_eq!(items(false).len(), 3);
     }
 }

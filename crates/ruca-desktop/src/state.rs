@@ -105,6 +105,9 @@ pub struct Settings {
     pub compare_upstream: bool,
     /// Orca's Source control group order: Staged changes first rather than Changes.
     pub staged_first: bool,
+    /// Orca's right sidebar tabs: the order the user gave them and those hidden, by key.
+    pub activity_order: Vec<String>,
+    pub activity_hidden: Vec<String>,
     /// Orca's Shortcuts in terminal: Terminal first leaves a focused terminal the keys of the
     /// commands that do not run there.
     pub terminal_first: bool,
@@ -332,6 +335,8 @@ impl Default for Settings {
             sidebar_tint_strength: 0.08,
             compact_cards: false,
             terminal_first: false,
+            activity_order: vec![],
+            activity_hidden: vec![],
             compare_upstream: false,
             action_recipes: BTreeMap::new(),
             source_control_agent: String::new(),
