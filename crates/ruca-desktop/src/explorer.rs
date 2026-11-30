@@ -2,6 +2,7 @@ use crate::document::Document;
 use cap_std::fs::{Dir, OpenOptions};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -70,6 +71,23 @@ pub struct Explorer {
     folders: BTreeMap<PathBuf, Folder>,
     pub documents: Vec<Document>,
     pub active: usize,
+}
+
+/// Copies a file, or a folder with what is in it, to `to`; links and other entries are left.
+fn copy_in(from: &Path, to: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(from)?;
+    if meta.is_dir() {
+        fs::create_dir(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            copy_in(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else if meta.is_file() {
+        fs::copy(from, to).map(drop)
+    } else {
+        Ok(())
+    }
 }
 
 /// Git's marks of the workspace's changed, untracked and ignored paths. Best effort: outside
@@ -245,6 +263,28 @@ impl Explorer {
             self.folders.insert(directory, folder);
         }
         Ok(())
+    }
+
+    /// Orca's import of a file or folder dropped from the system: copied into `folder` of the
+    /// workspace under its own name, never over something already there. Links inside a
+    /// folder copied are left out.
+    pub fn import(&mut self, source: &Path, folder: &Path) -> io::Result<PathBuf> {
+        let plain = folder
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+        let name = source.file_name().filter(|_| plain);
+        let name = name.ok_or_else(|| io::Error::other("Drop onto a folder of the workspace."))?;
+        let target = self.path.join(folder).join(name);
+        if target.symlink_metadata().is_ok() {
+            return Err(io::Error::other(format!(
+                "{} is already there.",
+                name.to_string_lossy()
+            )));
+        }
+        copy_in(source, &target)?;
+        let listing = self.read(folder)?;
+        self.folders.insert(folder.to_owned(), listing);
+        Ok(folder.join(name))
     }
 
     /// Lists the next page of a large folder.
@@ -585,6 +625,29 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn a_dropped_file_or_folder_is_copied_in_but_never_over_another() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (root, outside) = (tmp.path().join("w"), tmp.path().join("o"));
+        fs::create_dir_all(root.join("docs"))?;
+        fs::create_dir_all(outside.join("kit/inner"))?;
+        fs::write(outside.join("kit/inner/a.txt"), "a")?;
+        fs::write(outside.join("note.md"), "n")?;
+        let mut e = Explorer::open(&root)?;
+        assert_eq!(
+            e.import(&outside.join("kit"), Path::new("docs"))?,
+            Path::new("docs/kit")
+        );
+        assert_eq!(fs::read_to_string(root.join("docs/kit/inner/a.txt"))?, "a");
+        e.import(&outside.join("note.md"), Path::new(""))?;
+        assert!(e.import(&outside.join("note.md"), Path::new("")).is_err());
+        assert!(
+            e.import(&outside.join("note.md"), Path::new("../x"))
+                .is_err()
+        );
+        Ok(())
+    }
+
     #[test]
     fn git_s_status_marks_each_path_and_folders_take_their_insides() {
         let status = " M src/main.rs\0?? new/\0!! target/\0R  b.rs\0a.rs\0UU both\0 D gone\0";
