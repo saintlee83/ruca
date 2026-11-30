@@ -227,6 +227,32 @@ pub fn paint_agent(painter: &Painter, rect: Rect, agent: &str, color: Color32) {
     }
 }
 
+/// An agent's mark as a widget's picture, as [`paint_agent`] draws it; none for an agent
+/// without one, which a caller gives another icon.
+pub fn agent_widget(
+    agent: &str,
+    side: f32,
+    color: Color32,
+) -> Option<eframe::egui::Image<'static>> {
+    let agent = if agent == "dsb" { "dsh" } else { agent };
+    let size = eframe::egui::vec2(side, side);
+    if let Ok(at) = SVGS.binary_search_by(|(id, _)| id.cmp(&agent)) {
+        let tint = if matches!(agent, "claude" | "droid") {
+            Color32::WHITE
+        } else {
+            color
+        };
+        let uri = format!("bytes://agent/{agent}.svg");
+        let image = eframe::egui::Image::from_bytes(uri, SVGS[at].1.as_bytes());
+        return Some(image.tint(tint).fit_to_exact_size(size));
+    }
+    let at = AGENT_PICTURES
+        .binary_search_by(|(id, _)| id.cmp(&agent))
+        .ok()?;
+    let uri = format!("bytes://agent/{agent}.png");
+    Some(eframe::egui::Image::from_bytes(uri, AGENT_PICTURES[at].1).fit_to_exact_size(size))
+}
+
 /// Paints Orca's filled mark of a service, such as `github` or `linear`, tinted `color`.
 pub fn paint_brand(painter: &Painter, rect: Rect, brand: &str, color: Color32) {
     if let Ok(at) = BRANDS.binary_search_by(|(name, _)| name.cmp(&brand)) {

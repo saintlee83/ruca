@@ -106,6 +106,10 @@ pub struct Settings {
     pub tab_order_recent: bool,
     /// The board's statuses in order, as Board settings rename, color and add them.
     pub board_statuses: Vec<BoardStatus>,
+    /// The + menu's row of items in the order Customize gave them, empty for Orca's own,
+    /// and the ones it hides.
+    pub plus_order: Vec<String>,
+    pub plus_hidden: Vec<String>,
 }
 
 /// A status of Orca's workspace board: the id workspaces store, its name and its color.
@@ -161,6 +165,8 @@ impl Default for Settings {
                     color: None,
                 })
                 .collect(),
+            plus_order: vec![],
+            plus_hidden: vec![],
         }
     }
 }

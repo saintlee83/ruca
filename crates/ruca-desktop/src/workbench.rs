@@ -34,6 +34,43 @@ pub(crate) fn is_picture(path: &Path) -> bool {
     })
 }
 
+/// An item of the + menu's row: its id in the settings, name, icon and command.
+#[derive(Clone, Copy)]
+struct PlusItem {
+    id: &'static str,
+    label: &'static str,
+    icon: Icon,
+    command: Option<Command>,
+}
+
+/// The + menu's row in Orca's order.
+const PLUS_ITEMS: [PlusItem; 4] = [
+    PlusItem {
+        id: "terminal",
+        label: "New Terminal",
+        icon: Icon::Terminal,
+        command: Some(Command::NewTerminal),
+    },
+    PlusItem {
+        id: "browser",
+        label: "New Browser Tab",
+        icon: Icon::Globe,
+        command: Some(Command::NewBrowser),
+    },
+    PlusItem {
+        id: "chat",
+        label: "Chat",
+        icon: Icon::Chat,
+        command: None,
+    },
+    PlusItem {
+        id: "changes",
+        label: "Changes",
+        icon: Icon::Diff,
+        command: None,
+    },
+];
+
 /// The confirmation Orca asks before a pinned tab closes, by the key Don't ask again keeps.
 pub(crate) const CLOSE_PINNED_KEY: &str = "close-pinned-tab";
 
@@ -624,42 +661,90 @@ impl Desktop {
     }
 
     /// The menu behind the strip's plus button: start a session or open a workspace tool.
+    /// The + menu's row items in their order, the hidden ones left out unless asked for.
+    fn plus_items(&self, hidden_too: bool) -> Vec<PlusItem> {
+        let mut items: Vec<PlusItem> = PLUS_ITEMS
+            .iter()
+            .copied()
+            .filter(|item| item.id != "changes" || self.is_git())
+            .collect();
+        let place = |item: &PlusItem| {
+            let order = &self.settings.plus_order;
+            order
+                .iter()
+                .position(|id| id == item.id)
+                .unwrap_or(order.len())
+        };
+        items.sort_by_key(place);
+        if !hidden_too {
+            items.retain(|item| !self.settings.plus_hidden.iter().any(|id| id == item.id));
+        }
+        items
+    }
+
     fn new_tab_menu(&mut self, ui: &mut Ui, workspace: &Path) {
-        ui.set_min_width(180.0);
+        ui.set_min_width(240.0);
         let mut launch = None;
         let mut reveal = None;
-        // One session starts at a time.
-        ui.add_enabled_ui(self.session_start.is_none(), |ui| {
-            let keys = shortcuts::keys(ui.ctx(), &self.settings.shortcuts, Command::NewTerminal);
-            if ui
-                .add(egui::Button::new("New Terminal").shortcut_text(keys.unwrap_or_default()))
-                .clicked()
-            {
-                launch = Some(vec![]);
+        let customizing_id = ui.id().with("plus-customize");
+        let customizing: bool = ui.data(|d| d.get_temp(customizing_id)).unwrap_or(false);
+        // Orca's row of icons, then Customize at its end.
+        let mut chosen = None;
+        ui.horizontal(|ui| {
+            for item in self.plus_items(false) {
+                let keys = item.command.and_then(|command| {
+                    shortcuts::keys(ui.ctx(), &self.settings.shortcuts, command)
+                });
+                let tip = match keys {
+                    Some(keys) => format!("{}  {keys}", item.label),
+                    None => item.label.to_owned(),
+                };
+                let enabled = item.id != "terminal" || self.session_start.is_none();
+                let button = ui.add_enabled_ui(enabled, |ui| {
+                    controls::icon_button_tip(ui, item.icon, item.label, &tip)
+                });
+                if button.inner.clicked() {
+                    chosen = Some(item.id);
+                }
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if controls::small_icon_button(ui, Icon::Ellipsis, "Customize").clicked() {
+                    ui.data_mut(|d| d.insert_temp(customizing_id, !customizing));
+                }
+            });
+        });
+        if customizing {
+            self.plus_customize(ui);
+        }
+        match chosen {
+            Some("terminal") => launch = Some(vec![]),
+            Some("browser") => reveal = Some(Tab::Browser),
+            Some("chat") => reveal = Some(Tab::Chat),
+            Some("changes") => reveal = Some(Tab::Changes),
+            _ => {}
+        }
+        ui.separator();
+        // The agents, each by its mark, then where they are set up.
+        ui.add_enabled_ui(self.session_start.is_none(), |ui| {
+            let ink = ui.visuals().widgets.inactive.fg_stroke.color;
             for agent in &self.agents {
-                if ui.button(agent.id).clicked() {
+                let mark = icons::agent_widget(agent.id, 14.0, ink)
+                    .unwrap_or_else(|| icons::widget(Icon::Terminal, 14.0, ink));
+                if ui
+                    .add(egui::Button::image_and_text(mark, agent.id))
+                    .clicked()
+                {
                     launch = crate::agent_argv(agent, &self.settings.agent_arguments, None).ok();
                 }
             }
         });
-        ui.separator();
-        if ui.button("Chat").clicked() {
-            reveal = Some(Tab::Chat);
-        }
-        let keys = shortcuts::keys(ui.ctx(), &self.settings.shortcuts, Command::NewBrowser);
-        if ui
-            .add(egui::Button::new("New Browser Tab").shortcut_text(keys.unwrap_or_default()))
-            .clicked()
-        {
-            reveal = Some(Tab::Browser);
-        }
-        // Tasks and the workspace board are reached from the sidebar, as in Orca.
-        if self.is_git() && ui.button("Changes").clicked() {
-            reveal = Some(Tab::Changes);
+        if controls::menu_item(ui, Icon::Settings, "Agent settings").clicked() {
+            self.settings_pane = crate::settings::Pane::Agents;
+            self.page = Page::Settings;
+            ui.close();
         }
         ui.separator();
-        if ui.button("Session history…").clicked() {
+        if controls::menu_item(ui, Icon::History, "Session history…").clicked() {
             self.history_open = true;
             ui.close();
         }
@@ -674,6 +759,74 @@ impl Desktop {
                 .reveal(tab);
             ui.close();
         }
+    }
+
+    /// Orca's Customize for the + menu: what the row shows, in what order, and what it hides.
+    fn plus_customize(&mut self, ui: &mut Ui) {
+        let items = self.plus_items(true);
+        let hidden = |id: &str| self.settings.plus_hidden.iter().any(|h| h == id);
+        let (shown, kept_back): (Vec<PlusItem>, Vec<PlusItem>) =
+            items.iter().partition(|item| !hidden(item.id));
+        let mut order: Vec<&'static str> = items.iter().map(|item| item.id).collect();
+        let (mut hide, mut show, mut swap) = (None, None, None);
+        ui.label(RichText::new("In the + menu").size(11.0).weak());
+        for (at, item) in shown.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add(icons::widget(item.icon, 14.0, ui.visuals().text_color()));
+                ui.label(item.label);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("Hide").clicked() {
+                        hide = Some(item.id);
+                    }
+                    if at + 1 < shown.len()
+                        && controls::small_icon_button(ui, Icon::ArrowDown, "Down").clicked()
+                    {
+                        swap = Some((item.id, shown[at + 1].id));
+                    }
+                    if at > 0 && controls::small_icon_button(ui, Icon::ArrowUp, "Up").clicked() {
+                        swap = Some((item.id, shown[at - 1].id));
+                    }
+                });
+            });
+        }
+        ui.label(RichText::new("Hidden").size(11.0).weak());
+        if kept_back.is_empty() {
+            ui.label(
+                RichText::new("Drag items here to hide them")
+                    .size(11.5)
+                    .weak(),
+            );
+        }
+        for item in &kept_back {
+            ui.horizontal(|ui| {
+                ui.label(item.label);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("Show").clicked() {
+                        show = Some(item.id);
+                    }
+                });
+            });
+        }
+        if ui.button("Reset Order").clicked() {
+            self.settings.plus_order.clear();
+            self.settings.plus_hidden.clear();
+        }
+        if let Some((a, b)) = swap
+            && let (Some(x), Some(y)) = (
+                order.iter().position(|id| *id == a),
+                order.iter().position(|id| *id == b),
+            )
+        {
+            order.swap(x, y);
+            self.settings.plus_order = order.iter().map(|id| (*id).to_owned()).collect();
+        }
+        if let Some(id) = hide {
+            self.settings.plus_hidden.push(id.to_owned());
+        }
+        if let Some(id) = show {
+            self.settings.plus_hidden.retain(|h| h != id);
+        }
+        ui.separator();
     }
 
     pub(crate) fn workbench(&mut self, ctx: &egui::Context) {
@@ -1251,7 +1404,10 @@ impl Desktop {
                 .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
         );
         let new_tab = controls::icon_button(&mut button, Icon::Plus, "New tab");
-        egui::Popup::menu(&new_tab).show(|ui| self.new_tab_menu(ui, &workspace));
+        // Customize works inside the menu; its other items close it themselves.
+        egui::Popup::menu(&new_tab)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| self.new_tab_menu(ui, &workspace));
         self.revealed = Some(shown);
 
         if let Some(index) = select

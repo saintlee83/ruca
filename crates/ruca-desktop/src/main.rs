@@ -3909,6 +3909,38 @@ mod tests {
     }
 
     #[test]
+    fn the_plus_menu_row_hides_items_and_resets_from_customize() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        visit(&mut harness, 0);
+        harness.get_by_label("New tab").click();
+        harness.run_steps(2);
+        // The rail has a Customize of its own; the menu's is drawn after it.
+        harness
+            .get_all_by_label("Customize")
+            .last()
+            .unwrap()
+            .click();
+        harness.run_steps(2);
+        harness.get_all_by_label("Hide").next().unwrap().click();
+        harness.run_steps(2);
+        assert_eq!(harness.state().settings.plus_hidden, ["terminal"]);
+        harness.get_by_label("Show").click();
+        harness.run_steps(2);
+        assert!(harness.state().settings.plus_hidden.is_empty());
+        harness.get_all_by_label("Down").next().unwrap().click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().settings.plus_order[..2],
+            ["browser", "terminal"]
+        );
+        harness.get_by_label("Reset Order").click();
+        harness.run_steps(2);
+        assert!(harness.state().settings.plus_order.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn an_overflowing_strip_scrolls_from_its_chevrons() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = pair(root.path())?;
