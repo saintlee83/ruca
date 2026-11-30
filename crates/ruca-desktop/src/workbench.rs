@@ -512,7 +512,8 @@ impl Desktop {
                 Tab::Browser => (Icon::Globe, "Browser".to_owned(), "Close tab"),
                 Tab::Changes => (Icon::Diff, "Changes".to_owned(), "Close tab"),
                 Tab::Issues => (Icon::List, "Tasks".to_owned(), "Close tab"),
-                Tab::Board => (Icon::Files, "Board".to_owned(), "Close tab"),
+                Tab::Board => (Icon::Kanban, "Board".to_owned(), "Close tab"),
+                Tab::Automations => (Icon::Automations, "Automations".to_owned(), "Close tab"),
                 Tab::Settings => (Icon::Settings, "Settings".to_owned(), "Close tab"),
                 Tab::File(path) | Tab::Image(path) => (
                     Icon::File,
@@ -855,6 +856,11 @@ impl Desktop {
             }
             Some(Tab::Settings) => self.settings_page(ui),
             Some(Tab::Board) => self.board(ui),
+            Some(Tab::Automations) => {
+                if let Some(workspace) = self.workspace.clone() {
+                    self.automations_page(ui, &workspace);
+                }
+            }
             // A workspace with no tab left offers the same page.
             Some(Tab::NewSession) | None => self.session_page(ui, path),
         }

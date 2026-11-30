@@ -720,6 +720,14 @@ impl Desktop {
                 if tasks.clicked() {
                     self.show_tab(Tab::Issues);
                 }
+                let automations_open = matches!(self.front_tab(), Some(Tab::Automations));
+                let (rect, automations) =
+                    controls::row(ui, 30.0, automations_open, true, fill, "Automations");
+                let color = if automations_open { p.foreground } else { dim };
+                self.nav_row_content(ui, rect, Icon::Automations, "Automations", color);
+                if automations.clicked() {
+                    self.show_tab(Tab::Automations);
+                }
             });
     }
 

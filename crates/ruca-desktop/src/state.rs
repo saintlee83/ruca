@@ -95,6 +95,7 @@ pub enum SavedTab {
     Changes,
     Issues,
     Board,
+    Automations,
     Settings,
     File(String),
     Image(String),

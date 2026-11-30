@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod agent_marks;
+mod automations;
 mod blame;
 mod board;
 mod browser;
@@ -329,6 +330,11 @@ struct Desktop {
     scroll_to_current: bool,
     /// The page the settings tab shows.
     settings_pane: settings::Pane,
+    /// The Automations page's state.
+    automations: automations::Automations,
+    /// Due automations being started, and when that was last asked.
+    dispatching: Option<job::Job<()>>,
+    dispatched_at: Option<std::time::Instant>,
     /// The open workspace's conversations as last read, and when.
     agent_sessions: Option<(
         std::time::Instant,
@@ -421,6 +427,9 @@ impl Desktop {
             scroll_to_current: false,
             settings_pane: Default::default(),
             agent_sessions: None,
+            automations: Default::default(),
+            dispatching: None,
+            dispatched_at: None,
             creation: None,
             provision: None,
             error: None,
@@ -591,6 +600,7 @@ impl Desktop {
                 SavedTab::Changes => list.push(Tab::Changes),
                 SavedTab::Issues => list.push(Tab::Issues),
                 SavedTab::Board => list.push(Tab::Board),
+                SavedTab::Automations => list.push(Tab::Automations),
                 SavedTab::Settings => list.push(Tab::Settings),
             }
             // Only a tab that came back can be the one beside the front.
@@ -657,6 +667,7 @@ impl Desktop {
                     Tab::Changes => Some(SavedTab::Changes),
                     Tab::Issues => Some(SavedTab::Issues),
                     Tab::Board => Some(SavedTab::Board),
+                    Tab::Automations => Some(SavedTab::Automations),
                     Tab::Settings => Some(SavedTab::Settings),
                     Tab::File(path) => path.to_str().map(|p| SavedTab::File(p.to_owned())),
                     Tab::Image(path) => path.to_str().map(|p| SavedTab::Image(p.to_owned())),
@@ -1230,6 +1241,7 @@ impl Desktop {
         self.status_bar(ctx);
         // Pull requests are read whether or not the sidebar shows: Checks needs them too.
         self.load_listings(ctx);
+        self.dispatch_automations(ctx);
         if self.sidebar_open {
             self.sidebar(ctx);
         }

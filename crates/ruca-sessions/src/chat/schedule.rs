@@ -216,6 +216,18 @@ impl Chats {
         tx.commit().map_err(db_err)
     }
 
+    /// Removes a time schedule. The chats it started stay, with the record of which it was.
+    pub fn delete_schedule(&self, id: Uuid) -> io::Result<()> {
+        let removed = self
+            .db
+            .execute("DELETE FROM bot_schedules WHERE id=?", [id.to_string()])
+            .map_err(db_err)?;
+        if removed == 0 {
+            return Err(invalid("no such schedule"));
+        }
+        Ok(())
+    }
+
     pub fn schedules(&self, bot: Option<Uuid>) -> io::Result<Vec<Schedule>> {
         let mut q=self.db.prepare("SELECT id,bot,name,prompt,interval_ms/1000,next_ms,enabled,
             (SELECT chat FROM scheduled_work WHERE schedule=bot_schedules.id ORDER BY slot DESC LIMIT 1), expression, timezone

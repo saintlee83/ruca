@@ -20,6 +20,8 @@ pub enum Tab {
     Issues,
     /// The workspaces of every project by status.
     Board,
+    /// Prompts an agent runs in the workspace on a schedule.
+    Automations,
     Settings,
     /// A document of the explorer, by its path in the workspace.
     File(PathBuf),
