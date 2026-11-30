@@ -2330,12 +2330,12 @@ impl Desktop {
                 // The split settles its own sizes.
                 Some((_, Action::Equalize)) | None => {}
             },
-            Some(Tab::Chat) => {
-                self.chat_panes
-                    .entry(path.clone())
-                    .or_default()
-                    .show(ui, &self.sessions, &path)
-            }
+            Some(Tab::Chat) => self.chat_panes.entry(path.clone()).or_default().show(
+                ui,
+                &self.sessions,
+                &path,
+                &mut self.settings.chat_width,
+            ),
             Some(Tab::Browser) => self.browser.show(ui),
             Some(Tab::Conflicts) => {
                 let review = self

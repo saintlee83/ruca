@@ -100,6 +100,8 @@ pub struct Settings {
     pub sidebar_tint_strength: f32,
     /// Orca's Compact worktree cards: the title line alone.
     pub compact_cards: bool,
+    /// Orca's chat Width: comfortable, wide or full.
+    pub chat_width: String,
     /// Orca's action recipes: a command template per Source Control AI action, by its key,
     /// with `{basePrompt}` where Orca's prompt goes.
     pub action_recipes: BTreeMap<String, String>,
@@ -344,6 +346,7 @@ impl Default for Settings {
             sidebar_tint: [0x18, 0x18, 0x1b],
             sidebar_tint_strength: 0.08,
             compact_cards: false,
+            chat_width: "comfortable".to_owned(),
             terminal_first: false,
             activity_order: vec![],
             activity_hidden: vec![],

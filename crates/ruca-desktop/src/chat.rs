@@ -75,6 +75,12 @@ pub(super) struct Chat {
     long_prompts: std::collections::HashSet<u64>,
     jump_latest: bool,
     scroll_target: Option<u64>,
+    /// Orca's Find in chat, while open, and which match is current; the Your messages rail
+    /// and its filter.
+    find: Option<String>,
+    find_at: usize,
+    rail: bool,
+    rail_filter: String,
 }
 
 impl Chat {
@@ -151,6 +157,10 @@ impl Default for Chat {
             long_prompts: Default::default(),
             jump_latest: false,
             scroll_target: None,
+            find: None,
+            find_at: 0,
+            rail: false,
+            rail_filter: String::new(),
         }
     }
 }
@@ -229,7 +239,19 @@ impl Chat {
             .chats()?
             .queue_edit(chat, queued.id, queued.revision, None)
     }
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, sessions: &Store, cwd: &Path) {
+    /// `width` is Orca's chat Width setting: comfortable, wide or full.
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        sessions: &Store,
+        cwd: &Path,
+        width: &mut String,
+    ) {
+        let content_width = match width.as_str() {
+            "wide" => 960.0,
+            "full" => f32::INFINITY,
+            _ => CONTENT_WIDTH,
+        };
         if let Some(job) = &self.pending
             && let Some(result) = job.poll()
         {
@@ -333,6 +355,32 @@ impl Chat {
                         });
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // Orca's Chat settings: the transcript's width.
+                    let gear = controls::small_icon_button(ui, Icon::Settings, "Chat settings");
+                    egui::Popup::menu(&gear)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
+                            ui.label(RichText::new("Width").size(11.0).weak());
+                            for (value, label) in [
+                                ("comfortable", "Comfortable"),
+                                ("wide", "Wide"),
+                                ("full", "Full"),
+                            ] {
+                                if ui.radio(width.as_str() == value, label).clicked() {
+                                    *width = value.to_owned();
+                                }
+                            }
+                        });
+                    if controls::small_icon_button(ui, Icon::List, "Your messages").clicked() {
+                        self.rail = !self.rail;
+                    }
+                    if controls::small_icon_button(ui, Icon::Search, "Find in chat").clicked() {
+                        self.find = if self.find.is_some() {
+                            None
+                        } else {
+                            Some(String::new())
+                        };
+                    }
                     if self.current.is_some()
                         && controls::ghost_button(ui, true, "New conversation").clicked()
                     {
@@ -360,6 +408,7 @@ impl Chat {
         let editable = self.pending.is_none() && (!active || queues) && self.before.is_none();
         let mut send = false;
         let mut continue_turn = false;
+        let mut open_find = false;
         let scroll_target = self.scroll_target;
         let mut removed = None;
         let mut chosen_model: Option<Option<String>> = None;
@@ -578,6 +627,92 @@ impl Chat {
                 });
             });
 
+        // Orca's Find in chat: the turns whose prompt or reply hold the text, stepped through
+        // with Enter.
+        if let Some(query) = &mut self.find {
+            let wanted = query.to_lowercase();
+            let found_turns: Vec<u64> = if wanted.is_empty() {
+                vec![]
+            } else {
+                self.turns
+                    .iter()
+                    .filter(|t| {
+                        t.prompt.to_lowercase().contains(&wanted)
+                            || t.answer.to_lowercase().contains(&wanted)
+                    })
+                    .map(|t| t.number)
+                    .collect()
+            };
+            let mut close = false;
+            controls::toolbar(ui, p.card, |ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(query)
+                        .hint_text("Find in chat")
+                        .desired_width(240.0),
+                );
+                if field.changed() {
+                    self.find_at = 0;
+                }
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if enter && !found_turns.is_empty() {
+                    self.find_at = (self.find_at + 1) % found_turns.len();
+                    field.request_focus();
+                }
+                if enter || field.changed() {
+                    self.scroll_target = found_turns.get(self.find_at).copied();
+                }
+                let said = match found_turns.len() {
+                    0 if !query.is_empty() => "No results".to_owned(),
+                    0 => String::new(),
+                    n => format!("{} of {n}", self.find_at.min(n - 1) + 1),
+                };
+                ui.label(RichText::new(said).weak());
+                close = controls::small_icon_button(ui, Icon::Close, "Close").clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Escape));
+            });
+            if close {
+                self.find = None;
+            }
+        }
+        // Orca's Your messages rail: this conversation's prompts, filtered, each a way to its
+        // turn.
+        if self.rail {
+            egui::SidePanel::right(ui.id().with("your-messages"))
+                .default_width(220.0)
+                .frame(Frame::new().fill(p.card).inner_margin(8))
+                .show_inside(ui, |ui| {
+                    ui.label(RichText::new("Your messages").strong());
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.rail_filter)
+                            .hint_text("Filter your messages")
+                            .desired_width(f32::INFINITY),
+                    );
+                    let wanted = self.rail_filter.to_lowercase();
+                    let mut any = false;
+                    egui::ScrollArea::vertical()
+                        .id_salt("your-messages-list")
+                        .show(ui, |ui| {
+                            for t in &self.turns {
+                                if !t.prompt.to_lowercase().contains(&wanted) {
+                                    continue;
+                                }
+                                any = true;
+                                let first = t.prompt.lines().next().unwrap_or_default();
+                                let short: String = first.chars().take(60).collect();
+                                if ui
+                                    .selectable_label(false, short)
+                                    .on_hover_text(&t.prompt)
+                                    .clicked()
+                                {
+                                    self.scroll_target = Some(t.number);
+                                }
+                            }
+                        });
+                    if !any {
+                        ui.label(RichText::new("No messages match").weak());
+                    }
+                });
+        }
         egui::CentralPanel::default()
             .frame(Frame::NONE)
             .show_inside(ui, |ui| {
@@ -592,7 +727,7 @@ impl Chat {
                 let mut scroll_to_turn = None;
                 let shown = area.show(ui, |ui| {
                     Frame::new().inner_margin(16).show(ui, |ui| {
-                        controls::column(ui, CONTENT_WIDTH, |ui| {
+                        controls::column(ui, content_width, |ui| {
                             ui.spacing_mut().item_spacing.y = 12.0;
                             if self.turns.len() == 25
                                 && controls::ghost_button(ui, true, "Earlier turns").clicked()
@@ -701,6 +836,32 @@ impl Chat {
                                             );
                                         })
                                         .response;
+                                    // Orca's right-click menu on a reply; opened by hand, as the reply's
+                                    // links and selection keep their clicks.
+                                    let asked = ui.input(|i| i.pointer.secondary_clicked())
+                                        && ui.rect_contains_pointer(answer.rect);
+                                    egui::Popup::menu(&answer)
+                                        .open_memory(
+                                            asked.then_some(egui::SetOpenCommand::Bool(true)),
+                                        )
+                                        .at_pointer_fixed()
+                                        .close_behavior(
+                                            egui::PopupCloseBehavior::CloseOnClickOutside,
+                                        )
+                                        .show(|ui| {
+                                            if ui.button("Copy message").clicked() {
+                                                crate::toast::copy(
+                                                    ui.ctx(),
+                                                    t.answer.clone(),
+                                                    "message",
+                                                );
+                                                ui.close();
+                                            }
+                                            if ui.button("Find in chat").clicked() {
+                                                open_find = true;
+                                                ui.close();
+                                            }
+                                        });
                                     // Orca's hover actions on a reply.
                                     let area = answer.rect.union(egui::Rect::from_min_size(
                                         answer.rect.left_bottom(),
@@ -800,13 +961,13 @@ impl Chat {
                             }
                         });
                 }
-                if scroll_to_turn.is_some() {
-                    self.scroll_target = scroll_to_turn;
-                } else {
-                    self.scroll_target = None;
-                }
+                // A turn is scrolled to once.
+                self.scroll_target = scroll_to_turn;
             });
 
+        if open_find && self.find.is_none() {
+            self.find = Some(String::new());
+        }
         if continue_turn && self.prompt.trim().is_empty() && !active {
             self.prompt = CONTINUE_MESSAGE.to_owned();
             send = true;

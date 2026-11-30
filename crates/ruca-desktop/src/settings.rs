@@ -2536,6 +2536,20 @@ impl Desktop {
             &mut self.settings.rail_automations,
             "Show automations button",
         );
+        // Orca's Chat appearance: how wide the transcript runs.
+        section(ui, "Chat");
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Width").size(14.0));
+            let widths = [
+                ("comfortable", "Comfortable"),
+                ("wide", "Wide"),
+                ("full", "Full"),
+            ];
+            if let Some(width) = controls::segmented(ui, self.settings.chat_width.as_str(), &widths)
+            {
+                self.settings.chat_width = width.to_owned();
+            }
+        });
         // Orca's Sidebar: the cards in detail or compact, and the left sidebar's tint.
         section(ui, "Sidebar");
         ui.horizontal(|ui| {
