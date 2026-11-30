@@ -3018,7 +3018,7 @@ impl Desktop {
     }
 
     /// Whether a terminal pane of the tab in front has the keyboard.
-    fn terminal_has_keyboard(&self) -> bool {
+    pub(crate) fn terminal_has_keyboard(&self) -> bool {
         self.workspace
             .as_ref()
             .and_then(|w| self.benches.get(w))

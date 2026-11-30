@@ -333,6 +333,7 @@ impl Desktop {
         let (Some(workspace), Some(explorer)) = (&self.workspace, &mut self.explorer) else {
             return Ok(());
         };
+        let mut undo = None;
         let result = match &prompt {
             Prompt::Create {
                 directory,
@@ -355,6 +356,7 @@ impl Desktop {
                     _ => unreachable!("matched above"),
                 };
                 moved.map(|to| {
+                    undo = Some((to.clone(), path.clone()));
                     // The tabs of the documents that moved keep their places.
                     let tabs = self.benches.get_mut(workspace).into_iter();
                     for tab in tabs.flat_map(|t| &mut t.list) {
@@ -370,13 +372,169 @@ impl Desktop {
                 .removable(path)
                 .and_then(|()| trash::delete(workspace.join(path)).map_err(io::Error::other))
                 .and_then(|()| explorer.removed(path)),
+            // Each in turn; the first that cannot go stops the rest.
+            Prompt::TrashMany(paths) => paths.iter().try_for_each(|path| {
+                explorer
+                    .removable(path)
+                    .and_then(|()| trash::delete(workspace.join(path)).map_err(io::Error::other))
+                    .and_then(|()| explorer.removed(path))
+            }),
             _ => Ok(()),
         };
+        if let Some((to, from)) = undo {
+            // The selection follows what moved.
+            for picked in self
+                .tree_selection
+                .iter_mut()
+                .chain(self.tree_anchor.as_mut())
+            {
+                if let Some(now) = crate::explorer::moved(picked, &from, &to) {
+                    *picked = now;
+                }
+            }
+            self.tree_undo = Some((to, from));
+        }
+        if matches!(prompt, Prompt::TrashMany(_)) && result.is_ok() {
+            self.tree_selection.clear();
+        }
         if result.is_err() {
             self.prompt = Some(prompt);
         }
         self.review.invalidate();
         result
+    }
+
+    /// Orca's selection by click: alone, Command adding or taking one away, Shift taking the
+    /// rows from the last one picked.
+    fn select_row(
+        &mut self,
+        order: &[(PathBuf, bool, bool)],
+        path: PathBuf,
+        held: egui::Modifiers,
+    ) {
+        self.tree_keys = true;
+        let at = |p: &Path| order.iter().position(|(o, ..)| o == p);
+        if held.command {
+            match self.tree_selection.iter().position(|p| *p == path) {
+                Some(found) => drop(self.tree_selection.remove(found)),
+                None => self.tree_selection.push(path.clone()),
+            }
+            self.tree_anchor = Some(path);
+        } else if held.shift
+            && let Some(from) = self.tree_anchor.as_deref().and_then(at)
+            && let Some(to) = at(&path)
+        {
+            let (a, b) = (from.min(to), from.max(to));
+            self.tree_selection = order[a..=b].iter().map(|(p, ..)| p.clone()).collect();
+        } else {
+            self.tree_selection = vec![path.clone()];
+            self.tree_anchor = Some(path);
+        }
+    }
+
+    /// Orca's keys in the tree once a row was clicked, while nothing else has the keyboard:
+    /// arrows move and, with Shift, extend; Right and Left open and close a folder; Enter
+    /// renames; Space opens; Delete moves the selection to the trash; Command-Z undoes the
+    /// last rename or move; Escape lets go of the selection.
+    fn tree_keys(&mut self, ui: &mut Ui, order: &[(PathBuf, bool, bool)]) {
+        let busy = ui.memory(|m| m.focused().is_some())
+            || self.renaming_entry.is_some()
+            || self.prompt.is_some()
+            || self.terminal_has_keyboard();
+        if !self.tree_keys || busy || order.is_empty() {
+            return;
+        }
+        use egui::{Key, Modifiers};
+        let pressed = |ui: &mut Ui, m: Modifiers, k: Key| ui.input_mut(|i| i.consume_key(m, k));
+        let cursor = self.tree_anchor.clone();
+        let at = cursor
+            .as_deref()
+            .and_then(|c| order.iter().position(|(p, ..)| p == c));
+        let shift = ui.input(|i| i.modifiers.shift);
+        let step = if pressed(ui, Modifiers::NONE, Key::ArrowDown)
+            || pressed(ui, Modifiers::SHIFT, Key::ArrowDown)
+        {
+            Some(1)
+        } else if pressed(ui, Modifiers::NONE, Key::ArrowUp)
+            || pressed(ui, Modifiers::SHIFT, Key::ArrowUp)
+        {
+            Some(-1)
+        } else {
+            None
+        };
+        if let Some(step) = step {
+            let next = at.map_or(0, |at| {
+                (at as isize + step).clamp(0, order.len() as isize - 1) as usize
+            });
+            let path = order[next].0.clone();
+            if shift {
+                if !self.tree_selection.contains(&path) {
+                    self.tree_selection.push(path.clone());
+                }
+            } else {
+                self.tree_selection = vec![path.clone()];
+            }
+            self.tree_anchor = Some(path.clone());
+            self.tree_scroll = Some(path);
+            return;
+        }
+        // Undo and Escape need no row under the cursor.
+        if pressed(ui, Modifiers::COMMAND, Key::Z) {
+            if let Some((now, was)) = self.tree_undo.take() {
+                let undone = if now.parent() == was.parent() {
+                    let name = was
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    self.change_entry(Prompt::Rename { path: now, name })
+                } else {
+                    let folder = was.parent().unwrap_or(Path::new("")).display().to_string();
+                    self.change_entry(Prompt::Move { path: now, folder })
+                };
+                // The undo is not itself undone by the next Command-Z.
+                self.tree_undo = None;
+                if let Err(e) = undone {
+                    self.error = Some(e.to_string());
+                }
+            }
+            return;
+        }
+        if pressed(ui, Modifiers::NONE, Key::Escape) {
+            self.tree_selection.clear();
+            self.tree_keys = false;
+            return;
+        }
+        let Some((path, is_dir, expanded)) = at.map(|at| order[at].clone()) else {
+            return;
+        };
+        if pressed(ui, Modifiers::NONE, Key::ArrowRight) && is_dir && !expanded
+            || pressed(ui, Modifiers::NONE, Key::ArrowLeft) && is_dir && expanded
+        {
+            if let Some(explorer) = &mut self.explorer {
+                let _ = explorer.toggle(path);
+            }
+        } else if pressed(ui, Modifiers::NONE, Key::Enter) {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            self.renaming_entry = Some((path, name));
+        } else if pressed(ui, Modifiers::NONE, Key::Space) {
+            self.next = Some(if is_dir {
+                Navigation::Directory(path)
+            } else {
+                Navigation::File(path)
+            });
+        } else if pressed(ui, Modifiers::NONE, Key::Delete)
+            || pressed(ui, Modifiers::COMMAND, Key::Backspace)
+        {
+            let picked = self.tree_selection.clone();
+            self.prompt = Some(if picked.len() > 1 {
+                Prompt::TrashMany(picked)
+            } else {
+                Prompt::Trash(path)
+            });
+        }
     }
 
     /// Keeps the tab order or the hidden tabs as the menu or a drag asked.
@@ -577,6 +735,11 @@ impl Desktop {
             hover: p.hover(p.sidebar),
             current: p.sidebar_accent,
         };
+        // Orca's selection: the rows picked, in the order the tree lists them.
+        let selection = &self.tree_selection;
+        let scroll_to = self.tree_scroll.take();
+        let mut order: Vec<(PathBuf, bool, bool)> = vec![];
+        let mut clicked = None::<(PathBuf, egui::Modifiers)>;
         egui::ScrollArea::vertical()
             .id_salt("entries")
             .auto_shrink([false, false])
@@ -592,15 +755,19 @@ impl Desktop {
                         for row in &rows {
                             let entry = row.entry;
                             let name = entry.name.to_string_lossy();
+                            order.push((row.path.clone(), entry.is_dir, row.expanded));
+                            let picked = selection.contains(&row.path);
                             let (rect, response) = controls::row(
                                 ui,
                                 24.0,
-                                current == Some(row.path.as_path()),
+                                current == Some(row.path.as_path()) || picked,
                                 entry.can_open,
                                 fill,
                                 &name,
                             );
-                            if arrived == Some(row.path.as_path()) {
+                            if arrived == Some(row.path.as_path())
+                                || scroll_to.as_deref() == Some(row.path.as_path())
+                            {
                                 response.scroll_to_me(Some(Align::Center));
                             }
                             let middle = rect.center().y;
@@ -794,15 +961,25 @@ impl Desktop {
                                     ui.close();
                                 }
                                 if ui.button("Delete").clicked() {
-                                    request = Some(Prompt::Trash(row.path.clone()));
+                                    // The selection, when the row is in it.
+                                    request = Some(if picked && selection.len() > 1 {
+                                        Prompt::TrashMany(selection.clone())
+                                    } else {
+                                        Prompt::Trash(row.path.clone())
+                                    });
                                     ui.close();
                                 }
                             });
                             if response.clicked() {
-                                if entry.is_dir {
-                                    directory = Some(row.path.clone());
-                                } else {
-                                    file = Some(row.path.clone());
+                                let held = ui.input(|i| i.modifiers);
+                                clicked = Some((row.path.clone(), held));
+                                // Command and Shift only select.
+                                if !(held.command || held.shift) {
+                                    if entry.is_dir {
+                                        directory = Some(row.path.clone());
+                                    } else {
+                                        file = Some(row.path.clone());
+                                    }
                                 }
                             }
                         }
@@ -856,6 +1033,10 @@ impl Desktop {
                         });
                     });
             });
+        if let Some((path, held)) = clicked {
+            self.select_row(&order, path, held);
+        }
+        self.tree_keys(ui, &order);
         if let Some(done) = renamed
             && let Some((path, name)) = self.renaming_entry.take()
             && done

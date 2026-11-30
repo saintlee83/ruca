@@ -677,6 +677,13 @@ struct Desktop {
     settings_project: Option<sidebar::ProjectPage>,
     /// The single setting a settings search result landed on, by name, and when it was lit.
     settings_target: Option<(String, Option<f64>)>,
+    /// Orca's tree selection: the rows picked, the last one picked or moved to, a row to
+    /// scroll to, whether the tree takes its keys, and the last rename or move, to undo.
+    tree_selection: Vec<PathBuf>,
+    tree_anchor: Option<PathBuf>,
+    tree_scroll: Option<PathBuf>,
+    tree_keys: bool,
+    tree_undo: Option<(PathBuf, PathBuf)>,
     /// The Explorer row whose name is being edited in place, and what is typed.
     renaming_entry: Option<(PathBuf, String)>,
     /// Orca's Names filter of the Explorer.
@@ -852,6 +859,11 @@ impl Desktop {
             agent_launch: None,
             explorer_filter: String::new(),
             renaming_entry: None,
+            tree_selection: vec![],
+            tree_anchor: None,
+            tree_scroll: None,
+            tree_keys: false,
+            tree_undo: None,
             deleting_group: None,
             nested: None,
             preset_edit: None,
@@ -5940,6 +5952,95 @@ mod tests {
         app.settings.hidden_projects = vec!["/src/app".into()];
         assert!(app.in_hidden_project(inside));
         assert!(!app.in_hidden_project(Path::new("/src/other")));
+        Ok(())
+    }
+
+    #[test]
+    fn tree_rows_are_picked_moved_through_with_keys_and_a_rename_undone() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let folder = root.path().join("project");
+        let mut harness = window(root.path())?;
+        for name in ["alpha", "beta"] {
+            std::fs::write(folder.join(name), name)?;
+        }
+        if let Some(explorer) = &mut harness.state_mut().explorer {
+            explorer.refresh()?;
+        }
+        harness.run_steps(2);
+        // The tree's row, not a tab of the same name.
+        let row = |harness: &egui_kittest::Harness<'_, Desktop>, name: &str| {
+            harness
+                .get_all_by_label(name)
+                .find(|node| node.rect().left() > 900.0)
+                .unwrap()
+                .rect()
+        };
+        let click = |harness: &mut egui_kittest::Harness<'_, Desktop>,
+                     name: &str,
+                     held: egui::Modifiers| {
+            let at = row(harness, name).center();
+            for pressed in [true, false] {
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerMoved(at));
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: held,
+                });
+                harness.input_mut().modifiers = held;
+                harness.run_steps(1);
+            }
+            harness.input_mut().modifiers = egui::Modifiers::NONE;
+            harness.run_steps(1);
+        };
+        let picked = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness
+                .state()
+                .tree_selection
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+        };
+        click(&mut harness, "alpha", egui::Modifiers::NONE);
+        click(&mut harness, "notes", egui::Modifiers::SHIFT);
+        assert_eq!(picked(&harness), ["alpha", "beta", "notes"]);
+        click(&mut harness, "beta", egui::Modifiers::COMMAND);
+        assert_eq!(picked(&harness), ["alpha", "notes"]);
+        // Delete asks about every row picked; it is not confirmed here.
+        harness.state_mut().tree_keys = true;
+        harness.key_press(egui::Key::Delete);
+        harness.run_steps(2);
+        assert!(
+            matches!(&harness.state().prompt, Some(sidebar::Prompt::TrashMany(p)) if p.len() == 2)
+        );
+        harness.state_mut().prompt = None;
+        // The arrows move the pick, Escape lets it go.
+        harness.state_mut().tree_selection = vec!["alpha".into()];
+        harness.state_mut().tree_anchor = Some("alpha".into());
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run_steps(2);
+        assert_eq!(picked(&harness), ["beta"]);
+        // Enter renames in the row, and Command-Z puts the name back.
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(2);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(1);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("gamma".into()));
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert!(folder.join("gamma").is_file());
+        harness.state_mut().tree_keys = true;
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        harness.run_steps(3);
+        assert!(folder.join("beta").is_file());
+        assert!(!folder.join("gamma").exists());
         Ok(())
     }
 

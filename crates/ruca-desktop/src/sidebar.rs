@@ -115,6 +115,8 @@ pub(crate) enum Prompt {
     },
     /// An entry of the open workspace to move to the system trash.
     Trash(PathBuf),
+    /// Orca's batch delete: the selected entries, to the system trash together.
+    TrashMany(Vec<PathBuf>),
 }
 
 /// What a card's or a project's menu asked for, carried out after the list is drawn.
@@ -3808,6 +3810,17 @@ impl Desktop {
                         }
                         confirmed |= ui.input(|i| i.key_pressed(egui::Key::Enter));
                         (Some("Move"), false)
+                    }
+                    Prompt::TrashMany(paths) => {
+                        ui.heading(format!("Move {} items to trash?", paths.len()));
+                        for path in paths.iter().take(6) {
+                            ui.monospace(path.display().to_string());
+                        }
+                        if paths.len() > 6 {
+                            quiet(ui, format!("and {} more", paths.len() - 6));
+                        }
+                        quiet(ui, "They can be put back from the system trash.".into());
+                        (Some("Move to trash"), true)
                     }
                     Prompt::Trash(path) => {
                         ui.heading("Move to trash?");
