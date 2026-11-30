@@ -27,91 +27,93 @@ Orca(`ref/orca`)의 렌더러 컴포넌트 폴더 전부를 13개 영역으로 �
 
 ## 단계
 
+표시: ✓ 끝남 · ◐ 일부(괄호 안이 빠진 것) · 표시 없음은 아직.
+
 ### 1. App shell building blocks
 
 Visible everywhere and UI-only; later phases reuse toasts, confirm dialogs, keycaps and icons — 작업 12개 (S 8 · M 4 · L 0)
 
-- [M] Add a bottom-right toast stack with actions and route copy and save feedback through it — `workbench.rs error_bar, main.rs save_state, new toast.rs`
-- [S] Give terminal errors a toast with Retry, Close Pane and Copy error details — `terminal.rs, workbench.rs`
-- [M] Share one confirm dialog with Don't ask again and saved skips; confirm automation delete — `controls.rs, sidebar.rs prompt_dialog, automations.rs, state.rs, settings.rs`
-- [M] Catch a panicking region and show 'This part hit an error' with Retry — `main.rs, workbench.rs`
-- [S] Show shortcut keycaps in tooltips and menu items — `shortcuts.rs shortcut_text, sidebar.rs, workbench.rs, right_sidebar.rs`
-- [S] Draw file-type icons by name and extension in tabs, explorer, search and diff lists — `icons.rs, lucide.rs, right_sidebar.rs, search.rs, review.rs`
-- [S] Add filled GitHub, GitLab, Linear, Jira, Slack, Google and Linux marks — `icons.rs`
-- [S] Show a cursor-following full-path tooltip on truncated paths — `controls.rs palette rows`
-- [S] Add titlebar Go back / Go forward buttons with a 50-entry history and an app-name menu — `sidebar.rs sidebar_header, step_history`
-- [S] Word Expand Pane / Collapse Pane and add a titlebar Collapse pane button — `split.rs, workbench.rs`
-- [M] Share a page header with Close · Esc for Tasks and Automations — `workbench.rs, issues.rs, automations.rs`
-- [S] Word the empty main area as Orca's and warn when git or gh is missing — `workbench.rs contents, settings.rs diagnose`
+- ✓ [M] Add a bottom-right toast stack with actions and route copy and save feedback through it — `workbench.rs error_bar, main.rs save_state, new toast.rs`
+- ◐ [S] Give terminal errors a toast with Retry, Close Pane and Copy error details — `terminal.rs, workbench.rs` — (Retry, Close Pane 없음: Copy·Dismiss만)
+- ✓ [M] Share one confirm dialog with Don't ask again and saved skips; confirm automation delete — `controls.rs, sidebar.rs prompt_dialog, automations.rs, state.rs, settings.rs`
+- ✓ [M] Catch a panicking region and show 'This part hit an error' with Retry — `main.rs, workbench.rs`
+- ✓ [S] Show shortcut keycaps in tooltips and menu items — `shortcuts.rs shortcut_text, sidebar.rs, workbench.rs, right_sidebar.rs`
+- ✓ [S] Draw file-type icons by name and extension in tabs, explorer, search and diff lists — `icons.rs, lucide.rs, right_sidebar.rs, search.rs, review.rs`
+- ◐ [S] Add filled GitHub, GitLab, Linear, Jira, Slack, Google and Linux marks — `icons.rs` — (GitLab 마크 없음)
+- ✓ [S] Show a cursor-following full-path tooltip on truncated paths — `controls.rs palette rows`
+- ✓ [S] Add titlebar Go back / Go forward buttons with a 50-entry history and an app-name menu — `sidebar.rs sidebar_header, step_history`
+- ◐ [S] Word Expand Pane / Collapse Pane and add a titlebar Collapse pane button — `split.rs, workbench.rs` — (제목줄 Collapse pane 버튼 없음)
+- ✓ [M] Share a page header with Close · Esc for Tasks and Automations — `workbench.rs, issues.rs, automations.rs`
+- ◐ [S] Word the empty main area as Orca's and warn when git or gh is missing — `workbench.rs contents, settings.rs diagnose` — (gh 없음 경고 없음)
 
 ### 2. Sidebar list chrome and project rows
 
 The default view of the app; backend already exists for every item — 작업 13개 (S 11 · M 2 · L 0)
 
 - [S] Word the Search row, add provider icons and Hide from sidebar to the Tasks and Automations rows — `sidebar.rs sidebar_nav, state.rs, settings.rs`
-- [S] Title the list Workspaces when ungrouped, toggle Expand/Collapse all, show Cmd+N on New workspace — `sidebar.rs sidebar_body`
-- [S] Rename the crosshair Reveal current with a flash and disabled reasons, add Jump to top — `sidebar.rs sidebar_toolbar`
-- [S] Add No workspaces found with Clear Filters, Loading workspaces and a cancellable Creating workspace row — `sidebar.rs project_list`
-- [S] Show the Drop folder to add project overlay and Orca's drop messages — `sidebar.rs sidebar_body`
-- [S] Bind Cmd+1-9, arrows, Home/End, Cmd+Shift+0 and delete-selected in the list — `shortcuts.rs, sidebar.rs step_workspace`
-- [S] Show hover chevron, Project actions and Create workspace buttons on project headers — `sidebar.rs project_list`
-- [S] Word and flatten the project actions menu as Orca's — `sidebar.rs context_menu`
-- [S] Word the Remove Project dialog and count its workspaces and terminals — `sidebar.rs Prompt::RemoveProject`
-- [M] Drag project headers to reorder them or move them into groups, with a Project order option — `sidebar.rs`
-- [M] Replace the filter field with a Show > Projects checklist — `sidebar.rs options popover`
+- ◐ [S] Title the list Workspaces when ungrouped, toggle Expand/Collapse all, show Cmd+N on New workspace — `sidebar.rs sidebar_body` — (Expand/Collapse 토글, Cmd+N 툴팁만)
+- ◐ [S] Rename the crosshair Reveal current with a flash and disabled reasons, add Jump to top — `sidebar.rs sidebar_toolbar` — (Reveal current와 이유만: flash, Jump to top 없음)
+- ◐ [S] Add No workspaces found with Clear Filters, Loading workspaces and a cancellable Creating workspace row — `sidebar.rs project_list` — (No workspaces found만: Loading, Creating 취소 없음)
+- ✓ [S] Show the Drop folder to add project overlay and Orca's drop messages — `sidebar.rs sidebar_body`
+- ◐ [S] Bind Cmd+1-9, arrows, Home/End, Cmd+Shift+0 and delete-selected in the list — `shortcuts.rs, sidebar.rs step_workspace` — (Cmd+1–9만)
+- ✓ [S] Show hover chevron, Project actions and Create workspace buttons on project headers — `sidebar.rs project_list`
+- ✓ [S] Word and flatten the project actions menu as Orca's — `sidebar.rs context_menu`
+- ✓ [S] Word the Remove Project dialog and count its workspaces and terminals — `sidebar.rs Prompt::RemoveProject`
+- ◐ [M] Drag project headers to reorder them or move them into groups, with a Project order option — `sidebar.rs` — (순서 끌기만: 그룹으로 옮기기, Project order 옵션 없음)
+- ✓ [M] Replace the filter field with a Show > Projects checklist — `sidebar.rs options popover`
 - [S] Mark a project whose worktree scan failed, with Retry scan and Copy diagnostics — `sidebar.rs load_listings`
-- [S] Add Docs, Changelog, Discord, X and Restart to the Help menu — `sidebar.rs sidebar_toolbar`
+- ✓ [S] Add Docs, Changelog, Discord, X and Restart to the Help menu — `sidebar.rs sidebar_toolbar` — (Discord, X는 Ruca에 없어 뺌)
 
 ### 3. Workspace cards
 
 Cards are the main list content; all items reuse existing metadata, lineage and references — 작업 14개 (S 5 · M 9 · L 0)
 
 - [M] Dim read cards and add the summary text and project chip — `sidebar.rs worktree_card, Card::of`
-- [S] Show muted, detached and primary badges on cards — `sidebar.rs worktree_card`
-- [M] List chat agents on cards with status, unread, overflow line and a row menu — `sidebar.rs AgentLine`
-- [M] Turn the card hover into Orca's sectioned hover card — `sidebar.rs card.on_hover_ui`
-- [M] Show linked issues, PR checks, notes and live ports on cards — `sidebar.rs worktree_card`
-- [S] Add Show/Hide child workspaces and child agent summaries — `sidebar.rs nest`
-- [M] Show in-card notices (Delete failed with Retry, branch conflict) instead of the global error — `sidebar.rs`
-- [M] Word and complete the card context menu as Orca's — `sidebar.rs card.context_menu`
-- [M] Rename in place on the card title and match the details dialog (Display Name, Notes, Enter saves) — `sidebar.rs open_details, workbench.rs`
-- [S] Use a searchable parent picker with eligibility rules in the card menu and create dialog — `sidebar.rs, main.rs Form::Worktree`
-- [M] Drop cards onto cards, status headers or Pinned; switch to Manual with a Back toast — `sidebar.rs landing`
-- [S] Add an emoji picker and ':' shortcodes to name fields — `controls.rs, sidebar.rs, main.rs`
-- [S] Show a trash Delete workspace button on Alt-hover that opens the delete dialog — `sidebar.rs worktree_card`
-- [M] Use an Open in submenu with icons everywhere and let settings choose and add apps — `sidebar.rs open_in_menu, location_menu, settings.rs`
+- ✓ [S] Show muted, detached and primary badges on cards — `sidebar.rs worktree_card`
+- ◐ [M] List chat agents on cards with status, unread, overflow line and a row menu — `sidebar.rs AgentLine` — (요약과 접기만: 읽지 않음, 줄 메뉴 없음)
+- ✓ [M] Turn the card hover into Orca's sectioned hover card — `sidebar.rs card.on_hover_ui`
+- ◐ [M] Show linked issues, PR checks, notes and live ports on cards — `sidebar.rs worktree_card` — (노트, 열린 포트만: 이슈, PR 체크는 데이터 없음)
+- ◐ [S] Add Show/Hide child workspaces and child agent summaries — `sidebar.rs nest` — (Show/Hide만: 자식 에이전트 요약 없음)
+- ◐ [M] Show in-card notices (Delete failed with Retry, branch conflict) instead of the global error — `sidebar.rs` — (Delete failed만: 브랜치 충돌 없음)
+- ✓ [M] Word and complete the card context menu as Orca's — `sidebar.rs card.context_menu`
+- ✓ [M] Rename in place on the card title and match the details dialog (Display Name, Notes, Enter saves) — `sidebar.rs open_details, workbench.rs`
+- ✓ [S] Use a searchable parent picker with eligibility rules in the card menu and create dialog — `sidebar.rs, main.rs Form::Worktree`
+- ◐ [M] Drop cards onto cards, status headers or Pinned; switch to Manual with a Back toast — `sidebar.rs landing` — (카드 위 놓기, Manual·Back만: 상태·Pinned 구역 없음)
+- ✓ [S] Add an emoji picker and ':' shortcodes to name fields — `controls.rs, sidebar.rs, main.rs`
+- ✓ [S] Show a trash Delete workspace button on Alt-hover that opens the delete dialog — `sidebar.rs worktree_card`
+- ✓ [M] Use an Open in submenu with icons everywhere and let settings choose and add apps — `sidebar.rs open_in_menu, location_menu, settings.rs`
 
 ### 4. Jump palette, quick open and workspace board
 
 Default-visible navigation surfaces that only read data the desktop already holds — 작업 9개 (S 1 · M 8 · L 0)
 
-- [M] Rank palette matches, show Recent Workspaces, status and See more rows — `sidebar.rs jump_palette, controls.rs palette`
-- [M] Add Current Tab, Open Tabs and Recent Chats & Terminals sections — `sidebar.rs jump_palette`
-- [M] Add the Actions & Settings section — `sidebar.rs, shortcuts.rs, settings.rs`
-- [S] Add Create worktree "query" and Go to project rows — `sidebar.rs jump_palette`
-- [M] Complete Go to file: recents first, more-matches note, key hints, absolute paths — `search.rs QuickOpen`
-- [M] Show a Switch Tab overlay on Ctrl+Tab with a Tab order setting — `tabs.rs recent, shortcuts.rs, settings.rs`
-- [M] Open the workspace board as a sidebar drawer with status lanes and counts — `board.rs, sidebar.rs`
-- [M] Add board search, New workspace in status, pin drop and box selection — `board.rs`
-- [M] Let board statuses be renamed, reordered, colored and added — `board.rs, state.rs`
+- ✓ [M] Rank palette matches, show Recent Workspaces, status and See more rows — `sidebar.rs jump_palette, controls.rs palette`
+- ◐ [M] Add Current Tab, Open Tabs and Recent Chats & Terminals sections — `sidebar.rs jump_palette` — (Current Tab, Open Tabs만: Recent Chats & Terminals 없음)
+- ✓ [M] Add the Actions & Settings section — `sidebar.rs, shortcuts.rs, settings.rs`
+- ✓ [S] Add Create worktree "query" and Go to project rows — `sidebar.rs jump_palette`
+- ✓ [M] Complete Go to file: recents first, more-matches note, key hints, absolute paths — `search.rs QuickOpen`
+- ✓ [M] Show a Switch Tab overlay on Ctrl+Tab with a Tab order setting — `tabs.rs recent, shortcuts.rs, settings.rs`
+- ✓ [M] Open the workspace board as a sidebar drawer with status lanes and counts — `board.rs, sidebar.rs`
+- ✓ [M] Add board search, New workspace in status, pin drop and box selection — `board.rs`
+- ✓ [M] Let board statuses be renamed, reordered, colored and added — `board.rs, state.rs`
 
 ### 5. Tab strip and the + menu
 
 Daily-use workbench chrome, UI-only on top of tabs.rs — 작업 13개 (S 8 · M 4 · L 1)
 
-- [S] Show scroll chevrons and a thumb on an overflowing strip, scroll while dragging — `workbench.rs tab_strip`
-- [S] Show a tab hover card with program and icon — `workbench.rs tab_buttons`
-- [S] Rename a tab inline on double-click and keep its title — `workbench.rs, state.rs`
-- [S] Add Tab Color swatches — `workbench.rs, state.rs SavedTabs`
-- [S] Persist pins, spare pinned tabs from closes and ask Close pinned tab? — `tabs.rs, workbench.rs, state.rs`
-- [S] Match the tab menu: Split terminal, Move Tab to Split, Copy Tab ID, icons and keys — `workbench.rs tab_buttons`
-- [M] Rebuild the + menu: icon row, agent rows with marks, chat and terminal rows, Agent settings — `workbench.rs new_tab_menu, main.rs offered`
-- [M] Add the + menu Customize panel (order, hidden, reset) — `workbench.rs, state.rs`
-- [L] Add the + menu search (tabs, files, URLs, agents) — `workbench.rs, search.rs, browser.rs`
-- [M] Add New Markdown and Open Markdown with an untitled save-as flow — `tabs.rs, workbench.rs, navigation.rs`
-- [S] Give file tabs Orca's editor menu and Unsaved Changes prompt — `workbench.rs, navigation.rs`
-- [S] Italicize preview tabs, keep on double-click, strike through deleted files — `workbench.rs tab_button`
-- [M] Bind the missing tab and terminal shortcuts — `shortcuts.rs, workbench.rs`
+- ✓ [S] Show scroll chevrons and a thumb on an overflowing strip, scroll while dragging — `workbench.rs tab_strip`
+- ✓ [S] Show a tab hover card with program and icon — `workbench.rs tab_buttons`
+- ◐ [S] Rename a tab inline on double-click and keep its title — `workbench.rs, state.rs` — (더블클릭은 기존 이름 짓기 막대로)
+- ✓ [S] Add Tab Color swatches — `workbench.rs, state.rs SavedTabs`
+- ✓ [S] Persist pins, spare pinned tabs from closes and ask Close pinned tab? — `tabs.rs, workbench.rs, state.rs`
+- ◐ [S] Match the tab menu: Split terminal, Move Tab to Split, Copy Tab ID, icons and keys — `workbench.rs tab_buttons` — (Move Tab to Split, 메뉴 아이콘 없음)
+- ✓ [M] Rebuild the + menu: icon row, agent rows with marks, chat and terminal rows, Agent settings — `workbench.rs new_tab_menu, main.rs offered`
+- ✓ [M] Add the + menu Customize panel (order, hidden, reset) — `workbench.rs, state.rs`
+- ✓ [L] Add the + menu search (tabs, files, URLs, agents) — `workbench.rs, search.rs, browser.rs`
+- ✓ [M] Add New Markdown and Open Markdown with an untitled save-as flow — `tabs.rs, workbench.rs, navigation.rs` — (이름을 먼저 정함: 문서는 파일에 삶)
+- ✓ [S] Give file tabs Orca's editor menu and Unsaved Changes prompt — `workbench.rs, navigation.rs`
+- ✓ [S] Italicize preview tabs, keep on double-click, strike through deleted files — `workbench.rs tab_button`
+- ✓ [M] Bind the missing tab and terminal shortcuts — `shortcuts.rs, workbench.rs` — (기본 키가 있는 것만)
 
 ### 6. Split groups, panes and quick commands
 
