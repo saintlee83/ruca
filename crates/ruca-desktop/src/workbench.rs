@@ -187,6 +187,24 @@ fn strip_overflow(ui: &mut Ui, strip: egui::scroll_area::ScrollAreaOutput<()>) {
     }
 }
 
+/// The command a custom shell starts with: the program, found as a path or on the PATH,
+/// then its arguments split at spaces; or Orca's Shell not found.
+fn shell_argv(shell: &str, arguments: &str) -> Result<Vec<OsString>, String> {
+    let path = Path::new(shell);
+    let found = if path.is_absolute() {
+        path.is_file().then(|| path.to_owned())
+    } else {
+        let search = ruca_workspace::diagnostics::search_path().unwrap_or_default();
+        ruca_workspace::diagnostics::locate(shell, &search)
+    };
+    let Some(program) = found else {
+        return Err(format!("Shell not found: {shell}"));
+    };
+    let mut argv = vec![program.into_os_string()];
+    argv.extend(arguments.split_whitespace().map(OsString::from));
+    Ok(argv)
+}
+
 /// Orca's warning on the empty main area that a tool it needs is missing; says whether it
 /// was dismissed.
 fn missing_tool(ui: &mut Ui, title: &str, body: &str, install: &str, url: &str) -> bool {
@@ -2692,6 +2710,19 @@ impl Desktop {
         if self.session_start.is_some() {
             return;
         }
+        // A shell asked for without a program is the one the settings choose, if any.
+        let shell = self.settings.terminal_shell.trim();
+        let argv = if argv.is_empty() && !shell.is_empty() {
+            match shell_argv(shell, &self.settings.shell_arguments) {
+                Ok(argv) => argv,
+                Err(e) => {
+                    self.error = Some(e);
+                    return;
+                }
+            }
+        } else {
+            argv
+        };
         let sessions = self.sessions.clone();
         // A split starts where the pane it splits last said it is, as Orca's does.
         let reported = beside.and_then(|(pane, _)| {
@@ -3204,5 +3235,21 @@ impl Desktop {
         if modal.should_close() || self.session_start.is_some() {
             self.history_open = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_custom_shell_is_found_with_its_arguments_or_said_to_be_missing() {
+        let argv = shell_argv("/bin/sh", " -l  -i ").unwrap();
+        assert_eq!(argv, ["/bin/sh", "-l", "-i"].map(OsString::from));
+        assert_eq!(
+            shell_argv("/no/such/shell", ""),
+            Err("Shell not found: /no/such/shell".to_owned())
+        );
     }
 }

@@ -133,7 +133,7 @@ impl Pane {
             Self::Terminal => {
                 "font size cursor shape bar block underline copy on select scrollback rows buffer \
                  window padding panes inactive opacity dim divider thickness link routing url \
-                 click browser middle"
+                 click browser middle shell default custom arguments"
             }
             Self::QuickCommands => "command run quick prompt agent scope enter",
             Self::Appearance => {
@@ -492,6 +492,34 @@ impl Desktop {
                             .step_by(1.0),
                     );
                 });
+                // Orca's Terminal shell: the default one, or a program of the user's.
+                section(ui, "Terminal shell");
+                let mut custom = !self.settings.terminal_shell.is_empty();
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(!custom, "Default shell").clicked() {
+                        self.settings.terminal_shell.clear();
+                        custom = false;
+                    }
+                    if ui.selectable_label(custom, "Custom shell").clicked() && !custom {
+                        self.settings.terminal_shell = "/bin/zsh".to_owned();
+                        custom = true;
+                    }
+                });
+                if custom {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.terminal_shell)
+                            .hint_text("/bin/zsh")
+                            .desired_width(320.0),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Shell arguments").size(14.0));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.shell_arguments)
+                                .hint_text("-l")
+                                .desired_width(200.0),
+                        );
+                    });
+                }
                 // Orca's Window and Terminal panes.
                 section(ui, "Window");
                 for (label, value) in [

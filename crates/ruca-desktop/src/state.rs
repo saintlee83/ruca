@@ -124,6 +124,9 @@ pub struct Settings {
     /// Orca's Terminal URL clicks: `actions`, `open` or `terminal`.
     pub plain_click: String,
     pub middle_click: String,
+    /// Orca's Terminal shell: a program in place of the default shell, and its arguments.
+    pub terminal_shell: String,
+    pub shell_arguments: String,
 }
 
 /// Orca's quick command: what it is called, the text it types, whether that is a prompt for
@@ -273,6 +276,8 @@ impl Default for Settings {
             links_in_ruca: None,
             plain_click: "actions".to_owned(),
             middle_click: "open".to_owned(),
+            terminal_shell: String::new(),
+            shell_arguments: String::new(),
         }
     }
 }
