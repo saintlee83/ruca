@@ -92,6 +92,8 @@ pub struct Settings {
     pub rail_automations: bool,
     /// Confirmations the user asked not to see again, by name.
     pub skipped_confirmations: Vec<String>,
+    /// The app's name beside the window buttons; Orca's Hide App Name turns it off.
+    pub show_app_name: bool,
 }
 
 impl Default for Settings {
@@ -124,6 +126,7 @@ impl Default for Settings {
             rail_tasks: true,
             rail_automations: true,
             skipped_confirmations: vec![],
+            show_app_name: true,
         }
     }
 }

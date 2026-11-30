@@ -651,6 +651,9 @@ impl Desktop {
                 if self.visited.get(self.visited_at).map(|(_, p)| p) != Some(&visit.1) {
                     self.visited.truncate(self.visited_at + 1);
                     self.visited.push(visit);
+                    // Orca keeps the last fifty.
+                    let over = self.visited.len().saturating_sub(50);
+                    self.visited.drain(..over);
                     self.visited_at = self.visited.len() - 1;
                 }
             }

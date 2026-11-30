@@ -809,24 +809,62 @@ impl Desktop {
                 0.0
             };
             ui.add_space((theme::TRAFFIC_LIGHTS - rail).max(0.0) + 14.0);
-            ui.add(
-                Label::new(
-                    RichText::new("Ruca")
-                        .size(13.0)
-                        .color(p.foreground)
-                        .strong(),
-                )
-                .selectable(false),
-            );
+            // Orca's app name, which its menu can hide.
+            if self.settings.show_app_name {
+                let name = ui.add(
+                    Label::new(
+                        RichText::new("Ruca")
+                            .size(13.0)
+                            .color(p.foreground)
+                            .strong(),
+                    )
+                    .selectable(false)
+                    .sense(Sense::click()),
+                );
+                name.context_menu(|ui| {
+                    if ui.button("Hide App Name").clicked() {
+                        self.settings.show_app_name = false;
+                    }
+                });
+            }
             ui.add_space(2.0);
-            let tip = shortcuts::tip(
-                ui.ctx(),
-                &self.settings.shortcuts,
-                "Toggle sidebar",
-                Command::ToggleSidebar,
+            let chords = &self.settings.shortcuts;
+            let tip = |label, command| shortcuts::tip(ui.ctx(), chords, label, command);
+            let (toggle_tip, back_tip, forward_tip) = (
+                tip("Toggle sidebar", Command::ToggleSidebar),
+                tip("Go back", Command::HistoryBack),
+                tip("Go forward", Command::HistoryForward),
             );
-            if controls::icon_button_tip(ui, Icon::PanelLeft, "Toggle sidebar", &tip).clicked() {
+            if controls::icon_button_tip(ui, Icon::PanelLeft, "Toggle sidebar", &toggle_tip)
+                .clicked()
+            {
                 self.sidebar_open = false;
+            }
+            // Orca's Go back and Go forward through the workspaces opened.
+            let back = self.visited_at > 0;
+            let forward = self.visited_at + 1 < self.visited.len();
+            let went_back = ui
+                .add_enabled_ui(back, |ui| {
+                    controls::small_icon_button_tip(ui, Icon::ArrowLeft, "Go back", &back_tip)
+                })
+                .inner
+                .clicked();
+            let went_forward = ui
+                .add_enabled_ui(forward, |ui| {
+                    controls::small_icon_button_tip(
+                        ui,
+                        Icon::ArrowRight,
+                        "Go forward",
+                        &forward_tip,
+                    )
+                })
+                .inner
+                .clicked();
+            if went_back {
+                self.step_history(true);
+            }
+            if went_forward {
+                self.step_history(false);
             }
         });
     }

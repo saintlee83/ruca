@@ -744,6 +744,10 @@ impl Desktop {
                 }
             }
         });
+        ui.checkbox(
+            &mut self.settings.show_app_name,
+            "Show app name in the title bar",
+        );
         ui.checkbox(&mut self.settings.app_rail, "App rail")
             .on_hover_text(
                 "Icon navigation at the window's left edge for workspaces, Tasks and Automations.",
