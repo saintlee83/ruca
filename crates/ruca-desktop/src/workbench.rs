@@ -84,7 +84,10 @@ struct TabButton<'a> {
     /// A file tab whose file is gone, struck through.
     missing: bool,
     title: &'a str,
+    /// What the hover card says under the title: the tab's state.
     tooltip: Option<String>,
+    /// The hover card's program row: a terminal's command, or a file's path.
+    program: Option<String>,
     active: bool,
     /// What the close button does, for its tooltip. The tools of a workspace have none and stay.
     close: Option<&'a str>,
@@ -249,10 +252,25 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
     if tab.reveal {
         response.scroll_to_me(None);
     }
-    let response = match &tab.tooltip {
-        Some(tooltip) => response.on_hover_text(tooltip),
-        None => response,
-    };
+    // Orca's tab hover card: the title, its state, then the program by its icon.
+    let response = response.on_hover_ui(|ui| {
+        ui.set_max_width(320.0);
+        ui.label(RichText::new(tab.title).strong());
+        if let Some(state) = &tab.tooltip {
+            ui.label(RichText::new(state).size(12.0).weak());
+        }
+        if let Some(program) = &tab.program {
+            ui.horizontal(|ui| {
+                let (mark, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                let ink = ui.visuals().weak_text_color();
+                match tab.agent {
+                    Some(agent) => icons::paint_agent(ui.painter(), mark, agent, ink),
+                    None => icons::paint(ui.painter(), mark, tab.icon, ink),
+                }
+                ui.label(RichText::new(program).size(12.0));
+            });
+        }
+    });
     let event = if closed {
         TabEvent::Close
     } else if selected {
@@ -953,7 +971,15 @@ impl Desktop {
                     preview: file.is_some() && tabs.preview.as_ref() == file,
                     missing: file.is_some_and(|path| !workspace.join(path).exists()),
                     title: &title,
-                    tooltip: file.map(|path| path.display().to_string()).or(state),
+                    tooltip: state,
+                    program: match tab {
+                        Tab::Terminal(split) => {
+                            let panes = split.leaves();
+                            let pane = panes.iter().find(|t| t.focused).or(panes.first());
+                            pane.map(|t| t.title.clone())
+                        }
+                        _ => file.map(|path| path.display().to_string()),
+                    },
                     working,
                     unseen,
                     active: i == tabs.front || tabs.beside() == Some(i),
