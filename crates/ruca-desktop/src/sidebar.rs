@@ -891,13 +891,13 @@ impl Desktop {
                 let (rect, tasks) = controls::row(ui, 30.0, tasks_open, true, fill, "Tasks");
                 let color = if tasks_open { p.foreground } else { dim };
                 self.nav_row_content(ui, rect, Icon::List, "Tasks", color);
-                icons::paint(
+                icons::paint_brand(
                     ui.painter(),
                     Rect::from_center_size(
                         pos2(rect.right() - 16.0, rect.center().y),
-                        vec2(14.0, 14.0),
+                        vec2(13.0, 13.0),
                     ),
-                    Icon::Github,
+                    "github",
                     theme::mix(p.foreground, 0.45, p.worktree_sidebar),
                 );
                 if tasks.clicked() {

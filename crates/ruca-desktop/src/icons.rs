@@ -1,6 +1,6 @@
 //! Orca's line icons: Lucide's SVGs, rasterized at the size asked for and tinted.
 
-use crate::agent_marks::SVGS;
+use crate::agent_marks::{BRANDS, SVGS};
 use crate::lucide::ICONS;
 use eframe::egui::load::{SizeHint, TexturePoll};
 use eframe::egui::{Color32, Painter, Rect, TextureOptions, pos2};
@@ -207,6 +207,14 @@ pub fn paint_agent(painter: &Painter, rect: Rect, agent: &str, color: Color32) {
     }
 }
 
+/// Paints Orca's filled mark of a service, such as `github` or `linear`, tinted `color`.
+pub fn paint_brand(painter: &Painter, rect: Rect, brand: &str, color: Color32) {
+    if let Ok(at) = BRANDS.binary_search_by(|(name, _)| name.cmp(&brand)) {
+        let uri = format!("bytes://brand/{brand}.svg");
+        image(painter, rect, uri, BRANDS[at].1.as_bytes(), color);
+    }
+}
+
 /// Paints the picture registered under `uri`, rasterized for `rect`'s size in pixels.
 fn image(
     painter: &Painter,
@@ -240,6 +248,7 @@ mod tests {
     fn every_named_icon_is_in_the_table_and_the_tables_are_sorted() {
         assert!(ICONS.windows(2).all(|pair| pair[0].0 < pair[1].0));
         assert!(SVGS.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert!(BRANDS.windows(2).all(|pair| pair[0].0 < pair[1].0));
         assert!(AGENT_PICTURES.windows(2).all(|pair| pair[0].0 < pair[1].0));
         for icon in ALL {
             assert!(
