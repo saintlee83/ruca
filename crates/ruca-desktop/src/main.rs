@@ -38,6 +38,7 @@ mod status_bar;
 mod tabs;
 mod terminal;
 mod terminal_session;
+mod terminal_themes;
 mod theme;
 mod toast;
 mod updates;
@@ -883,6 +884,28 @@ impl Desktop {
         Ok(())
     }
 
+    /// The palette terminals draw with: the dark or light theme the settings choose for the
+    /// app's look, or the app's own colors with Ghostty's, then the overrides over it.
+    pub(crate) fn terminal_palette(&self, ctx: &egui::Context) -> terminal_themes::Palette {
+        let dark = ctx.style().visuals.dark_mode;
+        let name = if dark {
+            &self.settings.terminal_dark_theme
+        } else {
+            &self.settings.terminal_light_theme
+        };
+        let rgb = |c: egui::Color32| u32::from_be_bytes([0, c.r(), c.g(), c.b()]);
+        let p = theme::palette(ctx);
+        let app = terminal_themes::Palette {
+            background: rgb(p.background),
+            foreground: rgb(p.foreground),
+            cursor: rgb(p.foreground),
+            selection: rgb(ctx.style().visuals.selection.bg_fill),
+            ansi: terminal_themes::BUILT_IN[0].ansi,
+        };
+        let chosen = terminal_themes::find(name, &self.settings.custom_terminal_themes);
+        terminal_themes::overridden(chosen.unwrap_or(app), &self.settings.terminal_overrides)
+    }
+
     /// The window state worth keeping: sidebars and the tab strip of every workspace opened.
     fn snapshot(&self, ctx: &egui::Context) -> state::Saved {
         use state::{SavedTab, SavedTabs};
@@ -1655,6 +1678,7 @@ impl Desktop {
                 option_as_alt: self.settings.option_as_alt,
                 line_height: self.settings.terminal_line_height.clamp(0.8, 2.0),
                 cursor_blink: self.settings.cursor_blink,
+                palette: Some(self.terminal_palette(ctx)),
             },
         );
         // Outermost first: the status bar spans the window, the sidebars span the height above
@@ -4211,6 +4235,21 @@ mod tests {
         harness.get_by_label("Command").click();
         harness.run_steps(2);
         harness.get_by_label("Say hi");
+        Ok(())
+    }
+
+    #[test]
+    fn terminals_draw_with_the_theme_chosen_and_its_overrides() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        // Whichever look the app has, the theme for it is Dracula.
+        app.settings.terminal_dark_theme = "Dracula".into();
+        app.settings.terminal_light_theme = "Dracula".into();
+        assert_eq!(app.terminal_palette(&ctx).background, 0x282a36);
+        app.settings.terminal_overrides = vec![("color1".into(), "#010203".into())];
+        assert_eq!(app.terminal_palette(&ctx).ansi[1], 0x010203);
         Ok(())
     }
 

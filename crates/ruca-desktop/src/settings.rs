@@ -135,7 +135,7 @@ impl Pane {
                  window padding panes inactive opacity dim divider thickness link routing url \
                  click browser middle shell default custom arguments osc 52 clipboard paste \
                  right word separators select option alt font family weight line height \
-                 blinking cursor"
+                 blinking cursor themes dark light import ghostty kitty warp color overrides"
             }
             Self::QuickCommands => "command run quick prompt agent scope enter",
             Self::Appearance => {
@@ -562,6 +562,7 @@ impl Desktop {
                         );
                     });
                 }
+                self.terminal_theme_settings(ui);
                 // Orca's Window and Terminal panes.
                 section(ui, "Window");
                 for (label, value) in [
@@ -993,6 +994,114 @@ impl Desktop {
             }
             Err(e) => self.error = Some(e.to_string()),
         }
+    }
+
+    /// Orca's Terminal themes: a palette for a dark and a light app, imports from other
+    /// terminals, and colors laid over the palette in use.
+    fn terminal_theme_settings(&mut self, ui: &mut Ui) {
+        use crate::terminal_themes::{self, BUILT_IN};
+        section(ui, "Terminal themes");
+        let custom: Vec<String> = self
+            .settings
+            .custom_terminal_themes
+            .iter()
+            .map(|t| t.name.clone())
+            .collect();
+        for (label, chosen) in [
+            ("Dark theme", &mut self.settings.terminal_dark_theme),
+            ("Light theme", &mut self.settings.terminal_light_theme),
+        ] {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(label).size(14.0));
+                let shown = if chosen.is_empty() {
+                    "App colors".to_owned()
+                } else {
+                    chosen.clone()
+                };
+                egui::ComboBox::from_id_salt(label)
+                    .selected_text(shown)
+                    .height(320.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(chosen, String::new(), "App colors");
+                        for name in BUILT_IN
+                            .iter()
+                            .map(|t| t.name)
+                            .chain(custom.iter().map(String::as_str))
+                        {
+                            ui.selectable_value(chosen, name.to_owned(), name);
+                        }
+                    });
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Import themes").size(14.0));
+            for (label, source) in [
+                ("Import from Ghostty", "ghostty"),
+                ("Import from Kitty", "kitty"),
+                ("Import from Warp", "warp"),
+            ] {
+                if ui.button(label).clicked() {
+                    match terminal_themes::import(source) {
+                        Ok(themes) => {
+                            let count = themes.len();
+                            let kept = &mut self.settings.custom_terminal_themes;
+                            for theme in themes {
+                                kept.retain(|t| t.name != theme.name);
+                                kept.push(theme);
+                            }
+                            crate::toast::info(ui.ctx(), format!("Imported {count} themes"));
+                        }
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+            }
+        });
+        egui::CollapsingHeader::new("Color overrides")
+            .id_salt("terminal-color-overrides")
+            .show(ui, |ui| {
+                let names = [
+                    "Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White",
+                ];
+                let keys: Vec<(String, String)> = [
+                    ("background", "Background".to_owned()),
+                    ("foreground", "Foreground".to_owned()),
+                    ("cursor", "Cursor".to_owned()),
+                    ("selection", "Selection".to_owned()),
+                ]
+                .into_iter()
+                .map(|(k, n)| (k.to_owned(), n))
+                .chain((0..16).map(|n| {
+                    let bright = if n >= 8 { "Bright " } else { "" };
+                    (format!("color{n}"), format!("{bright}{}", names[n % 8]))
+                }))
+                .collect();
+                let in_use = self.terminal_palette(ui.ctx());
+                let overrides = &mut self.settings.terminal_overrides;
+                for (key, name) in keys {
+                    let current = match key.as_str() {
+                        "background" => in_use.background,
+                        "foreground" => in_use.foreground,
+                        "cursor" => in_use.cursor,
+                        "selection" => in_use.selection,
+                        other => in_use.ansi[other[5..].parse::<usize>().unwrap_or(0)],
+                    };
+                    ui.horizontal(|ui| {
+                        let [_, r, g, b] = current.to_be_bytes();
+                        let mut rgb = [r, g, b];
+                        if ui.color_edit_button_srgb(&mut rgb).changed() {
+                            let hex = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                            overrides.retain(|(k, _)| *k != key);
+                            overrides.push((key.clone(), hex));
+                        }
+                        ui.label(name);
+                        if overrides.iter().any(|(k, _)| *k == key)
+                            && ui.small_button("Reset").clicked()
+                        {
+                            overrides.retain(|(k, _)| *k != key);
+                        }
+                    });
+                }
+            });
     }
 
     /// Orca's Add Quick Command and Edit Quick Command dialog.

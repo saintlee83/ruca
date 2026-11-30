@@ -364,6 +364,8 @@ pub struct TerminalPrefs {
     /// The height of a row as a share of the font's own, and whether the cursor blinks.
     pub line_height: f32,
     pub cursor_blink: bool,
+    /// The palette terminals draw with: the theme in use with its overrides, or the app's.
+    pub palette: Option<crate::terminal_themes::Palette>,
 }
 
 pub fn terminal_prefs(ctx: &egui::Context) -> TerminalPrefs {

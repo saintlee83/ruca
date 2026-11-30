@@ -140,6 +140,12 @@ pub struct Settings {
     pub terminal_font_weight: String,
     pub terminal_line_height: f32,
     pub cursor_blink: bool,
+    /// Orca's Terminal themes: the palette for a dark and a light app, empty for the app's
+    /// own colors; the themes imported; and the colors laid over whichever is in use.
+    pub terminal_dark_theme: String,
+    pub terminal_light_theme: String,
+    pub custom_terminal_themes: Vec<crate::terminal_themes::CustomTheme>,
+    pub terminal_overrides: Vec<(String, String)>,
 }
 
 /// Orca's quick command: what it is called, the text it types, whether that is a prompt for
@@ -299,6 +305,10 @@ impl Default for Settings {
             terminal_font_weight: "Regular".to_owned(),
             terminal_line_height: 1.0,
             cursor_blink: true,
+            terminal_dark_theme: String::new(),
+            terminal_light_theme: String::new(),
+            custom_terminal_themes: vec![],
+            terminal_overrides: vec![],
         }
     }
 }

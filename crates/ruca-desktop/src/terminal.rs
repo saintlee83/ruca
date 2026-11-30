@@ -338,10 +338,23 @@ impl Terminal {
         let font = theme::terminal_font(ui.ctx());
         // Default colors follow the app theme; colors a program sets explicitly are its own.
         let p = theme::palette(ui.ctx());
-        let colors = Colors {
-            background: p.background,
-            foreground: p.foreground,
-            selection: ui.visuals().selection.bg_fill,
+        // The theme in use, or the app's own colors before the settings are read.
+        let palette = theme::terminal_prefs(ui.ctx()).palette;
+        let colors = match palette {
+            Some(palette) => Colors {
+                background: rgb(palette.background),
+                foreground: rgb(palette.foreground),
+                selection: rgb(palette.selection),
+                cursor: rgb(palette.cursor),
+                ansi: palette.ansi,
+            },
+            None => Colors {
+                background: p.background,
+                foreground: p.foreground,
+                selection: ui.visuals().selection.bg_fill,
+                cursor: p.foreground,
+                ansi: crate::terminal_themes::BUILT_IN[0].ansi,
+            },
         };
         let line_height = theme::terminal_prefs(ui.ctx()).line_height.max(0.8);
         let cell =
@@ -698,9 +711,9 @@ impl Terminal {
                     };
                     // A block shows the character under it through its translucence.
                     let fill = if prefs.cursor_shape == "block" {
-                        colors.foreground.gamma_multiply(0.5)
+                        colors.cursor.gamma_multiply(0.5)
                     } else {
-                        colors.foreground
+                        colors.cursor
                     };
                     painter.rect_filled(shape, 0, fill);
                 }
@@ -1138,6 +1151,15 @@ struct Colors {
     background: Color32,
     foreground: Color32,
     selection: Color32,
+    cursor: Color32,
+    /// The sixteen colors programs name by number.
+    ansi: [u32; 16],
+}
+
+/// `0xrrggbb` as a color.
+fn rgb(value: u32) -> Color32 {
+    let [_, r, g, b] = value.to_be_bytes();
+    Color32::from_rgb(r, g, b)
 }
 
 /// The column ranges where `text` occurs in a screen line, ignoring ASCII case.
@@ -1177,19 +1199,11 @@ fn windows_word(path: &str) -> Option<String> {
 }
 
 // shortcut: the 16 named colors are tuned for a dark background, add a light set when a light theme needs readable "white".
-const ANSI: [u32; 16] = [
-    0x1d1f21, 0xcc6666, 0xb5bd68, 0xf0c674, 0x81a2be, 0xb294bb, 0x8abeb7, 0xc5c8c6, 0x666666,
-    0xd54e53, 0xb9ca4a, 0xe7c547, 0x7aa6da, 0xc397d8, 0x70c0b1, 0xeaeaea,
-];
-
-fn color(color: Color, default: Color32) -> Color32 {
+fn color(color: Color, default: Color32, ansi: &[u32; 16]) -> Color32 {
     match color {
         Color::Default => default,
         Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
-        Color::Idx(i @ 0..=15) => {
-            let [_, r, g, b] = ANSI[usize::from(i)].to_be_bytes();
-            Color32::from_rgb(r, g, b)
-        }
+        Color::Idx(i @ 0..=15) => rgb(ansi[usize::from(i)]),
         Color::Idx(i @ 16..=231) => {
             let v = [0, 95, 135, 175, 215, 255];
             let n = usize::from(i - 16);
@@ -1225,8 +1239,8 @@ fn paint(
             if cell.is_wide_continuation() {
                 continue;
             }
-            let mut fg = color(cell.fgcolor(), colors.foreground);
-            let mut bg = color(cell.bgcolor(), colors.background);
+            let mut fg = color(cell.fgcolor(), colors.foreground, &colors.ansi);
+            let mut bg = color(cell.bgcolor(), colors.background, &colors.ansi);
             if cell.inverse() {
                 std::mem::swap(&mut fg, &mut bg);
             }
