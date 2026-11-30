@@ -177,6 +177,30 @@ fn strip_overflow(ui: &mut Ui, strip: egui::scroll_area::ScrollAreaOutput<()>) {
     }
 }
 
+/// Orca's warning on the empty main area that a tool it needs is missing; says whether it
+/// was dismissed.
+fn missing_tool(ui: &mut Ui, title: &str, body: &str, install: &str, url: &str) -> bool {
+    let p = theme::palette(ui.ctx());
+    let mut dismissed = false;
+    ui.add_space(20.0);
+    egui::Frame::new()
+        .stroke((1.0, theme::mix(p.status_warning, 0.5, p.background)))
+        .corner_radius(8)
+        .inner_margin(12)
+        .show(ui, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(RichText::new(title).strong());
+            ui.label(RichText::new(body).size(12.5).weak());
+            ui.horizontal(|ui| {
+                if ui.button(install).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+                dismissed = ui.button("Dismiss").clicked();
+            });
+        });
+    dismissed
+}
+
 /// A terminal tab with one pane, whose pane closing closes the tab.
 fn single(tab: Option<&Tab>) -> bool {
     matches!(tab, Some(Tab::Terminal(split)) if split.leaves().len() == 1)
@@ -1143,12 +1167,14 @@ impl Desktop {
     /// Git is missing.
     fn landing(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
-        let git = *self.git_present.get_or_insert_with(|| {
-            std::process::Command::new("git")
+        let runs = |program: &str| {
+            std::process::Command::new(program)
                 .arg("--version")
                 .output()
                 .is_ok_and(|out| out.status.success())
-        });
+        };
+        let git = *self.git_present.get_or_insert_with(|| runs("git"));
+        let gh = *self.gh_present.get_or_insert_with(|| runs("gh"));
         ui.add_space((ui.available_height() * 0.28).max(24.0));
         ui.vertical_centered(|ui| {
             ui.add(
@@ -1179,30 +1205,22 @@ impl Desktop {
                 ui.label(RichText::new("Choose a workspace in the sidebar.").weak());
             }
             if !git && !self.git_warning_dismissed {
-                ui.add_space(20.0);
-                egui::Frame::new()
-                    .stroke((1.0, theme::mix(p.status_warning, 0.5, p.background)))
-                    .corner_radius(8)
-                    .inner_margin(12)
-                    .show(ui, |ui| {
-                        ui.set_max_width(420.0);
-                        ui.label(RichText::new("Git is not installed").strong());
-                        ui.label(
-                            RichText::new("Worktrees, changes and branches need Git on the PATH.")
-                                .size(12.5)
-                                .weak(),
-                        );
-                        ui.horizontal(|ui| {
-                            if ui.button("Install Git").clicked() {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(
-                                    "https://git-scm.com/downloads",
-                                ));
-                            }
-                            if ui.button("Dismiss").clicked() {
-                                self.git_warning_dismissed = true;
-                            }
-                        });
-                    });
+                self.git_warning_dismissed = missing_tool(
+                    ui,
+                    "Git is not installed",
+                    "Worktrees, changes and branches need Git on the PATH.",
+                    "Install Git",
+                    "https://git-scm.com/downloads",
+                );
+            }
+            if !gh && !self.gh_warning_dismissed {
+                self.gh_warning_dismissed = missing_tool(
+                    ui,
+                    "GitHub CLI is not installed",
+                    "Ruca uses the GitHub CLI (gh) to show pull requests, issues, and checks.",
+                    "Install GitHub CLI",
+                    "https://cli.github.com",
+                );
             }
         });
     }

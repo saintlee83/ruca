@@ -376,6 +376,11 @@ fn pane(
     if let Some(link) = link {
         action = Some(Action::Open(link));
     }
+    match terminal.retry.take() {
+        Some(true) => action = Some(Action::Restart),
+        Some(false) => action = Some(Action::Stop),
+        None => {}
+    }
     // The terminal's own menu, as Orca has it: what the clipboard does here, then the pane.
     surface.context_menu(|ui| {
         let copied = terminal.selected_text();

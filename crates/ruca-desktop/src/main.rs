@@ -450,6 +450,9 @@ struct Desktop {
     awake: Option<std::process::Child>,
     /// Whether Git answered on the PATH, asked once, and whether its warning was dismissed.
     git_present: Option<bool>,
+    /// Whether the GitHub CLI runs, asked once, and whether its warning was dismissed.
+    gh_present: Option<bool>,
+    gh_warning_dismissed: bool,
     git_warning_dismissed: bool,
     /// Parts of the window that panicked, with what they said, until Retry.
     broken_parts: std::collections::HashMap<&'static str, String>,
@@ -571,6 +574,8 @@ impl Desktop {
             awake: None,
             broken_parts: Default::default(),
             git_present: None,
+            gh_present: None,
+            gh_warning_dismissed: false,
             git_warning_dismissed: false,
             agent_sessions: None,
             agent_search: String::new(),

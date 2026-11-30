@@ -42,6 +42,8 @@ pub struct Terminal {
     dragged: Option<CellPos>,
     preedit: String,
     error: Option<String>,
+    /// What the error's row asked for: true runs the command again, false closes the pane.
+    pub retry: Option<bool>,
 }
 
 impl Terminal {
@@ -79,6 +81,7 @@ impl Terminal {
             dragged: None,
             preedit: String::new(),
             error: None,
+            retry: None,
         })
     }
     pub(super) fn stop(&self) -> io::Result<()> {
@@ -218,6 +221,15 @@ impl Terminal {
         if let Some(err) = self.error.clone() {
             ui.horizontal(|ui| {
                 ui.colored_label(ui.visuals().error_fg_color, &err);
+                // Orca's terminal error: run it again, close the pane, or take the details. Only
+                // an ended session runs again: a live one would be left behind.
+                if !running && ui.small_button("Retry").clicked() {
+                    self.error = None;
+                    self.retry = Some(true);
+                }
+                if ui.small_button("Close Pane").clicked() {
+                    self.retry = Some(false);
+                }
                 if ui.small_button("Copy error details").clicked() {
                     crate::toast::copy(ui.ctx(), err.clone(), "error details");
                 }
