@@ -260,7 +260,12 @@ enum Op {
     Resolve(PathBuf, Resolution),
     Discard(Vec<PathBuf>),
     Commit,
-    Sync(Operation),
+    /// Orca's Commit & Push and Commit & Sync: the commit, then each remote operation.
+    CommitThen(Vec<Operation>),
+    /// Orca's one remote action, which may take two operations, as Sync does.
+    Remote(Vec<Operation>),
+    /// Orca's Rebase from Base: onto the remote's default branch.
+    RebaseFromBase,
     Switch(String),
     /// Starts a branch at the checked-out commit and switches to it.
     CreateBranch(String),
@@ -340,6 +345,59 @@ struct Status {
     tracking: String,
     staged: Vec<Entry>,
     unstaged: Vec<Entry>,
+}
+
+/// Runs remote operations in turn and says what each did; the first that fails stops the rest.
+fn remote(path: &Path, operations: &[Operation]) -> io::Result<String> {
+    let mut said = vec![];
+    for operation in operations {
+        let verb = match operation {
+            Operation::Fetch => "Fetched",
+            Operation::Pull { .. } => "Pulled",
+            Operation::Push { .. } => "Pushed",
+        };
+        let target = transfer(path, *operation, None, None).map_err(|e| {
+            // Orca's Pull needs a policy, for a branch that went two ways.
+            let text = e.to_string();
+            if text.contains("fast-forward") || text.contains("diverg") {
+                io::Error::other(format!("Pull needs a policy: Diverged. {text}"))
+            } else {
+                e
+            }
+        })?;
+        said.push(match target.branch {
+            Some(branch) => format!("{verb} {}/{branch}.", target.remote),
+            None => format!("{verb} {}.", target.remote),
+        });
+    }
+    Ok(said.join(" "))
+}
+
+/// The remote's default branch, by name, and the commit it points at.
+fn base_commit(path: &Path) -> io::Result<(String, String)> {
+    let git = |args: &[&str]| -> Option<String> {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(path)
+            .args(args)
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+        (out.status.success() && !text.is_empty()).then_some(text)
+    };
+    let name = git(&["rev-parse", "--abbrev-ref", "origin/HEAD"])
+        .filter(|n| n != "origin/HEAD")
+        .or_else(|| {
+            ["origin/main", "origin/master", "main", "master"]
+                .into_iter()
+                .find(|b| git(&["rev-parse", "--verify", "--quiet", b]).is_some())
+                .map(str::to_owned)
+        })
+        .ok_or_else(|| io::Error::other("No base branch to rebase onto."))?;
+    let commit = git(&["rev-parse", "--verify", &format!("{name}^{{commit}}")])
+        .ok_or_else(|| io::Error::other(format!("{name} names no commit.")))?;
+    Ok((name, commit))
 }
 
 /// The upstream of `## branch...upstream [ahead 1, behind 2]`, and how far ahead and behind.
@@ -571,7 +629,7 @@ impl Review {
     fn start(&mut self, ctx: &egui::Context, worktree: &Path, store: &Store, op: Op) {
         let (path, store, message) = (worktree.to_owned(), store.clone(), self.message.clone());
         let after = match &op {
-            Op::Commit => After::ClearMessage,
+            Op::Commit | Op::CommitThen(_) => After::ClearMessage,
             Op::Switch(name) | Op::CreateBranch(name) => After::Branch(name.clone()),
             _ => After::Nothing,
         };
@@ -584,16 +642,22 @@ impl Review {
         };
         let parsed = self.parsed.as_ref().map(|(_, status)| status);
         self.attempt = match &op {
-            Op::Commit => Some(Attempt::Commit(
+            Op::Commit | Op::CommitThen(_) => Some(Attempt::Commit(
                 self.message.clone(),
                 parsed.map(|s| files(&s.staged)).unwrap_or_default(),
             )),
-            Op::Sync(Operation::Push { .. }) => Some(Attempt::Push(
-                parsed.map(|s| s.branch.clone()).unwrap_or_default(),
-                parsed
-                    .map(|s| [files(&s.staged), files(&s.unstaged)].concat())
-                    .unwrap_or_default(),
-            )),
+            Op::Remote(operations)
+                if operations
+                    .iter()
+                    .any(|o| matches!(o, Operation::Push { .. })) =>
+            {
+                Some(Attempt::Push(
+                    parsed.map(|s| s.branch.clone()).unwrap_or_default(),
+                    parsed
+                        .map(|s| [files(&s.staged), files(&s.unstaged)].concat())
+                        .unwrap_or_default(),
+                ))
+            }
             _ => None,
         };
         let job = Job::start(ctx, move || match op {
@@ -611,16 +675,16 @@ impl Review {
                     .map(|()| String::new())
             }
             Op::Commit => commit_staged(&path, &message),
-            Op::Sync(operation) => {
-                let verb = match operation {
-                    Operation::Fetch => "Fetched",
-                    Operation::Pull { .. } => "Pulled",
-                    Operation::Push { .. } => "Pushed",
-                };
-                transfer(&path, operation, None, None).map(|target| match target.branch {
-                    Some(branch) => format!("{verb} {}/{branch}.", target.remote),
-                    None => format!("{verb} {}.", target.remote),
-                })
+            Op::CommitThen(then) => {
+                let committed = commit_staged(&path, &message)?;
+                let moved = remote(&path, &then)?;
+                Ok(format!("{committed} {moved}").trim().to_owned())
+            }
+            Op::Remote(operations) => remote(&path, &operations),
+            Op::RebaseFromBase => {
+                let base = base_commit(&path)?;
+                change_branch(&path, BranchAction::Rebase { base: &base.1 })
+                    .map(|_| format!("Rebased onto {}.", base.0))
             }
             Op::Switch(name) => change_branch(&path, BranchAction::Switch { name: &name })
                 .map(|_| format!("Switched to {name}.")),
@@ -808,12 +872,15 @@ impl Review {
             })
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
-                ui.add(
+                let field = ui.add(
                     egui::TextEdit::multiline(&mut self.message)
                         .hint_text("Message")
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );
+                // Orca's Command-Enter commits from the message.
+                let command_enter = field.has_focus()
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
                 // Orca's Generate commit message, by the Source Control agent.
                 if let Some(agent) = &self.commit_agent {
                     ui.horizontal(|ui| {
@@ -832,24 +899,174 @@ impl Review {
                         }
                     });
                 }
+                // Orca's commit blockers, the reason given where Commit cannot go.
+                let parsed = self.parsed.as_ref().map(|(_, s)| s);
+                let conflicts = parsed.is_some_and(|s| {
+                    s.staged
+                        .iter()
+                        .chain(&s.unstaged)
+                        .any(|e| e.conflict.is_some())
+                });
+                let blocked = if conflicts {
+                    Some("Resolve conflicts before committing")
+                } else if !staged {
+                    Some("Stage at least one file to commit")
+                } else if self.message.trim().is_empty() {
+                    Some("Enter a commit message")
+                } else {
+                    None
+                };
+                let (upstream, ahead, behind) = parsed
+                    .map(|s| tracking_of(&s.tracking))
+                    .map(|(u, a, b)| (u.map(str::to_owned), a, b))
+                    .unwrap_or((None, 0, 0));
+                let detached = parsed.is_some_and(|s| s.branch.starts_with("HEAD (no branch)"));
                 ui.add_enabled_ui(!working, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        let ready = staged && !self.message.trim().is_empty();
-                        if controls::primary_button(ui, ready, "Commit").clicked() {
+                        let commit = controls::primary_button(ui, blocked.is_none(), "Commit");
+                        let commit = match blocked {
+                            Some(why) => commit.on_disabled_hover_text(why),
+                            None => commit,
+                        };
+                        if commit.clicked() || (command_enter && blocked.is_none()) {
                             request = Some(Op::Commit);
                         }
-                        if controls::ghost_button(ui, true, "Fetch").clicked() {
-                            request = Some(Op::Sync(Operation::Fetch));
+                        // Orca's split button: commit, then push or sync.
+                        let more = controls::small_icon_button(
+                            ui,
+                            Icon::ChevronDown,
+                            "More commit and remote actions",
+                        );
+                        egui::Popup::menu(&more).show(|ui| {
+                            let push = upstream.is_some() && !detached;
+                            for (label, then, needs) in [
+                                (
+                                    "Commit & Push",
+                                    vec![Operation::Push {
+                                        force_with_lease: false,
+                                    }],
+                                    push,
+                                ),
+                                (
+                                    "Commit & Sync",
+                                    vec![
+                                        Operation::Pull { ff_only: true },
+                                        Operation::Push {
+                                            force_with_lease: false,
+                                        },
+                                    ],
+                                    push,
+                                ),
+                            ] {
+                                let item = ui.add_enabled(
+                                    blocked.is_none() && needs,
+                                    egui::Button::new(label),
+                                );
+                                let item = if !needs {
+                                    item.on_disabled_hover_text(
+                                        "Publish the branch first to push commits",
+                                    )
+                                } else {
+                                    item
+                                };
+                                if item.clicked() {
+                                    request = Some(Op::CommitThen(then));
+                                    ui.close();
+                                }
+                            }
+                        });
+                        // Orca's one remote action, picked by where the branch stands.
+                        let (label, operation, why) = if detached {
+                            (
+                                "Fetch",
+                                vec![Operation::Fetch],
+                                "Check out a branch before pushing commits".to_owned(),
+                            )
+                        } else if upstream.is_none() {
+                            (
+                                "Publish Branch",
+                                vec![Operation::Push {
+                                    force_with_lease: false,
+                                }],
+                                "Publish the branch to its remote".to_owned(),
+                            )
+                        } else if ahead > 0 && behind > 0 {
+                            (
+                                "Sync",
+                                vec![
+                                    Operation::Pull { ff_only: true },
+                                    Operation::Push {
+                                        force_with_lease: false,
+                                    },
+                                ],
+                                format!("{behind} to pull and {ahead} to push"),
+                            )
+                        } else if behind > 0 {
+                            (
+                                "Pull",
+                                vec![Operation::Pull { ff_only: true }],
+                                format!("{behind} commits to pull"),
+                            )
+                        } else if ahead > 0 {
+                            (
+                                "Push",
+                                vec![Operation::Push {
+                                    force_with_lease: false,
+                                }],
+                                format!("{ahead} commits to push"),
+                            )
+                        } else {
+                            (
+                                "Fetch",
+                                vec![Operation::Fetch],
+                                "Up to date with its upstream".to_owned(),
+                            )
+                        };
+                        if controls::ghost_button(ui, true, label)
+                            .on_hover_text(why)
+                            .clicked()
+                        {
+                            request = Some(Op::Remote(operation));
                         }
-                        // Fast-forward only: a pull that needs a merge is the user's call.
-                        if controls::ghost_button(ui, true, "Pull").clicked() {
-                            request = Some(Op::Sync(Operation::Pull { ff_only: true }));
-                        }
-                        if controls::ghost_button(ui, true, "Push").clicked() {
-                            request = Some(Op::Sync(Operation::Push {
-                                force_with_lease: false,
-                            }));
-                        }
+                        let remote =
+                            controls::small_icon_button(ui, Icon::Ellipsis, "More remote actions");
+                        egui::Popup::menu(&remote).show(|ui| {
+                            for (label, operation) in [
+                                (
+                                    "Push",
+                                    vec![Operation::Push {
+                                        force_with_lease: false,
+                                    }],
+                                ),
+                                (
+                                    "Force Push",
+                                    vec![Operation::Push {
+                                        force_with_lease: true,
+                                    }],
+                                ),
+                                ("Pull", vec![Operation::Pull { ff_only: true }]),
+                                (
+                                    "Sync",
+                                    vec![
+                                        Operation::Pull { ff_only: true },
+                                        Operation::Push {
+                                            force_with_lease: false,
+                                        },
+                                    ],
+                                ),
+                                ("Fetch", vec![Operation::Fetch]),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    request = Some(Op::Remote(operation));
+                                    ui.close();
+                                }
+                            }
+                            ui.separator();
+                            if ui.button("Rebase from Base").clicked() {
+                                request = Some(Op::RebaseFromBase);
+                                ui.close();
+                            }
+                        });
                         if working {
                             ui.add(egui::Spinner::new().size(12.0));
                         }
