@@ -30,7 +30,7 @@ pub struct AgentList {
     /// Orca's index status: whether search is on, and how many messages it holds.
     pub search: Option<(bool, u64)>,
     read: Option<(Instant, PathBuf, bool)>,
-    job: Option<Job<(Vec<Row>, (bool, u64))>>,
+    job: Option<Job<Read>>,
     /// How many rows are shown; Show more sessions adds a page.
     pub shown: usize,
     /// Orca's Sort sessions: by creation instead of last activity.
@@ -40,6 +40,9 @@ pub struct AgentList {
 }
 
 pub const PAGE: usize = 25;
+
+/// A read of the list: its rows, and whether search is on with how many messages it holds.
+type Read = (Vec<Row>, (bool, u64));
 
 impl Default for AgentList {
     fn default() -> Self {
