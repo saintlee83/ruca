@@ -241,6 +241,11 @@ impl Terminal {
         news
     }
 
+    /// The directory the pane's shell last reported it is in, by OSC 7.
+    pub fn reported_dir(&self) -> Option<std::path::PathBuf> {
+        self.session.reported_dir().map(std::path::Path::to_owned)
+    }
+
     /// Whether the pane's program rang the terminal bell since the last ask.
     pub fn rang(&mut self) -> bool {
         self.session.take_bell()

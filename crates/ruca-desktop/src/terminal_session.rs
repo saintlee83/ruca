@@ -26,10 +26,10 @@ pub(super) struct Attachment {
     input_at: Option<Instant>,
 }
 
-/// The title the program last gave its window, as agents name their conversation, and the
-/// bells it rang since they were last counted.
+/// The title the program last gave its window, as agents name their conversation, the
+/// bells it rang since they were last counted, and the directory its shell last reported.
 #[derive(Default)]
-struct Titles(String, u32);
+struct Titles(String, u32, Option<std::path::PathBuf>);
 
 impl Callbacks for Titles {
     fn set_window_title(&mut self, _: &mut Screen, title: &[u8]) {
@@ -39,12 +39,53 @@ impl Callbacks for Titles {
     fn audible_bell(&mut self, _: &mut Screen) {
         self.1 = self.1.saturating_add(1);
     }
+
+    /// OSC 7: the directory the shell is in, as `file://host/path`.
+    fn unhandled_osc(&mut self, _: &mut Screen, params: &[&[u8]]) {
+        if let [b"7", rest @ ..] = params
+            && let Some(dir) = reported_dir(&rest.join(&b';'))
+        {
+            self.2 = Some(dir);
+        }
+    }
+}
+
+/// The directory an OSC 7 report names: a `file://` address, its host left out and its
+/// escapes read.
+fn reported_dir(url: &[u8]) -> Option<std::path::PathBuf> {
+    let url = std::str::from_utf8(url).ok()?;
+    let rest = url.strip_prefix("file://")?;
+    let path = &rest[rest.find('/')?..];
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = bytes
+            .get(at + 1..at + 3)
+            .and_then(|h| std::str::from_utf8(h).ok());
+        match (bytes[at], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                at += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    Some(std::path::PathBuf::from(String::from_utf8(out).ok()?))
 }
 
 impl Attachment {
     /// The title the program gave its window, empty when it gave none.
     pub fn window_title(&self) -> &str {
         &self.parser.callbacks().0
+    }
+
+    /// The directory the shell last said it is in, by OSC 7.
+    pub fn reported_dir(&self) -> Option<&std::path::Path> {
+        self.parser.callbacks().2.as_deref()
     }
 
     /// Whether the program rang the bell since the last ask.
@@ -279,6 +320,25 @@ fn all_lines(s: &mut Screen) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_osc_7_report_names_its_directory() {
+        let dir = |url: &str| reported_dir(url.as_bytes());
+        assert_eq!(
+            dir("file://mac.local/Users/me/my%20repo"),
+            Some("/Users/me/my repo".into())
+        );
+        assert_eq!(dir("file:///tmp"), Some("/tmp".into()));
+        assert_eq!(dir("http://x/y"), None);
+        // A report with a ; in its path arrives in pieces, put back together.
+        let size = |n: u16| std::num::NonZeroU16::new(n).unwrap();
+        let mut parser = Parser::new_with_callbacks(size(3), size(10), 10, Titles::default());
+        parser.process(b"\x1b]7;file://h/a;b\x07");
+        assert_eq!(
+            parser.callbacks().2.as_deref(),
+            Some(std::path::Path::new("/a;b"))
+        );
+    }
 
     #[test]
     fn every_kept_line_is_read_in_order_and_the_view_stays() {

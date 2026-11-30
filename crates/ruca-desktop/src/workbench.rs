@@ -2253,7 +2253,16 @@ impl Desktop {
             return;
         }
         let sessions = self.sessions.clone();
-        let cwd = workspace.clone();
+        // A split starts where the pane it splits last said it is, as Orca's does.
+        let reported = beside.and_then(|(pane, _)| {
+            let tabs = self.benches.get(&workspace)?;
+            let terminal = tabs
+                .terminals()
+                .flat_map(|split| split.leaves())
+                .find(|t| t.id() == pane)?;
+            terminal.reported_dir().filter(|dir| dir.is_dir())
+        });
+        let cwd = reported.unwrap_or_else(|| workspace.clone());
         self.session_start = Some(Launch {
             workspace,
             beside,
