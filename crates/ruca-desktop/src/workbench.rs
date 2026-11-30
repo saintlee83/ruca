@@ -304,6 +304,23 @@ impl Desktop {
         }
     }
 
+    /// Orca's Sleep: stops the workspace's terminals and closes their tabs; the rest stay.
+    pub(crate) fn sleep_workspace(&mut self, workspace: &Path) {
+        let count = self
+            .benches
+            .get(workspace)
+            .map_or(0, |tabs| tabs.list.len());
+        for index in (0..count).rev() {
+            let terminal = self
+                .benches
+                .get(workspace)
+                .is_some_and(|tabs| matches!(tabs.list.get(index), Some(Tab::Terminal(_))));
+            if terminal {
+                self.close_tab(workspace, index);
+            }
+        }
+    }
+
     /// Closes every tab `keep` does not spare. A file with unsaved edits stays open: several
     /// prompts in a row would hide which file each one is about.
     fn close_tabs(&mut self, workspace: &Path, keep: impl Fn(usize) -> bool) {

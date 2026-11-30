@@ -368,6 +368,37 @@ enum ProjectRow {
     Project(usize),
 }
 
+/// Orca's project group items, shared by the project's menu and a card's Project Group.
+fn group_items(
+    ui: &mut Ui,
+    project: &Project,
+    groups: &[ruca_workspace::groups::Group],
+) -> Option<GroupChange> {
+    let mut chosen = None;
+    if ui.button("New group from project").clicked() {
+        chosen = Some(GroupChange::New(project.clone()));
+    }
+    if !groups.is_empty() {
+        ui.menu_button("Move to group", |ui| {
+            for group in groups {
+                let here = group.projects.contains(&project.path);
+                if ui.selectable_label(here, &group.name).clicked() {
+                    chosen = Some(GroupChange::Move(
+                        project.path.clone(),
+                        Some(group.id.clone()),
+                    ));
+                }
+            }
+        });
+    }
+    if groups.iter().any(|g| g.projects.contains(&project.path))
+        && ui.button("Remove from group").clicked()
+    {
+        chosen = Some(GroupChange::Move(project.path.clone(), None));
+    }
+    chosen
+}
+
 /// What a project's menu asked for.
 enum ProjectAction {
     Settings,
@@ -390,29 +421,8 @@ fn project_menu(
         chosen = Some(ProjectAction::Hide);
     }
     ui.separator();
-    if ui.button("New group from project").clicked() {
-        chosen = Some(ProjectAction::Group(GroupChange::New(project.clone())));
-    }
-    if !groups.is_empty() {
-        ui.menu_button("Move to group", |ui| {
-            for group in groups {
-                let here = group.projects.contains(&project.path);
-                if ui.selectable_label(here, &group.name).clicked() {
-                    chosen = Some(ProjectAction::Group(GroupChange::Move(
-                        project.path.clone(),
-                        Some(group.id.clone()),
-                    )));
-                }
-            }
-        });
-    }
-    if groups.iter().any(|g| g.projects.contains(&project.path))
-        && ui.button("Remove from group").clicked()
-    {
-        chosen = Some(ProjectAction::Group(GroupChange::Move(
-            project.path.clone(),
-            None,
-        )));
+    if let Some(change) = group_items(ui, project, groups) {
+        chosen = Some(ProjectAction::Group(change));
     }
     ui.separator();
     location_menu(ui, &project.path);
@@ -1471,6 +1481,7 @@ impl Desktop {
         let mut agent_line = None;
         let mut parent_change: Option<(PathBuf, Option<PathBuf>)> = None;
         let mut child_of: Option<Workspace> = None;
+        let mut sleep: Option<PathBuf> = None;
         let mut mute_change: Option<(String, bool)> = None;
         let mut leave_page = false;
         let mut archive_change = None;
@@ -1786,6 +1797,15 @@ impl Desktop {
                 // Orca's menu, in its order.
                 card.context_menu(|ui| {
                     let patch = |patch: Patch| Some((w.clone(), patch));
+                    // Orca's Sleep: the workspace's terminals stop, its other tabs stay.
+                    let sleepable = self
+                        .benches
+                        .get(&w.path)
+                        .is_some_and(|tabs| tabs.terminals().next().is_some());
+                    if ui.add_enabled(sleepable, egui::Button::new("Sleep")).clicked() {
+                        sleep = Some(w.path.clone());
+                        ui.close();
+                    }
                     if ui
                         .button(if unread { "Mark Read" } else { "Mark Unread" })
                         .clicked()
@@ -1807,12 +1827,24 @@ impl Desktop {
                         mute_change = Some((key, !muted));
                         ui.close();
                     }
-                    if !w.is_main
-                        && project.kind == ProjectKind::Git
-                        && ui.button("Delete Worktree…").clicked()
-                    {
-                        request = Some(Request::Delete(w.path.clone()));
-                        ui.close();
+                    if !w.is_main && project.kind == ProjectKind::Git {
+                        if ui.button(RichText::new("Delete").color(p.destructive)).clicked() {
+                            request = Some(Request::Delete(w.path.clone()));
+                            ui.close();
+                        }
+                    } else {
+                        // Git cannot remove the primary checkout; Orca offers the project instead.
+                        if git {
+                            ui.add_enabled(false, egui::Button::new("Delete Worktree"))
+                                .on_disabled_hover_text(
+                                    "Primary worktree — can't be deleted. Remove the project instead.",
+                                );
+                        }
+                        let remove = RichText::new("Remove Project from Ruca").color(p.destructive);
+                        if ui.button(remove).clicked() {
+                            request = Some(Request::RemoveProject(project.clone()));
+                            ui.close();
+                        }
                     }
                     if (!w.is_main || project.kind == ProjectKind::Folder)
                         && ui.button("Archive Worktree").clicked()
@@ -1851,7 +1883,7 @@ impl Desktop {
                     let parent = meta.and_then(|m| m.parent.clone());
                     if git {
                         ui.menu_button("Parent & Children", |ui| {
-                            if ui.button("New Child Worktree").clicked() {
+                            if ui.button("New Child Worktree...").clicked() {
                                 child_of = Some(w.clone());
                                 ui.close();
                             }
@@ -1889,6 +1921,12 @@ impl Desktop {
                         }
                         if ui.button("Worktree Name").clicked() {
                             crate::toast::copy(ui.ctx(), card_title(w, meta), "worktree name");
+                            ui.close();
+                        }
+                    });
+                    ui.menu_button("Project Group", |ui| {
+                        if let Some(change) = group_items(ui, project, &self.groups) {
+                            group_change = Some(change);
                             ui.close();
                         }
                     });
@@ -2081,6 +2119,9 @@ impl Desktop {
                 });
             }
             None => {}
+        }
+        if let Some(path) = sleep {
+            self.sleep_workspace(&path);
         }
         if let Some(change) = group_change {
             let store = &self.store;

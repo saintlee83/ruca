@@ -2885,7 +2885,7 @@ mod tests {
                 });
                 harness.run_steps(2);
             }
-            harness.get_by_label("Delete Worktree…").click();
+            harness.get_by_label("Delete").click();
             harness.run_steps(2);
         };
 
