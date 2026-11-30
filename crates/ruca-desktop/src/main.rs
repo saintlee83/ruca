@@ -1282,6 +1282,7 @@ impl Desktop {
         let Some(form) = &mut self.form else { return };
         let mut add = None;
         let mut provision = None;
+        let mut configure_agents = false;
         let mut create = None;
         let field_label = |ui: &mut egui::Ui, text: &str| {
             ui.add(egui::Label::new(egui::RichText::new(text).size(13.0)).selectable(false))
@@ -1454,19 +1455,60 @@ impl Desktop {
                         }
                         ui.add_space(8.0);
                         let label = field_label(ui, "Agent [Optional]");
-                        let agent_name =
-                            |id: Option<&str>| id.unwrap_or("Blank Terminal").to_owned();
-                        egui::ComboBox::from_id_salt("first-terminal")
-                            .width(ui.available_width())
-                            .selected_text(agent_name(*agent))
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(agent, None, "Blank Terminal");
-                                for installed in &self.agents {
-                                    ui.selectable_value(agent, Some(installed.id), installed.id);
-                                }
-                            })
-                            .response
-                            .labelled_by(label.id);
+                        // Orca's picker: each agent by its mark, the default starred, and the
+                        // way to their settings.
+                        let default = self.agent_preferences.default_tui_agent.clone();
+                        let agent_name = |id: Option<&str>| {
+                            let starred = id.is_some() && id == default.as_deref();
+                            let name = id.unwrap_or("Blank Terminal");
+                            if starred {
+                                format!("{name}  ★")
+                            } else {
+                                name.to_owned()
+                            }
+                        };
+                        ui.horizontal(|ui| {
+                            egui::ComboBox::from_id_salt("first-terminal")
+                                .width(ui.available_width() - 30.0)
+                                .selected_text(agent_name(*agent))
+                                .show_ui(ui, |ui| {
+                                    let ink = ui.visuals().widgets.inactive.fg_stroke.color;
+                                    let shell = icons::widget(icons::Icon::Terminal, 14.0, ink);
+                                    let blank =
+                                        egui::Button::image_and_text(shell, "Blank Terminal")
+                                            .selected(agent.is_none())
+                                            .frame(false);
+                                    if ui.add(blank).clicked() {
+                                        *agent = None;
+                                    }
+                                    for installed in &self.agents {
+                                        let mark = icons::agent_widget(installed.id, 14.0, ink)
+                                            .unwrap_or_else(|| {
+                                                icons::widget(icons::Icon::Terminal, 14.0, ink)
+                                            });
+                                        let row = egui::Button::image_and_text(
+                                            mark,
+                                            agent_name(Some(installed.id)),
+                                        )
+                                        .selected(*agent == Some(installed.id))
+                                        .frame(false);
+                                        if ui.add(row).clicked() {
+                                            *agent = Some(installed.id);
+                                        }
+                                    }
+                                })
+                                .response
+                                .labelled_by(label.id);
+                            if controls::small_icon_button(
+                                ui,
+                                icons::Icon::Settings,
+                                "Configure agents",
+                            )
+                            .clicked()
+                            {
+                                configure_agents = true;
+                            }
+                        });
                         // Only an agent that takes its prompt as an argument can be given one.
                         let prompted = self
                             .agents
@@ -1750,6 +1792,11 @@ impl Desktop {
         if modal.should_close() {
             self.form = None;
             self.error = None;
+        }
+        if configure_agents {
+            self.form = None;
+            self.settings_pane = settings::Pane::Agents;
+            self.page = Page::Settings;
         }
         if let Some(path) = add {
             self.form = None;
